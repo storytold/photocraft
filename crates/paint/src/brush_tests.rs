@@ -498,7 +498,7 @@ fn tilt_direction_and_rotation_drive_angle() {
     q.rotation = 30.0;
     let d = dabs_of(&mk(Control::Rotation), &[q, StrokePoint { x: 20.0, ..q }]);
     assert!((d[0].angle.to_degrees() - 30.0).abs() < 1e-3);
-    // Pen tilt on size does not shrink the dab: without Tilt Scale an upright pen, a leaning one,
+    // At full pressure, without Tilt Scale an upright pen, a leaning one,
     // a flat one and a mouse all paint the full size, whatever the minimum (#16714).
     let b = BrushSettings {
         shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), ..Default::default() },
@@ -1715,16 +1715,69 @@ fn a_leaning_pen_grows_the_dab_whatever_the_direction() {
 }
 
 #[test]
+fn pen_tilt_stretches_the_rotated_tip_in_document_y() {
+    let mut b = BrushSettings {
+        size: 60.0,
+        hardness: 1.0,
+        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), tilt_scale: 2.0, ..Default::default() },
+        ..brush()
+    };
+    let p = pen(80.5, 80.5, 45.0, 0.0, 0.0);
+    for (angle, control, roundness) in [(45.0, Control::Off, 1.0), (90.0, Control::Off, 0.5), (0.0, Control::PenTilt, 1.0)] {
+        b.angle = angle;
+        b.roundness = roundness;
+        b.shape_dynamics.angle = Dynamic::controlled(control);
+        let d = dabs_of(&b, &[p])[0];
+        let (w, h) = extents(&b, &d);
+        assert!(w.abs_diff((b.size * roundness) as usize) <= 1 && h.abs_diff(120) <= 1, "{angle}° {control:?}: {w}×{h}");
+    }
+    // A sampled square turns with the tip, but its stretch and the Mixer load stay vertical.
+    b.shape_dynamics.angle = Dynamic::default();
+    b.angle = 90.0;
+    b.tip = TipShape::Sampled(GrayTile::from_fn(32, 32, |_, _| 1.0)).into();
+    let d = dabs_of(&b, &[p])[0];
+    let (w, h) = extents(&b, &d);
+    assert!(h > w + w / 2, "{w}×{h}");
+    let load = vec![[1.0; 4]; 64 * 64];
+    assert!(crate::mixer::load_at(&load, &d, 80.5, 125.5)[3] > 0.5);
+}
+
+#[test]
+fn pen_tilt_scales_both_axes_by_pressure_above_the_minimum() {
+    let mut b = BrushSettings {
+        size: 60.0,
+        hardness: 1.0,
+        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), tilt_scale: 2.0, ..Default::default() },
+        ..brush()
+    };
+    let mouse = dabs_of(&b, &[StrokePoint::without_pressure(80.5, 80.5)])[0];
+    assert_eq!(extents(&b, &mouse), extents(&b, &dabs_of(&b, &[StrokePoint::new(80.5, 80.5, 1.0)])[0]));
+    for (pressure, minimum, diameter) in [(1.0, 0.0, 60), (0.5, 0.0, 30), (0.25, 0.5, 38)] {
+        b.shape_dynamics.size.minimum = minimum;
+        for tilt_x in [0.0, 45.0] {
+            let p = StrokePoint { tilt_x, ..StrokePoint::new(80.5, 80.5, pressure) };
+            let (w, h) = extents(&b, &dabs_of(&b, &[p])[0]);
+            let height = if tilt_x == 0.0 { diameter } else { diameter * 2 };
+            assert!(w.abs_diff(diameter) <= 1 && h.abs_diff(height) <= 1, "{pressure}, {minimum}, {tilt_x}°: {w}×{h}");
+        }
+    }
+}
+
+#[test]
 fn spacing_follows_the_short_axis_of_a_stretched_tip() {
-    let step = |roundness: f32, tilt: f32| {
+    let turned_step = |roundness: f32, tilt: f32, angle: f32| {
         let b = BrushSettings {
             size: 40.0,
             roundness,
+            angle,
             shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), tilt_scale: 2.0, ..Default::default() },
             ..brush()
         };
         crate::dynamics::DabBuilder::new(&b).step_len(&pen(0.0, 0.0, tilt, 0.0, 0.0))
     };
+    // Turning the flat tip upright leaves its short axis horizontal and unstretched.
+    let step = |roundness, tilt| turned_step(roundness, tilt, 0.0);
+    assert!((turned_step(0.4, 45.0, 90.0) - step(0.4, 0.0)).abs() < 1e-5);
     // A flat tip spaces by its height until the lean makes that the longer side.
     assert!(step(0.4, 0.0) < step(0.4, 30.0) && step(0.4, 30.0) < step(0.4, 89.0));
     assert_eq!(step(0.4, 89.0), step(1.0, 0.0));

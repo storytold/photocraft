@@ -16,7 +16,7 @@ use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType, blend};
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
-use crate::brush::{BrushSettings, MaskMode, Pattern, TipShape};
+use crate::brush::{BrushSettings, Control, MaskMode, Pattern, TipShape};
 use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies, pencil_pressure_minimum};
 use crate::reduced_tip::ReducedTip;
 use crate::retouch::{Footprint, alpha_index, over_native};
@@ -205,7 +205,7 @@ fn aliased_dab_center(d: &Dab, enlarged: bool, sampled: bool) -> (f32, f32) {
     let ro = if height_factor == 1.0 { d.roundness.max(0.5 / d.radius).min(1.0) } else { dab_axes(d, true, sampled).0 };
     let (sn, cs) = d.angle.sin_cos();
     let width = 2.0 * d.radius * cs.hypot(ro * sn);
-    let height = 2.0 * d.radius * sn.hypot(ro * cs);
+    let height = 2.0 * d.radius * sn.hypot(ro * cs) * stretch_axes(d).1;
     (grid_center(d.center.x, d.center.y, width).0, grid_center(d.center.x, d.center.y, height).1)
 }
 
@@ -617,7 +617,7 @@ impl BrushContext {
 
     /// Bounding rectangle of a dab (rotated sampled tips need the corner reach).
     pub fn dab_rect(&self, d: &Dab, dual: bool) -> Rect {
-        let drawn = if dual { *d } else { d.drawn() };
+        let drawn = if dual { *d } else { d.drawn(self.tip.is_some()) };
         let d = &drawn;
         let sampled = if dual { self.dual_tip.is_some() } else { self.tip.is_some() };
         let hardness = if dual { self.brush.dual_brush.hardness } else { self.brush.hardness };
@@ -660,6 +660,14 @@ impl BrushContext {
             reach
         };
         let height_factor = d.height_factor();
+        // Stretch the bilinear fringe too. A small sampled tip turned corner-up can reach
+        // another half source texel beyond the rotated square on each axis.
+        let reach = if let Some(m) = mips.filter(|_| height_factor > 1.0) {
+            let (w, h, _) = m.levels[0];
+            reach * (1.0 + 1.0 / w.max(h) as f32)
+        } else {
+            reach
+        };
         let square = rect_around(d, reach * height_factor);
         let extent = match mips {
             Some(m) => self.sampled_extent(m, d, dual),
@@ -689,9 +697,9 @@ impl BrushContext {
         let ro = d.roundness.max(0.5 / r).min(1.0);
         // |u| and |v| in the dab's pixels (`px`, `py` of `rasterize_into` within [-1, size + 1]).
         let (tw, th, inv_scale, hx, hy) = self.sampled_mapping(m, d, dual);
-        let (u, v) = ((hx.max(tw - hx) + 1.0) / inv_scale, (hy.max(th - hy) + 1.0) * ro * d.height_factor() / inv_scale);
+        let (u, v) = ((hx.max(tw - hx) + 1.0) / inv_scale, (hy.max(th - hy) + 1.0) * ro / inv_scale);
         let (sn, cs) = d.angle.sin_cos();
-        let (rx, ry) = (u * cs.abs() + v * sn.abs(), u * sn.abs() + v * cs.abs());
+        let (rx, ry) = (u * cs.abs() + v * sn.abs(), (u * sn.abs() + v * cs.abs()) * d.height_factor());
         (rx.is_finite() && ry.is_finite()).then_some((rx, ry))
     }
 
@@ -721,7 +729,7 @@ impl BrushContext {
             }
             return;
         }
-        let drawn = if dual { *d } else { d.drawn() };
+        let drawn = if dual { *d } else { d.drawn(self.tip.is_some()) };
         let d = &drawn;
         let b = &self.brush;
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
@@ -755,8 +763,8 @@ impl BrushContext {
         // The plain round Pencil tip at a measured size takes the reference's measured rim
         // (#17698, #17699); other tips, sizes and poses keep the disc of radius `rm`. A dab
         // whose size pen pressure lowered was not measured; full pressure is the measured click.
-        let pressure_sized =
-            d.pressure < 1.0 && (b.pressure_size || (b.shape_dynamics.enabled && b.shape_dynamics.size.control == crate::brush::Control::PenPressure));
+        let pressure_sized = d.pressure < 1.0
+            && (b.pressure_size || (b.shape_dynamics.enabled && matches!(b.shape_dynamics.size.control, Control::PenPressure | Control::PenTilt)));
         let rim = (aliased
             && mips.is_none()
             && !b.square
@@ -837,6 +845,7 @@ impl BrushContext {
             fx,
             fy,
             proj,
+            inv_height: stretch_axes(d).1.recip(),
             ro,
             rm,
             profile,
@@ -2266,26 +2275,34 @@ fn render_with_renderer(
     r.composite(&pre, target, selection, lock_transparency, true)
 }
 
-/// Half the width and height of the pixels a computed tip stretched in height can paint: `reach`
-/// across and `reach × height` down, turned as the dab is. `None` for an unstretched tip (it
-/// keeps its square), Brush Projection or values that aren't finite.
+/// Height factors in tip and document coordinates respectively. Brush Projection lengthens
+/// along the lean. Tilt Scale stretches after rotation, which at zero angle is the tip's own
+/// vertical axis and can keep the ordinary ellipse profile.
+fn stretch_axes(d: &Dab) -> (f32, f32) {
+    if d.proj_scale > 1.0 || d.angle == 0.0 { (d.height_factor(), 1.0) } else { (1.0, d.height_factor()) }
+}
+
+/// Half the width and height of a stretched computed tip. Keep the square for an unstretched
+/// or foreshortened tip and for values that aren't finite.
 fn tall_extent(d: &Dab, reach: f32) -> Option<(f32, f32)> {
     let height_factor = d.height_factor();
     if height_factor == 1.0 || d.proj_scale < 0.999 {
         return None;
     }
     let (sn, cs) = d.angle.sin_cos();
-    let (rx, ry) = (reach * (cs.abs() + height_factor * sn.abs()), reach * (sn.abs() + height_factor * cs.abs()));
+    let (local, vertical) = stretch_axes(d);
+    let (rx, ry) = (reach * (cs.abs() + local * sn.abs()), reach * (sn.abs() + local * cs.abs()) * vertical);
     (rx.is_finite() && ry.is_finite()).then_some((rx, ry))
 }
 
-/// Effective height over width (roundness × [`Dab::height`], above 1 for a tall tip) and minor
+/// Local height over width (above 1 for a tall tip) and minor
 /// semi-axis of `d` (#17758: a 2 or 3 px computed Pencil tip is always the full square).
 fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
     let small_pencil = aliased && !sampled && (2.0..=3.0).contains(&(2.0 * d.radius).round());
     let ro = if small_pencil { 1.0 } else { d.roundness.max(0.5 / d.radius).min(1.0) };
-    let rm = if small_pencil { d.radius.max(0.5) } else { (d.radius * (ro * d.height_factor()).min(1.0)).max(0.5) };
-    (ro * d.height_factor(), rm)
+    let ro = ro * stretch_axes(d).0;
+    let rm = if small_pencil { d.radius.max(0.5) } else { (d.radius * ro.min(1.0)).max(0.5) };
+    (ro, rm)
 }
 
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
@@ -2444,6 +2461,7 @@ struct GeneralTip<'a> {
     fx: f32,
     fy: f32,
     proj: Option<(f32, f32, f32)>,
+    inv_height: f32,
     ro: f32,
     rm: f32,
     profile: TipProfile,
@@ -2518,7 +2536,7 @@ impl GeneralTip<'_> {
         (first.clamp(0.0, w as f64) as usize, end.clamp(0.0, w as f64) as usize)
     }
 
-    /// A pixel offset from the dab centre in tip space: to y-up, project, rotate by -angle, flip.
+    /// A pixel offset from the dab centre in tip space: to y-up, undo projection and vertical stretch, rotate by -angle, flip.
     #[inline(always)]
     fn to_tip(self, dx: f32, dy: f32) -> (f32, f32) {
         let (mut ux, mut uy) = (dx, -dy);
@@ -2527,6 +2545,7 @@ impl GeneralTip<'_> {
             ux += t * ax;
             uy += t * ay;
         }
+        uy *= self.inv_height;
         ((ux * self.cs + uy * self.sn) * self.fx, (-ux * self.sn + uy * self.cs) * self.fy)
     }
 

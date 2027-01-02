@@ -182,8 +182,8 @@ pub struct Dab {
     /// Radians, counter-clockwise.
     pub angle: f32,
     pub roundness: f32,
-    /// Multiplier of the tip's height along its own vertical axis, before the angle
-    /// (Tilt Scale); 1 = as set. Read through [`Dab::height_factor`].
+    /// Tilt Scale multiplies the tip's height in document space after rotation.
+    /// Read through [`Dab::height_factor`].
     pub height: f32,
     pub flip_x: bool,
     pub flip_y: bool,
@@ -267,18 +267,20 @@ impl Dab {
 
     /// The dab as the renderer draws it: a round tip lengthened by Brush Projection is a tall ellipse along the
     /// lean, with that ellipse's edge and bounds. Its own `angle` stays apart, as the Mixer Brush's load turns with it.
-    pub(crate) fn drawn(&self) -> Dab {
+    pub(crate) fn drawn(&self, sampled: bool) -> Dab {
         if self.proj_scale > 1.0 {
-            Dab { height: self.proj_scale, angle: self.proj_angle - std::f32::consts::FRAC_PI_2, proj_scale: 1.0, ..*self }
+            Dab { height: self.proj_scale, angle: self.proj_angle - std::f32::consts::FRAC_PI_2, ..*self }
+        } else if !sampled && self.roundness >= 1.0 && self.height_factor() > 1.0 {
+            // Turning a circle before stretching it leaves the same upright ellipse, edge included.
+            Dab { angle: 0.0, ..*self }
         } else {
             *self
         }
     }
 
-    /// Half the tip's painted height along its own vertical axis, in pixels: at least half a
-    /// pixel before the stretch, as the renderer draws it.
+    /// Half the local height before rotation and Tilt Scale, with the renderer's half-pixel floor.
     pub fn half_height(&self) -> f32 {
-        (self.radius * self.roundness).max(0.5) * self.height_factor()
+        (self.radius * self.roundness).max(0.5)
     }
 }
 
