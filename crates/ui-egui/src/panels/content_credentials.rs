@@ -152,7 +152,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     };
     // A greyed button can't take focus, so the reason is a line of text, not only a tooltip; it is said once when the hold begins.
     let reason = shown.busy.then(|| hold_reason(app));
-    let held_id = egui::Id::new("content-credentials-held");
+    let held_id = egui::Id::unique("content-credentials-held");
     // (the reason last drawn, the frame it began in, what that change says): a second pass of the same frame says it again,
     // which the frame's announcements keep once.
     type Held = (Option<&'static str>, u64, Option<&'static str>);

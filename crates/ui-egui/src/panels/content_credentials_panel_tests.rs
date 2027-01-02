@@ -24,7 +24,6 @@ const NO_DOCUMENT: &str = "Open a document to see its Content Credentials.";
 const OFF: &str = "Content Credentials are off for this document.";
 const ON: &str = "Content Credentials are on for this document.";
 const NOT_SAVED_YET: &str = "Saved files don't carry them yet.";
-const HELD: &str = "Finish or cancel the running operation first.";
 
 /// The app over `services` with a document per name, the last one active, and the panel open.
 pub(super) fn app(services: Services, documents: &[&str]) -> Box<PhotocraftApp> {
