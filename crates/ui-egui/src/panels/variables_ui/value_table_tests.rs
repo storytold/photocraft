@@ -36,7 +36,7 @@ fn harness(with_tabs: bool) -> PageHarness {
         ]
     }))
     .expect("dialog state");
-    let dialog = VariablesDialog::new(state, vec![(3, "Artwork".into(), false), (2, "Mark".into(), false), (1, "Heading".into(), true)]);
+    let dialog = VariablesDialog::new(state, vec![(3, "Artwork".into(), false), (2, "Mark".into(), false), (1, "Heading".into(), true)], false);
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let mut ready = false;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(800.0, 600.0)).build_ui_state(
@@ -49,7 +49,7 @@ fn harness(with_tabs: bool) -> PageHarness {
             if with_tabs {
                 let _ = dialog.show(ui, app.framework.dialogs.stack());
             } else {
-                data_sets_page(ui, &mut dialog.state, &dialog.layers, &mut dialog.table);
+                data_sets_page(ui, &mut dialog.state, &dialog.layers, &mut dialog.table, &mut dialog.preview, None);
             }
         },
         dialog,
