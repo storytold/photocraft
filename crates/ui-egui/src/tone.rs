@@ -16,29 +16,78 @@ use crate::PhotocraftApp;
 static EMPTY: [u32; 256] = [0; 256];
 
 /// 256-bin histograms: the composite then one per channel of the space (RGB: the channel mean, R, G, B;
-/// CMYK: composite, C, M, Y, K as channel brightness; Lab: L, a, b). Native partial selections
-/// ([`HistSource::Colors`]) always use combined, then native components, including Lab.
-/// `tag` identifies what they were computed from (see [`HistSource`]).
+/// CMYK: composite, C, M, Y, K as channel brightness; Lab: L, a, b). A Lab composite count also pools L, a
+/// and b for the Histogram panel's Composite view ([`Histograms::lab_composite`]) while `ch` stays
+/// `[L, a, b]` for tone editors. Native partial selections ([`HistSource::Colors`]) always use combined,
+/// then native components, including Lab. `tag` identifies what they were computed from (see
+/// [`HistSource`]).
 #[derive(Clone, Debug)]
 pub struct Histograms {
     pub tag: u64,
+    /// The space `ch` was counted in. A panel can still show a histogram counted in the space a document
+    /// had before a mode conversion, until the recount lands, so its readers ask this and not the mode.
+    pub space: ToneSpace,
     pub ch: Vec<[u32; 256]>,
     /// Luminosity of the composite (0.30 R + 0.59 G + 0.11 B), whatever the space;
     /// empty for a gray plane's.
     pub lum: [u32; 256],
+    /// The exact pooled Lab histogram (`L + a + b` per level, over all pixels) behind the Histogram
+    /// panel's Composite entry and its statistics. Empty unless `space` is Lab and a composite was counted.
+    pub lab_composite: [u64; 256],
+    /// [`Histograms::lab_composite`] for plotting, whose bins are `u32`: the same bins, all scaled by one
+    /// common factor when the largest would not fit, so their relative heights stay true.
+    pub lab_composite_plot: [u32; 256],
     /// Photoshop's histogram cache level of a composite histogram: 1 when every document pixel
     /// was counted, `n` when a proxy 2^(n-1) times smaller stood in; 0 for a gray plane's.
     pub level: u32,
-    /// Every pixel the count kept — with a selection, those the mask covers ≥ ½ — regardless of
-    /// transparency, at the counted resolution (exact at level 1). This is what the panel's
-    /// Pixels statistic reports; the bins hold only the visible pixels.
+    /// The panel's Pixels statistic at the counted resolution (exact at level 1). Selected Layer
+    /// counts only visible pixels. Entire Image includes transparent ones too.
     pub pixel_count: u64,
 }
 
 impl Default for Histograms {
     fn default() -> Self {
-        Self { tag: 0, ch: Vec::new(), lum: [0; 256], level: 0, pixel_count: 0 }
+        Self {
+            tag: 0,
+            space: ToneSpace::default(),
+            ch: Vec::new(),
+            lum: [0; 256],
+            lab_composite: [0; 256],
+            lab_composite_plot: [0; 256],
+            level: 0,
+            pixel_count: 0,
+        }
     }
+}
+
+impl Histograms {
+    /// Whether the pooled Lab composite was counted: a composite count (it has a cache level) in Lab.
+    pub fn has_lab_composite(&self) -> bool {
+        self.space == ToneSpace::Lab && self.ch.len() == 3 && self.level > 0
+    }
+}
+
+/// Pools the Lab channels' counts, level by level, exactly (the channels are counted in `u64`, and a pooled bin
+/// can exceed `u32`), and the same bins fitted to `u32` for plotting.
+pub(crate) fn pool_lab(l: &[u64; 256], a: &[u64; 256], b: &[u64; 256]) -> ([u64; 256], [u32; 256]) {
+    let mut exact = [0u64; 256];
+    for (dst, ((l, a), b)) in exact.iter_mut().zip(l.iter().zip(a).zip(b)) {
+        *dst = l.saturating_add(*a).saturating_add(*b);
+    }
+    (exact, fit_u32(&exact))
+}
+
+/// `bins` as `u32`s, each saturating at `u32::MAX` (the channel histograms the tone editors read).
+fn saturate_u32(bins: &[u64; 256]) -> [u32; 256] {
+    bins.map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+}
+
+/// `bins` as `u32`s: unchanged when the largest fits, else every bin scaled by the factor that brings the
+/// largest to `u32::MAX`, keeping the bins' proportions.
+fn fit_u32(bins: &[u64; 256]) -> [u32; 256] {
+    let max = bins.iter().copied().max().unwrap_or(0);
+    let limit = u64::from(u32::MAX);
+    bins.map(|v| if max <= limit { v as u32 } else { (u128::from(v) * u128::from(limit) / u128::from(max)) as u32 })
 }
 
 impl std::ops::Index<usize> for Histograms {
@@ -178,8 +227,18 @@ pub fn compute_histograms(doc: &Document, source: HistSource, space: ToneSpace, 
 /// [`compute_histograms`] at cache level `max_level` or below (Preferences › Performance › Cache
 /// Levels; 1 counts every pixel, the Histogram panel's Uncached Refresh).
 pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32) -> Histograms {
+    compute_histograms_at_with(doc, source, space, scope, max_level, true)
+}
+
+fn compute_histograms_raw(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope) -> Histograms {
+    compute_histograms_at_with(doc, source, space, scope, MAX_CACHE_LEVEL, false)
+}
+
+fn compute_histograms_at_with(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, srgb_f32: bool) -> Histograms {
     let (mut level, mut pixels) = (0, 0u64);
     let mut lum = [0u32; 256];
+    let mut lab_composite = [0u64; 256];
+    let mut lab_composite_plot = [0u32; 256];
     let mut h = vec![
         [0u32; 256];
         match space {
@@ -234,16 +293,21 @@ pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpac
             }
         }
         HistSource::BelowLayer(_) | HistSource::Layer(_) | HistSource::UpTo(_) => {
-            // Luminosity rides along as one more histogram after the space's channels.
-            h.push([0; 256]);
-            level = composite_bins(doc, source, space, scope, max_level, &mut h, &mut pixels);
-            if let Some(l) = h.pop() {
-                lum = l;
+            // Counted in u64, so a channel bin past u32 still pools exactly. Luminosity rides along as one more
+            // histogram after the space's channels.
+            let mut wide = vec![[0u64; 256]; h.len() + 1];
+            (level, pixels) = composite_bins(doc, source, space, scope, max_level, srgb_f32, &mut wide);
+            if let Some(l) = wide.pop() {
+                lum = saturate_u32(&l);
             }
+            if space == ToneSpace::Lab && wide.len() == 3 {
+                (lab_composite, lab_composite_plot) = pool_lab(&wide[0], &wide[1], &wide[2]);
+            }
+            h = wide.iter().map(saturate_u32).collect();
         }
     }
     let sel_tag = if scope == HistScope::Selection { selection_key(doc) } else { 0 };
-    Histograms { tag: tag(source, space, scope, sel_tag), ch: h, lum, level, pixel_count: pixels }
+    Histograms { tag: tag(source, space, scope, sel_tag), space, ch: h, lum, lab_composite, lab_composite_plot, level, pixel_count: pixels }
 }
 
 /// The largest document counted pixel by pixel at the automatic cache level. The web build counts
@@ -272,8 +336,8 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 
 /// Bins of the composited image below (`BelowLayer`), up to (`UpTo`) or of one layer alone
 /// (`Layer`), in `space`, then luminosity in the last of `h`, counting the whole input or only
-/// the selected pixels per `scope`; `pixels` counts every pixel the count kept, transparent ones
-/// included. Returns the cache level counted (see [`cache_level`]): 1 when every document pixel
+/// the selected pixels per `scope`. Only Selected Layer excludes transparent pixels from the
+/// total. Returns the cache level counted (see [`cache_level`]): 1 when every document pixel
 /// was counted, higher when a downsampled proxy stood in (like Photoshop's histogram cache
 /// levels). A masked count samples the mask in document space and stays exact (level 1).
 ///
@@ -283,7 +347,9 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 /// composited in bands and counted exactly, which costs what the thumbnail did (it reduced the
 /// same full composite). Larger ones count a nearest-neighbour proxy composite of about the old
 /// thumbnail's work: it only holds values the layers have.
-fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, h: &mut [[u32; 256]], pixels: &mut u64) -> u32 {
+fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, srgb_f32: bool, h: &mut [[u64; 256]]) -> (u32, u64) {
+    let mut pixels = 0u64;
+    let encode_srgb = srgb_f32 && encodes_srgb(doc);
     let mut d = doc.clone();
     match source {
         HistSource::BelowLayer(hide) => {
@@ -315,8 +381,9 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         _ => d.bounds(),
     };
     if region.is_empty() {
-        return level;
+        return (level, pixels);
     }
+    let visible_only = matches!((source, scope), (HistSource::Layer(_), HistScope::Selection));
     let _ = photocraft_compose::render_bands(&d, region, 0, |band| -> Result<(), ()> {
         // Selection coverage per band pixel (≥ ½ counts), sampled from the mask in document
         // coordinates: each band pixel is one document pixel at `rect` + index (a masked
@@ -329,9 +396,9 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         let (part, n) = {
             use rayon::prelude::*;
             let count = |px: &[[f32; 4]], mask: Option<&[bool]>| {
-                let mut part = vec![[0u32; 256]; h.len()];
+                let mut part = vec![[0u64; 256]; h.len()];
                 let mut n = 0u64;
-                count_pixels(px, mask, space, &mut part, &mut n);
+                count_pixels(px, mask, space, encode_srgb, visible_only, &mut part, &mut n);
                 (part, n)
             };
             match sel_pass.as_deref() {
@@ -340,18 +407,18 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
                     .par_chunks(64 * 1024)
                     .zip(mask.par_chunks(64 * 1024))
                     .map(|(px, m)| count(px, Some(m)))
-                    .reduce(|| (vec![[0u32; 256]; h.len()], 0), add_bins),
-                None => band.px.par_chunks(64 * 1024).map(|px| count(px, None)).reduce(|| (vec![[0u32; 256]; h.len()], 0), add_bins),
+                    .reduce(|| (vec![[0u64; 256]; h.len()], 0), add_bins),
+                None => band.px.par_chunks(64 * 1024).map(|px| count(px, None)).reduce(|| (vec![[0u64; 256]; h.len()], 0), add_bins),
             }
         };
         #[cfg(target_arch = "wasm32")]
         let (part, n) = {
-            let mut part = vec![[0u32; 256]; h.len()];
+            let mut part = vec![[0u64; 256]; h.len()];
             let mut n = 0u64;
-            count_pixels(&band.px, sel_pass.as_deref(), space, &mut part, &mut n);
+            count_pixels(&band.px, sel_pass.as_deref(), space, encode_srgb, visible_only, &mut part, &mut n);
             (part, n)
         };
-        *pixels = pixels.saturating_add(n);
+        pixels = pixels.saturating_add(n);
         for (dst, src) in h.iter_mut().zip(&part) {
             for (a, b) in dst.iter_mut().zip(src) {
                 *a = a.saturating_add(*b);
@@ -359,13 +426,24 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         }
         Ok(())
     });
-    level
+    (level, pixels)
 }
 
-/// Bin- and pixel-wise sum of two partial counts (saturating: a hostile canvas can exceed
-/// `u32`).
+/// Whether the Histogram panel counts `doc` as sRGB-encoded levels: a 32-bit RGB document, whose composite is linear.
+pub(crate) fn encodes_srgb(doc: &Document) -> bool {
+    doc.depth == photocraft_color::SampleType::F32 && doc.mode == photocraft_color::ColorMode::Rgb
+}
+
+/// A 32-bit RGB composite channel `v` as the Histogram panel counts it: clamped to 0..1 (NaN reads 0) and
+/// sRGB-encoded. The Color Sampler markers use it too, so a marker sits on its histogram bin.
+pub(crate) fn srgb_level(v: f32) -> f32 {
+    photocraft_color::convert::linear_to_srgb(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) })
+}
+
+/// Bin- and pixel-wise sum of two partial counts (`u64`: a canvas of billions of pixels can put more than
+/// `u32` in one bin).
 #[cfg(not(target_arch = "wasm32"))]
-fn add_bins(mut a: (Vec<[u32; 256]>, u64), b: (Vec<[u32; 256]>, u64)) -> (Vec<[u32; 256]>, u64) {
+fn add_bins(mut a: (Vec<[u64; 256]>, u64), b: (Vec<[u64; 256]>, u64)) -> (Vec<[u64; 256]>, u64) {
     for (dst, src) in a.0.iter_mut().zip(&b.0) {
         for (x, y) in dst.iter_mut().zip(src) {
             *x = x.saturating_add(*y);
@@ -381,9 +459,9 @@ pub const LUMINOSITY: [f32; 3] = [0.30, 0.59, 0.11];
 /// Counts straight-alpha composite pixels into `h` (one histogram per channel of `space`, then
 /// luminosity when `h` has room for it); transparent pixels stay out of the bins. `sel`, when
 /// given, keeps only the pixels whose mask coverage is ≥ ½ (the Histogram panel's
-/// [`HistScope::Selection`]); `n` counts every kept pixel — the transparent ones too, which is
-/// what the panel's Pixels statistic reports.
-fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, h: &mut [[u32; 256]], n: &mut u64) {
+/// [`HistScope::Selection`]). Only the total depends on `visible_only`, never the bins.
+fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, encode_srgb: bool, visible_only: bool, h: &mut [[u64; 256]], n: &mut u64) {
+    let encode = |v: f32| if encode_srgb { srgb_level(v) } else { v.clamp(0.0, 1.0) };
     let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
     let lum_at = match space {
         ToneSpace::Rgb => 4,
@@ -399,30 +477,32 @@ fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, h: &mut
         if sel.is_some_and(|s| !s.get(i).copied().unwrap_or(true)) {
             continue;
         }
-        *n = n.saturating_add(1);
+        if !visible_only || p[3] > 0.0 {
+            *n = n.saturating_add(1);
+        }
         // Skips NaN alpha too.
         if p[3].is_nan() || p[3] <= 0.0 {
             continue;
         }
-        let rgb = [p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0));
+        let rgb = [p[0], p[1], p[2]].map(encode);
         add(lum_at, bin(rgb.iter().zip(LUMINOSITY).map(|(v, w)| v * w).sum()));
         match space {
             ToneSpace::Rgb => {
-                let q = [p[0], p[1], p[2]].map(bin);
+                let q = rgb.map(bin);
                 for (c, v) in q.iter().enumerate() {
                     add(c + 1, *v);
                 }
                 add(0, (q[0] + q[1] + q[2]) / 3);
             }
             ToneSpace::Cmyk => {
-                let ink = photocraft_color::convert::rgb_to_cmyk([p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0)));
+                let ink = photocraft_color::convert::rgb_to_cmyk(rgb);
                 for (c, v) in ink.iter().enumerate() {
                     add(c + 1, bin(1.0 - v));
                 }
                 add(0, bin(1.0 - ink.iter().sum::<f32>() / 4.0));
             }
             ToneSpace::Lab => {
-                let l = photocraft_color::convert::srgb_to_lab([p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0)));
+                let l = photocraft_color::convert::srgb_to_lab(rgb);
                 add(0, bin(l[0] / 100.0));
                 add(1, bin((l[1] + 128.0) / 255.0));
                 add(2, bin((l[2] + 128.0) / 255.0));
@@ -493,7 +573,7 @@ pub(crate) fn histograms_with_scope(app: &mut PhotocraftApp, source: HistSource,
     let Some(st) = app.session.active() else { return Arc::new(Histograms::default()) };
     let (doc_id, rev) = (st.doc.id, st.revision);
     let t0 = crate::gpu_canvas::now_ms();
-    let h = Arc::new(compute_histograms(&st.doc, source, space, scope));
+    let h = Arc::new(compute_histograms_raw(&st.doc, source, space, scope));
     app.perf.span("histogram", crate::gpu_canvas::now_ms() - t0);
     app.tone_hist = Some((doc_id, source.layer(), rev, h.clone()));
     h
@@ -549,7 +629,7 @@ pub fn input_histograms(app: &mut PhotocraftApp, ctx: &egui::Context, layer: Lay
             let doc = st.doc.clone();
             let count = move || {
                 let t0 = crate::gpu_canvas::now_ms();
-                let h = Arc::new(compute_histograms(&doc, source, space, HistScope::WholeInput));
+                let h = Arc::new(compute_histograms_raw(&doc, source, space, HistScope::WholeInput));
                 let _ = tx.send((h, crate::gpu_canvas::now_ms() - t0));
             };
             std::thread::Builder::new().name("tone-histogram".into()).spawn(count).ok()?;
@@ -586,6 +666,10 @@ pub fn keep_after_commit(app: &mut PhotocraftApp, layer: LayerId, before: Option
         }
     }
 }
+
+#[cfg(test)]
+#[path = "panels/histogram_layer_pixels_tests.rs"]
+mod histogram_layer_pixels_tests;
 
 #[cfg(test)]
 mod tests {

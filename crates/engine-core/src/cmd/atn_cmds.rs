@@ -48,12 +48,14 @@ mod steps_direct_adjustments;
 mod steps_distort;
 mod steps_doc;
 mod steps_droplet;
+mod steps_flame;
 mod steps_frame_section;
 mod steps_gallery;
 mod steps_gradient;
 mod steps_image;
 mod steps_layer;
 mod steps_layer_style;
+mod steps_lens_blur;
 mod steps_lookup;
 mod steps_make;
 mod steps_measurement;
@@ -62,8 +64,12 @@ mod steps_path;
 mod steps_perspective_crop;
 mod steps_perspective_warp;
 mod steps_type_path;
+mod steps_work_path;
+#[cfg(test)]
+mod steps_work_path_tests;
 
 mod steps_other;
+mod steps_reduce_noise;
 mod steps_render;
 mod steps_selection;
 mod steps_shape_blur;
@@ -94,7 +100,10 @@ pub(crate) use steps_content_aware::caf_remembered;
 pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
 #[cfg(test)]
 use steps_doc::crop_from;
-pub use steps_doc::{bitmap_seed_unsupported, paste_keeps_position};
+pub use steps_doc::{bitmap_seed_unsupported, bits32_flatten_unsupported, paste_keeps_position};
+/// The key an imported Flame step keeps its recorded descriptor under: the settings editor hides it (`__`) and its
+/// answer must keep it, or the edited step could no longer be saved back as the recorded event (#30317).
+pub use steps_flame::SOURCE as FLAME_SOURCE;
 pub(crate) use steps_gallery::RECORDED_EVENT;
 #[cfg(test)]
 use steps_image::{apply_image_from, transform_to};
@@ -220,6 +229,9 @@ mod caf_action_values_tests;
 mod layer_props_tests;
 
 #[cfg(test)]
+mod lens_blur_step_tests;
+
+#[cfg(test)]
 mod layer_effects_set_tests;
 
 #[cfg(test)]
@@ -244,7 +256,13 @@ mod selection_tests;
 mod select_mask_output_tests;
 
 #[cfg(test)]
+mod reduce_noise_step_tests;
+
+#[cfg(test)]
 mod render_tests;
+
+#[cfg(test)]
+mod radial_blur_centre_tests;
 
 #[cfg(test)]
 mod frame_section_tests;
@@ -285,3 +303,20 @@ mod levels_auto_entry_tests;
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]
 mod canvas_size_default_anchor_tests;
+
+#[cfg(test)]
+mod alpha_channel_steps_tests;
+#[cfg(test)]
+mod color_range_sampled_tests;
+#[cfg(test)]
+mod flame_tests;
+
+#[cfg(test)]
+mod spot_channel_steps_tests;
+
+#[cfg(test)]
+mod focus_area_step_tests;
+#[cfg(test)]
+mod min_max_shape_tests;
+#[cfg(test)]
+mod save_selection_step_tests;

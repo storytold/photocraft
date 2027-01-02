@@ -153,13 +153,13 @@ fn confirming_an_unedited_adjustment_smart_filter_keeps_what_it_renders() {
     let drawn: Vec<f64> = (0..photocraft_doc::adjust::CURVE_MAP_LEN).map(|level| level as f64 * 0.5).collect();
     let jagged: Vec<f64> = (0..photocraft_doc::adjust::CURVE_MAP_LEN).map(|level| if level % 2 == 0 { 40.0 } else { 200.0 }).collect();
     let cases = [
-        ("lab", Lab, "curves", json!({"pencil": true, "smooth": 2, "points": jagged})),
+        ("lab", Lab, "curves", json!({"pencil": true, "smooth": 2, "lightness": jagged})),
         ("rgb", Rgb, "curves", json!({"pencil": true, "smooth": 2, "points": jagged})),
-        ("lab", Lab, "curves", json!({"points": dim})),
-        ("lab", Lab, "curves", json!({"points": [[0, 0], [128.01234, 64.05678], [255, 255]]})),
-        ("lab", Lab, "curves", json!({"points": dim, "a": lift})),
+        ("lab", Lab, "curves", json!({"points": dim, "lightness": dim})),
+        ("lab", Lab, "curves", json!({"lightness": [[0, 0], [128.01234, 64.05678], [255, 255]]})),
+        ("lab", Lab, "curves", json!({"lightness": dim, "a": lift})),
         ("lab", Lab, "curves", json!({"lightness": dim})),
-        ("lab", Lab, "curves", json!({"pencil": true, "points": drawn})),
+        ("lab", Lab, "curves", json!({"pencil": true, "lightness": drawn})),
         ("lab", Lab, "levels", json!({"inBlack": 30, "gamma": 1.5})),
         ("lab", Lab, "levels", json!({"inBlack": 30.01234, "gamma": 1.56789})),
         ("lab", Lab, "levels", json!({"inWhite": 200, "a": {"inBlack": 12}})),
@@ -194,7 +194,7 @@ fn confirming_an_unedited_adjustment_smart_filter_keeps_what_it_renders() {
 fn a_lab_tone_smart_filter_opens_with_its_settings_on_the_lightness_channel() {
     let (mut app, layer) = app(8, "lab");
     let dim = json!([[0.0, 0.0], [128.0, 64.0], [255.0, 255.0]]);
-    app.run("image.adjustments.curves", json!({"points": dim})).unwrap();
+    app.run("image.adjustments.curves", json!({"points": dim, "lightness": dim})).unwrap();
     app.run("image.adjustments.levels", json!({"inBlack": 30})).unwrap();
     let sm = smart(&app, layer).clone();
     let ctx = egui::Context::default();
@@ -415,9 +415,18 @@ fn rabbit_whole_image_curves_alias_survives_reopening() {
     for mode in ["rgb", "lab", "cmyk"] {
         for depth in [8, 16, 32] {
             for recorded in [
-                json!({"gray":[[0,255],[255,0]]}),
-                json!({"gray":(0..256).map(|i|255-i).collect::<Vec<_>>(),"pencil":true,"smooth":2}),
-                json!({"gray":"ignored","points":[[0,255],[255,0]]}),
+                if mode == "lab" { json!({"gray":[[0,255],[255,0]],"lightness":[[0,255],[255,0]]}) } else { json!({"gray":[[0,255],[255,0]]}) },
+                if mode == "lab" {
+                    let inv: Vec<_> = (0..256).map(|i| 255 - i).collect();
+                    json!({"gray":inv,"lightness":inv,"pencil":true,"smooth":2})
+                } else {
+                    json!({"gray":(0..256).map(|i|255-i).collect::<Vec<_>>(),"pencil":true,"smooth":2})
+                },
+                if mode == "lab" {
+                    json!({"gray":"ignored","points":[[0,255],[255,0]],"lightness":[[0,255],[255,0]]})
+                } else {
+                    json!({"gray":"ignored","points":[[0,255],[255,0]]})
+                },
             ] {
                 let (mut app, layer) = app(depth, mode);
                 app.run("image.adjustments.curves", recorded.clone()).unwrap();
@@ -483,7 +492,8 @@ fn rabbit_invalid_whole_curves_alias_does_not_turn_neutral() {
     for mode in ["rgb", "lab", "cmyk"] {
         for bad in [json!({"gray":"bad"}), json!({"gray":[[0,0]]}), json!({"gray":[0,1,2],"pencil":true})] {
             let (mut app, layer) = app(8, mode);
-            app.run("image.adjustments.curves", json!({"points":[[0,255],[255,0]]})).unwrap();
+            let baseline = if mode == "lab" { json!({"lightness":[[0,255],[255,0]]}) } else { json!({"points":[[0,255],[255,0]]}) };
+            app.run("image.adjustments.curves", baseline).unwrap();
             let before = app.session.active().unwrap().doc.clone();
             let target = crate::smart_filter_dialog::target(&app, layer, 2).unwrap();
             assert!(crate::adjust_dialog::open_smart_filter(&mut app, "image.adjustments.curves", &bad, target).is_some());
@@ -658,6 +668,38 @@ fn a_color_lookup_smart_filter_with_its_data_cleared_uses_the_chosen_lut() {
     let params = &sm.smart_filters[0].params;
     assert!(params.get("data").is_none(), "the removed data is not stored: {params}");
     assert_eq!(params.get("lut"), Some(&json!("warm")));
+}
+
+/// Auto Color Correction Options' OK over a Levels Smart Filter whose document left the front (#25743): the dialog
+/// shows no rows then, and the answer must not write rows into it from the histograms it kept.
+#[test]
+fn auto_options_answered_over_a_stale_levels_filter_are_refused() {
+    use crate::adjust_editors::AdjustValue;
+    let (mut app, id) = adjustment_filter("rgb", "image.adjustments.levels", json!({"gamma": 2}));
+    app.run("file.new", json!({"width": 32, "height": 24, "mode": "rgb"})).unwrap();
+    assert!(app.session.set_active(0));
+    let mut h = edit_first_filter(app, id);
+    let gammas = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let open = crate::adjust_dialog::open_value(h.state()).expect("the Levels dialog is open");
+        let AdjustValue::Levels { levels } = &crate::adjust_dialog::hosted(h.state(), open.id).expect("hosted").value().value else { panic!("a Levels value") };
+        levels.iter().map(|row| row.gamma).collect::<Vec<_>>()
+    };
+    let before = gammas(&h);
+    assert!(before.contains(&2.0), "the filter's gamma is shown: {before:?}");
+    let options = h.get_by_role_and_label(egui::accesskit::Role::Button, "Options…").rect().center();
+    click(&mut h, options);
+    h.run_steps(2);
+    let child = h.state().framework.dialogs.stack().top().expect("the options dialog is on top");
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, child, "algorithm", json!("monochromatic")).expect("an algorithm that runs here");
+    h.run_steps(2);
+    // The other document takes the front, then the options dialog is confirmed.
+    assert!(h.state_mut().session.set_active(1));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(gammas(&h), before, "the rows the dialog no longer shows stay as they were");
+    assert!(h.state().ui.status_error, "the refusal is reported");
+    assert!(h.state().ui.status.contains("missing or unavailable"), "{}", h.state().ui.status);
 }
 
 /// #31333: on a smart object in a group with Lock All the filter's editor doesn't open and the user is told why; unlocked it opens.

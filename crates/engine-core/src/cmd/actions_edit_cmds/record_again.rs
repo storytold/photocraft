@@ -1,7 +1,7 @@
 //! Record Again executes the selected command before replacing its stored settings.
 use super::{Result, Session, Value, bad, index, json, not_playing};
 use crate::actions_cmds::ActionsExt;
-use crate::actions_cmds::{ActionStep, forget_attached_indices, list_error};
+use crate::actions_cmds::{ActionStep, forget_attached_indices, list_error, round_legacy_oil_paint_angle};
 
 const COMMAND: &str = "actions.recordAgain";
 
@@ -35,6 +35,8 @@ pub fn target(s: &Session, p: &Value) -> Result<RecordAgainTarget> {
         return Err(bad(COMMAND, "the selected step has no editable engine command"));
     }
     forget_attached_indices(&command, &mut params);
+    // The stored values seed the editor, which takes what playing the step would run.
+    round_legacy_oil_paint_angle(&command, &mut params);
     Ok(RecordAgainTarget { action, step, command, params })
 }
 
@@ -43,8 +45,11 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let selected = target(s, p)?;
     let mut params = p.get("params").filter(|p| p.is_object()).cloned().ok_or_else(|| bad(COMMAND, "supply the step's new settings in `params`"))?;
     forget_attached_indices(&selected.command, &mut params);
-    // The step holds the size it runs with, also when the call gives none (#27720).
-    crate::filters_ext::supply_cell_size(s, &selected.command, &mut params);
+    // The new settings number the channel slots the way the step they replace does.
+    crate::channel_cmds::keep_slot_numbering(&selected.command, &selected.params, &mut params);
+    // The step holds the remembered values it runs with, also when the call leaves them out (#27720, #32465, #29822,
+    // #31661, #32176, #30880), so playing it later runs the same.
+    crate::filters_ext::supply_last_values(s, &selected.command, &mut params);
     let original =
         s.actions().list.action(selected.action).and_then(|a| a.steps.get(selected.step)).cloned().ok_or_else(|| bad(COMMAND, "step is out of range"))?;
     let revision = s.actions().list.revision();

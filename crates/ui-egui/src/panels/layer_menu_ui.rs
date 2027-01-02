@@ -120,7 +120,7 @@ pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool
 /// The short menu of layer `id` (Preferences › Interface › Show Simplified Right Click And Flyout Menus, #25952), for
 /// its row and the panel menu; `None` where the full menus show: with the option off (`on` false), and for what was not measured,
 /// which is every layer but a pixel layer without a mask, a style or links to other layers.
-pub(crate) fn simplified_entries(on: bool, doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> Option<Vec<Entry>> {
+pub(crate) fn simplified_entries(on: bool, doc: &photocraft_doc::Document, id: photocraft_doc::LayerId, transparent_index: bool) -> Option<Vec<Entry>> {
     let l = doc.layer(id).filter(|_| on)?;
     let plain = matches!(l.content, LayerContent::Raster(_))
         && !keeps_today_common_menu(l)
@@ -128,7 +128,7 @@ pub(crate) fn simplified_entries(on: bool, doc: &photocraft_doc::Document, id: p
         && l.vector_mask.is_none()
         && l.effects.items.is_empty()
         && l.link_group.is_none();
-    let short = short_background_menu(doc.mode, menu_background(doc, id), false, false);
+    let short = short_background_menu(doc.mode, menu_background(doc, id, transparent_index), false, false);
     if !plain || short || doc.is_background(id) {
         return None;
     }
@@ -304,9 +304,11 @@ pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bo
 }
 
 /// Whether `id` counts as a Background for the menus: the transparent Indexed document's Index layer has the
-/// Background's traits (#20026) but the Index layer's short menus (#20029), so it does not.
-pub(crate) fn menu_background(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> bool {
-    doc.is_background(id) && !(doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()))
+/// Background's traits (#20026) but the Index layer's short menus (#20029), so it does not. `transparent_index` is
+/// the document's `is_transparent_index`, which the caller reads from `DocQueries::transparent_index` (once per
+/// document revision) because the menus are built on every frame.
+pub(crate) fn menu_background(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId, transparent_index: bool) -> bool {
+    doc.is_background(id) && !transparent_index
 }
 
 /// Frame, artboard and video rows were not measured for the common entries (#18483); they keep today's menu.
@@ -490,8 +492,9 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
 
 /// The layer style menu of a layer's `fx` badge and its effect rows ("Effects" or one effect) (#2846, #18488), in
 /// Photoshop's order. It acts on that layer, like Layer ▸ Layer Style; `effects_on` says which way the first entry
-/// turns the layer's effects.
-pub fn effects_entries(effects_on: bool) -> Vec<Entry> {
+/// turns the layer's effects. `all_hidden` is the document's [`photocraft_doc::Document::effects_hidden`]: Hide All Effects reads, and
+/// runs, Show All Effects.
+pub fn effects_entries(effects_on: bool, all_hidden: bool) -> Vec<Entry> {
     let toggle = if effects_on { tl!("Disable Layer Effects") } else { tl!("Enable Layer Effects") };
     vec![
         Some((toggle, EFFECTS_TOGGLE)),
@@ -515,7 +518,11 @@ pub fn effects_entries(effects_on: bool) -> Vec<Entry> {
         None,
         Some((tl!("Global Light…"), "layer.layerStyle.globalLight")),
         Some((tl!("Create Layer"), "layer.layerStyle.createLayer")),
-        Some((tl!("Hide All Effects"), "layer.layerStyle.hideAllEffects")),
+        if all_hidden {
+            Some((tl!("Show All Effects"), "layer.layerStyle.showAllEffects"))
+        } else {
+            Some((tl!("Hide All Effects"), "layer.layerStyle.hideAllEffects"))
+        },
         Some((tl!("Scale Effects…"), "layer.layerStyle.scaleEffects")),
     ]
 }

@@ -10,7 +10,7 @@ use photocraft_algo::selection as sel;
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject, SmartSource};
 use photocraft_geom::Rect;
-use photocraft_raster::{from_rgba_into, to_rgba};
+use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, color_param, layer_param};
@@ -124,18 +124,35 @@ pub fn step_key(s: &Session, what: &str) -> String {
 /// Quick Mask or the layer mask (`Session::execute` fills that in from the Channels panel), that
 /// grayscale surface is rewritten instead, as the core filters do (#935). With `whole` the whole
 /// canvas is rewritten: `f` still gets the selection coverage, and every pixel takes its result
-/// in full.
-fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl FnOnce(Rect, &mut [[f32; 4]], &[f32])) -> Result<Value> {
-    let id = layer_param(s, p)?;
-    let channel = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
+/// in full. `stored` runs first, with the same coverage and the selection to mix its result by: when
+/// it changes the surface's own channels itself and returns true, `f` does not run.
+fn map_pixels_in(
+    s: &mut Session,
+    label: &str,
+    p: &Value,
+    whole: bool,
+    stored: impl FnOnce(&mut Surface, Rect, &[f32], Option<&Surface>) -> bool,
+    f: impl FnOnce(Rect, &mut [[f32; 4]], &[f32]),
+) -> Result<Value> {
+    let target = crate::channel_cmds::target_of(p);
+    // An ink is a document channel, even when the empty Background is deselected.
+    let id = if matches!(target, crate::channel_cmds::Target::Alpha(_))
+        && p.get("layer").is_none_or(Value::is_null)
+        && s.active().is_some_and(|d| d.doc.is_multichannel_inks_only() && d.doc.depth == photocraft_color::SampleType::U8)
+    {
+        None
+    } else {
+        Some(layer_param(s, p)?)
+    };
     s.edit(label, |doc, _| {
         let canvas = doc.bounds();
         let selection = doc.selection.clone();
         let area = if whole { canvas } else { selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas)) };
-        let (surf, lock_alpha) = if channel {
-            let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(id), p)? else { return Ok(()) };
+        let (surf, lock_alpha) = if target != crate::channel_cmds::Target::Pixels {
+            let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, p)? else { return Ok(()) };
             (surf, false)
         } else {
+            let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
             let locks = doc.effective_locks(id);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             if locks.pixels || locks.all {
@@ -146,15 +163,20 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
         if area.is_empty() {
             return Ok(());
         }
+        let w = area.width() as usize;
+        let count = w * area.height() as usize;
+        let cover: Vec<f32> = match &selection {
+            Some(m) => (0..count).map(|i| m.sample_channel(area.x0 + (i % w) as i32, area.y0 + (i / w) as i32, 0)).collect(),
+            None => vec![1.0; count],
+        };
+        if stored(surf, area, &cover, selection.as_ref().filter(|_| !whole)) {
+            surf.prune();
+            return Ok(());
+        }
         let fmt = surf.format();
         let n = fmt.channels();
         let mut raw = surf.read_region(area);
         let orig: Vec<[f32; 4]> = raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)).collect();
-        let w = area.width() as usize;
-        let cover: Vec<f32> = match &selection {
-            Some(m) => (0..orig.len()).map(|i| m.sample_channel(area.x0 + (i % w) as i32, area.y0 + (i / w) as i32, 0)).collect(),
-            None => vec![1.0; orig.len()],
-        };
         let mut px = orig.clone();
         f(area, &mut px, &cover);
         let mut enc = [0.0f32; 8];
@@ -337,7 +359,8 @@ pub fn equalize_needs_selected_area_only(s: &Session, p: &Value) -> Result<bool>
 }
 
 /// Histogram equalization, like Photoshop's: one CDF over the R, G and B values of
-/// the selected pixels, applied to every channel. With a selection, `selectedAreaOnly: false`
+/// the selected pixels, applied to every channel. An 8-bit CMYK or Lab layer goes by its own
+/// channels ([`equalize_stored`]). With a selection, `selectedAreaOnly: false`
 /// applies the selection's mapping to the layer within the canvas (Photoshop's Equalize Entire
 /// Image Based On Selected Area).
 fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
@@ -357,53 +380,93 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::adjust_cmds::adjust_as_smart_filter(s, "equalize", "Equalize", p)? {
         return Ok(Value::Null);
     }
-    let depth = s.active().ok_or(EngineError::NoDocument)?.doc.depth;
-    map_pixels_in(s, "Equalize", p, whole, |_, px, cover| equalize_pixels(px, cover, depth))
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let (depth, channels) = (doc.depth, crate::channel_cmds::color_count(doc));
+    // One targeted ink or Lab channel was not measured: it keeps its share of the RGB result. All of them together are the
+    // composite, as in the Channels panel.
+    let composite = crate::color_channels::target(s, p)?.is_none_or(|targeted| targeted.len() == channels);
+    let stored = |surf: &mut Surface, area: Rect, cover: &[f32], mix: Option<&Surface>| composite && equalize_stored(surf, area, cover, mix);
+    map_pixels_in(s, "Equalize", p, whole, stored, |_, px, cover| equalize_pixels(px, cover, depth))
+}
+
+/// How many stored channels [`equalize_stored`] equalizes in a surface of this format: four inks or the lightness, and only at
+/// 8 bits, the depth the reference values were measured at (#30383). `None` for any other format, which keeps the RGB result.
+pub(crate) fn equalized_stored_channels(fmt: &photocraft_color::PixelFormat) -> Option<usize> {
+    use photocraft_color::ColorMode;
+    match (fmt.mode, fmt.sample) {
+        (ColorMode::Cmyk, SampleType::U8) => Some(4),
+        (ColorMode::Lab, SampleType::U8) => Some(1),
+        _ => None,
+    }
+}
+
+/// [`equalize`] on the stored channels of `area` in an 8-bit CMYK or Lab surface, with no trip through RGB (#30383): the four
+/// inks share one table, and in Lab only the lightness changes. `cover` weighs the pixels in the histogram, `mix` mixes the
+/// result with the pixels before. `false`, with nothing changed, for any other colour model or depth (16 and 32 bits were
+/// not measured and keep the RGB result).
+pub(crate) fn equalize_stored(surf: &mut Surface, area: Rect, cover: &[f32], mix: Option<&Surface>) -> bool {
+    use photocraft_color::ColorMode;
+    let fmt = surf.format();
+    let Some(equalized) = equalized_stored_channels(&fmt) else { return false };
+    // CMYK stores ink; the table goes from dark to light.
+    let tone = |v: f32| if fmt.mode == ColorMode::Cmyk { 1.0 - v } else { v };
+    let raw = surf.read_region(area);
+    let counted = raw.chunks_exact(fmt.channels()).zip(cover).filter(|(px, k)| **k > 0.0 && (!fmt.alpha || px.last().is_some_and(|a| *a > 0.0)));
+    let Some(table) = equalize_table(counted.flat_map(|(px, _)| px.iter().take(equalized)).map(|v| tone(*v)), fmt.sample) else { return true };
+    let out = crate::pixels::adjusted_channels(surf, area, mix, |channels| {
+        for v in channels.iter_mut().take(equalized) {
+            *v = tone(table[level(tone(*v))]);
+        }
+    });
+    surf.write_region(area, &out);
+    true
 }
 
 /// [`equalize`] on straight RGBA pixels with a coverage weight each (also run as a smart filter),
 /// in a document of bit depth `depth`.
 pub(crate) fn equalize_pixels(px: &mut [[f32; 4]], cover: &[f32], depth: photocraft_color::SampleType) {
-    {
-        let mut hist = [0f64; 256];
-        for (p, &k) in px.iter().zip(cover) {
-            if k > 0.0 && p[3] > 0.0 {
-                for &v in &p[..3] {
-                    hist[(v.clamp(0.0, 1.0) * 255.0).round() as usize] += 1.0;
-                }
-            }
+    let counted = px.iter().zip(cover).filter(|(p, k)| **k > 0.0 && p[3] > 0.0);
+    let Some(table) = equalize_table(counted.flat_map(|(p, _)| &p[..3]).copied(), depth) else { return };
+    for v in px.iter_mut().flat_map(|p| &mut p[..3]) {
+        *v = table[level(*v)];
+    }
+}
+
+/// The histogram bin of a value: 256 of them at every depth (like Photoshop).
+fn level(v: f32) -> usize {
+    (v.clamp(0.0, 1.0) * 255.0).round() as usize
+}
+
+/// What each [`level`] becomes when the histogram of `values` is spread evenly; `None` without values.
+fn equalize_table(values: impl Iterator<Item = f32>, depth: photocraft_color::SampleType) -> Option<[f32; 256]> {
+    let mut hist = [0f64; 256];
+    for v in values {
+        hist[level(v)] += 1.0;
+    }
+    let total: f64 = hist.iter().sum();
+    if total == 0.0 {
+        return None;
+    }
+    let first = hist.iter().copied().find(|v| *v > 0.0).unwrap_or(0.0);
+    let mut lut = [0f32; 256];
+    let mut acc = 0.0;
+    if depth == photocraft_color::SampleType::U8 {
+        let last = hist.iter().rev().copied().find(|v| *v > 0.0).unwrap_or(0.0);
+        // Stretch the distance between the centres of the first and last occupied bins.
+        let span = total - (first + last) / 2.0;
+        for (i, h) in hist.iter().enumerate() {
+            let midpoint = acc + h / 2.0;
+            lut[i] = if span > 0.0 { ((midpoint - first / 2.0) / span).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
+            acc += h;
         }
-        let total: f64 = hist.iter().sum();
-        if total == 0.0 {
-            return;
-        }
-        let first = hist.iter().copied().find(|v| *v > 0.0).unwrap_or(0.0);
-        let mut lut = [0f32; 256];
-        let mut acc = 0.0;
-        if depth == photocraft_color::SampleType::U8 {
-            let last = hist.iter().rev().copied().find(|v| *v > 0.0).unwrap_or(0.0);
-            // Stretch the distance between the centres of the first and last occupied bins.
-            let span = total - (first + last) / 2.0;
-            for (i, h) in hist.iter().enumerate() {
-                let midpoint = acc + h / 2.0;
-                lut[i] = if span > 0.0 { ((midpoint - first / 2.0) / span).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
-                acc += h;
-            }
-        } else {
-            // 16 and 32 bits keep the table that maps each bin by the end of its histogram step.
-            for (i, h) in hist.iter().enumerate() {
-                acc += h;
-                lut[i] = if total > first { ((acc - first) / (total - first)).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
-            }
-        }
-        // Same 256 bins as the histogram, at every depth (like Photoshop).
-        let map = |v: f32| lut[(v.clamp(0.0, 1.0) * 255.0).round() as usize];
-        for p in px.iter_mut() {
-            for v in &mut p[..3] {
-                *v = map(*v);
-            }
+    } else {
+        // 16 and 32 bits keep the table that maps each bin by the end of its histogram step.
+        for (i, h) in hist.iter().enumerate() {
+            acc += h;
+            lut[i] = if total > first { ((acc - first) / (total - first)).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
         }
     }
+    Some(lut)
 }
 
 // ---------- transform presets ----------
@@ -749,6 +812,9 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
             *active = Some(id);
         }
         retarget_layer_refs(doc, old_id, id);
+        // The same layer under a new id (#32202).
+        let first_id = doc.first_ids.get(&old_id).copied().unwrap_or(old_id);
+        doc.first_ids.insert(id, first_id);
         Ok((old_id, id))
     })?;
     retarget_show_only_in_step(s, solo_before, old_id, id);
@@ -903,7 +969,7 @@ pub(crate) fn retarget_show_only_in_step(s: &mut Session, before: Option<(u64, O
     let Some(end) = st.history.row_id(st.history.past_len()) else { return };
     let history = &st.history;
     st.undo_show_only.retain(|kept| kept.end != end && history.row_of(kept.start).is_some() && history.row_of(kept.end).is_some());
-    let shown_before = history.row_of(start).and_then(|row| history.row_doc(row, &st.doc)).and_then(|doc| doc.layer(from).map(|l| l.visible));
+    let shown_before = history.state_doc(start, &st.doc).and_then(|doc| doc.layer(from).map(|l| l.visible));
     let shown = (shown_before, st.doc.layer(to).map(|l| l.visible));
     let after = st.show_only.clone();
     st.undo_show_only.push(crate::doc_state::SoloStep { start, end, before: saved, after, from, to, shown });
@@ -960,10 +1026,44 @@ pub(crate) fn unlock_background(l: &mut Layer) {
     l.locks.position = false;
 }
 
+/// Whether `layer`'s raster surface has any non-opaque pixel within `canvas` (read directly from tiles).
+pub(crate) fn layer_has_clear_pixels(layer: &Layer, canvas: photocraft_geom::Rect) -> bool {
+    let Some(surf) = layer.surface() else { return false };
+    let fmt = surf.format();
+    let Some(alpha_channel) = fmt.channels().checked_sub(1).filter(|_| fmt.alpha) else { return false };
+    if canvas.is_empty() {
+        return false;
+    }
+    let stride = fmt.channels() * fmt.sample.bytes();
+    let is_clear = |px: &[u8]| photocraft_color::read_sample(px, fmt.sample, alpha_channel) < 1.0;
+    let default_clear = surf.default_pixel().last().is_some_and(|&alpha| alpha < 1.0);
+    canvas.tiles().any(|tc| {
+        let tr = tc.rect().intersect(&canvas);
+        match surf.tile(tc) {
+            None => default_clear,
+            Some(tile) => {
+                let bytes = tile.bytes();
+                (tr.y0..tr.y1).any(|y| {
+                    let start = ((y - tc.rect().y0) as usize * photocraft_geom::TILE_SIZE as usize + (tr.x0 - tc.rect().x0) as usize) * stride;
+                    let len = tr.width() as usize * stride;
+                    bytes.get(start..start + len).is_some_and(|row| row.chunks_exact(stride).any(is_clear))
+                })
+            }
+        }
+    })
+}
+
 /// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only
 /// Background trait, so it goes with them (an RGB Background keeps one it was given itself).
-fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
-    doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+/// A Background whose pixels were cleared via Color Table also counts as transparent, while a
+/// fully opaque image with an unused transparent entry stays on the Background path.
+///
+/// The one predicate for the engine, the Eraser and the Layers panel: the Background has the artboard lock
+/// (the conversion sets it) or holds a clear pixel, which reads every pixel of an opaque one.
+pub fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
+    doc.mode == photocraft_color::ColorMode::Indexed
+        && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+        && doc.background().is_some_and(|layer| layer.locks.artboard || layer_has_clear_pixels(layer, doc.bounds()))
 }
 
 /// Before `id` gets a layer mask: the Background can't have one, so it becomes a normal layer
@@ -976,7 +1076,8 @@ pub fn background_to_layer_for_mask(doc: &mut photocraft_doc::Document, id: phot
 /// it into a normal layer ("Layer 0"), as Photoshop does before an edit the Background can't
 /// take (moving, transforming, exposing transparency, a style). Other layers are left alone.
 pub fn background_to_layer(doc: &mut photocraft_doc::Document, id: photocraft_doc::LayerId) {
-    let clear_artboard = is_transparent_index(doc);
+    // The pixel scan only where the Background is the target.
+    let clear_artboard = doc.background().is_some_and(|l| l.id == id) && is_transparent_index(doc);
     if let Some(l) = doc.background_mut().filter(|l| l.id == id) {
         unlock_background(l);
         if clear_artboard {
@@ -1027,6 +1128,7 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
             }
         }
         rec(&mut doc.layers, enabled);
+        doc.effects_hidden = !enabled;
         Ok(())
     })?;
     Ok(Value::Null)
@@ -1166,8 +1268,8 @@ pub fn can_delete_hidden_layers(s: &Session) -> std::result::Result<(), String> 
 
 /// The layers Delete Hidden Layers removes: those whose own eye is off, and those clipped to one of them, which don't
 /// show either (#30499). A visible clipped layer with Lock All on it, around it or inside it stays, and `delete_where`
-/// releases it.
-fn hidden_layers(doc: &Document) -> Vec<LayerId> {
+/// releases it. The menu reads this list to grey Hidden Layers when it would take every top-level layer.
+pub fn hidden_layers(doc: &Document) -> Vec<LayerId> {
     // A hidden layer goes even when locked, so it keeps nothing around it.
     fn holds_lock(l: &Layer) -> bool {
         l.visible && (l.locks.all || l.children().is_some_and(|c| c.iter().any(holds_lock)))
@@ -1283,6 +1385,37 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The layers Hide Layers acts on: the named one, else every selected layer.
+fn hide_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    if crate::layer_multi_cmds::multi(s, p) { Ok(crate::layer_multi_cmds::selected(s)) } else { Ok(vec![layer_param(s, p)?]) }
+}
+
+/// `admit` hook: the Index layer of a transparent Indexed Color document can't be hidden (#26992).
+/// Refused here, before a floating selection drops, so the piece stays floating.
+pub(crate) fn admit_hiding_index_layer(s: &Session, id: &str, p: &Value) -> Result<()> {
+    // Every command passes this hook: leave the ones that cannot hide a layer before the Index layer test,
+    // which reads every pixel of an opaque Background.
+    let hides = match id {
+        "layer.hideLayers" => true,
+        "layer.setProps" => p.get("visible").and_then(Value::as_bool) == Some(false),
+        _ => false,
+    };
+    if !hides {
+        return Ok(());
+    }
+    let Some(doc) = s.active().map(|st| &st.doc) else { return Ok(()) };
+    // A hidden Background or a document without a transparent entry has nothing to refuse.
+    let Some(background) = doc.background().filter(|layer| layer.visible) else { return Ok(()) };
+    if doc.mode != photocraft_color::ColorMode::Indexed || !doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()) {
+        return Ok(());
+    }
+    let targets = if id == "layer.hideLayers" { hide_targets(s, p)? } else { crate::cmd::table::model::layer_menu::prop_targets(s, p)? };
+    if targets.contains(&background.id) && is_transparent_index(doc) {
+        return Err(EngineError::BadParams { cmd: id.into(), msg: "the Index layer cannot be hidden".into() });
+    }
+    Ok(())
+}
+
 fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
     if crate::layer_multi_cmds::multi(s, p) {
         return crate::layer_multi_cmds::set_visible_selected(s, visible);
@@ -1299,7 +1432,9 @@ fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
 /// hidden, as Photoshop's item does (it reads Show Layers then), so ⌘, toggles.
 fn hide_or_show(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let targets = if crate::layer_multi_cmds::multi(s, p) { crate::layer_multi_cmds::selected(s) } else { vec![layer_param(s, p)?] };
+    let targets = hide_targets(s, p)?;
+    // Dispatch asks this before a floating selection drops; a direct call of the command refuses too.
+    admit_hiding_index_layer(s, "layer.hideLayers", p)?;
     let all_hidden = targets.iter().all(|id| st.doc.layer(*id).is_some_and(|l| !l.visible));
     set_visible(s, p, all_hidden)
 }
@@ -1540,12 +1675,112 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
 /// rasterize"), every selected layer the command applies to, in one history step.
 pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) -> Result<Value> {
     let ids = crate::layer_multi_cmds::targets(s, p)?;
+    if only == Some("fill")
+        && let [id] = ids[..]
+        && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))
+    {
+        return rasterize_shape_fill(s, id);
+    }
     if only == Some("smart") {
         // Refused before a step starts: a smart object under Lock All keeps its contents, as in
         // the reference application (#18460). Rasterize > Layer and All Layers were not measured.
         crate::smart_cmds::lock_all(s, &crate::smart_cmds::rasterize_targets(s, p)?)?;
     }
     rasterize_layers(s, ids, only, rasterize_one)
+}
+
+/// Why Rasterize › Fill Content doesn't take the shape layer `l` of `doc` (#30586); `None` when it does. It takes a shape of
+/// one path with a fill and no stroke. Several paths were not measured, and a stroke would be lost. A feather too large for
+/// the shape renderer's blur budget is refused, as the shape is drawn hard-edged and a vector mask would not be. So is a layer with
+/// Transparency Shapes Layer off and one of the special blend modes ([`photocraft_compose::psblend::fill_is_special`]), which
+/// treat the shape's edge alpha as Fill, where a vector mask's coverage is not. With layer effects the
+/// picture must stay too: they follow the pixels, which end at the canvas and can be transparent, and no longer the path
+/// ([`effects_need_the_shape`]).
+pub fn shape_fill_refusal(doc: &Document, l: &Layer) -> Option<&'static str> {
+    let LayerContent::Shape(shape) = &l.content else { return Some("the layer is not a shape layer") };
+    if shape.stroke.as_ref().is_some_and(|stroke| stroke.width > 0.0 && stroke.opacity > 0.0) {
+        Some("the shape has a stroke, which its fill content would not keep: rasterize the shape instead")
+    } else if shape.fill.is_none() {
+        Some("the shape has no fill")
+    } else if shape.path.is_empty() {
+        Some("the shape's path is empty")
+    } else if shape.path.subpaths.len() != 1 || l.vector_mask.is_some() {
+        Some("Fill Content takes a shape of a single path only")
+    } else if !feather_fits(shape, doc.bounds()) {
+        Some("the shape's feather is too large to blur at once: it is drawn hard-edged, and its vector mask would be soft")
+    } else if !l.advanced.transparency_shapes && photocraft_compose::psblend::fill_is_special(l.blend) {
+        Some("with Transparency Shapes Layer off, this blend mode treats the shape's edge as Fill, and its vector mask would blend it differently")
+    } else if effects_need_the_shape(l) {
+        Some("the layer's effects would change: they are laid out over the shape or ignore its outline")
+    } else if photocraft_compose::effects::has_effects(l) && (leaves_canvas(&shape.path, doc.bounds()) || !shape.fill.as_ref().is_some_and(is_opaque)) {
+        Some("the layer's effects would change: the shape reaches past the canvas, or its fill is not opaque")
+    } else {
+        None
+    }
+}
+
+/// Whether the effects of the shape layer `l` depend on its content being the shape: a Gradient Overlay, say, spans the
+/// shape's bounds, and with Transparency Shapes Layer off the effects cover the whole layer, which a vector mask would limit.
+fn effects_need_the_shape(l: &Layer) -> bool {
+    photocraft_compose::effects::spans_frame(l) || photocraft_compose::advanced::shapeless(l)
+}
+
+/// Whether the shape's feather is blurred as it is for a vector mask. The shape renderer keeps a feathered fill's edge hard
+/// when the blur's region on the canvas is over the feather budget, while a vector mask is blurred in blocks and stays soft.
+fn feather_fits(shape: &photocraft_doc::ShapeLayer, canvas: photocraft_geom::Rect) -> bool {
+    let sigma = photocraft_vector::feather::feather_sigma(shape.feather);
+    if sigma <= 0.0 {
+        return true;
+    }
+    let region = photocraft_vector::feather::path_area(&shape.path, sigma).intersect(&canvas);
+    photocraft_vector::fits_feather_budget(region.width() as usize, region.height() as usize)
+}
+
+fn leaves_canvas(path: &photocraft_doc::Path, canvas: photocraft_geom::Rect) -> bool {
+    let (left, top, right, bottom) = (f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1));
+    path.inverted || path.control_bounds().is_some_and(|(x0, y0, x1, y1)| x0 < left || y0 < top || x1 > right || y1 > bottom)
+}
+
+/// Whether `fill` covers what it is drawn on everywhere. A pattern can have holes, so it doesn't count.
+fn is_opaque(fill: &photocraft_doc::Fill) -> bool {
+    match fill {
+        photocraft_doc::Fill::Solid(color) => color.alpha >= 1.0,
+        photocraft_doc::Fill::Gradient { stops, opacity_stops, .. } => {
+            // A gradient without stops draws nothing.
+            !stops.is_empty() && stops.iter().all(|(_, color)| color.alpha >= 1.0) && opacity_stops.iter().all(|(_, opacity)| *opacity >= 1.0)
+        }
+        photocraft_doc::Fill::Pattern { .. } => false,
+    }
+}
+
+/// Rasterize › Fill Content on a shape layer (#30586): its fill as pixels over the whole canvas, and its path as the vector
+/// mask that shows them where the shape was. Layer effects stay live.
+fn rasterize_shape_fill(s: &mut Session, id: LayerId) -> Result<Value> {
+    s.edit(rasterize_label(Some("fill")), |doc, _| {
+        let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        if let Some(reason) = shape_fill_refusal(doc, l) {
+            return Err(EngineError::Other(reason.into()));
+        }
+        let LayerContent::Shape(shape) = &l.content else { return Err(nothing_to_rasterize(Some("fill"), false)) };
+        let canvas = doc.bounds();
+        check_content_area(canvas)?;
+        // With no density the path hides nothing, while the fill is still laid out on it.
+        let bare = photocraft_doc::ShapeLayer { density: 0.0, feather: 0.0, stroke: None, cache: None, psd_raw: None, ..shape.clone() };
+        let pixels = photocraft_compose::shape_paint::render_shape(doc, &bare, doc.pixel_format(), canvas);
+        // Align Edges moves the path a shape is drawn with; a vector mask has no such setting.
+        let path = photocraft_vector::align_edges::aligned_path(shape, photocraft_vector::DEFAULT_TOLERANCE).unwrap_or_else(|| shape.path.clone());
+        let mask = photocraft_doc::VectorMask { density: shape.density, feather: shape.feather, ..photocraft_doc::VectorMask::new(path) };
+        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        l.content = LayerContent::Raster(pixels);
+        l.vector_mask = Some(mask);
+        // It did nothing on the shape, and would now cut the effects off at the path.
+        l.advanced.vector_mask_hides_effects = false;
+        l.fill_cache = None;
+        // They describe a shape layer, and would reopen this one as such.
+        l.psd_blocks.retain(|(k, _)| !crate::vector_cmds::SHAPE_BLOCKS.contains(&k));
+        Ok(())
+    })?;
+    Ok(json!({"layer": id.0, "layers": [id.0]}))
 }
 
 /// The history label of a Rasterize step: the kind it was limited to, or plain "Rasterize".
@@ -2071,5 +2306,16 @@ mod reveal_all_enabled_tests;
 mod paste_style_resolution_tests;
 
 #[cfg(test)]
+#[path = "reveal_all_selection_tests.rs"]
+mod reveal_all_selection_tests;
+
+#[cfg(test)]
+#[path = "reveal_all_fill_tests.rs"]
+mod reveal_all_fill_tests;
+
+#[cfg(test)]
 #[path = "equalize_formula_tests.rs"]
 mod equalize_formula_tests;
+#[cfg(test)]
+#[path = "equalize_native_channels_tests.rs"]
+mod equalize_native_channels_tests;

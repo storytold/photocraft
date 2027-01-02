@@ -57,6 +57,7 @@ impl PhotocraftApp {
             shown_scratch_error: None,
             blocked_scratch_status: None,
             services,
+            printer_discovery: None,
             canvases: HashMap::new(),
             raster_logs: HashMap::new(),
             navigator_textures: HashMap::new(),
@@ -86,6 +87,7 @@ impl PhotocraftApp {
             dock_model: Default::default(),
             preset_art: Default::default(),
             move_preview: None,
+            move_spare: None,
             move_drop: None,
             move_hover: None,
             move_boundary: None,
@@ -107,6 +109,8 @@ impl PhotocraftApp {
             full_screen_bars: false,
             last_pencil_auto_erase: None,
             last_stroke_end: None,
+            layers_since_stroke: None,
+            brush_added_layer: None,
             block_eraser_history: None,
             block_eraser_history_changed: false,
             block_eraser_alt: false,
@@ -174,6 +178,7 @@ impl PhotocraftApp {
             vanishing_settings: Default::default(),
             layer_style_target: None,
             layer_style_loaded: Vec::new(),
+            layer_style_pattern_edits: Default::default(),
             layer_style_opened_name: String::new(),
             select_mask_target: None,
             guide_layout_doc: None,
@@ -188,6 +193,7 @@ impl PhotocraftApp {
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
+            adjust_cpu_job: None,
             live_adjust_preview: None,
             levels_clipping: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -202,6 +208,7 @@ impl PhotocraftApp {
             layer_filter_settled: Default::default(),
             type_layout: None,
             recorded_type_edit: None,
+            type_edit_origin: None,
             type_path_preview: None,
             type_transform_preview: None,
             type_path_damage: None,
@@ -211,6 +218,7 @@ impl PhotocraftApp {
             color_picker_preview: None,
             layer_box: None,
             finished_pens: Vec::new(),
+            interrupted_pens: Vec::new(),
             hover_doc: None,
             commands_run: 0,
             hover_layer: None,
@@ -229,6 +237,7 @@ impl PhotocraftApp {
             os_clip_ours: None,
             os_clip_purged: None,
             os_clip_svg: None,
+            os_clip_svg_unknown: false,
             clip_unmirrored: true,
             os_clip_export: None,
             os_clip_export_source: None,
@@ -243,6 +252,7 @@ impl PhotocraftApp {
             placed_box_memo: None,
             point_box_memo: Default::default(),
             move_mods: Default::default(),
+            selection_inside_handoff: None,
             nudge_bundle: Default::default(),
             style_preview: None,
             text_style_preview: None,
@@ -254,11 +264,15 @@ impl PhotocraftApp {
             raw_reply: None,
             raw_shelf: Vec::new(),
             raw_redevelop: Vec::new(),
+            svg_measures: Vec::new(),
+            svg_waiting: Default::default(),
+            svg_remeasure: Vec::new(),
             raw_save: None,
             wide_angle: None,
             color_picker_live: Vec::new(),
             after_transform_commit: None,
             raw_options_check: None,
+            raw_options_last: None,
             tone_hist: None,
             tone_hist_job: None,
             doc_hist: None,
@@ -339,6 +353,8 @@ impl PhotocraftApp {
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.
         app.framework.move_memories(&mut app.session);
+        // Window › Timeline › Enable Timeline Shortcut Keys: read once here, so the per-frame panel states do not.
+        panels::timeline_ui::restore_shortcut_keys(&mut app);
         // After the saved preferences, which say whether the set was already offered.
         kys_import::offer(&mut app);
         // File › Scripts › Script Events Manager: "Start Application".
@@ -555,6 +571,9 @@ mod apply_data_set_alert_tests;
 
 #[cfg(test)]
 mod apply_data_set_missing_file_tests;
+
+#[cfg(test)]
+mod automation_open_policy_tests;
 
 #[cfg(test)]
 mod exit_hook_tests;

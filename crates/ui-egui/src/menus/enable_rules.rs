@@ -39,12 +39,10 @@ fn is_locked_drawing(id: &str) -> bool {
     matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
 }
 
-/// Filter › Render › Tree… is greyed while a smart object is active (#32299) and anything but its
-/// layer mask is targeted (its pixels, a filter mask, an alpha channel or Quick Mask), the targets
-/// the engine refuses; a targeted layer mask was not measured and keeps today's state. Kept outside
-/// [`locked_layer_blocks`] so `shortcut_dispatch` does not report "the layer is locked".
-fn smart_object_blocks_tree(app: &crate::PhotocraftApp, id: &str) -> bool {
-    if id != "filter.render.tree" || crate::canvas::paint_target(app) == "mask" {
+/// Tree and Picture Frame are greyed on a smart object (#32299, #31617). A targeted layer mask keeps its
+/// previous state. Keep this separate from [`locked_layer_blocks`] so a shortcut does not report a lock.
+fn smart_object_blocks_drawing(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if !matches!(id, "filter.render.tree" | photocraft_engine::render_cmds::PICTURE_FRAME) || crate::canvas::paint_target(app) == "mask" {
         return false;
     }
     let Some(st) = app.session.active() else { return false };
@@ -157,6 +155,9 @@ fn adds_mask_to_background(doc: &Document, background: &Layer, id: &str) -> bool
 /// Commands Photoshop greys while the Background layer is the active layer. [`adds_vector_mask_to_background`] has the
 /// exception for two of the Vector Mask entries.
 fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
+    if id == "layer.maskAllObjects" {
+        return doc.mode != ColorMode::Rgb;
+    }
     if id.starts_with("layer.layerMask.") {
         return !adds_mask_to_background(doc, background, id);
     }
@@ -166,9 +167,12 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
         return true;
     }
     if id.starts_with("layer.layerStyle.") {
-        // Global Light and Hide All Effects are document-wide (the engine greys Global Light when the
+        // Global Light and Hide / Show All Effects are document-wide (the engine greys Global Light when the
         // Background is the only layer, #14681).
-        return !matches!(id, "layer.layerStyle.globalLight" | "layer.layerStyle.hideAllEffects" | "layer.layerStyle.copyLayerStyle");
+        return !matches!(
+            id,
+            "layer.layerStyle.globalLight" | "layer.layerStyle.hideAllEffects" | "layer.layerStyle.showAllEffects" | "layer.layerStyle.copyLayerStyle"
+        );
     }
     // Transforms and Content-Aware Scale need a selection on the Background (they then move the
     // selected pixels).
@@ -188,8 +192,6 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
             | "layer.mergeDown"
             // The Background can't go into a group (#12866, measured on the canvas menu).
             | "layer.new.groupFromLayers"
-            | "layer.lockLayers"
-            | "layer.maskAllObjects"
             | "edit.perspectiveWarp"
     )
 }
@@ -217,7 +219,7 @@ fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bo
 }
 
 /// Commands that only apply to some layer kinds.
-fn kind_blocks(id: &str, l: &Layer) -> bool {
+fn kind_blocks(doc: &Document, id: &str, l: &Layer) -> bool {
     if id.starts_with("layer.vectorMask.") && shape_to_vector_mask_menu(l) {
         return true;
     }
@@ -225,7 +227,8 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
     match id {
         "layer.rasterize.type" | "layer.rasterize.rasterizeType" => !matches!(c, LayerContent::Text(_)),
         "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" => !matches!(c, LayerContent::Shape(_)),
-        "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)),
+        // Also a lone shape layer whose fill the command can take (#30586); `disabled_for_selection` keeps several to fill layers.
+        "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)) && photocraft_engine::extra_cmds::shape_fill_refusal(doc, l).is_some(),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
         // Vector Mask › Enable and Link are greyed with their labels (`items::name_vector_mask_rows`), Delete here (#30654).
         "layer.rasterize.vectorMask" | "layer.vectorMask.delete" => l.vector_mask.is_none(),
@@ -237,7 +240,18 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
                 && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
-        "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
+        // Clear restores blending only on non-group layers. A group's
+        // default Pass Through mode is not a style by itself.
+        "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => {
+            l.effects.items.is_empty()
+                && (l.is_group()
+                    || (l.blend == photocraft_color::BlendMode::Normal
+                        && l.opacity == 1.0
+                        && l.fill_opacity == 1.0
+                        && l.advanced.is_default()
+                        && l.blend_if.is_default()
+                        && l.excluded_channels == 0))
+        }
         // The menu adds a vector mask only where there is none; it never replaces one (#30650).
         "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath" | "layer.vectorMask.add" | "layer.vectorMask.fromPath" => {
             l.vector_mask.is_some()
@@ -287,10 +301,27 @@ fn quick_mask_blocks(doc: &Document, id: &str) -> bool {
             ))
 }
 
+/// A document whose layers are only pixel layers, groups and adjustment layers without a vector mask, layer style,
+/// video or generative data. Layer styles, video and generative layers were not measured, so they keep All Layers
+/// enabled; so do filter layers.
+fn nothing_to_rasterize(doc: &Document) -> bool {
+    doc.walk().iter().all(|(_, _, l)| {
+        matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_))
+            && l.vector_mask.is_none()
+            && l.effects.items.is_empty()
+            && l.video.is_none()
+            && l.generative.is_none()
+    })
+}
+
 /// Is `id` greyed in Photoshop for this document state, regardless of the engine's own check?
 pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     let only_background = doc.layers.len() == 1 && doc.layers.first().is_some_and(|b| crate::doc_props_ui::is_background(doc, b));
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
+        return true;
+    }
+    // Nothing in the document for All Layers to rasterize, in any group, whichever layer is selected (#30595).
+    if id == "layer.rasterize.allLayers" && nothing_to_rasterize(doc) {
         return true;
     }
     // Hiding a lone Background would leave nothing to show (#30569). One that is hidden already can still be shown.
@@ -321,7 +352,7 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if crate::doc_props_ui::is_background(doc, l) && background_blocks(doc, l, id) {
         return true;
     }
-    kind_blocks(id, l)
+    kind_blocks(doc, id, l)
 }
 
 /// How a command that acts on the whole layer selection decides it is available.
@@ -376,7 +407,12 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
     };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
-    let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)));
+    let fills_only = id == "layer.rasterize.fillContent";
+    let can = |l: &Layer| {
+        !disabled_for(doc, Some(l), id)
+            && (!fills_only || matches!(l.content, LayerContent::Fill(_)))
+            && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)))
+    };
     let any = match rule {
         Targets::AllButLowest => layers.skip(1).any(&can),
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
@@ -554,20 +590,71 @@ fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
     targets == [id] && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) == [id]
 }
 
+/// Why [`pin_warp_blocks_edit`] refuses a command (English; shown translated).
+pub(crate) const PIN_WARP_FIRST: &str = "Apply or cancel the pin warp first.";
+
+/// Edits that would compete with an open pin warp for its layer or the canvas (#31220).
+/// Undo and Redo keep following the session's own history.
+pub(crate) fn pin_warp_blocks_edit(app: &crate::PhotocraftApp, id: &str) -> bool {
+    app.distort.puppet.is_some()
+        && (id.starts_with("edit.transform.")
+            || id.starts_with("edit.pasteSpecial.")
+            || matches!(
+                id,
+                "edit.fade"
+                    | "edit.cut"
+                    | "edit.copy"
+                    | "edit.copyMerged"
+                    | "edit.paste"
+                    | "type.pasteTextAttributes"
+                    | "edit.clear"
+                    | "edit.checkSpelling"
+                    | "edit.findAndReplaceText"
+                    | "edit.fill"
+                    | "edit.fillForeground"
+                    | "edit.fillBackground"
+                    | "edit.fillForegroundPreserve"
+                    | "edit.fillBackgroundPreserve"
+                    | "edit.fillHistory"
+                    | "edit.stroke"
+                    | "edit.contentAwareFill"
+                    | "edit.generativeFill"
+                    | "edit.contentAwareScale"
+                    | "edit.puppetWarp"
+                    | "edit.perspectiveWarp"
+                    | "edit.freeTransform"
+                    | "edit.freeTransformCopy"
+            ))
+}
+
 /// Why a menu item that [`disabled`] greys for the layer selection is refused when it is invoked
 /// anyway (a shortcut, the control channel's `ui.menu.invoke`), before any session opens. A
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
 /// commits, cancels or edits that session, opened on one layer, whatever is selected since.
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    // A direct menu invocation must respect the same target as the Flame row before opening its dialog.
+    if id == "filter.render.flame"
+        && let Some(why) = app.session.disabled_reason_with(id, &app.with_mask_target(id, params.clone()))
+    {
+        // Spelled out as a literal, like Tree's below, so the i18n coverage tool lists it for translators.
+        if why == "Flame isn't available on a Smart Object." {
+            return Some(tl!("Flame isn't available on a Smart Object.").into());
+        }
+        return Some(tl!(&why).to_owned());
+    }
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
     }
-    if smart_object_blocks_tree(app, id)
+    if smart_object_blocks_drawing(app, id)
         && params.get("newLayer").and_then(serde_json::Value::as_bool) != Some(true)
         && params.get("layer").is_none_or(serde_json::Value::is_null)
         && params.get("target").and_then(serde_json::Value::as_str) != Some("mask")
     {
-        return Some(tl!("Tree isn't available on a Smart Object.").into());
+        let reason = match id {
+            photocraft_engine::render_cmds::PICTURE_FRAME => tl!("Picture Frame isn't available on a Smart Object."),
+            _ => tl!("Tree isn't available on a Smart Object."),
+        };
+        return Some(reason.into());
     }
     let open = match id {
         "edit.puppetWarp" => app.distort.puppet.is_some(),
@@ -576,6 +663,9 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     };
     if open && params.get("ui").is_some() {
         return None;
+    }
+    if pin_warp_blocks_edit(app, id) {
+        return Some(tl!(PIN_WARP_FIRST).into());
     }
     let st = app.session.active()?;
     // The two fit rows take no params, so a request that passes some is refused as the bare one is (#32389).
@@ -615,12 +705,61 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     })
 }
 
+/// Layer › Delete › Layer over a selection that holds every top-level layer, or Hidden Layers when it would remove every
+/// top-level layer (each hidden, or clipped to a hidden base): no layer would remain, so the reference greys the entry (#30492), also for one group that holds
+/// everything, whose layers Ungroup Layers keeps. The commands keep their own refusal for scripts. Artboards, Quick
+/// Mask, an open transform box and a running type edit were not measured and keep their state.
+pub(crate) fn deletes_every_layer(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if !matches!(id, "layer.delete" | "layer.delete.hiddenLayers") {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    if st.doc.quick_mask.is_some() || st.doc.has_artboards() || app.ui.transform.is_some() || editing_here(app) {
+        return false;
+    }
+    let layers = &st.doc.layers;
+    if id == "layer.delete.hiddenLayers" {
+        // The command's own list: hidden layers and the visible ones clipped to a hidden base.
+        let doomed: std::collections::HashSet<LayerId> = photocraft_engine::extra_cmds::hidden_layers(&st.doc).into_iter().collect();
+        return !layers.is_empty() && layers.iter().all(|l| doomed.contains(&l.id));
+    }
+    let selected: std::collections::HashSet<LayerId> = st.selected_layers().iter().copied().collect();
+    !layers.is_empty() && layers.iter().all(|l| selected.contains(&l.id))
+}
+
 /// Whether the Type tool's editing session is in the active document. A session records the
 /// document it was opened in (none: the active one), so an edit left open in one document does not
 /// grey commands in another.
 pub(crate) fn editing_here(app: &crate::PhotocraftApp) -> bool {
     let active = app.session.active().map(|st| st.doc.id.0);
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
+}
+
+/// Layer › Arrange is greyed while the Background is among the selected layers, whichever is active (#30465). Bring
+/// Forward is also greyed as soon as the top layer of the document is among them, and Send to Back as soon as the lowest
+/// is; Bring to Front and Send Backward only when that layer is the one selected layer, as measured. The end of a group
+/// greys nothing. The ends of a document with artboards were not measured, so they grey nothing.
+fn arrange_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+    let Some(entry) = id.strip_prefix("layer.arrange.") else { return false };
+    let Some(st) = app.session.active() else { return false };
+    let selected = st.selected_layers();
+    let layers = &st.doc.layers;
+    if selected.iter().any(|l| st.doc.is_background(*l)) {
+        return true;
+    }
+    if st.doc.has_artboards() {
+        return false;
+    }
+    let among = |end: Option<&Layer>| end.is_some_and(|l| selected.contains(&l.id));
+    let top = || among(layers.last());
+    let lowest = || among(layers.iter().find(|l| !st.doc.is_background(l.id)));
+    match entry {
+        "bringToFront" => selected.len() == 1 && top(),
+        "bringForward" => top(),
+        "sendBackward" => selected.len() == 1 && lowest(),
+        "sendToBack" => lowest(),
+        _ => false,
+    }
 }
 
 /// The Layer menu rows and submenus the reference application greys while text is being edited (#32918). New, Layer
@@ -681,7 +820,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             return true;
         }
     }
-    if smart_object_blocks_tree(app, id) {
+    if smart_object_blocks_drawing(app, id) {
         return true;
     }
     // Both convert commands remake the layer's text shape, which an open editing session holds the
@@ -712,7 +851,12 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) || path_blocks(app, id) {
+    if several_layers_block(&st.doc, st.selected_layers(), id)
+        || hidden_layer_blocks(app, id)
+        || arrange_blocks(app, id)
+        || path_blocks(app, id)
+        || deletes_every_layer(app, id)
+    {
         return true;
     }
     if vector_mask_menu_blocks(st.selected_layers(), active, id) {
@@ -781,6 +925,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // editable type is among them.
     if transform {
         let targets = photocraft_engine::transform_cmds::selection_targets(st);
+        // A box over the layer leaves a linked Background out, but the layer doesn't warp (#28320). An open box says
+        // itself whether it warps (`transform_tool::is_enabled`): one over the selection outline still does.
+        if id == "edit.transform.warp" && app.ui.transform.is_none() && photocraft_engine::warp_cmds::linked_to_others(&st.doc, &targets) {
+            return true;
+        }
         // Judged on the layers the box moves, linked ones included (#11217): one linked layer
         // selected is a box over its link group, which doesn't warp either.
         let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
@@ -1208,6 +1357,10 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "warp_linked_background_tests.rs"]
+mod warp_linked_background_tests;
+
+#[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
 mod warp_split_enable_tests;
 
@@ -1254,6 +1407,10 @@ mod fill_several_layers_greyed_tests;
 #[cfg(test)]
 #[path = "hidden_layer_edits_greyed_tests.rs"]
 mod hidden_layer_edits_greyed_tests;
+
+#[cfg(test)]
+#[path = "pin_warp_session_greying_tests.rs"]
+mod pin_warp_session_greying_tests;
 
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
@@ -1312,12 +1469,20 @@ mod puppet_background_selection_tests;
 mod transform_position_locked_pixel_layer_tests;
 
 #[cfg(test)]
+#[path = "layer_arrange_enabled_tests.rs"]
+mod layer_arrange_enabled_tests;
+
+#[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
 mod combine_shapes_enabled_states_tests;
 
 #[cfg(test)]
 #[path = "layer_mask_existing_tests.rs"]
 mod layer_mask_existing_tests;
+
+#[cfg(test)]
+#[path = "picture_frame_enable_tests.rs"]
+mod picture_frame_enable_tests;
 
 #[cfg(test)]
 #[path = "tree_smart_object_tests.rs"]
@@ -1332,5 +1497,21 @@ mod layer_mask_background_tests;
 mod layer_mask_locked_multi_tests;
 
 #[cfg(test)]
+#[path = "layer_style_blending_only_tests.rs"]
+mod layer_style_blending_only_tests;
+
+#[cfg(test)]
 #[path = "rename_background_tests.rs"]
 mod rename_background_tests;
+
+#[cfg(test)]
+#[path = "mask_all_objects_state_tests.rs"]
+mod mask_all_objects_state_tests;
+
+#[cfg(test)]
+#[path = "layer_delete_enabled_tests.rs"]
+mod layer_delete_enabled_tests;
+
+#[cfg(test)]
+#[path = "flame_enable_tests.rs"]
+mod flame_enable_tests;

@@ -4,9 +4,10 @@
 //! A comp records every layer's visibility, position and appearance; its three options choose
 //! which of them applying restores (see [`photocraft_doc::comps`]). Comps live in the document,
 //! so every change here is one undoable history step. Commands that act on "the" comp take
-//! `"comp": id | name` and default to the comp applied (or created) last.
+//! `"comp": id | name` and default to the comp with the apply marker: the one applied, created or
+//! duplicated last.
 
-use photocraft_doc::comps::{capture_states, layer_position, next_comp_id};
+use photocraft_doc::comps::{capture_states, comp_matches, layer_position, next_comp_id, records_what, stands_in_for};
 use photocraft_doc::{ColorMode, CompAppearance, CompLayerState, Document, LayerComp, LayerId};
 use photocraft_engine_core::artboard_cmds;
 use serde_json::{Value, json};
@@ -38,7 +39,7 @@ fn export_comps(s: &Session) -> std::result::Result<(), String> {
     has_comps(s)
 }
 
-/// The comp a command acts on: `"comp"` as an id or a name, else the last applied comp.
+/// The comp a command acts on: `"comp"` as an id or a name, else the marked comp, else the first.
 fn comp_param(doc: &Document, p: &Value, cmd: &str) -> Result<u32> {
     match p.get("comp") {
         Some(v @ Value::Number(_)) => {
@@ -125,6 +126,7 @@ fn new_comp(s: &mut Session, p: &Value) -> Result<Value> {
         let comp = LayerComp { id, name, comment, apply_visibility: v, apply_position: pos, apply_appearance: a, states: capture_states(doc) };
         doc.layer_comps.push(comp);
         doc.last_applied_comp = Some(id);
+        doc.layout_comp = None;
         Ok(id)
     })?;
     highlight_applied(s);
@@ -195,15 +197,45 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
             }
             c.states = states;
         }
+        // When no comp the layers came from remains (the document's own state, or a deleted comp),
+        // the marked comp stands for the live layout once it matches it and restores and records all
+        // of it: what has to be tracked is unknown, so a comp that leaves any property out does not.
+        // A source that still exists stays, so a delete of the copy gives the marker back to it, and
+        // an apply lets the marked comp stand in for it only where it records everything the source
+        // does (`matches_last_comp`).
+        if let Some(source) = doc.layout_comp
+            && source_comp(doc, source).is_none()
+        {
+            let now = capture_states(doc);
+            let marked = doc.last_applied_comp.filter(|id| ids.contains(id)).and_then(|id| doc.comp(id));
+            if marked.is_some_and(|c| comp_matches(c, &now) && records_what(c, [true; 3], &now)) {
+                doc.layout_comp = None;
+            }
+        }
         Ok(())
     })?;
     Ok(json!({"updated": ids}))
 }
 
-/// Whether the live layout still matches the properties the last applied comp restores.
+/// Whether the live layout still matches the properties the comp it came from restores. That is
+/// the marked comp, unless a duplicate took the marker without being applied.
 /// Compare only on comp application: ordinary edits must not scan pixel bounds each frame.
 fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
-    let Some(comp) = doc.last_applied_comp.and_then(|id| doc.comp(id)) else { return false };
+    let marked = doc.last_applied_comp.and_then(|id| doc.comp(id));
+    let Some(source) = doc.layout_comp else { return marked.is_some_and(|comp| matches_comp(doc, comp, now)) };
+    // The marked copy may stand in for the comp the layers came from, once it was updated to the
+    // live layout, but only if it records every property the source restores: else a change to one
+    // of those would go unseen.
+    source_comp(doc, source).is_some_and(|src| matches_comp(doc, src, now) || stands_in_for(marked, src, now))
+}
+
+/// The comp `layout_comp` names, unless it is 0 (the document's own state) or no longer exists.
+fn source_comp(doc: &Document, id: u32) -> Option<&LayerComp> {
+    doc.comp(id).filter(|_| id != 0)
+}
+
+/// Whether the live layout `now` still matches what `comp` restores.
+fn matches_comp(doc: &Document, comp: &LayerComp, now: &[CompLayerState]) -> bool {
     let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
     let mut backup_layers = None;
     // A layer the comp recorded and the document no longer has is an edit the backup does not know.
@@ -253,15 +285,21 @@ fn carried_position(
     Some((x, y))
 }
 
-/// The history label of a comp application.
+/// The history label of a comp application, and those of Next and Previous (#30497).
 const APPLY_LABEL: &str = "Apply Layer Comp";
+const NEXT_LABEL: &str = "Next Layer Comp";
+const PREVIOUS_LABEL: &str = "Previous Layer Comp";
+
+fn applies_a_comp(label: &str) -> bool {
+    [APPLY_LABEL, NEXT_LABEL, PREVIOUS_LABEL].contains(&label)
+}
 
 /// Whether every step since the last Apply Layer Comp left the layers' visibility, position and appearance alone
 /// (a selection or a view step, say), so the document still holds what that application produced.
 fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
     let labels = d.history.entries();
     let Some(current) = labels.len().checked_sub(1) else { return false };
-    if labels[current] == APPLY_LABEL {
+    if applies_a_comp(&labels[current]) {
         return true;
     }
     let now = capture_states(&d.doc);
@@ -270,7 +308,7 @@ fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
         if capture_states(&earlier) != now {
             return false;
         }
-        if labels[at] == APPLY_LABEL {
+        if applies_a_comp(&labels[at]) {
             return true;
         }
     }
@@ -282,7 +320,15 @@ fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
 /// with History Options › Make Layer Visibility Changes Undoable off leaves no history step, so neither the
 /// label nor the stored states show it; the live layers do. A comp that does not record visibility says nothing.
 fn visibility_as_applied(doc: &Document, now: &[CompLayerState]) -> bool {
-    let Some(comp) = doc.last_applied_comp.and_then(|id| doc.comp(id)) else { return true };
+    // A duplicate holds the marker without having been applied: the comp the layers came from counts.
+    let comp = match doc.layout_comp {
+        None => doc.last_applied_comp.and_then(|id| doc.comp(id)),
+        Some(source) => match source_comp(doc, source) {
+            Some(comp) => Some(comp),
+            None => return false,
+        },
+    };
+    let Some(comp) = comp else { return true };
     !comp.apply_visibility
         || now.iter().all(|live| match comp.state(live.layer) {
             Some(st) => st.visible.is_none() || st.visible == live.visible,
@@ -314,6 +360,7 @@ fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
         }
         apply_comp(doc, &comp, false);
         doc.last_applied_comp = Some(id);
+        doc.layout_comp = None;
         Ok(())
     })?;
     highlight_applied(s);
@@ -362,14 +409,14 @@ fn apply_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// How an action records Apply Layer Comp: by the comp's name, as Photoshop does. Comp ids are
 /// local to a document, so a recorded id would apply whichever comp of another document has it
 /// (#7181); by name the step finds that document's comp of the name, or stops with an error.
-/// The comp is the one just applied, so `{}` and `null` (the last applied) record its name too.
+/// The comp is the one just applied, so `{}` and `null` (the marked comp) record its name too.
 pub(crate) fn recorded_apply(s: &Session, mut p: Value) -> Value {
     if p.get("comp").is_some_and(Value::is_object) {
         return p;
     }
     let Some(d) = s.active() else { return p };
     let Some(comp) = d.doc.last_applied_comp.and_then(|id| d.doc.comp(id)) else { return p };
-    // `null` params run as `{}` (the last applied comp), so they are recorded by name too.
+    // `null` params run as `{}` (the marked comp), so they are recorded by name too.
     if p.is_null() {
         p = json!({});
     }
@@ -387,26 +434,110 @@ pub(crate) fn recorded_export(p: &Value) -> Option<Value> {
     Some(Value::Object(fields))
 }
 
-fn step(s: &mut Session, delta: i64) -> Result<Value> {
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let n = d.doc.layer_comps.len() as i64;
-    let cur = d.doc.last_applied_comp.and_then(|id| d.doc.layer_comps.iter().position(|c| c.id == id));
-    let next = match cur {
-        Some(i) => (i as i64 + delta).rem_euclid(n),
-        None if delta > 0 => 0,
-        None => n - 1,
+/// Next (`delta` 1) and Previous (-1). With one comp `selected` that is not the applied one, both apply it. With several, the
+/// applied one among them, they step through these. Else they step through all comps.
+fn step(s: &mut Session, p: &Value, delta: i64) -> Result<Value> {
+    let (cmd, label) = if delta > 0 { ("layerComp.next", NEXT_LABEL) } else { ("layerComp.previous", PREVIOUS_LABEL) };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let selected = selected_comps(doc, p, cmd)?;
+    let applied = doc.last_applied_comp;
+    let ids: Vec<u32> = match selected.as_slice() {
+        [one] if applied != Some(*one) => selected,
+        [_, _, ..] if applied.is_some_and(|id| selected.contains(&id)) => selected,
+        _ => doc.layer_comps.iter().map(|comp| comp.id).collect(),
     };
-    let id = d.doc.layer_comps[next as usize].id;
-    apply(s, id, APPLY_LABEL)
+    let next = match applied.and_then(|applied| ids.iter().position(|id| *id == applied)) {
+        Some(i) => (i as i64 + delta).rem_euclid(ids.len() as i64) as usize,
+        None if delta > 0 => 0,
+        None => ids.len().saturating_sub(1),
+    };
+    let id = *ids.get(next).ok_or_else(|| bad(cmd, "the document has no layer comps"))?;
+    apply(s, id, label)
+}
+
+/// The comps `"selected"` lists by id, name or `{"name", "occurrence"}`, in the order of the panel.
+fn selected_comps(doc: &Document, p: &Value, cmd: &str) -> Result<Vec<u32>> {
+    let Some(selected) = p.get("selected").filter(|selected| !selected.is_null()) else { return Ok(Vec::new()) };
+    let list = selected.as_array().ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+    let ids = list.iter().map(|entry| selected_entry(doc, entry, cmd)).collect::<Result<Vec<u32>>>()?;
+    Ok(doc.layer_comps.iter().map(|comp| comp.id).filter(|id| ids.contains(id)).collect())
+}
+
+const SELECTED_SHAPE: &str = "\"selected\" must be a list of comp ids, names or {\"name\", \"occurrence\"} objects";
+
+/// One entry of `"selected"`. Every refusal names `selected`, the key the caller sent.
+fn selected_entry(doc: &Document, entry: &Value, cmd: &str) -> Result<u32> {
+    match entry {
+        Value::Number(_) => {
+            let id = entry.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+            doc.comp(id).map(|comp| comp.id).ok_or_else(|| bad(cmd, format!("\"selected\" has no layer comp with id {id}")))
+        }
+        Value::String(name) => doc
+            .layer_comps
+            .iter()
+            .find(|comp| comp.name == *name)
+            .map(|comp| comp.id)
+            .ok_or_else(|| bad(cmd, format!("\"selected\" has no layer comp named \"{name}\""))),
+        // The comp of that name, counted in panel order from 1: how an action tells comps of one name apart.
+        Value::Object(fields) if fields.len() == 2 => {
+            let name = fields.get("name").and_then(Value::as_str).ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+            let occurrence = fields.get("occurrence").and_then(Value::as_u64).filter(|n| *n >= 1).ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+            let nth = usize::try_from(occurrence - 1).ok().and_then(|n| doc.layer_comps.iter().filter(|comp| comp.name == name).nth(n));
+            nth.map(|comp| comp.id).ok_or_else(|| bad(cmd, format!("\"selected\" has no layer comp number {occurrence} named \"{name}\"")))
+        }
+        _ => Err(bad(cmd, SELECTED_SHAPE)),
+    }
+}
+
+/// The `check_params` hook: a `selected` of Next or Previous that cannot be resolved is refused before a floating
+/// selection drops, so a refused call changes nothing and adds no History step. The commands check it again when they run.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match (id, s.active()) {
+        ("layerComp.next" | "layerComp.previous", Some(d)) => selected_comps(&d.doc, p, id).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// How an action records Next and Previous: with the selected comps by name, as [`recorded_apply`] does.
+/// A name that several comps share is recorded with the comp's place among them, so that playback
+/// finds the same comp and not the first of the name.
+pub(crate) fn recorded_step(s: &Session, p: &Value) -> Value {
+    let mut p = p.clone();
+    let doc = s.active().map(|d| &d.doc);
+    for comp in p.get_mut("selected").and_then(Value::as_array_mut).into_iter().flatten() {
+        let id = comp.as_u64().and_then(|id| u32::try_from(id).ok());
+        let Some((doc, known)) = doc.zip(id).and_then(|(doc, id)| doc.comp(id).map(|known| (doc, known))) else { continue };
+        let same = || doc.layer_comps.iter().filter(|other| other.name == known.name);
+        *comp = if same().count() > 1 {
+            let occurrence = same().position(|other| other.id == known.id).map_or(1, |n| n + 1);
+            json!({"name": known.name, "occurrence": occurrence})
+        } else {
+            json!(known.name)
+        };
+    }
+    p
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = comp_param(&d.doc, p, "layerComp.delete")?;
     s.edit("Delete Layer Comp", |doc, _| {
+        if doc.layout_comp == Some(id) {
+            // An unchanged copy that has the marker still holds the deleted comp's layout. Else no
+            // comp does, and 0 also keeps a later comp that reuses the id from standing in for it.
+            let marked = doc.last_applied_comp.and_then(|id| doc.comp(id));
+            // Equal for what they restore: a property neither applies does not tell them apart.
+            let same = doc
+                .comp(id)
+                .zip(marked)
+                .is_some_and(|(a, b)| a.captured_info() == b.captured_info() && comp_matches(a, &b.states) && comp_matches(b, &a.states));
+            doc.layout_comp = if same { None } else { Some(0) };
+        }
         doc.layer_comps.retain(|c| c.id != id);
         if doc.last_applied_comp == Some(id) {
-            doc.last_applied_comp = None;
+            // A copy takes the marker without being applied: deleting it gives the marker back to the
+            // comp the layers came from, so Restore Last Document State stays available in the panel.
+            doc.last_applied_comp = doc.layout_comp.take().filter(|source| *source != 0 && doc.comp(*source).is_some());
         }
         Ok(())
     })?;
@@ -441,9 +572,19 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         let i = index_of(doc, id);
         let mut c = doc.layer_comps[i].clone();
         c.id = next_comp_id(doc);
-        c.name = format!("{} copy", c.name);
+        // Preserve the existing suffix rule when the numbered name is already taken.
+        let numbered = format!("{} 2", c.name);
+        if c.name.ends_with(" copy") && !doc.layer_comps.iter().any(|other| other.name == numbered) {
+            c.name = numbered;
+        } else {
+            c.name.push_str(" copy");
+        }
         let nid = c.id;
+        // The copy takes the marker but is not applied: keep which comp the live layout came from, so
+        // the next apply does not take that layout for an edited one and replace the backup.
+        doc.layout_comp = Some(doc.layout_comp.or(doc.last_applied_comp).filter(|id| doc.comp(*id).is_some()).unwrap_or(0));
         doc.layer_comps.insert(i + 1, c);
+        doc.last_applied_comp = Some(nid);
         Ok(nid)
     })?;
     Ok(json!({"comp": new}))
@@ -513,6 +654,7 @@ fn restore_last(s: &mut Session) -> Result<Value> {
         let last = doc.last_document_state.clone().ok_or_else(|| EngineError::Other("no Last Document State".into()))?;
         apply_comp(doc, &last, true);
         doc.last_applied_comp = None;
+        doc.layout_comp = None;
         Ok(())
     })?;
     Ok(Value::Null)
@@ -649,6 +791,7 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         let mut one = (*doc).clone();
         apply_comp(&mut one, c, false);
         one.last_applied_comp = Some(c.id);
+        one.layout_comp = None;
         options.apply(&mut one, ext);
         let path = join(&dir, name);
         let warned = match png_kind {
@@ -789,7 +932,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layerComp.update",
             "Update Layer Comp",
             &[],
-            r##"{"comp":id|name|"*"? (default: last applied; "*" = all),"what":"all|visibility|position|appearance"="all"}"##,
+            r##"{"comp":id|name|"*"? (default: the marked comp, i.e. last applied, created or duplicated; "*" = all),"what":"all|visibility|position|appearance"="all"}"##,
             has_comps,
             update_comp
         ),
@@ -797,12 +940,26 @@ pub fn specs() -> Vec<CommandSpec> {
             "layerComp.apply",
             "Apply Layer Comp",
             &[],
-            r##"{"comp":id|name|{"index":int}|{"id":uint}|{"ordinal":"Trgt|Nxt|Prvs|Frst|Lst|Al"}? (default: last applied; typed index is one-based panel order, invalid indexes do nothing)} → {comp, missingLayers}"##,
+            r##"{"comp":id|name|{"index":int}|{"id":uint}|{"ordinal":"Trgt|Nxt|Prvs|Frst|Lst|Al"}? (default: the marked comp, i.e. last applied, created or duplicated; typed index is one-based panel order, invalid indexes do nothing)} → {comp, missingLayers}"##,
             has_comps,
             apply_cmd
         ),
-        spec!("layerComp.previous", "Apply Previous Layer Comp", &[], "{}", has_comps, |s, _| step(s, -1)),
-        spec!("layerComp.next", "Apply Next Layer Comp", &[], "{}", has_comps, |s, _| step(s, 1)),
+        spec!(
+            "layerComp.previous",
+            "Apply Previous Layer Comp",
+            &[],
+            r##"{"selected":[id|name|{"name":str,"occurrence":uint}]? (the comps selected in the panel; an occurrence counts the comps of that name from 1 in panel order, as an action records comps that share a name: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
+            has_comps,
+            |s, p| step(s, p, -1)
+        ),
+        spec!(
+            "layerComp.next",
+            "Apply Next Layer Comp",
+            &[],
+            r##"{"selected":[id|name|{"name":str,"occurrence":uint}]? (the comps selected in the panel; an occurrence counts the comps of that name from 1 in panel order, as an action records comps that share a name: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
+            has_comps,
+            |s, p| step(s, p, 1)
+        ),
         spec!("layerComp.delete", "Delete Layer Comp", &[], r##"{"comp":id|name?}"##, has_comps, delete),
         spec!("layerComp.reorder", "Reorder Layer Comp", &[], r##"{"comp":id|name?,"index":integer (zero-based final position)}"##, has_comps, reorder),
         spec!("layerComp.duplicate", "Duplicate Layer Comp", &[], r##"{"comp":id|name?} → {comp}"##, has_comps, duplicate),
@@ -831,7 +988,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "layerComp.list",
                 "List Layer Comps",
                 &[],
-                "{} → {comps:[{id,name,comment,visibility,position,appearance,layers,missingLayers}],lastApplied,hasLastDocumentState}",
+                "{} → {comps:[{id,name,comment,visibility,position,appearance,layers,missingLayers}],lastApplied,hasLastDocumentState} (lastApplied: the id of the marked comp, i.e. last applied, created or duplicated, or null; a duplicate is marked without being applied)",
                 has_doc,
                 |s, _| list(s)
             )
@@ -840,7 +997,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the last applied comp, or the first comp if none was applied),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12? (JPEG, and PDF with JPEG encoding (default 8); a number outside 0..12 is clamped, anything else is an error that writes nothing),"iccProfile":bool? (Include ICC Profile; true embeds the document's profile, or the working profile of an untagged RGB or Gray document, in every type that holds one, PSD, PNG-8 and PDF included; false embeds none; unset, as before: flat files embed one, a PSD and a PDF only when tagged, PNG-8 and a PDF with JPEG encoding none),"bmpBits":24|32? (BMP depth: 24 composites transparent areas over white, 32 keeps alpha; 16 is not supported and is an error; unset, 32 with transparency, else 24),"tgaBits":24|32? (Targa depth, as bmpBits),"tiffCompression":"none|lzw|zip"? ("jpeg" is not supported yet and is an error; unset, none),"transparency":bool=true (PNG-8, PNG-24 and PNG: false composites over white, no alpha),"pngInterlaced":bool=false (PNG-24 and PNG: Adam7 interlacing, except for a PNG too big to hold whole, which is written without it with a warning; PNG-8 is written without it, with a warning),"maximizeCompatibility":bool? (PSD: write the merged image; unset, the File Handling preference),"encoding":"jpeg|zip"? (PDF: jpeg writes one JPEG page flattened over white at the document's resolution, without spot plates (a warning when the document has spot channels); a CMYK, Grayscale or Multichannel comp, or an RGB one with artboards, is written as with zip instead, with a warning; a Lab, Indexed or Bitmap one is written as RGB, with a warning; zip, or unset, the lossless page as before),"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>") (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the marked comp (last applied, created or duplicated), or the first comp if none is marked),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12? (JPEG, and PDF with JPEG encoding (default 8); a number outside 0..12 is clamped, anything else is an error that writes nothing),"iccProfile":bool? (Include ICC Profile; true embeds the document's profile, or the working profile of an untagged RGB or Gray document, in every type that holds one, PSD, PNG-8 and PDF included; false embeds none; unset, as before: flat files embed one, a PSD and a PDF only when tagged, PNG-8 and a PDF with JPEG encoding none),"bmpBits":24|32? (BMP depth: 24 composites transparent areas over white, 32 keeps alpha; 16 is not supported and is an error; unset, 32 with transparency, else 24),"tgaBits":24|32? (Targa depth, as bmpBits),"tiffCompression":"none|lzw|zip"? ("jpeg" is not supported yet and is an error; unset, none),"transparency":bool=true (PNG-8, PNG-24 and PNG: false composites over white, no alpha),"pngInterlaced":bool=false (PNG-24 and PNG: Adam7 interlacing, except for a PNG too big to hold whole, which is written without it with a warning; PNG-8 is written without it, with a warning),"maximizeCompatibility":bool? (PSD: write the merged image; unset, the File Handling preference),"encoding":"jpeg|zip"? (PDF: jpeg writes one JPEG page flattened over white at the document's resolution, without spot plates (a warning when the document has spot channels); a CMYK, Grayscale or Multichannel comp, or an RGB one with artboards, is written as with zip instead, with a warning; a Lab, Indexed or Bitmap one is written as RGB, with a warning; zip, or unset, the lossless page as before),"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>") (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),
@@ -872,6 +1029,9 @@ mod layer_comps_to_files_types_tests;
 mod layer_comps_to_files_destination_tests;
 
 #[cfg(test)]
+mod layer_comps_duplicate_tests;
+
+#[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_index_tests.rs"]
 mod layer_comps_to_files_index_tests;
 
@@ -881,3 +1041,7 @@ mod layer_comps_to_files_options_tests;
 
 #[cfg(test)]
 mod layer_comps_rename_limit_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_step_selection_tests.rs"]
+mod layer_comps_step_selection_tests;

@@ -207,7 +207,7 @@ fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result
 }
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
-choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
+choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default SessionsOnly);
 choice!(
     /// History & Content Credentials › Content Credentials (Beta): Document Settings: which documents carry Content
     /// Credentials. `saved`: saved documents that already have them; `all`: those and new documents.
@@ -1049,7 +1049,7 @@ impl Default for HistoryLog {
             enabled: false,
             destination: LogDestination::Metadata,
             file_path: String::new(),
-            detail: LogDetail::Concise,
+            detail: LogDetail::SessionsOnly,
             content_credentials: ContentCredentials::default(),
         }
     }
@@ -1108,6 +1108,8 @@ pub struct FileHandling {
     pub exr_aces_cg: bool,
     pub ask_before_saving_layered_tiff: bool,
     pub maximize_psd_compatibility: Ask,
+    /// Write PSD/PSB channels uncompressed: a bigger file, a faster save.
+    pub disable_psd_compression: bool,
     /// A `.pcraft` save also writes the flattened document at its canvas size as
     /// `composite/full.png`. Off by default.
     pub pcraft_full_composite: bool,
@@ -1167,6 +1169,7 @@ impl Default for FileHandling {
             exr_aces_cg: false,
             ask_before_saving_layered_tiff: true,
             maximize_psd_compatibility: Ask::Ask,
+            disable_psd_compression: false,
             pcraft_full_composite: false,
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
@@ -1899,6 +1902,15 @@ pub struct RawDefaults {
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
     pub apply_auto_tone: bool,
+    /// The starting adjustments for a raw without its own settings.
+    #[serde(default)]
+    pub opening_default: RawOpeningDefault,
+    #[serde(default)]
+    pub override_opening_by_camera: bool,
+    #[serde(default)]
+    pub camera_opening_defaults: Vec<RawCameraDefault>,
+    #[serde(default)]
+    pub develop_presets: Vec<RawDevelopPreset>,
     /// Opening a raw file interactively shows the Camera Raw dialog first (Open / Cancel), as
     /// Photoshop does; off develops it with the defaults straight away. Automation opens never
     /// show the dialog.
@@ -1915,6 +1927,66 @@ pub struct RawDefaults {
 impl RawDefaults {
     /// What Resolution takes, as the reference application's field does.
     pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+
+    /// Rows are kept when temporarily disabled. An absent model always uses the global choice.
+    pub fn opening_default(&self, camera: Option<&photocraft_io::raw::CameraModel>) -> &RawOpeningDefault {
+        if self.override_opening_by_camera
+            && let Some(camera) = camera
+            && let Some(row) = self.camera_opening_defaults.iter().find(|row| &row.camera == camera)
+        {
+            return &row.default;
+        }
+        &self.opening_default
+    }
+
+    /// A preset supplies the adjustments as saved. Auto applies to the baseline when there is no usable preset.
+    pub fn opening_adjustments(&self, exif: Option<&[u8]>) -> (photocraft_algo::camera_raw::CameraRaw, bool) {
+        self.opening_preset(exif).map_or_else(|| (Default::default(), self.apply_auto_tone), |preset| (preset.clone(), false))
+    }
+
+    /// Whether an open might need the RAW source again to apply a selected preset at the sensor stage.
+    pub fn may_apply_opening_preset(&self) -> bool {
+        !self.develop_presets.is_empty() && self.has_preset_choice()
+    }
+
+    fn has_preset_choice(&self) -> bool {
+        matches!(self.opening_default, RawOpeningDefault::Preset(_))
+            || self.override_opening_by_camera && self.camera_opening_defaults.iter().any(|row| matches!(row.default, RawOpeningDefault::Preset(_)))
+    }
+
+    /// Resolve the usable named preset for this RAW, if it has one.
+    pub fn opening_preset(&self, exif: Option<&[u8]>) -> Option<&photocraft_algo::camera_raw::CameraRaw> {
+        let camera = if self.override_opening_by_camera { exif.and_then(photocraft_io::raw::CameraModel::from_exif) } else { None };
+        let RawOpeningDefault::Preset(name) = self.opening_default(camera.as_ref()) else { return None };
+        let preset = self.develop_presets.iter().find(|preset| &preset.name == name)?;
+        preset.settings.validate_changes(&Default::default()).ok()?;
+        // Sensor redevelopment rejects exposure outside this range. Fall back before starting it.
+        if !(-10.0..=10.0).contains(&preset.settings.exposure) {
+            return None;
+        }
+        Some(&preset.settings)
+    }
+
+    /// Report a stale preference separately from a deliberate Factory or Camera choice.
+    pub fn opening_preset_warning(&self, exif: Option<&[u8]>) -> Option<&'static str> {
+        if !self.has_preset_choice() {
+            return None;
+        }
+        let camera = if self.override_opening_by_camera { exif.and_then(photocraft_io::raw::CameraModel::from_exif) } else { None };
+        (matches!(self.opening_default(camera.as_ref()), RawOpeningDefault::Preset(_)) && self.opening_preset(exif).is_none())
+            .then_some("The selected RAW Develop preset is missing or invalid and could not be applied.")
+    }
+
+    /// Pass just the camera-matching policy to the decoder, which also applies it to path-based opens.
+    pub fn camera_matching(&self) -> Option<std::sync::Arc<photocraft_io::raw::CameraMatching>> {
+        let global = self.opening_default == RawOpeningDefault::Camera;
+        let cameras = if self.override_opening_by_camera {
+            self.camera_opening_defaults.iter().map(|row| (row.camera.clone(), row.default == RawOpeningDefault::Camera)).collect()
+        } else {
+            Vec::new()
+        };
+        (global || cameras.iter().any(|(_, enabled)| *enabled)).then(|| std::sync::Arc::new(photocraft_io::raw::CameraMatching { global, cameras }))
+    }
 
     /// Apply one sidecar policy through both the current and legacy preference keys.
     pub(super) fn set_ignore_sidecars(&mut self, ignore: bool) {
@@ -2063,6 +2135,41 @@ impl RawSharpen {
             RawSharpen::Glossy => Some((40.0, 1.0)),
         }
     }
+
+    /// Unsharp-mask `(amount, radius)` for output sharpening of this medium at `level` and
+    /// `resolution_ppi` (pixels per inch), or `None` when sharpening is off (#28746).
+    ///
+    /// Screen sharpening uses a fixed radius (~2 px reach to each side of an edge) independent of
+    /// resolution. Glossy and Matte paper sharpening use a wider radius (~5 px reach at 300 ppi)
+    /// that scales with resolution.
+    pub fn output_sharpening(self, level: RawSharpenAmount, resolution_ppi: f32) -> Option<(f32, f32)> {
+        let ppi = if resolution_ppi.is_finite() && resolution_ppi > 0.0 { resolution_ppi } else { 300.0 };
+        let paper_radius = (1.9 * (ppi / 300.0).powf(0.75)).clamp(0.1, 1000.0);
+        let (amount, radius) = match (self, level) {
+            (RawSharpen::None, _) => return None,
+            (RawSharpen::Screen, RawSharpenAmount::Low) => (25.0, 0.85),
+            (RawSharpen::Screen, RawSharpenAmount::Standard) => (45.0, 0.85),
+            (RawSharpen::Screen, RawSharpenAmount::High) => (86.0, 0.85),
+            (RawSharpen::Glossy, RawSharpenAmount::Low) => (42.0, paper_radius),
+            (RawSharpen::Glossy, RawSharpenAmount::Standard) => (80.0, paper_radius),
+            (RawSharpen::Glossy, RawSharpenAmount::High) => (155.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::Low) => (48.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::Standard) => (92.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::High) => (178.0, paper_radius),
+        };
+        Some((amount, radius))
+    }
+
+    /// Applies output sharpening to the active document in `session` after development and any
+    /// resize (#28746). Returns `Ok(true)` if sharpening ran, or `Ok(false)` when `self` is
+    /// `RawSharpen::None`.
+    pub fn apply_output_sharpening(self, level: RawSharpenAmount, resolution_ppi: f32, session: &mut Session) -> Result<bool> {
+        let Some((amount, radius)) = self.output_sharpening(level, resolution_ppi) else {
+            return Ok(false);
+        };
+        session.execute("filter.sharpen.unsharpMask", json!({"amount": amount, "radius": radius, "threshold": 0.0}))?;
+        Ok(true)
+    }
 }
 
 impl RawDemosaic {
@@ -2089,6 +2196,10 @@ impl Default for RawDefaults {
             sharpen_amount: RawSharpenAmount::Standard,
             open_as_smart_object: false,
             apply_auto_tone: false,
+            opening_default: RawOpeningDefault::default(),
+            override_opening_by_camera: false,
+            camera_opening_defaults: Vec::new(),
+            develop_presets: Vec::new(),
             open_in_camera_raw: true,
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
@@ -2097,6 +2208,52 @@ impl Default for RawDefaults {
             workflow_presets: Vec::new(),
         }
     }
+}
+
+/// The global choice or one camera model's override. Preset names are local to the user's library.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RawOpeningDefault {
+    #[default]
+    Factory,
+    Camera,
+    Preset(String),
+}
+
+impl Serialize for RawOpeningDefault {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Factory => serializer.serialize_str("factory"),
+            Self::Camera => serializer.serialize_str("camera"),
+            Self::Preset(name) => serializer.collect_str(&format_args!("preset:{name}")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RawOpeningDefault {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "factory" => Ok(Self::Factory),
+            "camera" => Ok(Self::Camera),
+            other => other
+                .strip_prefix("preset:")
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| Self::Preset(name.to_owned()))
+                .ok_or_else(|| serde::de::Error::custom("unknown RAW opening default")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawCameraDefault {
+    pub camera: photocraft_io::raw::CameraModel,
+    pub default: RawOpeningDefault,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RawDevelopPreset {
+    pub name: String,
+    pub settings: photocraft_algo::camera_raw::CameraRaw,
 }
 
 /// A named RAW Defaults workflow preset: the space, depth, resolution, sharpening and Smart Object settings a raw
@@ -2668,6 +2825,10 @@ pub struct Preferences {
     /// The framework's workspace set (the saved workspaces, the one in use, the lock). JSON owned
     /// by the shell.
     pub workspace_set: Value,
+    /// The built-in workspaces the user deleted, by id: `true` until Restore Default Workspaces. One key per workspace
+    /// so saves of two running instances merge workspace by workspace.
+    #[serde(default)]
+    pub deleted_workspaces: BTreeMap<String, bool>,
     /// PhotoCraft's own state kept with each saved workspace, by workspace name. JSON owned by the
     /// shell.
     pub workspace_extras: BTreeMap<String, Value>,
@@ -2906,6 +3067,7 @@ impl Preferences {
             *self = Self {
                 workspaces: std::mem::take(&mut self.workspaces),
                 workspace_set: std::mem::take(&mut self.workspace_set),
+                deleted_workspaces: std::mem::take(&mut self.deleted_workspaces),
                 workspace_extras: std::mem::take(&mut self.workspace_extras),
                 ..Self::default()
             };
@@ -3013,6 +3175,16 @@ pub struct ScriptBinding {
     pub name: String,
 }
 
+/// A custom event added with the Script Events Manager's "Add an Event..." (#26531).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomScriptEvent {
+    /// The Event Name field: what the event list shows.
+    pub name: String,
+    /// The Descriptive Label field: the event a binding stores, the id of the command that fires it.
+    pub label: String,
+}
+
 /// Preferences › Script Events Manager.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -3020,6 +3192,8 @@ pub struct ScriptEvents {
     /// "Enable Events to Run Scripts/Actions".
     pub enabled: bool,
     pub bindings: Vec<ScriptBinding>,
+    /// Custom events, in the order they were added. Remove All keeps them.
+    pub custom: Vec<CustomScriptEvent>,
 }
 
 /// Removes every null from `v`: object entries holding null and null list items, at any depth.
@@ -3112,6 +3286,10 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prefs/history_log_default_tests.rs"]
+mod history_log_default_tests;
 
 #[cfg(test)]
 #[path = "prefs/artboard_guides_prefs_tests.rs"]

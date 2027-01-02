@@ -113,6 +113,13 @@ impl TypeSteps {
         if self.key.as_deref() == Some(key) && latest == Some(key) { (self.back.len(), self.forward.len()) } else { (0, 0) }
     }
 
+    /// Whether a change the session stepped back from gives text layer `layer` another text than
+    /// it has in `current`: typing was taken back, and not only a style or an antialiasing change.
+    pub fn forward_sets_text(&self, current: &Document, layer: LayerId) -> bool {
+        let now = text_of(current, layer);
+        now.is_some() && self.forward.iter().any(|u| text_of(&u.doc, layer).is_some_and(|t| Some(t) != now))
+    }
+
     /// The session's keystrokes folded into the journal entry at `at`.
     pub(crate) fn folded_into(&mut self, at: usize) {
         self.folded = Some(at);
@@ -135,6 +142,14 @@ impl TypeSteps {
     /// Whether no change is kept.
     pub(crate) fn is_empty(&self) -> bool {
         self.back.is_empty() && self.forward.is_empty()
+    }
+}
+
+/// The text of text layer `layer` in `doc`.
+fn text_of(doc: &Document, layer: LayerId) -> Option<&str> {
+    match &doc.layer(layer)?.content {
+        photocraft_doc::LayerContent::Text(t) => Some(t.text.as_str()),
+        _ => None,
     }
 }
 
@@ -164,6 +179,29 @@ fn session_entry_before(s: &Session, key: &str, end: usize) -> Option<usize> {
     let start = s.recording.target.map_or(0, |(start, _)| start);
     let folded = s.active().and_then(|st| st.type_steps.folded);
     (start..end).rev().find(|&i| of_session(&s.journal[i].1, key) || folded == Some(i))
+}
+
+/// Keep every document's folded entry, and the journal ranges of the recorded script files, pointing at what they did
+/// after the journal entry at `at` went out (`inserted` false) or came in.
+fn shift_marks(s: &mut Session, at: usize, inserted: bool) {
+    for (start, end) in &mut s.recording.script_files {
+        if inserted {
+            if *start >= at {
+                *start += 1;
+            }
+            if let Some(end) = end.as_mut().filter(|end| **end > at) {
+                *end += 1;
+            }
+        } else {
+            if *start > at {
+                *start -= 1;
+            }
+            if let Some(end) = end.as_mut().filter(|end| **end > at) {
+                *end -= 1;
+            }
+        }
+    }
+    shift_folded(s, at, inserted);
 }
 
 /// Keep every document's folded entry pointing at it after the journal entry at `at` went out
@@ -198,7 +236,7 @@ fn take_entry(s: &mut Session, key: &str) -> Option<(usize, Entry)> {
         return None;
     }
     let entry = s.journal.remove(at);
-    shift_folded(s, at, false);
+    shift_marks(s, at, false);
     Some((at, entry))
 }
 
@@ -207,6 +245,68 @@ fn take_entry(s: &mut Session, key: &str) -> Option<(usize, Entry)> {
 pub(crate) fn forget(s: &mut Session) {
     for st in &mut s.docs {
         st.type_steps = TypeSteps::default();
+    }
+}
+
+/// The coalesce key of journal params `p`.
+fn coalesce_key(p: &Value) -> Option<&str> {
+    p.get("coalesce").and_then(Value::as_str)
+}
+
+/// The Type tool took session `key`'s edit of the existing text layer `layer` back whole, with the discard's own History
+/// steps journaled from `mark` on (#33088). A recording keeps no trace of the edit, also one started in the middle of
+/// it, which would otherwise play a step back without the change it takes back: the edit's entries leave the journal,
+/// and so do the History steps from its first entry on, the user's own and the discard's. The new text's entry that the
+/// edit's keystrokes folded into (made by an earlier session) gets back the text the layer has again. Entries from before
+/// the recording started stay where they are. When the recording already took part of the edit into its action (a step
+/// was changed in the Actions panel during the edit), everything stays, so the action takes that part back too; of the
+/// discard's steps back only those for states the action holds stay, not those for states from before the recording.
+pub fn drop_discarded(s: &mut Session, key: &str, layer: LayerId, mark: usize) {
+    let pressed = format!("{key}-");
+    let of_edit = |p: &Value| of_session(p, key) || coalesce_key(p).is_some_and(|k| k.starts_with(&pressed));
+    let (start, began) = s.recording.target.map_or((0, 0), |(start, _)| (start, s.recording.began));
+    let taken = s.journal.get(began..start).and_then(|taken| taken.iter().find(|(_, p)| of_edit(p)));
+    if let Some((_, first)) = taken {
+        // The states the edit made before the recording began are not in the action: their steps back would take back
+        // states it never made. A state that goes on across the beginning (the same key) is partly in it.
+        let before = &s.journal[..began.min(s.journal.len())];
+        let keys = before.iter().filter(|(_, p)| of_edit(p)).filter_map(|(_, p)| coalesce_key(p));
+        let mut last = None;
+        let mut unrecorded = 0;
+        for k in keys {
+            unrecorded += usize::from(last != Some(k));
+            last = Some(k);
+        }
+        unrecorded -= usize::from(last.is_some() && last == coalesce_key(first));
+        for at in (mark..s.journal.len()).rev() {
+            if unrecorded == 0 {
+                break;
+            }
+            if s.journal[at].0 == "history.stepBackward" {
+                s.journal.remove(at);
+                shift_marks(s, at, false);
+                unrecorded -= 1;
+            }
+        }
+        return;
+    }
+    let first = s.journal.iter().position(|(_, p)| of_edit(p));
+    let from = first.map_or(mark, |first| first.max(start));
+    if let Some(at) = s.active().and_then(|st| st.type_steps.folded).filter(|&at| at >= start && s.journal.get(at).is_some_and(|(_, p)| !of_edit(p))) {
+        let text = s.active().and_then(|st| st.doc.layer(layer)).and_then(|l| match &l.content {
+            photocraft_doc::LayerContent::Text(t) => Some(t.text.clone()),
+            _ => None,
+        });
+        if let (Some(text), Some(fields)) = (text, s.journal[at].1.as_object_mut()) {
+            fields.insert("text".into(), Value::String(text));
+        }
+    }
+    for at in (from..s.journal.len()).rev() {
+        let (id, p) = &s.journal[at];
+        if of_edit(p) || matches!(id.as_str(), "history.stepBackward" | "history.stepForward") {
+            s.journal.remove(at);
+            shift_marks(s, at, false);
+        }
     }
 }
 
@@ -289,8 +389,15 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(mut target) = target else { return Err(EngineError::Other("the editing session has no step to take".into())) };
     let (back, forward) = (steps.back.len(), steps.forward.len());
     // Save As changes the file's name outside history; a step keeps it, as Undo does.
+    // The non-history artboard canvas options are preserved the same way (#30865).
     if target.name != current.name {
         Arc::make_mut(&mut target).name.clone_from(&current.name);
+    }
+    if target.artboard_auto_size_canvas != current.artboard_auto_size_canvas {
+        Arc::make_mut(&mut target).artboard_auto_size_canvas = current.artboard_auto_size_canvas;
+    }
+    if target.artboard_shrinkwrap_on_save != current.artboard_shrinkwrap_on_save {
+        Arc::make_mut(&mut target).artboard_shrinkwrap_on_save = current.artboard_shrinkwrap_on_save;
     }
     *st.doc_mut() = target;
     st.bump_revision(false);
@@ -308,7 +415,7 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     for (at, entry) in redone.into_iter().rev() {
         let at = at.min(s.journal.len());
         s.journal.insert(at, entry);
-        shift_folded(s, at, true);
+        shift_marks(s, at, true);
     }
     for edited in &crate::registry::hooks().pixels_edited {
         edited(s);

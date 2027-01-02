@@ -700,11 +700,41 @@ mod tests {
     }
 
     #[test]
+    fn insert_glyph_in_its_own_font_leaves_the_text_around_it() {
+        let (mut s, id) = session("abc");
+        let family_of = |s: &Session, id: u64| -> Vec<(usize, String)> {
+            let t = match &s.active().unwrap().doc.layer(LayerId(id)).unwrap().content {
+                LayerContent::Text(t) => t.clone(),
+                _ => panic!("not text"),
+            };
+            t.char_runs().into_iter().map(|r| (r.len, r.style.font_family)).collect()
+        };
+        let before = family_of(&s, id)[0].1.clone();
+        let steps = s.active().unwrap().history.entries().len();
+        s.execute("type.insertText", json!({"layer": id, "text": "→", "at": 1, "font": "Glyph Family"})).unwrap();
+        let runs = family_of(&s, id);
+        assert_eq!(text_of(&s, id), "a→bc");
+        assert_eq!(runs.len(), 3, "{runs:?}");
+        assert_eq!((runs[0].1.as_str(), runs[1].1.as_str(), runs[2].1.as_str()), (before.as_str(), "Glyph Family", before.as_str()));
+        assert_eq!(runs[1].0, "→".len());
+        assert_eq!(s.active().unwrap().history.entries().len(), steps + 1, "one history step");
+        // A font that is not a name is refused before any edit.
+        for p in [json!({"font": 3}), json!({"font": ""}), json!({"fontStyle": ["Bold"]})] {
+            let mut p = p;
+            p["text"] = json!("x");
+            assert!(s.execute("type.insertText", p).is_err());
+        }
+        assert_eq!(text_of(&s, id), "a→bc");
+    }
+
+    #[test]
     fn a_refused_font_leaves_a_floating_selection_floating() {
         let (mut s, id) = session("ab");
         s.execute("layer.new.layer", json!({})).unwrap();
+        // An empty layer's pixels cannot float (#27188); its mask can.
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-        s.execute("select.float", json!({"dx": 1})).unwrap();
+        s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
         let states = s.active().unwrap().history.entries().len();
         for params in [json!({"layer": id, "text": "c", "font": " "}), json!({"layer": id, "text": "c", "fontStyle": 5})] {
             assert!(s.execute("type.insertText", params).is_err());

@@ -507,6 +507,7 @@ fn stored_effects_keep_their_own_values_through_replace() {
 fn color_overlay_renders() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
     let px: Vec<f32> = serde_json::from_value(s.execute("document.pixel", json!({"x": 3, "y": 3})).unwrap()).unwrap();
     assert!(px[0] > 0.99 && px[1] < 0.01, "{px:?}");
@@ -1049,4 +1050,20 @@ fn replace_keeps_an_unresolved_pattern_stroke_it_was_not_asked_to_change() {
         s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&colored), "params": {"fillType": "pattern"}}]})).is_err(),
         "a stroke switched to Pattern with no pattern to take is still refused"
     );
+}
+
+/// A Pattern Overlay's `{id}` or `{name}` pattern is the exact pattern it names: one that neither the document nor the
+/// library holds is an error, never the library's first pattern (#15745).
+#[test]
+fn a_pattern_overlay_object_pattern_that_is_missing_is_refused() {
+    let mut s = session();
+    let first = s.patterns.items[0].id.clone();
+    let overlay = |pattern: Value| json!({"effects": [{"kind": "patternOverlay", "params": {"pattern": pattern}}]});
+    s.execute("layer.layerStyle.replace", overlay(json!({"id": first}))).unwrap();
+    assert!(matches!(effects(&s).as_slice(), [Effect::PatternOverlay { id, .. }] if *id == first));
+    for missing in [json!({"id": "no such id"}), json!({"name": "no such name"})] {
+        let error = s.execute("layer.layerStyle.replace", overlay(missing.clone())).unwrap_err().to_string();
+        assert!(error.contains("no pattern"), "{missing}: {error}");
+        assert!(matches!(effects(&s).as_slice(), [Effect::PatternOverlay { id, .. }] if *id == first), "{missing}: the layer keeps its style");
+    }
 }

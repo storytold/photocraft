@@ -157,9 +157,11 @@ fn indexed_index_layer_refuses_both_grouping_commands() {
     })
     .unwrap();
     s.execute("image.mode.indexedColor", json!({})).unwrap();
+    // An opacity below 1 makes the Index layer an ordinary one (#29076).
+    let index = s.active().unwrap().active_layer.expect("the Index layer is active");
+    s.execute("layer.setProps", json!({"layer": index.0, "opacity": 0.5})).unwrap();
     let st = s.active().unwrap();
     assert_eq!(st.doc.mode, ColorMode::Indexed);
-    let index = st.active_layer.expect("the Index layer is active");
     assert!(!st.doc.is_background(index), "the Index layer is not a Background, so only the mode can refuse it");
 
     for cmd in ["layer.new.groupFromLayers", "layer.groupLayers"] {

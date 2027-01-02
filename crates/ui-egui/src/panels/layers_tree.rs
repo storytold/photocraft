@@ -43,23 +43,16 @@ const GRADIENT_FILL: &str = "layer.newFillLayer.gradient";
 /// The fill layers the footer's new-adjustment menu lists under its adjustments.
 const FOOTER_FILLS: [&str; 3] = [SOLID_COLOR, GRADIENT_FILL, "layer.newFillLayer.pattern"];
 
-/// The adjustment layers the footer's new-adjustment menu lists, each as its command id, label and icon: the
-/// Adjustments panel's kinds, Clarity and Dehaze and Grain. A RAW Develop layer is made by command only until the RAW
-/// Develop window edits it (#1755).
-fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str, IconId)> {
-    const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
-    photocraft_engine::command_specs().iter().filter_map(|c| {
-        let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-        let icon = adjustment_key_icon(key)?;
-        Some((c.id, c.label, icon))
-    })
+/// Keep the footer's adjustment groups and labels in step with Layer > New Adjustment Layer (#25585).
+fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str)> {
+    crate::menu_catalog::CATALOG.iter().filter(|row| row.0 == ["Layer", "New Adjustment Layer"]).map(|&(_, label, _, id)| (id, label))
 }
 
 /// The footer's new-adjustment menu commands the active document refuses, which the menu greys, each with why
 /// (#26481).
 fn footer_refused(app: &PhotocraftApp) -> Vec<(&'static str, String)> {
     footer_adjustments()
-        .map(|(id, ..)| id)
+        .filter_map(|(id, _)| (id != "---").then_some(id))
         .chain(FOOTER_FILLS)
         .filter(|id| !crate::menus::is_enabled(app, id))
         .map(|id| (id, crate::shortcut_dispatch::disabled_reason(app, id)))
@@ -288,6 +281,9 @@ pub(crate) struct PhotoLayers {
     missing_fonts: HashSet<LayerId>,
     /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
     simplified_menus: bool,
+    /// The document is a transparent Indexed one with an Index layer (`DocQueries::transparent_index`, read once per
+    /// document revision: for an opaque Background it is a pixel scan).
+    index_layer: bool,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
@@ -385,6 +381,7 @@ impl PhotoLayers {
             psd_library,
             missing_fonts,
             simplified_menus: app.session.prefs().interface.simplified_layer_menus,
+            index_layer: app.doc_queries.transparent_index(&app.session, st),
             foreign_drag,
             picked,
             no_thumbnails: no_thumbnails(app),
@@ -401,6 +398,11 @@ impl PhotoLayers {
     /// The document the rows list: the active one, or its preview with a new Pattern Fill layer (#25825).
     pub(crate) fn doc(&self) -> &Document {
         &self.doc
+    }
+
+    /// Whether `id` counts as a Background for the menus ([`crate::layer_menu_ui::menu_background`]).
+    pub(crate) fn menu_background(&self, id: LayerId) -> bool {
+        crate::layer_menu_ui::menu_background(&self.doc, id, self.index_layer)
     }
 
     fn layer(&self, id: &LayerId) -> Option<&Layer> {
@@ -830,7 +832,15 @@ impl LayerTree for PhotoLayers {
         static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
         let (adjustments, styles) = MENUS.get_or_build((), || {
             let mut adjustments: Vec<Entry<String>> = footer_adjustments()
-                .map(|(id, label, icon)| Entry::new(id.to_string(), tl!(label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
+                .filter_map(|(id, label)| {
+                    if id == "---" {
+                        return Some(Entry::separator());
+                    }
+                    let icon = adjustment_key_icon(id.strip_prefix("layer.newAdjustmentLayer.")?)?;
+                    // Invert alone has no ellipsis on the footer menu (#25891).
+                    let caption = if id == "layer.newAdjustmentLayer.invert" { tl!("Invert") } else { tl!(label) };
+                    Some(Entry::new(id.to_string(), caption.to_string()).icon(IconSpec::svg(icon)))
+                })
                 .collect();
             // The rule between the adjustments and the fills is drawn at the theme's non-text contrast minimum, so
             // the two groups stay apart on the menu surface (#18699).
@@ -856,12 +866,14 @@ impl LayerTree for PhotoLayers {
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
         // fx-badge menu on the layer's own row.
         let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
+        let style_enabled = active.is_some_and(|layer| !self.doc().is_background(layer.id));
         footer.style_menu = styles
             .into_iter()
             .map(|entry| match entry.value().filter(|k| crate::layer_style::KINDS.iter().any(|(c, _)| c == *k)).map(|k| has(k)) {
                 Some(on) => entry.checked(on),
                 None => entry,
             })
+            .map(|entry| entry.enabled(style_enabled))
             .collect();
         footer
     }
@@ -897,10 +909,15 @@ impl LayerTree for PhotoLayers {
             && self.layer(to).is_some_and(|l| l.mask.is_none() || crate::dialogs::replace_layer_mask_prompt::asks_before_replacing(l))
     }
 
+    /// Smart Filters also land on a layer Convert to Smart Object takes, which the drop converts (#12991).
+    fn takes_smart_filters(&self, to: &LayerId) -> bool {
+        photocraft_engine::smart_cmds::takes_smart_filters(self.doc(), *to)
+    }
+
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
         match menu_kind(self, target) {
             MenuKind::Layer(id) => {
-                let background = crate::layer_menu_ui::menu_background(self.doc(), id);
+                let background = self.menu_background(id);
                 // A Background's name menu has no colour rows (#18482); its thumbnail and selection menus keep them.
                 !crate::layer_menu_ui::short_background_menu(
                     self.doc().mode,
@@ -987,7 +1004,11 @@ fn selection_has_group(tree: &PhotoLayers) -> bool {
 
 /// The short menu of a right-click on the name of the single layer `id` ([`crate::layer_menu_ui::simplified_entries`]).
 fn simplified_row(tree: &PhotoLayers, target: &MenuTarget<LayerId>, id: LayerId) -> Option<Vec<crate::layer_menu_ui::Entry>> {
-    if target.part.is_some() || target.on_selection { None } else { crate::layer_menu_ui::simplified_entries(tree.simplified_menus, tree.doc(), id) }
+    if target.part.is_some() || target.on_selection {
+        None
+    } else {
+        crate::layer_menu_ui::simplified_entries(tree.simplified_menus, tree.doc(), id, tree.index_layer)
+    }
 }
 
 /// Which menu a right-click at a target opens.
@@ -1163,12 +1184,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
     let has_selection = tree.doc().selection.is_some();
     let short_menu = |id: LayerId| {
         let doc = tree.doc();
-        crate::layer_menu_ui::short_background_menu(
-            doc.mode,
-            crate::layer_menu_ui::menu_background(doc, id),
-            target.on_selection,
-            doc.layer(id).is_some_and(Layer::is_group),
-        )
+        crate::layer_menu_ui::short_background_menu(doc.mode, tree.menu_background(id), target.on_selection, doc.layer(id).is_some_and(Layer::is_group))
     };
     let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id) if short_menu(id));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
@@ -1322,7 +1338,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             // The ten effects are check items, ticked when the layer has that effect.
             let has = |kind: &str| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind);
-            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled), false, None)
+            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled, tree.doc().effects_hidden), false, None)
                 .into_iter()
                 .map(|entry| {
                     let kind =
@@ -1336,7 +1352,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
         }
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
-            let background = crate::layer_menu_ui::menu_background(tree.doc(), id);
+            let background = tree.menu_background(id);
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
             let with_group = selection_has_group(tree);
             let mode = tree.doc().mode;
@@ -1460,7 +1476,7 @@ fn adjustment_key_icon(key: &str) -> Option<IconId> {
 /// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for Clarity and Dehaze (#22746),
 /// Grain (#1748) and RAW Develop (#1755), which the Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment
 /// kept as imported.
-fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
+pub(super) fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
         Adjustment::Light { .. } => Some(IconId::new(LIGHT_ICON)),
         Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
@@ -1654,6 +1670,12 @@ impl<'a> PhotoThumbs<'a> {
         Self { app, doc, display: LayerThumbDisplay::new(app, doc), paper: ThumbPaper::of(app) }
     }
 
+    /// The thumbnails for a picture that is not a Layers row's: the transparency grid keeps the theme's cell size at the
+    /// size the picture is asked for, whatever the Layers panel's thumbnail size is.
+    pub(crate) fn without_fit_box(app: &'a PhotocraftApp, doc: &'a Document) -> Self {
+        Self { paper: ThumbPaper { fit: 0.0, ..ThumbPaper::of(app) }, ..Self::new(app, doc) }
+    }
+
     fn display_for(&self, surface: &Surface) -> Option<&LayerThumbDisplay> {
         self.display.as_ref().filter(|_| surface.format().mode == self.doc.mode)
     }
@@ -1738,7 +1760,7 @@ fn reduced(frame: Rect, side: u32, stretch: f32, mut read: impl FnMut(i32, i32) 
 }
 
 /// [`reduced`] as a picture.
-fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
+pub(super) fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
     let (w, h, px) = reduced(frame, side, stretch, read);
     let pixels = px.into_iter().map(|c| {
         let [r, g, b, a] = rgba8(c);

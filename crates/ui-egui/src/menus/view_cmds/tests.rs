@@ -1621,9 +1621,9 @@ fn save_selection_opens_its_dialog_and_saves_on_confirm() {
     confirm(&mut app, &ctx, dialog).unwrap();
     let names: Vec<_> = app.session.active().unwrap().doc.channels.iter().map(|c| c.name.clone()).collect();
     assert_eq!(names, ["Keep"]);
-    // A second save lists the new channel as a destination.
+    // A second save lists the new channel as a destination, before New (#31821).
     open_form(&mut app, &ctx, "select.saveSelection");
-    assert_eq!(choice_ids(&mut app, "select.saveSelection", "channel"), ["new", "Keep"]);
+    assert_eq!(choice_ids(&mut app, "select.saveSelection", "channel"), ["Keep", "new"]);
 }
 
 #[test]
@@ -1866,23 +1866,59 @@ fn japanese_opentype_rows_follow_the_edit_range() {
     let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abc kana", "size": 24, "language": "en-US", "font": kana_italics_font()})).unwrap();
     let layer = r["layer"].as_u64().unwrap();
     app.run("type.setStyle", json!({"layer": layer, "range": [4, 8], "language": "ja"})).unwrap();
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false, mask_start_mode: None });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer,
+        document: None,
+        caret: 3,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     assert!(!crate::menus::is_enabled(&app, id), "the selection is the English run");
     assert_eq!(checked(&app, id), Some(false));
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer, document: None, caret: 8, anchor: 4, session: "s".into(), created: false, mask: false, mask_start_mode: None });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer,
+        document: None,
+        caret: 8,
+        anchor: 4,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     assert!(crate::menus::is_enabled(&app, id), "the selection is the Japanese run");
     menu(&mut app, &ctx, id, json!({})).unwrap();
     assert_eq!(checked(&app, id), Some(true), "the checkmark follows the edit range");
     assert_eq!(checked(&app, "type.openType.romanItalics"), Some(false), "the other row is untouched");
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false, mask_start_mode: None });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer,
+        document: None,
+        caret: 3,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     assert_eq!(checked(&app, id), Some(false), "the English run was not written");
     // The Japanese run in a font without the feature: the selection offers nothing to write.
     app.run("type.setStyle", json!({"layer": layer, "range": [4, 8], "font": "Inter"})).unwrap();
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer, document: None, caret: 8, anchor: 4, session: "s".into(), created: false, mask: false, mask_start_mode: None });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer,
+        document: None,
+        caret: 8,
+        anchor: 4,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     assert!(!crate::menus::is_enabled(&app, id), "the selected Japanese run's font has no hkna");
 }
 
@@ -1924,6 +1960,7 @@ fn japanese_opentype_checkmark_matches_the_toggle_run() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     };
     app.ui.text_edit = Some(edit(4, 1));
     assert!(crate::menus::is_enabled(&app, kana), "the selection holds a Japanese run");
