@@ -7,6 +7,7 @@ use super::{
 };
 use crate::color_cmds::{ColorExt, cms_err, document_profile};
 use craft_cms::TransformOptions;
+use photocraft_doc::LayerMask;
 
 /// The most characters of a name typed in Save Selection that the channel keeps.
 pub(crate) const MAX_CHANNEL_NAME: usize = 255;
@@ -23,7 +24,10 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if !matches!(op.as_str(), "new" | "replace" | "add" | "subtract" | "intersect") {
         return Err(bad(cmd, format!("unknown operation `{op}`")));
     }
-    let di = doc_index(s, p, "document")?;
+    let di = match destination_document(s, p)? {
+        Some(di) => di,
+        None => return save_to_new_document(s, p, &op),
+    };
     let src = s.active().ok_or(EngineError::NoDocument)?;
     let area = src.doc.bounds();
     let selection = sel::mask_from_surface(src.doc.selection.as_ref(), area);
@@ -38,6 +42,14 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let color = color_value(cmd, p, "color")?;
     let opacity = opacity_param(p);
     let prev = s.active_index();
+    // The active layer's mask (#31817), before anything is changed.
+    let to_mask = channel.is_string() && s.documents().get(di).is_some_and(|st| parse_ref(&channel, &st.doc) == Some(ChanRef::LayerMask));
+    if to_mask {
+        if prev != Some(di) {
+            return Err(bad(cmd, "`channel` \"mask\" is the active layer's mask: another document has none to save into"));
+        }
+        return save_to_layer_mask(s, &op, &selection, deep, di);
+    }
     let used = s.use_order();
     s.set_active(di);
     let r = s.edit("Save Selection", |doc, _| {
@@ -81,15 +93,7 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
                 // The channel arithmetic of Load Selection (#31815). Not measured, so as before: a spot channel, and a
                 // selection of more than 8 bits in an 8-bit channel.
                 let measured = ch.spot.is_none() && !(deep && fmt.sample == photocraft_color::SampleType::U8);
-                let combine: fn(f32, f32) -> f32 = match (op, measured) {
-                    ("add", true) => |a, b| a + b - a * b,
-                    ("subtract", true) => |a, b| a * (1.0 - b),
-                    ("intersect", true) => |a, b| a * b,
-                    ("add", false) => f32::max,
-                    ("subtract", false) => |a, b| (a - b).max(0.0),
-                    ("intersect", false) => f32::min,
-                    _ => |_, b| b,
-                };
+                let combine = combine_strengths(op, measured);
                 let vals: Vec<f32> = old.iter().zip(&selection).map(|(a, b)| ch.selection_strength(combine(*a, *b))).collect();
                 doc.channels[i].surface = plane_surface(&vals, area, fmt);
                 if let Some(n) = &name {
@@ -106,6 +110,123 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let i = r?;
     let name = s.documents()[di].doc.channels[i].name.clone();
     Ok(json!({ "channel": i, "name": name, "document": di }))
+}
+
+/// How `operation` combines what a channel or mask holds (the first value) with the selection (the second). `measured`
+/// picks the arithmetic of Load Selection (#31815); the other is the larger, the difference and the smaller of both.
+fn combine_strengths(operation: &str, measured: bool) -> fn(f32, f32) -> f32 {
+    match (operation, measured) {
+        ("add", true) => |a, b| a + b - a * b,
+        ("subtract", true) => |a, b| a * (1.0 - b),
+        ("intersect", true) => |a, b| a * b,
+        ("add", false) => f32::max,
+        ("subtract", false) => |a, b| (a - b).max(0.0),
+        ("intersect", false) => f32::min,
+        _ => |_, b| b,
+    }
+}
+
+/// Where `select.saveSelection` saves: the index of an open document (the active one when `document` is not given),
+/// or `None` for `"new"`, a new document (#31818). Any other value is refused, so nothing is saved into the active
+/// document by mistake.
+fn destination_document(s: &Session, p: &Value) -> Result<Option<usize>> {
+    let cmd = "select.saveSelection";
+    let not_understood = || bad(cmd, "`document` must be the index of an open document or \"new\"");
+    match p.get("document") {
+        None | Some(Value::Null) => s.active_index().map(Some).ok_or(EngineError::NoDocument),
+        Some(Value::String(x)) if x == "new" => Ok(None),
+        Some(v @ Value::Number(_)) => {
+            let whole = v.as_u64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0 && *f < 9.0e15).map(|f| f as u64));
+            let i = whole.ok_or_else(not_understood)?;
+            match usize::try_from(i) {
+                Ok(i) if i < s.documents().len() => Ok(Some(i)),
+                _ => Err(EngineError::Other(format!("no open document {i}"))),
+            }
+        }
+        Some(_) => Err(not_understood()),
+    }
+}
+
+/// Save Selection with Document: New (#31818), as measured in the reference application: a new Multichannel document
+/// "Untitled-N" of the source's size, resolution and depth whose one channel, named as typed or else "Alpha 1", is
+/// the selection. It becomes the active document, is unsaved, and its first history state is "Save Selection". The
+/// source keeps its selection and gets no channel and no history step. A new document has no channel to replace or
+/// combine with, so only `channel` "new" and `operation` "new" are taken.
+fn save_to_new_document(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
+    let cmd = "select.saveSelection";
+    match p.get("channel") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(c)) if c == "new" => {}
+        Some(_) => return Err(bad(cmd, "a new document has no channel to save into: `channel` must be \"new\"")),
+    }
+    if op != "new" {
+        return Err(bad(cmd, format!("a new document has no channel to {op}: `operation` must be \"new\"")));
+    }
+    let src = s.active().ok_or(EngineError::NoDocument)?;
+    let like = src.doc.clone();
+    let plane = sel::mask_from_surface(like.selection.as_ref(), like.bounds());
+    // The name rules of a new channel: as typed, cut at the limit (#31820); blank or an automatic name is "Alpha 1" (#31819).
+    let typed = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).map(|n| n.chars().take(MAX_CHANNEL_NAME).collect::<String>());
+    let doc_name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+    let mut doc = super::manage::multichannel_document(&doc_name, &like, &plane);
+    if let (Some(channel), Some(name)) = (doc.channels.first_mut(), typed.filter(|n| !is_automatic_name(n))) {
+        channel.name = name;
+    }
+    let name = doc.channels.first().map(|c| c.name.clone()).unwrap_or_default();
+    let di = s.add_unsaved_document(doc);
+    if let Some(st) = s.active_mut() {
+        st.history.set_current_label("Save Selection");
+    }
+    Ok(json!({ "channel": 0, "name": name, "document": di }))
+}
+
+/// Save Selection into the active layer's mask (#31817), as measured in the reference application. A layer without
+/// a mask gets a linked one that is the selection, whatever the operation; a mask it has is replaced by the selection
+/// (`new` and `replace`) or combined with it the way an alpha channel is (#31815). A fully locked layer takes it too.
+/// The selection stays, and so does what is targeted. Not measured, so refused as before: no active layer, the
+/// Background, an artboard and a layer with a vector mask.
+fn save_to_layer_mask(s: &mut Session, op: &str, selection: &[f32], deep: bool, di: usize) -> Result<Value> {
+    let cmd = "select.saveSelection";
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let refused =
+        || bad(cmd, "`channel` \"mask\" needs an active layer that can take a layer mask (not the Background, an artboard or a layer with a vector mask)");
+    let id = st.active_layer.ok_or_else(refused)?;
+    let layer = st.doc.layer(id).ok_or_else(refused)?;
+    if st.doc.is_background(id) || layer.artboard().is_some() || layer.vector_mask.is_some() {
+        return Err(refused());
+    }
+    let label = format!("{} Mask", layer.name);
+    s.edit("Save Selection", |doc, _| {
+        let area = doc.bounds();
+        let depth = doc.depth;
+        let fresh = doc.selection.as_ref().map_or_else(|| plane_surface(selection, area, PixelFormat::GRAY8), Surface::clone);
+        let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let mask = match (&layer.mask, op) {
+            (None, _) => LayerMask { surface: fresh, ..LayerMask::reveal_all() },
+            // A new surface, so the mask's bounds are the selection's.
+            (Some(mask), "new" | "replace") => LayerMask { surface: fresh, ..mask.clone() },
+            (Some(mask), op) => {
+                let measured = !(deep && mask.surface.format().sample == photocraft_color::SampleType::U8);
+                let combine = combine_strengths(op, measured);
+                let vals: Vec<f32> = read_plane(&mask.surface, area).iter().zip(selection).map(|(a, b)| combine(*a, *b).clamp(0.0, 1.0)).collect();
+                // Only the canvas is combined: what the mask holds beyond it stays.
+                let mut surface = mask.surface.clone();
+                if surface.channels() == 1 {
+                    surface.write_region(area, &vals);
+                } else {
+                    surface = plane_surface(&vals, area, PixelFormat::GRAY8);
+                }
+                LayerMask { surface, ..mask.clone() }
+            }
+        };
+        let mask = crate::commands::mask_at_depth(mask, depth)?;
+        // A Pattern Fill's tiles stay where they are when its mask changes (#19912).
+        let anchor = crate::pattern_cmds::fill_anchor(doc, id);
+        doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask = Some(mask);
+        crate::pattern_cmds::keep_tiles_in_place(doc, id, anchor);
+        Ok(())
+    })?;
+    Ok(json!({ "channel": "mask", "layer": id.0, "name": label, "document": di }))
 }
 
 /// The Load Selection dialog omits the layer id and uses one name for every operation.

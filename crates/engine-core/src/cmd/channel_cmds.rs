@@ -326,7 +326,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Selection…",
             ["Select"],
             None,
-            r##"{"name":str?,"channel":"new"|index|name="new","document":index?,"operation":"new|replace|add|subtract|intersect"="new","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (color, opacity and indicates apply to a new channel)"##,
+            r##"{"name":str?,"channel":"new"|"mask"|index|name="new","document":index|"new"?,"operation":"new|replace|add|subtract|intersect"="new","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (color, opacity and indicates apply to a new channel; channel "mask" is the active layer's mask, added when it has none; document "new" is a new Multichannel document and takes only channel and operation "new"; a document that is neither is refused)"##,
             has_selection,
             save_selection
         ),
