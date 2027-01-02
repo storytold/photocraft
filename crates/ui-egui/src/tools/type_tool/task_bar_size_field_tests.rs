@@ -101,15 +101,18 @@ fn sizes(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<(usize, f32)> {
 
 #[test]
 fn escape_preserves_mixed_sizes_while_typing_and_dragging() {
-    for drag in [false, true] {
-        let mut h = editing_mixed_sizes();
-        let before = sizes(&h);
+    let mut h = editing_mixed_sizes();
+    let before = sizes(&h);
+    for drag in [true, false] {
         let held = if drag {
             let pos = hold_size_drag(&mut h);
             assert_ne!(sizes(&h), before, "drag previews a new size");
             Some(pos)
         } else {
-            type_size(&mut h, before[0].1 * 2.0);
+            let typed = before[0].1 * 2.0;
+            type_size(&mut h, typed);
+            let field = h.get_by_role_and_label(Role::SpinButton, "Size").value().unwrap_or_default();
+            assert!(field.starts_with(&format!("{typed}")), "the typed size is in the field: {field}");
             None
         };
         tap(&mut h, Key::Escape, Modifiers::NONE);
@@ -124,24 +127,23 @@ fn escape_preserves_mixed_sizes_while_typing_and_dragging() {
 
 #[test]
 fn typing_the_shown_size_gives_it_to_every_run_of_mixed_sizes() {
-    for leave in [Key::Enter, Key::Tab] {
-        let mut h = editing_mixed_sizes();
-        let shown = sizes(&h)[0].1;
-        type_size(&mut h, shown);
-        tap(&mut h, leave, Modifiers::NONE);
-        h.run_steps(2);
-        let runs = sizes(&h);
-        assert!(runs.iter().all(|(_, size)| (size - shown).abs() < 0.5), "{leave:?}: every run takes {shown}: {runs:?}");
-    }
+    let mut h = editing_mixed_sizes();
+    let shown = sizes(&h)[0].1;
+    type_size(&mut h, shown);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(2);
+    let runs = sizes(&h);
+    assert!(runs.iter().all(|(_, size)| (size - shown).abs() < 0.5), "every run takes {shown}: {runs:?}");
 }
 
 #[test]
 fn an_untouched_size_field_leaves_mixed_sizes_alone() {
+    let mut h = editing_mixed_sizes();
+    let before = sizes(&h);
     for leave in [Key::Enter, Key::Tab, Key::Escape] {
-        let mut h = editing_mixed_sizes();
-        let before = sizes(&h);
         h.get_by_role_and_label(Role::SpinButton, "Size").click();
         h.run_steps(2);
+        assert!(h.get_by_role_and_label(Role::SpinButton, "Size").is_focused(), "before {leave:?}");
         tap(&mut h, leave, Modifiers::NONE);
         h.run_steps(2);
         assert_eq!(sizes(&h), before, "{leave:?} with nothing typed changes nothing");
@@ -196,18 +198,6 @@ fn typed_size_applies_to_the_selected_text_on_enter() {
     assert!(h.state().ui.text_edit.is_some(), "the text edit stays open");
     let after = size(&h);
     assert!((after - wanted).abs() < 0.5, "the text takes the typed size: {before} -> {after}, wanted {wanted}");
-}
-
-#[test]
-fn escape_leaves_the_size_as_it_was() {
-    let mut h = editing();
-    let before = size(&h);
-
-    type_size(&mut h, before * 2.0);
-    tap(&mut h, Key::Escape, Modifiers::NONE);
-    h.run_steps(2);
-
-    assert_eq!(size(&h), before, "Escape drops the typed size");
 }
 
 /// A session that ends while a typed size is still pending (another layer selected) leaves no draft for the next

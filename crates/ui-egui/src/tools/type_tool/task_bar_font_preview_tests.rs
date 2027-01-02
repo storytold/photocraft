@@ -55,7 +55,7 @@ fn bar_font<'a>(h: &'a Harness<'static, Box<PhotocraftApp>>) -> egui_kittest::No
 }
 
 #[test]
-fn hovering_a_family_in_the_task_bar_previews_it_on_the_text() {
+fn a_hovered_family_in_the_task_bar_previews_on_the_text_and_a_click_applies_it() {
     let mut h = editing();
     let before = shown_font(&mut h);
     let other = if before == "JetBrains Mono" { "Inter" } else { "JetBrains Mono" };
@@ -67,11 +67,17 @@ fn hovering_a_family_in_the_task_bar_previews_it_on_the_text() {
     h.get_by_role_and_label(Role::TreeItem, other).hover();
     h.run_steps(2);
     assert_eq!(shown_font(&mut h), other, "the hovered family shows on the canvas");
+    assert_eq!(layer_font(&h), before, "the preview changes no text");
     assert!(h.state().ui.text_edit.is_some(), "the text edit stays open");
 
     bar_font(&h).hover();
     h.run_steps(2);
     assert_eq!(shown_font(&mut h), before, "leaving the rows shows the committed font again");
+
+    h.get_by_role_and_label(Role::TreeItem, other).click();
+    h.run_steps(3);
+    assert_eq!(layer_font(&h), other, "the picked family is the layer's");
+    assert!(h.state().ui.text_edit.is_some(), "the text edit stays open");
 }
 
 /// The family the edited layer holds: what a pick commits.
@@ -80,22 +86,6 @@ fn layer_font(h: &Harness<'static, Box<PhotocraftApp>>) -> String {
     let layer = app.ui.text_edit.as_ref().expect("a text edit is live").layer;
     let doc = &app.session.active().expect("a document").doc;
     super::super::text_layer(doc, super::super::LayerId(layer)).expect("a text layer").char_runs()[0].style.font_family.clone()
-}
-
-#[test]
-fn a_family_clicked_in_the_task_bar_list_applies_to_the_text() {
-    let mut h = editing();
-    let before = layer_font(&h);
-    let other = if before == "JetBrains Mono" { "Inter" } else { "JetBrains Mono" };
-
-    bar_font(&h).click();
-    h.run_steps(2);
-    bar_font(&h).type_text(other);
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::TreeItem, other).click();
-    h.run_steps(3);
-    assert_eq!(layer_font(&h), other, "the picked family is the layer's");
-    assert!(h.state().ui.text_edit.is_some(), "the text edit stays open");
 }
 
 #[test]

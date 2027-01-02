@@ -15,10 +15,11 @@ use crate::state::Tool;
 
 /// The contextual task bar's size field.
 const TASK_BAR: &str = "Size";
-/// The size field of the options bar, of the Character panel and of the contextual task bar.
-const SIZE_FIELDS: [&str; 3] = ["Set font size", "Font size", TASK_BAR];
 /// PostScript points in a traditional point.
 const TRADITIONAL: f32 = 72.0 / 72.27;
+
+/// The fields that share an app: the options bar's and the Character panel's, and the task bar's.
+const SIZE_FIELDS_BY_APP: [&[&str]; 2] = [&["Set font size", "Font size"], &[TASK_BAR]];
 
 /// A selected 24 pt type layer (its id) with 30 pt leading, 300 ppi, under the controls that have `field`: the whole app
 /// for the task bar, which stands on the canvas, else the options bar and the Character panel.
@@ -87,53 +88,51 @@ fn reads_whole(text: &str, whole: &str) -> bool {
 
 #[test]
 fn a_postscript_size_reads_in_traditional_points_and_the_layer_keeps_it() {
-    for name in SIZE_FIELDS {
-        let (mut h, id) = controls(name);
-        assert!(reads_whole(&shown(&h, name), "24"), "{name}: {}", shown(&h, name));
+    let mut same = Vec::new();
+    for names in SIZE_FIELDS_BY_APP {
+        let (mut h, id) = controls(names[0]);
+        for name in names {
+            assert!(reads_whole(&shown(&h, name), "24"), "{name}: {}", shown(&h, name));
+        }
         let before = style(&h, id);
         prefer(&mut h, "pointSize", "traditional");
-        assert!(shown(&h, name).starts_with("24.09"), "{name}: {}", shown(&h, name));
-        assert_eq!(style(&h, id), before, "{name}: only the readout changes");
-    }
-    let (mut h, _) = controls("Leading");
-    prefer(&mut h, "pointSize", "traditional");
-    assert!(shown(&h, "Leading").starts_with("30.11"), "leading follows the same factor: {}", shown(&h, "Leading"));
-}
-
-/// A size whose traditional points have more than two decimals (25 pt is 25.09375) reads the same in all three controls.
-#[test]
-fn the_task_bar_writes_as_many_decimals_as_the_other_controls() {
-    let read = |name: &str| {
-        let (mut h, id) = controls(name);
+        for name in names {
+            assert!(shown(&h, name).starts_with("24.09"), "{name}: {}", shown(&h, name));
+        }
+        assert_eq!(style(&h, id), before, "{names:?}: only the readout changes");
+        if names[0] != TASK_BAR {
+            assert!(shown(&h, "Leading").starts_with("30.11"), "leading follows the same factor: {}", shown(&h, "Leading"));
+        }
+        // A size whose traditional points have more than two decimals (25 pt is 25.09375) reads the same in all three controls.
         h.state_mut().run("type.setStyle", json!({"layer": id, "size": 25, "leading": 30})).unwrap();
-        prefer(&mut h, "pointSize", "traditional");
-        shown(&h, name)
-    };
-    let (options_bar, panel, task_bar) = (read(SIZE_FIELDS[0]), read(SIZE_FIELDS[1]), read(SIZE_FIELDS[2]));
-    assert!(options_bar.starts_with("25.09") && !options_bar.starts_with("25.094"), "{options_bar}");
-    assert_eq!(task_bar, options_bar);
-    assert_eq!(task_bar, panel);
+        h.run_steps(3);
+        same.extend(names.iter().map(|name| shown(&h, name)));
+    }
+    assert!(same[0].starts_with("25.09") && !same[0].starts_with("25.094") && same.iter().all(|reads| *reads == same[0]), "{same:?}");
 }
 
 #[test]
 fn a_typed_size_and_leading_store_traditional_points() {
-    for name in SIZE_FIELDS {
-        let (mut h, id) = controls(name);
+    for names in SIZE_FIELDS_BY_APP {
+        let (mut h, id) = controls(names[0]);
         prefer(&mut h, "pointSize", "traditional");
-        type_into(&mut h, name, "36");
-        let size = style(&h, id).size_pt;
-        // The options bar stores its sizes to two decimals (#28398): half a hundredth off at most.
-        let off = if name == SIZE_FIELDS[0] { 5.1e-3 } else { 1e-3 };
-        assert!((size - 36.0 * TRADITIONAL).abs() < off, "{name}: {size}");
-        assert!(reads_whole(&shown(&h, name), "36"), "{name} reads what was typed: {}", shown(&h, name));
+        // A number of its own for each field, so the second one's entry is a change too.
+        for (name, typed) in names.iter().zip([36_u8, 48]) {
+            type_into(&mut h, name, &typed.to_string());
+            let size = style(&h, id).size_pt;
+            // The options bar stores its sizes to two decimals (#28398): half a hundredth off at most.
+            let off = if *name == "Set font size" { 5.1e-3 } else { 1e-3 };
+            assert!((size - f32::from(typed) * TRADITIONAL).abs() < off, "{name}: {size}");
+            assert!(reads_whole(&shown(&h, name), &typed.to_string()), "{name} reads what was typed: {}", shown(&h, name));
+        }
+        if names[0] != TASK_BAR {
+            type_into(&mut h, "Leading", "60");
+            type_into(&mut h, "Baseline shift", "10");
+            let style = style(&h, id);
+            assert!(style.leading_pt.is_some_and(|leading| (leading - 60.0 * TRADITIONAL).abs() < 1e-3), "{:?}", style.leading_pt);
+            assert!((style.baseline_shift_pt - 10.0 * TRADITIONAL).abs() < 1e-3, "{}", style.baseline_shift_pt);
+        }
     }
-    let (mut h, id) = controls("Leading");
-    prefer(&mut h, "pointSize", "traditional");
-    type_into(&mut h, "Leading", "48");
-    type_into(&mut h, "Baseline shift", "10");
-    let style = style(&h, id);
-    assert!(style.leading_pt.is_some_and(|leading| (leading - 48.0 * TRADITIONAL).abs() < 1e-3), "{:?}", style.leading_pt);
-    assert!((style.baseline_shift_pt - 10.0 * TRADITIONAL).abs() < 1e-3, "{}", style.baseline_shift_pt);
 }
 
 /// The Leading field in the task bar's More text options is the task bar's own, not the Character panel's.
@@ -155,13 +154,18 @@ fn the_task_bar_leading_reads_and_stores_traditional_points() {
 
 #[test]
 fn pixels_and_millimetres_read_the_same_at_either_point_size() {
-    for unit in ["pixels", "mm"] {
-        for name in SIZE_FIELDS.into_iter().chain(["Leading"]) {
-            let (mut h, _) = controls(name);
+    for names in [&["Set font size", "Font size", "Leading"][..], &[TASK_BAR]] {
+        let (mut h, _) = controls(names[0]);
+        let read = |h: &Harness<'static, Box<PhotocraftApp>>| names.iter().map(|name| shown(h, name)).collect::<Vec<_>>();
+        let mut last = read(&h);
+        for unit in ["pixels", "mm"] {
+            prefer(&mut h, "pointSize", "postScript");
             prefer(&mut h, "typeUnits", unit);
-            let before = shown(&h, name);
+            let before = read(&h);
+            assert!(before.iter().zip(&last).all(|(now, last)| now != last), "the fields change to {unit}: {before:?}");
             prefer(&mut h, "pointSize", "traditional");
-            assert_eq!(shown(&h, name), before, "{name} in {unit}");
+            assert_eq!(read(&h), before, "{names:?} in {unit}");
+            last = before;
         }
     }
 }

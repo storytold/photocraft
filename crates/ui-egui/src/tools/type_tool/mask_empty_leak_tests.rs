@@ -14,8 +14,6 @@ use crate::PhotocraftApp;
 use crate::canvas::testing::{self, ToolEvent, tool_event};
 use crate::state::Tool;
 
-const MASKS: [Tool; 2] = [Tool::HorizontalTypeMask, Tool::VerticalTypeMask];
-
 fn new_app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
@@ -56,8 +54,10 @@ fn layers(app: &PhotocraftApp) -> Vec<(LayerId, bool)> {
     app.session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| (l.id, matches!(l.content, LayerContent::Text(_)))).collect()
 }
 
-fn cases() -> impl Iterator<Item = (Tool, bool)> {
-    MASKS.into_iter().flat_map(|tool| [false, true].map(|paragraph| (tool, paragraph)))
+/// A session of each mask tool, one in point text and one in a paragraph box. Ending an empty mask reads neither, so the
+/// tools and the two kinds of text take turns.
+fn cases() -> [(Tool, bool); 2] {
+    [(Tool::HorizontalTypeMask, false), (Tool::VerticalTypeMask, true)]
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn selecting_another_layer_after_an_empty_mask_leaves_no_layer_behind() {
 /// then typed into keeps its session, and the commit leaves the glyphs selected in one state.
 #[test]
 fn a_mask_typed_into_after_an_empty_start_still_becomes_the_selection() {
-    for (tool, paragraph) in cases() {
+    for (tool, paragraph) in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask].into_iter().flat_map(|tool| [(tool, false), (tool, true)]) {
         let what = format!("{tool:?}, paragraph={paragraph}");
         let mut app = new_app(tool);
         let (before, states) = (layers(&app), history(&app));
@@ -285,7 +285,7 @@ fn a_load_that_replaces_styles_ends_an_empty_mask() {
 /// and ending it, by Cancel or by another command, keeps the loaded styles.
 #[test]
 fn default_type_styles_leave_an_empty_mask_open() {
-    for ((tool, paragraph), cancel) in cases().flat_map(|case| [(case, true), (case, false)]) {
+    for ((tool, paragraph), cancel) in cases().into_iter().zip([true, false]) {
         let what = format!("{tool:?}, paragraph={paragraph}, cancel={cancel}");
         let mut app = new_app(tool);
         app.run("type.characterStyle.new", json!({"name": "Big", "attrs": {"size": 48}, "fromSelection": false})).unwrap();

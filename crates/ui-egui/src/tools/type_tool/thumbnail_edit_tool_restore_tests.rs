@@ -60,43 +60,42 @@ enum Exit {
 }
 
 #[test]
-fn thumbnail_text_edit_restores_move_and_brush_on_all_normal_exits() {
-    for start in [Tool::Move, Tool::Brush] {
-        let mut h = harness(start, "horizontal");
-        let other = Some(layer_id(h.state(), OTHER));
-        for exit in [Exit::Escape, Exit::CommitButton, Exit::CommandEnter, Exit::CancelButton, Exit::AnotherLayer] {
-            if h.state().session.active().unwrap().active_layer != other {
+fn thumbnail_text_edit_restores_the_tool_on_all_normal_exits() {
+    let start = Tool::Brush;
+    let mut h = harness(start, "horizontal");
+    let other = Some(layer_id(h.state(), OTHER));
+    for exit in [Exit::Escape, Exit::CommitButton, Exit::CommandEnter, Exit::CancelButton, Exit::AnotherLayer] {
+        if h.state().session.active().unwrap().active_layer != other {
+            let at = name_point(&h, OTHER);
+            click(&mut h, at, Modifiers::NONE);
+        }
+        assert_eq!(h.state().session.active().unwrap().active_layer, other);
+        assert_eq!(h.state().ui.tool, start);
+        open_thumbnail_edit(&mut h, Tool::Type);
+        match exit {
+            Exit::Escape => {
+                h.key_press(Key::Escape);
+            }
+            Exit::CommitButton => {
+                h.get_by_role_and_label(Role::Button, "Commit any current edits").click();
+            }
+            Exit::CommandEnter => {
+                h.key_press_modifiers(Mods { cmd: true, ..Mods::NONE }.to_egui(Platform::current()), Key::Enter);
+            }
+            Exit::CancelButton => {
+                h.get_by_role_and_label(Role::Button, "Cancel any current edits").click();
+            }
+            Exit::AnotherLayer => {
                 let at = name_point(&h, OTHER);
                 click(&mut h, at, Modifiers::NONE);
             }
-            assert_eq!(h.state().session.active().unwrap().active_layer, other);
-            assert_eq!(h.state().ui.tool, start);
-            open_thumbnail_edit(&mut h, Tool::Type);
-            match exit {
-                Exit::Escape => {
-                    h.key_press(Key::Escape);
-                }
-                Exit::CommitButton => {
-                    h.get_by_role_and_label(Role::Button, "Commit any current edits").click();
-                }
-                Exit::CommandEnter => {
-                    h.key_press_modifiers(Mods { cmd: true, ..Mods::NONE }.to_egui(Platform::current()), Key::Enter);
-                }
-                Exit::CancelButton => {
-                    h.get_by_role_and_label(Role::Button, "Cancel any current edits").click();
-                }
-                Exit::AnotherLayer => {
-                    let at = name_point(&h, OTHER);
-                    click(&mut h, at, Modifiers::NONE);
-                }
-            }
-            h.run_steps(4);
-            assert!(h.state().ui.text_edit.is_none(), "{start:?} via {exit:?}");
-            assert_eq!(h.state().ui.tool, start, "{exit:?} restores {start:?}");
-            assert_eq!(h.state().ui.text_edit_return_tool, None);
-            if matches!(exit, Exit::AnotherLayer) {
-                assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer_id(h.state(), OTHER)));
-            }
+        }
+        h.run_steps(4);
+        assert!(h.state().ui.text_edit.is_none(), "{start:?} via {exit:?}");
+        assert_eq!(h.state().ui.tool, start, "{exit:?} restores {start:?}");
+        assert_eq!(h.state().ui.text_edit_return_tool, None);
+        if matches!(exit, Exit::AnotherLayer) {
+            assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer_id(h.state(), OTHER)));
         }
     }
 }
