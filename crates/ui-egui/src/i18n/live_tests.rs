@@ -395,3 +395,40 @@ fn preferences_preview_does_not_commit_until_applied_and_survives_reload() {
         assert_eq!(restored.prefs().interface.language, "ko");
     });
 }
+
+/// The new shell must load the saved choice and draw Mongolian without optional fonts.
+#[test]
+fn mongolian_switch_restart_and_glyphs() {
+    // Native menu titles may not appear in the egui paint output. Both bars use this model.
+    fn check_file_menu(app: &mut PhotocraftApp) {
+        let ctx = app.ctx().clone();
+        let menus = &crate::menus::model(app, &ctx).source().menus;
+        assert!(menus.iter().any(|menu| menu.english.as_deref() == Some("File") && menu.title == "Файл"));
+    }
+
+    if !needs_catalogs() {
+        return;
+    }
+    with_language(Lang::EN, || {
+        let mn = lang("mn");
+        let files = Arc::new(MemoryFiles::new());
+        let mut h = harness_with_services(services_on(&files));
+        h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": "mn"})).expect("choose Mongolian");
+        h.run_steps(4);
+        assert_eq!(current(), mn);
+        check_file_menu(h.state_mut());
+        h.ctx.fonts_mut(|fonts| {
+            for c in "АБВГДЕЁЖЗИЙКЛМНОӨПРСТУҮФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмноөпрстуүфхцчшщъыьэюя".chars()
+            {
+                assert!(fonts.has_glyph(&egui::FontId::proportional(12.0), c), "missing Mongolian glyph {c}");
+            }
+        });
+        assert_eq!(saved_language(&files), "mn");
+        drop(h);
+        set_current(Lang::EN);
+        let mut restarted = harness_with_services(services_on(&files));
+        assert_eq!(restarted.state().session.prefs().interface.language, "mn");
+        assert_eq!(current(), mn);
+        check_file_menu(restarted.state_mut());
+    });
+}
