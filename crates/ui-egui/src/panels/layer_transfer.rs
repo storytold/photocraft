@@ -4,10 +4,12 @@
 //! the layers there with `layer.copyToDocument` (one history step in the destination).
 //!
 //! Where the copies land: a Move-tool drag puts the pixel that was grabbed under the pointer, and
-//! a Layers panel drag centres the layers on it. With ⇧, or when released on the tab itself, they
-//! keep their place when both documents have the same pixel size and are centred otherwise
-//! (Photoshop's ⇧-drag). Dropping onto a floating window's frame centres the layers. With Window › Arrange
-//! tiling several documents, releasing over another document's tile drops there.
+//! a Layers panel drag centres the layers on it. A Move-tool drag of one whole layer released on
+//! the canvas of the document whose tab it passed last also centres the layer on the drop point
+//! (#30970). With ⇧, or when released on the tab itself, they keep their place when both
+//! documents have the same pixel size and are centred otherwise (Photoshop's ⇧-drag).
+//! Dropping onto a floating window's frame centres the layers. With Window › Arrange tiling
+//! several documents, releasing over another document's tile drops there.
 //!
 //! A Move drag with a pixel selection copies only those pixels into a new layer.
 
@@ -35,7 +37,7 @@ struct Transfer {
     selection_only: bool,
     /// Destination resolved on release by [`prepare`], carried to [`finish`] so layout/stacking
     /// changes during `extra_windows` cannot redirect an already-cancelled Move.
-    prepared_target: Option<(DocId, DropTarget)>,
+    prepared_target: Option<(ViewKey, DropTarget)>,
     /// A lone Background's drag: what a release back in its own document opens, as if it had never left (#27054).
     locked: Option<LockedRelease>,
     /// The layer is the lone Background of its document: [`drop`] copies it only while it still is (#27054).
@@ -53,7 +55,18 @@ fn get(ctx: &egui::Context) -> Option<Transfer> {
 }
 
 fn clear(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<Transfer>(key()));
+    ctx.data_mut(|d| {
+        d.remove::<Transfer>(key());
+        d.remove::<ViewKey>(via_tab_key());
+    });
+}
+
+/// The view a Move-tool transfer last showed through its tab: a release on that view's canvas centres
+/// the layer on the drop point, as Photoshop does, instead of keeping the grabbed point under the
+/// pointer (#30970). A release on any other canvas (another view of the same document included), and a
+/// drag straight onto another visible canvas that passes no tab, keep the grabbed point.
+fn via_tab_key() -> egui::Id {
+    egui::Id::unique("pc-layer-transfer-via-tab")
 }
 
 /// The transfer under way: the Move tool's, else the Layers panel drag the runtime holds.
@@ -110,7 +123,10 @@ fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [
         locked,
         background,
     };
-    ctx.data_mut(|d| d.insert_temp(key(), t));
+    ctx.data_mut(|d| {
+        d.insert_temp(key(), t);
+        d.remove::<ViewKey>(via_tab_key());
+    });
     true
 }
 
@@ -351,6 +367,22 @@ pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
     if !arm_move_transfer(app, ctx, index) {
         return;
     }
+    // A tab that brings its document into view is remembered for a release on that canvas (`drop`); the source's own
+    // tab counts too, so that it replaces a tab passed before. The tab of a canvas already on screen (a stacked pane's
+    // strip lies in the path of a drag between the panes) only forgets an earlier tab: the drag goes straight onto a
+    // visible canvas. Hovering the remembered tab again keeps it, its canvas being on screen since the first frame. The
+    // record is the view, not its document: another view of that document already on screen forgets it too.
+    if get(ctx).is_some() {
+        let remembered = ctx.data(|d| d.get_temp::<ViewKey>(via_tab_key())) == Some(view);
+        let shown = crate::canvas::document_windows::host_of(app, view).is_some();
+        ctx.data_mut(|d| {
+            if !shown {
+                d.insert_temp(via_tab_key(), view);
+            } else if !remembered {
+                d.remove::<ViewKey>(via_tab_key());
+            }
+        });
+    }
     // The tab's own view: a document with two tabs (New Window for Document) shows the hovered one (#16893).
     if crate::canvas::document_windows::active_key(app) != Some(view) {
         crate::canvas::document_windows::activate_view(app, view);
@@ -358,7 +390,7 @@ pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
     app.jobs.focus = None;
     let status = pointer_status(app, ctx);
     if status.released && status.release_vp == Some(egui::ViewportId::ROOT) {
-        drop(app, ctx, index, DropTarget::Tab, status.shift);
+        drop(app, ctx, index, view, DropTarget::Tab, status.shift);
     }
 }
 
@@ -392,12 +424,12 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    if let Some((dest_doc, drop_target)) = t.prepared_target {
-        if let Some(dest) = crate::canvas::tabs::document_index(app, dest_doc) {
-            drop(app, ctx, dest, drop_target, status.shift);
+    if let Some((dest_view, drop_target)) = t.prepared_target {
+        if let Some(dest) = crate::canvas::tabs::document_index(app, dest_view.doc) {
+            drop(app, ctx, dest, dest_view, drop_target, status.shift);
         }
-    } else if let Some((_, dest, at)) = target {
-        drop(app, ctx, dest, at.map_or(DropTarget::Frame, DropTarget::Canvas), status.shift);
+    } else if let Some((view, dest, at)) = target {
+        drop(app, ctx, dest, view, at.map_or(DropTarget::Frame, DropTarget::Canvas), status.shift);
     }
     clear(ctx);
     retire_released_viewports(app, ctx);
@@ -422,12 +454,11 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let Some(pos) = status.pos else { return };
     let Some((view, dest, at)) = target_at_with_viewport(app, pos, status.release_vp) else { return };
-    let Some(dest_doc) = app.session.documents().get(dest).map(|st| st.doc.id) else { return };
     if arm_move_transfer(app, ctx, dest) {
         let drop_target = at.map_or(DropTarget::Frame, DropTarget::Canvas);
         ctx.data_mut(|d| {
             if let Some(mut t) = d.get_temp::<Transfer>(key()) {
-                t.prepared_target = Some((dest_doc, drop_target));
+                t.prepared_target = Some((view, drop_target));
                 d.insert_temp(key(), t);
             }
         });
@@ -574,9 +605,10 @@ pub(crate) enum DropTarget {
     Tab,
 }
 
-/// Copy the dragged layers into document `dest`, at target `target` (see the module docs).
-pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, target: DropTarget, shift: bool) {
+/// Copy the dragged layers into document `dest`, at target `target` of its view `view` (see the module docs).
+pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, view: ViewKey, target: DropTarget, shift: bool) {
     let Some(t) = transfer(app, ctx) else { return };
+    let via_tab = ctx.data(|d| d.get_temp::<ViewKey>(via_tab_key()));
     clear(ctx);
     let docs = app.session.documents();
     let Some(src) = docs.iter().position(|d| d.doc.id == t.source) else { return };
@@ -628,8 +660,13 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
     let same_size = to.doc.size == docs[src].doc.size;
     let mut p = json!({"document": dest, "source": src, "layers": t.layers});
     p["selectionOnly"] = json!(t.selection_only);
+    // One whole layer (not selected pixels, several layers or a group: those keep the grabbed point) released on
+    // the canvas of the view whose tab it passed last is centred on the drop point (#30970).
+    let one_layer = matches!(t.layers.as_slice(), [one] if docs[src].doc.layer(LayerId(*one)).is_some_and(|l| !l.is_group()));
+    let centre = via_tab == Some(view) && view.doc == to.doc.id && !t.selection_only && one_layer;
     match target {
         DropTarget::Canvas(at) if !shift => match t.grab {
+            Some(_) if centre => p["at"] = json!(at),
             Some(g) => p["offset"] = json!([(at[0] - g[0]).round(), (at[1] - g[1]).round()]),
             None => p["at"] = json!(at),
         },

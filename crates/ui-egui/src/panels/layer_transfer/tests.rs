@@ -666,7 +666,8 @@ fn a_drop_places_the_layer_by_target_shift_and_document_size_and_leaves_the_jobs
         app.session.set_active(1);
         app.jobs.focus = Some(job);
         arm(&app, paint);
-        super::drop(&mut app, &ctx, 1, target, shift);
+        let view = crate::state::ViewKey::first(app.session.documents()[1].doc.id);
+        super::drop(&mut app, &ctx, 1, view, target, shift);
         let copied = photocraft_engine::layer_multi_cmds::layer_bounds(&app.session.documents()[1].doc.layers[1]).unwrap();
         assert_eq!(([copied.x0, copied.y0], copied.width()), (want, 10), "{target:?}, Shift {shift}, onto {size:?}");
         assert_eq!(app.jobs.focus, None, "the destination was already active");
@@ -675,7 +676,8 @@ fn a_drop_places_the_layer_by_target_shift_and_document_size_and_leaves_the_jobs
         app.session.set_active(0);
         app.jobs.focus = Some(job);
         arm(&app, paint);
-        super::drop(&mut app, &ctx, 0, Canvas([10.0, 10.0]), false);
+        let view = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+        super::drop(&mut app, &ctx, 0, view, Canvas([10.0, 10.0]), false);
         assert_eq!((app.jobs.focus, app.session.documents()[0].doc.layers.len()), (None, 2));
     }
 }
@@ -804,7 +806,8 @@ fn a_background_edited_during_its_transfer_is_neither_copied_nor_called_locked()
         let background = app.session.documents()[1].doc.layers[0].id;
         assert!(super::begin(&app, &ctx, vec![background], [9.0, 11.0], Some(LockedRelease::Alert), true, false));
         app.run(edit, json!({})).unwrap();
-        super::drop(&mut app, &ctx, dest, super::DropTarget::Tab, false);
+        let dest_view = crate::state::ViewKey::first(app.session.documents()[dest].doc.id);
+        super::drop(&mut app, &ctx, dest, dest_view, super::DropTarget::Tab, false);
         assert_eq!(app.session.documents()[0].doc.layers.len(), 1, "{edit} to {dest}: nothing is copied");
         assert!(!app.dialog_open(), "{edit} to {dest}: no stale lock alert");
     }
