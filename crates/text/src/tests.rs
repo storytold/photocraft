@@ -5553,6 +5553,42 @@ fn tysh_rebuild_split_runs_keep_style_keys_the_model_does_not_hold() {
     assert!(tracking.contains(&0) && tracking.contains(&200), "the edited tracking is written: {tracking:?}");
 }
 
+/// #6129: tracking can split a run without changing the line spacing computed by the
+/// originating application. Keep that value beside AutoLeading on both sides of the split.
+#[test]
+fn tysh_rebuild_keeps_computed_leading_across_a_tracking_split() {
+    use crate::engine_data::Value as E;
+    let base = CharStyle { size_pt: 24.0, ..Default::default() };
+    let file = with_engine_data(&styled("Sample", base.clone()), |e| {
+        let Some(E::Array(runs)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("StyleRun")).and_then(|r| r.get_mut("RunArray")) else {
+            panic!("style runs")
+        };
+        for r in runs {
+            let data = r.get_mut("StyleSheet").and_then(|s| s.get_mut("StyleSheetData")).unwrap();
+            data.set("Leading", E::Real(27.0));
+        }
+    });
+    let mut edited =
+        TextLayer { runs: vec![TextRun { len: 3, style: base.clone() }, TextRun { len: 3, style: CharStyle { tracking: -60.0, ..base } }], ..file };
+    let leading = |layer: &TextLayer| {
+        let e = rebuilt_engine_data(layer);
+        let runs = e.path(&["EngineDict", "StyleRun", "RunArray"]).and_then(E::as_array).unwrap();
+        runs.iter()
+            .map(|r| {
+                let d = r.path(&["StyleSheet", "StyleSheetData"]).unwrap();
+                (d.get("AutoLeading").and_then(E::as_bool).unwrap(), d.get("Leading").and_then(E::as_f64).unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    let split = leading(&edited);
+    assert!(split.len() >= 2 && split.iter().all(|&v| v == (true, 27.0)), "{split:?}");
+    edited.runs[0].style.leading_pt = Some(32.0);
+    edited.runs[1].style.size_pt = 48.0;
+    let changed = leading(&edited);
+    assert_eq!(changed[0], (false, 32.0));
+    assert!(!changed.contains(&(true, 27.0)), "a resized run must lose the old computed value");
+}
+
 /// #6129: a platform anti-alias mode keeps the file's own EngineData number (7 in the corpora),
 /// which no named mode uses; a switch to a named mode writes that mode's number.
 #[test]

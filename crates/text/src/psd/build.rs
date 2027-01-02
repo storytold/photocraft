@@ -1752,7 +1752,8 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     };
     let old_style = template_runs(&e, "StyleRun");
     let old_para = template_runs(&e, "ParagraphRun");
-    let shift = OffsetMap::new(e.path(&["EngineDict", "Editor", "Text"]).and_then(E::as_str), &ed_text);
+    let old_text = e.path(&["EngineDict", "Editor", "Text"]).and_then(E::as_str);
+    let shift = OffsetMap::new(old_text, &ed_text);
     // The template's starts are offsets in the old text: one inside a surrogate pair of the new
     // text can't be a cut, or the importer would read that run as a whole character.
     let mut pair_halves = Vec::new();
@@ -1796,7 +1797,6 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         datas.push(data);
         at16 = end;
     }
-    let (sruns, slens) = style_runs(&datas, pieces, &old_style);
     // Paragraphs keep the keys of the template paragraph their text starts in.
     let mut para_at = Vec::with_capacity(paras.len());
     let mut at = 0usize;
@@ -1820,10 +1820,12 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     let normal_props = normal.and_then(|i| sheets.get(i)).or(sheets.first()).and_then(|s| s.get("Properties"));
     let mut pruns = Vec::new();
     let mut plens = Vec::new();
+    let mut keep_leading = old_text == Some(ed_text.as_str());
     for (p, (old, n)) in paras.iter().zip(para_at) {
         // Composer and `LeadingType` aren't in the model (nor are the kinsoku and mojikumi sets, nor the spacing):
         // the paragraph the text came from keeps them.
         let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
+        keep_leading &= old.and_then(|o| o.get("AutoLeading")).and_then(E::as_f64).is_some_and(|v| v as f32 == p.style.auto_leading);
         let mut props = paragraph_properties(&p.style, k);
         // `LeadingType` 0 is only our default for a paragraph that has none.
         if let (E::Dict(items), Some(_)) = (&mut props, old.and_then(|o| o.get("LeadingType"))) {
@@ -1834,6 +1836,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         pruns.push(E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), props)]))]));
         plens.push(E::Int(n));
     }
+    let (sruns, slens) = style_runs(&datas, pieces, &old_style, keep_leading);
 
     let Some(dict) = e.get_mut("EngineDict") else {
         return fresh();
@@ -2023,14 +2026,28 @@ impl OffsetMap {
 /// The output style runs and their lengths for `pieces` (the index of the model data in `datas`,
 /// the template run it keeps keys from, whether it starts a model run, and its UTF-16 length);
 /// adjacent pieces of one model run that come out the same merge.
-fn style_runs(datas: &[E], pieces: Vec<(usize, Option<usize>, bool, i64)>, old_style: &[(i64, E)]) -> (Vec<E>, Vec<E>) {
+fn style_runs(datas: &[E], pieces: Vec<(usize, Option<usize>, bool, i64)>, old_style: &[(i64, E)], keep_leading: bool) -> (Vec<E>, Vec<E>) {
     let sheets: Vec<_> = old_style.iter().map(|(_, r)| r.path(&["StyleSheet", "StyleSheetData"])).collect();
     let sheets = affordable(&sheets, pieces.iter().map(|p| p.1));
     let mut sruns = Vec::new();
     let mut slens = Vec::new();
     for (di, old, starts_model_run, len) in pieces {
         let (Some(data), old) = (datas.get(di), old.and_then(|i| sheets.get(i)).and_then(Option::as_ref)) else { continue };
-        let run = E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), over(old, data.clone(), &OPENTYPE_KEYS.map(|(key, _)| key)))]))]);
+        let mut data = data.clone();
+        // A file can store computed Leading alongside AutoLeading (#6129). A tracking
+        // split on its own shouldn't replace that measurement with our default zero.
+        // Only reuse it for the same text, paragraph spacing and type metrics.
+        if keep_leading
+            && let Some(old) = old
+            && old.get("AutoLeading").and_then(E::as_bool) == Some(true)
+            && data.get("AutoLeading").and_then(E::as_bool) == Some(true)
+            && ["Font", "FontSize", "VerticalScale"].iter().all(|key| old.get(key).and_then(E::as_f64) == data.get(key).and_then(E::as_f64))
+            && let Some(leading) = old.get("Leading").filter(|v| v.as_f64().is_some_and(|n| n.is_finite() && n > 0.0))
+        {
+            data.set("Leading", leading.clone());
+        }
+        let data = over(old, data, &OPENTYPE_KEYS.map(|(key, _)| key));
+        let run = E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), data)]))]);
         match (sruns.last(), slens.last_mut()) {
             (Some(last), Some(E::Int(n))) if *last == run && !starts_model_run => *n += len,
             _ => {
