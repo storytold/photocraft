@@ -9,6 +9,9 @@
 //! channels, with a "Don't show again" of its own. The menu and the Properties panel's Mode dropdown
 //! ask; `image.mode.grayscale` run with params (scripts, actions, agents, the control channel) never does. The OK of
 //! File › Automate › Conditional Mode Change asks the questions about the one active channel too.
+//!
+//! Mode › CMYK Color and Lab Color from RGB, and RGB Color from CMYK or Duotone, ask the same flatten question of a
+//! layered document, and nothing after it (#30422).
 
 use std::cell::Cell;
 
@@ -47,6 +50,8 @@ struct GrayscaleAsk {
 #[derive(Clone, Copy)]
 enum Step {
     Flatten,
+    /// Flatten the layers before this other mode command, which asks nothing else.
+    FlattenOnly(&'static str),
     Discard {
         flatten: bool,
     },
@@ -56,6 +61,16 @@ enum Step {
     ChannelDiscard {
         flatten: bool,
     },
+}
+
+impl Step {
+    /// The mode command this question is asked for.
+    fn command(self) -> &'static str {
+        match self {
+            Self::FlattenOnly(command) => command,
+            _ => COMMAND,
+        }
+    }
 }
 
 /// Whether converting `doc` to Grayscale throws colour away: it is in a colour mode.
@@ -69,9 +84,40 @@ fn layered(doc: &Document) -> bool {
     doc.layers.len() > 1
 }
 
-/// Opens the first question the menu's Grayscale asks for the active document; `None` when it asks nothing and the
+/// The flatten question for `document`, answered as `step`.
+fn flatten_prompt(document: DocId, revision: u64, step: Step) -> StandardPrompt {
+    StandardPrompt::custom(tl!(FLATTEN_QUESTION))
+        .title(tl!("PhotoCraft"))
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("Flatten"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .button(PromptChoice::Alternate, tl!("Don't Flatten"))
+        .tag(GrayscaleAsk { document, revision: Cell::new(revision), step, conditional: None })
+}
+
+/// Opens the first question the menu's `command` asks for the active document; `None` when it asks nothing and the
 /// command runs as it is.
-pub(crate) fn ask(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
+pub(crate) fn ask(app: &mut PhotocraftApp, command: &str) -> Option<Result<DialogId, String>> {
+    if command == COMMAND { ask_grayscale(app) } else { ask_flatten(app, command) }
+}
+
+/// The flatten question of the other modes. Only these conversions are known to ask it (#30422).
+fn ask_flatten(app: &mut PhotocraftApp, command: &str) -> Option<Result<DialogId, String>> {
+    let state = app.session.active()?;
+    let command = match (state.doc.mode, command) {
+        (ColorMode::Rgb, "image.mode.cmyk") => "image.mode.cmyk",
+        (ColorMode::Rgb, "image.mode.lab") => "image.mode.lab",
+        (ColorMode::Cmyk | ColorMode::Duotone, "image.mode.rgb") => "image.mode.rgb",
+        _ => return None,
+    };
+    if !layered(&state.doc) {
+        return None;
+    }
+    let prompt = flatten_prompt(state.doc.id, state.revision, Step::FlattenOnly(command));
+    Some(open(app, prompt))
+}
+
+fn ask_grayscale(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
     let state = app.session.active()?;
     if !discards_colour(&state.doc) {
         return None;
@@ -81,14 +127,7 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
         return ask_channel(app, None);
     }
     if layered(&state.doc) {
-        let prompt = StandardPrompt::custom(tl!(FLATTEN_QUESTION))
-            .title(tl!("PhotoCraft"))
-            .icon(IconId::new("warning"))
-            .button(PromptChoice::Proceed, tl!("Flatten"))
-            .button(PromptChoice::Cancel, tl!("Cancel"))
-            .button(PromptChoice::Alternate, tl!("Don't Flatten"))
-            .tag(GrayscaleAsk { document, revision: Cell::new(revision), step: Step::Flatten, conditional: None });
-        return Some(open(app, prompt));
+        return Some(open(app, flatten_prompt(document, revision, Step::Flatten)));
     }
     ask_discard(app, document, revision, false)
 }
@@ -161,7 +200,7 @@ pub(crate) fn after_vibrance(app: &mut PhotocraftApp, document: DocId, revision:
     match ask_discard(app, document, revision, flatten) {
         Some(Err(error)) => alerts::report_error(app, error),
         Some(Ok(_)) => {}
-        None => run(app, flatten, None, None),
+        None => run(app, COMMAND, flatten, None, None),
     }
 }
 
@@ -170,6 +209,7 @@ pub(super) fn accepted(app: &PhotocraftApp, id: DialogId, choice: PromptChoice, 
     let ask = alerts::prompt_tag::<GrayscaleAsk>(app).filter(|_| question(app) == Some(id))?;
     let (flatten, asks_next, remember) = match ask.step {
         Step::Flatten => (choice == PromptChoice::Proceed, !alerts::dismissed(app, PREF), None),
+        Step::FlattenOnly(_) => (choice == PromptChoice::Proceed, false, None),
         Step::Discard { flatten } => (flatten, false, skip.then_some(PREF)),
         // Its only button besides Cancel is Flatten.
         Step::ChannelFlatten if choice != PromptChoice::Proceed => return None,
@@ -178,7 +218,7 @@ pub(super) fn accepted(app: &PhotocraftApp, id: DialogId, choice: PromptChoice, 
     };
     let (command, params) = match &ask.conditional {
         Some(params) => (super::conditional_mode_change_dialog::COMMAND, params.clone()),
-        None => (COMMAND, json!({"flatten": flatten})),
+        None => (ask.step.command(), json!({"flatten": flatten})),
     };
     let (document, revision) = (ask.document, ask.revision.get());
     Some(mode_change_vibrance::Accepted { document, revision, command: command.into(), params, asks_next, remember })
@@ -199,7 +239,7 @@ pub(super) fn question(app: &PhotocraftApp) -> Option<DialogId> {
 /// The open question and whether it is the flatten one.
 #[cfg(test)]
 pub(crate) fn open_question(app: &PhotocraftApp) -> Option<(DialogId, bool)> {
-    let flatten = matches!(alerts::prompt_tag::<GrayscaleAsk>(app)?.step, Step::Flatten | Step::ChannelFlatten);
+    let flatten = matches!(alerts::prompt_tag::<GrayscaleAsk>(app)?.step, Step::Flatten | Step::FlattenOnly(_) | Step::ChannelFlatten);
     Some((alerts::prompt_tagged::<GrayscaleAsk>(app)?, flatten))
 }
 
@@ -214,8 +254,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     // the question in place.
     let mut remember = None;
     let flatten = match (ask.step, answer.choice) {
-        (Step::Flatten | Step::ChannelFlatten, PromptChoice::Proceed) => true,
-        (Step::Flatten, PromptChoice::Alternate) => false,
+        (Step::Flatten | Step::FlattenOnly(_) | Step::ChannelFlatten, PromptChoice::Proceed) => true,
+        (Step::Flatten | Step::FlattenOnly(_), PromptChoice::Alternate) => false,
         (Step::Discard { flatten }, PromptChoice::Proceed) => {
             remember = answer.skip.then_some(PREF);
             flatten
@@ -234,7 +274,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     let next = match ask.step {
         Step::Flatten => ask_discard(app, ask.document, revision, flatten),
         Step::ChannelFlatten => ask_discard_channels(app, ask.document, revision, flatten, ask.conditional.clone()),
-        Step::Discard { .. } | Step::ChannelDiscard { .. } => None,
+        Step::FlattenOnly(_) | Step::Discard { .. } | Step::ChannelDiscard { .. } => None,
     };
     if let Some(opened) = next {
         if let Err(error) = opened {
@@ -242,17 +282,17 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         }
         return true;
     }
-    run(app, flatten, remember, ask.conditional);
+    run(app, ask.step.command(), flatten, remember, ask.conditional);
     true
 }
 
-/// Converts the active document, flattened first when `flatten`, as one history step. With `remember`, the preference
+/// Converts the active document with `mode_command`, flattened first when `flatten`, as one history step. With `remember`, the preference
 /// of a ticked "Don't show again", the tick is kept once it has converted: now, or when its background job is done. With
 /// `conditional` the Conditional Mode Change that asked runs instead.
-fn run(app: &mut PhotocraftApp, flatten: bool, remember: Option<&'static str>, conditional: Option<Value>) {
+fn run(app: &mut PhotocraftApp, mode_command: &str, flatten: bool, remember: Option<&'static str>, conditional: Option<Value>) {
     let (command, params) = match conditional {
         Some(params) => (super::conditional_mode_change_dialog::COMMAND, params),
-        None => (COMMAND, json!({"flatten": flatten})),
+        None => (mode_command, json!({"flatten": flatten})),
     };
     let result = mode_change_vibrance::convert(app, command, params.clone());
     if let Ok(reply) = &result {
