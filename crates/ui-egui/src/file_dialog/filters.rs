@@ -71,8 +71,45 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Keyboard Shortcuts", &["kys"]),
 ];
 
+/// The All Formats extensions that show every file. Without a desktop portal, Linux and the BSDs
+/// fall back to zenity, where rfd writes each extension as `*.{extension}` and zenity reads each
+/// space-separated word as a pattern. `*` alone becomes `*.*`, which hides names with no dot;
+/// `* *` becomes `*.* *`, whose second pattern matches every name.
+const EVERY_FILE: &[&str] = if cfg!(all(unix, not(target_vendor = "apple"))) { &["*", "* *"] } else { &["*"] };
+
+/// Replace Footage reads images directly. Presets, shortcuts and Photoshop Raw (which
+/// needs Raw Options) require File › Open's own handling.
+pub(super) fn footage_request(native_macos: bool) -> PickRequest {
+    // The Mac open panel flattens every group into allowed file types. Only an empty list is unrestricted.
+    if native_macos {
+        return PickRequest::open("file");
+    }
+    OPEN_FILTERS
+        .iter()
+        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))
+        .fold(PickRequest::open("file").filter("All Formats", EVERY_FILE), |req, (name, exts)| req.filter(*name, exts))
+}
+
 pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
 use photocraft_engine::prefs::save_formats::SaveFormats;
+
+/// New Video Layer can use numbered stills and animated images. Presets and shortcuts
+/// have no frames, and a headerless .raw needs File > Open's Raw Options.
+pub(super) fn footage_filters(req: PickRequest) -> PickRequest {
+    // The native Mac panel combines all types into one restriction, and the web
+    // input combines extensions into one accept list. Leave both unrestricted.
+    if cfg!(any(target_os = "macos", target_arch = "wasm32")) {
+        return req;
+    }
+    footage_types(req)
+}
+
+pub(super) fn footage_types(req: PickRequest) -> PickRequest {
+    OPEN_FILTERS
+        .iter()
+        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))
+        .fold(req.filter("All Formats", &["*"]), |req, (name, exts)| req.filter(*name, exts))
+}
 
 /// Save a Copy has measured type lists for these mode/depth combinations.
 #[derive(Clone, Copy)]
@@ -238,6 +275,20 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     {
         path.set_extension(id);
     }
+    let mut req = named_save_request(purpose, &path);
+    for (name, exts) in save_filters(&path, copy, formats) {
+        let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+        req = req.filter(name, &exts);
+    }
+    req
+}
+
+/// Keep the exact extension, including compound extensions and individual Netpbm types.
+pub(super) fn embedded_save_request(path: &Path, ext: &str) -> PickRequest {
+    named_save_request("document", path).suggested_extension(ext).filter(ext.to_ascii_uppercase(), &[ext])
+}
+
+fn named_save_request(purpose: &str, path: &Path) -> PickRequest {
     let mut req = PickRequest::save(purpose);
     if let Some(name) = path.file_name() {
         req = req.file_name(name.to_string_lossy());
@@ -247,10 +298,6 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     }
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         req = req.directory(dir);
-    }
-    for (name, exts) in save_filters(&path, copy, formats) {
-        let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
-        req = req.filter(name, &exts);
     }
     req
 }

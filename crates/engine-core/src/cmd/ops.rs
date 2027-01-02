@@ -434,6 +434,20 @@ pub fn translate_layer(doc: &Document, l: &mut Layer, dx: i32, dy: i32) {
     translate_layer_wrapped(doc, l, dx, dy, None);
 }
 
+/// The top-left corner `at` of a video layer's footage after a move, folded back into `wrap` as its pixels are: one
+/// that is outside already stays there.
+fn moved_corner(at: (i32, i32), dx: i32, dy: i32, wrap: Option<photocraft_geom::Rect>) -> (i32, i32) {
+    let Some(tile) = wrap.filter(|tile| !tile.is_empty()) else { return (at.0.saturating_add(dx), at.1.saturating_add(dy)) };
+    if !tile.contains(at.0, at.1) {
+        return at;
+    }
+    let fold = |p: i32, d: i32, start: i32, size: u32| {
+        let into = (i64::from(p) + i64::from(d) - i64::from(start)).rem_euclid(i64::from(size));
+        i32::try_from(i64::from(start) + into).unwrap_or(p)
+    };
+    (fold(at.0, dx, tile.x0, tile.width()), fold(at.1, dy, tile.y0, tile.height()))
+}
+
 /// [`translate_layer`], and when `wrap` is the canvas, raster pixels and linked masks that leave
 /// it come back on the opposite edge (View › Pattern Preview). Type, shapes and smart objects
 /// still move in a straight line: their geometry is not a tile of samples, and a linked mask on
@@ -460,6 +474,7 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
         for f in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
             *f = move_px(f, wrap);
         }
+        v.moved = moved_corner(v.moved, dx, dy, wrap);
     }
     // A generative layer moves whole: every variation, so picking another one shows it here (#17243).
     if let Some(g) = l.generative.as_mut() {

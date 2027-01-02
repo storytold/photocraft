@@ -76,8 +76,8 @@ fn a_vibrance_layer_menu_lists_auto_select_then_reset_and_other_layers_keep_the_
     app.run("layer.select", json!({"layer": ink})).unwrap();
     assert!(row_ids(&app).is_empty(), "a pixel layer keeps the dock's rows alone");
     app.run("layer.select", json!({"layer": vibrance})).unwrap();
-    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
-    assert!(row_ids(&app).is_empty(), "another adjustment kind keeps today's menu");
+    app.run("layer.newAdjustmentLayer.brightnessContrast", json!({})).unwrap();
+    assert!(row_ids(&app).is_empty(), "a Brightness/Contrast layer keeps the dock's rows alone");
 }
 
 #[test]

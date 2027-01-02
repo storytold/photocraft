@@ -694,6 +694,9 @@ pub struct UiState {
     /// Preset panels (Gradients, Patterns, Styles, Shapes, Tool Presets, Clone Source).
     #[serde(default)]
     pub presets_ui: crate::preset_panels::PresetUi,
+    /// The Libraries panel: the library shown, its form and selection; kept for the session.
+    #[serde(skip)]
+    pub libraries: crate::panels::libraries_panel::LibrariesUi,
     /// Character/Paragraph Styles, Glyphs and Check Spelling (see `type_panels_ui`).
     #[serde(default)]
     pub type_panels: crate::type_panels_ui::TypePanelsUi,
@@ -960,6 +963,7 @@ impl Default for UiState {
             layer_comp_selected: None,
             layer_comp_selected_doc: None,
             presets_ui: Default::default(),
+            libraries: Default::default(),
             type_panels: Default::default(),
             find_replace: Default::default(),
             font_filters: Default::default(),

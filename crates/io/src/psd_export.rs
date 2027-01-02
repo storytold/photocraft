@@ -7,7 +7,7 @@ use craft_psd::{
     BlendMode as PsdBlend, ColorMode as PsdMode, Compression, Header, ImageData, LayerRecord, PsdFile, Rect as PsdRect, SectionType, TaggedBlock, Version,
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Layer, LayerContent, LayerMask, SmartContentsId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerMask, Locks, SmartContentsId};
 use photocraft_raster::{Interrupt, Surface};
 
 use crate::adjust_map;
@@ -89,7 +89,7 @@ pub struct PsdExportOptions {
     pub merged_matte: bool,
     /// Compression of the merged image (32-bit float documents are always written raw). Does not
     /// apply to a merged image written back by `keep_opened_merged`, which keeps its stored
-    /// compression (raw only, for 32-bit float).
+    /// compression (raw only, for 32-bit float; raw too when `uncompressed_channels` is on).
     pub merged_compression: Compression,
     /// Write the real merged image (Preferences › File Handling › Maximize PSD and PSB File
     /// Compatibility). `false` writes Photoshop's white placeholder instead and records
@@ -114,8 +114,15 @@ pub struct PsdExportOptions {
     /// Write back the merged image of the PSD/PSB the document was opened from while the document
     /// still shows what it showed then (#4089). A writer that reads the merged image as raw
     /// planes of its own (the layered TIFF) turns this off. It takes precedence over
-    /// `merged_matte` and `merged_compression`: the stored image is written as it is.
+    /// `merged_matte` and `merged_compression`: the stored image is written as it is, or raw when
+    /// `uncompressed_channels` is on.
     pub keep_opened_merged: bool,
+    /// Write layer and mask channels raw, with no compression (Preferences › File Handling ›
+    /// Disable Compression of PSD and PSB Files). A rendered merged image follows `merged_compression`, except the
+    /// white placeholder of a save with Maximize Compatibility off, which keeps the default; one written back by
+    /// `keep_opened_merged` is decoded and written raw. The merged image of a Multichannel, Bitmap or Indexed
+    /// save (their own layerless writers) is written raw too.
+    pub uncompressed_channels: bool,
 }
 
 impl Default for PsdExportOptions {
@@ -131,6 +138,7 @@ impl Default for PsdExportOptions {
             stage_on_scratch_from: None,
             embed_icc: true,
             keep_opened_merged: true,
+            uncompressed_channels: false,
         }
     }
 }
@@ -173,6 +181,8 @@ struct Ex<'c> {
     cc: usize,
     cmyk: bool,
     version: Version,
+    /// Layer and mask channels are written raw ([`PsdExportOptions::uncompressed_channels`]).
+    uncompressed: bool,
     next_id: u32,
     /// Reserved imported layer and generated divider IDs.
     used_ids: std::collections::HashSet<u32>,
@@ -201,6 +211,8 @@ struct Ex<'c> {
     pattern_space: photocraft_compose::pattern::PatternSpace,
     /// The layer written as Photoshop's Background (see [`psd_background`]).
     background: Option<photocraft_doc::LayerId>,
+    /// The transparent Index layer's locks when its record is written as RGB.
+    index_layer_locks: Option<(photocraft_doc::LayerId, Locks)>,
     /// Where encoded channels go instead of memory ([`PsdExportOptions::stage_on_scratch_from`]).
     stage: Option<std::sync::Arc<stage::Stage>>,
 }
@@ -289,6 +301,9 @@ fn place_unfiltered(
 
 impl Ex<'_> {
     fn compression(&self) -> Compression {
+        if self.uncompressed {
+            return Compression::Raw;
+        }
         if self.fmt.sample == SampleType::F32 { Compression::ZipPrediction } else { Compression::Rle }
     }
 
@@ -536,10 +551,11 @@ impl Ex<'_> {
         if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Shape(_)) {
             flags.0 |= LayerFlags::PIXEL_DATA_IRRELEVANT;
         }
+        let locks = self.index_layer_locks.filter(|(id, _)| *id == l.id).map_or(l.locks, |(_, locks)| locks);
         flags.set_hidden(!l.visible);
-        flags.set_transparency_protected(l.locks.transparency);
+        flags.set_transparency_protected(locks.transparency);
         let mut blocks = vec![TaggedBlock::unicode_name(&l.name), TaggedBlock::layer_id(id)];
-        let lspf = blocks::lspf_from_locks(&l.locks);
+        let lspf = blocks::lspf_from_locks(&locks);
         if lspf != 0 {
             blocks.push(TaggedBlock::protection(lspf));
         }
@@ -1132,8 +1148,12 @@ impl Ex<'_> {
             match item {
                 Some(i) => self.smart.new_fx.push(i),
                 // Without the unfiltered pixels Photoshop re-renders from the source itself; only
-                // the filter mask has nowhere to go.
-                None if sm.filter_mask.is_some() => self.warnings.push(format!("layer \"{}\": the smart filter mask was not written to PSD", l.name)),
+                // the filter mask has nowhere to go. An all-white mask with no tiles loses
+                // nothing: the reader makes it again from the stack's switches (enabled and
+                // unlinked, it reads as no mask, as a stored white one does).
+                None if sm.filter_mask.as_ref().is_some_and(|m| m.surface.tile_count() != 0 || m.surface.default_pixel().first() != Some(&1.0)) => {
+                    self.warnings.push(format!("layer \"{}\": the smart filter mask was not written to PSD", l.name));
+                }
                 None => {}
             }
         }

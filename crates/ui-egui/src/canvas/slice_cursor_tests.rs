@@ -147,12 +147,17 @@ fn a_held_click_and_a_fully_locked_layer_keep_the_crosshair() {
     h.run_steps(2);
 
     // Lock All on the active layer: not measured, so the crosshair it had; the knife is back when it goes off.
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    // Set the lock directly: the Lock Layers dialog preserves the Background's locks (#30758).
+    h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    {
+        let st = h.state().session.active().unwrap();
+        assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().locks.all, "the active layer is locked");
+    }
     for (at, place) in [(ON_USER_SLICE, "a user slice"), (ON_AUTO_SLICE, "an auto slice"), (ON_PASTEBOARD, "the pasteboard")] {
         let got = cursor(&mut h, at, Modifiers::NONE);
         assert!(is_crosshair(&got), "locked layer, over {place}: {got:?}");
     }
-    h.state_mut().run("layer.lockLayers", json!({"all": false})).unwrap();
+    h.state_mut().run("layer.setProps", json!({"locks": {"all": false}})).unwrap();
     let unlocked = cursor(&mut h, ON_AUTO_SLICE, Modifiers::NONE);
     assert!(is_knife(&unlocked), "unlocked again: {unlocked:?}");
 

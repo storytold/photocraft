@@ -8,6 +8,8 @@ fn app() -> Box<crate::PhotocraftApp> {
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
+    // Filters that need pixels refuse an empty layer, so give the new layer some.
+    app.run("edit.fill", json!({"color": "#806040"})).unwrap();
     app
 }
 
