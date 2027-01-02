@@ -22,6 +22,8 @@ mod fade_label_tests;
 mod image_assets_location_tests;
 #[cfg(test)]
 mod image_menu_type_edit_tests;
+#[cfg(test)]
+mod image_mode_label_tests;
 pub(crate) mod invoke;
 mod items;
 #[cfg(test)]
