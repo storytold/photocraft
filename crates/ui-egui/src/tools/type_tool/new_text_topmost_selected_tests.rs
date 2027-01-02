@@ -4,6 +4,7 @@ use egui::Modifiers;
 use photocraft_doc::LayerId;
 use serde_json::json;
 
+use super::super::commit;
 use super::super::layout::hit_layer;
 use super::super::mask_replace_selection_tests::{click, new_app};
 use crate::PhotocraftApp;
@@ -45,9 +46,8 @@ fn assert_above(app: &PhotocraftApp, parent: LayerId, new: LayerId) {
 
 #[test]
 fn shift_click_places_text_above_the_topmost_layer_in_either_selection_order() {
-    for select_top_last in [false, true] {
-        let (mut app, [alpha, bravo, charlie]) = document();
-        let [first, last] = if select_top_last { [alpha, charlie] } else { [charlie, alpha] };
+    let (mut app, [alpha, bravo, charlie]) = document();
+    for [first, last] in [[charlie, alpha], [alpha, charlie]] {
         select(&mut app, first, "replace");
         select(&mut app, last, "add");
         let st = app.session.active().unwrap();
@@ -56,41 +56,44 @@ fn shift_click_places_text_above_the_topmost_layer_in_either_selection_order() {
         assert_eq!(hit_layer(&mut app, 410.0, 112.0), Some(bravo));
         click(&mut app, 410.0, 112.0, Modifiers::SHIFT);
         assert_above(&app, charlie, inserted_text(&app));
+        commit(&mut app);
+        app.run("edit.undo", json!({})).unwrap();
     }
 }
 
 #[test]
 fn shift_click_placement_with_lock_all_in_the_selection() {
-    for lock_topmost in [false, true] {
-        let (mut app, [alpha, bravo, charlie]) = document();
-        app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
-        let locked = if lock_topmost { charlie } else { alpha };
+    let (mut app, [alpha, bravo, charlie]) = document();
+    app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
+    for locked in [alpha, charlie] {
         select(&mut app, locked, "replace");
         app.run("layer.lockLayers", json!({"all": true})).unwrap();
         select(&mut app, charlie, "replace");
         select(&mut app, alpha, "add");
         assert_eq!(app.session.active().unwrap().active_layer, Some(alpha));
         assert_eq!(hit_layer(&mut app, 410.0, 112.0), Some(bravo));
-
         click(&mut app, 410.0, 112.0, Modifiers::SHIFT);
         assert_above(&app, charlie, inserted_text(&app));
+        commit(&mut app);
+        for _ in 0..2 {
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        assert!(!app.session.active().unwrap().doc.layer(locked).unwrap().locks.all, "the next case starts unlocked");
     }
 }
 
 #[test]
 fn one_selected_layer_and_plain_click_keep_the_active_layer_anchor() {
-    for shift in [false, true] {
-        let (mut app, [alpha, _, charlie]) = document();
-        if shift {
-            select(&mut app, alpha, "replace");
-        } else {
-            select(&mut app, charlie, "replace");
-            select(&mut app, alpha, "add");
-        }
-        let mods = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
-        click(&mut app, 80.0, 300.0, mods);
-        assert_above(&app, alpha, inserted_text(&app));
-    }
+    let (mut app, [alpha, _, charlie]) = document();
+    select(&mut app, alpha, "replace");
+    click(&mut app, 80.0, 300.0, Modifiers::SHIFT);
+    assert_above(&app, alpha, inserted_text(&app));
+    commit(&mut app);
+
+    select(&mut app, charlie, "replace");
+    select(&mut app, alpha, "add");
+    click(&mut app, 80.0, 220.0, Modifiers::NONE);
+    assert_above(&app, alpha, inserted_text(&app));
 }
 
 #[test]
