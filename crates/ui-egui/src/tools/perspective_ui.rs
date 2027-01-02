@@ -123,8 +123,9 @@ pub struct PerspSession {
     opacity: f32,
     /// The layer's content bounds: the preview's source frame.
     bounds: Rect,
-    /// A control of the options bar has the focus.
-    bar_focused: bool,
+    /// The options bar's control that had the focus when the bar was last drawn. A hidden bar isn't drawn, so compare it
+    /// with the focus of now.
+    bar_focus: Option<egui::Id>,
     /// The planes, the mode and the undo steps.
     pub warp: PerspectiveSession,
     textures: PreviewTextures,
@@ -211,7 +212,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
         preview_doc,
         opacity,
         bounds,
-        bar_focused: false,
+        bar_focus: None,
         warp: PerspectiveSession::new(doc_rect(bounds)),
         textures,
         last_status_mode: PlaneMode::Layout,
@@ -482,7 +483,8 @@ fn keys_without_a_corner(app: &PhotocraftApp, ctx: &egui::Context) -> (bool, boo
     }
     // The direction is for arrows only.
     let enter = with_canvas_window_intents(ctx, false, |intents| intents.take(Intent::Submit));
-    let in_bar = app.distort.perspective.as_ref().is_some_and(|session| session.bar_focused);
+    let bar_focus = app.distort.perspective.as_ref().and_then(|session| session.bar_focus);
+    let in_bar = bar_focus.is_some() && bar_focus == ctx.memory(|m| m.focused());
     (enter, !in_bar && crate::window_keys::take_escape(ctx))
 }
 
@@ -498,7 +500,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(s) = app.distort.perspective.as_mut() else { return };
     let ctx = ui.ctx().clone();
     let (output, focused) = focus_in_run(&ctx, || PerspectiveBar::new(&s.warp).show(ui));
-    s.bar_focused = focused.is_some();
+    s.bar_focus = focused.and_then(|_| ctx.memory(|m| m.focused()));
     for edit in output.edits {
         s.warp.apply(edit);
     }

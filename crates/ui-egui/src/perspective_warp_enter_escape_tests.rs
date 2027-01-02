@@ -137,3 +137,24 @@ fn escape_closes_an_open_menu_before_it_ends_the_session() {
         assert_eq!(planes(h.state()), None, "{opener}: the next Escape ends it");
     }
 }
+
+/// Hiding the options bar while one of its buttons has the focus takes the focus away, so Escape ends the session again.
+#[test]
+fn escape_ends_the_session_after_the_focused_options_bar_was_hidden() {
+    for click in [false, true] {
+        let mut h = warping_window();
+        h.get_by_role_and_label(Role::Button, "Cancel Perspective Warp").focus();
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "window.panel.options", json!({"show": false})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::Button, "Cancel Perspective Warp").is_none(), "the bar is hidden");
+        if click {
+            let middle = h.ctx.content_rect().center();
+            crate::layers_panel_nodes::click(&mut h, middle, Modifiers::NONE);
+        }
+        assert_eq!(planes(h.state()), Some(0));
+        press_key(&mut h, Key::Escape);
+        assert_eq!(planes(h.state()), None, "a click on the canvas first: {click}");
+    }
+}
