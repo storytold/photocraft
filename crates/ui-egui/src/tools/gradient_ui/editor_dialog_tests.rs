@@ -242,6 +242,45 @@ fn a_selected_gradient_fill_layer_keeps_its_rows_in_the_properties_panel() {
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers, "nothing was added");
 }
 
+/// With one of the fill layer's masks targeted, Properties draws that mask's page; the preview click asks for the
+/// layer's own page, whose gradient stops are drawn again.
+#[test]
+fn a_selected_gradient_fill_layer_shows_its_rows_with_a_mask_targeted() {
+    for vector in [false, true] {
+        let mut h = app();
+        h.state_mut().run("layer.newFillLayer.gradient", json!({})).unwrap();
+        {
+            let st = h.state_mut().session.active_mut().unwrap();
+            let id = st.active_layer.unwrap();
+            let doc = std::sync::Arc::make_mut(st.doc_mut());
+            let layer = doc.layer_mut(id).unwrap();
+            layer.mask.get_or_insert_with(photocraft_doc::LayerMask::reveal_all);
+            if vector {
+                layer.vector_mask = Some(photocraft_doc::vector::VectorMask::new(Default::default()));
+            }
+        }
+        crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
+        let app = h.state_mut();
+        // The Layers panel's own path for each thumbnail.
+        app.ui.properties_layer = None;
+        if vector {
+            app.ui.vector_mask_target = true;
+            app.ui.mask_target = false;
+        } else {
+            app.ui.mask_target = true;
+            app.ui.vector_mask_target = false;
+        }
+        app.sync_mask_targets();
+        h.run_steps(4);
+        let markers = |h: &H| h.query_all_by_role(Role::GraphicsObject).count();
+        let mask_page = markers(&h);
+        click_preview(&mut h);
+        assert!(!is_open(&h), "vector {vector}: no Gradient Editor dialog over a gradient fill layer");
+        assert!(markers(&h) > mask_page, "vector {vector}: Properties shows the fill layer's gradient stops, not the mask's page");
+        assert!(h.state().ui.mask_target || h.state().ui.vector_mask_target, "vector {vector}: the mask stays targeted");
+    }
+}
+
 #[test]
 fn save_as_preset_adds_the_edited_gradient_and_keeps_the_dialog_open() {
     let mut h = app();

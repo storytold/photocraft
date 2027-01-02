@@ -291,6 +291,14 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     if open_editor {
+        // With a gradient fill layer selected the click shows its rows in Properties, which draws a mask's page while
+        // one of the layer's masks is targeted: ask for the layer's own page, as a just-created fill layer does. The
+        // mask stays targeted.
+        if let Some(layer) = super::selected_gradient(app)
+            && (app.ui.mask_target || app.ui.vector_mask_target)
+        {
+            app.ui.properties_layer = Some(layer.id.0);
+        }
         super::editor::open(app);
     }
     if let Some(at) = presets {
