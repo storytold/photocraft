@@ -10,10 +10,12 @@ use super::menu_gate;
 /// holds K and Mask All Objects moves on). Edit's submenus hold a letter because the rows above them take every one of
 /// theirs (Alt+E, A opens Transform, titled Transform Points or Transform Path while it transforms those, #27033); Stroke, Find
 /// and Replace Text and Define Brush Preset hold one so that no row without a shortcut loses its letter to them. All of
-/// these are the reference application's letters, except the E of Presets, which has none there. Titles and submenus are
-/// named by their English label, rows by their command id. A preferred letter is held before any row takes its first
-/// free letter, so it only falls back when the shown label lacks it or an earlier row prefers the same letter.
-pub(super) const PREFERRED: [(&str, char); 28] = [
+/// these are the reference application's letters, except the E of Presets, which has none there. Filter › Render holds R
+/// and RAW Develop Filter holds W so Render gets an access key without taking A from Adaptive Wide Angle or starving Other
+/// (#36191). Titles and submenus are named by their English label, rows by their command id. A preferred letter is held
+/// before any row takes its first free letter, so it only falls back when the shown label lacks it or an earlier row
+/// prefers the same letter.
+pub(super) const PREFERRED: [(&str, char); 30] = [
     ("File", 'F'),
     ("Edit", 'E'),
     ("Image", 'I'),
@@ -42,6 +44,8 @@ pub(super) const PREFERRED: [(&str, char); 28] = [
     ("edit.stroke", 'S'),
     ("edit.findAndReplaceText", 'X'),
     ("edit.defineBrushPreset", 'B'),
+    ("filter.cameraRaw", 'W'),
+    ("Render", 'R'),
 ];
 
 /// The letters of Layer > New Adjustment Layer in English, all the reference application's (#28268): Light and Levels
