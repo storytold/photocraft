@@ -278,6 +278,21 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
                     form.set_field(key, field);
                 }
             }
+        } else if id == "layer.new.frameFromLayers" {
+            // The Width and Height rows take 4 to 32000 px, the command 1 to 300000: a recorded size between keeps its value,
+            // so confirming untouched sends it. Leaving the field still clamps a new entry (#30562).
+            let sizes: Vec<_> = refused
+                .iter()
+                .filter(|(key, _)| matches!(key.as_str(), "width" | "height"))
+                .filter_map(|(key, value)| Some((key.clone(), value.as_f64().filter(|n| n.is_finite())?)))
+                .collect();
+            if !sizes.is_empty()
+                && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+            {
+                for (key, size) in sizes {
+                    form.set_field(key, FieldValue::Number(size));
+                }
+            }
         }
     }
     // A saved center belongs to the action even when the current method hides its row.

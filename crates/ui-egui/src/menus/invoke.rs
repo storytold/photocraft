@@ -264,11 +264,11 @@ pub(crate) fn frame_size_field(size: f64) -> f64 {
 }
 
 /// Frame from Layers' `width` or `height` row (#30562): the Convert to Frame row, so it takes 4 to 32000 px and reads `in`,
-/// `cm` and `%` (of the layers' own bounds) at the document's resolution.
-pub(crate) fn frame_from_layers_row(app: &PhotocraftApp, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
+/// `cm` and `%` (of the bounds of the layers `params` names, else the selected ones) at the document's resolution.
+pub(crate) fn frame_from_layers_row(app: &PhotocraftApp, params: &Value, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
     use craft::ui::runtime::env::Env;
     let ppi = app.session.active().map_or(72.0, |st| document_ppi(&st.doc));
-    let extent = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, &Value::Null)
+    let extent = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, params)
         .map_or((1.0, 1.0), |(_, bounds)| (f64::from(bounds.width()), f64::from(bounds.height())));
     frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key)
 }

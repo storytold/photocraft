@@ -742,7 +742,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             // `%` of the layers' bounds (#17323, #30562).
             if command == "layer.new.frameFromLayers"
                 && matches!(p.key.as_str(), "width" | "height")
-                && let Some(row) = crate::menus::frame_from_layers_row(app, &p.key)
+                && let Some(row) = crate::menus::frame_from_layers_row(app, &Value::Null, &p.key)
             {
                 return row;
             }
@@ -2142,7 +2142,15 @@ pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDi
 /// A filter dialog for `command` whose parameters follow `spec` (registry notation) instead of the
 /// command's own; `fixed` params (e.g. a plug-in id) are passed through. It remembers nothing.
 pub fn open_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec: &str, fixed: Map<String, Value>) -> DialogId {
-    let params = params(app, command, spec);
+    let mut params = params(app, command, spec);
+    if command == "layer.new.frameFromLayers" {
+        // The `%` basis is the bounds of the layers the request names, as the fields open at (#30562).
+        let request = Value::Object(fixed.clone());
+        params = params
+            .into_iter()
+            .map(|p| if matches!(p.key.as_str(), "width" | "height") { crate::menus::frame_from_layers_row(app, &request, &p.key).unwrap_or(p) } else { p })
+            .collect();
+    }
     let mut fields = DialogFields::new();
     overlay(&params, &fixed, &mut fields);
     if !fields.contains("target")

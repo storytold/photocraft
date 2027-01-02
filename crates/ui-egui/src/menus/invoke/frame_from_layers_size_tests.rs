@@ -21,12 +21,23 @@ fn dialog() -> (H, DialogId) {
 
 /// A `size` document at 72 ppi with a pixel layer of `rect` (`[x, y, w, h]`) selected, and the dialog open.
 fn dialog_on(size: (u32, u32), rect: [i32; 4]) -> (H, DialogId) {
+    let mut app = app_on(size, rect);
+    let reply = super::frame_from_layers_dialog(&mut app, CMD, &Value::Null).unwrap();
+    harness_of(app, &reply)
+}
+
+/// A `size` document at 72 ppi with a pixel layer of `rect` (`[x, y, w, h]`) selected.
+fn app_on(size: (u32, u32), rect: [i32; 4]) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": size.0, "height": size.1})).unwrap();
     app.run("shape.create", json!({"kind": "rect", "rect": rect, "fill": "#e07020"})).unwrap();
     app.run("layer.rasterize.shape", json!({})).unwrap();
-    let reply = super::frame_from_layers_dialog(&mut app, CMD, &Value::Null).unwrap();
+    app
+}
+
+/// A harness running `app`, and the id of the dialog `reply` names.
+fn harness_of(app: Box<PhotocraftApp>, reply: &Value) -> (H, DialogId) {
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(1200.0, 900.0))
@@ -128,4 +139,34 @@ fn bounds_outside_4_to_32000_open_clamped_and_ok_without_edits_sends_no_size() {
         let sent = crate::dialogs::filter_dialog::without_unchanged_frame_size(h.state(), CMD, params);
         assert_eq!((sent.get("width"), sent.get("height")), (None, None), "{rect:?}: {sent}");
     }
+}
+
+#[test]
+fn percent_reads_the_bounds_of_the_layer_the_request_names() {
+    // Layer "Rect" is 80 x 60, the selected layer is 120 x 60: the dialog opens at Rect's bounds and `%` reads them too.
+    let mut app = app_on((600, 400), [200, 60, 80, 60]);
+    app.run("layer.setProps", json!({"name": "Rect"})).unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [300, 200, 120, 60], "fill": "#2040e0"})).unwrap();
+    app.run("layer.rasterize.shape", json!({})).unwrap();
+    let reply = super::frame_from_layers_dialog(&mut app, CMD, &json!({"layer": {"name": "Rect"}})).unwrap();
+    let (mut h, id) = harness_of(app, &reply);
+    assert_eq!((number(&h, id, "width"), number(&h, id, "height")), (Some(80.0), Some(60.0)));
+    type_and_tab(&mut h, "Width", "50%");
+    assert_eq!(number(&h, id, "width"), Some(40.0));
+    type_and_tab(&mut h, "Height", "50%");
+    assert_eq!(number(&h, id, "height"), Some(30.0));
+}
+
+#[test]
+fn a_recorded_size_outside_4_to_32000_is_sent_when_the_editor_is_confirmed_untouched() {
+    let mut app = app_on((600, 400), [200, 60, 80, 60]);
+    let step = json!({"width": 50_000, "height": 2});
+    let dialog = crate::panels::actions::open_recorded_editor(&mut app, CMD, &step).unwrap();
+    let (h, id) = harness_of(app, &json!({"dialog": dialog.value().to_string()}));
+    assert_eq!((number(&h, id, "width"), number(&h, id, "height")), (Some(50_000.0), Some(2.0)));
+    // What OK sends: the recorded size, not the row's default or the layers' bounds.
+    let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()).unwrap();
+    let params = crate::dialogs::filter_dialog::command_params(CMD, &fields);
+    let sent = crate::dialogs::filter_dialog::without_unchanged_frame_size(h.state(), CMD, params);
+    assert_eq!((sent["width"].as_f64(), sent["height"].as_f64()), (Some(50_000.0), Some(2.0)), "{sent}");
 }
