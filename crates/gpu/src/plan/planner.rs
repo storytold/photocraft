@@ -890,6 +890,9 @@ impl<'a> Planner<'a> {
         }
 
         if let LayerContent::Adjustment(adj) = &layer.content {
+            if has_effects(layer) {
+                return Err(Unsupported(format!("layer effects on adjustment layer `{}` (composited on the CPU)", layer.name)));
+            }
             let before = self.retain(backdrop);
             let adjusted = self.adjust(adj, backdrop)?;
             let adjusted = self.clip_onto(&visible_clipped, adjusted)?;
@@ -1202,6 +1205,9 @@ impl<'a> Planner<'a> {
     fn atop_any(&mut self, layer: &'a Layer, base: Slot) -> Result<Slot, Unsupported> {
         let opacity = layer.opacity * layer.fill_opacity;
         if let LayerContent::Adjustment(adj) = &layer.content {
+            if has_effects(layer) {
+                return Err(Unsupported(format!("layer effects on adjustment layer `{}` (composited on the CPU)", layer.name)));
+            }
             let before = self.retain(base);
             let adjusted = self.adjust(adj, base)?;
             let mut p = Pass::new(Kernel::AdjMix, 0);

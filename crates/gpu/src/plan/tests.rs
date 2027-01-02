@@ -925,3 +925,25 @@ fn cmyk_viewport_uses_cpu_for_ink_blends() {
     doc.layers[1].blend = BlendMode::Hue;
     assert!(plan(&doc).is_ok());
 }
+
+#[test]
+fn adjustment_layer_with_effects_falls_back_to_cpu() {
+    use photocraft_doc::{Effect, FxCommon};
+    let mut doc = Document::with_background("adj-fx", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut adj = Layer::new("levels", LayerContent::Adjustment(Adjustment::Invert));
+    doc.layers.push(adj.clone());
+    assert!(plan(&doc).is_ok(), "plain adjustment stays on the GPU");
+
+    adj.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(1.0, 0.0, 0.0) });
+    doc.layers[1] = adj.clone();
+    assert!(plan(&doc).is_err(), "unclipped adjustment with effects falls back to CPU");
+
+    adj.effects.enabled = false;
+    doc.layers[1] = adj.clone();
+    assert!(plan(&doc).is_ok(), "disabled effects keep adjustment on the GPU");
+
+    adj.effects.enabled = true;
+    adj.clipped = true;
+    doc.layers[1] = adj;
+    assert!(plan(&doc).is_err(), "clipped adjustment with effects falls back to CPU");
+}

@@ -259,7 +259,16 @@ fn knock_out_exterior(map: &mut Map, shape: &Map, fill_opacity: f32) {
 /// see-through share: in Photoshop 2026 a 50 % fill layer with a knocked-out shadow is exactly
 /// as bright inside as with no shadow; knocking out half left a quarter of the shadow under it.
 pub fn shadow_see_through(layer: &Layer) -> f32 {
-    if matches!(layer.blend, BlendMode::Normal | BlendMode::Dissolve | BlendMode::PassThrough) && layer.fill_opacity >= 1.0 { 0.0 } else { 1.0 }
+    // An adjustment layer inherits the backdrop's alpha rather than guaranteeing an opaque fill,
+    // so a knocked-out drop shadow must not show through its shape.
+    if !matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_))
+        && matches!(layer.blend, BlendMode::Normal | BlendMode::Dissolve | BlendMode::PassThrough)
+        && layer.fill_opacity >= 1.0
+    {
+        0.0
+    } else {
+        1.0
+    }
 }
 
 /// Blend Interior Effects as Group with Fill below 100 %: the interior effects are combined with
@@ -287,11 +296,12 @@ pub fn stroke_under_interior(layer: &Layer) -> bool {
 /// half-transparent backdrop twice, so those layers keep the plain composite.
 pub fn premerges_layer(layer: &Layer) -> bool {
     !layer.advanced.blend_interior
-        && match layer.blend {
-            BlendMode::PassThrough | BlendMode::Dissolve => false,
-            BlendMode::Normal => blends_inside(layer),
-            _ => true,
-        }
+        && (matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_))
+            || match layer.blend {
+                BlendMode::PassThrough | BlendMode::Dissolve => false,
+                BlendMode::Normal => blends_inside(layer),
+                _ => true,
+            })
 }
 
 /// A premerged layer in one of the special eight modes below 100 % Fill: Fill is part of its blend
@@ -442,21 +452,27 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     // keeps its alpha, as in Photoshop.
     let gamma = crate::text_gamma(layer);
     let premerge = premerges_layer(layer);
-    let mut lay = pass.layer_pixels_with(content, &shape, alloc)?;
-    if premerge {
-        // In the special eight, Fill joins the blend (`layer_pixels_with` left it out); elsewhere it is coverage.
-        let fill = if fill_in_blend(layer) { layer.fill_opacity } else { 1.0 };
-        let alpha_as_fill = !layer.advanced.transparency_shapes && psblend::fill_is_special(layer.blend);
-        for (lp, wp) in lay.px.iter_mut().zip(&work.px) {
-            // The final merge applies the effect shape (the mask). At this stage alpha is
-            // relative to that shape, so the body's own alpha belongs inside the Fill equation.
-            *lp = if alpha_as_fill && lp[3] > 0.0 {
-                psblend::composite_fill(layer.blend, *wp, [lp[0], lp[1], lp[2], 1.0], 1.0, fill * lp[3], gamma)
-            } else {
-                psblend::composite_fill(layer.blend, *wp, *lp, 1.0, fill, gamma)
-            };
+    let is_adjustment = matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_));
+    let mut lay = if is_adjustment && premerge {
+        premerge_adjustment_with(layer, &work, content, big, pass.w, alloc)?
+    } else {
+        let mut lay = pass.layer_pixels_with(content, &shape, alloc)?;
+        if premerge {
+            // In the special eight, Fill joins the blend (`layer_pixels_with` left it out); elsewhere it is coverage.
+            let fill = if fill_in_blend(layer) { layer.fill_opacity } else { 1.0 };
+            let alpha_as_fill = !layer.advanced.transparency_shapes && psblend::fill_is_special(layer.blend);
+            for (lp, wp) in lay.px.iter_mut().zip(&work.px) {
+                // The final merge applies the effect shape (the mask). At this stage alpha is
+                // relative to that shape, so the body's own alpha belongs inside the Fill equation.
+                *lp = if alpha_as_fill && lp[3] > 0.0 {
+                    psblend::composite_fill(layer.blend, *wp, [lp[0], lp[1], lp[2], 1.0], 1.0, fill * lp[3], gamma)
+                } else {
+                    psblend::composite_fill(layer.blend, *wp, *lp, 1.0, fill, gamma)
+                };
+            }
         }
-    }
+        lay
+    };
     let strokes: Vec<&photocraft_doc::StrokeFx> = pass.items.iter().filter_map(|e| if let Effect::Stroke(s) = e { Some(s) } else { None }).collect();
     let fields = pass.stroke_fields(!strokes.is_empty());
     if stroke_under_interior(layer) {
@@ -487,6 +503,8 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
                 *wp = mix_premul_gamma(*wp, *lp, k, gamma);
             }
         }
+    } else if is_adjustment {
+        merge_grouped_adjustment(layer, &mut work, &lay, &shape, big, pass.w, gamma);
     } else {
         let mode = if layer.blend == BlendMode::PassThrough { BlendMode::Normal } else { layer.blend };
         for (wp, lp) in work.px.iter_mut().zip(&lay.px) {
@@ -501,6 +519,90 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     pass.paint_bevel(&mut work, BevelPaint::Both, None);
     pass.write_back(backdrop, &before, &work);
     Ok(())
+}
+
+/// Blend an adjustment layer's adjusted pixels into `work` in place before painting interior
+/// effects. Preserves `work`'s alpha so semi-transparent/transparent backdrops are not doubled,
+/// and weights the blend by the normalized share `content[3] / work[3]` where an exterior effect
+/// (e.g. DropShadow with `knocks_out = false`) raised `work`'s alpha above the backdrop's own alpha.
+fn premerge_adjustment_with<A: BufferAlloc>(layer: &Layer, work: &Buffer, content: &Buffer, big: Rect, width: usize, alloc: &A) -> Result<Buffer, A::Error> {
+    let mut lay = alloc.clone(work)?;
+    if layer.blend == BlendMode::Dissolve {
+        let w = width.max(1);
+        let f = layer.fill_opacity;
+        for (i, (lp, ap)) in lay.px.iter_mut().zip(&content.px).enumerate() {
+            let x = big.x0.saturating_add((i % w) as i32);
+            let y = big.y0.saturating_add((i / w) as i32);
+            if f > 0.0 && crate::dissolve_noise(x, y) < f {
+                if lp[3] > ap[3] {
+                    let k = (ap[3].max(0.0) / lp[3]).min(1.0);
+                    let j = 1.0 - k;
+                    *lp = [lp[0] * j + ap[0] * k, lp[1] * j + ap[1] * k, lp[2] * j + ap[2] * k, lp[3]];
+                } else {
+                    *lp = *ap;
+                }
+            }
+        }
+    } else {
+        let (k, fill) = if layer.fill_opacity > 0.0 && layer.fill_opacity < 1.0 && psblend::fill_is_special(layer.blend) {
+            (1.0, layer.fill_opacity)
+        } else {
+            (layer.fill_opacity, 1.0)
+        };
+        for (lp, ap) in lay.px.iter_mut().zip(&content.px) {
+            let kk = if lp[3] > ap[3] { k * (ap[3].max(0.0) / lp[3]).min(1.0) } else { k };
+            crate::composite::blend_back(std::slice::from_mut(lp), std::slice::from_ref(ap), std::iter::once(kk), layer.blend, fill, false);
+        }
+    }
+    Ok(lay)
+}
+
+/// Merge an adjustment layer with Blend Interior Effects as Group enabled back into `work` in
+/// place so semi-transparent backdrops are not source-over doubled while interior effects can
+/// still raise alpha where they cover more than the backdrop.
+fn merge_grouped_adjustment(layer: &Layer, work: &mut Buffer, lay: &Buffer, shape: &Map, big: Rect, width: usize, gamma: f32) {
+    let mode = if layer.blend == BlendMode::PassThrough { BlendMode::Normal } else { layer.blend };
+    let f = layer.fill_opacity.clamp(0.0, 1.0);
+    if mode == BlendMode::Dissolve {
+        let w = width.max(1);
+        for (i, ((wp, lp), &a)) in work.px.iter_mut().zip(&lay.px).zip(&shape.v).enumerate() {
+            let k = a.min(1.0) * f;
+            let al = lp[3];
+            if k <= 0.0 || al <= 0.0 {
+                continue;
+            }
+            let x = big.x0.saturating_add((i % w) as i32);
+            let y = big.y0.saturating_add((i / w) as i32);
+            if crate::dissolve_noise(x, y) < k {
+                let a_out = wp[3].max(al);
+                let cov = al / a_out;
+                let rgb: [f32; 3] = std::array::from_fn(|c| wp[c] * (1.0 - cov) + lp[c] * cov);
+                *wp = [rgb[0], rgb[1], rgb[2], a_out];
+            }
+        }
+        return;
+    }
+    for ((wp, lp), &a) in work.px.iter_mut().zip(&lay.px).zip(&shape.v) {
+        let k = a.min(1.0) * f;
+        let al = lp[3];
+        if k <= 0.0 || al <= 0.0 {
+            continue;
+        }
+        let aw = wp[3];
+        let s = [lp[0], lp[1], lp[2]];
+        let blended = if mode == BlendMode::Normal {
+            s
+        } else {
+            let raw = psblend::blend_rgb(mode, [wp[0], wp[1], wp[2]], s);
+            let overlap = aw.min(al);
+            let extra = (al - aw).max(0.0);
+            std::array::from_fn(|c| (s[c] * extra + raw[c] * overlap) / al)
+        };
+        let a_out = aw.max(al);
+        let cov = al / a_out;
+        let rgb: [f32; 3] = std::array::from_fn(|c| wp[c] * (1.0 - cov) + blended[c] * cov);
+        *wp = mix_premul_gamma(*wp, [rgb[0], rgb[1], rgb[2], a_out], k, gamma);
+    }
 }
 
 /// `true` where the effect shape covers a pixel enough for interior effects to paint.
@@ -644,9 +746,9 @@ impl<'a> EffectPass<'a> {
     /// unmasked fill and the mask applies to fill ∪ stroke), joined with a filled shape's outline.
     fn effect_shape(&self, content: &Buffer) -> Map {
         let (w, h, big) = (self.w, self.h, self.big);
-        // Transparency Shapes Layer off: the shape is the whole layer (its masks, as the maps were
-        // built), and the content's own transparency acts like fill opacity within it.
-        if !self.layer.advanced.transparency_shapes {
+        // Transparency Shapes Layer off (or an adjustment layer, whose shape is its mask): the
+        // shape comes from the maps, and the content's own transparency acts like fill opacity.
+        if !self.layer.advanced.transparency_shapes || matches!(self.layer.content, photocraft_doc::LayerContent::Adjustment(_)) {
             self.maps.crop(&self.maps.shape, big, 0.0)
         } else if self.maps.outline {
             let o = self.maps.crop(&self.maps.shape, big, 0.0);
@@ -697,9 +799,13 @@ impl<'a> EffectPass<'a> {
     fn layer_pixels_with<A: BufferAlloc>(&self, content: &Buffer, shape: &Map, alloc: &A) -> Result<Buffer, A::Error> {
         let content_fill = if self.interior_group() || fill_in_blend(self.layer) { 1.0 } else { self.layer.fill_opacity };
         let relative = self.relative();
+        let is_adjustment = matches!(self.layer.content, photocraft_doc::LayerContent::Adjustment(_));
         let lay_alpha = |i: usize, p: &[f32; 4], a: f32| {
             if !inside(a) {
                 0.0
+            } else if is_adjustment {
+                // `content` holds the unmasked adjusted backdrop, so preserve its own alpha.
+                content_fill * p[3]
             } else if relative {
                 content_fill * (self.kmask(i) * p[3] / a).min(1.0)
             } else {
@@ -745,7 +851,7 @@ impl<'a> EffectPass<'a> {
                 paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), g, sb, anchor, big, patterns, Some(&full));
             }
         }
-        if self.interior_group() {
+        if self.interior_group() && !matches!(self.layer.content, photocraft_doc::LayerContent::Adjustment(_)) {
             for p in &mut lay.px {
                 p[3] *= self.layer.fill_opacity.max(0.0);
             }
