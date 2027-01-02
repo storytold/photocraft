@@ -384,10 +384,14 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                 controls.extend(gear_ids);
                 // A double click reports Select and then Activate for the same row: only the last pick applies.
                 let (picked_events, empty_click) = picked.unwrap_or_else(|| (Vec::new(), false));
-                let secondary =
+                let raw_secondary =
                     ui.ctx().input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary) || i.pointer.button_released(egui::PointerButton::Secondary));
+                let pointer = craft::ui::runtime::pointer::frame(ui.ctx());
+                let secondary = raw_secondary
+                    || pointer.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Secondary)
+                    || pointer.release == Some(craft::behavior::PointerButton::Secondary);
                 let mut applied = None;
-                let mut deselect = empty_click;
+                let mut deselect = empty_click && !secondary;
                 let mut row_menu = None;
                 for event in picked_events {
                     match event {

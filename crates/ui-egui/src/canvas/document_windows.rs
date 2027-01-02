@@ -1968,8 +1968,14 @@ fn title_bar_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, window: u64, key: 
             egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } => Some((*pos, *pressed)),
             _ => None,
         };
-        let pressed = i.events.iter().rev().filter_map(secondary).find(|(_, pressed)| *pressed).map(|(at, _)| at);
-        (pressed, i.events.iter().rev().find_map(secondary).is_some_and(|(_, pressed)| !pressed))
+        let mut pressed = i.events.iter().rev().filter_map(secondary).find(|(_, pressed)| *pressed).map(|(at, _)| at);
+        let mut released = i.events.iter().rev().find_map(secondary).is_some_and(|(_, pressed)| !pressed);
+        let frame = craft::ui::runtime::pointer::frame(&ctx);
+        if let Some(press) = frame.press.filter(|press| press.button == craft::behavior::PointerButton::Secondary) {
+            pressed = Some(press.origin);
+        }
+        released |= frame.release == Some(craft::behavior::PointerButton::Secondary);
+        (pressed, released)
     });
     if let Some(at) = pressed {
         menu.pressed_here = on_band(at);

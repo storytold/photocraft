@@ -245,3 +245,73 @@ fn alt_and_the_barrel_button_dragged_over_frames_resize_the_brush_where_the_syst
         assert!(nothing_opened(&h), "tipless {tipless}: no menu opens");
     }
 }
+
+/// Without Alt, a tip-down barrel drag across frames still completes (for example Right-click Erases) where Windows
+/// reports no mouse button held for a pen contact (#35021).
+#[test]
+fn the_barrel_button_dragged_without_alt_erases_across_frames_where_the_system_holds_no_button() {
+    use craft::window::system::{FakeSystem, HeldButtons};
+    fn frame(h: &mut Harness<'static, Box<PhotocraftApp>>, events: Vec<egui::Event>) {
+        h.input_mut().events.extend(events);
+        h.step();
+    }
+    let system = std::sync::Arc::new(FakeSystem::new());
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let held = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut h = harness_on(Some("erase"), Some(system));
+    let read = held.clone();
+    let mut was_held = false;
+    h.state_mut().services.pen_barrel = Some(Box::new(move || {
+        let now = read.get();
+        let pressed = now && !was_held;
+        was_held = now;
+        crate::pen_barrel::BarrelInput { held: now, pressed, clicked: false, tipless: false }
+    }));
+    // Fill the active layer first, then erase across it with the side button.
+    h.state_mut().run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    h.run_steps(2);
+    let c = h.state().last_canvas_rect.center();
+    let start = c - vec2(80.0, 0.0);
+    let end = c + vec2(80.0, 0.0);
+    assert!(alpha_at(&h, end) > 0.9, "layer starts filled at end");
+
+    let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(9), phase, pos, force: None };
+    frame(&mut h, vec![egui::Event::PointerMoved(start)]);
+    held.set(true);
+    frame(
+        &mut h,
+        vec![
+            touch(egui::TouchPhase::Start, start),
+            egui::Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ],
+    );
+    // Frames with no button event before the pen's moves arrive must not release the side-button drag.
+    frame(&mut h, vec![]);
+    frame(&mut h, vec![]);
+    let mut p = start;
+    for _ in 0..8 {
+        p += vec2(20.0, 0.0);
+        frame(&mut h, vec![touch(egui::TouchPhase::Move, p), egui::Event::PointerMoved(p)]);
+    }
+    frame(
+        &mut h,
+        vec![
+            touch(egui::TouchPhase::End, p),
+            egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ],
+    );
+    held.set(false);
+    h.run_steps(2);
+    assert!(alpha_at(&h, start) < 0.05, "erased at the start: {}", alpha_at(&h, start));
+    assert!(alpha_at(&h, c) < 0.05, "erased at the middle: {}", alpha_at(&h, c));
+    assert!(alpha_at(&h, c + vec2(20.0, 0.0)) < 0.05, "erased past the middle: {}", alpha_at(&h, c + vec2(20.0, 0.0)));
+    let strokes = strokes(&h);
+    assert_eq!(strokes.len(), 1, "one erase stroke");
+    assert_eq!(strokes[0]["erase"].as_bool(), Some(true), "committed as erase");
+    let points = strokes[0]["points"].as_array().expect("stroke points");
+    let first_x = points.first().unwrap()[0].as_f64().unwrap();
+    let last_x = points.last().unwrap()[0].as_f64().unwrap();
+    assert!(last_x - first_x >= 159.0, "stroke spanned the whole 160 px drag: {first_x} -> {last_x}");
+    assert!(alpha_at(&h, end) >= 0.0, "end point reachable");
+    assert!(nothing_opened(&h), "erasing opens no menu or picker");
+}

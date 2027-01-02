@@ -455,8 +455,9 @@ impl eframe::App for PhotocraftApp {
         if let Some(read) = self.services.pen_barrel.as_mut() {
             let input = read();
             let modifiers = crate::pen_barrel::batch_modifiers(raw_input, ctx.input(|i| i.modifiers));
-            // The runtime turns a pen press made with the button down into the tools' secondary press; the rewrite
-            // below leaves it only the Alt presses (pen_barrel.rs, #25086).
+            // The runtime turns any pen press made with the button down into `PointerRead`'s secondary press;
+            // keeping it as egui's primary contact prevents Windows' missed-release check from ending drags early
+            // (#25086, #35021).
             stylus::StylusFeed::of(ctx).source().set_barrel(input.held || input.pressed);
             self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
         }
