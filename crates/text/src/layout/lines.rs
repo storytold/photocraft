@@ -936,13 +936,19 @@ impl Para<'_> {
             TextAlign::Right if fits => 1.0,
             _ => start,
         };
-        left + if f.rtl { 0.0 } else { first } + free * factor
+        left + if self.ps.set_from_left(self.env.vertical) {
+            -first
+        } else if f.rtl {
+            0.0
+        } else {
+            first
+        } + free * factor
     }
 
     /// The left edge of the room a box or area line has. The start indent of a paragraph set from
     /// the right edge is at its right, so a hanging first line (a list number) stays in the box.
     fn line_left(&self, f: &LineFrame) -> f32 {
-        let indent = if self.ps.set_from_right(self.env.vertical) { self.indent_end } else { self.indent_start };
+        let indent = if self.ps.set_from_right(self.env.vertical) || self.ps.set_from_left(self.env.vertical) { self.indent_end } else { self.indent_start };
         f.slot.map_or(self.line_origin, |s| s.x) + indent
     }
 
@@ -1168,6 +1174,7 @@ impl Para<'_> {
                 TextAlign::Center => (left, right) = (0.0, 0.0),
                 TextAlign::JustifyCenter if f.last => (left, right) = (0.0, 0.0),
                 TextAlign::Left => right = 0.0,
+                TextAlign::Right if self.env.wraps && self.ps.set_from_left(self.env.vertical) => right = 0.0,
                 TextAlign::Right => left = 0.0,
                 TextAlign::JustifyRight if f.last => left = 0.0,
                 _ => *(if f.rtl { &mut left } else { &mut right }) = 0.0,

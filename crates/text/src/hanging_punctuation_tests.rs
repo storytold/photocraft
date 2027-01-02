@@ -126,7 +126,6 @@ fn letters_are_aligned_without_their_marks_in_every_alignment_and_direction() {
         ("nn.", TextAlign::JustifyRight, TextDirection::Ltr, 1.0, SIDE),
         (hebrew, TextAlign::Left, TextDirection::Rtl, 0.0, 0.0),
         (hebrew, TextAlign::Center, TextDirection::Rtl, 0.5, mid),
-        (".\u{5E9}\u{5DC}", TextAlign::Right, TextDirection::Rtl, 1.0, SIDE),
     ] {
         let mut t = layer(text, SIDE, align, true);
         t.paragraphs[0].style.direction = direction;
@@ -147,6 +146,31 @@ fn letters_are_aligned_without_their_marks_in_every_alignment_and_direction() {
         let l = e.layout(&t, 72.0);
         let c = &l.clusters[0];
         assert!(if right { near(c.x, SIDE) } else { near(end(c), 0.0) }, "{text:?} {align:?}: {} to {}", c.x, end(c));
+    }
+}
+
+#[test]
+fn right_aligned_right_to_left_letters_start_at_the_left_edge_without_their_mark() {
+    let mut e = TextEngine::new();
+    for inset in [0.0, 40.0] {
+        // In logical order the first mark is on the visual right. The final one hangs left.
+        for (text, on_left) in [(".\u{5E9}\u{5DC}", false), ("\u{5E9}\u{5DC}.", true)] {
+            let mut t = layer(text, SIDE, TextAlign::Right, true);
+            t.paragraphs[0].style.direction = TextDirection::Rtl;
+            t.paragraphs[0].style.end_indent_pt = inset;
+            let l = e.layout(&t, 72.0);
+            let letters = l.clusters.iter().filter(|c| &text[c.range.clone()] != ".");
+            let (x0, x1) = letters.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), c| (a.min(c.x), b.max(end(c))));
+            assert!(near(x0, inset), "{text:?} end indent {inset}: {x0} to {x1}");
+            let mark = l.clusters.iter().find(|c| &text[c.range.clone()] == ".").expect("the hanging mark");
+            assert!(if on_left { near(end(mark), x0) } else { near(mark.x, x1) }, "{text:?}: {} to {}", mark.x, end(mark));
+        }
+        // With no letters the paragraph's effective alignment determines the hanging edge.
+        let mut t = layer(".", SIDE, TextAlign::Right, true);
+        t.paragraphs[0].style.direction = TextDirection::Rtl;
+        t.paragraphs[0].style.end_indent_pt = inset;
+        let l = e.layout(&t, 72.0);
+        assert!(near(end(&l.clusters[0]), inset));
     }
 }
 

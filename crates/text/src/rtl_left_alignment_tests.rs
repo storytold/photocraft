@@ -65,3 +65,37 @@ fn left_aligned_right_to_left_lines_and_list_numbers_stand_at_the_right_edge() {
     let l = e.layout(&vertical, 72.0);
     assert!(l.lines.last().is_some_and(|ln| ln.x1 < WIDTH), "{:?}", l.lines);
 }
+
+#[test]
+fn right_aligned_right_to_left_box_lines_start_at_the_left_edge_in_by_the_end_indent() {
+    let mut e = TextEngine::new();
+    for (start, end) in [(0.0f32, 0.0f32), (40.0, 0.0), (0.0, 40.0)] {
+        let mut l = layer(TextDirection::Rtl, None, boxed());
+        for run in &mut l.paragraphs {
+            run.style.align = photocraft_doc::text::TextAlign::Right;
+            run.style.start_indent_pt = start;
+            run.style.end_indent_pt = end;
+            run.style.first_line_indent_pt = 0.0;
+        }
+        let layout = e.layout(&l, 72.0);
+        assert!(!layout.lines.is_empty());
+        for ln in &layout.lines {
+            assert!((ln.x0 - end).abs() < 0.05, "start {start} end {end}: {ln:?}");
+        }
+        assert_eq!(l.paragraphs[0].style.align, photocraft_doc::text::TextAlign::Right);
+    }
+    // A first-line indent shifts the first line by -first_line_indent, as point text does.
+    let mut l = layer(TextDirection::Rtl, None, boxed());
+    for run in &mut l.paragraphs {
+        run.style.align = photocraft_doc::text::TextAlign::Right;
+        run.style.start_indent_pt = 0.0;
+        run.style.end_indent_pt = 0.0;
+        run.style.first_line_indent_pt = 20.0;
+    }
+    let layout = e.layout(&l, 72.0);
+    for (i, ln) in layout.lines.iter().enumerate() {
+        let first = i == 0 || layout.lines[i - 1].paragraph != ln.paragraph;
+        let expected = if first { -20.0 } else { 0.0 };
+        assert!((ln.x0 - expected).abs() < 0.05, "line {i} first={first}: {ln:?}");
+    }
+}

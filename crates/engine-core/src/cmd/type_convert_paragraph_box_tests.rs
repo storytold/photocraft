@@ -189,3 +189,24 @@ fn a_list_item_with_a_run_of_no_width_still_fits_one_line_in_its_new_box() {
     assert_eq!(after.lines.len(), 1);
     assert!(!after.overflows(&t.text), "the new box must keep the whole item");
 }
+
+#[test]
+fn right_to_left_right_with_end_indent_keeps_its_widest_line_in_place() {
+    let widest = |s: &Session, id: LayerId| {
+        let (text, _) = text_and_ink(s, id);
+        let l = super::layout_at(72.0, text);
+        let line = l.lines.iter().max_by(|a, b| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0))).unwrap();
+        text.transform.m[4] + f64::from(line.x0)
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 640, "height": 480, "resolution": 72})).unwrap();
+    let result = s.execute("type.create", json!({"x": 100, "y": 200, "text": "short\nA long second line", "font": "Inter", "size": 24})).unwrap();
+    let id = LayerId(result["layer"].as_u64().unwrap());
+    s.execute("type.setStyle", json!({"layer": id.0, "direction": "rtl", "align": "right", "endIndent": 30})).unwrap();
+    let before = widest(&s, id);
+    s.execute("type.convertToParagraphText", json!({"layer": id.0})).unwrap();
+    assert!((widest(&s, id) - before).abs() < 0.05, "to a box, {} from {before}", widest(&s, id));
+    assert_eq!(text_and_ink(&s, id).0.paragraphs[0].style.align, photocraft_doc::text::TextAlign::Right);
+    s.execute("type.convertToPointText", json!({"layer": id.0})).unwrap();
+    assert!((widest(&s, id) - before).abs() < 0.05, "to point text, {} from {before}", widest(&s, id));
+}

@@ -565,10 +565,10 @@ fn rtl_justify_all_fills_box_from_left_edge_to_right_edge() {
     };
     let box400 = TextShape::Box { x: 0.0, y: 0.0, width: 400.0, height: 200.0 };
 
-    // Control: Align Right stays flush against the right edge.
+    // Control: Align Right in an explicit right-to-left box starts at the left edge (#33736).
     let right =
         e.layout(&make("שלום עולם", box400.clone(), ParagraphStyle { align: TextAlign::Right, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
-    assert!(right.lines[0].x0 > 100.0 && (right.lines[0].x1 - 400.0).abs() < 0.5, "align right: {:?}", right.lines[0]);
+    assert!(right.lines[0].x0.abs() < 0.5 && right.lines[0].x1 < 400.0, "align right: {:?}", right.lines[0]);
 
     // Justify All on an RTL paragraph (explicit RTL and auto-detected RTL) fills 0..400 instead
     // of starting at the right-aligned offset and overflowing past 400 (#24884).
@@ -5120,7 +5120,7 @@ fn scaled_rtl_line_with_trailing_space_keeps_its_alignment() {
             ("mixed", vec![TextRun { len: first, style: scaled(1.5) }, TextRun { len: text.len() - first, style: base.clone() }]),
             ("scaled space", vec![TextRun { len: word.len(), style: base.clone() }, TextRun { len: spaces, style: scaled(2.0) }]),
         ] {
-            for (align, factor, edge) in [(TextAlign::Right, 1.0, 300.0), (TextAlign::Center, 0.5, 150.0)] {
+            for (align, factor, edge) in [(TextAlign::Right, 0.0, 0.0), (TextAlign::Center, 0.5, 150.0)] {
                 for area in [false, true] {
                     let shape = if area {
                         TextShape::Area { path: area_poly(&[(0.0, 0.0), (300.0, 0.0), (300.0, 200.0), (0.0, 200.0)]) }
@@ -5242,7 +5242,7 @@ fn scaled_rtl_paragraph_of_latin_words_keeps_its_alignment() {
         ("uniform", vec![TextRun { len: text.len(), style: scaled(1.5) }]),
         ("tail", vec![TextRun { len: tail, style: base.clone() }, TextRun { len: 2, style: scaled(1.5) }]),
     ] {
-        for (align, factor, edge) in [(TextAlign::Right, 1.0, 200.0), (TextAlign::Center, 0.5, 100.0), (TextAlign::JustifyLeft, 1.0, 200.0)] {
+        for (align, factor, edge) in [(TextAlign::Right, 0.0, 0.0), (TextAlign::Center, 0.5, 100.0), (TextAlign::JustifyLeft, 1.0, 200.0)] {
             let boxed = TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 400.0 };
             let t = TextLayer { text: text.into(), runs: runs.clone(), shape: boxed, ..Default::default() };
             let l = e.layout(&with_para(t, ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
@@ -6194,7 +6194,8 @@ fn kerned_hanging_space_keeps_a_right_to_left_line_in_place() {
     let boxed = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 };
     // Left is the left edge for point text and the right edge of a box (#31461).
     for (shape, width, left) in [(TextShape::Point, 0.0, 0.0), (boxed, 300.0, 1.0)] {
-        for (align, factor) in [(TextAlign::Left, left), (TextAlign::Center, 0.5), (TextAlign::Right, 1.0), (TextAlign::JustifyCenter, 0.5)] {
+        let right = if matches!(shape, TextShape::Point) { 1.0 } else { 0.0 };
+        for (align, factor) in [(TextAlign::Left, left), (TextAlign::Center, 0.5), (TextAlign::Right, right), (TextAlign::JustifyCenter, 0.5)] {
             let t = TextLayer { text: text.into(), runs: runs.clone(), shape: shape.clone(), ..Default::default() };
             let l = e.layout(&with_para(t, ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
             let word = l.clusters.iter().filter(|c| c.advance > 0.0 && text.get(c.range.clone()) != Some(" "));
@@ -6223,7 +6224,7 @@ fn right_to_left_line_wrapping_after_a_latin_word_keeps_its_alignment() {
     let text = "שלום abc def ghi";
     for horizontal_scale in [1.0, 1.5] {
         // Left is the right edge of a box set right-to-left (#31461).
-        for (align, factor) in [(TextAlign::Right, 1.0), (TextAlign::Center, 0.5), (TextAlign::Left, 1.0)] {
+        for (align, factor) in [(TextAlign::Right, 0.0), (TextAlign::Center, 0.5), (TextAlign::Left, 1.0)] {
             let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale, ..Default::default() };
             let width = 150.0 * horizontal_scale;
             let l = e.layout(&right_to_left_box(text, style, align, width), 72.0);
@@ -6321,7 +6322,13 @@ fn right_to_left_trailing_spaces_in_the_words_run_hang() {
             let boxed = right_to_left_box(&text, style.clone(), align, 300.0);
             let point = TextLayer { shape: TextShape::Point, ..boxed.clone() };
             // Left is the left edge for point text and the right edge of a box (#31461).
-            let box_factor = if align == TextAlign::Left { 1.0 } else { factor };
+            let box_factor = if align == TextAlign::Left {
+                1.0
+            } else if align == TextAlign::Right {
+                0.0
+            } else {
+                factor
+            };
             for (t, width, factor) in [(boxed, 300.0, box_factor), (point, 0.0, factor)] {
                 let (x0, x1) = letters_of(&e.layout(&t, 72.0), &text, 0);
                 assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.05, "{align:?} spaces={spaces} width={width}: ink {x0}..{x1}");
