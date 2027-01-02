@@ -1,6 +1,7 @@
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::HostedImageSize;
 use craft::ui::runtime::env::UnitKind;
+use photocraft_engine::actions_cmds::ActionsExt as _;
 use serde_json::{Value, json};
 
 use super::*;
@@ -304,4 +305,53 @@ fn a_typed_percentage_shows_what_ok_runs() {
         assert_eq!(doc_size(&app), shown, "{field}: OK runs the size the dialog shows: {fields}");
         assert_eq!(shown, photocraft_doc::Size::new(2, 150), "{field}: 1.5 % of each side");
     }
+}
+
+/// #33843: recording a Canvas Size made with Relative on and +1 cm records the relative change
+/// (`relative: true`, the change in pixels), not an absolute final size, so playing it on
+/// another canvas grows that canvas by the change instead of setting the recorded size.
+#[test]
+fn a_recorded_relative_canvas_size_keeps_its_change() {
+    let mut app = app_with(300, 400, 72);
+    app.run("actions.record", json!({"name": "Grow"})).unwrap();
+    let id = open_hosted(&mut app, "image.canvasSize");
+    set(&mut app, id, "relative", json!(true));
+    set(&mut app, id, "unit", unit(UnitKind::Centimetres));
+    set(&mut app, id, "width", json!(1.0));
+    set(&mut app, id, "height", json!(1.0));
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let grown = doc_size(&app);
+    assert_ne!(grown, photocraft_doc::Size::new(300, 400), "the recorded run grew the canvas: {grown:?}");
+    let step = &app.session.actions().list.actions()[0].steps[0];
+    assert_eq!(step.command, "image.canvasSize");
+    assert_eq!(step.params["relative"], json!(true), "the step keeps Relative: {}", step.params);
+    let dx = step.params["width"].as_f64().expect("a width delta");
+    let dy = step.params["height"].as_f64().expect("a height delta");
+    // 1 cm at 72 ppi is 28.35 px; the recorded change is about that, not the absolute final size.
+    assert!((28.0..=29.0).contains(&dx) && (28.0..=29.0).contains(&dy), "the change is 1 cm each side: {dx} x {dy}");
+
+    // Playing the action on a different canvas adds the change to that canvas.
+    app.session.execute("image.canvasSize", json!({"width": 100, "height": 200})).unwrap();
+    app.run("actions.play", json!({"action": "Grow"})).unwrap();
+    assert_eq!(doc_size(&app), photocraft_doc::Size::new(100 + dx.round() as u32, 200 + dy.round() as u32));
+}
+
+/// The absolute Canvas Size recording still stores the final pixel size with `relative: false`.
+#[test]
+fn a_recorded_absolute_canvas_size_stays_absolute() {
+    let mut app = app_with(300, 400, 72);
+    app.run("actions.record", json!({"name": "Set"})).unwrap();
+    let id = open_hosted(&mut app, "image.canvasSize");
+    set(&mut app, id, "width", json!(320));
+    set(&mut app, id, "height", json!(420));
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let step = &app.session.actions().list.actions()[0].steps[0];
+    assert_eq!(
+        (&step.params["relative"], step.params["width"].as_f64(), step.params["height"].as_f64()),
+        (&json!(false), Some(320.0), Some(420.0)),
+        "{}",
+        step.params
+    );
 }

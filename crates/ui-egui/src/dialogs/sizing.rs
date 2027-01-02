@@ -24,6 +24,10 @@ const CANVAS_COMMAND: &str = "image.canvasSize";
 const KEEP_PRINT_SIZE: &str = "photocraft.image.imageSize.keepPrintSize";
 /// Whether the open Image Size reopened a step with both sides: OK keeps them, also on an image already that size (#25981).
 const FIXED_SIZE: &str = "photocraft.image.imageSize.fixedSize";
+/// The pixel change of each side a relative Canvas Size step opened with, if it did: OK keeps a side's change while the
+/// size the dialog answers is what that change makes here (the dialog limits it to 1 px and up), so that an unchanged
+/// Record Again does not shrink a change larger than this canvas.
+const SEEDED_CHANGE: &str = "photocraft.image.canvasSize.seededChange";
 
 /// The dialog unit of the Units & Rulers preference.
 pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
@@ -279,6 +283,10 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
         if !seeded {
             values = kept_canvas(app, values, has_background);
         }
+        // A relative step opens on its change, which `seed` types into the fields.
+        if params.get("relative").and_then(Value::as_bool) == Some(true) {
+            values = values.relative(true);
+        }
         if let Some(anchor) = params.get("anchor").and_then(Value::as_str).and_then(anchor_from_key) {
             values = values.anchor(anchor);
         }
@@ -291,6 +299,12 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
             .dialogs
             .open(HostedCanvasSize::new(values, move |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values).bytes_per_pixel(bytes_per_pixel)))
     };
+    if command == CANVAS_COMMAND {
+        let relative = params.get("relative").and_then(Value::as_bool) == Some(true);
+        let change = |key: &str| params.get(key).and_then(Value::as_f64);
+        let seeded = relative.then(|| (change("width"), change("height")));
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(SEEDED_CHANGE), seeded));
+    }
     seed(app, id, command == IMAGE_COMMAND, params);
     Some(id)
 }
@@ -301,14 +315,17 @@ fn recorded_percent(params: &Value) -> Option<&Value> {
 }
 
 /// A recorded step's size in the pixels the dialog opens on (#24997): Image Size's `pt` sides and a `percent` beside one
-/// side, and Canvas Size's `percent` and `relative` sizes, resolved against `d` as the commands resolve them, so an
-/// unchanged OK applies what the step plays without its dialog.
+/// side, and Canvas Size's `percent` sizes, resolved against `d` as the commands resolve them, so an unchanged OK
+/// applies what the step plays without its dialog. A `relative` Canvas Size stays relative: its sides become the
+/// change in pixels (`relative: true` kept), and the dialog opens with Relative on, so an unchanged OK records the
+/// change again and not the size it makes here.
 fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) -> Value {
     let Some(object) = params.as_object() else { return params.clone() };
     let mut p = object.clone();
     let side = |key: &str| p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
     let (ow, oh) = (f64::from(d.size.width), f64::from(d.size.height));
     let units = p.get("units").and_then(Value::as_str);
+    let relative = command != IMAGE_COMMAND && p.get("relative").and_then(Value::as_bool) == Some(true);
     let (w, h) = if command == IMAGE_COMMAND {
         let (mut w, mut h) = (side("width"), side("height"));
         // A side alone, a percentage alone or Keep Print Size stays as typed: the dialog opens on it in its own unit,
@@ -334,20 +351,26 @@ fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) 
             sides => sides,
         }
     } else {
-        let relative = p.get("relative").and_then(Value::as_bool).unwrap_or(false);
         let percent = units == Some("percent");
+        // A relative side stays the change in pixels, which the dialog opens on with Relative on; an absolute one is
+        // the size.
         let resolve = |v: Option<f64>, o: f64| {
             let v = if percent { v.map(|v| v * o / 100.0) } else { v };
-            if relative { Some(o + v.unwrap_or(0.0)) } else { v }
+            if relative { Some(v.unwrap_or(0.0)) } else { v }
         };
         (resolve(side("width"), ow), resolve(side("height"), oh))
     };
     for key in ["width", "height", "percent", "units", "relative"] {
         p.remove(key);
     }
+    if relative {
+        p.insert("relative".into(), json!(true));
+    }
     for (key, v) in [("width", w), ("height", h)] {
         if let Some(v) = v {
-            p.insert(key.into(), json!(v.round().clamp(1.0, 300_000.0)));
+            // The change is not rounded: the dialog rounds the size it makes, as the command does.
+            let v = if relative { v.clamp(-300_000.0, 300_000.0) } else { v.round().clamp(1.0, 300_000.0) };
+            p.insert(key.into(), json!(v));
         }
     }
     Value::Object(p)
@@ -407,7 +430,7 @@ fn answer_held(app: &mut PhotocraftApp) {
     }
     let id = dialog_id(HostedCanvasSize::KEY);
     if let Some(result) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id).and_then(HostedCanvasSize::take_ok) {
-        let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(&result));
+        let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(app, &result));
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id) {
             dialog.answer_ok(answer.map_err(Label::from));
         }
@@ -432,7 +455,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         let params = match result {
             DialogResult::Ok(r) => {
                 keep_canvas(app, &r);
-                Some(canvas_params(&r))
+                Some(canvas_params(app, &r))
             }
             _ => None,
         };
@@ -486,8 +509,31 @@ fn follows_resolution(size: photocraft_doc::Size, dpi: f64, r: &ImageSizeResult)
     scaled(size.width) == f64::from(r.size.width) && scaled(size.height) == f64::from(r.size.height)
 }
 
-/// The `image.canvasSize` parameters of a result: the size is absolute.
-fn canvas_params(r: &CanvasSizeResult) -> Value {
+/// The `image.canvasSize` parameters of a result. A relative result records the change against
+/// the canvas it was opened on (`relative: true`, sides as pixel deltas), so a recorded step
+/// grows or shrinks whatever canvas it plays on (#33843), except that a side of a reopened relative step keeps the
+/// change it opened with while the dialog's size is what that change makes here; an absolute result records the size.
+fn canvas_params(app: &PhotocraftApp, r: &CanvasSizeResult) -> Value {
+    if r.relative
+        && let Some(st) = app.session.active()
+    {
+        // The command has not run yet, so the document still has the size the dialog opened on.
+        let seeded = app.ctx().data(|data| data.get_temp::<Option<(Option<f64>, Option<f64>)>>(egui::Id::unique(SEEDED_CHANGE))).flatten();
+        // A side keeps the change it opened with while the dialog's size is what that change makes on this canvas.
+        let change = |new: u32, old: u32, opened: Option<f64>| match opened {
+            Some(opened) if (f64::from(old) + opened).round().clamp(1.0, 300_000.0) == f64::from(new) => opened,
+            _ => f64::from(new) - f64::from(old),
+        };
+        let dx = change(r.size.width, st.doc.size.width, seeded.and_then(|s| s.0));
+        let dy = change(r.size.height, st.doc.size.height, seeded.and_then(|s| s.1));
+        return json!({
+            "width": dx,
+            "height": dy,
+            "relative": true,
+            "anchor": anchor_key(r.anchor),
+            "extensionColor": extension_param(&r.extension),
+        });
+    }
     json!({
         "width": r.size.width,
         "height": r.size.height,

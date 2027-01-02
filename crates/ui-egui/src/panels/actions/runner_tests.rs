@@ -1401,6 +1401,54 @@ fn an_unchanged_sizing_dialog_applies_the_recorded_step() {
     }
 }
 
+/// Record Again and OK on a relative Canvas Size step, unchanged, records the change again (#33843): the editor opens with
+/// Relative on and the change in pixels, so the step still grows or shrinks whatever canvas it plays on.
+#[test]
+fn an_unchanged_record_again_of_a_relative_canvas_size_keeps_its_change() {
+    let cases = [
+        (json!({"width": 28, "height": -40, "relative": true, "anchor": "topLeft"}), (28.0, -40.0)),
+        // A percentage of each side resolves to the pixels it is on this canvas.
+        (json!({"width": 10, "height": 10, "units": "percent", "relative": true}), (30.0, 40.0)),
+        // A side left out is no change.
+        (json!({"height": 5, "relative": true}), (0.0, 5.0)),
+    ];
+    for (recorded, (dx, dy)) in cases {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 300, "height": 400, "resolution": 72})).unwrap();
+        add_action(&mut app, new_action("Grow", vec![("image.canvasSize".into(), recorded.clone())]));
+        let dialog = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        let fields = dialog_fields(&app, dialog);
+        assert_eq!((&fields["relative"], fields["width"].as_f64(), fields["height"].as_f64()), (&json!(true), Some(dx), Some(dy)), "{recorded}: {fields}");
+        answer_ok(&mut app, dialog).unwrap();
+        let stored = &app.session.actions().list.actions()[0].steps[0].params;
+        assert_eq!(
+            (&stored["relative"], stored["width"].as_f64(), stored["height"].as_f64()),
+            (&json!(true), Some(dx), Some(dy)),
+            "{recorded} stays a change: {stored}"
+        );
+    }
+}
+
+/// A recorded change larger than the canvas it is reopened on stays as recorded through an unchanged Record Again, though
+/// the dialog limits the size to 1 px; a side the user changed records the new change.
+#[test]
+fn an_unchanged_record_again_keeps_a_relative_change_larger_than_the_canvas() {
+    for edit in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 30, "height": 40, "resolution": 72})).unwrap();
+        add_action(&mut app, new_action("Shrink", vec![("image.canvasSize".into(), json!({"width": -40, "height": -10, "relative": true}))]));
+        let dialog = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        if edit {
+            set_field(&mut app, dialog, "width", json!(-5)).unwrap();
+        }
+        answer_ok(&mut app, dialog).unwrap();
+        let stored = &app.session.actions().list.actions()[0].steps[0].params;
+        let want = if edit { (-5.0, -10.0) } else { (-40.0, -10.0) };
+        assert_eq!((stored["width"].as_f64(), stored["height"].as_f64()), (Some(want.0), Some(want.1)), "edited={edit}: {stored}");
+        assert_eq!(stored["relative"], json!(true), "edited={edit}: {stored}");
+    }
+}
+
 #[test]
 fn equalize_step_with_a_selection_opens_its_choices() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
