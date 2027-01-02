@@ -25,6 +25,40 @@ fn smart_transform_from_sold() {
     assert_eq!(parse_plld(&data), None, "soLD data is not a plcL record");
 }
 
+/// A placed-corner list is exactly eight numbers. One with a non-numeric entry among nine must
+/// not have that entry dropped and the rest read as the corners: the layer would be placed by a
+/// quad the file never stored. A malformed `nonAffineTransform` falls back to `Trnf`, as a
+/// missing one does.
+#[test]
+fn smart_corners_with_a_non_numeric_entry_are_not_shifted() {
+    let sold = |trnf: Vec<Value>, non_affine: Option<Vec<Value>>| {
+        let mut d = Descriptor::new("null")
+            .with("Idnt", Value::Text(UnicodeString::new_nul("uuid-1")))
+            .with("Trnf", Value::List(trnf))
+            .with("Sz  ", Value::Descriptor(Descriptor::new("Pnt ").with("Wdth", Value::Double(50.0)).with("Hght", Value::Double(25.0))));
+        if let Some(pts) = non_affine {
+            d = d.with("nonAffineTransform", Value::List(pts));
+        }
+        let mut data = b"soLD".to_vec();
+        data.extend_from_slice(&4u32.to_be_bytes());
+        data.extend(VersionedDescriptor::new(d).to_bytes());
+        data
+    };
+    let affine = [10.0, 20.0, 110.0, 20.0, 110.0, 70.0, 10.0, 70.0].map(Value::Double).to_vec();
+    // Distort corners (not a parallelogram), with a text entry in front of the eight numbers.
+    let mut distorted = vec![Value::Text(UnicodeString::new_nul("x"))];
+    distorted.extend([10.0, 20.0, 110.0, 20.0, 90.0, 70.0, 10.0, 70.0].map(Value::Double));
+    let data = sold(affine.clone(), Some(distorted.clone()));
+    assert_eq!(parse_smart(b"SoLd", &data).1.m, [2.0, 0.0, 0.0, 2.0, 10.0, 20.0]);
+    assert_eq!(parse_smart_perspective(b"SoLd", &data), None, "the malformed quad is not read shifted; Trnf is affine");
+    // The same eight numbers without the text entry are the projective placement they store.
+    assert!(parse_smart_perspective(b"SoLd", &sold(affine.clone(), Some(distorted[1..].to_vec()))).is_some());
+    // A malformed `Trnf` itself leaves the layer unplaced rather than shifted.
+    let mut trnf = affine;
+    trnf.insert(2, Value::Boolean(true));
+    assert_eq!(parse_smart(b"SoLd", &sold(trnf, None)).1, Affine::IDENTITY);
+}
+
 /// A `PlLd` record (as Photoshop CS2 writes it, with no `SoLd`, #2465) gives its source id and
 /// placed corners; with the source size those are the same transform `SoLd` gives.
 #[test]
