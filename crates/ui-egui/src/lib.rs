@@ -262,6 +262,7 @@ pub use dialogs::snapshot_dialog;
 pub(crate) use dialogs::solid_fill_ui;
 pub use dialogs::stack_dialog;
 pub use dialogs::stroke_ui;
+pub use dialogs::svg_open_ui;
 pub use dialogs::targa_options_ui;
 pub use dialogs::tiff_options_ui;
 pub use dialogs::vp_ui;
@@ -794,6 +795,10 @@ pub struct PhotocraftApp {
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
     pub(crate) point_box_memo: std::cell::Cell<Option<canvas::PointBoxMemo>>,
+    /// The document point of a selection tool's plain ⌘ press that it accepted as inside the selection and handed to the
+    /// Move tool (#29255). The Move press takes it, so it keeps the active layer whatever the selection's hit test says at
+    /// the same point, and Auto-Select does not pick another layer.
+    pub(crate) selection_inside_handoff: Option<[f64; 2]>,
     /// Move-tool ⇧/⌥ drag state (move_mods).
     pub(crate) move_mods: move_mods::MoveDrag,
     /// Cached document for a modal text Style Options color preview.
@@ -820,6 +825,12 @@ pub struct PhotocraftApp {
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
+    /// SVGs whose size is being read before the Open SVG dialog opens (#8910).
+    pub(crate) svg_measures: Vec<svg_open_ui::Measure>,
+    /// SVGs whose size is known, waiting for the Open SVG dialog while another is open.
+    pub(crate) svg_waiting: std::collections::VecDeque<svg_open_ui::Waiting>,
+    /// SVGs read again because the file changed since the dialog showed its size.
+    pub(crate) svg_remeasure: Vec<(String, Option<svg_open_ui::DropSlot>)>,
     /// RAW Develop's Save Images while its job runs.
     pub(crate) raw_save: Option<camera_raw_ui::RawSave>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).
@@ -831,6 +842,8 @@ pub struct PhotocraftApp {
     pub(crate) after_transform_commit: Option<(String, serde_json::Value)>,
     /// The file Raw Options waits to have checked for a camera raw before it opens.
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
+    /// The values Raw Options last opened a file with, and that file's size in bytes, for this session (#29367).
+    pub(crate) raw_options_last: Option<(u64, craft::ui::patterns::form_dialogs::DialogFields)>,
     /// Last mirrored or imported OS image; this can predate the current internal copy.
     os_clip_sig: Option<u64>,
     /// Hash of the last copy we exported; `None` once another image was imported or the copy was purged.
@@ -1127,6 +1140,8 @@ mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod dust_and_scratches_slider_scale_tests;
 #[cfg(test)]
+mod emboss_dialog_reset_tests;
+#[cfg(test)]
 mod export_data_sets_progress_tests;
 #[cfg(test)]
 mod exposure_refusal_translation_tests;
@@ -1223,6 +1238,8 @@ mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smart_sharpen_noise_unit_tests;
 #[cfg(test)]
+mod smart_sharpen_slider_rounding_tests;
+#[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
 mod spherize_range_alert_tests;
@@ -1240,6 +1257,8 @@ mod wave_slider_scale_tests;
 mod zigzag_last_values_tests;
 #[cfg(test)]
 mod zigzag_mnemonic_tests;
+#[cfg(test)]
+mod zigzag_slider_integer_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -1437,6 +1456,8 @@ mod deinterlace_scripted_values_tests;
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
+#[cfg(test)]
+mod paragraph_styles_buttons_tests;
 #[cfg(test)]
 mod paragraph_styles_modifier_click_tests;
 
@@ -2137,7 +2158,13 @@ mod view_pixel_aspect_correction_note_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod lens_blur_layout_tests;
+
+#[cfg(test)]
 mod lens_blur_shape_menu_tests;
+
+#[cfg(test)]
+mod lens_blur_depth_fields_tests;
 
 #[cfg(test)]
 mod save_copy_extension_case_tests;
@@ -2200,4 +2227,12 @@ mod vanishing_point_settings_kept_tests;
 mod guide_layout_preview_color_tests;
 
 #[cfg(test)]
+mod new_artboard_selects_tool_tests;
+#[cfg(test)]
 mod new_artboard_size_fields_tests;
+
+#[cfg(test)]
+mod perspective_warp_hints_tests;
+
+#[cfg(test)]
+mod twirl_grid_preview_tests;

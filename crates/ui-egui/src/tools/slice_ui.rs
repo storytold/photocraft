@@ -975,6 +975,8 @@ fn take_options(app: &mut PhotocraftApp) {
             app.ui.slices.options = None;
             let mut params = target.params();
             params["kind"] = json!(kind_id(options.kind));
+            // An emptied Name keeps the slice's stored or automatic name (#29413): `slice.set` leaves
+            // `name` as it is when it carries none. A name of only spaces is still stored as typed.
             for (k, v) in [
                 ("name", &options.name),
                 ("url", &options.url),
@@ -983,6 +985,9 @@ fn take_options(app: &mut PhotocraftApp) {
                 ("alt", &options.alt),
                 ("cellText", &options.cell_text),
             ] {
+                if k == "name" && v.is_empty() {
+                    continue;
+                }
                 params[k] = json!(v);
             }
             match options.background {
@@ -1085,6 +1090,10 @@ mod layer_slice_shows_slices_tests;
 
 #[cfg(test)]
 mod snap_tests;
+
+#[cfg(test)]
+#[path = "slice_ui/layer_slice_locked_alert_tests.rs"]
+mod layer_slice_locked_alert_tests;
 
 #[cfg(test)]
 #[path = "slice_ui/select_locked_alert_tests.rs"]

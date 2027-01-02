@@ -229,6 +229,13 @@ pub type PackageFolderName = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
     docs: Vec<craft_tracked::Tracked<DocState>>,
+    /// An SVG opened by [`Session::start_open`] and its variants draws at this × its own size
+    /// (the Open SVG dialog's answer, #8910); `None` is its own size. The UI sets it around the
+    /// one open it answers.
+    pub svg_open_scale: Option<f32>,
+    /// The version of that SVG whose size the dialog showed: the next open refuses any other,
+    /// and takes this. The UI sets it around the one open it answers.
+    pub svg_open_source: Option<jobs::SourceFingerprint>,
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.
     pcraft_caches: std::collections::HashMap<photocraft_doc::DocId, photocraft_io::PcraftExportCache>,
     documents_generation: u64,
@@ -556,6 +563,8 @@ mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
 #[cfg(test)]
+mod motion_blur_empty_layer_tests;
+#[cfg(test)]
 mod new_group_name_counter_tests;
 #[cfg(test)]
 mod new_group_open_group_tests;
@@ -563,6 +572,8 @@ mod new_group_open_group_tests;
 mod new_layer_name_counter_tests;
 #[cfg(test)]
 mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_empty_layer_tests;
 #[cfg(test)]
 mod offset_lock_transparency_tests;
 #[cfg(test)]

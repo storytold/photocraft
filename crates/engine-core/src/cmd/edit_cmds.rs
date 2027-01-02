@@ -1862,8 +1862,9 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
-    // Find Dark & Light Colors counts its own (#28043).
-    let h = if kind == "darkLight" { [[0u64; 256]; 3] } else { histograms(surf, auto_area(&d.doc)) };
+    // Find Dark & Light Colors and 8/16-bit Auto Color count their own (#28043, #30432).
+    let f32_color = kind == "color" && surf.format().sample == photocraft_color::SampleType::F32;
+    let h = if kind == "darkLight" || (kind == "color" && !f32_color) { [[0u64; 256]; 3] } else { histograms(surf, auto_area(&d.doc)) };
     let clip = AUTO_CLIP;
     let mut per = [LevelsChannel::default(), LevelsChannel::default(), LevelsChannel::default()];
     match kind {
@@ -1887,20 +1888,30 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
                 (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
             }
         }
-        _ => {
-            for (c, p) in per.iter_mut().enumerate() {
-                (p.in_black, p.in_white) = clip_points(&h[c], clip);
+        "color" if !f32_color => {
+            use photocraft_algo::tone::auto_levels::auto_color;
+            let rows = auto_color(surf, auto_area(&d.doc), &photocraft_raster::Interrupt::NONE).map_err(|e| EngineError::Other(e.to_string()))?;
+            for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
+                (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
             }
-            if kind == "color" {
-                // Neutralise midtones: move each channel's median onto the average median.
-                let meds: Vec<f32> = (0..3).map(|c| median(&h[c])).collect();
-                let target = meds.iter().sum::<f32>() / 3.0;
-                for (c, p) in per.iter_mut().enumerate() {
-                    let t = ((meds[c] - p.in_black) / (p.in_white - p.in_black).max(1e-3)).clamp(0.02, 0.98);
-                    let want = ((target - p.in_black) / (p.in_white - p.in_black).max(1e-3)).clamp(0.02, 0.98);
-                    // out = t^(1/g) = want  →  g = ln t / ln want
-                    p.gamma = (t.ln() / want.ln()).clamp(0.1, 9.99);
-                }
+        }
+        "color" => {
+            // 32 bit was not measured (#30432): keep the previous per-channel median-gamma rule.
+            for (p, channel) in per.iter_mut().zip(&h) {
+                (p.in_black, p.in_white) = clip_points(channel, clip);
+            }
+            let meds = [median(&h[0]), median(&h[1]), median(&h[2])];
+            let target = meds.iter().sum::<f32>() / 3.0;
+            for (p, med) in per.iter_mut().zip(meds) {
+                let t = ((med - p.in_black) / (p.in_white - p.in_black).max(1e-3)).clamp(0.02, 0.98);
+                let want = ((target - p.in_black) / (p.in_white - p.in_black).max(1e-3)).clamp(0.02, 0.98);
+                // out = t^(1/g) = want  →  g = ln t / ln want
+                p.gamma = (t.ln() / want.ln()).clamp(0.1, 9.99);
+            }
+        }
+        _ => {
+            for (p, channel) in per.iter_mut().zip(&h) {
+                (p.in_black, p.in_white) = clip_points(channel, clip);
             }
         }
     }
