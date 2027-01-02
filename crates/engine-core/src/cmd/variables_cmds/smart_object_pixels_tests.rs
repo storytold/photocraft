@@ -258,10 +258,10 @@ fn clipped_contents_do_not_render_the_whole_canvas() {
 
 #[test]
 fn a_pixel_replacement_that_scales_far_past_its_target_is_refused() {
-    // A 1 x 60000 image filled into a 100 x 100 layer scales by 100 on both axes: a 100 x 6000000
-    // resized copy before the clip, over the working-memory budget on every platform.
+    // A 1 x 120000 image filled into a 100 x 100 layer scales by 100 on both axes: a 100 x 12000000
+    // resized copy before the clip, whose tiles are over the working-memory budget on every platform.
     let dir = scratch("thin");
-    let (red, thin) = (png(&dir, "red.png", 100, 100, "#ff0000"), png(&dir, "thin.png", 1, 60000, "#0000ff"));
+    let (red, thin) = (png(&dir, "red.png", 100, 100, "#ff0000"), png(&dir, "thin.png", 1, 120000, "#0000ff"));
     let mut s = crate::session();
     let layer = placed(&mut s, &red, false);
     define(&mut s, layer, json!({"method": "fill", "clip": true}));
