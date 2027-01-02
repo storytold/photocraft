@@ -82,7 +82,7 @@ fn smooth_then_nearest() -> (Session, Surface) {
 #[test]
 fn the_preference_decides_whatever_method_the_transform_names() {
     let distort = json!({"rect": [100, 75, 300, 225], "quad": [[90, 60], [320, 80], [290, 240], [110, 220]]});
-    // Each preference and each kind of step once with a smooth and once with a hard method on the other side.
+    // Every kind of step is drawn with the hard preference and with a smooth one.
     for (step, preference, other, is_hard) in [
         (json!({"rotate": 30}), Pref::Nearest, "bilinear", true),
         (json!({"rotate": 30}), Pref::Bilinear, "nearest", false),

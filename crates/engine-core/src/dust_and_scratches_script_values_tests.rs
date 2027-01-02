@@ -38,9 +38,11 @@ fn run(params: Value) -> (Value, Vec<f32>) {
 
 #[test]
 fn a_value_out_of_range_runs_as_the_closest_allowed_one() {
+    // The upper radius limit is read from the settings: a layer this small looks the same long before it.
+    let settings = |radius| crate::filters::params_for(ID, &json!({"radius": radius})).unwrap();
+    assert!(settings(600) == settings(500) && settings(500) != settings(499));
     let limits = [
         (json!({"radius": 0}), json!({"radius": 1})),
-        (json!({"radius": 600}), json!({"radius": 500})),
         (json!({"radius": 2, "threshold": -5}), json!({"radius": 2, "threshold": 0})),
         (json!({"radius": 2, "threshold": 300}), json!({"radius": 2, "threshold": 255})),
     ]
@@ -50,9 +52,9 @@ fn a_value_out_of_range_runs_as_the_closest_allowed_one() {
         assert_eq!(given_run, used_run, "{given} runs as {used}");
         used_run.1
     });
-    // The limits themselves differ, so the runs above cannot agree by ignoring the values.
-    assert_ne!(limits[0], limits[1]);
-    assert_ne!(limits[2], limits[3]);
+    // The values change the pixels, so the runs above cannot agree by ignoring them.
+    assert_ne!(limits[0], run(json!({"radius": 5})).1);
+    assert_ne!(limits[1], limits[2]);
 }
 
 #[test]

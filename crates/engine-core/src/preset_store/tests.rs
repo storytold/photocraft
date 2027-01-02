@@ -1111,8 +1111,9 @@ fn an_index_over_the_byte_limit_writes_no_pattern_files() {
     let mem = MemBackend::default();
     let mut library = crate::pattern_cmds::PatternLibrary::default();
     // Two patterns that could be written, then one whose name alone fills the index.
-    let names = ["a".into(), "b".into(), "x".repeat(patterns::MAX_PATTERN_INDEX_BYTES as usize)];
-    library.items.extend(names.into_iter().zip(0..).map(|(name, i)| indexed_pattern(name, i)));
+    let mut long = indexed_pattern("c".into(), 2);
+    long.name = "x".repeat(patterns::MAX_PATTERN_INDEX_BYTES as usize);
+    library.items.extend([indexed_pattern("a".into(), 0), indexed_pattern("b".into(), 1), long]);
     let mut files = patterns::PatternFiles::default();
     let mut warnings = Vec::new();
     patterns::sync(&mem, &mut files, &library, &mut warnings);
