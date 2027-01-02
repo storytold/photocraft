@@ -58,6 +58,10 @@ fn the_crown_keeps_its_place_without_branches() {
         let [none, thinnest] = [0, 1].map(|thickness| tree(json!({"baseTreeType": kind, "branchesThickness": thickness})));
         let cover: f32 = none.iter().map(|px| px[3]).sum();
         let elsewhere: f32 = none.iter().zip(&thinnest).map(|(a, b)| (a[3] - b[3]).max(0.0)).sum();
+        // Types 13 and 30 have no leaves, so without branches nothing is left of them.
+        if !matches!(kind, 13 | 30) {
+            assert!(cover > 0.0, "tree {kind}: no branches removed the whole tree");
+        }
         assert!(elsewhere <= cover * 0.1, "tree {kind}: {elsewhere} of {cover} lies outside the tree with thin branches");
     }
 }
