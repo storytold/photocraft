@@ -44,6 +44,11 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
         gpu.set_foreground_composite_caching(app.session.prefs().performance.foreground_composite_caching);
     }
     autosave(app, now);
+    if !app.prefs_rt.pending_pastes.is_empty() {
+        // The desktop writer has no wake callback. Poll only while a later paste
+        // is waiting for an earlier snapshot to finish.
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
     if let Some(at) = [save_at, app.autosave.deadline()].into_iter().flatten().min() {
         ctx.request_repaint_after(at.saturating_duration_since(now));
     }
@@ -245,17 +250,26 @@ fn link_updates(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// clean or gone and lists it in `discard` (craft-platform autosave/timer.rs:124-132).
 fn autosave(app: &mut PhotocraftApp, now: Instant) {
     if app.services.autosave.is_none() {
+        app.prefs_rt.pending_pastes.clear();
         return;
     }
     let fh = &app.session.prefs().file_handling;
     let interval = fh.autosave.then(|| interval_for_minutes(prefs::nearest_autosave_minutes(fh.autosave_minutes))).flatten();
     app.autosave.set_interval(interval);
+    if interval.is_none() {
+        app.prefs_rt.pending_pastes.clear();
+    }
     // A successful queue operation is not a successful disk write. Poll each frame, including
     // frames before the next autosave interval, so failures are visible.
     if let Some(results) = app.services.autosave_results.as_mut() {
         for (id, revision, result) in results() {
             if let Some(failed) = app.autosave.finished(id, revision, result) {
                 autosave_failed(app, failed);
+            }
+            // The timer skips a document with an in-flight write. Coalesce further
+            // pasted layers into one fresh snapshot once the earlier write finishes.
+            if app.prefs_rt.pending_pastes.remove(&id).is_some_and(|latest| latest != revision) {
+                app.autosave.autosave_now();
             }
         }
     }
@@ -271,6 +285,9 @@ fn autosave(app: &mut PhotocraftApp, now: Instant) {
     }
     let docs: Vec<AutosaveDoc> = app.session.documents().iter().map(|d| AutosaveDoc { id: d.doc.id.0, revision: d.revision, dirty: d.is_dirty() }).collect();
     let due = app.autosave.due(now, docs);
+    app.prefs_rt.pending_pastes.retain(|id, _| {
+        app.services.autosave_results.is_some() && !due.save.contains(id) && app.session.documents().iter().any(|d| d.doc.id.0 == *id && d.is_dirty())
+    });
     if let Some(discard) = app.services.discard_autosave.as_mut() {
         for id in &due.discard {
             discard(*id);

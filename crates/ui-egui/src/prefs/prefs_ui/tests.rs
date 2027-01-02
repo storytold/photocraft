@@ -1771,6 +1771,53 @@ fn autosave_runs_for_dirty_documents() {
     assert_eq!(saved.lock().unwrap().len(), 2, "autosave off");
 }
 
+/// #7582: the first snapshot is still being written while five more images arrive.
+#[test]
+fn autosave_follows_pasted_layers_past_an_in_flight_snapshot() {
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let log = writes.clone();
+    let completed = Arc::new(Mutex::new(Vec::new()));
+    let results = completed.clone();
+    let mut red = 0u8;
+    let services = crate::Services {
+        clipboard_get_image: Some(Box::new(move || {
+            red += 1;
+            Ok(Some((2, 2, [red, 0, 0, 255].repeat(4))))
+        })),
+        autosave: Some(Box::new(move |doc, rev, _| {
+            log.lock().unwrap().push((doc.id.0, rev, doc.layers.len()));
+            Ok(())
+        })),
+        autosave_results: Some(Box::new(move || std::mem::take(&mut *results.lock().unwrap()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    tick(&mut app, &ctx);
+    let layers = app.session.active().unwrap().doc.layers.len();
+    for _ in 0..6 {
+        app.run("edit.paste", json!({})).unwrap();
+        tick(&mut app, &ctx);
+    }
+    let first = {
+        let queued = writes.lock().unwrap();
+        assert_eq!(queued.len(), 1, "only the first paste can write while its snapshot is pending");
+        queued[0]
+    };
+    assert_eq!(first.2, layers + 1);
+    completed.lock().unwrap().push((first.0, first.1, Ok(())));
+    tick(&mut app, &ctx);
+    let latest = app.session.active().unwrap().revision;
+    assert_eq!(&*writes.lock().unwrap(), &[first, (first.0, latest, layers + 6)]);
+    completed.lock().unwrap().push((first.0, latest, Ok(())));
+    tick(&mut app, &ctx);
+    app.run("prefs.set", json!({"path": "fileHandling.autosave", "value": false})).unwrap();
+    app.run("edit.paste", json!({})).unwrap();
+    tick(&mut app, &ctx);
+    assert_eq!(writes.lock().unwrap().len(), 2, "no duplicate or disabled autosave");
+}
+
 #[test]
 fn recovered_documents_adopt_their_entries_until_saved_or_closed() {
     type Log = Arc<Mutex<Vec<String>>>;
