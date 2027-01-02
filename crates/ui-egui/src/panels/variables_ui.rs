@@ -220,19 +220,19 @@ impl VariablesState {
 
     /// What OK saves: fills only the variables added in the dialog (not in `saved`) from the document, in every set,
     /// so OK without a visit to the Data Sets page saves what that page would have shown.
-    fn fill_new(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<String>) {
+    fn fill_new(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<SavedKey>) {
         let all = std::mem::take(&mut self.defs);
-        self.defs = all.iter().filter(|d| !saved.contains(&d.name)).cloned().collect();
+        self.defs = all.iter().filter(|d| !saved.contains(&saved_key(d))).cloned().collect();
         self.fill_values(now, saved);
         self.defs = all;
     }
 
     /// Gives every data set one value per variable. A missing value starts from the bound layer's current state in
     /// `now` (see [`layer_states`]): its visibility, or its text for a Text Replacement on a text layer. Anything
-    /// else, a layer `now` doesn't list, and a variable named in `saved` (one the document already had when the
-    /// dialog opened, so a sparse set keeps showing the fixed default) gets the fixed default: Visible, empty
+    /// else, a layer `now` doesn't list, and a variable in `saved` (one the document already had when the
+    /// dialog opened, with the same layer and type, so a sparse set keeps showing the fixed default) gets the fixed default: Visible, empty
     /// text, no file.
-    fn fill_values(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<String>) {
+    fn fill_values(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<SavedKey>) {
         for set in &mut self.data_sets {
             let missing: Vec<_> = {
                 let mut present: HashSet<_> = set.values.iter().map(|value| value.variable.as_str()).collect();
@@ -240,7 +240,7 @@ impl VariablesState {
                     .iter()
                     .filter(|&def| present.insert(def.name.as_str()))
                     .map(|def| {
-                        let layer = if saved.contains(&def.name) { None } else { now.get(&def.layer) };
+                        let layer = if saved.contains(&saved_key(def)) { None } else { now.get(&def.layer) };
                         let value = match def.ty.as_str() {
                             "visibility" => Cell::Flag(layer.is_none_or(|l| l.visible)),
                             "pixelReplacement" => Cell::Text(String::new()),
@@ -253,6 +253,14 @@ impl VariablesState {
             set.values.extend(missing);
         }
     }
+}
+
+/// What makes a variable the one the document already had: its name, bound layer and type. A variable re-added under
+/// the same name, or re-bound or re-typed, is new in effect and starts from the document.
+type SavedKey = (String, u64, String);
+
+fn saved_key(def: &VarDef) -> SavedKey {
+    (def.name.clone(), def.layer, def.ty.clone())
 }
 
 /// The kind of data set value a variable of type `ty` takes: `visibility`, `pixels` or `text`.
@@ -308,12 +316,12 @@ pub struct VariablesDialog {
     /// set's starting values.
     now: HashMap<u64, LayerNow>,
     /// The names of the variables the document held when the dialog opened.
-    saved: HashSet<String>,
+    saved: HashSet<SavedKey>,
 }
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>, now: HashMap<u64, LayerNow>) -> Self {
-        let saved = state.defs.iter().map(|d| d.name.clone()).collect();
+        let saved = state.defs.iter().map(saved_key).collect();
         VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, table: ValueTable::default(), now, saved }
     }
 }
@@ -676,7 +684,7 @@ fn data_sets_page(
     layers: &[(u64, String, bool)],
     table: &mut ValueTable,
     now: &HashMap<u64, LayerNow>,
-    saved: &HashSet<String>,
+    saved: &HashSet<SavedKey>,
 ) -> Option<usize> {
     if state.defs.is_empty() {
         Text::new(label(tl!("Define at least one variable first."))).show(ui);

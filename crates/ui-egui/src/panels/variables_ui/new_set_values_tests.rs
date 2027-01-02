@@ -210,6 +210,22 @@ fn a_sparse_saved_set_keeps_the_fixed_default_for_a_saved_variable() {
     assert_eq!(values(&mut h, 0), [("Badge".into(), flag(true))]);
 }
 
+/// Review of #34224: the exemption is for the variable the document had, not for any variable with a saved name.
+#[test]
+fn a_saved_name_rebound_to_a_hidden_layer_starts_from_the_document() {
+    let (mut app, [photo, badge, _]) = app("Hello", false);
+    define(&mut app, vec![def("Badge", photo, "visibility")]);
+    app.session.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Sparse", "values": []}]})).unwrap();
+    let mut h = open(app);
+    // The opening fill has given the sparse set its value; take it out so the rebound variable is filled afresh.
+    state(&mut h).data_sets[0].values.clear();
+    let ctx = h.ctx.clone();
+    let rebound = json!([def("Badge", badge, "visibility")]);
+    h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap().set_json_field(&ctx, "defs", rebound).unwrap();
+    h.run_steps(3);
+    assert_eq!(values(&mut h, 0), [("Badge".into(), flag(false))]);
+}
+
 #[test]
 fn ok_without_visiting_data_sets_saves_the_documents_value_for_an_added_variable() {
     let (mut app, [_, badge, title]) = app("Alpha\nLine2", false);
@@ -228,6 +244,26 @@ fn ok_without_visiting_data_sets_saves_the_documents_value_for_an_added_variable
     let got: Vec<_> = doc.variables.data_sets[0].values.iter().map(|v| (v.variable.as_str(), v.value.clone())).collect();
     use photocraft_doc::variables::Value as V;
     assert_eq!(got, [("Badge", V::Visibility(true)), ("Title", V::Text("Alpha\nLine2".into()))]);
+}
+
+/// Review of #34224: the OK button (the dialog's accepted branch), not only `confirm`, fills an added variable.
+#[test]
+fn the_ok_button_saves_the_documents_value_for_an_added_variable() {
+    let (mut app, [_, badge, title]) = app("Alpha", false);
+    define(&mut app, vec![def("Badge", badge, "visibility")]);
+    app.session
+        .execute("image.variables.dataSets", json!({"dataSets": [{"name": "One", "values": [{"variable": "Badge", "kind": "visibility", "value": true}]}]}))
+        .unwrap();
+    let mut h = open(app);
+    state(&mut h).page = Page::Define;
+    state(&mut h).defs.push(VarDef { name: "Title".into(), layer: title, ty: "textReplacement".into(), method: fit(), align: center(), clip: false });
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "OK").click();
+    h.run_steps(4);
+    let doc = &h.state().session.active().unwrap().doc;
+    let got: Vec<_> = doc.variables.data_sets[0].values.iter().map(|v| (v.variable.as_str(), v.value.clone())).collect();
+    use photocraft_doc::variables::Value as V;
+    assert_eq!(got, [("Badge", V::Visibility(true)), ("Title", V::Text("Alpha".into()))]);
 }
 
 #[test]
