@@ -3,6 +3,35 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 #[test]
+fn live_tail_keeps_its_tile_buffers_for_the_next_frame() {
+    let fmt = PixelFormat::RGBA8;
+    let pre = Surface::with_default(fmt, &[0.2, 0.5, 0.9, 1.0]);
+    let mut brush = BrushSettings { size: 96.0, hardness: 0.4, spacing: 0.1, ..Default::default() };
+    brush.smoothing.amount = 0.8;
+    brush.smoothing.catch_up_on_end = true;
+    let points = [StrokePoint::new(64.0, 64.0, 1.0), StrokePoint::new(120.0, 90.0, 1.0), StrokePoint::new(180.0, 55.0, 1.0)];
+    let area = Rect::new(-32, -32, 256, 192);
+    for erase in [false, true] {
+        brush.erase = erase;
+        let mut live = pre.clone();
+        let mut renderer = StrokeRenderer::new(&brush, Some(fmt), 1.0);
+        let mut tail = Rect::EMPTY;
+        for (i, point) in points.iter().enumerate() {
+            renderer.push(&[*point]);
+            tail = renderer.composite_live(tail, &pre, &mut live, None, false).1;
+            let mut finished = pre.clone();
+            render_stroke(&mut finished, &brush, &points[..=i], None, false, 1.0);
+            assert!(live.read_region(area) == finished.read_region(area), "frame {i}, erase {erase}");
+            if i == 0 {
+                // At press only the provisional tail paints. Even these buffers must survive.
+                assert!(renderer.tail_keys.len() > 1);
+                assert_eq!(renderer.regions.0.len(), renderer.tail_keys.len());
+            }
+        }
+    }
+}
+
+#[test]
 fn coverage_only_keeps_the_formatted_pencil_tip_without_color_tiles() {
     let mut brush = BrushSettings { aliased: true, hardness: 1.0, size: 9.0, pressure_size: false, ..Default::default() };
     brush.color_dynamics.enabled = true;

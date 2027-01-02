@@ -1827,7 +1827,7 @@ impl StrokeRenderer {
     /// starts from `pre` and covers at least what the stroke's own composite would write there. And
     /// the previous tail is copied back from `pre` only where no tile composite rewrites it anyway.
     pub fn composite_live(&mut self, old: Rect, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool) -> (Rect, Rect) {
-        let mut tail = if self.dual.is_some() { self.tail_preview() } else { self.tail_changes() };
+        let tail = if self.dual.is_some() { self.tail_preview() } else { self.tail_changes() };
         let tail_keys = tail.as_ref().map(|t| t.cov.dirty.clone()).unwrap_or_default();
         let before = std::mem::replace(&mut self.tail_keys, tail_keys);
         if self.dual.is_some() {
@@ -1857,7 +1857,14 @@ impl StrokeRenderer {
         }
         self.cov.dirty.retain(|k| !self.tail_keys.contains(k));
         dmg = dmg.union(&self.composite(pre, target, selection, lock_transparency, false));
-        let tail_rect = tail.as_mut().map_or(Rect::EMPTY, |t| t.composite(pre, target, selection, lock_transparency, false));
+        let tail_rect = tail.map_or(Rect::EMPTY, |mut t| {
+            // The tail renderer lasts one frame. Lend it the stroke's tile buffers after the
+            // main pass, and keep any it grows for the next frame.
+            t.regions.0 = std::mem::take(&mut self.regions.0);
+            let rect = t.composite(pre, target, selection, lock_transparency, false);
+            self.regions.0 = t.regions.0;
+            rect
+        });
         (dmg.union(&tail_rect), tail_rect)
     }
 
