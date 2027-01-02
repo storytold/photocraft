@@ -746,3 +746,211 @@ fn successful_interactive_batch_output_folder_survives_a_settings_store_restart(
     let id = open(&mut next);
     assert_eq!(params(&next, id)["output"], json!(output), "a fresh app reads the last successful folder from settings");
 }
+
+#[test]
+fn recorded_editor_shows_kept_format_and_picking_same_as_source_drops_it() {
+    let (_temp, input, output) = source(false);
+    let stored = json!({"input": input, "output": output, "action": "Invert", "format": "exr", "stopOnError": true});
+    let mut h = harness(None);
+    h.state_mut().background_jobs = false;
+    let id = recorded_editor(&mut h, &stored);
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("EXR (Recorded)")),
+        "File Type must visibly show the kept recorded format instead of Same as Source"
+    );
+    assert!(
+        !h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Same as Source")),
+        "File Type must not show Same as Source while EXR is kept"
+    );
+    assert_eq!(params(&h, id)["format"], "exr");
+
+    // Picking Same as Source directly in the UI must drop the kept EXR value.
+    h.query_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("EXR (Recorded)")).unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Same as Source").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Same as Source")), "File Type now shows Same as Source");
+    assert_eq!(params(&h, id)["format"], "same", "picking Same as Source directly drops the kept EXR value");
+
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    let out = std::path::Path::new(&output);
+    assert!(out.join("a.png").exists(), "Same as Source wrote PNG");
+    assert!(!out.join("a.exr").exists(), "EXR must not run after switching to Same as Source");
+
+    // Automation setting `same` directly without picking a third option first also drops the kept value.
+    let id = recorded_editor(&mut h, &stored);
+    assert_eq!(params(&h, id)["format"], "exr");
+    set(&mut h, id, "format", json!("same"));
+    assert_eq!(params(&h, id)["format"], "same");
+}
+
+#[test]
+fn recorded_editor_shows_kept_action_index_and_switching_to_loaded_action_replaces_it() {
+    let (_temp, input, output) = source(false);
+    let stored = json!({"input": input, "output": output, "action": 99, "format": "png", "stopOnError": true});
+
+    // Confirming unchanged keeps the out-of-range action index rather than silently running Invert.
+    let confirmed = record_again_unedited(&stored);
+    assert!(confirmed.state().ui.status_error, "out-of-range action 99 must fail instead of running Invert");
+    assert_eq!(confirmed.state().session.actions().list.action(1).unwrap().steps[0].params["action"], json!(99));
+    assert!(!std::path::Path::new(&output).join("a.png").exists(), "Invert must not run in place of action 99");
+
+    // In the editor UI, Action visibly shows the kept index and switching to Invert replaces it.
+    let mut h = harness(None);
+    let id = recorded_editor(&mut h, &stored);
+    assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("99 (Recorded)")), "Action must visibly show the kept out-of-range index");
+    assert_eq!(params(&h, id)["action"], json!(99));
+    h.query_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("99 (Recorded)")).unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Invert").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Invert")), "Action now shows Invert");
+    assert_eq!(params(&h, id)["action"], json!("Invert"));
+}
+
+#[test]
+fn recorded_editor_shows_kept_disabled_source_and_input_list_and_picking_folder_drops_source() {
+    let (_temp, _input, output) = source(false);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let mut h = harness_for_app(app);
+
+    // With no document open, Opened Files is disabled; the recorded source is still shown as kept.
+    let id = recorded_editor(&mut h, &json!({"source": "open", "output": output, "action": "Invert", "format": "png"}));
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Opened Files (Recorded)")),
+        "Source must visibly show the kept disabled source instead of Folder"
+    );
+    assert_eq!(params(&h, id)["source"], json!("open"));
+
+    // Explicitly picking Folder drops the kept source.
+    h.query_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("Opened Files (Recorded)")).unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Folder").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Folder")), "Source now shows Folder");
+    assert_eq!(params(&h, id)["source"], json!("folder"));
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+
+    // A recorded file list under `input` is shown under Choose… until replaced.
+    let id = recorded_editor(&mut h, &json!({"input": ["a.png", "b.png"], "output": output, "action": "Invert", "format": "png"}));
+    assert!(h.query_by_label("2 files (Recorded)").is_some(), "recorded input list must be visible under Choose…");
+    assert_eq!(params(&h, id)["input"], json!(["a.png", "b.png"]));
+}
+
+#[test]
+fn recorded_editor_reset_preserves_kept_source_and_set_and_source_switch_drops_kept_input() {
+    let (_temp, _input, output) = source(false);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let mut h = harness_for_app(app);
+
+    // Kept disabled source ("open" with 0 docs) and kept non-string set (42).
+    let stored = json!({"source": "open", "set": 42, "output": output, "action": "Invert", "format": "png"});
+    let id = recorded_editor(&mut h, &stored);
+    assert_eq!(params(&h, id)["source"], json!("open"));
+    assert_eq!(params(&h, id)["set"], json!(42));
+
+    // Change both rows away from their kept sentinels, then Alt+Reset the dialog.
+    set(&mut h, id, "source", json!("folder"));
+    set(&mut h, id, "set", json!(""));
+    assert_eq!(params(&h, id)["source"], json!("folder"));
+    assert!(params(&h, id).get("set").is_none());
+
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(5);
+
+    let after_reset = params(&h, id);
+    assert_eq!(after_reset["source"], json!("open"), "Reset must restore kept source, not leak sentinel: {after_reset}");
+    assert_eq!(after_reset["set"], json!(42), "Reset must restore kept set, not leak sentinel: {after_reset}");
+    assert!(
+        after_reset.as_object().unwrap().values().all(|value| value.as_str() != Some(super::BATCH_KEPT_CHOICE)),
+        "internal sentinel must never appear in command params: {after_reset}"
+    );
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+
+    // Switching Source away from Folder drops a kept input list so it is not sent with Opened Files.
+    let mut h_with_doc = harness(None);
+    let id = recorded_editor(&mut h_with_doc, &json!({"input": ["a.png", "b.png"], "output": output, "action": "Invert", "format": "png"}));
+    assert_eq!(params(&h_with_doc, id)["input"], json!(["a.png", "b.png"]));
+    set(&mut h_with_doc, id, "source", json!("open"));
+    assert_eq!(params(&h_with_doc, id)["source"], json!("open"));
+    assert!(params(&h_with_doc, id).get("input").is_none(), "switching Source to Opened Files must drop kept input list");
+}
+
+#[test]
+fn remembered_interactive_source_and_set_do_not_replace_kept_recorded_entries() {
+    let (_temp, input, output) = source(false);
+    let mut app = batch_app(crate::Services::default());
+    let mut grouped = Action::new("Grouped Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    grouped.set = Some("Loaded".into());
+    app.session.actions_mut().list.push(grouped).unwrap();
+    let mut h = harness_for_app(app);
+    h.state_mut().background_jobs = false;
+
+    // Run an interactive Batch OK first so form memory records `source: "folder"` and `set: "Loaded"`.
+    let id = open(&mut h);
+    for (key, value) in [("set", json!("Loaded")), ("source", json!("folder")), ("input", json!(input)), ("output", json!(output))] {
+        set(&mut h, id, key, value);
+    }
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+
+    // Close the document so Opened Files is disabled, then open a recorded step with kept source, set, and action.
+    h.state_mut().run("file.close", json!({"save": "discard"})).unwrap();
+    let stored = json!({"source": "open", "set": 42, "action": 99, "output": output, "format": "png"});
+    let id = recorded_editor(&mut h, &stored);
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Opened Files (Recorded)")),
+        "remembered Source must not replace the kept '(Recorded)' entry"
+    );
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("42 (Recorded)")),
+        "remembered Set must not replace the kept '(Recorded)' entry"
+    );
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("99 (Recorded)")),
+        "remembered Set must not hide the kept action '(Recorded)' entry"
+    );
+    let sent = params(&h, id);
+    assert_eq!(sent["source"], json!("open"));
+    assert_eq!(sent["set"], json!(42));
+    assert_eq!(sent["action"], json!(99));
+}
+
+#[test]
+fn recorded_editor_preserves_kept_input_under_kept_source_until_source_changes_and_keeps_matching_naming() {
+    let (_temp, _input, output) = source(false);
+    let mut h = harness(None);
+
+    // `import` is disabled, so Source opens on BATCH_KEPT_CHOICE; the recorded `input` list must survive draw
+    // until the user explicitly switches Source away.
+    let stored = json!({
+        "source": "import",
+        "input": ["a.png"],
+        "output": output,
+        "action": "Invert",
+        "format": "png",
+        "naming": super::BATCH_KEPT_CHOICE,
+    });
+    let id = recorded_editor(&mut h, &stored);
+    let sent = params(&h, id);
+    assert_eq!(sent["source"], json!("import"));
+    assert_eq!(sent["input"], json!(["a.png"]), "kept input must survive while Source stays on its kept entry");
+    assert_eq!(sent["naming"], json!(super::BATCH_KEPT_CHOICE), "free-text File Naming matching the sentinel must not be stripped");
+
+    // Switching Source to another choice drops the kept input.
+    set(&mut h, id, "source", json!("open"));
+    let after_switch = params(&h, id);
+    assert_eq!(after_switch["source"], json!("open"));
+    assert!(after_switch.get("input").is_none(), "switching Source must drop the kept input");
+}
