@@ -132,6 +132,24 @@ pub(crate) fn selected_range(app: &PhotocraftApp) -> Option<[usize; 2]> {
     (a < b).then_some([a, b])
 }
 
+/// Copy, Cut or Clear from a menu while editing type. Use the same styled clipboard and history step as the editor.
+pub(crate) fn edit_selection(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<(), String> {
+    use craft::text::ui::editor::{EditKind, TextEditorHost, TextSelection};
+    let layer = LayerId(active_edit(app).ok_or_else(|| tl!("No active type edit").to_string())?.layer);
+    let [start, end] = selected_range(app).ok_or_else(|| tl!("No characters are selected").to_string())?;
+    let mut host = LayerHost::new(app, layer);
+    if matches!(id, "edit.copy" | "edit.cut") {
+        let _ = host.copy_html(TextSelection::new(start, end));
+        let clip = host.app().ui.styled_text_clipboard.as_ref().ok_or_else(|| tl!("Could not copy the selected text").to_string())?;
+        ctx.copy_text(clip.text.clone());
+        host.finish_copy(ctx);
+    }
+    if matches!(id, "edit.cut" | "edit.clear") && host.replace(start..end, "", EditKind::Deleted).is_none() {
+        return Err(app.ui.status.clone());
+    }
+    Ok(())
+}
+
 /// The byte range of characters `a..b` of `text`.
 fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
     let at = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);

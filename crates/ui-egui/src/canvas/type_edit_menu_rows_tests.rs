@@ -104,6 +104,38 @@ fn clear_deletes_the_selected_characters_and_greys_at_a_caret() {
 }
 
 #[test]
+fn menu_copy_and_cut_keep_the_type_selection_when_the_editor_lacks_focus() {
+    let (mut app, _, layer) = editing(Tool::Type, json!({"text": "Café!", "size": 14, "x": 4, "y": 22}));
+    let ctx = app.ctx().clone();
+    let edit = app.ui.text_edit.as_mut().unwrap();
+    (edit.anchor, edit.caret) = (4, 2);
+    for id in ["edit.copy", "edit.cut"] {
+        assert!(crate::menus::is_enabled(&app, id));
+        crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap();
+        let output = ctx.output_mut(|out| out.commands.pop());
+        assert!(matches!(output, Some(egui::OutputCommand::CopyText(text)) if text == "fé"), "{id}");
+        assert_eq!(app.ui.styled_text_clipboard.as_ref().unwrap().text, "fé");
+        assert_eq!(text_of(&app, layer), if id == "edit.cut" { "Ca!" } else { "Café!" });
+    }
+    assert!(app.ui.text_edit.is_some());
+    assert!(!crate::menus::is_enabled(&app, "edit.cut"), "the selection collapsed");
+}
+
+#[test]
+fn edit_clear_deletes_selected_text_without_copying_it() {
+    let (mut app, _, layer) = editing(Tool::Type, point());
+    let ctx = app.ctx().clone();
+    let edit = app.ui.text_edit.as_mut().unwrap();
+    (edit.anchor, edit.caret) = (1, 4);
+    assert!(crate::menus::is_enabled(&app, EDIT_CLEAR));
+    crate::menus::invoke(&mut app, &ctx, EDIT_CLEAR, json!({})).unwrap();
+    assert_eq!(text_of(&app, layer), "Ho");
+    assert!(app.ui.styled_text_clipboard.is_none());
+    assert!(app.ui.text_edit.is_some());
+    assert!(!crate::menus::is_enabled(&app, EDIT_CLEAR), "only a caret remains");
+}
+
+#[test]
 fn the_type_mask_edit_keeps_its_own_rows() {
     let (_app, menu, _) = editing(Tool::VerticalTypeMask, point());
     let listed = ids(&menu);
