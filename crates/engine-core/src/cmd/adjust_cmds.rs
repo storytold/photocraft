@@ -802,10 +802,24 @@ pub(crate) fn hue_saturation_refusal(s: &Session, p: &Value) -> Result<()> {
 
 /// Image › Adjustments › Brightness/Contrast's id.
 pub(crate) const BRIGHTNESS_CONTRAST_ID: &str = "image.adjustments.brightnessContrast";
+const BRIGHTNESS_CONTRAST_LAYER_ID: &str = "layer.newAdjustmentLayer.brightnessContrast";
 /// The reference application's alert for Brightness/Contrast on a hidden pixel layer.
 pub const BRIGHTNESS_CONTRAST_UNAVAILABLE: &str = "The command \"Brightness/Contrast\" is not currently available.";
 /// The reference application's alert for Brightness/Contrast on an empty pixel layer.
 pub const BRIGHTNESS_CONTRAST_EMPTY: &str = "Could not complete the Brightness/Contrast command because the active layer is empty.";
+
+/// Legacy 模式才允许 Brightness/Contrast 使用低于 -50 的对比度，避免通用参数范围放宽后让现代模式静默钳制。
+pub(crate) fn check_brightness_contrast_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, BRIGHTNESS_CONTRAST_ID | BRIGHTNESS_CONTRAST_LAYER_ID) {
+        return Ok(());
+    }
+    let below_modern_floor = p.get("contrast").and_then(Value::as_f64).is_some_and(|value| value < -50.0);
+    let legacy = p.get("legacy").and_then(Value::as_bool).unwrap_or(false);
+    if below_modern_floor && !legacy {
+        return Err(EngineError::BadParams { cmd: id.into(), msg: "`contrast` below -50 requires `legacy: true`".into() });
+    }
+    Ok(())
+}
 
 /// Brightness/Contrast's precondition with no params: the Channels panel's target, as
 /// [`brightness_contrast_enabled_with`] checks it, else [`has_adjustable`].

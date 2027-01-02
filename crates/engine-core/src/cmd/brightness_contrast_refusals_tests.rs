@@ -67,6 +67,29 @@ fn message(r: crate::Result<Value>) -> String {
 }
 
 #[test]
+fn legacy_contrast_accepts_minus_100() {
+    let mut s = session();
+    s.edit("contrast sample", |doc, active| {
+        let pixel = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        pixel.write_pixel(8, 8, &[0.2, 0.2, 0.2, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute(BC, json!({"brightness": 0, "contrast": -100, "legacy": true})).expect("Legacy Brightness/Contrast accepts contrast -100");
+    let actual = layer_pixel(&s)[0];
+    assert!((actual - 127.0 / 255.0).abs() < 2.0 / 255.0, "contrast -100 must apply instead of clamping to -50: {actual}");
+}
+
+#[test]
+fn modern_contrast_rejects_minus_100() {
+    for params in [json!({"brightness": 0, "contrast": -100, "legacy": false}), json!({"brightness": 0, "contrast": -100})] {
+        let mut s = session();
+        let error = s.execute(BC, params).unwrap_err().to_string();
+        assert!(error.contains("requires `legacy: true`"), "{error}");
+    }
+}
+
+#[test]
 fn a_hidden_pixel_layer_greys_brightness_contrast_and_changes_nothing() {
     let mut s = session();
     s.execute("layer.setProps", json!({"visible": false})).unwrap();
