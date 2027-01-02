@@ -9,8 +9,8 @@ use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{LengthUnits, UnitKind};
-use craft::ui::text::{LinkedFields, NumberField};
+use craft::ui::runtime::env::{Env, LengthUnits, UnitKind, WordSet as _, WordsOverride, with_env};
+use craft::ui::text::{LinkMode, LinkedFields, LinkedWords, NumberField};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -147,34 +147,48 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let keepable = w / h > 0.0 && (w / h).max(h / w) <= 400.0;
         let shown_linked = slot.linked && keepable;
         let mut linked = shown_linked;
-        let out = LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked)).captions(["W", "H"]).range(1.0..=400.0).decimals(1).show(ui);
-        if let Some(new) = out.edit.events.landed() {
+        // Equal mode matches `cloneSource.set` (typing into either linked field sets both to that value), while
+        // keeping the existing "Maintain aspect ratio" tooltip/accessible name and letting `cloneSource.set` handle
+        // link toggles via `edit_target`.
+        let mut words = (*Env::of(ui).words::<LinkedWords>()).clone();
+        words.same_values = words.keep_ratio.clone();
+        let out = with_env(
+            ui,
+            |o| o.words = Some(WordsOverride::Overlay(words.rows())),
+            |ui| {
+                LinkedFields::new(tl!("Size"), Bind::bound(&mut size), Bind::bound(&mut linked))
+                    .mode(LinkMode::Equal)
+                    .captions(["W", "H"])
+                    .range(1.0..=400.0)
+                    .decimals(1)
+                    .edit_target((cs.active, shown_linked))
+                    .show(ui)
+            },
+        );
+        if let Some((event, new)) = out.edit.events.iter().rev().find_map(|e| Some((e, e.landed()?))) {
             let gesture = out.edit.events.last().and_then(EditEvent::id);
             let new_w = new[0].same().copied().flatten();
             let new_h = new[1].same().copied().flatten();
             let w_changed = new_w.is_some_and(|v| (v - w).abs() > 1e-9);
             let h_changed = new_h.is_some_and(|v| (v - h).abs() > 1e-9);
-            if w_changed || h_changed {
-                let mut params = serde_json::Map::new();
-                // While linked, send both values so `cloneSource.set` keeps the pair `LinkedFields` produced
-                // (including restoring unequal W and H on Escape rather than copying one to both, #35533).
-                if let (Some(w), Some(h)) = (new_w, new_h)
-                    && shown_linked
-                {
-                    params.insert("width".into(), json!(w));
-                    params.insert("height".into(), json!(h));
-                } else {
-                    if w_changed && let Some(w) = new_w {
-                        params.insert("width".into(), json!(w));
-                    }
-                    if h_changed && let Some(h) = new_h {
-                        params.insert("height".into(), json!(h));
-                    }
-                }
-                if slot.linked && !keepable {
-                    params.insert("linked".into(), json!(false));
-                }
-                set = Some((Value::Object(params), gesture));
+            if matches!(event, EditEvent::Cancel { .. })
+                && shown_linked
+                && (w_changed || h_changed)
+                && let (Some(new_w), Some(new_h)) = (new_w, new_h)
+            {
+                // Cancelling a linked edit (Escape) restores the gesture's starting pair as given rather than
+                // letting `cloneSource.set` copy one axis to the other (#35533).
+                set = Some((json!({"width": new_w, "height": new_h}), gesture));
+            } else if w_changed && let Some(new_w) = new_w {
+                set = Some((json!({"width": new_w}), gesture));
+            } else if h_changed && let Some(new_h) = new_h {
+                set = Some((json!({"height": new_h}), gesture));
+            }
+            if slot.linked
+                && !keepable
+                && let Some((params, _)) = &mut set
+            {
+                params["linked"] = json!(false);
             }
         }
         if let Some(&now) = out.link.landed().filter(|&&now| now != shown_linked) {

@@ -193,7 +193,7 @@ fn a_scale_given_to_the_stroke_is_not_limited() {
 /// keeps the link on.
 #[test]
 fn escape_while_typing_in_linked_unequal_w_or_h_restores_both_values() {
-    for (name, typed) in [("H", "6"), ("W", "6"), ("H", "50"), ("W", "50")] {
+    for (name, typed) in [("H", "6"), ("W", "6"), ("H", "50"), ("W", "50"), ("H", "70")] {
         let mut h = panel(true);
         h.state_mut().run("cloneSource.set", json!({"width": 70, "height": 120})).unwrap();
         h.run_steps(4);
@@ -218,7 +218,8 @@ fn escape_while_typing_in_linked_unequal_w_or_h_restores_both_values() {
     }
 }
 
-/// Normal linked editing still commits both W and H and keeps the link on.
+/// Normal linked editing still commits both W and H and keeps the link on, including when starting from an unequal
+/// W/H pair (it sets both axes to the typed value rather than keeping the ratio).
 #[test]
 fn linked_committed_edit_updates_both_fields_and_keeps_link_on() {
     let mut h = panel(true);
@@ -228,4 +229,14 @@ fn linked_committed_edit_updates_both_fields_and_keeps_link_on() {
     type_in(&mut h, "H", "80");
     let slot = h.state().session.presets().clone.active().clone();
     assert_eq!((slot.scale, slot.linked), ([80.0, 80.0], true));
+
+    // Unequal linked pair: typing 60 in W or H and pressing Enter sets both to 60 rather than keeping the 70:120 ratio.
+    for name in ["W", "H"] {
+        h.state_mut().run("cloneSource.set", json!({"width": 70, "height": 120})).unwrap();
+        h.run_steps(4);
+        assert_eq!(stored(&h), [70.0, 120.0]);
+        type_in(&mut h, name, "60");
+        let slot = h.state().session.presets().clone.active().clone();
+        assert_eq!((slot.scale, slot.linked), ([60.0, 60.0], true), "typing 60 in {name}");
+    }
 }
