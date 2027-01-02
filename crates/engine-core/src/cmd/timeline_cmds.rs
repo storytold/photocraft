@@ -14,7 +14,7 @@ use crate::{EngineError, Result, Session};
 /// Render Video, so `duration` is capped well before it can exhaust memory or overflow (#1009).
 pub(crate) const MAX_DURATION: usize = 1_000_000;
 /// Highest video-layer frame rate; larger values only come from mistakes and become `inf` as `f32` (#1009).
-const MAX_FPS: f32 = 1000.0;
+pub(crate) const MAX_FPS: f32 = 1000.0;
 /// Highest timeline frame rate, matching the Timeline Frame Rate dialog's `1..=5000` range (#32232).
 const MAX_TIMELINE_FPS: f32 = 5000.0;
 

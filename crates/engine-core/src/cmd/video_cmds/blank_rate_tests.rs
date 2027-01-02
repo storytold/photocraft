@@ -46,3 +46,15 @@ fn an_existing_timeline_keeps_its_rate() {
         assert_eq!(rates(&s), (24.0, 24.0), "{w}x{h}");
     }
 }
+
+/// A timeline above the video layers' rate limit gives the new layer the limit, a rate Interpret Footage accepts.
+#[test]
+fn a_timeline_above_the_video_rate_limit_gives_the_layer_the_limit() {
+    let mut s = document(400, 300);
+    s.execute("timeline.create", json!({"duration": 10, "fps": 5000.0})).unwrap();
+    s.execute(BLANK, json!({})).unwrap();
+    let (timeline, layer) = rates(&s);
+    assert_eq!(timeline, 5000.0, "the timeline keeps its rate");
+    assert_eq!(layer, crate::timeline_cmds::MAX_FPS);
+    s.execute("layer.videoLayers.interpretFootage", json!({"fps": layer})).unwrap();
+}
