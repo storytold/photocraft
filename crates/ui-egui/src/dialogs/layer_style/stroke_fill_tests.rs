@@ -501,6 +501,27 @@ fn make_default_keeps_a_loaded_pattern_strokes_phase() {
     );
 }
 
+/// Make Default on a loaded pattern stroke with an angle: the page has no Angle row for a stroke, so the angle comes
+/// from the snapshot, as the phase does, and the stored default keeps it (#14998 review).
+#[test]
+fn make_default_keeps_a_loaded_pattern_strokes_angle() {
+    let mut app = app_with_pattern_stroke(true, (5.0, 3.0));
+    app.session
+        .edit("Angle", |doc, active| {
+            let Some(Effect::Stroke(st)) = doc.layer_mut(active.unwrap()).unwrap().effects.items.first_mut() else { panic!("a stroke") };
+            st.fill.angle = 30.0;
+            Ok(())
+        })
+        .unwrap();
+    open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    let mut h = harness(app);
+    h.get_by_role_and_label(Role::Button, "Make Default").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    let stored = h.state_mut().run("layer.layerStyle.defaultFor", json!({"kind": "stroke"})).unwrap();
+    assert_eq!(stored["params"]["patternAngle"].as_f64(), Some(30.0), "the stored default keeps the stroke's angle: {stored}");
+}
+
 /// Reset to Default on a loaded gradient stroke laid out its own way, with a saved default that names a gradient by
 /// its stops alone: the Style, Angle, Scale, Align with Layer and offset the default leaves out go back to the
 /// factory gradient's, as a new stroke from the same default gets them (#24408 review).

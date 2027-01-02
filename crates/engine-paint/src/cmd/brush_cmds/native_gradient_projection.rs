@@ -155,7 +155,7 @@ fn project_effect(effect: &Effect, conversion: &Conversion, used: &mut usize, ma
                 position: s.position,
                 paint,
                 overprint: s.overprint,
-                fill: StrokeFill { dither: s.fill.dither, interpolation: None, link: s.fill.link, phase: s.fill.phase },
+                fill: StrokeFill { angle: s.fill.angle, dither: s.fill.dither, interpolation: None, link: s.fill.link, phase: s.fill.phase },
             })
         }
         Effect::ColorOverlay { common, color } => {

@@ -2025,12 +2025,12 @@ impl<'a> Planner<'a> {
     }
 
     /// A stroke's paint: [`Self::fx_paint`] with the stroke's own fill settings (#16766), a gradient's Dither and a
-    /// pattern's Link with Layer and phase, as `effects` paints them.
+    /// pattern's Link with Layer, phase and angle (#14998), as `effects` paints them.
     fn stroke_paint(&self, st: &'a photocraft_doc::StrokeFx, anchor: (f64, f64)) -> Paint<'a> {
         match &st.paint {
             FxPaint::Gradient(g) => Paint::Gradient(g, st.fill.dither),
             FxPaint::Pattern { name, id, scale } => match photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) {
-                Some(pat) => Paint::Pattern(pat, placement(anchor, st.fill.link, st.fill.phase, *scale, 0.0)),
+                Some(pat) => Paint::Pattern(pat, placement(anchor, st.fill.link, st.fill.phase, *scale, st.fill.angle)),
                 None => Paint::None,
             },
             p => self.fx_paint(p, anchor),
