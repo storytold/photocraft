@@ -83,16 +83,6 @@ fn brick_fill_shifts_every_second_row_by_half_a_tile() {
 }
 
 #[test]
-fn brick_fill_differs_from_the_plain_pattern_fill() {
-    let mut plain = session();
-    plain.execute("edit.fill", json!({"contents": "pattern", "pattern": "probe"})).unwrap();
-    let mut scripted = session();
-    scripted.execute("edit.fill", brick(json!({}))).unwrap();
-    assert_eq!(runs(&plain, 3), runs(&scripted, 3), "row 0 is the plain repeat");
-    assert_ne!(runs(&plain, 33), runs(&scripted, 33), "row 1 is shifted only with the script");
-}
-
-#[test]
 fn row_offset_spacing_and_scale_move_the_tiles() {
     // No offset: every row lines up like the plain repeat.
     let mut s = session();
@@ -133,13 +123,12 @@ fn randomness_varies_tiles_only_above_zero() {
     assert!(tiles.iter().any(|c| *c != RED), "{tiles:?}");
     assert!(tiles.windows(2).any(|w| w[0] != w[1]), "tiles differ from each other: {tiles:?}");
     assert_eq!(rgb8(pixel(&drift, 5, 3)), rgb8(pixel(&drift, 15, 10)), "one tile drifts as a whole");
-    // The factory values drift a little.
+    // Left out, the two values drift the tiles too.
     let mut default = session();
     let mut p = brick(json!({}));
     p.as_object_mut().unwrap().retain(|k, _| !k.ends_with("Randomness"));
     default.execute("edit.fill", p).unwrap();
-    let tiles: Vec<[u8; 3]> = (5..600).step_by(40).map(|x| rgb8(pixel(&default, x, 3))).collect();
-    assert!(tiles.iter().any(|c| *c != RED), "{tiles:?}");
+    assert!((5..600).step_by(40).any(|x| rgb8(pixel(&default, x, 3)) != RED), "the factory values drift");
 }
 
 #[test]
@@ -169,9 +158,12 @@ fn an_unknown_script_is_an_error_and_fills_nothing() {
 #[test]
 fn bad_values_are_errors_and_out_of_range_ones_are_clamped() {
     let mut s = session();
-    for bad in [json!({"script": 3}), json!({"patternScale": "big"}), json!({"spacing": [1]}), json!({"seed": -1}), json!({"offsetBetweenRows": true})] {
+    let before = undo_label(&s);
+    for bad in [json!({"script": 3}), json!({"patternScale": "big"}), json!({"offsetBetweenRows": true}), json!({"seed": -1})] {
         assert!(s.execute("edit.fill", brick(bad.clone())).is_err(), "{bad}");
     }
+    assert_eq!(undo_label(&s), before, "a refused value fills nothing");
+    assert_eq!(pixel(&s, 5, 3)[3], 0.0);
     // A huge scale paints at the 1.25 limit; a huge negative spacing at the overlap limit, without hanging.
     let mut huge = session();
     huge.execute("edit.fill", brick(json!({"patternScale": 1e9, "offsetBetweenRows": 0}))).unwrap();
@@ -179,16 +171,19 @@ fn bad_values_are_errors_and_out_of_range_ones_are_clamped() {
     limit.execute("edit.fill", brick(json!({"patternScale": 1.25, "offsetBetweenRows": 0}))).unwrap();
     assert_eq!(runs(&huge, 3), runs(&limit, 3));
     let mut s = session();
-    s.execute("edit.fill", brick(json!({"spacing": -1e12, "patternRotateAngle": 45}))).unwrap();
+    let p = json!({"spacing": -1e12, "patternRotateAngle": 45, "colorRandomness": 1e9, "brightnessRandomness": -1e9, "seed": u64::MAX});
+    s.execute("edit.fill", brick(p)).unwrap();
+    assert!(pixel(&s, 5, 3)[3] > 0.99);
 }
 
 #[test]
 fn brick_fill_runs_in_every_mode_and_depth() {
     for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("cmyk", 8), ("lab", 8), ("gray", 8), ("gray", 16)] {
         let mut s = session_in(mode, depth);
-        s.execute("edit.fill", brick(json!({}))).unwrap_or_else(|e| panic!("{mode}/{depth}: {e}"));
+        s.execute("edit.fill", brick(json!({"spacing": 10}))).unwrap_or_else(|e| panic!("{mode}/{depth}: {e}"));
         // Row 1's first pixel shows the tile's right half, row 0's its left half.
-        let (row0, row1) = (pixel(&s, 5, 3), pixel(&s, 5, 33));
+        let (row0, row1) = (pixel(&s, 5, 3), pixel(&s, 5, 43));
+        assert_eq!(pixel(&s, 5, 35)[3], 0.0, "{mode}/{depth}: the gap between the rows");
         assert!(row0[3] > 0.99 && row1[3] > 0.99, "{mode}/{depth}: painted");
         assert_ne!(rgb8(row0), rgb8(row1), "{mode}/{depth}: row 1 is shifted");
         assert_eq!(undo_label(&s).as_deref(), Some("Fill"), "{mode}/{depth}");

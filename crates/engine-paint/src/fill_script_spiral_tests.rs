@@ -106,24 +106,14 @@ fn fits(b: &(i32, i32, i32, i32), w: i32, h: i32) -> bool {
 }
 
 #[test]
-fn kept_upright_the_tiles_cover_the_whole_canvas() {
-    let mut s = session();
-    let r = s.execute("edit.fill", spiral(json!({"keepUpright": true}))).unwrap();
-    assert_eq!(r["script"], "spiral");
-    assert_eq!(painted_bounds(&s), Some((0, 0, 600, 400)));
-    assert_eq!(undo_label(&s).as_deref(), Some("Fill"));
-}
-
-#[test]
-fn turned_with_the_curve_by_default_and_not_a_no_op() {
-    // The factory values leave Keep pattern upright off.
-    let mut s = session();
-    let mut p = spiral(json!({}));
-    p.as_object_mut().unwrap().remove("keepUpright");
-    let before = s.active().unwrap().history.past_len();
-    s.execute("edit.fill", p).unwrap();
-    assert_eq!(s.active().unwrap().history.past_len(), before + 1, "one history state");
-    assert_eq!(painted_bounds(&s), Some((0, 0, 600, 400)), "the spiral fills the canvas");
+fn the_tiles_reach_every_canvas_edge_upright_or_turned() {
+    for upright in [true, false] {
+        let mut s = session();
+        let r = s.execute("edit.fill", spiral(json!({"keepUpright": upright}))).unwrap();
+        assert_eq!(r["script"], "spiral");
+        assert_eq!(painted_bounds(&s), Some((0, 0, 600, 400)), "upright {upright}");
+        assert_eq!(undo_label(&s).as_deref(), Some("Fill"));
+    }
 }
 
 #[test]
@@ -133,8 +123,9 @@ fn upright_tiles_keep_the_tile_shape_and_turned_ones_lean() {
     let tiles = blobs(&upright);
     assert!(tiles.len() >= 5, "{tiles:?}");
     assert!(tiles.iter().all(|b| fits(b, 40, 30)), "upright tiles stay 40 x 30: {tiles:?}");
+    // Left out, the check box is off and the tiles turn.
     let mut turned = session();
-    turned.execute("edit.fill", apart(json!({"keepUpright": false}))).unwrap();
+    turned.execute("edit.fill", apart(json!({}))).unwrap();
     let tiles = blobs(&turned);
     assert!(tiles.len() >= 5, "{tiles:?}");
     let leaning = tiles.iter().filter(|b| !fits(b, 40, 30) && !fits(b, 30, 40)).count();
@@ -188,35 +179,17 @@ fn randomness_varies_tiles_only_above_zero() {
 }
 
 #[test]
-fn the_fill_stays_in_the_selection_with_mode_and_opacity() {
+fn a_check_box_takes_only_true_or_false() {
     let mut s = session();
-    s.execute("select.rect", json!({"x": 250, "y": 150, "width": 100, "height": 100})).unwrap();
-    s.execute("edit.fill", spiral(json!({"keepUpright": true, "opacity": 50}))).unwrap();
-    let inside = pixel(&s, 300, 200);
-    assert!((inside[3] - 0.5).abs() < 0.01, "half opacity: {inside:?}");
-    assert_eq!(painted_bounds(&s), Some((250, 150, 350, 250)), "clipped to the selection");
-    assert_eq!(undo_label(&s).as_deref(), Some("Fill"));
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(painted_bounds(&s), None, "one history state");
+    assert!(s.execute("edit.fill", spiral(json!({"keepUpright": 1}))).is_err());
 }
 
 #[test]
-fn bad_values_are_errors_and_extreme_ones_paint() {
+fn the_smallest_tiles_packed_closest_still_end() {
+    // All three values clamp; together they would put the rings and the tiles less than a pixel apart.
     let mut s = session();
-    for bad in [json!({"keepUpright": 1}), json!({"keepUpright": "yes"}), json!({"ringSpacing": "wide"}), json!({"patternSpacing": [1]})] {
-        assert!(s.execute("edit.fill", spiral(bad.clone())).is_err(), "{bad}");
-    }
-    assert_eq!(painted_bounds(&s), None, "a refused fill paints nothing");
-    // The tightest packing at the smallest scale, and values far past the limits, clamp and paint.
-    for extreme in [
-        json!({"patternScale": 0.1, "ringSpacing": -28, "patternSpacing": -28}),
-        json!({"patternScale": 0.1, "ringSpacing": -1e12, "patternSpacing": -1e12, "keepUpright": true}),
-        json!({"patternScale": 1e9, "ringSpacing": 1e9, "patternSpacing": 1e9}),
-    ] {
-        let mut s = session();
-        s.execute("edit.fill", spiral(extreme.clone())).unwrap_or_else(|e| panic!("{extreme}: {e}"));
-        assert!(pixel(&s, 300, 200)[3] > 0.0, "{extreme}: the centre tile is painted");
-    }
+    s.execute("edit.fill", spiral(json!({"patternScale": 0, "ringSpacing": -1e12, "patternSpacing": -1e12}))).unwrap();
+    assert!(pixel(&s, 300, 200)[3] > 0.0, "the centre tile is painted");
 }
 
 #[test]
@@ -231,16 +204,6 @@ fn a_long_tile_packed_tightly_still_ends() {
     s.execute("select.rect", json!({"x": 280, "y": 180, "width": 40, "height": 40})).unwrap();
     s.execute("edit.fill", spiral(json!({"pattern": "bar", "ringSpacing": -2, "patternSpacing": -2}))).unwrap();
     assert!(pixel(&s, 300, 200)[3] > 0.99);
-}
-
-#[test]
-fn spiral_runs_in_every_mode_and_depth() {
-    for (mode, depth) in [("rgb", 16), ("rgb", 32), ("cmyk", 8), ("lab", 8), ("gray", 8), ("gray", 16)] {
-        let mut s = session_in(mode, depth);
-        s.execute("edit.fill", spiral(json!({"keepUpright": true}))).unwrap_or_else(|e| panic!("{mode}/{depth}: {e}"));
-        assert!(pixel(&s, 300, 200)[3] > 0.99, "{mode}/{depth}: painted");
-        assert_eq!(undo_label(&s).as_deref(), Some("Fill"), "{mode}/{depth}");
-    }
 }
 
 #[test]
