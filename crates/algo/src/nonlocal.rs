@@ -213,6 +213,10 @@ fn level_count(w: usize, h: usize, hole: &[bool], r: usize) -> usize {
 /// directional bias breaks ties on edges/lines without overpowering strong appearance matches.
 const MAX_PERP_PENALTY: f32 = 0.0025;
 
+/// Minimum mean squared cross-tangent gradient energy at a hole boundary required to treat a
+/// stroke direction as matching an underlying edge or line.
+const MIN_STRUCT_ENERGY: f32 = 0.0005;
+
 /// Nearest valid along-stroke source patch centres in the `-u` and `+u` directions.
 type RayCands = (Option<(i32, i32)>, Option<(i32, i32)>);
 
@@ -223,6 +227,8 @@ struct Solver<'a> {
     cha: usize,
     /// Colour channels (the first `ch` of `cha`): the convergence test looks at these only.
     ch: usize,
+    /// Optional alpha channel index excluded from structure-gradient measurements.
+    alpha: Option<usize>,
     r: i32,
     img: Vec<f32>,
     hole: &'a [bool],
@@ -231,7 +237,7 @@ struct Solver<'a> {
     /// Patch centres whose patch overlaps the hole: the patches the energy is summed over.
     targets: Vec<bool>,
     /// Per-cell unit stroke tangent (`(0, 0)` where undirected); empty when undirected.
-    dir: &'a [(f32, f32)],
+    dir: Vec<(f32, f32)>,
     /// Scale (in pixels at this level) for normalising perpendicular displacement.
     perp_scale: f32,
     /// Precomputed along-stroke valid source patches `(s_minus, s_plus)` per cell; empty when undirected.
@@ -331,61 +337,168 @@ impl Solver<'_> {
         MAX_PERP_PENALTY * (d2 / (1.0 + d2))
     }
 
-    /// Nearest valid source patch centres along `-u` and `+u` from `t`.
-    fn ray_sources(&self, t: (i32, i32), u: (f32, f32)) -> RayCands {
+    /// Mean squared gradient energy perpendicular to `u` (edges along `u`) and along `u` (edges
+    /// crossing `u`) over the valid `(2r+1)×(2r+1)` patch centred at `s`, using collocated 2×2
+    /// box differences so diagonal edges preserve their exact orientation.
+    fn patch_structure_energy(&self, s: (i32, i32), u: (f32, f32)) -> (f32, f32) {
+        let (w, cha, ch, r) = (self.w, self.cha, self.ch, self.r);
+        let (mut e_perp, mut e_along, mut n) = (0.0f32, 0.0f32, 0usize);
+        for dy in -r..r {
+            let y = (s.1 + dy) as usize;
+            let row0 = y * w;
+            let row1 = (y + 1) * w;
+            for dx in -r..r {
+                let x = (s.0 + dx) as usize;
+                let i00 = (row0 + x) * cha;
+                let i10 = (row0 + x + 1) * cha;
+                let i01 = (row1 + x) * cha;
+                let i11 = (row1 + x + 1) * cha;
+                for c in 0..ch {
+                    if self.alpha == Some(c) {
+                        continue;
+                    }
+                    let gx = 0.5 * ((self.img[i10 + c] - self.img[i00 + c]) + (self.img[i11 + c] - self.img[i01 + c]));
+                    let gy = 0.5 * ((self.img[i01 + c] - self.img[i00 + c]) + (self.img[i11 + c] - self.img[i10 + c]));
+                    let g_along = gx * u.0 + gy * u.1;
+                    let g_perp = -gx * u.1 + gy * u.0;
+                    e_along += g_along * g_along;
+                    e_perp += g_perp * g_perp;
+                    n += 1;
+                }
+            }
+        }
+        if n == 0 { (0.0, 0.0) } else { (e_perp / n as f32, e_along / n as f32) }
+    }
+
+    /// Average `(e_perp, e_along)` over the valid ray endpoints `(sm, sp)` relative to `u`.
+    fn ray_structure_energy(&self, sm: Option<(i32, i32)>, sp: Option<(i32, i32)>, u: (f32, f32)) -> (f32, f32) {
+        let (mut ep, mut ea, mut cnt) = (0.0f32, 0.0f32, 0usize);
+        for s in [sm, sp].into_iter().flatten() {
+            let (p, a) = self.patch_structure_energy(s, u);
+            ep += p;
+            ea += a;
+            cnt += 1;
+        }
+        if cnt == 0 { (0.0, 0.0) } else { (ep / cnt as f32, ea / cnt as f32) }
+    }
+
+    /// Trace `-u` and `+u` from `t` to the nearest valid source patch centres, recording visited
+    /// target cells along the ray so compatible cells reuse the same scan.
+    fn trace_ray(&self, t: (i32, i32), u: (f32, f32), visited: &mut Vec<usize>) -> Result<RayCands, Cancelled> {
+        visited.clear();
+        visited.push(t.1 as usize * self.w + t.0 as usize);
         let max_steps = (self.w + self.h) as i32;
-        let trace = |sign: f32| -> Option<(i32, i32)> {
+        let mut trace = |sign: f32| -> Result<Option<(i32, i32)>, Cancelled> {
             for step in 1..=max_steps {
+                if step % 256 == 0 {
+                    self.ctl.check()?;
+                }
                 let d = sign * step as f32;
                 let sx = (t.0 as f32 + d * u.0).round() as i32;
                 let sy = (t.1 as f32 + d * u.1).round() as i32;
                 if sx < 0 || sy < 0 || sx as usize >= self.w || sy as usize >= self.h {
-                    return None;
+                    return Ok(None);
                 }
                 if self.is_valid(sx, sy) {
-                    return Some((sx, sy));
+                    return Ok(Some((sx, sy)));
+                }
+                let idx = sy as usize * self.w + sx as usize;
+                if self.targets[idx] {
+                    visited.push(idx);
                 }
             }
-            None
+            Ok(None)
         };
-        (trace(-1.0), trace(1.0))
+        let sm = trace(-1.0)?;
+        let sp = trace(1.0)?;
+        Ok((sm, sp))
     }
 
-    /// Precompute along-stroke valid source candidates for every directed target cell.
+    /// Precompute along-stroke valid source candidates into a single flat buffer, sharing ray
+    /// scans across compatible target cells and disabling directional guidance where boundary
+    /// structure does not agree with the stroke tangent (e.g. a stroke drawn across a thin line).
     fn compute_ray_cands(&mut self) -> Result<(), Cancelled> {
         if self.dir.is_empty() {
             return Ok(());
         }
         let (w, h) = (self.w, self.h);
-        let row = |y: usize| -> Vec<RayCands> {
-            let mut out = vec![(None, None); w];
-            if self.ctl.cancelled() {
-                return out;
+        let n = w * h;
+        let mut ray_cands = vec![(None, None); n];
+        let mut done = vec![false; n];
+        let mut along_energy = vec![0.0f32; n];
+        let mut visited = Vec::new();
+        let mut any_directed = false;
+
+        for i in 0..n {
+            if i.is_multiple_of(4096) {
+                self.ctl.check()?;
             }
-            for (x, slot) in out.iter_mut().enumerate() {
-                let i = y * w + x;
-                if !self.targets[i] {
+            if done[i] || !self.targets[i] {
+                continue;
+            }
+            let u = self.dir[i];
+            if u.0 == 0.0 && u.1 == 0.0 {
+                continue;
+            }
+            let (sm, sp) = self.trace_ray(((i % w) as i32, (i / w) as i32), u, &mut visited)?;
+            let (e_perp, e_along) = self.ray_structure_energy(sm, sp, u);
+            let agrees = e_perp >= MIN_STRUCT_ENERGY && e_perp > 2.0 * e_along;
+            for &p in &visited {
+                if done[p] {
                     continue;
                 }
-                let u = self.dir[i];
-                if u.0 == 0.0 && u.1 == 0.0 {
+                let up = self.dir[p];
+                let dot = up.0 * u.0 + up.1 * u.1;
+                if p != i && dot.abs() < 0.999 {
                     continue;
                 }
-                *slot = self.ray_sources((x as i32, y as i32), u);
+                done[p] = true;
+                if agrees {
+                    ray_cands[p] = if dot < 0.0 { (sp, sm) } else { (sm, sp) };
+                    along_energy[p] = e_perp;
+                } else {
+                    self.dir[p] = (0.0, 0.0);
+                }
             }
-            out
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        let rows: Vec<Vec<RayCands>> = if w * h >= PAR_MIN {
-            use rayon::prelude::*;
-            (0..h).into_par_iter().map(row).collect()
+        }
+
+        // Reject cells where a stronger structure crosses perpendicular to the stroke tangent.
+        done.fill(false);
+        for i in 0..n {
+            if i.is_multiple_of(4096) {
+                self.ctl.check()?;
+            }
+            if done[i] || along_energy[i] == 0.0 {
+                continue;
+            }
+            let u = self.dir[i];
+            let n_dir = (-u.1, u.0);
+            let (nm, np) = self.trace_ray(((i % w) as i32, (i / w) as i32), n_dir, &mut visited)?;
+            let (cross_perp, cross_along) = self.ray_structure_energy(nm, np, n_dir);
+            let strong_cross = cross_perp >= MIN_STRUCT_ENERGY && cross_perp > 2.0 * cross_along;
+            for &p in &visited {
+                if done[p] || along_energy[p] == 0.0 {
+                    continue;
+                }
+                let up = self.dir[p];
+                if p != i && (up.0 * u.0 + up.1 * u.1).abs() < 0.999 {
+                    continue;
+                }
+                done[p] = true;
+                if strong_cross && cross_perp > along_energy[p] {
+                    self.dir[p] = (0.0, 0.0);
+                    ray_cands[p] = (None, None);
+                } else {
+                    any_directed = true;
+                }
+            }
+        }
+
+        if any_directed {
+            self.ray_cands = ray_cands;
         } else {
-            (0..h).map(row).collect()
-        };
-        #[cfg(target_arch = "wasm32")]
-        let rows: Vec<Vec<RayCands>> = (0..h).map(row).collect();
-        self.ctl.check()?;
-        self.ray_cands = rows.into_iter().flatten().collect();
+            self.dir.clear();
+        }
         Ok(())
     }
 
@@ -1062,15 +1175,16 @@ impl Solver<'_> {
 /// copy from; `Err(Cancelled)` when `ctl` was cancelled. A buffer or mask of the wrong size, or no
 /// hole, comes back unchanged.
 pub fn complete_with(w: usize, h: usize, ch: usize, img: &[f32], hole: &[bool], p: &Params, ctl: &Interrupt) -> Result<Option<Vec<f32>>, Cancelled> {
-    complete_with_direction((w, h), ch, img, hole, p, None, ctl)
+    complete_with_direction((w, h), (ch, None), img, hole, p, None, ctl)
 }
 
 /// Like [`complete_with`], with an optional per-cell unit stroke tangent field (`dir`, length
-/// `w * h`; `(0, 0)` where undirected). When present, hole cells are initialised along the stroke
-/// direction and patch matching prefers sources aligned with the stroke tangent.
+/// `w * h`; `(0, 0)` where undirected). When present, hole cells whose boundary structure agrees
+/// with the stroke tangent are initialised along the stroke direction and patch matching prefers
+/// sources aligned with the stroke tangent.
 pub(crate) fn complete_with_direction(
     (w, h): (usize, usize),
-    ch: usize,
+    (ch, alpha): (usize, Option<usize>),
     img: &[f32],
     hole: &[bool],
     p: &Params,
@@ -1124,7 +1238,8 @@ pub(crate) fn complete_with_direction(
     let mut done_px = 0usize;
     let mut prev: Option<(usize, Vec<(i32, i32)>)> = None;
     let mut result = None;
-    for (li, level) in pyramid.iter().enumerate().rev() {
+    let pyramid_len = pyramid.len();
+    for (li, level) in pyramid.iter_mut().enumerate().rev() {
         ctl.check()?;
         let (lw, lh) = (level.w, level.h);
         let (valid, valid_list) = valid_sources(lw, lh, &level.hole, r);
@@ -1139,13 +1254,14 @@ pub(crate) fn complete_with_direction(
             h: lh,
             cha,
             ch,
+            alpha,
             r: ri,
-            img: level.img.clone(),
+            img: std::mem::take(&mut level.img),
             hole: &level.hole,
             valid,
             valid_list,
             targets,
-            dir: &level.dir,
+            dir: std::mem::take(&mut level.dir),
             perp_scale,
             ray_cands: Vec::new(),
             ctl,
@@ -1199,7 +1315,7 @@ pub(crate) fn complete_with_direction(
         }
         // Wide random search at the coarsest level, where the structure is decided; finer levels
         // refine the upsampled field locally.
-        let coarsest = li + 1 == pyramid.len();
+        let coarsest = li + 1 == pyramid_len;
         let full = lw.max(lh) as i32;
         for it in 0..p.max_iters.max(1) {
             ctl.check()?;
@@ -1253,13 +1369,14 @@ mod tests {
             h,
             cha,
             ch: cha,
+            alpha: None,
             r: 1,
             img: vec![0.0; w * h * cha],
             hole: &[],
             valid: Vec::new(),
             valid_list: Vec::new(),
             targets: Vec::new(),
-            dir: &[],
+            dir: Vec::new(),
             perp_scale: 3.0,
             ray_cands: Vec::new(),
             ctl: &Interrupt::NONE,
@@ -1364,5 +1481,42 @@ mod tests {
             let got = complete_with(w, h, 1, &img, &hole, &Params::default(), &Interrupt::new(&cancel, &progress));
             assert_eq!(got, Err(Cancelled), "cancelling at check {k}");
         }
+    }
+
+    #[test]
+    fn diagonal_edge_retains_directional_guidance_after_compute_ray_cands() {
+        let (w, h, r) = (64, 64, 3usize);
+        let img: Vec<f32> = (0..w * h).map(|i| if (i % w) < (i / w) { 0.05 } else { 0.80 }).collect();
+        let hole: Vec<bool> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as i32, (i / w) as i32);
+                (x - y).abs() <= 4 && (20..=44).contains(&x) && (20..=44).contains(&y)
+            })
+            .collect();
+        let u = (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
+        let (valid, valid_list) = valid_sources(w, h, &hole, r);
+        let targets = crate::square_dilate::dilate_square(w, h, &hole, r);
+        let mut solver = Solver {
+            w,
+            h,
+            cha: 1,
+            ch: 1,
+            alpha: None,
+            r: r as i32,
+            img,
+            hole: &hole,
+            valid,
+            valid_list,
+            targets,
+            dir: vec![u; w * h],
+            perp_scale: 2.0,
+            ray_cands: Vec::new(),
+            ctl: &Interrupt::NONE,
+        };
+        solver.compute_ray_cands().unwrap();
+        let center = 32 * w + 32;
+        assert!(!solver.ray_cands.is_empty(), "diagonal edge should retain ray candidates");
+        assert!(solver.ray_cands[center].0.is_some() && solver.ray_cands[center].1.is_some(), "center of diagonal edge hole should have both ray endpoints");
+        assert_ne!(solver.dir[center], (0.0, 0.0), "center of diagonal edge hole should keep its stroke tangent");
     }
 }

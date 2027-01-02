@@ -398,8 +398,9 @@ fn run_remove(doc: &mut Document, plan: &Plan, p: &Value, ctx: &crate::jobs::Job
     let local_strokes: Vec<Vec<(f32, f32)>> =
         plan.strokes.iter().map(|st| st.points.iter().map(|q| ((q.x - f64::from(win.x0)) as f32, (q.y - f64::from(win.y0)) as f32)).collect()).collect();
     let stroke_slices: Vec<&[(f32, f32)]> = local_strokes.iter().map(Vec::as_slice).collect();
+    let alpha = alpha_index(&fmt);
     let mut data = ctx
-        .stage(0.0, 1.0, label, |ctl| photocraft_algo::remove::remove_with_strokes((w, h), img.ch, &img.data, &hole, &stroke_slices, SEED, ctl))
+        .stage(0.0, 1.0, label, |ctl| photocraft_algo::remove::remove_with_strokes((w, h), (img.ch, alpha), &img.data, &hole, &stroke_slices, SEED, ctl))
         .map_err(|_| EngineError::Cancelled)?;
     // The fill's seam blending can step slightly past the storable range.
     clamp_samples(&fmt, &mut data);
