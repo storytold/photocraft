@@ -1355,6 +1355,8 @@ mod hsb_hsl_dialog_tests;
 #[cfg(test)]
 mod lens_flare_remembered_tests;
 #[cfg(test)]
+mod maximum_slider_scale_tests;
+#[cfg(test)]
 mod new_brush_include_color_row_tests;
 #[cfg(test)]
 mod new_brush_include_pattern_tests;
