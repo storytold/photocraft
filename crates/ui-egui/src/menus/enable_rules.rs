@@ -87,7 +87,9 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 /// - a hidden pixel layer: Select and Mask, Free Transform, Fill, Stroke, Content-Aware Fill and the
 ///   filters;
 /// - a pixel layer with its own Lock All or lock pixels: Free Transform (the filters already grey
-///   through [`locked_layer_blocks`]);
+///   through [`locked_layer_blocks`]); a single video layer is judged as the smart object Free Transform
+///   converts it to ([`photocraft_engine::transform_cmds::locked_once_converted`]), so Lock image pixels
+///   keeps the row and Lock position greys it;
 /// - a targeted layer mask: Layer Via Cut and Delete and Fill Selection.
 ///
 /// The hidden, locked and kind rules apply while the layer's own pixels are the target. States not
@@ -127,6 +129,14 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crat
         LayerContent::Text(_) | LayerContent::Smart(_) => id == "edit.freeTransform",
         LayerContent::Raster(_) if !layer.visible => {
             filter || matches!(id, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill")
+        }
+        // Free Transform converts a lone video layer to a smart object first, so that layer is judged as the smart object.
+        // A box over several layers (linked ones included) does not convert and keeps the raster rule below.
+        LayerContent::Raster(_)
+            if layer.video.is_some()
+                && photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st)) == [layer.id] =>
+        {
+            id == "edit.freeTransform" && photocraft_engine::transform_cmds::locked_once_converted(&st.doc, layer.id)
         }
         LayerContent::Raster(_) => (layer.locks.all || layer.locks.pixels) && id == "edit.freeTransform",
         LayerContent::Shape(_) => {
@@ -535,7 +545,9 @@ fn hidden_layer_refuses(app: &crate::PhotocraftApp, id: &str, params: &serde_jso
 ///
 /// A linked mask that `target` names and that moves by itself has its own rule
 /// ([`photocraft_engine::transform_cmds::linked_mask_locked`]), the one the box and the command ask.
-fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value) -> bool {
+///
+/// `converts_video`: the item converts a video layer first, so that layer is judged as the smart object it becomes.
+fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value, converts_video: bool) -> bool {
     let Some(st) = app.session.active() else { return false };
     if app.ui.transform.is_some() {
         return false;
@@ -560,6 +572,8 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
         greys
             && if lone {
                 photocraft_engine::transform_cmds::linked_mask_locked(&st.doc, Some(layer.id), &p)
+            } else if converts_video {
+                photocraft_engine::transform_cmds::locked_once_converted(&st.doc, layer.id)
             } else {
                 photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
             }
@@ -904,7 +918,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return false;
     }
     // Again repeats on the layer itself, also while its mask is targeted (#28136).
-    if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app, &serde_json::Value::Null) {
+    if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app, &serde_json::Value::Null, false) {
         return true;
     }
     // Again needs a selection on the Background alone, as the other entries do (#29741). A targeted path was not measured.
@@ -919,7 +933,19 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     }
     // Rotate and Flip of a targeted vector mask turn its path alone, which only Lock all refuses (`path.transform`).
     let path_alone = app.vector_mask_targeted() && photocraft_engine::channel_cmds::follows_vector_mask_target(id);
-    let locked = || lock_blocks_transform(app, &target) && (!path_alone || active.is_some_and(|l| st.doc.effective_locks(l.id).all));
+    // With its pixels targeted, these items convert a video layer to a smart object first; the fixed turns and flips do not.
+    let converts_video = target == "pixels"
+        && matches!(
+            id,
+            "edit.freeTransform"
+                | "edit.transform.scale"
+                | "edit.transform.rotate"
+                | "edit.transform.skew"
+                | "edit.transform.distort"
+                | "edit.transform.perspective"
+                | "edit.transform.warp"
+        );
+    let locked = || lock_blocks_transform(app, &target, converts_video) && (!path_alone || active.is_some_and(|l| st.doc.effective_locks(l.id).all));
     // Several layers selected: one box moves them all (#6501); with the Background among them it
     // refuses as locked when it opens (#11101). It doesn't warp, and doesn't distort while
     // editable type is among them.

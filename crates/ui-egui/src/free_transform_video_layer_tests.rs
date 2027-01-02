@@ -174,3 +174,52 @@ fn pixel_layers_and_existing_smart_objects_enter_transform_without_the_video_pro
     assert!(question(&app).is_none() && app.ui.transform.is_some());
     assert_eq!(history(&app), before);
 }
+
+/// A video layer with a selection is judged as the smart object it becomes, which moves whole.
+#[test]
+fn a_selection_does_not_change_which_locks_stop_a_video_transform() {
+    // One command for each way the menu enters the box.
+    for command in ["edit.freeTransform", "edit.transform.scale", "edit.transform.rotate", "edit.transform.skew", "edit.transform.warp"] {
+        let mut app = video_app();
+        app.run("select.rect", json!({"x": 8, "y": 4, "width": 14, "height": 12})).unwrap();
+        app.run("layer.lockLayers", json!({"position": true})).unwrap();
+        assert!(crate::enable_rules::disabled(&app, command), "{command}");
+        if command == "edit.freeTransform" {
+            assert!(crate::enable_rules::selection_menu_layer_blocks(&app, crate::state::Tool::RectMarquee, command));
+        }
+        let before = history(&app);
+        let ctx = app.ctx().clone();
+        assert!(crate::menus::invoke(&mut app, &ctx, command, json!({})).is_err(), "{command}");
+        assert!(question(&app).is_none() && app.ui.transform.is_none(), "{command}");
+        assert_eq!(history(&app), before, "{command}");
+        assert!(active_layer(&app).video.is_some(), "{command}");
+
+        let mut app = video_app();
+        app.run("select.rect", json!({"x": 8, "y": 4, "width": 14, "height": 12})).unwrap();
+        app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+        assert!(!crate::enable_rules::disabled(&app, command), "{command}");
+        if command == "edit.freeTransform" {
+            assert!(!crate::enable_rules::selection_menu_layer_blocks(&app, crate::state::Tool::RectMarquee, command));
+        }
+        invoke(&mut app, command);
+        answer(&mut app, "proceed", false);
+        assert!(matches!(active_layer(&app).content, LayerContent::Smart(_)), "{command}");
+        assert!(app.ui.transform.is_some(), "{command}: {}", app.ui.status);
+    }
+}
+
+/// A video layer linked to another layer is moved with it by one box that does not convert, so the selection context
+/// menu keeps the raster rule for it.
+#[test]
+fn a_linked_video_layer_keeps_the_raster_rule_in_the_selection_context_menu() {
+    let mut app = video_app();
+    let video = active_layer(&app).id;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": video.0, "mode": "add"})).unwrap();
+    app.run("layer.linkLayers", json!({"linked": true})).unwrap();
+    app.run("layer.select", json!({"layer": video.0})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 4, "width": 14, "height": 12})).unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    assert_eq!(active_layer(&app).id, video);
+    assert!(!crate::enable_rules::selection_menu_layer_blocks(&app, crate::state::Tool::RectMarquee, "edit.freeTransform"));
+}

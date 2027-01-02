@@ -262,10 +262,13 @@ fn lock_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
     }
     let ids = tc::box_targets(&st.doc, &tc::selection_targets(st));
     let background = tc::background_among(&st.doc, &ids).is_some();
-    if !background && !ids.iter().any(|id| tc::locked_for_transform(&st.doc, *id)) {
+    let several = st.active_layer.is_some_and(|id| ids != [id]);
+    // Only the menu's commands convert a lone video layer first, and only with its pixels targeted (`video_layer_to_convert`).
+    let converts = !several && !matches!(entry, Entry::Controls | Entry::Frame) && target["target"] == "pixels";
+    let locked = if converts { tc::locked_once_converted } else { tc::locked_for_transform };
+    if !background && !ids.iter().any(|id| locked(&st.doc, *id)) {
         return None;
     }
-    let several = st.active_layer.is_some_and(|id| ids != [id]);
     Some(match entry {
         Entry::Distorting if several => crate::canvas::CONTROLS_LOCKED,
         Entry::Scaling | Entry::Rotating if background => crate::canvas::CONTROLS_LOCKED,
@@ -605,7 +608,7 @@ fn video_layer(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
     let state = app.session.active()?;
     let layer = state.active_layer?;
     if state.doc.layer(layer)?.video.is_none()
-        || photocraft_engine::transform_cmds::locked_for_transform(&state.doc, layer)
+        || photocraft_engine::transform_cmds::locked_once_converted(&state.doc, layer)
         || crate::canvas::paint_target(app).as_str() != Some("pixels")
     {
         return None;
