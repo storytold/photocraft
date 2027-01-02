@@ -335,6 +335,17 @@ class TestTimes(unittest.TestCase):
         self.assertIn('bin\tlinux\tphotocraft-engine\t1\t1.67\n', result)
         self.assertEqual([request.full_url.rsplit('page=', 1)[1] for request in requests[1:-1]], ['1', '2', '3'])
 
+    def test_an_empty_page_before_the_job_total_rejects_the_partial_list(self):
+        shard = {'id': 9, 'name': 'gate / test 1/1 (ubuntu-24.04)', 'status': 'completed', 'conclusion': 'success'}
+        responses = [
+            {'id': 123, 'event': 'push', 'head_branch': 'main', 'status': 'completed'},
+            {'total_count': 2, 'jobs': [shard]},
+            {'total_count': 2, 'jobs': []},
+        ]
+        with patch.object(times, 'JOBS_PER_PAGE', 1), patch.object(times, 'api_get', side_effect=map(json.dumps, responses)):
+            with self.assertRaisesRegex(SystemExit, '1 of 2 jobs'):
+                times.fetch_run('test-token', ('storytold', 'photocraft'), 123)
+
     def test_a_job_without_a_conclusion_is_named(self):
         jobs = [{'name': 'gate / test 1/1 (artcraft-k8s-main)', 'conclusion': None, 'databaseId': 10}]
         _, calls = self.refresh(jobs, 'bin\tlinux-cluster\told\t1\t9.00\n', error='ended without a conclusion', force=True)
