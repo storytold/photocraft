@@ -45,8 +45,10 @@ fn the_default_box_ranks_the_face_of_the_text_inside_it_first_and_marks_favourit
     let (mut s, _) = session_with(MONO);
     s.execute("type.font.favorite", json!({"family": MONO, "on": true})).unwrap();
     let mut engine = photocraft_text::TextEngine::with_bundled_faces_only();
+    // Named to sort before the bundled families, so the expected first row lies beyond the first ten
+    // candidates: a cut to ten before ranking would lose it.
     for i in 0..10 {
-        engine.register_font_data(probe_face(&photocraft_text::fonts::INTER_REGULAR, &format!("Match Extra {i}"), &format!("MatchExtra{i}-Regular"), &[]));
+        engine.register_font_data(probe_face(&photocraft_text::fonts::INTER_REGULAR, &format!("A Match Extra {i}"), &format!("AMatchExtra{i}-Regular"), &[]));
     }
     let engine = std::sync::Mutex::new(engine);
     let before = past(&s);
