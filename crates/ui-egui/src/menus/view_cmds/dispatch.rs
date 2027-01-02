@@ -39,6 +39,7 @@ const PANEL_IDS: [&str; 31] = [
     "window.panel.toolPresets",
     "window.panel.cloneSource",
     "window.panel.glyphs",
+    "window.panel.contentCredentials",
     "window.panel.characterStyles",
     "window.panel.paragraphStyles",
     "window.panel.timeline",

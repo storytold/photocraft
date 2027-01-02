@@ -48,6 +48,13 @@ pub(crate) mod color;
 pub mod color_hud;
 pub mod color_panel_ui;
 pub mod comps_ui;
+pub(crate) mod content_credentials;
+#[cfg(test)]
+mod content_credentials_disable_tests;
+#[cfg(test)]
+mod content_credentials_menu_links_tests;
+#[cfg(test)]
+mod content_credentials_panel_tests;
 pub mod doc_props_ui;
 #[cfg(test)]
 mod histogram_menu_shortcut_tests;

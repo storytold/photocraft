@@ -307,6 +307,20 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         closing_rows_only: true,
         ..floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body)
     },
+    // Content Credentials (Beta) is in no built-in workspace: Window › Content Credentials (Beta) opens it (#31288).
+    PanelEntry {
+        rows: super::content_credentials::panel_rows,
+        states: super::content_credentials::source_states,
+        run: super::content_credentials::run_fired,
+        closing_rows_only: true,
+        ..floating(
+            super::content_credentials::PANEL,
+            || tl!("Content Credentials (Beta)").to_string(),
+            super::content_credentials::ICON,
+            [292.0, 442.0],
+            |app, ui| scrolled(app, ui, super::content_credentials::body),
+        )
+    },
     // The Timeline docks below the canvas; it lays out its own tracks.
     PanelEntry {
         rows: |_| vec![PanelRow::Command(CommandRef::from(TimelineCommand::EnableShortcutKeys))],

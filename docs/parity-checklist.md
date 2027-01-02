@@ -219,6 +219,7 @@ Live counts the desktop app's own panels, workspaces, tools and view handlers. H
 * Character Styles (`window.panel.characterStyles`): headless: no, reach: window (shows or hides a desktop panel)
 * Clone Source (`window.panel.cloneSource`): headless: no, reach: window (shows or hides a desktop panel)
 * Color (`window.panel.color`): headless: no, reach: window (shows or hides a desktop panel)
+* Content Credentials (Beta) (`window.panel.contentCredentials`): headless: no, reach: window (shows or hides a desktop panel)
 * Glyphs (`window.panel.glyphs`): headless: no, reach: window (shows or hides a desktop panel)
 * Gradients (`window.panel.gradients`): headless: no, reach: window (shows or hides a desktop panel)
 * Histogram (`window.panel.histogram`): headless: no, reach: window (shows or hides a desktop panel)
