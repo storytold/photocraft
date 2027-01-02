@@ -750,6 +750,31 @@ fn kept_psb_blocks_are_written_as_8bim_in_a_psd() {
     assert_eq!(signatures(true), vec![(*b"8B64", *b"FMsk"), (*b"8BIM", *b"Patt")], "a PSB keeps 8B64");
 }
 
+#[test]
+fn psb_signs_the_streamed_layer_block_for_its_written_length() {
+    for (depth, key) in [(SampleType::U16, *b"Lr16"), (SampleType::F32, *b"Lr32")] {
+        let mut doc = Document::new("layers", photocraft_geom::Size::new(8, 4), ColorMode::Rgb, depth);
+        let mut layer = Layer::raster("photo", doc.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        let forced = PsdExportOptions { force_psb: true, ..PsdExportOptions::default() };
+        for (file, version, signature) in [
+            (export_sized(&doc, u64::MAX).0, Version::Psd, *b"8BIM"),
+            (export_sized(&doc, 1).0, Version::Psb, *b"8B64"),
+            (document_to_psd_with(&doc, &forced).unwrap().0, Version::Psb, *b"8B64"),
+        ] {
+            let bytes = file.to_bytes().unwrap();
+            let saved = PsdFile::from_bytes(&bytes).unwrap();
+            assert_eq!(saved.header.version, version);
+            let LayerInfoPlacement::GlobalBlock { signature: sig, key: written, .. } = saved.layer_info_placement else { panic!("expected layer block") };
+            assert_eq!((sig, written), (signature, key), "{depth:?} {version:?}");
+            assert_eq!(saved.layers().len(), 1);
+            let (opened, _) = crate::psd_to_document(&saved);
+            assert_eq!(opened.layers[0].surface().unwrap().pixel(2, 1), doc.layers[0].surface().unwrap().pixel(2, 1));
+        }
+    }
+}
+
 /// A PSB writes every global block with an 8-byte length as `8B64`, the way Photoshop does:
 /// kept from a PSD source, `lnk2`, `pths` and `cinf` arrive as `8BIM`, and with that signature
 /// and the PSB's 8-byte length Photoshop 27.11 refused the whole file (#7937). Blocks with a

@@ -57,6 +57,11 @@ pub(crate) fn fit_psd_size(file: &mut PsdFile, limit: u64) -> Option<String> {
 /// Signs every global block for the version the file is written as.
 pub(crate) fn sign_global_blocks(file: &mut PsdFile) {
     let version = file.written_version();
+    // The high-depth layer list is written as a global block too, but streamed separately
+    // from the others. Its length widens even when the PSD became PSB only after encoding.
+    if let LayerInfoPlacement::GlobalBlock { signature, key, .. } = &mut file.layer_info_placement {
+        *signature = block_signature(*signature, *key, version);
+    }
     for block in &mut file.global_blocks {
         block.signature = block_signature(block.signature, block.key, version);
     }
