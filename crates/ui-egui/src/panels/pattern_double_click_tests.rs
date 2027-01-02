@@ -101,12 +101,15 @@ fn the_window_commands_open_the_patterns_and_gradients_panels() -> Result<(), St
     for (panel, preset) in [("gradients", "Black, White"), ("patterns", PATTERN)] {
         assert!(h.query_by_label(preset).is_none(), "{panel} is closed at first");
         crate::menus::invoke(h.state_mut(), &ctx, &format!("window.panel.{panel}"), json!({"show": true}))?;
-        crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": panel}))?;
         h.run_steps(6);
         assert!(h.query_by_label(preset).is_some(), "{panel} shows its presets");
+        crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": panel}))?;
+        h.run_steps(6);
+        click(&mut h, preset, 2);
+        assert_eq!(rename_field(&h).as_deref(), Some(preset), "{panel}, floating");
+        h.key_press(Key::Escape);
+        h.run_steps(20);
     }
-    click(&mut h, PATTERN, 2);
-    assert_eq!(rename_field(&h).as_deref(), Some(PATTERN));
     Ok(())
 }
 

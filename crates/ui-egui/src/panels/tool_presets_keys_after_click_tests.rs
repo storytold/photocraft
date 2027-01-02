@@ -5,9 +5,10 @@ use craft::behavior::kurbo::Point;
 use craft::ui::canvas::ToolHost;
 use craft::ui::patterns::presets::PresetBrowser;
 use craft::ui::runtime::focus;
+use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
@@ -95,7 +96,7 @@ fn history(h: &H) -> usize {
     h.state().session.active().unwrap().history.past_len()
 }
 
-/// No preset is selected, so the next click on a row selects one, as in a new window.
+/// No preset is selected, so the next click on a row selects one. What the last one set stays.
 fn forget_preset(h: &mut H) {
     h.state_mut().ui.presets_ui.selected.remove(TOOL_PRESETS.id);
     h.run_steps(2);
@@ -197,7 +198,7 @@ fn space_after_a_closed_row_menu_changes_no_option() {
 #[test]
 fn a_list_reached_with_tab_still_works_by_keyboard() {
     let mut h = window();
-    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Current Tool Only").focus();
+    h.get_by_role_and_label(Role::CheckBox, "Current Tool Only").focus();
     h.run_steps(2);
     let check_box = focus::focused_rec(&h.ctx).expect("the check box takes the focus").stop.id;
     click_row(&mut h, BRUSH_ROW);
@@ -217,25 +218,35 @@ fn a_list_reached_with_tab_still_works_by_keyboard() {
     assert!((opacity(&h) - 0.5).abs() < 1e-3, "Space applies the focused preset: {}", opacity(&h));
 }
 
-/// The keys of the row's rename stay in its field and reach neither the document nor the tools.
+/// The text of the focused text field: the rename, once one is open.
+fn rename_field(h: &H) -> Option<String> {
+    h.query_all_by_role(Role::TextInput).find(|node| node.accesskit_node().is_focused()).and_then(|node| node.accesskit_node().value())
+}
+
+/// The keys of the row's rename stay in its field: V chooses no Move tool, Escape and Enter leave the live crop alone.
 #[test]
 fn the_keys_of_a_rename_do_not_reach_the_canvas() {
     let mut h = window();
+    draw_crop(&mut h);
     let steps = history(&h);
     for (k, renamed) in [(Key::Escape, false), (Key::Enter, true)] {
-        let at = row(&h, BRUSH_ROW).center();
+        let at = row(&h, CROP_ROW).center();
         h.event(Event::PointerMoved(at));
         h.step();
         for pressed in [true, false, true, false] {
             button(&mut h, at, PointerButton::Primary, pressed);
         }
         h.run_steps(6);
-        h.event(Event::Text("Night".into()));
-        h.run_steps(2);
+        assert_eq!(rename_field(&h).as_deref(), Some(CROP_ROW), "the rename is open before {k:?}");
+        h.event(Event::Key { key: Key::V, physical_key: Some(Key::V), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        h.event(Event::Text("V".into()));
+        key(&mut h, Key::V, false);
+        assert_eq!(rename_field(&h).as_deref(), Some("V"), "the letter is typed");
         press(&mut h, k);
-        let names = &h.state().session.presets().tool_presets;
-        assert_eq!(names.iter().any(|preset| preset.name == "Night"), renamed, "{k:?}");
-        assert_eq!((h.state().ui.tool, history(&h)), (Tool::Brush, steps), "{k:?} changes no tool and no document");
+        assert_eq!(rename_field(&h), None, "{k:?} closes the rename");
+        assert_eq!(h.state().session.presets().tool_presets.iter().any(|preset| preset.name == "V"), renamed, "{k:?}");
+        assert!(crate::crop_ui::pending(h.state()), "{k:?} leaves the crop live");
+        assert_eq!((h.state().ui.tool, history(&h)), (Tool::Crop, steps), "{k:?} changes no tool and no document");
         h.run_steps(PAST_DOUBLE_CLICK);
     }
 }
