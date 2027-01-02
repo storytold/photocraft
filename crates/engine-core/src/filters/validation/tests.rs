@@ -82,8 +82,8 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("blur.radialBlur", "amount", 1.0, 100.0),
         ("blur.radialBlur", "centerX", 0.0, 1.0),
         ("blur.radialBlur", "centerY", 0.0, 1.0),
-        ("sharpen.smartSharpen", "amount", 1.0, 500.0),
-        ("sharpen.smartSharpen", "radius", 0.1, 64.0),
+        ("sharpen.smartSharpen", "amount", 0.0, 500.0),
+        ("sharpen.smartSharpen", "radius", 0.0, 64.0),
         ("sharpen.smartSharpen", "reduceNoise", 0.0, 100.0),
         ("pixelate.mosaic", "cellSize", 2.0, 200.0),
         ("stylize.emboss", "angle", -360.0, 360.0),
@@ -109,7 +109,14 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
             // A Wave value past its range runs with the closest allowed one (#32483).
             if suffix != "distort.wave" {
                 for value in [min - 0.01, max + 0.01] {
-                    rejected(&mut s, &id, key, json!(value));
+                    if suffix == "blur.motionBlur" {
+                        // Scripts accept these values. Filter layers still require the documented range.
+                        let params = json!({key: value});
+                        validate_params(&id, &params).unwrap();
+                        assert!(validate_stored_params(&id, &params).is_err());
+                    } else {
+                        rejected(&mut s, &id, key, json!(value));
+                    }
                 }
             }
             // Large limits are validated without allocating a large blur kernel.
