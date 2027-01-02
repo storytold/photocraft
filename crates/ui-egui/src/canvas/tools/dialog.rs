@@ -128,7 +128,12 @@ impl CanvasTool for DialogTool<'_> {
                 DialogPick::TonePicker(_) => (canvas_input::pick_tone(app, at), !follows),
                 // One click, one Temperature and Tint edit (#18838).
                 DialogPick::WhiteBalance => (crate::layer_picker::sample_at(app, at[0], at[1]), true),
-                DialogPick::CurvesPoint => (canvas_input::add_curve_point(app, at, mods.shift), true),
+                DialogPick::CurvesPoint => {
+                    // A cancelled gesture can leave a preview point selected; never let the next
+                    // press move that stale point if this sample is rejected.
+                    canvas_input::release(app, pick);
+                    (canvas_input::add_curve_point(app, at, mods.shift), !follows)
+                }
                 DialogPick::Color => (sampled_pasteboard || canvas_input::pick_color(app, at), !follows),
                 DialogPick::ParamDropper => (canvas_input::pick_dropper(app, at, mods), !follows),
                 // Stroke Path and Stroke Subpath pick on the release of a click: a drag that starts on the picture keeps
@@ -187,6 +192,9 @@ impl CanvasTool for DialogTool<'_> {
             DialogPick::GradientDrag => {
                 canvas_input::drag_gradient(app, start, total);
             }
+            DialogPick::CurvesPoint => {
+                canvas_input::drag_curve_point(app, total);
+            }
             DialogPick::SatinDrag => {
                 canvas_input::drag_satin(app, false, total);
             }
@@ -235,6 +243,9 @@ impl CanvasTool for DialogTool<'_> {
             if let Some(drag) = state.phase.take() {
                 pattern_fill_ui::release(app, drag, at);
             }
+            if let (DialogPick::CurvesPoint, Some(start)) = (pick, press) {
+                canvas_input::drag_curve_point(app, [at[0] - start[0], at[1] - start[1]]);
+            }
             if pick == DialogPick::MatchFontBox {
                 match_font_ui::release(app, at);
             }
@@ -247,6 +258,9 @@ impl CanvasTool for DialogTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         if self.pick == DialogPick::MatchFontBox {
             self.scope.with_app(match_font_ui::cancel_drag);
+        }
+        if self.state.pick == Some(DialogPick::CurvesPoint) {
+            self.scope.with_app(|app| canvas_input::release(app, DialogPick::CurvesPoint));
         }
         *self.state = DialogTools::default();
     }
@@ -266,6 +280,7 @@ impl CanvasTool for DialogTool<'_> {
                     | DialogPick::ShadowDrag
                     | DialogPick::SatinDrag
                     | DialogPick::GradientDrag
+                    | DialogPick::CurvesPoint
                     | DialogPick::MatchFontBox
                     | DialogPick::PatternOverlayDrag
             )
