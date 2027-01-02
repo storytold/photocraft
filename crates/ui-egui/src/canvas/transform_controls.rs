@@ -27,7 +27,12 @@ pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
         }
         let Some(layer) = st.doc.layer(id) else { continue };
         let bounds = match layer.surface() {
-            Some(surface) => photocraft_compose::with_effect_outline(layer, photocraft_compose::bounds::painted_bounds(surface)),
+            Some(surface) => {
+                let painted = photocraft_compose::bounds::painted_bounds(surface);
+                // The outline's control bounds (handles of curves included) stand in only where no
+                // pixel is visible, e.g. a clear fill whose effects still follow the path.
+                if painted.is_empty() { photocraft_compose::with_effect_outline(layer, painted) } else { painted }
+            }
             None if layer.visible => photocraft_compose::painted_layer_bounds(layer, st.doc.bounds()),
             None => continue,
         };

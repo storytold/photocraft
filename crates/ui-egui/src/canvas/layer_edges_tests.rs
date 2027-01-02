@@ -174,6 +174,51 @@ fn layer_edges_follow_the_effect_outline_of_a_directly_selected_clear_shape() {
 }
 
 #[test]
+fn layer_edges_of_a_curved_shape_with_an_effect_fit_its_pixels_not_its_handles() {
+    use photocraft_color::blend::BlendMode;
+    use photocraft_color::{Color, PixelFormat};
+    use photocraft_doc::vector::{Knot, Path, ShapeLayer, Subpath};
+    use photocraft_doc::{Effect, Fill, FxCommon, FxPaint, Layer, StrokeFx, StrokePosition};
+    use photocraft_geom::Point;
+    use photocraft_raster::Surface;
+
+    let mut app = app(8);
+    let ctx = context(1.0);
+    let painted = DRect::new(60, 70, 140, 130);
+    let mut cache = Surface::new(PixelFormat::RGBA8);
+    cache.fill_rect(painted, &[1.0, 0.0, 0.0, 1.0]);
+    // Every knot's handles stick out far past the drawn curve, as a Pen tool path's can.
+    let knot = |x: f64, y: f64, dx: f64, dy: f64| Knot::smooth(Point::new(x, y), Point::new(x - dx, y - dy), Point::new(x + dx, y + dy));
+    let mut shape = Layer::new(
+        "Curved Shape",
+        LayerContent::Shape(ShapeLayer {
+            path: Path::new(vec![Subpath {
+                closed: true,
+                knots: vec![knot(60.0, 70.0, 40.0, 40.0), knot(140.0, 70.0, 40.0, -40.0), knot(140.0, 130.0, -40.0, -40.0), knot(60.0, 130.0, -40.0, 40.0)],
+                ..Default::default()
+            }]),
+            fill: Some(Fill::Solid(Color::rgb(1.0, 0.0, 0.0))),
+            cache: Some(cache),
+            ..Default::default()
+        }),
+    );
+    shape.effects.items = vec![Effect::Stroke(StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        size: 4.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+        overprint: false,
+        fill: Default::default(),
+    })];
+    assert!(!photocraft_compose::bounds::painted_bounds(shape.surface().unwrap()).is_empty());
+    let id = shape.id;
+    std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).layers.push(shape);
+
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    assert_edges(&mut app, &ctx, 0, true, painted);
+}
+
+#[test]
 fn layer_edges_preserve_group_frame_stroke_shape_effects_and_shapeless_children() {
     use photocraft_color::blend::BlendMode;
     use photocraft_color::{Color, PixelFormat};
