@@ -183,8 +183,17 @@ pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         let previous_tool = app.ui.tool;
         let key = session_key(app);
         begin_edit(app, ctx, id, &key)?;
-        app.ui.text_edit =
-            Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: false, mask: false, mask_start_mode: None });
+        app.ui.text_edit = Some(TextEdit {
+            layer: id.0,
+            document: active_doc_id(app),
+            caret: n,
+            anchor: 0,
+            session: key,
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            vertical_mask: false,
+        });
         app.ui.text_edit_return_tool = (previous_tool != tool).then_some(previous_tool);
     } else {
         // The editor drops a composition when the selection moves from outside.
@@ -215,8 +224,17 @@ pub fn edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64) -> 
         return false;
     }
     let off = offset_at(app, id, x, y);
-    app.ui.text_edit =
-        Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: off, anchor: off, session: key, created: false, mask: false, mask_start_mode: None });
+    app.ui.text_edit = Some(TextEdit {
+        layer: id.0,
+        document: active_doc_id(app),
+        caret: off,
+        anchor: off,
+        session: key,
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     let vertical = is_vertical(app, id);
     if !previous_tool.is_type() {
         app.ui.text_edit_return_tool = Some(previous_tool);
@@ -839,11 +857,22 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         // (#12508): ⇧ at the click adds them, ⌥ at the start of a drag subtracts them, anything else
         // replaces, as in the reference application (#12073). Modifiers held only at this commit have
         // no say (#12073), and the working layer goes, all in the session's one history step.
+        // #29460: the History state names the tool that started the mask. The edit keeps that tool
+        // from `create_layer`, so the name follows it and not the current tool (which may already be
+        // another one), the text's orientation (which may have been toggled while editing) or the
+        // session's History states (a small History States limit drops them as it records).
+        let vertical_mask_tool = ed.vertical_mask;
         // No text: nothing changes.
         if !text.trim().is_empty()
             && let Err(e) = app.run(
                 "type.createSelection",
-                json!({"layer": ed.layer, "removeLayer": true, "operation": mask_operation(ed.mask_start_mode), "coalesce": ed.session}),
+                json!({
+                    "layer": ed.layer,
+                    "removeLayer": true,
+                    "operation": mask_operation(ed.mask_start_mode),
+                    "coalesce": ed.session,
+                    "tool": if vertical_mask_tool { "verticalTypeMask" } else { "horizontalTypeMask" },
+                }),
             )
         {
             app.ui.status = e;
@@ -982,8 +1011,9 @@ fn recorded_in(st: &photocraft_engine::DocState, ed: &TextEdit) -> bool {
 /// #13097: how many of the newest History states of `st` a Type Mask being typed holds: the state
 /// that made its hidden working layer, every later state of the session (its ⇧⌘ character toggles,
 /// #12089) and the current one. The reference application lists none of them while the mask is
-/// typed; its commit is the one "Type Mask Tool" state, and a cancel leaves nothing. These are the
-/// states [`undo_session`] takes back on a cancel. Anything else: 0.
+/// typed; its commit is the one state named after the mask's tool ("Type Mask Tool" or "Vertical Type
+/// Mask Tool"), and a cancel leaves nothing. These are the states [`undo_session`] takes back on a
+/// cancel. Anything else: 0.
 pub(crate) fn typing_mask_rows(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> usize {
     let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return 0 };
     let layer = LayerId(ed.layer);
@@ -1080,7 +1110,7 @@ pub(crate) fn tell_edited_layer(app: &mut PhotocraftApp) {
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
 /// themselves, keep it open; ending it first would spend one of their steps. So do the commands
 /// that leave the document alone (queries, the tool colours), Save Default Type Styles and a Load of
-/// them that replaces nothing, which record no step (#27923, #28285). A mask with text keeps today's behaviour. The command also learns
+/// them that replaces nothing, which record no step (#27923, #28285), and `prefs.set` of Search preferences only. A mask with text keeps today's behaviour. The command also learns
 /// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
     tell_edited_layer(app);
@@ -1088,7 +1118,12 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || keeps_edit_open(app, id, params) {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str()))
+        || steps_history(id)
+        || leaves_document(id)
+        || keeps_edit_open(app, id, params)
+        || sets_only_search_prefs(id, params)
+    {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -1096,6 +1131,20 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     if empty {
         commit_ending(app, false);
     }
+}
+
+/// `prefs.set` that sets only Search preferences (`search.*`, the switches on the Search panel's Preferences page): it
+/// records no step and leaves the document alone, so an empty mask stays open through it. Any other path, or a mix of
+/// paths, ends the mask like any other command.
+fn sets_only_search_prefs(id: &str, params: &serde_json::Value) -> bool {
+    if id != "prefs.set" {
+        return false;
+    }
+    let search = |path: &str| path.starts_with("search.");
+    if let Some(path) = params.get("path").and_then(serde_json::Value::as_str) {
+        return params.get("values").is_none() && search(path);
+    }
+    params.get("values").and_then(serde_json::Value::as_object).is_some_and(|values| !values.is_empty() && values.keys().all(|path| search(path)))
 }
 
 /// Tells the session which layer of the active document is the open Type Mask's working layer.

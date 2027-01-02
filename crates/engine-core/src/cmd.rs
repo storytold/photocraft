@@ -34,14 +34,19 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+pub mod asset_library_cmds;
 #[cfg(test)]
 mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 #[cfg(test)]
 mod auto_color_enabled_tests;
+#[cfg(test)]
+mod auto_color_midtones_tests;
 pub mod automate_cmds;
 pub mod background_cmds;
 pub mod before_image_cmds;
+#[cfg(test)]
+mod bitmap_to_gray_ratio_tests;
 #[cfg(test)]
 mod black_white_refusals_tests;
 #[cfg(test)]
@@ -50,6 +55,8 @@ pub mod brush_preset_cmds;
 pub mod channel_cmds;
 #[cfg(test)]
 mod channel_mixer_refusals_tests;
+#[cfg(test)]
+mod clip_refused_tests;
 pub mod color_cmds;
 #[cfg(test)]
 mod color_lookup_refusals_tests;
@@ -63,6 +70,10 @@ mod count_history_names_tests;
 mod count_record_label_tests;
 #[cfg(test)]
 mod count_resize_tests;
+#[cfg(test)]
+mod create_layer_bevel_tests;
+#[cfg(test)]
+mod curves_layer_lab_params_tests;
 pub mod cutout_cmds;
 pub mod distort_cmds;
 pub mod document_preset_cmds;
@@ -80,7 +91,11 @@ mod fill_path_empty_tests;
 #[cfg(test)]
 mod fill_path_several_layers_tests;
 #[cfg(test)]
+mod flame_arrangement_tests;
+#[cfg(test)]
 mod flame_history_tests;
+#[cfg(test)]
+mod flame_path_length_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;
@@ -114,6 +129,9 @@ mod hue_saturation_enabled_tests;
 #[cfg(test)]
 mod hue_saturation_layer_enabled_tests;
 pub mod image_cmds;
+pub mod layer_cleanup;
+#[cfg(test)]
+mod layer_cleanup_delete_tests;
 pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_artboard_canvas_tests;
@@ -164,7 +182,11 @@ mod mask_view_backslash_from_gray_tests;
 pub mod mask_view_cmds;
 pub mod migrate_cmds;
 pub mod mode_cmds;
+#[cfg(test)]
+mod mode_indexed_preserve_exact_tests;
 pub mod multichannel_cmds;
+#[cfg(test)]
+mod new_document_gray_fill_tests;
 #[cfg(test)]
 mod new_document_history_name_tests;
 #[cfg(test)]
@@ -184,10 +206,14 @@ pub mod photo_cmds;
 #[cfg(test)]
 mod picture_frame_history_tests;
 #[cfg(test)]
+mod picture_frame_ranges_tests;
+#[cfg(test)]
 mod picture_frame_small_area_tests;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
+#[cfg(test)]
+mod rasterize_fill_content_shape_tests;
 #[cfg(test)]
 mod remove_background_locked_layer_tests;
 #[cfg(test)]
@@ -352,6 +378,12 @@ mod parse_hex_tests {
 
 #[cfg(test)]
 mod color_balance_identity_tests;
+
+#[cfg(test)]
+mod fill_path_mask_tests;
+
+#[cfg(test)]
+mod fill_path_locked_transparency_tests;
 
 #[cfg(test)]
 mod fill_path_preserve_tests;

@@ -298,6 +298,7 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
             Mapped::Steps(mut s) => {
                 super::steps_gallery::remember_event(item, &mut s);
                 super::steps_stack::remember_item(item, &mut s);
+                super::steps_work_path::remember_item(item, &mut s);
                 super::steps_video::remember(item, &mut s);
                 (s, item.enabled)
             }
@@ -439,6 +440,9 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
     {
         return Some(AtnItem { event, dictionary: name, descriptor: Some(descriptor), ..Default::default() });
     }
+    if let Some((event, dictionary)) = super::steps_work_path::exported_event(id, &params) {
+        return Some(AtnItem { event, dictionary, descriptor: Some(descriptor), ..Default::default() });
+    }
     let event = if id == "path.set" || e.code.is_empty() { AtnEvent::name(e.name) } else { AtnEvent::Code(e.code.as_bytes().try_into().ok()?) };
     let omit_descriptor = super::steps_stack::without_descriptor(id, &params) || super::steps_video::omitted(id, &params);
     let descriptor = (!omit_descriptor).then_some(descriptor);
@@ -456,7 +460,7 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
 /// comes back as `None`, to refuse or skip the source step. `"selectedNonBackground"` (the
 /// opacity keys with several layers selected) writes the Set of the target layers, the step
 /// Photoshop records for that keystroke and applies to every selected layer.
-fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
+pub(super) fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
     if id == "layer.setProps" {
         match params.get("layers") {
             Some(Value::Array(ids)) => return layer_set_items(ids, params, set),
@@ -470,6 +474,12 @@ fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
             Some(v) if !v.is_null() => return None,
             _ => {}
         }
+    }
+    if super::steps_doc::bits32_flatten_first(id, params) {
+        // The conversion alone replays as the merge, so the flatten it asked for is its own event before it.
+        let mut depth = params.clone();
+        depth.as_object_mut()?.remove("flatten");
+        return Some(vec![export_item("layer.flattenImage", &json!({}), set)?, export_item(id, &depth, set)?]);
     }
     let item = export_item(id, params, set)?;
     if id != "layer.setProps" {
@@ -620,8 +630,19 @@ pub fn export(
                     // A known adapter refusing these parameters means it cannot express the step
                     // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
                     // library event as a portable representation.
-                    // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317).
-                    if has_photoshop_adapter(id) && !super::steps_flame::refused_stays_native(id) {
+                    // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317),
+                    // and so does a Lens Blur step its event can't express (#30728).
+                    // So do Save Selection and New Channel steps the Photoshop events can't hold (a custom
+                    // overlay, another document, a channel by index, `fill`), and channel steps with parameters the
+                    // standard ATN form has no key for (#31193, #32131, e.g. spot conversion): they saved as that
+                    // event before they were mapped.
+                    if has_photoshop_adapter(id)
+                        && !super::steps_flame::refused_stays_native(id)
+                        && !super::steps_lens_blur::refused_stays_native(id)
+                        && !super::steps_work_path::refused_stays_native(id, params)
+                        && !matches!(id.as_str(), "select.saveSelection" | "channel.new")
+                        && !super::steps_channels::refused_stays_native(id)
+                    {
                         let step_name = match params.get("layer") {
                             Some(Value::Number(n)) => format!("`{id}` with numeric layer {n}"),
                             _ => format!("`{id}`"),

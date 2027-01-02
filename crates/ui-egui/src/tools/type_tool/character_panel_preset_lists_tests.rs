@@ -36,6 +36,7 @@ fn editing(app: &mut PhotocraftApp, id: LayerId, caret: usize, anchor: usize) {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
 }
 
