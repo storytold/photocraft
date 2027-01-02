@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::{Alert, DialogId, HostedAlert, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
@@ -25,6 +25,7 @@ use craft::ui::text::NumberField;
 use craft::ui::value_drag::SliderScale;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::ColorSettings;
+use photocraft_engine::installed_profiles::InstalledProfile;
 
 use serde_json::{Map, Value, json};
 
@@ -33,6 +34,8 @@ use crate::PhotocraftApp;
 pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) mod emboss_angle;
+#[path = "match_color_dialog.rs"]
+mod match_color_dialog;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
 pub(crate) mod warp_text_styles;
@@ -144,6 +147,7 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         }
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
+        ("filter.noise.addNoise", "amount") => SliderScale::Linear,
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
         // The measured 1 and 2.5 px marks sit near 17% and 28% of the track (#32033).
         ("filter.sharpen.smartSharpen", "radius") => SliderScale::Power(2.5),
@@ -178,7 +182,7 @@ const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 const FEATHER_RADIUS_DECIMALS: usize = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
-const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
+const SHADOWS_HIGHLIGHTS: &str = super::shadows_highlights_dialog::COMMAND;
 /// The decimals and arrow step of Shadows/Highlights' Black Clip and White Clip, in percent.
 const SHADOWS_HIGHLIGHTS_CLIP_DECIMALS: u32 = 3;
 const SHADOWS_HIGHLIGHTS_CLIP_STEP: f64 = 0.001;
@@ -229,9 +233,11 @@ fn range_unit(command: &str, p: Param) -> Param {
         p.unit(UnitKind::Pixels).refuse_typed_decimal()
     } else if command == "filter.blur.surfaceBlur" && p.key == "threshold" {
         p.unit_label(Label::from(tl!("levels"))).refuse_typed_decimal()
-    } else if command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical") {
-        // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
-        // document pixels, so a proxy preview still divides them.
+    } else if (command == "filter.distort.displace" && matches!(p.key.as_str(), "horizontal" | "vertical"))
+        || (command == "filter.distort.wave" && matches!(p.key.as_str(), "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax"))
+    {
+        // Percentages of the map's shift (Displace) and Wave's wavelengths/amplitudes stay in `is_pixel_param` so proxy
+        // previews still divide them, while their fields and range alerts show bare whole numbers (#29513, #32445).
         p.decimals(0)
     } else if command == rows::SHAPE_BLUR && p.key == "radius" {
         p.unit(UnitKind::Pixels).refuse_typed_decimal()
@@ -563,6 +569,13 @@ pub fn has_dialog(command: &str) -> bool {
         && photocraft_engine::commands::find(command).is_some_and(|c| !Param::parse_list(c.params).is_empty())
 }
 
+/// Draws the seed that the preview and OK of a gallery filter with a random pattern share (#28820, #28862).
+fn draw_gallery_seed(command: &str, fields: &mut DialogFields) {
+    if photocraft_engine::gallery_cmds::draws_new_pattern(command) {
+        fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
+    }
+}
+
 /// Whether a result of the dialog `key` is this family's: any engine command is run with the
 /// dialog's values. The family is listed after every family with its own handler.
 pub(crate) fn owns(key: &str) -> bool {
@@ -618,15 +631,17 @@ const REMOVE_FAUX_BOLD: &str = "removeFauxBold";
 
 const PATTERN_FILL_CREATE: &str = photocraft_engine::pattern_fill_cmds::CREATE;
 
-/// The layer properties `layer.newFillLayer.pattern` takes besides the pattern's placement.
-const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opacity", "clipped"];
+/// The layer properties that the fill step editor must preserve.
+const FILL_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opacity", "clipped"];
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
-/// step hides the recorded descriptor it is saved back from. A Pattern Fill step keeps the layer properties it recorded.
-/// A Warp Text step that removed Faux Bold holds it in the editor's own fields, [`open_recorded_warp_text`].
+/// step hides the recorded descriptor it is saved back from, and a seed the Arrangement row can't show (see
+/// [`flame_seed_as_arrangement`]); a seed that row shows is not kept, so an edited Arrangement applies, and a kept seed
+/// gives way to an edited Arrangement too ([`add_hidden_values`]). A Pattern Fill step keeps the layer properties it
+/// recorded. A Warp Text step that removed Faux Bold holds it in the editor's own fields, [`open_recorded_warp_text`].
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -638,16 +653,84 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
         "layer.new.artboardFromLayers" => &["background", "color"],
         "layer.frame.convert" => &["layer"],
         "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
-        PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,
+        PATTERN_FILL_CREATE | "layer.newFillLayer.solidColor" => &FILL_LAYER_PROPERTIES,
         _ => &[],
     };
-    hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
+    let mut kept: Map<String, Value> = hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
+    if command == FLAME
+        && let Some(seed) = recorded.get("seed").filter(|seed| !seed.is_null())
+        && flame_recorded_arrangement(recorded).is_none()
+    {
+        // The command runs a step that names a seed on that seed, so it is kept only when the row can't stand for it.
+        kept.insert("seed".into(), seed.clone());
+        kept.insert(FLAME_OPENED_ARRANGEMENT.into(), json!(flame_opened_arrangement(recorded)));
+    }
+    kept
 }
 
-/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
+pub(crate) const FLAME: &str = "filter.render.flame";
+
+/// The key under which [`hidden_values`] notes the Arrangement a recorded Flame step's editor opened on, beside the
+/// seed it keeps. [`add_hidden_values`] reads it and never adds it to an answer.
+const FLAME_OPENED_ARRANGEMENT: &str = "openedArrangement";
+
+/// The Arrangement a recorded Flame step names that the row can show: its value rounded, from 1 to 100.
+fn flame_named_arrangement(recorded: &Value) -> Option<f64> {
+    recorded.get("arrangement").and_then(Value::as_f64).map(f64::round).filter(|n| (1.0..=100.0).contains(n))
+}
+
+/// The Arrangement a recorded Flame step's editor opens on: the one the step names ([`flame_named_arrangement`]), else
+/// the row's default of 1, which [`open_flame_seed_as_arrangement`] sets for a step that keeps a seed.
+fn flame_opened_arrangement(recorded: &Value) -> f64 {
+    flame_named_arrangement(recorded).unwrap_or(1.0)
+}
+
+/// The Arrangement row's value for a recorded Flame step's `seed`: the seed plus one, for a whole seed from 0 to 99.
+/// `None` for any other seed, which the row can't show.
+fn flame_seed_as_arrangement(seed: &Value) -> Option<u32> {
+    let n = seed.as_f64().filter(|n| n.fract() == 0.0 && (0.0..100.0).contains(n))?;
+    Some(n as u32 + 1)
+}
+
+/// The Arrangement a recorded Flame step opens with in place of its seed: `None` when the step names an arrangement
+/// itself, has no seed, or has one the row can't show.
+pub(crate) fn flame_recorded_arrangement(recorded: &Value) -> Option<u32> {
+    let object = recorded.as_object().filter(|object| !object.contains_key("arrangement"))?;
+    flame_seed_as_arrangement(object.get("seed")?)
+}
+
+/// Turn a recorded Flame step's seed into the Arrangement the dialog shows, so opening the step and confirming it
+/// unchanged keeps the picture it drew (#30279). A step that keeps its seed because the row can't show it, and names no
+/// Arrangement the row accepts, opens on Arrangement 1 rather than on the one the dialog remembers, so the opened
+/// Arrangement is the one [`hidden_values`] records and an unchanged confirmation keeps the seed.
+pub(crate) fn open_flame_seed_as_arrangement(command: &str, values: &mut Value) {
+    if command != FLAME {
+        return;
+    }
+    if let Some(arrangement) = flame_recorded_arrangement(values) {
+        if let Some(object) = values.as_object_mut() {
+            object.remove("seed");
+            object.insert("arrangement".into(), json!(arrangement));
+        }
+    } else if values.get("seed").is_some_and(|seed| !seed.is_null())
+        && flame_named_arrangement(values).is_none()
+        && let Some(object) = values.as_object_mut()
+    {
+        object.insert("arrangement".into(), json!(1));
+    }
+}
+
+/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key. A Flame step's
+/// hidden seed is added only while the answer's Arrangement is the one the editor opened on: the command draws a step
+/// that names a seed from that seed, so an Arrangement the user changed replaces the seed instead of being ignored.
 pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
     if let Some(object) = params.as_object_mut() {
+        let answered = object.get("arrangement").and_then(Value::as_f64).map_or(1.0, f64::round);
+        let edited = hidden.get(FLAME_OPENED_ARRANGEMENT).and_then(Value::as_f64).is_some_and(|opened| opened != answered);
         for (key, value) in hidden {
+            if key == FLAME_OPENED_ARRANGEMENT || (edited && key == "seed") {
+                continue;
+            }
             object.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
@@ -748,6 +831,7 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     }
     // Extrude draws with a size of 2 to 255 and a depth of 1 to 255 whatever a script passed: the dialog remembers what ran.
     let mut passed = passed.clone();
+    photocraft_engine::render_cmds::current_flame_values(command, &mut passed);
     if command == "filter.stylize.extrude"
         && let Some(photocraft_algo::FilterParams::Extrude { size, depth, .. }) =
             photocraft_engine::filters::params_for(command, &Value::Object(passed.clone()))
@@ -774,6 +858,9 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             // image (#30718). The dialog drops a remembered number its row does not accept, so the run's own limit is stored.
             ParamKind::Range { min, max, .. } if min <= max => v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(n.clamp(*min, *max))),
             ParamKind::Range { .. } => None,
+            ParamKind::Custom(_) if command == "filter.distort.zigZag" => {
+                zigzag_bounds(&param.key).and_then(|(min, max)| v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(zigzag_whole(n, min, max))))
+            }
             ParamKind::Choice { .. } | ParamKind::Radio { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
             _ => None,
         };
@@ -789,6 +876,50 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     }
     if changed {
         set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(fields));
+    }
+}
+
+const REDUCE_NOISE: &str = "filter.noise.reduceNoise";
+const COLOR_NOISE: &str = "reduceColorNoise";
+
+/// Whether `command`'s dialog shows its colour amount disabled for the open document: Reduce Noise on a Grayscale one.
+fn color_noise_disabled(app: &PhotocraftApp, command: &str) -> bool {
+    command == REDUCE_NOISE && app.session.active().is_some_and(|s| s.doc.mode == photocraft_doc::ColorMode::Grayscale)
+}
+
+/// `value` as the Reduce Color Noise amount the engine's own row takes, `None` when it is not a valid one.
+fn color_noise_amount(value: &Value) -> Option<FieldValue> {
+    let spec = photocraft_engine::commands::find(REDUCE_NOISE)?;
+    field_for(&Param::parse_list(spec.params).into_iter().find(|p| p.key == COLOR_NOISE)?, value)
+}
+
+/// The Reduce Color Noise amount the engine's row opens with.
+fn default_color_noise() -> Option<FieldValue> {
+    let spec = photocraft_engine::commands::find(REDUCE_NOISE)?;
+    Param::parse_list(spec.params).into_iter().find(|p| p.key == COLOR_NOISE)?.kind.default_value()
+}
+
+/// The valid Reduce Color Noise amount the last confirmed dialog saved. The Grayscale row is a custom one, which the
+/// framework neither opens with a saved value nor saves, so the ordinary dialog opens its field with this one: the
+/// run OK sends, Last Filter reuses and Reset keeps is the colour document's amount, not the schema default.
+fn remembered_color_noise(app: &PhotocraftApp) -> Option<FieldValue> {
+    let key = SaveKey::named(super::params::memory_scope(REDUCE_NOISE));
+    let saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key)?;
+    color_noise_amount(&json!(saved.number(COLOR_NOISE)?))
+}
+
+/// A recorded Reduce Noise step's own Reduce Color Noise amount goes into its editor's disabled Grayscale row, which
+/// refuses values set from outside, so the editor's answer (Record Again, a paused playback), also after Reset, runs as
+/// the step does. A negative amount, which the engine runs as zero, goes in as zero; for a step without an amount the
+/// engine takes, the row holds the default.
+pub(crate) fn seed_recorded_color_noise(app: &mut PhotocraftApp, dialog: DialogId, command: &str, values: &Value) {
+    if !color_noise_disabled(app, command) {
+        return;
+    }
+    let recorded = values.get(COLOR_NOISE).and_then(Value::as_f64).and_then(|amount| color_noise_amount(&json!(amount.max(0.0))));
+    let own = recorded.or_else(default_color_noise);
+    if let (Some(amount), Some(form)) = (own, app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)) {
+        form.set_field(COLOR_NOISE, amount);
     }
 }
 
@@ -808,6 +939,33 @@ fn frame_from_layers_row(command: &str, p: Param) -> Param {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn reduce_color_noise_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
+        if color_noise_disabled(app, command)
+            && p.key == COLOR_NOISE
+            && let ParamKind::Range { min, max, default, .. } = p.kind
+        {
+            use craft::ui::contract::Props as _;
+            use craft::ui::form::{SliderField, SliderFieldLayout};
+
+            // This disabled custom row is blank. The framework saves no custom row, so the dialog opens with the last
+            // confirmed amount in its field ([`remembered_color_noise`]) and OK keeps it saved ([`finish`]).
+            let label = p.label;
+            return Param::custom(p.key, label.clone(), move |ui, fields, _| {
+                let value = fields.number(COLOR_NOISE).unwrap_or(default);
+                SliderField::new(label.clone(), Bind::given(value), min..=max)
+                    .layout(SliderFieldLayout::Inline)
+                    .enabled(false)
+                    .blank_when_disabled()
+                    .show(ui)
+                    .edit
+                    .response
+            })
+            .opens_with(default)
+            .disabled();
+        }
+        p
+    }
+
     fn reduce_noise_tooltip(command: &str, p: Param) -> Param {
         match (command, p.key.as_str()) {
             ("filter.noise.reduceNoise", "strength") => p.tooltip(tl!("Increase Strength to smooth grain. Higher values can soften fine details.")),
@@ -885,11 +1043,15 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             // The new layer's properties come from the menu's own New Layer form. This editor has no row that holds
             // a name, a label colour or a blend mode, and would send a number for each.
-            if command == PATTERN_FILL_CREATE && PATTERN_LAYER_PROPERTIES.contains(&p.key.as_str()) {
+            if matches!(command, PATTERN_FILL_CREATE | "layer.newFillLayer.solidColor") && FILL_LAYER_PROPERTIES.contains(&p.key.as_str()) {
                 return false;
             }
             // The library shape of a recorded action or a smart filter. The form would send zeros for it (#31907).
             if command == rows::SHAPE_BLUR && rows::LIBRARY_SHAPE_KEYS.contains(&p.key.as_str()) {
+                return false;
+            }
+            // Flame's dialog shows Arrangement (1..=100) instead of Seed; the command keeps seed for recorded steps (#30279).
+            if command == "filter.render.flame" && p.key == "seed" {
                 return false;
             }
             !(matches!(
@@ -942,6 +1104,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
             }
+            p = reduce_color_noise_row(app, command, p);
             p = range_unit(command, p);
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
@@ -990,16 +1153,17 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            p = path_blur_strobe_row(command, p);
             // Filter layers keep their existing precision when created or reopened (#32034).
             p = match (opened, p.key.as_str()) {
                 ("filter.sharpen.smartSharpen", "amount" | "reduceNoise") => p.decimals(0),
                 ("filter.sharpen.smartSharpen", "radius") => p.decimals(1).typed_decimals(1),
                 _ => p,
             };
-            p = match (zigzag, p.key.as_str()) {
-                (true, "amount") => p.access_key('A').decimals(0).typed_decimals(0),
-                (true, "ridges") => p.access_key('R').decimals(0).typed_decimals(0),
-                (true, "style") => p.access_key('S'),
+            p = match (command == "filter.distort.zigZag", p.key.as_str()) {
+                (true, "amount") => zigzag_number_row(p, zigzag.then_some('A')),
+                (true, "ridges") => zigzag_number_row(p, zigzag.then_some('R')),
+                (true, "style") if zigzag => p.access_key('S'),
                 _ => p,
             };
             if command == "filter.noise.reduceNoise" && REDUCE_NOISE_SLIDERS.contains(&p.key.as_str()) {
@@ -1012,6 +1176,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
                 p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS).typed_decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS as usize);
+            }
+            if command == "filter.noise.addNoise" && p.key == "amount" {
+                // Hundredths are stored and typed, while Up, Down, the wheel and a label scrub still move by a whole percent (a key lands on the next whole one).
+                p = p.decimals(2).arrow_step(1.0).typed_decimals(2);
             }
             p = feather_radius_row(command, p);
             if command == "image.rotation.arbitrary" && p.key == "angle" {
@@ -1042,6 +1210,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .map(|p| if command == "filter.distort.pinch" && p.key == "amount" { p.access_key('A') } else { p })
         .map(|p| if command == "filter.pixelate.pointillize" && p.key == "cellSize" { p.access_key('C') } else { p })
         .collect();
+    // Proof Setup's profile menu names what each entry stands for, in groups (#27936).
+    if command == "view.proofSetup"
+        && let Some(p) = list.iter_mut().find(|p| p.key == "profile")
+    {
+        let kept = proof_setup_kept(app).and_then(|(id, label)| rows::proof_kept_entry(&id, &label, &installed));
+        *p = rows::proof_profile_row(p.clone(), proof_leading(app, &installed), kept, &installed);
+    }
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
     }
@@ -1379,6 +1554,64 @@ fn reset_values(command: &str, params: &[Param], opening: &DialogFields) -> Dial
     reset
 }
 
+// Explicit defaults belong to the dialog, independently of OK, Cancel and the older last-OK memory.
+const SHADOWS_DEFAULTS: &str = "photocraft.shadows_highlights_defaults";
+/// Set among the values while the Reset target differs from the opening, so Reset stays available when the rows are back
+/// at their opening values. `params_of` drops `__` keys, so no command sees it.
+const SHADOWS_RESET_MARK: &str = "__shadowsResetChanged";
+
+/// The settings of `fields` that Save as defaults keeps and an opening takes back: those the dialog library remembers,
+/// and Color and Midtone, whose custom rows it leaves out.
+fn shadows_settings(params: &[Param], fields: &DialogFields) -> DialogFields {
+    let mut values = ParamDialog::remembered(params, fields);
+    super::shadows_highlights_dialog::copy_signed(fields, &mut values);
+    values
+}
+
+fn apply_shadows_defaults(ctx: &egui::Context, params: &[Param], fields: &mut DialogFields) {
+    if let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &SaveKey::new(SHADOWS_DEFAULTS)) {
+        for (key, value) in shadows_settings(params, &saved).iter() {
+            fields.set(key, value.clone());
+        }
+    }
+}
+
+/// Only the ten schema rows participate. In particular, the editing target stays with this opening. A save or clear takes
+/// [`SHADOWS_RESET_MARK`] from `reset_target` in the same edit: the build never writes the values, which the dialog's Undo
+/// history would record as an edit of its own.
+fn shadows_defaults_row(params: Vec<Param>, reset_target: impl Fn(&egui::Context) -> DialogFields + Send + Sync + 'static) -> Param {
+    use craft::ui::buttons::Button;
+    use craft::ui::runtime::memory::set_saved_value;
+
+    Param::custom("__shadowsDefaults", Label::Empty, move |ui, fields, _| {
+        let shift = ui.input(|i| i.modifiers.shift);
+        let label = if shift { tl!("Reset defaults") } else { tl!("Save as defaults") };
+        let button = Button::new(label).show(ui);
+        if button.clicked() {
+            let saved = if shift {
+                for param in &params {
+                    if let Some(value) = param.kind.default_value() {
+                        fields.set(param.key.clone(), value);
+                    }
+                }
+                None
+            } else {
+                Some(shadows_settings(&params, fields))
+            };
+            set_saved_value(ui.ctx(), &SaveKey::new(SHADOWS_DEFAULTS), saved);
+            match reset_target(ui.ctx()).get(SHADOWS_RESET_MARK) {
+                Some(mark) => fields.set(SHADOWS_RESET_MARK, mark.clone()),
+                None => {
+                    fields.remove(SHADOWS_RESET_MARK);
+                }
+            }
+        }
+        button.response
+    })
+    .full_width()
+    .not_remembered()
+}
+
 /// The filters whose Reset goes back to the values the dialog opened with, as in the reference application (#30274, #31918): the
 /// last confirmed ones, or those of the smart filter.
 const RESETS_TO_OPENING: &[&str] = &[
@@ -1471,6 +1704,16 @@ fn remember_custom_kernel(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+/// Remembers a successful dialog's choices. A custom row is omitted when the form replaces the saved fields, so a
+/// Grayscale OK keeps the colour document's Reduce Color Noise value without discarding changes to the other rows.
+fn remember_keeping_color_noise(app: &PhotocraftApp, ctx: &egui::Context, cmd: &str, result: &ParamResult) {
+    let held_color_noise = color_noise_disabled(app, cmd).then(|| saved_field(ctx, cmd, COLOR_NOISE));
+    remember_successful_dialog_options(ctx, cmd, result);
+    if let Some(before) = held_color_noise {
+        restore_field(ctx, cmd, COLOR_NOISE, before);
+    }
+}
+
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
 fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
     if command == "image.applyImage" {
@@ -1492,6 +1735,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if filter_of(command) == emboss_angle::COMMAND {
         emboss_angle::remember(ctx, command, &result.fields);
+    }
+    if is_zigzag(command) {
+        remember_zigzag_numbers(ctx, command, &result.fields);
     }
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
@@ -1672,7 +1918,7 @@ fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)
     }
 }
 
-/// Whether `command`'s dialog words its range alerts with [`range_alert`].
+/// Whether `command`'s dialog words its range alerts with [`rows_range_alert`].
 pub(crate) fn words_range_alerts(command: &str) -> bool {
     !range_rows(command).is_empty()
 }
@@ -1706,7 +1952,7 @@ pub(crate) fn rows_in_hand(ctx: &egui::Context, dialog: DialogId, edited: Vec<St
 /// The range alert of a dialog of [`range_rows`] about one of the rows `edited` ([`rows_in_hand`]). When the closest value
 /// was there already no row changed, and the one at a limit is meant. `None` keeps the form's alert, also when two rows
 /// could be meant.
-pub(crate) fn range_alert(env: &Env, command: &str, fields: &DialogFields, edited: &[String]) -> Option<craft::ui::dialog::Alert<'static>> {
+pub(crate) fn rows_range_alert(env: &Env, command: &str, fields: &DialogFields, edited: &[String]) -> Option<craft::ui::dialog::Alert<'static>> {
     let filter = filter_of(command);
     let command = filter.as_ref();
     let number = |key: &str| fields.number(key).or_else(|| fields.int(key).map(|n| n as f64));
@@ -1804,17 +2050,24 @@ fn builder(
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
     let listed = Mutex::new((photocraft_engine::installed_profiles::changes(), params));
+    let proof_kept = if command == "view.proofSetup" { proof_setup_kept(app) } else { None };
     let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
     let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
     // Displace's Reset goes back to the values it opened with alone, so no defaults are laid over them (#29516).
     let reset = if command == "filter.distort.displace" { DialogFields::new() } else { reset };
     // Bitmap's Custom Pattern row picks from the pattern library, as Edit > Fill's does (#29013).
     let patterns = (command == crate::bitmap_dialog::COMMAND).then(|| crate::panels::preset_browser::pattern_swatches(app));
+    let keeps_color_noise = color_noise_disabled(app, command);
     move |fields: &mut DialogFields| {
-        let reset = match &fade_opened {
+        let mut reset = match &fade_opened {
             Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
             None => reset.clone(),
         };
+        // The blank Grayscale row shows no amount and takes no edit, so Reset keeps the one it holds: a recorded step's
+        // editor puts it there after the dialog took its opening values.
+        if keeps_color_noise && let Some(held) = fields.get(COLOR_NOISE) {
+            reset.set(COLOR_NOISE, held.clone());
+        }
         let params = {
             let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
             let changes = photocraft_engine::installed_profiles::changes();
@@ -1822,12 +2075,13 @@ fn builder(
             // restore installed profiles from other colour spaces; reopen it to refresh its list.
             if listed.0 != changes && key != "edit.assignProfile" {
                 listed.0 = changes;
-                rows::refresh_installed(&key, &mut listed.1);
+                rows::refresh_installed(&key, &mut listed.1, proof_kept.as_ref().map(|(id, label)| (id.as_str(), label)));
             }
             listed.1.clone()
         };
         let mut params = match key.as_str() {
             "edit.colorSettings" => color_settings_greying(&params, fields),
+            "filter.blurGallery.pathBlur" => path_blur_strobe_greying(&params, fields),
             warp_text_styles::COMMAND if fields.text(warp_text_styles::KEY) != Some("cylinder") => greyed_without_warp_style(params),
             warp_text_styles::COMMAND => warp_text_styles::cylinder_greying(params, fields),
             _ => params,
@@ -1985,6 +2239,10 @@ pub(crate) fn shadows_highlights_presets(app: &mut PhotocraftApp, _ctx: &egui::C
                     .run("shadowsHighlights.presets.load", json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}))
                     .map_err(|e| format!("{}: {e}", crate::file_open::display_name(&name)))?;
                 let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
+                // The file sets all ten, also to a value a row already shows: no recorded one is held any longer.
+                for key in super::shadows_highlights_dialog::recorded_fields() {
+                    dialog.clear_field(key);
+                }
                 for key in SHADOWS_HIGHLIGHTS_SETTINGS {
                     if let Some(v) = loaded.get(key).and_then(Value::as_f64) {
                         dialog.set_field(key, FieldValue::Number(v));
@@ -1994,7 +2252,11 @@ pub(crate) fn shadows_highlights_presets(app: &mut PhotocraftApp, _ctx: &egui::C
             })
         }
         "save" => {
-            let Some(fields) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()) else { return };
+            let Some(mut fields) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()) else { return };
+            // The file holds only the rows' ranges: it takes what they show, not a recorded value past them.
+            for key in super::shadows_highlights_dialog::recorded_fields() {
+                fields.remove(key);
+            }
             let params = command_params(SHADOWS_HIGHLIGHTS, &fields);
             let settings: Map<String, Value> =
                 SHADOWS_HIGHLIGHTS_SETTINGS.iter().filter_map(|key| params.get(*key).map(|v| ((*key).to_owned(), v.clone()))).collect();
@@ -2081,10 +2343,10 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
-/// Preview box under them, as in the reference application (#13815), and so has Replace Color (#26058); every other
-/// dialog stacks its rows over the buttons.
+/// Preview box under them, as in the reference application (#13815), and so have Replace Color (#26058)
+/// and Match Color (#25771); every other dialog stacks its rows over the buttons.
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND || command == REPLACE_COLOR {
+    if command == super::fade_modes::COMMAND || command == REPLACE_COLOR || command == MATCH_COLOR {
         ParamLayout::Below
     } else if command == color_settings_presets::COMMAND {
         // Color Settings' option groups as groups, captions before their controls (#14227).
@@ -2101,9 +2363,35 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
     params.iter().map(|p| if all_off && matches!(p.key.as_str(), "askOnPaste" | "askOnMissing") { p.clone().disabled() } else { p.clone() }).collect()
 }
 
+enum ShadowsDefaults {
+    Saved,
+    Factory,
+}
+
+/// Path Blur with an empty `paths` list (`[]`, no path present): Strobe Strength and Strobe Flashes are greyed while
+/// keeping their saved values (#31522).
+fn path_blur_strobe_greying(params: &[Param], fields: &DialogFields) -> Vec<Param> {
+    let no_path = matches!(fields.get("paths"), Some(FieldValue::Json(Value::Array(paths))) if paths.is_empty());
+    params.iter().map(|p| if no_path && matches!(p.key.as_str(), "strobeStrength" | "strobeFlashes") { p.clone().disabled() } else { p.clone() }).collect()
+}
+
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    open_with_recorded(app, command, None)
+}
+
+/// Recorded steps overlay only their explicit values, so omissions must keep the schema defaults.
+pub(crate) fn open_recorded_shadows(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_checked(app, SHADOWS_HIGHLIGHTS, None, ShadowsDefaults::Factory)
+}
+
+/// The ordinary filter dialog, with a recorded step's target settings when supplied.
+pub(crate) fn open_with_recorded(app: &mut PhotocraftApp, command: &str, recorded: Option<&Value>) -> Result<DialogId, String> {
+    open_checked(app, command, recorded, ShadowsDefaults::Saved)
+}
+
+fn open_checked(app: &mut PhotocraftApp, command: &str, recorded: Option<&Value>, defaults: ShadowsDefaults) -> Result<DialogId, String> {
     // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
     // stays English for automation; the status bar translates it (`translated_refusal`).
     if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
@@ -2117,14 +2405,14 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
     {
         refuse_locked_warp_text(app, &targets)?;
     }
-    open_as(app, command, previews(command), None, None, &Map::new())
+    open_as(app, command, previews(command), None, recorded, &Map::new(), defaults)
 }
 
 /// Warp Text's dialog after its question about Faux Bold was answered with OK: its OK removes Faux Bold with the
 /// warp, and is refused while another document is active (#32432).
 pub(crate) fn open_warp_text_removing_faux_bold(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let fixed = Map::from_iter([(REMOVE_FAUX_BOLD.to_owned(), json!(true))]);
-    open_as(app, "type.warpText", previews("type.warpText"), None, None, &fixed)
+    open_as(app, "type.warpText", previews("type.warpText"), None, None, &fixed, ShadowsDefaults::Saved)
 }
 
 /// Warp Text on a type layer with a locked position: the alert says so instead of the dialog (#32434).
@@ -2163,7 +2451,7 @@ pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -
     refuse_recorded_warp_text(app, "type.warpText", params)?;
     let removes = params.get(REMOVE_FAUX_BOLD).and_then(Value::as_bool) == Some(true);
     let fixed = if removes { Map::from_iter([(REMOVE_FAUX_BOLD.to_owned(), json!(true))]) } else { Map::new() };
-    open_as(app, "type.warpText", previews("type.warpText"), None, Some(params), &fixed)
+    open_as(app, "type.warpText", previews("type.warpText"), None, Some(params), &fixed, ShadowsDefaults::Saved)
 }
 
 /// The alert of [`flame_path_length_alert`] for a recorded step of `command`, played or recorded
@@ -2188,7 +2476,7 @@ pub(crate) fn open_recorded_flame(app: &mut PhotocraftApp, params: &Value) -> Re
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
     flame_path_length_alert(app, command, params)?;
-    open_as(app, command, previews(command), None, None, &Map::new())
+    open_as(app, command, previews(command), None, Some(params), &Map::new(), ShadowsDefaults::Saved)
 }
 
 /// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
@@ -2203,7 +2491,7 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
     }
     small_area_alert(app, command)?;
     flame_path_length_alert(app, command, &Value::Null)?;
-    open_as(app, command, previews(command), layer, None, &Map::new())
+    open_as(app, command, previews(command), layer, None, &Map::new(), ShadowsDefaults::Saved)
 }
 
 /// Picture Frame in an area it is too large for: an alert says so instead of opening the dialog (#31608). The error
@@ -2244,10 +2532,36 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true, None, None, &Map::new())
+    open_as(app, command, true, None, None, &Map::new(), ShadowsDefaults::Saved)
 }
 
-/// `recorded` are the params of a recorded Warp Text step, whose targets replace the ones a menu entry would change.
+/// Fresh Flame dialogs capture the Paths selection (#30270). Recorded steps keep their own choice,
+/// including a blank field for the engine fallback. The layer's own path is distinct from a saved `"layer"`.
+fn seed_flame_path(app: &PhotocraftApp, command: &str, recorded: Option<&Value>, fields: &mut DialogFields) {
+    if command != "filter.render.flame" {
+        return;
+    }
+    let path = match recorded {
+        Some(step) => step.get("path").and_then(Value::as_str).map(str::to_owned),
+        None => crate::vector_ui::selected_document_path(app).filter(|path| path != "layer" || app.ui.selected_path_saved),
+    };
+    if let Some(path) = path {
+        fields.set("path", path);
+    }
+}
+
+/// Whether the filter draws a new pattern on every run and its dialog previews it.
+fn draws_new_pattern(command: &str) -> bool {
+    matches!(command, "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
+}
+
+/// Opens Color Table for a recorded step: its menu lists Web when the step names that table (#14363).
+pub(crate) fn open_recorded_color_table(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
+    open_as(app, rows::COLOR_TABLE, previews(rows::COLOR_TABLE), None, Some(params), &Map::new(), ShadowsDefaults::Saved)
+}
+
+/// `recorded` are the params of a recorded step: the targets of a Warp Text step (only that command's) replace the ones
+/// a menu entry would change, the `web` table of a Color Table step joins the menu, and Flame's path is its own choice.
 /// `fixed` holds values the command needs that no row edits.
 fn open_as(
     app: &mut PhotocraftApp,
@@ -2256,24 +2570,36 @@ fn open_as(
     layer: Option<photocraft_doc::LayerId>,
     recorded: Option<&Value>,
     fixed: &Map<String, Value>,
+    defaults: ShadowsDefaults,
 ) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
+    rows::offer_web_table(command, &mut params, recorded);
     if command == "layer.frame.convert" && layer.is_some() {
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
+    // Reduce Noise on a Grayscale document opens with the colour document's last confirmed amount in its blank row; a
+    // recorded step's editor puts its own amount over it ([`seed_recorded_color_noise`]), and Reset keeps it ([`builder`]).
+    if color_noise_disabled(app, command)
+        && let Some(amount) = remembered_color_noise(app)
+    {
+        fields.set(COLOR_NOISE, amount);
+    }
     overlay(&params, fixed, &mut fields);
-    // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
-    // its 0 (#27685).
-    if command == "filter.pixelate.crystallize" {
+    // Crystallize and Mezzotint draw a new pattern on every run: the preview and OK share a seed drawn here, and the
+    // Seed field keeps its 0 (#27685, #30872).
+    if draws_new_pattern(command) {
         fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
     }
-    if let Some(recorded) = recorded {
-        // A recorded step, played or recorded again, does not join the history state of an open text edit.
+    draw_gallery_seed(command, &mut fields);
+    seed_flame_path(app, command, recorded, &mut fields);
+    if let Some(recorded) = recorded.filter(|_| command == "type.warpText") {
+        // A recorded Warp Text step does not join the history state of an open text edit.
         fields.remove("coalesce");
+        // Only Warp Text takes these targets; another command's step keeps what its own rows accept.
         let own = own_warp_targets(recorded);
-        if !own.is_empty() {
+        if command == "type.warpText" && !own.is_empty() {
             for key in WARP_TARGETS {
                 fields.remove(key);
             }
@@ -2366,15 +2692,45 @@ fn open_as(
     {
         fields.set("angle", angle);
     }
+    // ZigZag opens with the last confirmed or scripted Amount and Ridges; Reset gives the defaults.
+    restore_zigzag_numbers(app.ctx(), command, &mut fields);
     // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);
     }
+    if command == SHADOWS_HIGHLIGHTS {
+        let ctx = app.ctx().clone();
+        let mut fields = reset.clone();
+        let saved_defaults = matches!(defaults, ShadowsDefaults::Saved);
+        if saved_defaults {
+            apply_shadows_defaults(&ctx, &params, &mut fields);
+        }
+        // Alt+Reset follows saves and clears made while this very dialog is open. A recorded step keeps the factory
+        // baseline, like its opening.
+        let reset_target = {
+            let (reset, params, opened) = (reset.clone(), params.clone(), fields.clone());
+            move |ctx: &egui::Context| {
+                let mut target = reset.clone();
+                if saved_defaults {
+                    apply_shadows_defaults(ctx, &params, &mut target);
+                }
+                if target != opened {
+                    target.set(SHADOWS_RESET_MARK, FieldValue::Bool(true));
+                }
+                target
+            }
+        };
+        // Show More is a view preference. Save and Shift+Reset touch only the ten adjustment values.
+        let mut rows = params.clone();
+        let settings = params.into_iter().filter(|p| SHADOWS_HIGHLIGHTS_SETTINGS.contains(&p.key.as_str())).collect();
+        rows.push(shadows_defaults_row(settings, reset_target.clone()));
+        let build = builder(app, command, title, rows, reset, preview, false);
+        return Ok(crate::dialogs::params::open_param_unsaved(app, command, fields, captured, move |fields| build(fields).reset_to(reset_target(&ctx))));
+    }
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
-    let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
-        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
-        // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
+    let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SCALE_EFFECTS) {
+        // Assign Profile owns its per-model pick. HDR Toning (#14737) and Scale Effects (#14994) reopen at their defaults.
         // On a Duotone document the document's own type wins over the last confirmed one (#29005).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else if ["layer.matting.defringe", photocraft_engine::lens_cmds::LENS].contains(&command) {
@@ -2535,10 +2891,9 @@ pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'
         .collect()
 }
 
-/// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
-/// parameters (a key the filter never recorded keeps its default), with the smart-filter `target`
-/// `{layer, index, guard}` as the dialog's captured value, or a recorded Shape Blur step on the step's values (see
-/// `open_step_editor`). The dialog remembers nothing itself; [`finish`] remembers a recorded step's OK.
+/// Opens `command`'s dialog on the schema defaults overlaid by the `recorded` parameters, for a smart filter, a
+/// filter layer, or a recorded Shape Blur step (see `open_step_editor`). The dialog captures `target` and remembers
+/// nothing itself; [`finish`] remembers a recorded step's OK.
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     // A filter layer's editor takes the rows of the dialog that made the layer (#11408).
@@ -2557,6 +2912,15 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         &as_rendered
     } else if command == photocraft_engine::lens_cmds::LENS {
         as_rendered = lens_scale_as_rendered(&mut params, recorded);
+        &as_rendered
+    } else if is_zigzag(command) {
+        as_rendered = zigzag_as_shown(recorded);
+        &as_rendered
+    } else if command == photocraft_engine::render_cmds::FLAME {
+        // A Flame filter recorded before #30294 names its fifth type `multipleFlamesVariousLength`.
+        let mut current = recorded.clone();
+        photocraft_engine::render_cmds::current_flame_values(command, &mut current);
+        as_rendered = current;
         &as_rendered
     } else {
         recorded
@@ -2580,9 +2944,15 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
             }
         }
     }
-    // The rows show Color and Midtone as whole numbers, so OK sends what they show.
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
+        // Only the public settings in the record can supply held values.
+        for key in super::shadows_highlights_dialog::recorded_fields() {
+            opening.remove(key);
+        }
+        for (key, field) in super::shadows_highlights_dialog::hold_recorded(recorded.iter().map(|(k, v)| (k.as_str(), v))) {
+            opening.set(key, field);
+        }
     }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)
@@ -2642,6 +3012,187 @@ fn warp_text_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
     }
 }
 
+/// An alert a ZigZag number row raised in this pass, until [`take_zigzag_alert`] opens it (#32479).
+#[derive(Clone)]
+struct ZigZagAlert {
+    alert: craft::ui::text::RangeAlert,
+    emptied: bool,
+    env: Env,
+}
+
+fn zigzag_alert_id() -> egui::Id {
+    egui::Id::unique("pc-zigzag-alert")
+}
+
+/// Whether `command` is ZigZag (regular filter or Smart Filter edit).
+pub(crate) fn is_zigzag(command: &str) -> bool {
+    filter_of(command) == "filter.distort.zigZag"
+}
+
+/// The alert a ZigZag number row left in this pass, once (#32479).
+pub(crate) fn take_zigzag_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
+    let ZigZagAlert { mut alert, emptied, env } = ctx.data_mut(|d| d.remove_temp::<Option<ZigZagAlert>>(zigzag_alert_id())).flatten()?;
+    Some(if emptied {
+        alert.whole = true;
+        alert.unit = None;
+        alert.unit_kind = None;
+        alert.decimals = 0..=0;
+        Alert::invalid_entry(tl!("ZigZag"), &alert, &env)
+    } else {
+        Alert::range(tl!("PhotoCraft"), &alert, &env)
+    })
+}
+
+/// The alert a ZigZag number row left in this pass, when `key` is the dialog of ZigZag (regular filter or Smart Filter edit).
+pub(crate) fn take_zigzag_alert_of(ctx: &egui::Context, key: Option<&str>) -> Option<Alert<'static>> {
+    key.filter(|key| is_zigzag(key)).and_then(|_| take_zigzag_alert(ctx))
+}
+
+/// The dialog's values as a ZigZag number row last left them, and how often they changed outside it.
+#[derive(Clone, Default)]
+struct ZigZagTextSession {
+    left: Option<DialogFields>,
+    outside: u64,
+}
+
+fn zigzag_session_id(key: &str) -> egui::Id {
+    egui::Id::unique("pc-zigzag-session").with(key)
+}
+
+/// The field's edit target: another one once the dialog's values changed outside the row (including dialog Undo/Redo),
+/// so the field's own Undo cannot step through text typed before that dialog step.
+fn zigzag_text_session(ui: &egui::Ui, key: &str, fields: &DialogFields) -> u64 {
+    ui.ctx().data_mut(|d| {
+        let session = d.get_temp_mut_or_default::<ZigZagTextSession>(zigzag_session_id(key));
+        if session.left.as_ref() != Some(fields) {
+            session.left = Some(fields.clone());
+            session.outside = session.outside.wrapping_add(1);
+        }
+        session.outside
+    })
+}
+
+/// ZigZag's Amount and Ridges rows (#32479): leaving an emptied field (e.g. Tab) raises an alert titled "ZigZag" with
+/// plain limits before restoring the previous value, while Enter in an empty field and `"-"` keep today's behaviour,
+/// and an out-of-range value still clamps with its own range alert.
+fn zigzag_number_row(p: Param, access: Option<char>) -> Param {
+    let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
+    let key = p.key;
+    let label = p.label;
+    let unit = p.unit;
+    let row_key = key.clone();
+    let mut param = Param::custom(key, label.clone(), move |ui, fields, cx| {
+        // The row shows whole numbers within its limits, so what it holds is what it shows and what OK sends: a recorded or
+        // scripted fraction, out-of-range number or non-number is stored as the value shown.
+        let value = fields.number(&row_key).filter(|v| v.is_finite()).map_or(default, |v| zigzag_whole(v, min, max));
+        if fields.get(&row_key).is_some_and(|stored| *stored != FieldValue::Number(value)) {
+            fields.set(&row_key, value);
+        }
+        let session = zigzag_text_session(ui, &row_key, fields);
+        let mut slider = craft::ui::form::SliderField::new(label.clone(), Bind::given(value).reset(default), min..=max)
+            .id_salt(row_key.as_str())
+            .edit_target(session)
+            .field_decimals(craft::ui::form::FieldDecimals::AtMost(0))
+            .after_slider(craft::ui::form::AfterSlider::FocusNumber)
+            .step(1.0)
+            .typing_decimals(0)
+            .commit_typed(true);
+        if let Some(kind) = unit {
+            slider = slider.unit_kind(kind);
+        }
+        if let Some(letter) = access {
+            slider = slider.caption_access_key(letter, None);
+        }
+        if let Some(part) = cx.part_key(&row_key) {
+            slider = slider.automation_key(part);
+        }
+        let shown = slider.show(ui);
+        cx.gesture(&shown.edit.events);
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let emptied_alert = !enter && shown.emptied.is_some();
+        if let Some(alert) = shown.out_of_range.clone() {
+            ui.ctx().data_mut(|d| d.insert_temp(zigzag_alert_id(), Some(ZigZagAlert { alert, emptied: false, env: Env::of(ui) })));
+        } else if let Some(alert) = shown.emptied.clone().filter(|_| emptied_alert) {
+            ui.ctx().data_mut(|d| d.insert_temp(zigzag_alert_id(), Some(ZigZagAlert { alert, emptied: true, env: Env::of(ui) })));
+        }
+        cx.unparsed(shown.edit.unparsed || shown.out_of_range.is_some() || emptied_alert);
+        if let Some(v) = shown.edit.events.landed().copied().filter(|v| v.is_finite()) {
+            fields.set(&row_key, v);
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<ZigZagTextSession>(zigzag_session_id(&row_key)).left = Some(fields.clone()));
+        }
+        shown.edit.response
+    })
+    .full_width()
+    .opens_with(default)
+    .on_set(set_zigzag_number);
+    if let Some(letter) = access {
+        param = param.access_key(letter);
+    }
+    param
+}
+
+const ZIGZAG_BOUNDS: [(&str, f64, f64); 2] = [("amount", -100.0, 100.0), ("ridges", 0.0, 20.0)];
+
+fn zigzag_bounds(key: &str) -> Option<(f64, f64)> {
+    ZIGZAG_BOUNDS.iter().find_map(|&(name, min, max)| (name == key).then_some((min, max)))
+}
+
+/// `value` as ZigZag's whole-number rows show it: rounded, then held to `min..=max`. `value` must be finite.
+fn zigzag_whole(value: f64, min: f64, max: f64) -> f64 {
+    value.round().clamp(min, max)
+}
+
+/// The `recorded` parameters of a ZigZag Smart Filter or filter layer with Amount and Ridges as their rows show them, so
+/// an OK given before the rows are first drawn sends that too. A value that is not a number is left out: the dialog opens
+/// on the default.
+fn zigzag_as_shown(recorded: &Map<String, Value>) -> Map<String, Value> {
+    let mut recorded = recorded.clone();
+    for (name, min, max) in ZIGZAG_BOUNDS {
+        if let Some(value) = recorded.remove(name).and_then(|v| v.as_f64()) {
+            recorded.insert(name.into(), json!(zigzag_whole(value, min, max)));
+        }
+    }
+    recorded
+}
+
+fn set_zigzag_number(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let (min, max) = zigzag_bounds(key).ok_or_else(|| format!("unknown ZigZag field {key}"))?;
+    let n = value.as_f64().filter(|v| (min..=max).contains(v)).ok_or_else(|| format!("{key} takes a number from {min} to {max}"))?;
+    fields.set(key, FieldValue::Number(zigzag_whole(n, min, max)));
+    Ok(())
+}
+
+/// Keeps ZigZag's confirmed Amount and Ridges beside the dialog's other saved values: the framework's memory leaves out
+/// custom rows (#32479, #32482).
+fn remember_zigzag_numbers(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut saved = craft::ui::runtime::memory::saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    let mut changed = false;
+    for (name, min, max) in ZIGZAG_BOUNDS {
+        if let Some(value) = fields.number(name).filter(|v| (min..=max).contains(v)).map(|v| zigzag_whole(v, min, max)) {
+            saved.set(name, value);
+            changed = true;
+        }
+    }
+    if changed {
+        craft::ui::runtime::memory::set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+    }
+}
+
+/// Restores ZigZag's last confirmed or scripted Amount and Ridges when the dialog opens (#32479, #32482).
+fn restore_zigzag_numbers(ctx: &egui::Context, command: &str, fields: &mut DialogFields) {
+    if !is_zigzag(command) {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key) else { return };
+    for (name, min, max) in ZIGZAG_BOUNDS {
+        if let Some(value) = saved.number(name).filter(|v| (min..=max).contains(v)).map(|v| zigzag_whole(v, min, max)) {
+            fields.set(name, value);
+        }
+    }
+}
+
 const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
 const REDUCE_NOISE_SLIDERS: [&str; 4] = ["strength", "preserveDetails", "reduceColorNoise", "sharpenDetails"];
 const TILES_SLIDERS: [&str; 2] = ["count", "maxOffset"];
@@ -2653,6 +3204,11 @@ fn wave_slider_row(command: &str, p: Param) -> Param {
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
     if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0).access_key('C') } else { p }
+}
+
+/// Path Blur's Strobe Strength and Strobe Flashes are whole numbers (#31522).
+fn path_blur_strobe_row(command: &str, p: Param) -> Param {
+    if command == "filter.blurGallery.pathBlur" && matches!(p.key.as_str(), "strobeStrength" | "strobeFlashes") { p.decimals(0) } else { p }
 }
 
 /// Radial Blur's Amount is a whole number from the slider too (#30142).
@@ -2677,6 +3233,18 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
         && let Some(size) = fields.number("cellSize")
     {
         params.insert("cellSize".into(), json!(size.round_ties_even()));
+    }
+}
+
+/// A Strobe Strength or Strobe Flashes recorded (smart filter, action step) with a fraction runs as the whole number
+/// the field shows (#31522). The engine rounds a half away from zero, the field shows it as the even number.
+fn apply_whole_path_blur_strobe(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "filter.blurGallery.pathBlur" {
+        for key in ["strobeStrength", "strobeFlashes"] {
+            if let Some(value) = fields.number(key) {
+                params.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
     }
 }
 
@@ -2731,6 +3299,13 @@ fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
     }
 }
 
+/// A blank Flame path uses the same fallback as an omitted path in a recorded step.
+fn omit_blank_flame_path(command: &str, map: &mut Map<String, Value>) {
+    if command == "filter.render.flame" && map.get("path").and_then(Value::as_str) == Some("") {
+        map.remove("path");
+    }
+}
+
 /// The command parameters of the dialog values `fields`: the plain map, colours as `#rrggbb`,
 /// document choices as indices, and Radial Blur's centre as `centerX` / `centerY` and its Amount as
 /// the whole number shown. The preview and OK both build their parameters here, so they cannot differ.
@@ -2763,6 +3338,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_shown_feather_radius(command, fields, &mut map);
+    omit_blank_flame_path(command, &mut map);
     // An empty name in these settings editors keeps the command's generated name.
     if matches!(command, "layer.frame.convert" | "image.duplicate") && map.get("name").and_then(Value::as_str) == Some("") {
         map.remove("name");
@@ -2813,8 +3389,10 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
+    apply_whole_path_blur_strobe(command, fields, &mut map);
     apply_whole_slider_values(command, fields, &mut map);
     apply_whole_reduce_noise_values(command, fields, &mut map);
+    super::shadows_highlights_dialog::send_recorded(command, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
@@ -3052,11 +3630,16 @@ pub(super) fn match_color_selection_checkbox(fields: &DialogFields, key: &str) -
 /// index after a document closed, a source layer that was deleted, and the identities it compares the next frame with.
 pub(crate) fn reconcile_match_color(app: &mut PhotocraftApp) {
     let id = dialog_id(MATCH_COLOR);
+    if app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none() {
+        return;
+    }
+    match_color_dialog::preview_shortcut(app);
     let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return };
     let mut fields = fields_map(dialog.fields());
     fields.insert("__command".into(), json!(MATCH_COLOR));
     let before = fields.clone();
     refresh_match_color_sources(&app.session, &mut fields);
+    match_color_dialog::refresh_thumbnail(app, &fields);
     if fields == before {
         return;
     }
@@ -3221,10 +3804,70 @@ fn global_light_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let Some(st) = app.session.active() else { return };
     let pv = app.session.color().proof(st.doc.id);
-    fields.insert("profile".into(), json!(pv.setup.name));
+    fields.insert("profile".into(), json!(proof_setup_profile(app)));
     fields.insert("intent".into(), json!(pv.setup.intent.id()));
     fields.insert("bpc".into(), json!(pv.setup.bpc));
     fields.insert("simulatePaper".into(), json!(pv.setup.simulate_paper));
+}
+
+/// The profile of the active document's proof setup as Proof Setup's menu lists it: a built-in by
+/// its own id and the working spaces by their menu ids, whichever spelling the command was given.
+fn proof_setup_profile(app: &PhotocraftApp) -> Option<String> {
+    let st = app.session.active()?;
+    let name = app.session.color().proof(st.doc.id).setup.name;
+    Some(match name.as_str() {
+        // `working` and `default` are Working CMYK here: the command resolves them for a CMYK proof.
+        "workingCmyk" | "working" | "default" => "working-cmyk".to_owned(),
+        "workingGray" => "working-gray".to_owned(),
+        other => craft::cms::Builtin::from_id(other).map_or(name.clone(), |b| b.id().to_owned()),
+    })
+}
+
+/// The active document's proof setup profile as [`proof_setup_profile`] lists it, labelled with the description of
+/// the profile the setup proofs to, which it holds in memory: no file is read for it. A working RGB space reads
+/// "Working RGB - <profile>" like the leading entries.
+fn proof_setup_kept(app: &PhotocraftApp) -> Option<(String, Label)> {
+    let st = app.session.active()?;
+    let setup = app.session.color().proof(st.doc.id).setup;
+    let id = proof_setup_profile(app)?;
+    let description = if setup.profile.description.is_empty() { id.clone() } else { setup.profile.description.clone() };
+    let label = match setup.name.as_str() {
+        "working-rgb" | "workingRgb" => Label::from(crate::i18n::fmt(tl!("Working RGB - {profile}"), &[("profile", &description)])),
+        _ => Label::from(description),
+    };
+    Some((id, label))
+}
+
+/// Proof Setup's first entries, Working CMYK, Working Gray and Document Profile, each followed by
+/// the name of the profile it stands for now: the one the command resolves it to (#27936).
+fn proof_leading(app: &PhotocraftApp, installed: &[InstalledProfile]) -> Vec<(String, Label)> {
+    let doc = app.session.active().map(|st| &*st.doc);
+    let captions = [tl!("Working CMYK - {profile}"), tl!("Working Gray - {profile}"), tl!("Document Profile - {profile}")];
+    rows::PROOF_LEADING
+        .into_iter()
+        .zip(captions)
+        .map(|(id, caption)| (id.to_owned(), Label::from(crate::i18n::fmt(caption, &[("profile", &proof_leading_name(app, id, doc, installed))]))))
+        .collect()
+}
+
+/// The name of the profile Proof Setup's leading entry `id` stands for. A working space set to a file is named by its
+/// installed entry, or else by its file name, without reading the file: opening the dialog reads no profile, and the
+/// command reads it at OK under the caller's file access.
+fn proof_leading_name(app: &PhotocraftApp, id: &str, doc: Option<&Document>, installed: &[InstalledProfile]) -> String {
+    let color = app.session.color();
+    if color.working_reads_file(Some(id), photocraft_color::ColorMode::Cmyk) {
+        let mode = if id == "working-gray" { photocraft_color::ColorMode::Grayscale } else { photocraft_color::ColorMode::Cmyk };
+        let spec = color.working_space_spec(mode).unwrap_or_default();
+        // A file that is gone resolves to the built-in default, so the entry is named after that.
+        if !std::path::Path::new(spec).is_file() {
+            return photocraft_engine::color_cmds::working_profile(mode).description.clone();
+        }
+        return installed.iter().find(|i| i.path == spec).map_or_else(
+            || std::path::Path::new(spec).file_stem().map_or_else(|| spec.to_owned(), |s| s.to_string_lossy().into_owned()),
+            |i| i.description.clone(),
+        );
+    }
+    color.resolve(id, doc, Some(photocraft_color::ColorMode::Cmyk)).map(|p| p.description.clone()).unwrap_or_default()
 }
 
 /// Light and blur directions and the Lens Correction rotation use the shared angle dial.
@@ -3498,7 +4141,9 @@ pub(super) fn finish(
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
     // So do the settings of the filters of [`SEED_NOT_REMEMBERED`] (#32465, #29822, #31661, #32176, #30880).
     let held_settings = held_settings(app, ctx, &cmd);
+    app.session.begin_dialog_run(&cmd);
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
+    app.session.end_dialog_run();
     if outcome.is_ok()
         && let Some(before) = held_flatten
     {
@@ -3576,6 +4221,14 @@ pub(super) fn finish(
     {
         crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Create Droplet"), warning.to_owned()));
     }
+    // Warn after OK in Feather when no pixel stays more than half selected, leaving the outline invisible (#29830).
+    if let Ok(r) = &outcome
+        && cmd == "select.modify.feather"
+        && token.is_none()
+        && r.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true)
+    {
+        crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
+    }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }
@@ -3588,7 +4241,7 @@ pub(super) fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        remember_successful_dialog_options(ctx, &cmd, result);
+        remember_keeping_color_noise(app, ctx, &cmd, result);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);
@@ -3653,6 +4306,18 @@ fn held_settings(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) ->
         .filter(|p| p.is_remembered() && p.key != "seed")
         .map(|p| (p.key.clone(), saved_field(ctx, command, &p.key)))
         .collect()
+}
+
+/// All that `command`'s dialog remembers, if anything.
+pub(crate) fn remembered_form(ctx: &egui::Context, command: &str) -> Option<DialogFields> {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    saved_value::<Option<DialogFields>>(ctx, &SaveKey::named(super::params::memory_scope(command)))
+}
+
+/// Makes `command`'s dialog remember `fields`, as [`remembered_form`] gave them.
+pub(crate) fn remember_form(ctx: &egui::Context, command: &str, fields: Option<DialogFields>) {
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    set_saved_value::<Option<DialogFields>>(ctx, &SaveKey::named(super::params::memory_scope(command)), fields);
 }
 
 /// What `command`'s dialog remembers for `field`, if anything.
@@ -3895,10 +4560,13 @@ pub(crate) fn preview_document_for_target(
     }
     let mut s = photocraft_engine::Session::new();
     s.color_mut().settings = color.clone();
-    if let Some((foreground, background)) = tool_colors {
-        s.tools.foreground = foreground;
-        s.tools.background = background;
-    }
+    let take_colors = |tools: &mut photocraft_engine::ToolState| {
+        if let Some((foreground, background)) = tool_colors {
+            tools.foreground = foreground;
+            tools.background = background;
+        }
+    };
+    take_colors(&mut s.tools);
     s.set_inline_job_ctx(cancel.cloned());
     let doc_id = proxy.id;
     // A locked position was asked about when the dialog opened, and OK asks again. This copy doesn't know which text is
@@ -3929,6 +4597,8 @@ pub(crate) fn preview_document_for_target(
         && s.active().is_some_and(|st| st.doc.is_multichannel_inks_only() && st.doc.quick_mask.is_none())
     {
         s.execute("channel.target", json!({"channel": "composite"})).ok()?;
+        // Every ink together has a pair of colours of its own (#28469), which this session only has the default of.
+        take_colors(&mut s.tools);
         // A lone ink has no composite row. The channel picker maps Composite to
         // Alpha(0), but the preview must retain the intent of the original request.
         if photocraft_engine::channel_cmds::ink_tone_filter(command)
@@ -4217,6 +4887,9 @@ mod fade_layout_tests;
 #[path = "feather_selection_labels_tests.rs"]
 mod feather_selection_labels_tests;
 #[cfg(test)]
+#[path = "flame_selected_path_tests.rs"]
+mod flame_selected_path_tests;
+#[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
 mod global_light_preview_tests;
@@ -4263,6 +4936,10 @@ mod defringe_width_range_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_defaults_tests.rs"]
+mod shadows_highlights_defaults_tests;
 
 #[cfg(test)]
 mod shadows_highlights_shh_buttons_tests;
@@ -4462,4 +5139,53 @@ fn a_saved_copy_of_a_listed_builtin_selects_that_builtin() {
     bytes[24] ^= 1;
     std::fs::write(&file, &bytes).unwrap();
     assert_eq!(builtin_copy("edit.colorSettings", path), None);
+}
+
+#[cfg(test)]
+#[test]
+fn flame_dialog_shows_arrangement_instead_of_seed_while_tree_and_frame_keep_seed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let flame_spec = photocraft_engine::commands::find("filter.render.flame").unwrap();
+    let flame_rows = params(&mut app, "filter.render.flame", flame_spec.params);
+    assert!(!flame_rows.iter().any(|p| p.key == "seed"), "Flame dialog hides seed");
+    let rand_idx = flame_rows.iter().position(|p| p.key == "randomizeShapes").expect("randomizeShapes row");
+    let arr_idx = flame_rows.iter().position(|p| p.key == "arrangement").expect("arrangement row");
+    assert_eq!(arr_idx, rand_idx + 1, "Arrangement is the last of the detail fields");
+    let ParamKind::Range { min, max, default, .. } = flame_rows[arr_idx].kind else {
+        panic!("Arrangement should be a range slider");
+    };
+    assert_eq!((min, max, default), (1.0, 100.0, 1.0));
+
+    for cmd in ["filter.render.tree", "filter.render.pictureFrame"] {
+        let spec = photocraft_engine::commands::find(cmd).unwrap();
+        let rows = params(&mut app, cmd, spec.params);
+        let seed = rows.iter().find(|p| p.key == "seed").unwrap_or_else(|| panic!("{cmd} keeps seed"));
+        assert!(matches!(seed.kind, ParamKind::Int { .. }), "{cmd} seed stays an Int row");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn smart_sharpen_radius_keeps_a_nonlinear_scale_at_zero_min() {
+    let spec = photocraft_engine::commands::find("filter.sharpen.smartSharpen").expect("command registered").params;
+    let layer = format!("{}sharpen.smartSharpen", photocraft_engine::filter_layer::NEW_PREFIX);
+    for command in ["filter.sharpen.smartSharpen", layer.as_str()] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let rows = params(&mut app, command, spec);
+        let range_of = |key: &str| {
+            rows.iter().find_map(|p| match p.kind {
+                ParamKind::Range { min, max, scale, .. } if p.key == key => Some((min, max, scale)),
+                _ => None,
+            })
+        };
+        let (amount_min, amount_max, _) = range_of("amount").expect("amount row");
+        assert_eq!((amount_min, amount_max), (0.0, 500.0), "{command}: amount");
+        let (min, max, scale) = range_of("radius").expect("radius row");
+        assert_eq!((min, max), (0.0, 64.0), "{command}: radius");
+        let range = min..=max;
+        assert!(scale.position(&range, 0.0).abs() < 1e-6, "{command}: left end");
+        assert!((scale.position(&range, 64.0) - 1.0).abs() < 1e-6, "{command}: right end");
+        assert!(scale.position(&range, 1.0) > SliderScale::Linear.position(&range, 1.0) + 0.1, "{command}: small radii keep room on the track");
+        assert!(scale.value_at(&range, 0.5) < 16.0, "{command}: midpoint stays in the low-radius range");
+    }
 }

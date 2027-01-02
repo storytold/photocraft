@@ -82,6 +82,11 @@ pub(crate) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Resul
     Ok(json!({"dialog": dialog.value()}))
 }
 
+/// The recorded values the Record Again editor `dialog` hides, `None` for any other dialog.
+pub(crate) fn hidden_values(app: &PhotocraftApp, dialog: DialogId) -> Option<&serde_json::Map<String, Value>> {
+    app.held_record_again.as_ref().filter(|held| held.dialog == dialog).map(|held| &held.hidden)
+}
+
 /// Guard both actual preview routes before parsing LUT files or evaluating a command.
 pub(crate) fn authorize_preview(app: &PhotocraftApp, dialog: DialogId, command: &str, params: &Value) -> Result<(), String> {
     let Some(held) = app.held_record_again.as_ref().filter(|h| h.dialog == dialog) else { return Ok(()) };
@@ -132,7 +137,10 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, dialog: DialogId, command: &str, 
         return Err(tl!("The command permissions changed. Request Record Again again.").into());
     }
     app.session.authorize = held.gate.or(saved);
+    // Its filter runs from a dialog like any other, for Last Filter (#30820).
+    app.session.begin_dialog_run(&held.command);
     let outcome = app.run(COMMAND, request);
+    app.session.end_dialog_run();
     app.session.authorize = saved;
     app.filter_preview = None;
     outcome

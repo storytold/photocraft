@@ -133,3 +133,19 @@ fn an_explicit_scale_is_not_changed_by_the_resolution() {
     assert!(close(scale, 50.0), "scale {scale}");
     assert_eq!([x0, y0, x1, y1], [175.0, 135.0, 225.0, 165.0]);
 }
+
+/// A flat PDF PhotoCraft saved at 72 ppi opens at its saved 120 × 80 px, but placed it has its page's size at the
+/// import resolution, 500 × 333 px at 300 ppi as a PDF from another program has: a 300 ppi document takes it 1:1.
+#[test]
+fn a_72_ppi_photocraft_pdf_placed_into_a_300_ppi_document_comes_in_at_its_page_size() {
+    let source = session(120, 80, 72.0);
+    let bytes = photocraft_io::export(&source.active().unwrap().doc, "src.pdf", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+    let opened = photocraft_io::import("src.pdf", &bytes).unwrap().document;
+    assert_eq!((opened.size.width, opened.size.height), (120, 80), "File › Open keeps the saved size");
+
+    let mut s = session(2000, 1500, 300.0);
+    let r = place_bytes(&mut s, "src.pdf", bytes, None, &json!({"fit": false})).unwrap();
+    let (scale, [x0, y0, x1, y1]) = scale_and_bounds(&r);
+    assert!(close(scale, 100.0), "placed 1:1: {scale}");
+    assert!((x1 - x0 - 500.0).abs() < 1.0 && (y1 - y0 - 333.0).abs() < 1.0, "the page's size: {}×{}", x1 - x0, y1 - y0);
+}
