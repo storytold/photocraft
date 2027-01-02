@@ -318,3 +318,22 @@ fn the_outline_does_not_decide_whose_shape_it_is() {
     let file = restarted.execute("edit.presets.exportImportPresets", export).unwrap();
     assert_eq!((&file["customShapes"], &file["data"]["customShapes"][0]["name"]), (&json!(1), &json!("Mine")));
 }
+
+/// Restore Default Shapes replaces the groups; the shapes the user made go outside them instead of being lost.
+#[test]
+fn restoring_the_default_shapes_keeps_the_defined_ones() {
+    let mut s = session();
+    let defaults = library(&mut s);
+    define(&mut s, "Outside", json!({}));
+    define(&mut s, "Star", json!({"preset": "Star"}));
+    define(&mut s, "Tri", json!({"preset": "Arrow Right", "group": "Arrows"}));
+    s.execute("shape.presets.edit", json!({"action": "delete", "preset": "Heart"})).unwrap();
+    s.execute("shape.presets.reset", json!({})).unwrap();
+    let kept = ["Star", "Tri", "Outside"].map(String::from).to_vec();
+    let mut all = defaults;
+    all.last_mut().unwrap().1 = kept;
+    assert_eq!(library(&mut s), all);
+    assert_eq!(s.edit_state.custom_shapes[0].path.subpaths[0].knots.len(), 3, "the user's Star, not the built-in one");
+    let reply = s.execute("edit.defineCustomShape", json!({})).unwrap();
+    assert_eq!(reply, json!({"name": "Shape 4", "count": 4}), "numbered as before the reset");
+}

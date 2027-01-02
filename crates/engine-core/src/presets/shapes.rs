@@ -3,8 +3,9 @@
 //!
 //! Built-in shapes were drawn from scratch for PhotoCraft in a 100 × 100 box with a small path
 //! language ([`parse`]): `M x y`, `L x y…`, `C x1 y1 x2 y2 x y…`, `Q x1 y1 x y…`, `Z`, plus `O cx cy r`
-//! (a circle) and `!` before `M`/`O` to subtract that subpath (holes). Shapes defined with Edit ›
-//! Define Custom Shape are listed at the top level after the last group in the Shapes panel and the Shape picker.
+//! (a circle) and `!` before `M`/`O` to subtract that subpath (holes). A shape defined with Edit ›
+//! Define Custom Shape goes after the shape its `after` names: in a library group it is an item marked `defined`, outside
+//! the groups it is in [`custom_shapes`], listed after the last group in the Shapes panel and the Shape picker.
 
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
@@ -314,7 +315,7 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
     ]
 }
 
-/// Edit › Define Custom Shape results, in the order defined.
+/// The Define Custom Shape results outside the groups, in list order. [`defined_shapes`] has those in the groups too.
 pub fn custom_shapes(s: &Session) -> Vec<ShapePreset> {
     s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None, defined: true }).collect()
 }
@@ -522,7 +523,7 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
         item
     };
     let groups: Vec<Value> = s.presets().shapes.iter().map(|g| json!({"name": g.name, "shapes": g.items.iter().map(item).collect::<Vec<_>>()})).collect();
-    // Define Custom Shape results sit at the top level, after the last group, in the order defined (#14296).
+    // The defined shapes outside the groups sit at the top level, after the last group (#14296).
     let custom: Vec<Value> = s.edit_state.custom_shapes.iter().map(|c| json!({"name": c.name, "subpaths": c.path.subpaths.len()})).collect();
     Ok(json!({"groups": groups, "shapes": custom}))
 }
@@ -647,7 +648,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         cut
     });
     let p = cut.as_ref().unwrap_or(p);
-    // Define Custom Shape results live in the edit state; rename/delete them there. They are the last group of
+    // The defined shapes outside the groups live in the edit state; rename/delete them there. They are the last group of
     // `all_groups`, and may share a name, so a `position` picks one of them (#14291); a name alone is the first. A
     // `position` picks a preset of a group the same way: a preset can share its name with a custom shape, or with a
     // preset of another group (`shape.presets.reset` with `append`).
@@ -738,6 +739,14 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+/// Moves the defined shapes of the groups in front of those outside them, the order [`defined_shapes`] lists them in, so
+/// replacing the groups loses none.
+fn keep_defined_shapes(s: &mut Session) {
+    let grouped = s.presets().shapes.iter().flat_map(|g| &g.items).filter(|i| i.defined);
+    let grouped: Vec<CustomShape> = grouped.map(|i| CustomShape { name: i.name.clone(), path: i.path.clone() }).collect();
+    s.edit_state.custom_shapes.splice(0..0, grouped);
+}
+
 fn reset(s: &mut Session, p: &Value) -> Result<Value> {
     let mut b = builtin();
     if p.get("append").and_then(Value::as_bool).unwrap_or(false) {
@@ -746,6 +755,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
         }
         s.presets_mut().shapes.extend(b);
     } else {
+        keep_defined_shapes(s);
         s.presets_mut().shapes = b;
     }
     presets_changed(s);

@@ -633,8 +633,8 @@ pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Valu
     }
 }
 
-/// The preset a `position` names exactly: the one at that index of the top group `group`, which must be `name` when that
-/// is given. A name alone can reach a subgroup's preset, or an earlier one of the same name.
+/// The preset a `position` names exactly: the one at that index of the top group `group` (counted on through every top
+/// group of that name), which must be `name` when that is given. A name alone can reach a subgroup's preset, or an earlier one of the same name.
 fn find_position<T: Named>(groups: &[Group<T>], name: Option<&str>, position: &Value, p: &Value, cmd: &str) -> Result<Loc> {
     let group = group_param(groups, p).ok_or_else(|| bad(cmd, "missing `group`"))?;
     if !groups.iter().any(|g| g.name == group) {
