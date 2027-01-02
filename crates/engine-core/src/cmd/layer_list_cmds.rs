@@ -21,6 +21,9 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 /// One layer's row: what an agent needs to pick a layer to work on.
 fn row(l: &Layer, selected: &[LayerId], active: Option<LayerId>) -> Value {
     let bounds = crate::layer_multi_cmds::layer_bounds(l).map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
+    // A video layer's footage, as `document.inspect` reports it: the layer's `kind` is "Pixel", so this is what
+    // tells it from a pixel layer.
+    let video = l.video.as_ref().map(crate::inspect::video);
     json!({
         "id": l.id.0,
         "name": l.name,
@@ -29,6 +32,7 @@ fn row(l: &Layer, selected: &[LayerId], active: Option<LayerId>) -> Value {
         "bounds": bounds,
         "selected": selected.contains(&l.id),
         "active": active == Some(l.id),
+        "video": video,
     })
 }
 
@@ -96,7 +100,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "List Layers",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index?,"flat":bool=false} → {"layers":[{"id","name","kind","visible","bounds":[x,y,w,h]|null,"selected","active","children"?}],"activeLayer":id?} (top-down; groups list their "children", or with "flat" every layer is one row with its "depth" and "parent" group id)"##,
+        params: r##"{"document":index?,"flat":bool=false} → {"layers":[{"id","name","kind","visible","bounds":[x,y,w,h]|null,"selected","active","video":{"fps","frames","showAltered","source":"blank"|{"file"}}|null,"children"?}],"activeLayer":id?} (top-down; groups list their "children", or with "flat" every layer is one row with its "depth" and "parent" group id)"##,
         enabled: has_doc,
         run,
         journal: false,
@@ -131,5 +135,18 @@ mod tests {
             assert!(s.execute(ID, p.clone()).is_err(), "{p}");
         }
         assert!(s.execute(ID, json!({"document": 0, "flat": false})).is_ok());
+    }
+
+    /// A script that manages footage picks the video layers out of the listing by this field.
+    #[test]
+    fn a_video_layer_s_row_has_its_frame_count_and_other_rows_have_null() {
+        let mut s = session_with_doc();
+        let plain = s.active().unwrap().active_layer.unwrap().0;
+        s.execute("timeline.create", json!({"duration": 5})).unwrap();
+        let video = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        let r = s.execute(ID, json!({"flat": true})).unwrap();
+        let row = |id: u64| r["layers"].as_array().unwrap().iter().find(|l| l["id"] == id).unwrap();
+        assert_eq!(row(video)["video"]["frames"].as_u64(), Some(5), "{r}");
+        assert_eq!(row(plain).get("video"), Some(&Value::Null), "{r}");
     }
 }
