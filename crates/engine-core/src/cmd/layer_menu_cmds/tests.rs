@@ -805,10 +805,14 @@ fn mask_all_objects_masks_the_subject() {
         let inside = (((x - 20) * (x - 20) + (y - 15) * (y - 15)) as f32).sqrt() < 8.0;
         if inside { [0.9, 0.2, 0.1, 1.0] } else { [0.95, 0.95, 0.95, 1.0] }
     });
+    let source = s.active().unwrap().active_layer.unwrap();
     match s.execute("layer.maskAllObjects", json!({})) {
         Ok(_) => {
+            // The mask goes on a new group above the layer, not on the layer (#30557).
+            assert!(active(&s).is_group());
             let m = active(&s).mask.as_ref().unwrap();
             assert!(m.value(20, 15) > m.value(1, 1), "subject revealed, background hidden");
+            assert!(doc(&s).layer(source).unwrap().mask.is_none());
         }
         // The segmentation may decline tiny images; then nothing changes.
         Err(_) => assert!(active(&s).mask.is_none()),
@@ -821,8 +825,10 @@ fn subject(x: i32, y: i32) -> [f32; 4] {
 }
 
 #[test]
-fn from_transparency_and_mask_all_objects_turn_the_background_into_a_layer() {
-    for cmd in ["layer.layerMask.fromTransparency", "layer.maskAllObjects", "layer.layerMask.hideSelection"] {
+fn from_transparency_and_hide_selection_turn_the_background_into_a_layer() {
+    // Mask All Objects leaves the Background as it is: its masks go on new groups (#30557,
+    // mask_all_objects_groups_tests).
+    for cmd in ["layer.layerMask.fromTransparency", "layer.layerMask.hideSelection"] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
         let id = s.active().unwrap().active_layer.unwrap();
