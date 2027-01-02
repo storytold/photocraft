@@ -119,3 +119,22 @@ fn image_size_keeps_the_file_pixels_of_type_in_a_missing_face() {
         assert_eq!(t.cache_from_file == Some(true), kept, "{ps}: the file's pixels are kept only for the missing face");
     }
 }
+
+/// A font named with other spaces than the installed family is that family: the text stores the
+/// family's own name and no missing-font warning is given.
+#[test]
+fn type_named_with_other_spaces_uses_the_installed_family() {
+    let family = "이름 시험체";
+    {
+        let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        engine.register_font_data(renamed_face(&photocraft_text::fonts::INTER_REGULAR, family, "NameSpacingProbe-Regular"));
+        assert!(engine.has_family(family) && !engine.has_family("이름시험체"));
+    }
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let made = s.execute("type.create", json!({"x": 10, "y": 40, "text": "가격", "font": "이름시험체"})).unwrap();
+    assert!(made.get("warnings").is_none_or(|w| w.as_array().is_some_and(Vec::is_empty)), "{made}");
+    let id = photocraft_doc::LayerId(made["layer"].as_u64().unwrap());
+    let LayerContent::Text(text) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("a text layer") };
+    assert_eq!(text.char_runs()[0].style.font_family, family);
+}

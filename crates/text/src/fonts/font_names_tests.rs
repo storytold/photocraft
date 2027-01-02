@@ -156,17 +156,21 @@ fn collection_isolation_preserves_requested_face() {
 
 /// A copy of `source` whose name table spells the family in English and in Japanese.
 fn localized_font(source: &[u8], english: &str, japanese: &str) -> Vec<u8> {
+    let ps = english.replace(' ', "");
+    named_font(source, &[(0x409, 1, english), (0x409, 2, "Regular"), (0x409, 6, &ps), (0x409, 16, english), (0x411, 1, japanese), (0x411, 16, japanese)])
+}
+
+/// `source` with the name records `names`: language, name ID and string.
+fn named_font(source: &[u8], names: &[(u16, u16, &str)]) -> Vec<u8> {
     let mut bytes = source.to_vec();
     let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
     let name_record = (0..count).map(|i| 12 + i * 16).find(|r| &bytes[*r..r + 4] == b"name").unwrap();
-    let ps = english.replace(' ', "");
-    let names = [(0x409u16, 1u16, english), (0x409, 2, "Regular"), (0x409, 6, ps.as_str()), (0x409, 16, english), (0x411, 1, japanese), (0x411, 16, japanese)];
     let mut table = Vec::new();
     let mut strings = Vec::new();
     for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
         table.extend(value.to_be_bytes());
     }
-    for (lang, id, value) in names {
+    for &(lang, id, value) in names {
         let encoded: Vec<_> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
         for n in [3, 1, lang, id, encoded.len() as u16, strings.len() as u16] {
             table.extend(n.to_be_bytes());
@@ -192,6 +196,59 @@ fn localized_family_names_map_english_families_to_native_names() {
     assert_eq!(local.get("Gothic Test").map(String::as_str), Some("ゴシック テスト"));
     assert!(!local.contains_key(DEFAULT_FAMILY));
     assert!(local.values().all(|v| !v.is_empty()));
+}
+
+/// A font is found by the name it gives itself in any language, whatever the case and spaces.
+#[test]
+fn a_family_is_found_by_its_native_name_and_without_regard_to_spaces() {
+    let mut db = FontDb::new();
+    assert_eq!(db.family_by_any_name("맑은 고딕 시험"), None);
+    db.register_font_data(localized_font(&INTER_REGULAR, "Malgun Test", "맑은 고딕 시험"));
+    for name in ["맑은 고딕 시험", "맑은고딕시험", " 맑은 고딕 시험 ", "Malgun Test", "malguntest", "MALGUN TEST"] {
+        assert_eq!(db.family_by_any_name(name).as_deref(), Some("Malgun Test"), "{name:?}");
+    }
+    for name in ["", "  ", "맑은 고딕", "Malgun"] {
+        assert_eq!(db.family_by_any_name(name), None, "{name:?}");
+    }
+}
+
+/// A native name two families share finds neither, and a family's own name wins over another
+/// family's native name.
+#[test]
+fn a_native_name_two_families_share_finds_neither() {
+    let mut db = FontDb::new();
+    db.register_font_data(localized_font(&INTER_REGULAR, "Shared Test A", "같은 이름"));
+    assert_eq!(db.family_by_any_name("같은 이름").as_deref(), Some("Shared Test A"));
+    db.register_font_data(localized_font(&INTER_SEMIBOLD, "Shared Test B", "같은 이름"));
+    assert_eq!(db.family_by_any_name("같은 이름"), None);
+    db.register_font_data(localized_font(&INTER_REGULAR, "Shared Test C", "Shared Test A"));
+    assert_eq!(db.family_by_any_name("shared test a").as_deref(), Some("Shared Test A"));
+}
+
+/// The native name counts whichever face of the family carries it, and in whichever of the two family
+/// name records; an older name that holds the weight as well is not the family's.
+#[test]
+fn a_native_name_is_read_from_every_face_and_both_records() {
+    let mut db = FontDb::new();
+    db.register_font_data(named_font(&INTER_REGULAR, &[(0x409, 1, "Faces Test"), (0x409, 2, "Regular"), (0x409, 6, "FacesTest-Regular")]));
+    let semibold =
+        [(0x409, 1, "Faces Test SemiBold"), (0x409, 2, "Regular"), (0x409, 6, "FacesTest-SemiBold"), (0x409, 16, "Faces Test"), (0x412, 1, "여러 굵기 시험")];
+    db.register_font_data(named_font(&INTER_SEMIBOLD, &semibold));
+    assert_eq!(db.families().iter().filter(|f| f.starts_with("Faces Test")).count(), 1);
+    assert_eq!(db.family_by_any_name("여러굵기 시험").as_deref(), Some("Faces Test"));
+    assert_eq!(db.family_by_any_name("Faces Test SemiBold"), None);
+}
+
+/// Greek has two small sigmas for one capital, and German a capital sharp S beside "SS".
+#[test]
+fn a_native_name_is_found_in_capitals() {
+    let mut db = FontDb::new();
+    db.register_font_data(localized_font(&INTER_REGULAR, "Greek Test", "Δοκιμος"));
+    assert_eq!(db.family_by_any_name("ΔΟΚΙΜΟΣ").as_deref(), Some("Greek Test"));
+    db.register_font_data(localized_font(&INTER_REGULAR, "German Test", "Straße"));
+    for name in ["STRAẞE", "STRASSE", "straße"] {
+        assert_eq!(db.family_by_any_name(name).as_deref(), Some("German Test"), "{name}");
+    }
 }
 
 /// A craft-fonts manifest entry for `bytes`, as `build.rs` writes one per manifest line.

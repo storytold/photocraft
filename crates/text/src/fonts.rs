@@ -243,6 +243,9 @@ pub struct FontDb {
     system_loaded: bool,
     /// PostScript name → (family, weight, italic), filled lazily.
     ps_cache: HashMap<String, Option<ResolvedFont>>,
+    /// Every name a listed family gives itself, as [`family_name_key`] spells it → the family, for
+    /// [`Self::family_by_any_name`]; `None` for a name two families share. Filled by the first lookup.
+    family_names: Option<HashMap<String, Option<String>>>,
     fallbacks: Vec<String>,
     /// Preferences ▸ Type ▸ Missing Glyph Protection: route glyphs the chosen face lacks through
     /// [`Self::fallback_stack`] (#1909). Off, only the default family shapes the text.
@@ -329,6 +332,7 @@ impl FontDb {
             fcx: FontContext { collection, source_cache: SourceCache::default() },
             system_loaded: false,
             ps_cache: HashMap::new(),
+            family_names: None,
             fallbacks: Vec::new(),
             missing_glyph_protection: true,
             face_cache: HashMap::new(),
@@ -454,6 +458,7 @@ impl FontDb {
         // Catalog is the source, so they register without the mirror back into it.
         self.register_unfiled(catalog, faces.iter().filter(|f| is_installed_face(f) && f.path.is_none()));
         self.ps_cache.clear();
+        self.family_names = None;
         self.face_cache.clear();
         self.draws_cache.clear();
         self.traits_cache.clear();
@@ -640,6 +645,7 @@ impl FontDb {
         }
         self.register_unfiled(catalog, update.unfiled.iter());
         self.ps_cache.clear();
+        self.family_names = None;
         self.face_cache.clear();
         self.draws_cache.clear();
         self.traits_cache.clear();
@@ -707,6 +713,7 @@ impl FontDb {
         // metrics differ from the public family's.
         names.sort_by_key(|n| (is_hidden_family(n), n.to_lowercase()));
         self.ps_cache.clear();
+        self.family_names = None;
         self.face_cache.clear();
         self.draws_cache.clear();
         self.traits_cache.clear();
@@ -858,6 +865,50 @@ impl FontDb {
     pub fn has_family(&mut self, name: &str) -> bool {
         self.prepare_family(name);
         self.fcx.collection.family_id(name).is_some()
+    }
+
+    /// The installed family whose family name is `name` in some language, ignoring
+    /// case and spaces: "맑은 고딕" and "맑은고딕" are Malgun Gothic, "Nanum Gothic" is NanumGothic.
+    /// `None` when no listed family has the name, or when two do.
+    pub fn family_by_any_name(&mut self, name: &str) -> Option<String> {
+        let key = family_name_key(name);
+        if key.is_empty() {
+            return None;
+        }
+        if self.family_names.is_none() {
+            let names = self.read_family_names();
+            self.family_names = Some(names);
+        }
+        self.family_names.as_ref()?.get(&key).cloned().flatten()
+    }
+
+    /// The table [`Self::family_by_any_name`] looks in. A family's own name wins over another
+    /// family's name in some language.
+    fn read_family_names(&mut self) -> HashMap<String, Option<String>> {
+        let families = self.families();
+        let mut own: HashMap<String, Option<String>> = HashMap::new();
+        for family in &families {
+            add_family_name(&mut own, family, family);
+        }
+        let mut other: HashMap<String, Option<String>> = HashMap::new();
+        for family in &families {
+            let Some(info) = self.fcx.collection.family_by_name(family) else { continue };
+            // Not every face of a family need carry its native name.
+            for face in info.fonts() {
+                let Some(blob) = face.load(Some(&mut self.fcx.source_cache)) else { continue };
+                let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), face.index()) else { continue };
+                let names = |id| font.localized_strings(id).map(|s| (s.language().map(str::to_string), s.chars().collect::<String>())).collect::<Vec<_>>();
+                let typographic = names(StringId::TYPOGRAPHIC_FAMILY_NAME);
+                // The older family name can hold the weight too ("Noto Sans KR Black"), so it counts
+                // only in a language the typographic one is not given in.
+                let older = names(StringId::FAMILY_NAME).into_iter().filter(|(language, _)| typographic.iter().all(|(l, _)| l != language));
+                for (_, name) in older.collect::<Vec<_>>().iter().chain(&typographic) {
+                    add_family_name(&mut other, name, family);
+                }
+            }
+        }
+        other.extend(own);
+        other
     }
 
     /// Whether the face selected for a character style exposes an OpenType GSUB feature.
@@ -1808,6 +1859,25 @@ pub fn localized_name(english: &str, names: &[(String, Option<String>)]) -> Opti
         .filter(|(name, lang)| lang.as_deref().is_some_and(|l| !l.is_empty() && !is_english(l)) && !name.trim().is_empty() && name != english)
         .map(|(name, _)| name.clone())
         .next()
+}
+
+/// `name` as [`FontDb::family_by_any_name`] compares it: without case and spaces. Through the capitals,
+/// as letters such as the Greek sigmas share one, and to small letters before that, as the capital sharp S
+/// stays one.
+fn family_name_key(name: &str) -> String {
+    name.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).flat_map(char::to_uppercase).flat_map(char::to_lowercase).collect()
+}
+
+/// Adds `family` under `name`; a name another family already has names neither.
+fn add_family_name(names: &mut HashMap<String, Option<String>>, name: &str, family: &str) {
+    let key = family_name_key(name);
+    if key.is_empty() {
+        return;
+    }
+    let entry = names.entry(key).or_insert_with(|| Some(family.to_string()));
+    if entry.as_deref() != Some(family) {
+        *entry = None;
+    }
 }
 
 pub fn is_hidden_family(name: &str) -> bool {
