@@ -18,6 +18,26 @@ fn active(s: &Session) -> LayerId {
 // ------------------------------------------------------------------ styles
 
 #[test]
+fn saved_blend_if_resets_only_explicit_default_sliders() {
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute(
+        "style.presets.new",
+        json!({"name":"Reset source", "blendIf":[{"channel":"gray","thisLayer":[0,255]}, {"channel":"blue","underlying":[0,0,255,255]}]}),
+    )
+    .unwrap();
+    s.execute("layer.layerStyle.blendingOptions", json!({"blendIf":[{"thisLayer":[10,200],"underlying":[20,220]}, {"channel":"red","thisLayer":[30,230]}, {"channel":"blue","thisLayer":[40,240],"underlying":[50,150]}]}))
+        .unwrap();
+    s.execute("style.presets.apply", json!({"preset":"Reset source"})).unwrap();
+    let saved = &s.active().unwrap().doc.layer(active(&s)).unwrap().blend_if;
+    assert!(saved.get(0)[0].is_full());
+    assert_eq!(saved.get(0)[1].to_bytes(), [20, 20, 220, 220]);
+    assert_eq!(saved.get(1)[0].to_bytes(), [30, 30, 230, 230]);
+    assert_eq!(saved.get(3)[0].to_bytes(), [40, 40, 240, 240]);
+    assert!(saved.get(3)[1].is_full());
+}
+
+#[test]
 fn style_preset_new_from_an_explicit_effect_list() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();

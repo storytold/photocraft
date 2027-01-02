@@ -55,14 +55,38 @@ impl Named for StylePreset {
 }
 
 impl StylePreset {
-    /// Capture non-default sliders by channel name for preset storage and dialog previews.
+    /// Capture non-default sliders by channel name for dialog previews.
     pub fn capture_blend_if(saved: &photocraft_doc::BlendIf, mode: ColorMode) -> Option<Value> {
+        Self::capture_ranges(saved, mode, Some(&[]))
+    }
+
+    // A null override resets all channels. An omitted slider retains its implicit default.
+    fn capture_ranges(saved: &photocraft_doc::BlendIf, mode: ColorMode, supplied: Option<&[BlendIfEntry]>) -> Option<Value> {
         let mut ranges = Vec::new();
         let first = usize::from(mode.color_channels() == 1);
         for (i, channel) in std::iter::once("gray").chain(blend_if_names(mode).iter().copied()).enumerate() {
             let [this, under] = saved.get(first + i);
-            if !this.is_full() || !under.is_full() {
-                ranges.push(json!({"channel": channel, "thisLayer": this.to_bytes(), "underlying": under.to_bytes()}));
+            // BlendIf trims full ranges. Keep an explicit reset without inventing one for its peer.
+            let (mut keep_this, mut keep_under) = match supplied {
+                None => (true, true),
+                Some([]) if !this.is_full() || !under.is_full() => (true, true),
+                Some(_) => (!this.is_full(), !under.is_full()),
+            };
+            for &(index, source, dest) in supplied.unwrap_or_default() {
+                if index == first + i {
+                    keep_this |= source.is_some();
+                    keep_under |= dest.is_some();
+                }
+            }
+            if keep_this || keep_under {
+                let mut entry = json!({"channel": channel});
+                if keep_this {
+                    entry["thisLayer"] = json!(this.to_bytes());
+                }
+                if keep_under {
+                    entry["underlying"] = json!(under.to_bytes());
+                }
+                ranges.push(entry);
             }
         }
         (!ranges.is_empty()).then_some(Value::Array(ranges))
@@ -429,10 +453,12 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         .transpose()?;
     let blend_if = if with_blend {
         let mut saved = l.blend_if.clone();
-        if let Some(value) = p.get("blendIf") {
-            apply_blend_if(&mut saved, blend_if_entries(value, d.doc.mode)?.as_deref());
-        }
-        StylePreset::capture_blend_if(&saved, d.doc.mode)
+        let supplied = match p.get("blendIf") {
+            Some(value) => blend_if_entries(value, d.doc.mode)?,
+            None => Some(Vec::new()),
+        };
+        apply_blend_if(&mut saved, supplied.as_deref());
+        StylePreset::capture_ranges(&saved, d.doc.mode, supplied.as_deref())
     } else {
         None
     };

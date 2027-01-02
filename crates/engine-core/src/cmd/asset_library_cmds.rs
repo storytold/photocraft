@@ -565,7 +565,7 @@ fn change_effects(s: &mut Session, ids: &[LayerId], label: &str, patterns: Vec<P
         doc.layer(*id).is_some_and(|layer| {
             let mut changed = layer.clone();
             change(&mut changed);
-            changed.effects.items == layer.effects.items && layer.effects.enabled
+            changed.effects.items == layer.effects.items && layer.effects.enabled && changed.blend_if == layer.blend_if
         })
     };
     if ids.iter().all(has_it) {
