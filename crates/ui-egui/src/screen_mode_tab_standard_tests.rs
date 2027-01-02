@@ -2,7 +2,7 @@
 //! and the real Tab key. Tab hides the options bar, the tool strip, the panel dock and the contextual task bar;
 //! the menu bar, the document tabs, the status bar, the rulers and the scroll bars stay. Every check is relative:
 //! what stays in the accessibility tree, and the view (zoom and centre) unchanged before and after; no literal
-//! rects. Full Screen Mode With Menu Bar keeps today's behaviour, Esc leaves the mode, and no Tab journals a
+//! rects. Full Screen Mode With Menu Bar keeps today's behaviour, Esc leaves only Full Screen Mode, and no Tab journals a
 //! history step.
 
 use egui::accesskit::Role;
@@ -156,10 +156,12 @@ fn tab_in_standard_hides_only_the_editor_chrome_and_keeps_the_window_chrome() {
     // The canvas edges follow the freed bars' own rects (all measured from this layout, never a literal):
     // the pad from an edge to its bar stays the same, so the canvas grew by exactly the bar's rect.
     let pad_top = side(c, 1) - f64::from(options.max.y);
-    let pad_bottom = f64::from(status.min.y) - side(c, 3);
-    assert!(pad_top >= 0.0 && pad_bottom >= 0.0, "before Tab the canvas sits under the options bar and above the status bar");
+    // Only the horizontal scroll bar's strip overlaps the status row.
+    let strip = widget_rect(&h, "Horizontal scroll bar").height();
+    let pad_bottom = f64::from(status.min.y + strip) - side(c, 3);
+    assert!(pad_top >= 0.0 && pad_bottom >= 0.0, "before Tab the picture sits under the options bar and above the status bar");
     assert!((side(g, 1) - (f64::from(options.min.y) + pad_top)).abs() < 0.6, "the canvas top reached up by exactly the options bar's own rect");
-    assert!((f64::from(status.min.y) - side(g, 3) - pad_bottom).abs() < 0.6, "the bottom did not move: the status bar keeps exactly its own room");
+    assert!((f64::from(status.min.y + strip) - side(g, 3) - pad_bottom).abs() < 0.6, "the bottom did not move: the status bar keeps exactly its own room");
     assert!(side(g, 2) > side(c, 2), "and it reaches into the room the panel dock freed");
 
     press_tab(&mut h);
@@ -191,14 +193,14 @@ fn tab_in_full_screen_with_menu_bar_keeps_todays_behaviour() {
     invoke(&mut h, "view.screenMode.fullScreenWithMenuBar");
     h.run_steps(3);
     let kept = kept_visible(&h);
-    assert!(kept.0 && kept.2, "the mode keeps the menu bar and the status bar");
-    assert_eq!(kept.1, 0, "and hides the document tabs, as the mode does");
+    assert!(kept.0, "the mode keeps the menu bar");
+    assert_eq!((kept.1, kept.2), (0, false), "and hides the document tabs and the status bar (#31565)");
     assert_eq!(hidden_by_tab(&h), (true, true, true), "the bars and the dock show in the mode");
     open_crop_frame(&mut h);
     assert_eq!(inspect(&mut h)["taskBar"]["visible"], json!(true), "the task bar shows while the crop frame is open");
 
     press_tab(&mut h);
-    assert_eq!(kept_visible(&h), (false, 0, false), "Tab there hides everything, the menu bar and the status bar included, as today");
+    assert_eq!(kept_visible(&h), (false, 0, false), "Tab there hides everything, the menu bar included, as today");
     assert_eq!(hidden_by_tab(&h), (false, false, false), "and the editor's parts too");
     assert_eq!(inspect(&mut h)["taskBar"]["visible"], json!(true), "the task bar keeps today's behaviour: Tab in this mode leaves it alone");
 
@@ -212,15 +214,15 @@ fn tab_in_full_screen_with_menu_bar_keeps_todays_behaviour() {
 }
 
 #[test]
-fn esc_leaves_either_full_screen_mode_back_to_standard() {
+fn esc_leaves_only_full_screen_mode_back_to_standard() {
     let mut h = app_window();
-    for mode in ["fullScreenWithMenuBar", "fullScreen"] {
+    for (mode, after) in [("fullScreenWithMenuBar", "fullScreenWithMenuBar"), ("fullScreen", "standard")] {
         invoke(&mut h, &format!("view.screenMode.{mode}"));
         h.run_steps(3);
         assert_eq!(inspect(&mut h)["view"]["screen_mode"], json!(mode), "{mode}: the command set the mode");
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
-        assert_eq!(inspect(&mut h)["view"]["screen_mode"], json!("standard"), "{mode}: Esc leaves it");
+        assert_eq!(inspect(&mut h)["view"]["screen_mode"], json!(after), "{mode}: the mode after Esc");
     }
     // In standard mode the Tab hide and Esc interact as today: Esc leaves the screen mode alone.
     press_tab(&mut h);

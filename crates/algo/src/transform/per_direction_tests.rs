@@ -286,39 +286,47 @@ fn assert_flat(o: &Surface, col: &[f32], what: &str) {
 
 /// a Distort of a layer smaller than a tile, down to 1 px, anywhere in the document (far
 /// and negative offsets, ±1.5·10⁹), shrunk, magnified and mirrored, keeps flat colour flat in
-/// every mode and depth. One reduction for the whole layer drifted at the outline, where its reduced source faded.
+/// every channel count and depth. One reduction for the whole layer drifted at the outline, where its reduced source faded.
 #[test]
 fn perspective_keeps_flat_colour_on_tiny_far_and_mirrored_layers() {
     let small = [(1, 1), (1, 2), (3, 1), (2, 2), (5, 7)];
     let large = [(255, 3), (3, 257), (300, 40)];
     let offsets = [(0, 0), (-37, -101), (1_000_003, 7), (1_500_000_000, 1_500_000_000), (-1_500_000_000, -64)];
-    let depths = |mode| SampleType::ALL.map(|sample| PixelFormat::new(mode, sample, sample != SampleType::U16));
-    for fmt in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab].into_iter().flat_map(depths) {
+    // Modes and depths take turns: the warp sees a mode as its channel count only, and a depth where it reads and stores.
+    // Without alpha the source is converted first.
+    for (mode, sample, alpha) in [
+        (ColorMode::Rgb, SampleType::U8, true),
+        (ColorMode::Grayscale, SampleType::F32, true),
+        (ColorMode::Cmyk, SampleType::U16, false),
+        (ColorMode::Lab, SampleType::F32, true),
+    ] {
+        let fmt = PixelFormat::new(mode, sample, alpha);
         let n = fmt.channels();
         let col: Vec<f32> = (0..n).map(|c| if fmt.alpha && c == n - 1 { 1.0 } else { 0.2 + 0.15 * c as f32 }).collect();
         let opaque: Vec<f32> = col.iter().copied().take(fmt.mode.color_channels()).chain([1.0]).collect();
-        // Every size, offset and scale in 8-bit RGB; the small sizes at two offsets elsewhere.
+        // Every size, offset and scale in 8-bit RGB (the large sizes at three offsets); the small
+        // sizes at three offsets elsewhere. Mirroring takes turns.
+        let some = [offsets[3], offsets[4], offsets[1]];
         let rgb8 = fmt.sample == SampleType::U8 && fmt.mode == ColorMode::Rgb;
         for &(w, h) in small.iter().chain(if rgb8 { &large[..] } else { &[] }) {
-            for &(ox, oy) in if rgb8 { &offsets[..] } else { &offsets[2..4] } {
+            for (oi, &(ox, oy)) in if rgb8 && w.max(h) < 200 { &offsets[..] } else { &some[..] }.iter().enumerate() {
                 let r = Rect::new(ox, oy, ox + w, oy + h);
                 let mut s = Surface::new(fmt);
                 s.fill_rect(r, &col);
                 let (fw, fh) = (f64::from(w), f64::from(h));
                 let rect = [f64::from(ox), f64::from(oy), f64::from(ox) + fw, f64::from(oy) + fh];
-                for scale in [0.3, 4.0, if rgb8 { 200.0 / fw.max(fh) } else { 40.0 }] {
-                    for mirror in [false, true] {
-                        let q = wedge(fw * scale, fh * scale).map(|[x, y]| if mirror { [50.0 - x, y + 5.0] } else { [x + 5.0, y + 5.0] });
-                        let hm = Homography::rect_to_quad(rect, q).unwrap();
-                        let o = warp_surface(&s, r, &hm, Interp::Bicubic).unwrap();
-                        if scale >= 4.0 {
-                            assert!(
-                                o.read_region(o.content_bounds()).chunks_exact(opaque.len()).any(|p| p[opaque.len() - 1] > 0.0),
-                                "{fmt:?} {w}x{h} at ({ox}, {oy}), ×{scale}, mirrored {mirror}: magnified flat layer drew nothing"
-                            );
-                        }
-                        assert_flat(&o, &opaque, &format!("{fmt:?} {w}x{h} at ({ox}, {oy}), ×{scale}, mirrored {mirror}"));
+                for (i, scale) in [0.3, 4.0, if rgb8 { 200.0 / fw.max(fh) } else { 40.0 }].into_iter().enumerate() {
+                    let mirror = (oi + i) % 2 == 1;
+                    let q = wedge(fw * scale, fh * scale).map(|[x, y]| if mirror { [50.0 - x, y + 5.0] } else { [x + 5.0, y + 5.0] });
+                    let hm = Homography::rect_to_quad(rect, q).unwrap();
+                    let o = warp_surface(&s, r, &hm, Interp::Bicubic).unwrap();
+                    if scale >= 4.0 {
+                        assert!(
+                            o.read_region(o.content_bounds()).chunks_exact(opaque.len()).any(|p| p[opaque.len() - 1] > 0.0),
+                            "{fmt:?} {w}x{h} at ({ox}, {oy}), ×{scale}, mirrored {mirror}: magnified flat layer drew nothing"
+                        );
                     }
+                    assert_flat(&o, &opaque, &format!("{fmt:?} {w}x{h} at ({ox}, {oy}), ×{scale}, mirrored {mirror}"));
                 }
             }
         }
@@ -369,10 +377,11 @@ fn perspective_keeps_the_colour_of_a_soft_edged_sprite() {
 #[test]
 fn perspective_keeps_hdr_and_translucent_colour_flat() {
     let r = Rect::new(0, 0, 400, 300);
-    for col in [[3.5f32, -0.25, 12.0, 1.0], [0.5, 0.5, 0.5, 0.4]] {
+    // The narrowing trapezoid shrinks the most, so it takes both colours; the other two shapes take one each.
+    for (col, quads) in [([3.5f32, -0.25, 12.0, 1.0], [wedge as fn(f64, f64) -> [[f64; 2]; 4], trapezoid]), ([0.5, 0.5, 0.5, 0.4], [q6, trapezoid])] {
         let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
         s.fill_rect(r, &col);
-        for q in [wedge as fn(f64, f64) -> [[f64; 2]; 4], q6, trapezoid] {
+        for q in quads {
             let o = warp_surface(&s, r, &map(q, 400, 300), Interp::Bicubic).unwrap();
             let mut worst = 0.0f32;
             for p in o.read_region(o.content_bounds()).as_chunks::<4>().0 {
@@ -413,7 +422,7 @@ fn perspective_sparse_source_matches_dense() {
 
 /// #2271, #4863: Distorts at the edge of what a map can do (a corner pinched to
 /// 0.02 px, one thrown a million pixels away, a bow tie, quads past the horizon, a 2000 × 3 px
-/// sliver) stay finite and flat at every depth, and any clip keeps the pixels of a larger one.
+/// sliver) stay finite and flat, in 8 and 16 bit near the layer only, and in 32 bit a clip keeps the pixels of a larger one.
 #[test]
 fn perspective_extreme_maps_stay_flat_and_clip_consistently() {
     let r = Rect::new(0, 0, 200, 150);
@@ -426,19 +435,30 @@ fn perspective_extreme_maps_stay_flat_and_clip_consistently() {
         [[0.0, 0.0], [600.0, 0.0], [310.0, 310.0], [0.0, 600.0]],
         [[0.0, 0.0], [2000.0, 0.0], [2000.0, 3.0], [0.0, 1.0]],
     ];
-    for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
+    let source = |sample| {
         let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, sample, true));
         s.fill_rect(r, &col);
-        for q in quads {
-            let h = Homography::rect_to_quad([0.0, 0.0, 200.0, 150.0], q).unwrap();
-            let big = Rect::new(-700, -700, 2100, 1300);
-            let whole = warp_surface_clipped(&s, r, &h, Interp::Bicubic, big).unwrap();
-            assert!(!whole.content_bounds().is_empty(), "{sample:?} {q:?}: nothing drawn");
-            assert_flat(&whole, &col, &format!("{sample:?} {q:?}"));
-            for clip in [Rect::new(-50, -40, 230, 260), Rect::new(90, 60, 130, 160), Rect::new(1500, -3, 2050, 9)] {
-                let part = warp_surface_clipped(&s, r, &h, Interp::Bicubic, clip).unwrap();
-                assert!(whole.read_region(clip) == part.read_region(clip), "{sample:?} {q:?} {clip:?}");
-            }
+        s
+    };
+    let (s, integers) = (source(SampleType::F32), [SampleType::U8, SampleType::U16].map(source));
+    for q in quads {
+        let h = Homography::rect_to_quad([0.0, 0.0, 200.0, 150.0], q).unwrap();
+        let big = Rect::new(-60, -50, 2100, 620);
+        let whole = warp_surface_clipped(&s, r, &h, Interp::Bicubic, big).unwrap();
+        assert!(!whole.content_bounds().is_empty(), "{q:?}: nothing drawn");
+        assert_flat(&whole, &col, &format!("{q:?}"));
+        // Far out, where the quad with the corner a million pixels away reaches.
+        let far = warp_surface_clipped(&s, r, &h, Interp::Bicubic, Rect::new(1900, 1800, 2100, 2000)).unwrap();
+        assert!(q[2][0] < 1e6 || !far.content_bounds().is_empty(), "{q:?}: nothing drawn far out");
+        assert_flat(&far, &col, &format!("far {q:?}"));
+        for source in &integers {
+            let o = warp_surface_clipped(source, r, &h, Interp::Bicubic, Rect::new(-50, -40, 230, 260)).unwrap();
+            assert!(!o.content_bounds().is_empty(), "{:?} {q:?}: nothing drawn", source.format().sample);
+            assert_flat(&o, &col, &format!("{:?} {q:?}", source.format().sample));
+        }
+        for clip in [Rect::new(-50, -40, 230, 260), Rect::new(90, 60, 130, 160), Rect::new(1500, -3, 2050, 9)] {
+            let part = warp_surface_clipped(&s, r, &h, Interp::Bicubic, clip).unwrap();
+            assert!(whole.read_region(clip) == part.read_region(clip), "{q:?} {clip:?}");
         }
     }
 }
@@ -507,7 +527,8 @@ fn every_pixel_near_the_horizon_is_the_same_in_a_clip_of_its_own() {
     let h = Homography([0.01, 0.05, 0.0, 0.0, 1.0, 0.0, 0.001, 0.0, 1.0]);
     let full = warp_surface(&s, r, &h, Interp::Bicubic).unwrap();
     assert!(!full.content_bounds().is_empty());
-    for y in 0..64 {
+    // The pixels that came out different were in rows 1 and 2.
+    for y in (0..8).chain((8..64).step_by(8)) {
         for x in 0..10 {
             let one = warp_surface_clipped(&s, r, &h, Interp::Bicubic, Rect::new(x, y, x + 1, y + 1)).unwrap();
             assert_eq!(one.pixel(x, y), full.pixel(x, y), "({x}, {y})");

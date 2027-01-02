@@ -105,8 +105,9 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, composite: Op
     // to read and recovers (`crate::scratch_reads`). Both the original (press-and-hold) and filtered textures must
     // follow the canvas's current view.
     let view = (st.channel_view.clone(), app.session.prefs().interface.show_channels_in_color, st.active_layer, crate::scratch_reads::generation());
-    if cache.view.as_ref() != Some(&view) {
-        cache = Cache { view: Some(view), ..Default::default() };
+    let gray = crate::channel_view::preview_gray_profiles(app, st);
+    if cache.view.as_ref() != Some(&view) || cache.gray != gray {
+        cache = Cache { view: Some(view), gray, ..Default::default() };
     }
 
     // Unfiltered proxy: built once per document revision and factor (cheap at the proxy factor).
@@ -190,24 +191,37 @@ fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document, 
     // The cached document and the pane's document-pixel coordinates stay at full size.
     let factor = texture_factor(doc.size.width, doc.size.height, ctx.input(|i| i.max_texture_side));
     let (width, height) = (doc.size.width.div_ceil(factor), doc.size.height.div_ceil(factor));
+    // The picture of the plain composite as monitor pixels, matching the canvas.
+    let composite_image = || {
+        let rendered;
+        let buf = match (factor, composite) {
+            (1, Some(buffer)) => buffer,
+            _ => {
+                rendered = if factor == 1 { photocraft_compose::flatten(doc) } else { photocraft_compose::render_reduced(doc, width, height) };
+                &rendered
+            }
+        };
+        let (display, _) = crate::canvas::canvas_display(app, doc, None);
+        crate::canvas::display_image(display.as_deref(), buf)
+    };
     if let Some(st) = app.session.active()
-        && let Some(pixels) =
-            crate::channel_view::render(doc, &st.channel_view, doc.bounds(), factor, crate::channel_view::Look::of(&app.session, st), st.active_layer)
+        && let Some(mut pixels) = crate::channel_view::preview(app, st, doc, factor)
     {
+        // A tint the canvas draws over the composite goes over it here too: the pane is the whole picture.
+        if crate::channel_view::is_tint_over_composite(doc, &st.channel_view) {
+            let base = composite_image();
+            if base.pixels.len() == pixels.len() {
+                for (tint, under) in pixels.iter_mut().zip(&base.pixels) {
+                    let keep = 255 - u16::from(tint.a());
+                    let mix = |t: u8, u: u8| (u16::from(t) + (u16::from(u) * keep + 127) / 255).min(255) as u8;
+                    *tint = egui::Color32::from_rgba_premultiplied(mix(tint.r(), under.r()), mix(tint.g(), under.g()), mix(tint.b(), under.b()), 255);
+                }
+            }
+        }
         let image = egui::ColorImage::new([width as usize, height as usize], pixels);
         return ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
     }
-    let rendered;
-    let buf = match (factor, composite) {
-        (1, Some(buffer)) => buffer,
-        _ => {
-            rendered = if factor == 1 { photocraft_compose::flatten(doc) } else { photocraft_compose::render_reduced(doc, width, height) };
-            &rendered
-        }
-    };
-    let (display, _) = crate::canvas::canvas_display(app, doc, None);
-    let img = crate::canvas::display_image(display.as_deref(), buf);
-    ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
+    ctx.load_texture(name, composite_image(), egui::TextureOptions::LINEAR)
 }
 
 /// The reduction that fits a `w`×`h` image inside a `max_side` texture (1: it already fits).
@@ -234,6 +248,7 @@ struct CachedTex {
 /// The dialog's live textures: the filtered proxy and the unfiltered proxy.
 #[derive(Clone, Default)]
 struct Cache {
+    gray: Option<(u64, u64)>,
     filtered: Option<CachedTex>,
     original: Option<CachedTex>,
     view: Option<(photocraft_engine::channel_cmds::ChannelView, bool, Option<photocraft_doc::LayerId>, u64)>,
@@ -295,6 +310,32 @@ mod tests {
             assert_eq!(pixels[0], Color32::WHITE);
             assert_eq!(*pixels.last().unwrap(), if alpha { Color32::BLACK } else { Color32::WHITE });
         }
+    }
+
+    /// The lone ink under the Quick Mask is the composite's own picture with the tint over it: the pane has no
+    /// transparent texels where the canvas shows the ink.
+    #[test]
+    fn uploaded_preview_draws_the_lone_ink_under_the_quick_mask_tint() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 8, "height": 4})).unwrap();
+        app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.run("image.mode.multichannel", json!({})).unwrap();
+        for i in [2, 1] {
+            app.run("channel.delete", json!({"channel": i})).unwrap();
+        }
+        app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        let ctx = app.ctx().clone();
+        let doc = &app.session.active().unwrap().doc;
+        let texture = upload(&ctx, &app, "lone-ink-preview", doc, None);
+        let mut delta = ctx.tex_manager().write().take_delta();
+        let egui::ImageData::Color(image) = &delta.set.get(&texture.id()).unwrap()[0].image;
+        let pixels = image.pixels.clone();
+        delta.clear();
+        assert!(pixels.iter().all(|p| p.a() == 255), "the pane is opaque: the ink shows under the tint");
+        let composite = crate::canvas::display_image(None, &photocraft_compose::flatten(doc));
+        assert_eq!(pixels[0], composite.pixels[0], "inside the selection the composite shows as it is");
     }
 
     #[test]

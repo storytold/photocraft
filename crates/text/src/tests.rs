@@ -250,6 +250,94 @@ fn tabs_keep_point_text_alignment() {
 }
 
 #[test]
+fn justify_all_keeps_tab_stops_and_stretches_only_the_last_field() {
+    let mut engine = TextEngine::new();
+    for fractional_widths in [true, false] {
+        for text in ["a b\tc d", "a b\tc d\te f"] {
+            let shape = TextShape::Box { x: 0.0, y: 0.0, width: 400.0, height: 100.0 };
+            let layer = TextLayer { shape, fractional_widths, ..point(text, 12.0) };
+            let natural = engine.layout(&with_para(layer.clone(), ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0);
+            let justified = engine.layout(&with_para(layer, ParagraphStyle { align: TextAlign::JustifyAll, ..Default::default() }), 72.0);
+            for (tab, _) in text.match_indices('\t') {
+                assert!((cluster_x(&justified, tab + 1) - cluster_x(&natural, tab + 1)).abs() < 0.01, "{text:?}");
+            }
+            assert!((justified.lines[0].x1 - 400.0).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn justify_all_expands_only_the_final_lines_word_spaces() {
+    let mut engine = TextEngine::new();
+    let text = "  Nova blue sky  ";
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point(text, 20.0) };
+    let natural = engine.layout(&with_para(layer.clone(), ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0);
+    let justified = engine.layout(&with_para(layer, ParagraphStyle { align: TextAlign::JustifyAll, ..Default::default() }), 72.0);
+    assert_eq!(justified.lines.len(), 1);
+    assert!((justified.lines[0].x1 - 300.0).abs() < 0.01);
+
+    let space_growth: Vec<f32> = natural
+        .clusters
+        .iter()
+        .zip(&justified.clusters)
+        .filter_map(|(before, after)| {
+            let growth = after.advance - before.advance;
+            if [0, 1, 6, 11].contains(&before.range.start) {
+                Some(growth)
+            } else {
+                assert!(growth.abs() < 0.01, "only leading and interior spaces should grow: {after:?}");
+                None
+            }
+        })
+        .collect();
+    assert_eq!(space_growth.len(), 4);
+    let extra = justified.lines[0].x1 - natural.lines[0].x1;
+    assert!(extra > 0.0);
+    assert!(space_growth.iter().all(|growth| (growth - extra / 4.0).abs() < 0.01));
+
+    for ((before, after), range) in natural.glyphs.iter().zip(&justified.glyphs).zip(&natural.glyph_ranges) {
+        let spaces_before = [0, 1, 6, 11].into_iter().filter(|space| *space < range.start).count();
+        assert!((after.x - before.x - extra * spaces_before as f32 / 4.0).abs() < 0.01, "glyph at {range:?} should move with its word");
+    }
+}
+
+#[test]
+fn justify_all_keeps_a_right_to_left_final_line_inside_its_box() {
+    let mut engine = TextEngine::new();
+    let text = "שלום עולם";
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point(text, 20.0) };
+    let style = ParagraphStyle { align: TextAlign::JustifyAll, direction: TextDirection::Rtl, first_line_indent_pt: 20.0, ..Default::default() };
+    let justified = engine.layout(&with_para(layer, style), 72.0);
+    let line = &justified.lines[0];
+    assert!(line.x0.abs() < 0.01 && (line.x1 - 280.0).abs() < 0.01, "{line:?}");
+    let (left, right) = justified
+        .clusters
+        .iter()
+        .filter(|c| text.get(c.range.clone()) != Some(" "))
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), c| (left.min(c.x), right.max(c.x + c.advance)));
+    assert!((left - line.x0).abs() < 0.01 && (right - line.x1).abs() < 0.01, "{left}..{right}, {line:?}");
+}
+
+#[test]
+fn justify_all_fills_the_line_with_non_ascii_spaces() {
+    let mut engine = TextEngine::new();
+    for text in ["Nova\u{a0}blue", "1.\u{2007}Nova", "東京\u{3000}大阪"] {
+        let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point(text, 20.0) };
+        let justified = engine.layout(&with_para(layer, ParagraphStyle { align: TextAlign::JustifyAll, ..Default::default() }), 72.0);
+        assert!((justified.lines[0].x1 - 300.0).abs() < 0.01, "{text:?}: {:?}", justified.lines[0]);
+    }
+}
+
+#[test]
+fn justify_all_keeps_a_single_rtl_cluster_at_the_right_edge() {
+    let mut engine = TextEngine::new();
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 }, ..point("א", 20.0) };
+    let style = ParagraphStyle { align: TextAlign::JustifyAll, direction: TextDirection::Rtl, ..Default::default() };
+    let justified = engine.layout(&with_para(layer, style), 72.0);
+    assert!((justified.lines[0].x1 - 300.0).abs() < 0.01, "{:?}", justified.lines[0]);
+}
+
+#[test]
 fn metrics_are_stable_and_scale_with_dpi() {
     let mut e = TextEngine::new();
     let a = e.layout(&point("Hamburgefonstiv", 12.0), 72.0);
@@ -1209,6 +1297,49 @@ fn postscript_name_of_a_variable_instance_lays_out_at_that_instance() {
     assert!((instance - explicit).abs() < 0.5, "{ps}: {instance} px, its axes: {explicit} px, default instance: {family} px");
 }
 
+/// #28577: a Cylinder's seven values survive the PSD descriptor, which then has no bend, and a
+/// click on the bent glyphs finds its place in the flat line. Values that describe no cylinder,
+/// or none a renderer can hold, draw the type flat.
+#[test]
+fn a_cylinder_round_trips_and_takes_clicks() {
+    use photocraft_doc::text::TextWarp;
+    let mut e = TextEngine::new();
+    let mut t = point("WARPED TEXT", 24.0);
+    t.transform = Affine::translate(20.0, 60.0);
+    let layout = e.layout(&t, 72.0);
+    let [x0, y0, x1, y1] = crate::render::warp_box(&layout, &t).unwrap().map(f64::from);
+    let cylinder = |values: Vec<f64>| Some(TextWarp { style: "warpCylinder".into(), horizontal: true, values, ..Default::default() });
+    t.warp = cylinder(vec![x0, y1, x1, y0, 0.5, 0.5, 0.9]);
+
+    let bytes = crate::psd::build_tysh(&t, 72.0, None).unwrap();
+    assert!(crate::psd::parse_tysh(&bytes).unwrap().warp.is_some_and(|w| w.get("warpValue").is_none()));
+    assert_eq!(crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap().warp, t.warp);
+
+    // Another style's seven values are not its own: it keeps its bend.
+    let arc = TextWarp { style: "warpArc".into(), value: 60.0, values: vec![1.0; 7], ..t.warp.clone().unwrap() };
+    let bytes = crate::psd::build_tysh(&TextLayer { warp: Some(arc.clone()), ..t.clone() }, 72.0, None).unwrap();
+    assert_eq!(crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap().warp, Some(TextWarp { values: vec![], ..arc }));
+
+    let warp = crate::render::layout_warp(&layout, &t).unwrap();
+    // Ink above and below the text box (a baseline shift) keeps its height.
+    let x = (x0 + x1) / 2.0;
+    let ys = [y0 - 60.0, y0 - 30.0, y0, y1, y1 + 30.0].map(|y| warp.apply(x, y).1);
+    assert!(ys.windows(2).all(|w| w[1] - w[0] > 10.0), "{ys:?}");
+    for f in [0.2, 0.5, 0.8] {
+        let (x, y) = (x0 + f * (x1 - x0), (y0 + y1) / 2.0);
+        let drawn = warp.apply(x, y);
+        let back = warp.unapply(drawn.0, drawn.1).unwrap();
+        assert!((back.0 - x).abs() < 0.1 && (back.1 - y).abs() < 0.1, "{back:?} vs {:?}", (x, y));
+    }
+
+    for bad in [vec![], vec![x1, y1, x0, y0, 0.5, 0.5, 0.9], vec![0.0, 1.0, 1e300, 0.0, 0.5, 0.5, 0.9], vec![f64::NAN; 7]] {
+        assert!(crate::render::layout_warp(&layout, &TextLayer { warp: cylinder(bad), ..t.clone() }).is_none());
+    }
+    // The largest values still drawn must not blow up the raster.
+    t.warp = cylinder(vec![-1e7, 1e7, 1e7, -1e7, 1e7, 1e7, 1.0]);
+    let _ = e.render(&t, 72.0, PixelFormat::RGBA8);
+}
+
 #[test]
 fn warp_bends_rendered_text_and_outlines() {
     use photocraft_doc::text::TextWarp;
@@ -1223,7 +1354,7 @@ fn warp_bends_rendered_text_and_outlines() {
     assert!(arced.rect.height() > flat.rect.height() + 10, "{:?} vs {:?}", arced.rect, flat.rect);
     assert!(alpha_sum(&arced.surface, arced.rect) > 0.0);
     // Outlines follow the same warp: the first glyph's outline sits lower than the middle one's.
-    let warp = crate::render::layout_warp(&layout, t.warp.as_ref());
+    let warp = crate::render::layout_warp(&layout, &t);
     let outs = crate::render::outlines(&layout, &t.transform, warp.as_ref());
     assert_eq!(outs.len(), layout.glyphs.iter().filter(|g| g.id != 0).count() - 1, "space has no outline");
     let low_y = |els: &Vec<crate::render::PathEl>| {
@@ -1437,6 +1568,31 @@ fn txt2_glyph_alternates_pick_the_characters_glyph() {
     let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
     crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&txt2_with_alternates(text, &[(5, "/11 1".into())], &odd)).unwrap());
     assert_eq!(feats(&back), vec![(4, vec![])]);
+}
+
+/// #32338: a run of the file's `Txt2` without the Contextual Alternates flag `/20` reads back as on, so a layer that
+/// switched it off does not reuse that run: it is written again with `/20` false. With the flag on (or unset), the
+/// unedited save still writes the file's block back byte for byte.
+#[test]
+fn contextual_alternates_off_is_written_where_the_file_had_no_flag() {
+    let text = "MIKA";
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled(text, CharStyle::default()), 72.0, None).unwrap(), 0);
+    let prev = txt2_with_alternates(text, &[(5, "/11 1".into())], &[(3, ""), (1, "")]);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(crate::psd::build_txt2(&[(0, &back)], Some(&prev)), prev, "no flag reads as on, so the file's block stays");
+    let flags = |l: &TextLayer| {
+        let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, l)], Some(&prev))).unwrap();
+        let runs = out.path(&["1", "1"]).and_then(|o| o.as_array()).and_then(|a| a.first()).and_then(|o| o.path(&["0", "6", "0"])).and_then(|r| r.as_array());
+        runs.unwrap().iter().map(|r| r.path(&["0", "0", "6", "20"]).and_then(|v| v.as_bool())).collect::<Vec<_>>()
+    };
+    let mut off = back.clone();
+    off.runs.iter_mut().for_each(|r| r.style.features.push(FontFeature { tag: "calt".into(), value: 0 }));
+    let written = flags(&off);
+    assert!(!written.is_empty() && written.iter().all(|v| *v == Some(false)), "{written:?}");
+    let mut on = back.clone();
+    on.runs.iter_mut().for_each(|r| r.style.features.push(FontFeature { tag: "calt".into(), value: 1 }));
+    assert_eq!(crate::psd::build_txt2(&[(0, &on)], Some(&prev)), prev, "on needs no flag");
 }
 
 /// A `Txt2` written by [`crate::psd::build_txt2`] (what PSD export writes for the type layers)
@@ -1697,6 +1853,36 @@ fn legacy_file_with_both_object_lists_repairs_the_stale_one() {
     let slots = out.path(&["1", "1"]).and_then(E::as_array).expect("the numbered objects");
     assert_eq!(slots.first().and_then(|o| o.path(&["0", "0"])).and_then(E::as_str), Some("AVA\r"), "the numbered object is kept as it was");
     assert_eq!(before.path(&["1", "1"]).and_then(E::as_array).and_then(|s| s.first()), slots.first(), "the numbered object changes not at all");
+}
+
+/// #29151: capitalized words kept whole are only in the paragraph runs of a numbered object. A file
+/// whose block has only the older Photoshop's objects has none, so the save gives the object it
+/// writes for the layer the paragraph runs, and the setting is read back.
+#[test]
+fn capitalized_words_off_are_kept_in_a_block_with_only_the_older_objects() {
+    use crate::engine_data::Value as E;
+    use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
+    let prev = photoshop_era_txt2(&["AVA", "Two"]);
+    let mut layers = [styled("AVA", CharStyle::default()), styled("Two", CharStyle::default())];
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    layers[1].paragraphs = vec![ParagraphRun { len: 3, style: off }];
+    // The unedited layers keep the file's bytes: nothing needs the numbered objects.
+    assert_eq!(crate::psd::build_txt2(&[(0, &layers[0])], Some(&prev)), prev);
+
+    let block = crate::psd::build_txt2(&[(0, &layers[0]), (1, &layers[1])], Some(&prev));
+    let out = crate::psd::parse_txt2(&block).unwrap();
+    let flag = |slot: usize| {
+        let runs = out.path(&["1", "1"]).and_then(E::as_array).and_then(|s| s.get(slot)).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array);
+        runs.map(|runs| runs.iter().map(|r| r.path(&["0", "0", "5", "15"]).and_then(E::as_bool)).collect::<Vec<_>>())
+    };
+    assert_eq!(flag(1), Some(vec![Some(false)]), "the layer that turned them off");
+    assert!(flag(0).is_none_or(|f| f.iter().all(|v| *v != Some(false))), "the other layer is not touched");
+
+    let tysh = crate::psd::set_text_index(&crate::psd::build_tysh(&layers[1], 72.0, None).unwrap(), 1).unwrap();
+    let mut opened = styled("Two", CharStyle::default());
+    opened.paragraphs = vec![ParagraphRun { len: 3, style: ParagraphStyle::default() }];
+    crate::psd::apply_txt2(&mut opened, &tysh, &out);
+    assert!(!opened.paragraph_runs()[0].style.hyphenate_capitalized, "the setting is read back");
 }
 
 /// #23443: a block holding only the older Photoshop's objects (no numbered `/1 /1` list) is
@@ -2072,6 +2258,46 @@ fn style_only_edit_restyles_the_kept_txt2_object() {
         }
         assert!(object.get("21").is_none(), "{what}: pen positions of the old style are dropped");
     }
+    // Tsume reaches the object too, though the file's run has none (#32330).
+    let t = styled("AV", CharStyle { tsume: 0.5, ..style });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &t)], Some(&prev))).unwrap();
+    let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+    assert!(runs.iter().all(|run| run.path(&["0", "0", "6", "36"]).and_then(E::as_f64) == Some(0.5)), "{runs:?}");
+}
+
+/// The tsume in a `Txt2` object's style runs is read over EngineData's, so a block that is kept (a
+/// restyle refused) or restyled holds the layer's, not the file's old one, down to a share the
+/// other numbers' tolerance would have let pass (#32330).
+#[test]
+fn the_txt2_tsume_follows_the_layer_in_a_kept_block_too() {
+    use crate::engine_data::Value as E;
+    let utf16 = |s: &str| format!("(\u{fe}\u{ff}{})", s.chars().map(|c| format!("\0{c}")).collect::<String>());
+    let block = |tsume: &str| {
+        let text = format!(
+            "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> >> /1 << /1 [ << /0 << /0 {} /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /2 false /3 false /11 1 /36 {tsume} >> >> >> /1 3 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> >> ] >>",
+            utf16("ArialMT"),
+            utf16("AV\r"),
+        );
+        text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>()
+    };
+    let style = CharStyle { postscript_name: Some("ArialMT".into()), size_pt: 12.0, ..Default::default() };
+    let tsume_of = |bytes: &[u8]| {
+        let out = crate::psd::parse_txt2(bytes).unwrap();
+        let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+        runs.iter().map(|run| run.path(&["0", "0", "6", "36"]).and_then(E::as_f64)).collect::<Vec<_>>()
+    };
+
+    let file = block(".8");
+    let same = styled("AV", CharStyle { tsume: 0.8, ..style.clone() });
+    assert_eq!(crate::psd::keep_txt2(&[(0, &same)], Some(&file)), file, "an unedited tsume keeps the block's bytes");
+    let edited = styled("AV", CharStyle { tsume: 0.3, ..style.clone() });
+    assert_eq!(tsume_of(&crate::psd::keep_txt2(&[(0, &edited)], Some(&file))), [Some(0.3)], "a kept block holds the edited tsume");
+
+    // A share the 1e-6 tolerance of the other numbers would take for 0 is still not 0.
+    let file = block(".0000001");
+    let reset = styled("AV", CharStyle { tsume: 0.0, ..style });
+    assert_eq!(tsume_of(&crate::psd::keep_txt2(&[(0, &reset)], Some(&file))), [Some(0.0)]);
+    assert_eq!(tsume_of(&crate::psd::build_txt2(&[(0, &reset)], Some(&file))), [Some(0.0)]);
 }
 
 /// A type layer the file's `Txt2` has no object for (one added before the save, #7698) gets an
@@ -2307,7 +2533,14 @@ fn psd_round_trips_antialias_opentype_and_warp() {
     for aa in [AntiAlias::Windows, AntiAlias::WindowsLcd, AntiAlias::Crisp, AntiAlias::None] {
         let mut t = styled("1/2 Swash", style.clone());
         t.antialias = aa;
-        t.warp = Some(TextWarp { style: "warpFlag".into(), value: -35.0, horizontal_distortion: 10.0, vertical_distortion: 0.0, horizontal: false });
+        t.warp = Some(TextWarp {
+            style: "warpFlag".into(),
+            value: -35.0,
+            horizontal_distortion: 10.0,
+            vertical_distortion: 0.0,
+            horizontal: false,
+            ..Default::default()
+        });
         let bytes = crate::psd::build_tysh(&t, 72.0, None).unwrap();
         let back = crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap();
         assert_eq!(back.antialias, aa);
@@ -3476,7 +3709,14 @@ fn tysh_trailing_bounds_are_f32() {
     let plain = crate::psd::build_tysh(&point("Type", 20.0), 72.0, Some(ink)).unwrap();
     assert_eq!(tail(&plain), [0.0; 4]);
     let warped = TextLayer {
-        warp: Some(TextWarp { style: "warpArc".into(), value: 50.0, horizontal_distortion: 0.0, vertical_distortion: 0.0, horizontal: true }),
+        warp: Some(TextWarp {
+            style: "warpArc".into(),
+            value: 50.0,
+            horizontal_distortion: 0.0,
+            vertical_distortion: 0.0,
+            horizontal: true,
+            ..Default::default()
+        }),
         ..point("Type", 20.0)
     };
     let bytes = crate::psd::build_tysh(&warped, 72.0, Some(ink)).unwrap();
@@ -4180,7 +4420,14 @@ fn per_colour_passes_match_full_size_passes() {
             text: text.into(),
             runs: runs(true),
             transform: Affine::translate(10.0, 60.0),
-            warp: Some(TextWarp { style: "warpArc".into(), value: 40.0, horizontal_distortion: 0.0, vertical_distortion: 0.0, horizontal: true }),
+            warp: Some(TextWarp {
+                style: "warpArc".into(),
+                value: 40.0,
+                horizontal_distortion: 0.0,
+                vertical_distortion: 0.0,
+                horizontal: true,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     ];
@@ -4300,6 +4547,23 @@ fn era_runs(block: &crate::engine_data::Value) -> Vec<(i64, crate::engine_data::
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Tsume (#32330) that a file holds only in its older named-key objects is read from there.
+#[test]
+fn tsume_is_read_from_the_older_objects() {
+    use crate::engine_data::Value as E;
+    let mut block = crate::psd::parse_txt2(&styled_era_txt2("Line 1", "ArialMT", 13.0, 1)).unwrap();
+    let runs = ["DocumentObjects", "TextObjects"].into_iter().try_fold(&mut block, |v, key| v.get_mut(key));
+    let Some(E::Array(objects)) = runs else { panic!("the objects") };
+    let runs = ["Model", "StyleRun", "RunArray"].into_iter().try_fold(&mut objects[0], |v, key| v.get_mut(key));
+    let Some(E::Array(runs)) = runs else { panic!("the style runs") };
+    let features = ["RunData", "StyleSheet", "Features"].into_iter().try_fold(&mut runs[0], |v, key| v.get_mut(key));
+    features.expect("the style").set("Tsume", E::Real(0.5));
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled("Line 1", CharStyle::default()), 72.0, None).unwrap(), 0);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &block);
+    assert!(back.char_runs().iter().all(|r| r.style.tsume == 0.5), "{:?}", back.char_runs());
 }
 
 /// Review of #8888 (CodeRabbit, psd.rs): a style-only edit (no text change) restyles the older
@@ -4893,9 +5157,9 @@ fn scaled_rtl_line_with_trailing_space_keeps_its_alignment() {
 fn justified_lines_reach_the_box_edge_beside_scaled_text() {
     let mut e = TextEngine::new();
     let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
-    let latin = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt";
+    let latin = ["aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt"; 2].join(" ");
     let hebrew = ["שלום"; 20].join(" ");
-    for (direction, text) in [(TextDirection::Ltr, latin), (TextDirection::Rtl, hebrew.as_str())] {
+    for (direction, text) in [(TextDirection::Ltr, latin.as_str()), (TextDirection::Rtl, hebrew.as_str())] {
         let last = text.char_indices().rev().nth(1).map_or(0, |(i, _)| i);
         let runs =
             vec![TextRun { len: last, style: base.clone() }, TextRun { len: text.len() - last, style: CharStyle { horizontal_scale: 1.5, ..base.clone() } }];
@@ -5137,8 +5401,8 @@ fn rebuilt_engine_data(layer: &TextLayer) -> crate::engine_data::Value {
     crate::psd::engine_data(&crate::psd::parse_tysh(&crate::psd::build_tysh(layer, 72.0, None).unwrap()).unwrap().text).unwrap()
 }
 
-/// #6129: an edit rebuilds the paragraph runs from the model, which has no word spacing,
-/// hyphenation zone, composer, kinsoku or leading type. Each paragraph keeps the file's values
+/// #6129: an edit rebuilds the paragraph runs from the model, which has no kinsoku order,
+/// composer or leading type. Each paragraph keeps the file's values
 /// for those, while the keys the model holds take the edited values.
 #[test]
 fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
@@ -5157,7 +5421,7 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
         for (i, r) in runs.iter_mut().enumerate() {
             let props = r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap();
             props.set("WordSpacing", E::Array(vec![E::Real(0.5), E::Real(1.0), E::Real(1.5)]));
-            props.set("Zone", E::Real(30.0 + i as f64));
+            props.set("KinsokuOrder", E::Int(30 + i as i64));
             props.set("EveryLineComposer", E::Bool(true));
             props.set("LeadingType", E::Int(1));
         }
@@ -5173,10 +5437,11 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
     assert_eq!(runs.len(), 2);
     for (i, r) in runs.iter().enumerate() {
         let p = r.path(&["ParagraphSheet", "Properties"]).unwrap();
-        assert_eq!(p.get("Zone").and_then(E::as_f64), Some(30.0 + i as f64), "paragraph {i} keeps its own zone");
+        assert_eq!(p.get("KinsokuOrder").and_then(E::as_i64), Some(30 + i as i64), "paragraph {i} keeps its own kinsoku order");
         assert_eq!(p.get("LeadingType").and_then(E::as_i64), Some(1));
         assert_eq!(p.get("EveryLineComposer").and_then(E::as_bool), Some(true));
-        assert_eq!(p.get("WordSpacing").and_then(E::as_array).map(<[E]>::len), Some(3));
+        let word: Vec<f32> = p.get("WordSpacing").and_then(E::as_array).unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        assert_eq!(word, [0.8, 1.0, 1.33], "the model holds the spacing: its values are written");
     }
     let justification = |i: usize| runs[i].path(&["ParagraphSheet", "Properties", "Justification"]).and_then(E::as_i64);
     assert_eq!(justification(0), Some(2), "the edited alignment is written");
@@ -5201,19 +5466,19 @@ fn tysh_rebuild_keeps_keys_with_their_text_when_the_length_changes() {
                 panic!("paragraph runs")
             };
             for (i, r) in runs.iter_mut().enumerate() {
-                r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap().set("Zone", E::Real(30.0 + i as f64));
+                r.get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties")).unwrap().set("KinsokuOrder", E::Int(30 + i as i64));
             }
         },
     );
-    let zones = |text: &str, lens: &[usize]| {
+    let orders = |text: &str, lens: &[usize]| {
         let paragraphs = lens.iter().map(|len| ParagraphRun { len: *len, style: ParagraphStyle::default() }).collect();
         let e = rebuilt_engine_data(&TextLayer { text: text.into(), paragraphs, ..paragraph_file.clone() });
         let runs = e.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap().to_vec();
-        runs.iter().map(|r| r.path(&["ParagraphSheet", "Properties", "Zone"]).and_then(E::as_f64)).collect::<Vec<_>>()
+        runs.iter().map(|r| r.path(&["ParagraphSheet", "Properties", "KinsokuOrder"]).and_then(E::as_i64)).collect::<Vec<_>>()
     };
-    let inserted = zones("Zero\nOne\nTwo", &[5, 4, 3]);
-    assert_eq!(inserted[1..], [Some(30.0), Some(31.0)], "text inserted before the paragraphs");
-    assert_eq!(zones("Two", &[3]), [Some(31.0)], "the first paragraph deleted");
+    let inserted = orders("Zero\nOne\nTwo", &[5, 4, 3]);
+    assert_eq!(inserted[1..], [Some(30), Some(31)], "text inserted before the paragraphs");
+    assert_eq!(orders("Two", &[3]), [Some(31)], "the first paragraph deleted");
 
     let sized = |size_pt| CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
     let source = TextLayer { runs: vec![TextRun { len: 3, style: sized(20.0) }, TextRun { len: 1, style: sized(30.0) }], ..point("XXAB", 20.0) };
@@ -6059,4 +6324,177 @@ fn right_to_left_trailing_spaces_in_the_words_run_hang() {
             }
         }
     }
+}
+
+/// A layer of `text` whose paragraphs (`(byte length, word spacing desired)`) have the given word spacing.
+fn spaced_layer(text: &str, words: &[(usize, f32)]) -> TextLayer {
+    use photocraft_doc::text::{Kerning, SpacingRange};
+    let style = CharStyle { kerning: Kerning::Metrics, ..Default::default() };
+    let paragraphs = words
+        .iter()
+        .map(|&(len, desired)| ParagraphRun { len, style: ParagraphStyle { word_spacing: SpacingRange::new(desired, desired, desired), ..Default::default() } })
+        .collect();
+    TextLayer { paragraphs, ..styled(text, style) }
+}
+
+/// A block with the numbered objects `models` (one object each, at its own slot) and nothing else.
+fn numbered_block(models: Vec<crate::engine_data::Value>) -> Vec<u8> {
+    use crate::engine_data::Value as E;
+    let objects = models.into_iter().map(|m| E::Dict(vec![("0".into(), m)])).collect();
+    crate::engine_data::write_bare(&[
+        ("98".into(), E::Dict(vec![("0".into(), E::Int(14))])),
+        ("0".into(), E::dict()),
+        ("1".into(), E::Dict(vec![("1".into(), E::Array(objects))])),
+    ])
+}
+
+/// The word spacing (`/17`) of each paragraph run of the numbered object at slot 0 of `block`: its length and desired value.
+fn numbered_word_spacing(block: &[u8]) -> Vec<(i64, Option<f64>)> {
+    use crate::engine_data::Value as E;
+    let block = crate::psd::parse_txt2(block).unwrap();
+    let runs = block.path(&["1", "1"]).and_then(E::as_array).and_then(<[E]>::first).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array).unwrap();
+    runs.iter()
+        .map(|r| {
+            let desired = r.path(&["0", "0", "5", "17"]).and_then(E::as_array).and_then(|a| a.get(1)).and_then(E::as_f64);
+            (r.get("1").and_then(E::as_i64).unwrap(), desired)
+        })
+        .collect()
+}
+
+/// A block that is kept holds the layers' spacing in the older Photoshop's objects too, and in a numbered object that
+/// has no paragraph runs or whose run has no settings; an older-only block is no longer left with the old values.
+#[test]
+fn a_kept_block_gets_the_current_spacing_in_both_forms() {
+    use crate::engine_data::Value as E;
+    let layer = spaced_layer("One\nTwo", &[(4, 2.0), (3, 1.0)]);
+    // The older form: runs that hold the settings of before the edit.
+    let mut objects = photoshop_era_objects(&["One\rTwo"]);
+    let model = objects.get_mut("TextObjects").and_then(|o| if let E::Array(a) = o { a.first_mut() } else { None }).and_then(|e| e.get_mut("Model")).unwrap();
+    let sheet = E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("Features".into(), E::Dict(vec![]))]))]);
+    let run = |len: i64| E::Dict(vec![("RunData".into(), sheet.clone()), ("Length".into(), E::Int(len))]);
+    model.set("ParagraphRun", E::Dict(vec![("RunArray".into(), E::Array(vec![run(8)]))]));
+    let prev =
+        crate::engine_data::write_bare(&[("98".into(), E::Dict(vec![("0".into(), E::Int(14))])), ("0".into(), E::dict()), ("DocumentObjects".into(), objects)]);
+    let kept = crate::psd::parse_txt2(&crate::psd::keep_txt2(&[(0, &layer)], Some(&prev))).unwrap();
+    let runs = kept
+        .path(&["DocumentObjects", "TextObjects"])
+        .and_then(E::as_array)
+        .and_then(<[E]>::first)
+        .and_then(|e| e.path(&["Model", "ParagraphRun", "RunArray"]));
+    let desired = |r: &E| r.path(&["RunData", "ParagraphSheet", "Features", "WordSpacing"]).and_then(E::as_array).and_then(|a| a.get(1)).and_then(E::as_f64);
+    let runs = runs.and_then(E::as_array).unwrap();
+    assert_eq!(runs.iter().map(|r| r.get("Length").and_then(E::as_i64)).collect::<Vec<_>>(), [Some(4), Some(4)]);
+    assert_eq!(runs.iter().map(desired).collect::<Vec<_>>(), [Some(2.0), Some(1.0)]);
+    // An entry whose text is no longer the layer's is left as it is.
+    let other = spaced_layer("Other", &[(5, 2.0)]);
+    assert!(crate::psd::keep_txt2(&[(0, &other)], Some(&prev)) == prev);
+    // The numbered form: no paragraph runs, and a run without settings.
+    for model in [
+        E::Dict(vec![("0".into(), E::String("One\rTwo\r".into()))]),
+        E::Dict(vec![
+            ("0".into(), E::String("One\rTwo\r".into())),
+            ("5".into(), E::Dict(vec![("0".into(), E::Array(vec![E::Dict(vec![("1".into(), E::Int(8))])]))])),
+        ]),
+    ] {
+        let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&numbered_block(vec![model])));
+        assert_eq!(numbered_word_spacing(&kept), [(4, Some(2.0)), (4, Some(1.0))]);
+    }
+}
+
+/// An older run without a `Features` dictionary says nothing about the spacing, which the layer's EngineData holds:
+/// a save without an edit still writes the block back as it was, whatever the layer's spacing.
+#[test]
+fn an_older_run_without_settings_keeps_an_unedited_block_as_it_was() {
+    let prev = photoshop_era_txt2(&["One"]);
+    let layer = spaced_layer("One", &[(3, 2.0)]);
+    let out = crate::psd::build_txt2(&[(0, &layer)], Some(&prev));
+    assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
+    // One such run over two paragraphs with different spacing is not split.
+    // (The fixture makes a run per paragraph: one run is made to cover the whole text here.)
+    let mut objects = photoshop_era_objects(&["A\rB"]);
+    if let crate::engine_data::Value::Array(entries) = objects.get_mut("TextObjects").unwrap() {
+        let model = entries[0].get_mut("Model").unwrap();
+        let one = model.path(&["ParagraphRun", "RunArray"]).and_then(crate::engine_data::Value::as_array).unwrap()[0].clone();
+        let mut one = one;
+        one.set("Length", crate::engine_data::Value::Int(4));
+        model.set("ParagraphRun", crate::engine_data::Value::Dict(vec![("RunArray".into(), crate::engine_data::Value::Array(vec![one]))]));
+    }
+    let prev = crate::engine_data::write_bare(&[
+        ("98".into(), crate::engine_data::Value::Dict(vec![("0".into(), crate::engine_data::Value::Int(14))])),
+        ("0".into(), crate::engine_data::Value::dict()),
+        ("DocumentObjects".into(), objects),
+    ]);
+    let layer = spaced_layer("A\nB", &[(2, 2.0), (1, 1.0)]);
+    let out = crate::psd::build_txt2(&[(0, &layer)], Some(&prev));
+    assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
+    // Nor does an entry without paragraph runs make the numbered list necessary.
+    let mut objects = photoshop_era_objects(&["One"]);
+    if let crate::engine_data::Value::Array(entries) = objects.get_mut("TextObjects").unwrap() {
+        entries[0].get_mut("Model").unwrap().set("ParagraphRun", crate::engine_data::Value::dict());
+    }
+    let prev = crate::engine_data::write_bare(&[
+        ("98".into(), crate::engine_data::Value::Dict(vec![("0".into(), crate::engine_data::Value::Int(14))])),
+        ("0".into(), crate::engine_data::Value::dict()),
+        ("DocumentObjects".into(), objects),
+    ]);
+    let layer = spaced_layer("One", &[(3, 2.0)]);
+    let out = crate::psd::build_txt2(&[(0, &layer)], Some(&prev));
+    assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
+}
+
+/// The runs after a split count against the number of runs the import reads: the spacing of a paragraph is not
+/// carried past it, so the run that would be split loses the spacing instead.
+#[test]
+fn a_split_never_leaves_more_runs_than_the_import_reads() {
+    use crate::engine_data::Value as E;
+    const MOST: usize = 65_536;
+    let layer = spaced_layer("A\nB", &[(2, 2.0), (1, 1.0)]);
+    let run = |len: i64, props: E| E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("5".into(), props)]))])), ("1".into(), E::Int(len))]);
+    // The first run holds the spacing from before the edit, and a key that is not spacing.
+    let stale = E::Dict(vec![
+        ("17".into(), E::Array(vec![E::Real(0.5), E::Real(1.0), E::Real(1.5)])),
+        ("18".into(), E::Array(vec![E::Real(0.0); 3])),
+        ("19".into(), E::Array(vec![E::Real(1.0); 3])),
+        ("6".into(), E::Int(1)),
+    ]);
+    let mut runs = vec![run(4, stale)];
+    runs.extend((1..MOST).map(|_| run(0, E::dict())));
+    let model = E::Dict(vec![("0".into(), E::String("A\rB\r".into())), ("5".into(), E::Dict(vec![("0".into(), E::Array(runs))]))]);
+    let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&numbered_block(vec![model])));
+    let spaced = numbered_word_spacing(&kept);
+    assert_eq!(spaced.len(), MOST, "no run was added");
+    assert_eq!(spaced[0], (4, None), "the run that could not be split holds no spacing");
+    let block = crate::psd::parse_txt2(&kept).unwrap();
+    let props = block.path(&["1", "1"]).and_then(E::as_array).and_then(<[E]>::first).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array).unwrap()[0]
+        .path(&["0", "0", "5"])
+        .cloned()
+        .unwrap();
+    assert!(["17", "18", "19"].iter().all(|k| props.get(k).is_none()), "the old spacing is taken out");
+    assert_eq!(props.get("6").and_then(E::as_i64), Some(1), "the other keys stay");
+}
+
+/// The copies of the runs split for spacing count together: many large runs that each fit alone do not, once they have
+/// used the allowance, copy more. The runs left whole hold no spacing, as a run too large to split alone does.
+#[test]
+fn the_copies_of_split_runs_share_one_allowance() {
+    use crate::engine_data::Value as E;
+    const RUNS: usize = 60;
+    let text = "A\nB\n".repeat(RUNS).trim_end().to_string();
+    let words: Vec<(usize, f32)> = (0..RUNS * 2).map(|i| (if i + 1 == RUNS * 2 { 1 } else { 2 }, if i % 2 == 0 { 2.0 } else { 1.0 })).collect();
+    let layer = spaced_layer(&text, &words);
+    // Each run covers two paragraphs and holds a large value: 60 of them fit the allowance once, 120 copies do not.
+    let big = E::Array(vec![E::Int(1); 50_000]);
+    let run = || {
+        let props = E::Dict(vec![("99".into(), big.clone())]);
+        E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("5".into(), props)]))])), ("1".into(), E::Int(4))])
+    };
+    let model = E::Dict(vec![
+        ("0".into(), E::String(format!("{}\r", text.replace('\n', "\r")))),
+        ("5".into(), E::Dict(vec![("0".into(), E::Array((0..RUNS).map(|_| run()).collect()))])),
+    ]);
+    let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&numbered_block(vec![model])));
+    let runs = numbered_word_spacing(&kept);
+    let split = runs.iter().filter(|r| r.1.is_some()).count();
+    assert!(runs.len() > RUNS && runs.len() < RUNS * 2, "some runs were split and some were not: {} runs", runs.len());
+    assert_eq!(split, 2 * (runs.len() - RUNS), "a run is split in two or left whole, holding no spacing");
 }

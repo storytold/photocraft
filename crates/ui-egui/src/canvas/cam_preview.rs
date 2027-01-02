@@ -7,7 +7,7 @@
 //! UI never waits for the blend (not available on wasm: no threads).
 //!
 //! During a drag the canvas keeps the source and shows a copy of the selected pixels at the
-//! pointer's offset ([`drag_doc`], #12195); the outline follows and the tool's readout shows the
+//! drag's offset ([`drag_doc`], #12195), held to an axis with ⇧; the outline follows and the tool's readout shows the
 //! offset (`tools::retouch`). Enter, or a release with Transform On Drop off, runs the exact
 //! `paint.contentAwareMove`. The document is untouched until then.
 
@@ -134,7 +134,8 @@ pub(crate) fn drag_offset(app: &mut PhotocraftApp) -> Option<[i32; 2]> {
     }
     let retouch = &app.canvas_tools.retouch;
     let press = retouch.press().filter(|p| p.tool == Tool::ContentAwareMove)?;
-    let (start, mods, end) = (press.start, press.modifiers, retouch.last_point());
+    let (start, mods) = (press.start, press.modifiers);
+    let end = crate::retouch_ui::patch_end(press, retouch.last_point(), retouch.shift());
     if !crate::retouch_ui::patch_drags_selection(app, start, mods) {
         return None;
     }
@@ -579,7 +580,12 @@ mod tests {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 100, "height": 60})).unwrap();
         app.run("select.rect", json!({"x": 6, "y": 14, "width": 32, "height": 32})).unwrap();
-        app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+        // Set the lock directly: the Lock Layers dialog preserves the Background's locks (#30758).
+        app.run("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
+        {
+            let st = app.session.active().unwrap();
+            assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().locks.pixels);
+        }
         app.ui.tool = Tool::ContentAwareMove;
         app.ui.tool_options.cam_transform_on_drop = true;
         let m = egui::Modifiers::NONE;

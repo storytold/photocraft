@@ -1,6 +1,6 @@
 //! #20022: with a menu opened from the keyboard, an entry's underlined letter runs that entry and never picks a tool
-//! behind the menu: Alt+L, N, B runs Layer > New > Background from Layer, Alt+L, D opens Duplicate Layer, and a greyed
-//! entry's letter leaves the menu open and the tool as it was.
+//! behind the menu: Alt+L, N, B runs Layer > New > Background from Layer and Alt+L, D runs Layer > Duplicate Layer; a
+//! greyed entry's letter leaves the menu open and the tool as it was.
 
 use craft::host::target::Os;
 use egui::{Event, Key, Modifiers};
@@ -75,11 +75,15 @@ fn open_layer_new(h: &mut H) -> Result<(), String> {
     letter(h, Key::N, "n");
     let row = h.query_by_label("Background from Layer").ok_or("N opens Layer > New")?;
     assert_eq!(row.accesskit_node().data().access_key(), Some("B"), "Background from Layer is reached with B");
+    for (label, key) in [("Layer…", "L"), ("Group…", "G")] {
+        let row = h.query_by_label(label).ok_or(label)?;
+        assert_eq!(row.accesskit_node().data().access_key(), Some(key), "{label} keeps its letter");
+    }
     Ok(())
 }
 
 #[test]
-fn alt_l_n_b_runs_background_from_layer_and_closes_the_menu() -> Result<(), String> {
+fn letters_run_an_entry_of_a_menu_and_of_a_submenu_and_close_the_menu() -> Result<(), String> {
     let _english = crate::i18n::language_scope(crate::i18n::Lang::from_code("en").ok_or("English is a language")?);
     let mut h = harness(false)?;
     assert!(!has_background(&h), "the document starts without a Background");
@@ -91,6 +95,15 @@ fn alt_l_n_b_runs_background_from_layer_and_closes_the_menu() -> Result<(), Stri
     assert_eq!(history(&h).last().map(String::as_str), Some("Convert to Background"));
     assert!(!craft::ui::menu::bar::is_open(&h.ctx), "the menu closes");
     assert_eq!(h.state().ui.tool, Tool::Move, "B picked no tool");
+
+    // An entry of the menu itself.
+    alt(&mut h, Key::L);
+    let duplicate = h.query_by_label("Duplicate Layer…").ok_or("Layer contains Duplicate Layer…")?;
+    assert_eq!(duplicate.accesskit_node().data().access_key(), Some("D"));
+    letter(&mut h, Key::D, "d");
+    assert!(h.state().dialog_open(), "D opens the Duplicate Layer dialog");
+    assert_eq!(h.state().ui.tool, Tool::Move, "D picked no tool");
+    assert!(!craft::ui::menu::bar::is_open(&h.ctx), "the menu closes");
     Ok(())
 }
 
@@ -107,19 +120,5 @@ fn a_greyed_entrys_letter_does_nothing_and_leaves_the_menu_open() -> Result<(), 
     assert_eq!(history(&h), before, "the document is unchanged");
     assert_eq!(layer_count(&h), layers);
     assert!(!has_background(&h));
-    Ok(())
-}
-
-#[test]
-fn a_first_level_letter_runs_its_entry() -> Result<(), String> {
-    let _english = crate::i18n::language_scope(crate::i18n::Lang::from_code("en").ok_or("English is a language")?);
-    let mut h = harness(false)?;
-    alt(&mut h, Key::L);
-    let duplicate = h.query_by_label("Duplicate Layer…").ok_or("Layer contains Duplicate Layer…")?;
-    assert_eq!(duplicate.accesskit_node().data().access_key(), Some("D"));
-    letter(&mut h, Key::D, "d");
-    assert!(h.state().dialog_open(), "D opens the Duplicate Layer dialog");
-    assert!(!craft::ui::menu::bar::is_open(&h.ctx), "the menu closes");
-    assert_eq!(h.state().ui.tool, Tool::Move);
     Ok(())
 }

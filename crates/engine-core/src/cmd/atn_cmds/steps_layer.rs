@@ -223,7 +223,7 @@ pub(super) fn clear_to(id: &str, p: &Value) -> Option<Descriptor> {
 
 pub(super) fn delete_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
-        "edit.clear" => desc("null"),
+        "edit.clear" if jbool(p, "wholeLayer") != Some(true) => desc("null"),
         "layer.delete" => desc("null").with("null", layer_ref(p)?),
         "layer.layerMask.delete" => desc("null").with("null", target_ref("Chnl")),
         "layer.smartFilter.deleteFilterMask" => desc("null")
@@ -387,6 +387,7 @@ pub(super) fn duplicate_from(d: &Descriptor) -> Mapped {
             }
             step("image.duplicate", Value::Object(p))
         }
+        Some("Chnl") => super::steps_make::save_selection_new_from(d, r),
         _ => Mapped::Unsupported { harmless: false },
     }
 }
@@ -410,6 +411,9 @@ pub(super) fn duplicate_to(id: &str, p: &Value) -> Option<Descriptor> {
     // Nor can a step hold the artboard a copy goes into yet: a plain one would leave the copy beside the original.
     if duplicate_targets_artboard(id, p) {
         return None;
+    }
+    if id == "select.saveSelection" {
+        return super::steps_make::save_selection_to(p, "new");
     }
     let mut d = match id {
         "layer.duplicate" => desc("null").with("null", layer_ref(p)?),

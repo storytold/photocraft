@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::camera_raw_gpu::CameraRawGpu;
-use crate::dialogs::camera_raw_detail_ui::DetailPreview;
+use crate::dialogs::camera_raw_detail_ui::{DetailPreview, FirstPass, MAX_DEVELOP_PIXELS};
 use crate::dialogs::camera_raw_scope_ui as scope_ui;
 use crate::dialogs::shared_picture::SharedPicture;
 
@@ -59,11 +59,12 @@ mod sidecar;
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
 pub use open::{
-    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
-    without_develop_note,
+    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, queue_open_dialog_with_file,
+    wants_open_dialog, without_develop_note,
 };
 use open::{Target, non_defaults};
-use proxy::{ProxyBase, ProxyJob, Retoned};
+pub(crate) use open::{document_ready, holds_open_raw};
+use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
 
@@ -166,6 +167,33 @@ impl RasterSource for AfterRaster {
     }
 }
 
+/// The before picture: the undeveloped proxy. While it is shown the workspace reads no other picture, so each pass
+/// that asks for its revision also collects the refinement and starts the one that waits, as [`AfterRaster`] does.
+struct BeforeRaster {
+    picture: Arc<SharedPicture>,
+    detail: Arc<Mutex<DetailPreview>>,
+}
+
+impl RasterSource for BeforeRaster {
+    fn size(&self) -> PixelSize {
+        RasterSource::size(&*self.picture)
+    }
+
+    fn revision(&self) -> Revision {
+        // The refinement of the settings the after picture shows is not waiting for the view to return to it.
+        self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refresh();
+        RasterSource::revision(&*self.picture)
+    }
+
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        RasterSource::damage(&*self.picture, since)
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        RasterSource::read(&*self.picture, region, factor, out);
+    }
+}
+
 /// What [`PcRawSource::new`] is built from.
 pub(crate) struct SourceInit {
     pub(crate) proxy: Vec<[f32; 4]>,
@@ -201,9 +229,9 @@ pub(crate) struct PcRawSource {
     pub(crate) full_h: usize,
     float: bool,
     gray: bool,
-    /// The open-time dialog's camera tone curve: Shadows / Highlights act on the raw data there, in linear light before
-    /// this curve, and the preview undoes it to show the same.
-    raw_curve: Mutex<Option<Arc<Vec<[f32; 2]>>>>,
+    /// The open-time dialog's camera tone curve: Exposure, white balance and Shadows / Highlights act on the raw data
+    /// there, in linear light before this curve, and the preview undoes it to show the same.
+    raw_curve: Mutex<Option<Arc<photocraft_io::raw::RawStage>>>,
     display: Arc<photocraft_engine::display_color::CanvasDisplay>,
     pub(crate) gpu: Option<CameraRawGpu>,
     /// Names [`Self::proxy`] for the GPU pass's upload cache.
@@ -214,10 +242,13 @@ pub(crate) struct PcRawSource {
     pub(crate) scope_transform: Arc<craft::cms::Transform>,
     pub(crate) before_histogram: RgbHistogram,
     pub(crate) detail: Arc<Mutex<DetailPreview>>,
-    before: Arc<SharedPicture>,
+    before: BeforeRaster,
     after: AfterRaster,
     /// The last develop's result; the jobs fill it before they return.
     developed: Arc<Mutex<Option<Arc<Developed>>>>,
+    /// The develop jobs queued or running, each counted before its request reaches the refinement: the develop at screen
+    /// size waits while one may still show its settings' frame. The refinement counts them after
+    /// ([`DetailPreview::proxies`]): it does not wait for the job of the request that starts it.
     running: Arc<AtomicUsize>,
     /// Develops started so far: the order of the results.
     issued: AtomicU64,
@@ -229,6 +260,8 @@ pub(crate) struct PcRawSource {
     developing: Arc<Mutex<InFlight>>,
     /// The open-time dialog's re-toned proxy, kept across jobs.
     retoned: Arc<Mutex<Option<Retoned>>>,
+    /// The CPU develop's proxy before the colour stages, kept across jobs.
+    toned: Arc<Mutex<Option<Toned>>>,
     /// Whether the workspace asked for the scope since the last request: the next job then counts it.
     scope_asked: AtomicBool,
     /// Proxy develops run so far, for the tests.
@@ -241,6 +274,9 @@ pub(crate) struct PcRawSource {
     block: u32,
     /// Wakes the UI when a refinement lands.
     ctx: egui::Context,
+    /// The source at the last screen size: the side of the blocks it averaged, its pixels and the generation the after
+    /// picture shows at this size ([`Self::screen_pass`]).
+    screen: Arc<Mutex<Option<(usize, ProxyBase, u64)>>>,
 }
 
 /// The proxy develop in progress: a request with the same settings waits for its frame, and newer settings wait while its
@@ -280,9 +316,10 @@ impl PcRawSource {
         } = init;
         let size = PixelSize::new(full_size.0 as u32, full_size.1 as u32);
         // Before (Y) is the undeveloped proxy, shown through the document's display.
-        let before = SharedPicture::new(size);
-        before.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
+        let picture = SharedPicture::new(size);
+        picture.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
         let detail = Arc::new(Mutex::new(detail));
+        let before = BeforeRaster { picture, detail: detail.clone() };
         let picture = SharedPicture::new(size);
         let after = AfterRaster { picture, detail: detail.clone(), display: display.clone() };
         PcRawSource {
@@ -312,6 +349,7 @@ impl PcRawSource {
             generation: Arc::default(),
             developing: Arc::default(),
             retoned: Arc::default(),
+            toned: Arc::default(),
             scope_asked: AtomicBool::new(false),
             #[cfg(test)]
             proxy_develops: Arc::default(),
@@ -319,13 +357,15 @@ impl PcRawSource {
             before_preview_publish: Mutex::new(None),
             block: block as u32,
             ctx,
+            screen: Arc::default(),
         }
     }
 
     /// Gives the open-time dialog's camera tone curve to the proxy develop and the refinement.
-    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<Vec<[f32; 2]>>>) {
+    pub(crate) fn set_raw_curve(&self, curve: Option<Arc<photocraft_io::raw::RawStage>>) {
         self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).raw_curve = curve.clone();
         *self.raw_curve.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = curve;
+        *self.screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         // The same settings develop differently now.
         *self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
@@ -358,6 +398,7 @@ impl PcRawSource {
             source_key: self.source_key,
             inputs: self.inputs,
             retoned: self.retoned.clone(),
+            toned: self.toned.clone(),
         }
     }
 
@@ -386,6 +427,92 @@ impl PcRawSource {
     fn needs_detail(&self, request: &RawPreviewRequest) -> bool {
         request.zoom > self.pw as f64 / self.full_w.max(1) as f64
     }
+
+    /// The develop of the whole picture at the size on screen, shown in place of the proxy until the refinement lands:
+    /// the refinement runs it first, or it runs beside a refinement that goes on without it ([`DetailPreview::want`],
+    /// which also ends it). Each of its pixels averages a block that is a power of two wide and no coarser than
+    /// the screen. `None` where the refinement alone is about as fast: for a small visible part or neutral settings. Also
+    /// `None` for an area over the refinement's limit ([`MAX_DEVELOP_PIXELS`]), which this would have to read whole.
+    fn screen_pass(&self, request: &RawPreviewRequest, generation: u64, detail: &DetailPreview) -> Option<FirstPass> {
+        let mut block = 1usize;
+        while (block * 2) as f64 * request.zoom <= 1.0 {
+            block *= 2;
+        }
+        let (w, h) = (self.full_w.div_ceil(block), self.full_h.div_ceil(block));
+        let visible = u64::from(request.visible.width().unsigned_abs()) * u64::from(request.visible.height().unsigned_abs());
+        let pays = (w as u64 * h as u64).saturating_mul(2) <= visible && !request.settings.is_identity();
+        let oversized = (self.full_w as u64).saturating_mul(self.full_h as u64) > MAX_DEVELOP_PIXELS;
+        if block == 1 || block >= self.block as usize || !pays || oversized {
+            return None;
+        }
+        let (source, area, coverage) = detail.input();
+        let (base, screen, settings) = (self.proxy_base(), self.screen.clone(), request.settings.clone());
+        let (running, developed, picture) = (self.running.clone(), self.developed.clone(), self.after.picture.clone());
+        let (display, gray, ctx) = (self.display.clone(), self.gray, self.ctx.clone());
+        let latest = self.generation.clone();
+        Some(Box::new(move |stopped| {
+            // Newer settings end this pass even before the refinement hears of them.
+            let stop = || stopped() || latest.load(Ordering::Relaxed) != generation;
+            let stop: &dyn Fn() -> bool = &stop;
+            let current = |slot: &Option<Arc<Developed>>| slot.as_ref().is_some_and(|d| d.generation == generation);
+            let slot = || developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The proxy of these settings shows first.
+            loop {
+                let idle = running.load(Ordering::Relaxed) == 0;
+                if current(&slot()) {
+                    break;
+                }
+                if idle || stop() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if stop() {
+                return;
+            }
+            let base = {
+                let mut kept = screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if kept.as_ref().is_none_or(|(b, ..)| *b != block) {
+                    let selection = match base.selection {
+                        Some(_) => {
+                            let Some(samples) = convert::box_coverage_until(&coverage, area, block, stop) else { return };
+                            Some(Arc::new(samples))
+                        }
+                        None => None,
+                    };
+                    let Some(proxy) = convert::box_average_until(&source, area, block, stop) else { return };
+                    let proxy = Arc::new(proxy);
+                    let source_key = crate::camera_raw_gpu::source_key();
+                    let gpu = base.gpu.as_ref().map(CameraRawGpu::for_screen);
+                    // Its own caches: the preview's kept pictures belong to the proxy's pixels and are not replaced by this
+                    // develop's, nor this one's by the preview's.
+                    let (retoned, toned) = (Arc::default(), Arc::default());
+                    *kept = Some((block, ProxyBase { proxy, selection, size: (w, h), source_key, retoned, toned, gpu, ..base }, 0));
+                }
+                match kept.as_ref() {
+                    Some((_, base, shown)) if *shown != generation => base.clone(),
+                    _ => return,
+                }
+            };
+            if stop() {
+                return;
+            }
+            // The GPU's develop runs to its end: a frame no longer wanted is not converted.
+            let Some(mut frame) = ProxyJob { base, params: settings }.run_until(stop).filter(|_| !stop()) else { return };
+            if gray {
+                to_gray(&mut frame.px);
+            }
+            let image = proxy::display_pixels(&frame.px, w, h, &display);
+            let slot = slot();
+            if current(&slot) && !stop() {
+                picture.replace(image, block as u32);
+                if let Some((_, _, shown)) = screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+                    *shown = generation;
+                }
+                ctx.request_repaint();
+            }
+        }))
+    }
 }
 
 impl PcRawSource {
@@ -404,15 +531,24 @@ impl PcRawSource {
             }
             self.generation.load(Ordering::Relaxed)
         };
-        {
+        // Counted before the refinement starts, whose develop at screen size waits for this job's frame.
+        let running = Running::start(&self.running);
+        let proxy_running = {
             let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // New settings, whether or not the view needs a refinement: a later zoom does not count as a change.
+            if generation == order {
+                detail.changed = web_time::Instant::now();
+            }
             if self.needs_detail(request) {
                 let visible = detail.to_document(request.visible);
+                detail.first = self.screen_pass(request, generation, &detail);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
             } else {
                 detail.unwant();
             }
-        }
+            // Counted after: a zoom or a pan with rested settings refines at once, and later refinements wait for this job.
+            Running::start(&detail.proxies)
+        };
         let wants_scope = self.scope_asked.swap(false, Ordering::Relaxed);
         let job = self.proxy_job(&request.settings);
         let gray = self.gray;
@@ -432,9 +568,8 @@ impl PcRawSource {
         let proxy_develops = self.proxy_develops.clone();
         #[cfg(test)]
         let before_preview_publish = self.before_preview_publish.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let running = Running::start(&self.running);
         move |cancel: &Cancel| {
-            let _running = running;
+            let _running = (running, proxy_running);
             let done = |developed: &Developed| {
                 let label = if developed.backend == "gpu" { "GPU" } else { "CPU" };
                 PreviewDone::new(Duration::from_secs_f64(developed.render_ms.max(0.0) / 1000.0)).backend(label)
@@ -501,10 +636,7 @@ impl PcRawSource {
             // The full-resolution develop writes back through the source format. Apply the same
             // conversion to the RGBA proxy before its histogram and display, even for colour edits.
             if gray {
-                for pixel in &mut frame.px {
-                    let level = photocraft_color::convert::rgb_to_gray([pixel[0], pixel[1], pixel[2]]);
-                    pixel[..3].fill(level);
-                }
+                to_gray(&mut frame.px);
             }
             let histogram_start = crate::gpu_canvas::now_ms();
             let after_histogram = RgbHistogram::from_rgba(&frame.px);
@@ -568,7 +700,7 @@ impl RawDevelopSource for PcRawSource {
     }
 
     fn before(&self) -> &dyn RasterSource {
-        &*self.before
+        &self.before
     }
 
     fn develop(&self, request: &RawPreviewRequest) -> Job<PreviewDone, String> {
@@ -609,6 +741,14 @@ impl RawDevelopSource for PcRawSource {
 
     fn has_selection(&self) -> bool {
         self.selection.is_some()
+    }
+}
+
+/// Gives each pixel the gray a Grayscale source stores.
+fn to_gray(px: &mut [[f32; 4]]) {
+    for pixel in px {
+        let level = photocraft_color::convert::rgb_to_gray([pixel[0], pixel[1], pixel[2]]);
+        pixel[..3].fill(level);
     }
 }
 
@@ -745,6 +885,12 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
     result
 }
 
+/// Show Image Processor's sole temporary first raw through the ordinary import workspace.
+pub(crate) fn open_processor_raw(app: &mut PhotocraftApp, document: photocraft_doc::DocId, name: &str, path: &str, warnings: &[String]) -> Result<(), String> {
+    queue_open_dialog(app, document, name, Some(path), None, warnings)?;
+    filmstrip::open_held(app, &app.ctx().clone(), 0)
+}
+
 /// The result pump (a `TAKERS` row): answers the workspace's events, files a held OK, and ends a cancelled session.
 /// Each call acts on what the workspace reported since the last call, whatever number of passes the frame ran: the host keeps
 /// every pass's events and a held OK is taken once. A finish or cancel leaves its reply for the menu request that
@@ -800,11 +946,12 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // PLAN: raws opened after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
     // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
+        filmstrip::read_thumb_stages(app, ctx);
         filmstrip::sync_pictures(app, ctx);
         save_images::sync_progress(app);
     }
     if let Some(result) = hosted_mut(app).and_then(Hosted::take_ok) {
-        let outcome = finish(app, &result);
+        let outcome = crate::dialogs::image_processor_ui::first_raw::finish(app, &result).unwrap_or_else(|| finish(app, &result));
         if let Some(hosted) = hosted_mut(app) {
             hosted.answer_ok(outcome.as_ref().map(|_| ()).map_err(|e| Label::from(e.clone())));
         }
@@ -812,6 +959,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     }
     match app.framework.dialogs.take::<Hosted>() {
         Some(DialogResult::Cancel) => {
+            crate::dialogs::image_processor_ui::first_raw::cancel(app);
             open::cancel(app);
             reply.get_or_insert(Ok(json!({"cancelled": true})));
         }
@@ -819,6 +967,8 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         Some(_) => app.raw = None,
         None => {}
     }
+    // Whatever the dialog opened or closed moved the focus: a set of files picked together gets its last pick back.
+    crate::jobs_ui::settle_raw_batches(app);
     reply
 }
 
@@ -937,3 +1087,185 @@ mod apply_previous_tests;
 
 #[cfg(test)]
 mod save_images_tests;
+
+#[cfg(test)]
+mod global_default_tests;
+
+#[cfg(test)]
+mod selection_area_tests {
+    use super::*;
+
+    const W: i32 = 800;
+    const H: i32 = 600;
+    const SX: i32 = 300;
+    const SY: i32 = 260;
+    const SW: i32 = 300;
+    const SH: i32 = 140;
+
+    fn grey_app() -> (Box<PhotocraftApp>, egui::Context) {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": W, "height": H, "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+        (app, ctx)
+    }
+
+    fn settle_preview(app: &mut PhotocraftApp, previous_revision: u64) -> u64 {
+        crate::canvas::testing::frame(app);
+        for _ in 0..2000 {
+            crate::canvas::testing::frame(app);
+            craft::ui::runtime::pending::finish_jobs(app.ctx(), Duration::from_secs(30));
+            crate::canvas::testing::frame(app);
+            let state = describe(app);
+            let revision = state["previewRevision"].as_u64().unwrap_or(0);
+            if revision > previous_revision && state["previewPending"] == false && !state["histogram"].is_null() {
+                return revision;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("RAW Develop preview did not settle past revision {previous_revision}: {}", describe(app));
+    }
+
+    #[test]
+    fn preview_on_selected_pixel_layer_centres_vignette_on_selection_and_matches_commit() {
+        let (mut app, ctx) = grey_app();
+        app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH})).unwrap();
+        open(&mut app, &ctx).unwrap();
+        let initial_rev = settle_preview(&mut app, 0);
+
+        let info = describe(&app);
+        assert_eq!(info["sourceSize"], json!([SW, SH]), "preview picture size is the selection rectangle");
+
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
+        settle_preview(&mut app, initial_rev);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        let developed = source.developed().unwrap();
+        let (pw, ph) = (source.pw, source.ph);
+        assert_eq!((pw, ph), (SW as usize, SH as usize), "300×140 selection fits 1:1 in the proxy");
+
+        let preview_tl = developed.processed[0][0];
+        let preview_mid = developed.processed[(ph / 2) * pw + (pw / 2)][0];
+        let preview_br = developed.processed[(ph - 1) * pw + (pw - 1)][0];
+        assert!(preview_tl < 0.15, "preview top-left corner darkens strongly: {preview_tl}");
+        assert!(preview_br < 0.15, "preview bottom-right corner darkens strongly: {preview_br}");
+        assert!((preview_mid - 0.5).abs() < 0.02, "preview middle stays unchanged: {preview_mid}");
+
+        // Commit via OK and compare the preview pixels with the committed layer pixels.
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        let st = app.session.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for &(dx, dy) in &[(0usize, 0usize), (pw / 2, ph / 2), (pw - 1, ph - 1), (pw / 4, ph / 4)] {
+            let preview_px = developed.processed[dy * pw + dx][0];
+            let committed_px = surf.rgba(SX + dx as i32, SY + dy as i32)[0];
+            assert!((preview_px - committed_px).abs() < 0.02, "preview vs commit mismatch at selection offset ({dx}, {dy}): {preview_px} vs {committed_px}");
+        }
+    }
+
+    #[test]
+    fn preview_on_feathered_selection_matches_commit() {
+        let (mut app, ctx) = grey_app();
+        app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH, "feather": 12})).unwrap();
+        let bounds = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        open(&mut app, &ctx).unwrap();
+        let initial_rev = settle_preview(&mut app, 0);
+
+        assert_eq!(describe(&app)["sourceSize"], json!([bounds.width(), bounds.height()]));
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
+        settle_preview(&mut app, initial_rev);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        let developed = source.developed().unwrap();
+        let (pw, ph) = (source.pw, source.ph);
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        let st = app.session.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for &(dx, dy) in &[(0usize, 0usize), (16, 16), (pw / 2, ph / 2), (pw - 16, ph - 16)] {
+            let preview_px = developed.processed[dy * pw + dx][0];
+            let committed_px = surf.rgba(bounds.x0 + dx as i32, bounds.y0 + dy as i32)[0];
+            assert!((preview_px - committed_px).abs() < 0.02, "feathered preview vs commit mismatch at ({dx}, {dy}): {preview_px} vs {committed_px}");
+        }
+    }
+
+    #[test]
+    fn preview_on_smart_object_with_selection_keeps_whole_picture_and_matches_commit() {
+        let (mut app, ctx) = grey_app();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH})).unwrap();
+        open(&mut app, &ctx).unwrap();
+        let initial_rev = settle_preview(&mut app, 0);
+
+        assert_eq!(describe(&app)["sourceSize"], json!([W, H]), "smart object preview keeps the whole picture");
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
+        settle_preview(&mut app, initial_rev);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        let developed = source.developed().unwrap();
+        let (pw, ph) = (source.pw, source.ph);
+        assert_eq!((pw, ph), (W as usize, H as usize));
+        // Selection upper-left (300, 260) is near the canvas centre, so it stays bright on a Smart Object.
+        let preview_sel_tl = developed.processed[SY as usize * pw + SX as usize][0];
+        assert!(preview_sel_tl > 0.4, "smart object preview keeps near-centre pixel bright: {preview_sel_tl}");
+
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        let st = app.session.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for &(x, y) in &[(0, 0), (SX, SY), (SX + SW / 2, SY + SH / 2), (SX + SW - 1, SY + SH - 1)] {
+            let preview_px = developed.processed[y as usize * pw + x as usize][0];
+            let committed_px = surf.rgba(x, y)[0];
+            assert!((preview_px - committed_px).abs() < 0.02, "smart object preview vs commit mismatch at ({x}, {y}): {preview_px} vs {committed_px}");
+        }
+    }
+
+    #[test]
+    fn preview_preserves_thin_selected_regions_at_nonzero_origin_when_downsampled() {
+        // 1200×1200 canvas with two 1-px-wide selected lines (1000×1 + 1×1000) starting at odd
+        // origin (101, 101). The 1000×1000 bounding box exceeds PROXY_SIDE (900), giving block
+        // size k = 2. Single-point centre sampling skipped x = 101 and y = 101 completely; block-
+        // averaged coverage preserves both lines in the proxy and in screen-sized passes.
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 1200, "height": 1200, "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+        app.run("select.rect", json!({"x": 101, "y": 101, "width": 1000, "height": 1})).unwrap();
+        app.run("select.rect", json!({"x": 101, "y": 101, "width": 1, "height": 1000, "mode": "add"})).unwrap();
+
+        open(&mut app, &ctx).unwrap();
+        let initial_rev = settle_preview(&mut app, 0);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        assert_eq!(describe(&app)["sourceSize"], json!([1000, 1000]));
+        assert_eq!(source.block, 2, "1000×1000 selection over PROXY_SIDE=900 must downsample with block size 2");
+        let (pw, ph) = (source.pw, source.ph);
+        assert_eq!((pw, ph), (500, 500));
+
+        let mask = source.selection.as_ref().expect("selection coverage");
+        assert!((mask[0] - 0.75).abs() < 1e-4, "corner block (0, 0) covers 3 of 4 selected pixels: {}", mask[0]);
+        assert!((mask[pw / 2] - 0.5).abs() < 1e-4, "top horizontal 1-px line has 0.5 block coverage: {}", mask[pw / 2]);
+        assert!((mask[(ph / 2) * pw] - 0.5).abs() < 1e-4, "left vertical 1-px line has 0.5 block coverage: {}", mask[(ph / 2) * pw]);
+        assert_eq!(mask[(ph / 2) * pw + (pw / 2)], 0.0, "unselected interior block has zero coverage");
+
+        // Screen-sized coverage pass uses the exact same block-averaged footprint.
+        let (_, area, detail_cov) = source.detail.lock().unwrap().input();
+        let screen_cov = convert::box_coverage_until(&detail_cov, area, 2, &|| false).expect("screen coverage");
+        assert_eq!(screen_cov.as_slice(), mask.as_slice(), "screen-sized coverage matches proxy coverage");
+
+        // Apply exposure darkening and verify the thin selected lines visibly change in the proxy
+        // while unselected interior blocks stay at mid-grey.
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": -3.0}}})).unwrap().unwrap();
+        settle_preview(&mut app, initial_rev);
+
+        let developed = source.developed().unwrap();
+        let mid_grey = source.proxy[0][0];
+        let corner = developed.processed[0][0];
+        let horiz = developed.processed[pw / 2][0];
+        let vert = developed.processed[(ph / 2) * pw][0];
+        let interior = developed.processed[(ph / 2) * pw + (pw / 2)][0];
+        assert!(corner < mid_grey - 0.2, "corner of thin selection visibly darkens: {corner} vs {mid_grey}");
+        assert!(horiz < mid_grey - 0.15, "horizontal 1-px line visibly darkens: {horiz} vs {mid_grey}");
+        assert!(vert < mid_grey - 0.15, "vertical 1-px line visibly darkens: {vert} vs {mid_grey}");
+        assert!((interior - mid_grey).abs() < 1e-4, "unselected interior stays untouched: {interior} vs {mid_grey}");
+    }
+}
