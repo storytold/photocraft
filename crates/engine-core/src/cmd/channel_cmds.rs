@@ -92,8 +92,11 @@ fn is_last_channel(doc: &Document) -> bool {
 fn refuse_last_channel(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| is_last_channel(&d.doc)) { Err(LAST_CHANNEL.into()) } else { Ok(()) }
 }
+fn has_deletable_channels(s: &Session) -> std::result::Result<(), String> {
+    if s.active().is_some_and(|st| crate::multichannel_cmds::supports_process_channel_deletion(st.doc.mode)) { Ok(()) } else { has_channels(s) }
+}
 fn can_delete_channel(s: &Session) -> std::result::Result<(), String> {
-    has_channels(s)?;
+    has_deletable_channels(s)?;
     refuse_last_channel(s)
 }
 /// Merge Spot Channel has a spot channel to merge and colours to print its ink in: Grayscale has none (#32128).
@@ -105,10 +108,20 @@ fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
     has_spot_to_merge(s)?;
     refuse_last_channel(s)
 }
+/// The process channel that a call of Delete Channel names with `{"color": index}`, or the refusal of an index that the
+/// document has no such channel for. `None` when the call names none: it is about an alpha channel then.
+pub fn process_channel_to_delete(doc: &Document, params: &Value) -> Option<Result<usize>> {
+    let color = params.get("channel")?.as_object().filter(|selector| selector.len() == 1)?.get("color")?;
+    let deletable = |index: &usize| crate::multichannel_cmds::supports_process_channel_deletion(doc.mode) && *index < doc.mode.color_channels();
+    let index = color.as_u64().and_then(|index| usize::try_from(index).ok()).filter(deletable);
+    Some(index.ok_or_else(|| refs::bad("channel.delete", "`channel.color` must be an in-range process-channel index for RGB, CMYK or Lab")))
+}
 /// What a call of Delete Channel or Merge Spot Channel needs before the command's own checks. The last-channel rule
 /// is [`refuse_last_channel_call`], which reads the `channel` the call asks for first, so that a bad one gets its own error.
-pub(crate) fn removal_call_enabled(s: &Session, id: &str) -> Option<std::result::Result<(), String>> {
+pub(crate) fn removal_call_enabled(s: &Session, id: &str, params: &Value) -> Option<std::result::Result<(), String>> {
     match id {
+        // Only a call that names a process channel does without alpha channels.
+        "channel.delete" if s.active().is_some_and(|st| process_channel_to_delete(&st.doc, params).is_some()) => Some(has_deletable_channels(s)),
         "channel.delete" => Some(has_channels(s)),
         "channel.mergeSpot" => Some(has_spot_to_merge(s)),
         _ => None,
@@ -120,14 +133,20 @@ pub(crate) fn removal_call_enabled(s: &Session, id: &str) -> Option<std::result:
 pub(crate) fn merge_call_enabled(s: &Session, id: &str, params: &Value) -> Option<std::result::Result<(), String>> {
     (id == "channel.merge" && params.get("documents").is_some_and(Value::is_array)).then(|| has_doc(s))
 }
-/// The last-channel refusal of a call of Delete Channel or Merge Spot Channel with params, judged in `Session::admit`
-/// so that it comes before a floating selection drops (a refusal inside the command would come after the drop). The
-/// call's `channel` is read as the command reads it: one that names no channel of the document keeps its own error.
+/// The last-channel refusal of a call of Delete Channel or Merge Spot Channel with params, and the refusal of a process
+/// channel that the document does not have. Judged in `Session::admit` so that it comes before a floating selection
+/// drops (a refusal inside the command would come after the drop). The call's `channel` is read as the command reads
+/// it: one that names no channel of the document keeps its own error.
 pub(crate) fn refuse_last_channel_call(s: &Session, id: &str, params: &Value) -> Result<()> {
     if !matches!(id, "channel.delete" | "channel.mergeSpot") {
         return Ok(());
     }
     let Some(st) = s.active() else { return Ok(()) };
+    if id == "channel.delete"
+        && let Some(process) = process_channel_to_delete(&st.doc, params)
+    {
+        return process.map(drop);
+    }
     if !is_last_channel(&st.doc) {
         return Ok(());
     }
@@ -385,7 +404,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             duplicate_channel
         ),
-        spec!("channel.delete", "Delete Channel", [], None, r##"{"channel":index|name?=targeted}"##, can_delete_channel, delete_channel),
+        spec!(
+            "channel.delete",
+            "Delete Channel",
+            [],
+            None,
+            r##"{"channel":index|name|{"color":index}?=targeted} (a color index deletes one RGB, CMYK or Lab process channel and converts the document to Multichannel)"##,
+            can_delete_channel,
+            delete_channel
+        ),
         spec!("channel.rename", "Rename Channel", [], None, r##"{"channel":index|name,"name":str}"##, has_channels, rename_channel),
         spec!("channel.move", "Reorder Channel", [], None, r##"{"channel":index|name,"to":index}"##, has_channels, move_channel),
         spec!(

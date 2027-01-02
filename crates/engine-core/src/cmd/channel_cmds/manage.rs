@@ -8,7 +8,7 @@ use super::view::{
 };
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, LAST_CHANNEL, Layer, PixelFormat, Result, Session, Surface, Value,
-    is_last_channel, json, list, sel,
+    is_last_channel, json, list, process_channel_to_delete, sel,
 };
 use crate::mask_view_cmds::{LayerMaskView, MaskViewMode};
 
@@ -300,6 +300,10 @@ pub(super) fn multichannel_document(name: &str, like: &Document, plane: &[f32]) 
 pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "channel.delete";
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if let Some(process) = process_channel_to_delete(doc, p) {
+        crate::multichannel_cmds::delete_process_channel(s, process?)?;
+        return Ok(Value::Null);
+    }
     let i = match p.get("channel") {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
         None => {

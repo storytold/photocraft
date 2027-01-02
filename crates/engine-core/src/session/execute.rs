@@ -148,7 +148,8 @@ impl Session {
         if let Some(why) = self.job_conflict(id, spec.journal) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
-        // The last channel of a Multichannel document stays: refused here, before dispatch drops a floating selection.
+        // The last channel of a Multichannel document stays, and a process channel has to exist: refused here, before
+        // dispatch drops a floating selection.
         channel_cmds::refuse_last_channel_call(self, id, &run_params)?;
         // Checked here and not in the precondition, which menus ask while they draw.
         if id == "file.revert"
@@ -425,7 +426,7 @@ impl Session {
             return Ok(());
         }
         if !params.is_null()
-            && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
+            && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id, params)
         {
             return r;
         }

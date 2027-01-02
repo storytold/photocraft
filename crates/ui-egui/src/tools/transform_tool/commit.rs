@@ -518,6 +518,13 @@ fn saves_document(id: &str) -> bool {
     )
 }
 
+/// Whether the call deletes a colour channel of the active document. It makes the document Multichannel, which has no
+/// layer for the box to stand on.
+fn deletes_color_channel(app: &PhotocraftApp, id: &str, params: &serde_json::Value) -> bool {
+    use photocraft_engine::channel_cmds::process_channel_to_delete;
+    id == "channel.delete" && app.session.active().is_some_and(|st| matches!(process_channel_to_delete(&st.doc, params), Some(Ok(_))))
+}
+
 fn opens_export_dialog(id: &str) -> bool {
     matches!(id, "file.export.exportAs" | "layer.exportAs")
 }
@@ -1217,7 +1224,7 @@ fn is_image_rotation(id: &str) -> bool {
 /// `None` for other commands or when not transforming.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
     let warping = app.ui.transform.as_ref()?.session.warp().is_some();
-    if saves_document(id) && transform_document(app) == app.active_doc_id().ok() {
+    if (saves_document(id) || deletes_color_channel(app, id, params)) && transform_document(app) == app.active_doc_id().ok() {
         return Some(Err(tl!("Commit or cancel the transform first").into()));
     }
     if committing(app).is_some() {

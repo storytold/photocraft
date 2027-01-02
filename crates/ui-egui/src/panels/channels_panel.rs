@@ -176,6 +176,9 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     };
     // Multichannel images are their ink channels only (no composite or colour rows).
     let multichannel = doc.mode == photocraft_doc::ColorMode::Multichannel;
+    // One colour channel can go, which makes the document Multichannel (#15675), but not at 32 bits per channel (#27827).
+    // In Quick Mask, Delete Channel stays off the colour rows (#28365).
+    let deletes_color = doc.depth != photocraft_color::SampleType::F32 && doc.quick_mask.is_none();
     let mut keys = if multichannel { Vec::new() } else { vec![Row::Composite] };
     let names = channel_cmds::color_names(mode);
     if names.len() > 1 && !multichannel {
@@ -199,6 +202,7 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
             let mut row = ChannelRow::new(key, row_kind(key, &context), name);
             row.visible = visible;
             row.targeted = selected;
+            row.allow_color_deletion = deletes_color && matches!(key, Row::Color(_));
             // In Quick Mask the footer greys Save Selection and lets Delete leave Quick Mask (#19852).
             row.quick_mask_footer = key == Row::QuickMask;
             // `channel.delete` refuses the only channel of a Multichannel document, so the trash is greyed for it (#28412).
@@ -351,6 +355,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let rows = rows(app);
     let thumbnails = Thumbnails::<Row>::in_context(&ctx, "photocraft.channels", ThumbnailOptions::new());
     let rename = ctx.data_mut(|d| d.remove_temp::<Option<Row>>(rename_request())).flatten();
+    // On a colour row the list reports Delete and Backspace as it does the row menu's Delete Channel. What the keys do
+    // there in the reference application was not measured (#28364): they stay without effect.
+    let delete_key = delete_key_pressed(&ctx);
     let events = {
         let Some(st) = app.session.active() else { return };
         let source = ChannelThumbs::new(app, st);
@@ -373,8 +380,18 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         panel.show(ui).events
     };
     for event in events {
-        apply(app, &ctx, event);
+        let deletes_color = matches!(event, ChannelsEvent::Command { command: ChannelsCommands::Delete, key: Some(Row::Color(_)), .. });
+        if !(delete_key && deletes_color) {
+            apply(app, &ctx, event);
+        }
     }
+}
+
+/// Whether Delete or Backspace went down in the running pass. The raw events are read because the list takes the key it
+/// acts on out of the others.
+fn delete_key_pressed(ctx: &egui::Context) -> bool {
+    let delete = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Delete | egui::Key::Backspace, pressed: true, .. });
+    ctx.input(|input| input.raw.events.iter().any(delete))
 }
 
 /// Runs the engine command of `event`. `ctx` serves the commands that ask first (`menus::invoke`).
@@ -516,12 +533,11 @@ fn reorder(app: &mut PhotocraftApp, edit: craft::behavior::value::EditEvent<craf
     }
 }
 
-/// What dropping `row` (named `name`) on a footer button does, as in Photoshop; `None` where
-/// Photoshop does nothing either (colour channels can't be deleted here). `mask_layer` is the
+/// What dropping `row` on a footer button does; `None` where nothing happens. `mask_layer` is the
 /// layer whose mask the temporary mask row shows.
 fn drop_action(row: Row, mask_layer: Option<u64>, on: ChannelsFooterButton) -> Option<(String, Value)> {
     match (on, row) {
-        (ChannelsFooterButton::Delete, Row::Alpha(i)) => Some(("channel.delete".into(), json!({ "channel": i }))),
+        (ChannelsFooterButton::Delete, Row::Alpha(_) | Row::Color(_)) => Some(("channel.delete".into(), json!({ "channel": row.reference() }))),
         // `PhotocraftApp::run` asks "Apply mask to layer before removing?", like dropping the mask's Layers thumbnail.
         (ChannelsFooterButton::Delete, Row::LayerMask) => {
             Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel, false))
@@ -555,7 +571,13 @@ fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
             return run_load(app, params);
         }
         // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
-        let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
+        if cmd == super::QUICK_MASK {
+            let _ = super::run_quick_mask(app, params);
+            return;
+        }
+        // An open Free Transform box refuses the command without a word: the reason is only in the reply.
+        let ran = app.run(&cmd, params).map_err(|error| crate::app::refusal_status(&error));
+        report(app, ran);
     }
 }
 
@@ -792,3 +814,7 @@ mod channels_mask_row_shortcut_tests;
 #[cfg(test)]
 #[path = "channels_color_and_alpha_target_tests.rs"]
 mod channels_color_and_alpha_target_tests;
+
+#[cfg(test)]
+#[path = "channels_delete_color_channel_tests.rs"]
+mod channels_delete_color_channel_tests;

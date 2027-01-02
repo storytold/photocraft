@@ -134,8 +134,8 @@ fn channel_events_run_their_commands() {
     assert_eq!(alpha_names(&app), ["Alpha 3", "Alpha 1", "Alpha 2"]);
     apply_footer_drop(&mut app, ChannelsFooterButton::Delete, &[Row::Alpha(1)]);
     assert_eq!(alpha_names(&app), ["Alpha 3", "Alpha 2"], "an alpha is deleted");
-    apply_footer_drop(&mut app, ChannelsFooterButton::Delete, &[Row::Color(1)]);
-    assert_eq!(alpha_names(&app).len(), 2, "colour channels stay");
+    apply_footer_drop(&mut app, ChannelsFooterButton::Delete, &[Row::Composite]);
+    assert_eq!(alpha_names(&app).len(), 2, "the composite stays");
     apply_footer_drop(&mut app, ChannelsFooterButton::New, &[Row::Color(1)]);
     assert_eq!(alpha_names(&app).last().map(String::as_str), Some("Green copy"), "a colour row duplicates into an alpha");
     apply_footer_drop(&mut app, ChannelsFooterButton::New, &[Row::LayerMask]);
@@ -245,7 +245,7 @@ fn channel_commands_follow_the_target() {
     fire(&mut app, &ctx, Delete);
     assert_eq!(alpha_names(&app), ["Ink"], "the targeted channel, the copy, is deleted");
     app.run("channel.target", json!({"channel": {"color": 1}})).unwrap();
-    assert!(!enabled(&app, Delete), "colour channels aren't deleted here");
+    assert!(enabled(&app, Delete), "one colour channel can be deleted");
     fire(&mut app, &ctx, Duplicate);
     assert_eq!(alpha_names(&app), ["Ink", "Green copy"]);
 
@@ -284,6 +284,7 @@ fn channel_commands_follow_the_target() {
     several.run("channel.target", json!({"channel": {"color": 0}})).unwrap();
     several.run("channel.target", json!({"channel": {"color": 1}, "extend": true})).unwrap();
     assert!(!enabled(&several, Duplicate));
+    assert!(!enabled(&several, Delete));
 
     // No document: nothing acts on a row.
     let none = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
