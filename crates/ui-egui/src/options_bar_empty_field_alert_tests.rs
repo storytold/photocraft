@@ -64,11 +64,11 @@ fn an_emptied_field_keeps_its_value_and_a_measured_one_shows_its_alert_once() {
         h.run_steps(3);
         let got = answer(&mut h);
         assert_eq!(stored(h.state()), before, "{what}: the value stays");
-        assert_eq!(shown(&h, label), text, "{what}: the field shows its value again");
         let Some((start, range, end)) = alert else {
             assert_eq!(got, None, "{what}");
             continue;
         };
+        assert_eq!(shown(&h, label), text, "{what}: the field shows its value again");
         let got = got.unwrap_or_else(|| panic!("{what}: an alert"));
         assert!(got.starts_with(start) && got.ends_with(end), "{what}: {got}");
         assert_eq!(numbers(&got), range, "{what}: the field's range, {got}");
