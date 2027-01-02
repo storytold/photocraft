@@ -3,39 +3,28 @@
 //! anchors and the next stroke joins it; a second Esc deselects it as ↩ does (#33955). In every other case ↩ changes nothing (not measured).
 
 use egui::{Key, Modifiers};
-use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::super::overlay::overlay_paths;
-use super::super::pen_draw_tests::drag;
-use super::super::test_input::harness;
-use super::super::{PathRow, path_rows, work_path_shown};
+use super::super::{PathRow, active_path_name, path_rows, work_path_shown};
 use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
 use craft::draw::ui::VectorMode;
 use craft::draw::ui::pen::AnchorsShown;
 
-type H = Harness<'static, Box<PhotocraftApp>>;
-
 const LINE: [[f32; 2]; 2] = [[20.0, 20.0], [120.0, 20.0]];
 
-/// A sine wave across the canvas, starting at (30, 50).
-fn sine() -> Vec<[f32; 2]> {
-    (0..=12).map(|i| [30.0 + i as f32 * 12.0, 50.0 + 20.0 * (i as f32 * std::f32::consts::FRAC_PI_3).sin()]).collect()
-}
-
 /// How many paths the canvas overlay shows.
-fn overlaid(h: &H) -> usize {
-    let doc = h.state().session.active().unwrap().doc.id;
-    overlay_paths(h.state(), doc).len()
+fn overlaid(app: &PhotocraftApp) -> usize {
+    let doc = app.session.active().unwrap().doc.id;
+    overlay_paths(app, doc).len()
 }
 
 /// Whether each path the canvas overlay shows has its anchors.
-fn anchors(h: &H) -> Vec<AnchorsShown> {
-    let doc = h.state().session.active().unwrap().doc.id;
-    overlay_paths(h.state(), doc).into_iter().map(|(_, _, anchors)| anchors).collect()
+fn anchors(app: &PhotocraftApp) -> Vec<AnchorsShown> {
+    let doc = app.session.active().unwrap().doc.id;
+    overlay_paths(app, doc).into_iter().map(|(_, _, anchors)| anchors).collect()
 }
 
 /// The state a click on the Work Path's row in the Paths panel leaves: the Work Path selected and shown again.
@@ -46,16 +35,7 @@ fn select_work_path_row(app: &mut PhotocraftApp) {
     assert_eq!(app.ui.selected_path.as_deref(), Some("work"), "the Work Path stays selected");
 }
 
-fn press(h: &mut H, key: Key) {
-    h.key_press(key);
-    h.run_steps(2);
-}
-
 /// The first anchor of each subpath of the Work Path, if there is one.
-fn work_starts(h: &H) -> Vec<[f64; 2]> {
-    starts(h.state())
-}
-
 fn starts(app: &PhotocraftApp) -> Vec<[f64; 2]> {
     let doc = &app.session.active().unwrap().doc;
     doc.work_path.iter().flat_map(|p| &p.subpaths).filter_map(|s| s.knots.first()).map(|k| [k.anchor.x.round(), k.anchor.y.round()]).collect()
@@ -67,16 +47,7 @@ fn saved_subpaths(app: &PhotocraftApp) -> Option<usize> {
     doc.paths.iter().find(|p| p.name == "Saved").map(|p| p.path.subpaths.len())
 }
 
-/// Make: Selection… and Shape (Mask's label isn't the bar's alone in the full app).
-fn make_enabled(h: &H) -> [bool; 2] {
-    ["Selection…", "Shape"].map(|label| !h.get_by_label(label).accesskit_node().is_disabled())
-}
-
 /// What ↩ could change: the Paths panel selection, whether the Work Path is drawn, the History.
-fn state(h: &H) -> (Option<String>, bool, usize, Option<String>) {
-    app_state(h.state())
-}
-
 fn app_state(app: &PhotocraftApp) -> (Option<String>, bool, usize, Option<String>) {
     let history = &app.session.active().unwrap().history;
     (app.ui.selected_path.clone(), work_path_shown(app), history.past_len(), history.undo_label().map(str::to_owned))
@@ -114,60 +85,59 @@ fn stroke(app: &mut PhotocraftApp, pts: &[[f32; 2]]) {
 
 #[test]
 fn enter_deselects_the_work_path_and_the_next_stroke_replaces_it() {
-    let mut h = harness(Tool::FreeformPen);
-    drag(&mut h, &LINE, None);
-    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "the stroke is committed on release");
-    let (_, _, steps, label) = state(&h);
-    press(&mut h, Key::Enter);
-    let st = h.state().session.active().unwrap();
+    let mut app = canvas_app();
+    stroke(&mut app, &LINE);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("work"), "the stroke is committed on release");
+    let (_, _, steps, label) = app_state(&app);
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    let st = app.session.active().unwrap();
     assert!(path_rows(&st.doc, st.active_layer).iter().any(|r| r.kind == PathRow::Work), "the Work Path is still in the Paths panel");
-    assert_eq!(state(&h), (None, false, steps, label), "but not selected nor drawn, and the History is as it was");
-    assert_eq!(overlaid(&h), 0, "no outline on the canvas");
-    assert_eq!(make_enabled(&h), [false; 2], "the Make buttons are greyed");
+    assert_eq!(app_state(&app), (None, false, steps, label), "but not selected nor drawn, and the History is as it was");
+    assert_eq!(overlaid(&app), 0, "no outline on the canvas");
+    assert_eq!(active_path_name(&app), None, "no target path: the Make buttons are greyed");
 
-    drag(&mut h, &sine(), None);
-    assert_eq!(work_starts(&h), [[30.0, 50.0]], "the sine replaced the line");
-    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "and is selected");
+    stroke(&mut app, &LOWER);
+    assert_eq!(starts(&app), [[30.0, 50.0]], "the next stroke replaced the line");
+    assert_eq!(app.ui.selected_path.as_deref(), Some("work"), "and is selected");
 }
 
 #[test]
 fn escape_hides_the_anchors_then_deselects_the_work_path() {
-    let mut h = harness(Tool::FreeformPen);
-    drag(&mut h, &LINE, None);
-    assert_eq!(anchors(&h), [AnchorsShown::All]);
-    let (before, canvas) = (state(&h), crate::panels::region_versions::canvas(h.state()));
-    press(&mut h, Key::Escape);
-    assert_eq!(state(&h), before, "still selected and drawn, with no History step");
-    assert_eq!(anchors(&h), [AnchorsShown::Hidden]);
-    assert_ne!(crate::panels::region_versions::canvas(h.state()), canvas, "the canvas is drawn again");
-    assert_eq!(make_enabled(&h), [true; 2]);
-    drag(&mut h, &sine(), None);
-    assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "a second subpath");
-    assert_eq!(anchors(&h), [AnchorsShown::All], "the stroke shows the anchors again");
+    let mut app = canvas_app();
+    stroke(&mut app, &LINE);
+    assert_eq!(anchors(&app), [AnchorsShown::All]);
+    let (before, canvas) = (app_state(&app), crate::panels::region_versions::canvas(&app));
+    testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    assert_eq!(app_state(&app), before, "still selected and drawn, with no History step");
+    assert_eq!(anchors(&app), [AnchorsShown::Hidden]);
+    assert_ne!(crate::panels::region_versions::canvas(&app), canvas, "the canvas is drawn again");
+    assert_eq!(active_path_name(&app).as_deref(), Some("work"), "the target path: the Make buttons are live");
+    stroke(&mut app, &LOWER);
+    assert_eq!(starts(&app), [[20.0, 20.0], [30.0, 50.0]], "a second subpath");
+    assert_eq!(anchors(&app), [AnchorsShown::All], "the stroke shows the anchors again");
 
-    let (_, _, steps, label) = state(&h);
-    press(&mut h, Key::Escape);
-    press(&mut h, Key::Escape);
-    assert_eq!(state(&h), (None, false, steps, label), "the second Esc deselects it, with no History step");
-    assert_eq!(overlaid(&h), 0);
-    assert_eq!(make_enabled(&h), [false; 2]);
-    drag(&mut h, &LINE, None);
-    assert_eq!(work_starts(&h), [[20.0, 20.0]], "the next stroke replaces the Work Path");
+    let (_, _, steps, label) = app_state(&app);
+    testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    assert_eq!(app_state(&app), (None, false, steps, label), "the second Esc deselects it, with no History step");
+    assert_eq!(overlaid(&app), 0);
+    assert_eq!(active_path_name(&app), None);
+    stroke(&mut app, &LINE);
+    assert_eq!(starts(&app), [[20.0, 20.0]], "the next stroke replaces the Work Path");
 }
 
 /// #22326: the stroke leaves the canvas focused, which used to swallow ⌘↩ (Ctrl+Enter off the Mac).
 #[test]
 fn command_enter_right_after_a_stroke_makes_a_selection() {
-    let mut h = harness(Tool::FreeformPen);
-    drag(&mut h, &sine(), None);
-    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the canvas is focused");
-    let steps = state(&h).2;
-    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
-    h.run_steps(3);
-    let st = h.state().session.active().unwrap();
-    assert!(st.doc.selection.is_some(), "{}", h.state().ui.status);
+    let mut app = canvas_app();
+    stroke(&mut app, &LOWER);
+    assert!(app.ctx().memory(|m| m.focused()).is_some(), "the canvas is focused");
+    let steps = app_state(&app).2;
+    testing::key(&mut app, Key::Enter, Modifiers::COMMAND);
+    let st = app.session.active().unwrap();
+    assert!(st.doc.selection.is_some(), "{}", app.ui.status);
     assert_eq!((st.history.past_len(), st.history.undo_label()), (steps + 1, Some("Selection Change")));
-    assert_eq!(work_starts(&h), [[30.0, 50.0]], "the Work Path stays");
+    assert_eq!(starts(&app), [[30.0, 50.0]], "the Work Path stays");
 }
 
 /// Delete right after ↩ reaches Delete Layer, as after ↩ with the Pen (#12892), instead of
