@@ -126,6 +126,17 @@ fn the_command_run_directly_asks_nothing() {
     assert!(!asking(&h));
 }
 
+/// A playing action's step runs the command at once: nobody is there to answer.
+#[test]
+fn a_playing_actions_step_asks_nothing() {
+    let mut h = harness(true);
+    let before = steps(&h);
+    h.state_mut().programmatic_playback = true;
+    menu(&mut h).unwrap();
+    assert!(!asking(&h));
+    assert_eq!(steps(&h), before + 1);
+}
+
 #[test]
 fn ticked_then_reset_all_warning_dialogs_brings_the_question_back() {
     assert!(WARNING_DIALOG_KEYS.contains(&SUBJECT_PREF), "the reset finds the key");
