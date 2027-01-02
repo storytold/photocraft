@@ -166,13 +166,14 @@ impl Worker {
 pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
     use craft::ui::dialog::StackDialog as _;
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
-    // An open parameter dialog with its Preview box on keeps the preview alive; a smart filter edit also needs
+    // A visible canvas preview or filter pane keeps the preview alive. A smart filter edit also needs
     // its target, read from the value the open captured.
     let visible = app.framework.dialogs.stack().ids().any(|id| {
         let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
         let Some(key) = dialog.key() else { return false };
         let captured = crate::dialogs::params::captured(app, key);
-        dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
+        crate::filter_preview_ui::needs_result(dialog, key)
+            && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
     });
     if !visible {
         if let Some(r) = &app.filter_preview_worker.running {

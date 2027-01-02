@@ -76,16 +76,18 @@ fn adjust_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, S
 }
 
 /// An open preview dialog's request: the dialog, its command and its parameters.
-type PreviewRequest = (craft::ui::dialog::DialogId, String, String);
+type PreviewRequest = (craft::ui::dialog::DialogId, String, String, bool);
 
 /// What the canvas shows of an open filter or adjustment dialog's preview, for the document area's version
 /// (`region_versions::canvas`): the request the dialog asks for (its fields change with no command) and the result
 /// on screen, with whether OK's job is running.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option<(usize, bool)>) {
-    let request = adjust_request(app).map(|(id, command, params)| (id, command, params.to_string())).or_else(|| {
-        let dialog = app.framework.dialogs.get::<HostedParamDialog>().filter(|dialog| dialog.is_previewing())?;
+    let request = adjust_request(app).map(|(id, command, params)| (id, command, params.to_string(), true)).or_else(|| {
+        let dialog = app.framework.dialogs.get::<HostedParamDialog>()?;
         let command = dialog.key()?;
-        Some((dialog.id(), command.to_owned(), crate::filter_dialog::command_params(command, dialog.fields()).to_string()))
+        // The canvas pass computes the pane too. Run it again when either the fields or canvas visibility changes.
+        crate::filter_preview_ui::needs_result(dialog, command)
+            .then(|| (dialog.id(), command.to_owned(), crate::filter_dialog::command_params(command, dialog.fields()).to_string(), dialog.is_previewing()))
     });
     let shown = app.filter_preview.as_ref().map(|p| (p.result.as_ref().map_or(0, |doc| std::sync::Arc::as_ptr(doc) as usize), p.committing));
     (request, shown)
@@ -112,7 +114,7 @@ fn preview_target(
 /// What [`ensure_filter_preview`] gives the canvas: the preview texture to draw, or `None` for the document itself.
 type ShownPreview = Option<(u32, u64, [u32; 2])>;
 
-/// The open dialog with its Preview box on, whichever family hosts it: its dialog id and the command and parameters
+/// The open dialog previewing on the canvas or in its pane: its dialog id and the command and parameters
 /// its preview runs (its key is the command). `None` when no dialog previews or its values can't run.
 fn preview_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, String, serde_json::Value)> {
     if let Some(request) = adjust_request(app) {
@@ -122,7 +124,7 @@ fn preview_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, 
         let d = app.framework.dialogs.get::<HostedParamDialog>()?;
         let key = d.key()?.to_owned();
         // Justification draws its preview through the font preview, and its key is no command.
-        if !d.is_previewing() || crate::type_tool::justification_dialog::owns(&key) {
+        if !crate::filter_preview_ui::needs_result(d, &key) || crate::type_tool::justification_dialog::owns(&key) {
             return None;
         }
         // The values OK runs: a document choice is its index, a colour its hex.
@@ -170,6 +172,11 @@ fn checked_request(app: &mut PhotocraftApp, idx: usize, ctx: &egui::Context) -> 
     Ok((id, cmd, params))
 }
 
+/// Whether the canvas draws the preview of dialog `id`: its Preview box is on (a dialog no longer open counts as on).
+fn canvas_shows(app: &PhotocraftApp, id: craft::ui::dialog::DialogId) -> bool {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none_or(HostedParamDialog::is_previewing)
+}
+
 /// Live preview for an open filter dialog: run the filter on the proxy and upload it. With
 /// background jobs (the desktop app) it computes on one background worker
 /// (`filter_preview_worker`); otherwise (web, tests, `PHOTOCRAFT_INLINE_JOBS`) it keeps the
@@ -180,6 +187,12 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         Ok(request) => request,
         Err(shown) => return shown,
     };
+    // Adjustment requests already require Preview on. A filter pane may be the only consumer.
+    let on_canvas = canvas_shows(app, id);
+    // A result kept from an earlier pass follows the box, so OK reads what the canvas showed last.
+    if let Some(p) = app.filter_preview.as_mut().filter(|p| p.key.dialog == id) {
+        p.on_canvas = on_canvas;
+    }
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
     // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.
     let refused =
@@ -216,7 +229,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     if let Some(error) = refused {
         // Show the document without a preview, and say why once per set of values.
         if !app.filter_preview.as_ref().is_some_and(|p| p.key == request && p.result.is_none()) {
-            app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result: None, pane_composite: None, fast: false, committing: false });
+            app.filter_preview =
+                Some(crate::filter_dialog::FilterPreview { key: request, result: None, pane_composite: None, fast: false, committing: false, on_canvas });
             crate::notices::error(app, error);
         }
         return None;
@@ -247,8 +261,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 // Errors stay on the exact request: a value the pointer has already dragged past
                 // must not raise a notice, and a still one will raise it when it is recomputed.
                 Err(error) if finished == request => {
-                    app.filter_preview =
-                        Some(crate::filter_dialog::FilterPreview { key: finished, result: None, pane_composite: None, fast: false, committing: false });
+                    app.filter_preview = Some(crate::filter_dialog::FilterPreview {
+                        key: finished,
+                        result: None,
+                        pane_composite: None,
+                        fast: false,
+                        committing: false,
+                        on_canvas,
+                    });
                     crate::notices::error(app, error);
                 }
                 Err(_) => {}
@@ -290,8 +310,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 });
                 crate::dialogs::filter_preview_worker::Computed { fast: fast && result.is_some(), result, ms: crate::gpu_canvas::now_ms() - t0 }
             }) {
-                app.filter_preview =
-                    Some(crate::filter_dialog::FilterPreview { key: request.clone(), result: None, pane_composite: None, fast: false, committing: false });
+                app.filter_preview = Some(crate::filter_dialog::FilterPreview {
+                    key: request.clone(),
+                    result: None,
+                    pane_composite: None,
+                    fast: false,
+                    committing: false,
+                    on_canvas,
+                });
                 crate::notices::error(app, error);
             }
         }
@@ -301,7 +327,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         let preview = app.filter_preview.as_ref()?;
         // Keep the last preview during a drag, but never one from another source or dialog. It is
         // drawn at its own factor, so a drag that changes the factor keeps it too (#10474).
-        if !same_target(app, &preview.key) {
+        if !on_canvas || !same_target(app, &preview.key) {
             return None;
         }
         let result = preview.result.as_ref()?;
@@ -319,7 +345,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     }
     let preview = app.filter_preview.as_ref()?;
     let result = preview.result.as_ref()?;
-    Some((preview.key.k, key, [result.size.width, result.size.height]))
+    on_canvas.then_some((preview.key.k, key, [result.size.width, result.size.height]))
 }
 
 /// The inline path's preview of `request` on `doc`: the stored result and the pixels the canvas shows of it.
@@ -471,7 +497,8 @@ fn publish_filter_preview(
         })
         .unzip();
     let pane_composite = buffer.filter(|_| crate::filter_preview_ui::shows(&request.command));
-    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result, pane_composite, fast, committing: false });
+    let on_canvas = canvas_shows(app, request.dialog);
+    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result, pane_composite, fast, committing: false, on_canvas });
 }
 
 /// The document whose colour management the canvas texture under `key` is shown through: a filter

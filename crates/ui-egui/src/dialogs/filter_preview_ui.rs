@@ -1,10 +1,8 @@
 //! The picture the filter dialogs' preview pane shows (#3769).
 //!
-//! Photoshop shows a preview of the filtered result *inside* its filter dialogs. The pane, its zoom, pan and
-//! press-and-hold compare belong to the framework's `ParamDialog`; this module gives each open dialog the
-//! picture: the canvas's filtered proxy (`filter_dialog::preview_document`) while its Preview box is on, else the
-//! unfiltered proxy ([`feed`]). The Preview checkbox also keeps toggling the on-canvas live result
-//! (`canvas::ensure_filter_preview`). While such a dialog is on top, the image under it is the preview's locator:
+//! The pane keeps showing the filtered proxy when the Preview box hides it on the canvas (#27237). The
+//! framework's `ParamDialog` handles zoom and pan. Holding the picture shows the original for comparison, until the press moves past the click distance.
+//! While such a dialog is on top, the image under it is the preview's locator:
 //! the pointer is a small square there, and a press centres the pane on that document point ([`centre_on`], #9648).
 
 use craft::ui::dialog::{DialogId, StackDialog as _};
@@ -33,7 +31,12 @@ fn subject(app: &PhotocraftApp, dialog: &HostedParamDialog) -> Option<Subject> {
     // The smart filter an open edits: the open's captured value, not a dialog field.
     let captured = crate::dialogs::params::captured(app, key);
     if crate::smart_filter_dialog::owns(key) {
-        let (command, params) = crate::smart_filter_dialog::blend_command(app, &captured, dialog.fields()).ok()?;
+        // A target another edit has made stale (or values OK would refuse) still has a pane: it falls back to the
+        // original, sized for the filter the open captured, instead of keeping the last blended picture.
+        let (command, params) = crate::smart_filter_dialog::blend_command(app, &captured, dialog.fields()).unwrap_or_else(|_| {
+            let field = |name: &str| captured.get(name).cloned().unwrap_or(Value::Null);
+            (key.to_owned(), serde_json::json!({"layer": field("layer"), "index": field("index")}))
+        });
         return Some(Subject { previewed: command.clone(), command, params });
     }
     if !shows(key) {
@@ -43,19 +46,34 @@ fn subject(app: &PhotocraftApp, dialog: &HostedParamDialog) -> Option<Subject> {
     Some(Subject { command: key.to_owned(), params, previewed: crate::smart_ui::preview_command(key, key, &captured).to_owned() })
 }
 
-/// The filtered proxy the canvas already computed for `id`, when there is one. Matching the dialog keeps a
-/// stacked dialog from showing another's preview; the Preview checkbox decides whether the filtered result
-/// (rather than the original) is shown.
+/// Whether the dialog `key` has a preview pane that shows the filtered picture: a filter dialog, or the Blending
+/// Options dialog of a smart filter.
+fn has_pane(key: &str) -> bool {
+    shows(key) || crate::smart_filter_dialog::owns(key)
+}
+
+/// A filter pane needs the result even with the box off. The hosted form only includes the Preview field
+/// when it offers a preview at all (in particular, Clouds with a random seed has none, #11338).
+pub(crate) fn needs_result(dialog: &HostedParamDialog, key: &str) -> bool {
+    dialog.is_previewing() || (has_pane(key) && dialog.json_fields().is_some_and(|fields| fields.get("preview") == Some(&Value::Bool(false))))
+}
+
+/// The filtered proxy computed for `id`. Matching the dialog keeps a stacked dialog from showing another's preview.
+/// A smart filter edit whose captured target no longer names the filter shows none: OK is refused there, and the
+/// canvas has stopped computing, so the cached result is stale.
 fn filtered_preview(
     app: &PhotocraftApp,
     id: DialogId,
     doc: photocraft_doc::DocId,
     previewed: &str,
-    previewing: bool,
+    dialog: &HostedParamDialog,
 ) -> Option<(FilterPreviewKey, std::sync::Arc<Document>, bool)> {
     let preview = app.filter_preview.as_ref()?;
     let key = &preview.key;
-    (previewing && key.dialog == id && key.doc == doc && key.command == previewed)
+    let command = dialog.key().filter(|command| needs_result(dialog, command))?;
+    let captured = crate::dialogs::params::captured(app, command);
+    let stale = crate::smart_filter_dialog::is_target(&captured) && crate::smart_filter_dialog::validate_target(app, &captured).is_err();
+    (key.dialog == id && key.doc == doc && key.command == previewed && !stale)
         .then(|| preview.result.clone().map(|result| (key.clone(), result, preview.fast)))
         .flatten()
 }
@@ -65,7 +83,7 @@ fn filtered_preview(
 /// with the view's zoom, and a pane that sized its textures from the uncapped factor built a proxy the canvas never
 /// asked for, then rebuilt it the moment the first result arrived, shifting the pane's mapping for a frame.
 fn picture_factor(app: &PhotocraftApp, id: DialogId, dialog: &HostedParamDialog, doc: &Document, subject: &Subject) -> u32 {
-    filtered_preview(app, id, doc.id, &subject.previewed, dialog.is_previewing()).map(|(key, _, _)| key.k).unwrap_or_else(|| {
+    filtered_preview(app, id, doc.id, &subject.previewed, dialog).map(|(key, _, _)| key.k).unwrap_or_else(|| {
         if subject.command == subject.previewed {
             crate::canvas::filter_preview::direct_filter_preview_factor(app, doc, &subject.command, &subject.params)
         } else {
@@ -85,8 +103,68 @@ pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let Some(picture) = picture(app, ctx, id, composite.as_ref()) else { continue };
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_preview(picture.map(PreviewState::Ready));
+            if dialog.key().is_some_and(has_pane) {
+                // Record the visible picture in screen coordinates. The pane still owns its click and pan.
+                dialog.set_preview_overlay(Some(std::sync::Arc::new(move |cx, _, rect| {
+                    let ctx = cx.painter.ctx();
+                    let layer = cx.painter.layer_id();
+                    let screen = ctx.layer_transform_to_global(layer).unwrap_or_default() * rect.intersect(cx.painter.clip_rect());
+                    ctx.data_mut(|data| data.insert_temp(picture_id(id), (layer, screen)));
+                })));
+            }
         }
     }
+}
+
+fn picture_id(id: DialogId) -> egui::Id {
+    egui::Id::unique(("filter-preview-picture", id.value()))
+}
+
+/// The form reports a hold on the checkbox. Also compare while holding the picture itself, until a pan starts.
+/// A press that moved past the click distance stays a pan until release, even if the pointer comes back.
+fn holding_picture(ctx: &egui::Context, id: DialogId) -> bool {
+    let (origin_id, panned_id) = (picture_id(id).with("origin"), picture_id(id).with("panned"));
+    let max = ctx.options(|options| options.input_options.max_click_dist);
+    let (mut origin, mut panned) = ctx.data(|data| (data.get_temp::<egui::Pos2>(origin_id), data.get_temp::<bool>(panned_id).unwrap_or(false)));
+    // The primary press is tracked here, not through egui's shared `press_origin`, which any button's press or release
+    // replaces or clears. The frame's events run in order, so a pointer that leaves the click distance and comes back
+    // within one frame still latches the pan, and a new primary press starts clean.
+    let down = ctx.input(|i| {
+        for event in &i.events {
+            match event {
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, pos, .. } => (origin, panned) = (Some(*pos), false),
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => (origin, panned) = (None, false),
+                egui::Event::PointerMoved(at) => panned |= origin.is_some_and(|origin| (*at - origin).length() > max),
+                _ => {}
+            }
+        }
+        let down = i.pointer.primary_down();
+        // A press made before this pane was asked (no event seen): egui's own origin is the best there is.
+        origin = origin.or_else(|| i.pointer.press_origin().filter(|_| down));
+        panned |= origin.zip(i.pointer.latest_pos()).is_some_and(|(origin, at)| (at - origin).length() > max);
+        down
+    });
+    let origin = origin.filter(|_| down);
+    ctx.data_mut(|data| {
+        match origin {
+            Some(origin) => {
+                data.insert_temp(origin_id, origin);
+            }
+            None => data.remove::<egui::Pos2>(origin_id),
+        }
+        if origin.is_some() && panned {
+            data.insert_temp(panned_id, true);
+        } else {
+            data.remove::<bool>(panned_id);
+        }
+    });
+    let Some(origin) = origin else { return false };
+    // A press that became a pan stays one until release; the next press starts clean.
+    if panned {
+        return false;
+    }
+    let area = ctx.data(|data| data.get_temp::<(egui::LayerId, egui::Rect)>(picture_id(id)));
+    area.is_some_and(|(layer, rect)| rect.contains(origin) && ctx.layer_id_at(origin) == Some(layer))
 }
 
 /// The picture of dialog `id`: `None` when the dialog has no preview pane, `Some(None)` when it has one and there
@@ -96,7 +174,7 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, composite: Op
     let subject = subject(app, dialog)?;
     let Some(st) = app.session.active() else { return Some(None) };
     let (doc_id, revision) = (st.doc.id, st.revision);
-    let filtered = filtered_preview(app, id, doc_id, &subject.previewed, dialog.is_previewing());
+    let filtered = filtered_preview(app, id, doc_id, &subject.previewed, dialog);
     let base_k = picture_factor(app, id, dialog, &st.doc, &subject);
 
     let cache_id = egui::Id::unique(("filter-preview-ui", id.value()));
@@ -128,8 +206,8 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, composite: Op
         }
         None => cache.filtered = None,
     }
-    // Press-and-hold shows the unfiltered image, as Photoshop's preview does.
-    let shown = if dialog.is_comparing() { cache.original.as_ref() } else { cache.filtered.as_ref().or(cache.original.as_ref()) };
+    let compare = dialog.is_comparing() || (app.framework.dialogs.stack().top() == Some(id) && holding_picture(ctx, id));
+    let shown = if compare { cache.original.as_ref() } else { cache.filtered.as_ref().or(cache.original.as_ref()) };
     let picture = shown.filter(|c| c.size[0] > 0 && c.size[1] > 0).map(|c| SizedTexture::from_handle(&c.tex));
     ctx.data_mut(|d| d.insert_temp(cache_id, cache));
     Some(picture)
