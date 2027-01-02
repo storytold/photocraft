@@ -7,8 +7,8 @@ use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 /// Larger than one render tile each way, so the composite is developed in several parts.
-const W: i32 = 600;
-const H: i32 = 400;
+const W: i32 = 270;
+const H: i32 = 260;
 
 /// A 16-bit RGB document whose Background is a busy ramp.
 fn busy() -> Session {

@@ -7,19 +7,32 @@ use photocraft_engine::Session;
 use photocraft_engine::smart_cmds::{placed_box, refresh_layer};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 
-/// A document opened from a PSD whose placed layer stores `k` times its contents' pixel size.
+/// A document opened from a PSD whose placed layer stores `k` times its contents' pixel size. Each test thread
+/// exports and imports one file (in memory) per stored size `k`; later calls get a clone of it.
 fn opened(k: f64) -> (Session, u64) {
-    let mut s = session(8);
-    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    let id = s.active().unwrap().active_layer.unwrap().0;
-    s.execute("edit.transform", json!({"layer": id, "matrix": [0.5, 0, 0, 0.5, 20, 12]})).unwrap();
-    let doc = photocraft_io::import("placed.psd", &with_stored_size_scaled(&s.active().unwrap().doc, k)).unwrap().document;
+    thread_local!(static OPENED: RefCell<Vec<(f64, Document)>> = const { RefCell::new(Vec::new()) });
+    let doc = OPENED.with_borrow_mut(|files| {
+        let at = files.iter().position(|(stored, _)| *stored == k).unwrap_or_else(|| {
+            files.push((k, placed_document(k)));
+            files.len() - 1
+        });
+        files[at].1.clone()
+    });
     let (id, _) = smart(&doc);
     let mut s = Session::new();
     s.add_document(doc, None);
     s.select_layer(LayerId(id)).unwrap();
     (s, id)
+}
+
+fn placed_document(k: f64) -> Document {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("edit.transform", json!({"layer": id, "matrix": [0.5, 0, 0, 0.5, 20, 12]})).unwrap();
+    photocraft_io::import("placed.psd", &with_stored_size_scaled(&s.active().unwrap().doc, k)).unwrap().document
 }
 
 fn doc(s: &Session) -> &Document {

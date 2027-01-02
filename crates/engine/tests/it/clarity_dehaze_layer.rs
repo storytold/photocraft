@@ -104,11 +104,14 @@ fn painted(width: i32, height: i32, fills: &[(i32, i32, i32, i32, &str)]) -> Ses
     s
 }
 
-/// The 8-bit levels at `at` once a Clarity and Dehaze layer with these settings is added.
-fn levels(mut s: Session, clarity: f32, dehaze: f32, at: (i32, i32)) -> [i32; 3] {
+/// The 8-bit levels at each of `at` once a Clarity and Dehaze layer with these settings is added.
+fn levels<const N: usize>(mut s: Session, clarity: f32, dehaze: f32, at: [(i32, i32); N]) -> [[i32; 3]; N] {
     s.execute(CREATE, json!({"clarity": clarity, "dehaze": dehaze})).unwrap();
-    let p = composite(&s).get(at.0, at.1);
-    [0, 1, 2].map(|c| (p[c] * 255.0).round() as i32)
+    let shown = composite(&s);
+    at.map(|(x, y)| {
+        let p = shown.get(x, y);
+        [0, 1, 2].map(|c| (p[c] * 255.0).round() as i32)
+    })
 }
 
 fn near(got: [i32; 3], want: [i32; 3]) -> bool {
@@ -127,10 +130,10 @@ fn dehaze_matches_the_reference_beside_white() {
     ];
     for (color, want) in cases {
         for (dehaze, want) in [100.0, 50.0, -50.0, -100.0].into_iter().zip(want) {
-            let doc = || painted(320, 4, &[(0, 0, 64, 4, "#ffffff"), (64, 0, 256, 4, color)]);
-            let got = levels(doc(), 0.0, dehaze, (100, 2));
+            let doc = painted(320, 4, &[(0, 0, 64, 4, "#ffffff"), (64, 0, 256, 4, color)]);
+            let [got, white] = levels(doc, 0.0, dehaze, [(100, 2), (10, 2)]);
             assert!(near(got, want), "{color} dehaze {dehaze}: {got:?}, the reference {want:?}");
-            assert_eq!(levels(doc(), 0.0, dehaze, (10, 2)), [255; 3], "{color} dehaze {dehaze}: white stays");
+            assert_eq!(white, [255; 3], "{color} dehaze {dehaze}: white stays");
         }
     }
 }
@@ -141,21 +144,21 @@ fn dehaze_matches_the_reference_beside_white() {
 fn dehaze_matches_the_reference_without_white() {
     let doc = || painted(320, 4, &[(0, 0, 320, 4, "#b3b3b3"), (128, 0, 64, 4, "#4d4d4d")]);
     for (dehaze, want) in [(100.0, 23), (-100.0, 157)] {
-        let got = levels(doc(), 0.0, dehaze, (160, 2));
+        let [got, ground] = levels(doc(), 0.0, dehaze, [(160, 2), (16, 2)]);
         assert!(near(got, [want; 3]), "dehaze {dehaze}: {got:?}, the reference {want}");
-        assert_eq!(levels(doc(), 0.0, dehaze, (16, 2)), [179; 3], "dehaze {dehaze}: the ground stays");
+        assert_eq!(ground, [179; 3], "dehaze {dehaze}: the ground stays");
     }
 }
 
-/// Measured on the reference application: a white strip over x 0-100 of a 900 x 200 image and a
-/// 128 ground everywhere else. The haze colour is the image's brightest wherever it lies: the
+/// Measured on the reference application: a white strip over x 0-100 of a 900 x 200 image (drawn 4 px
+/// high here, its rows are all alike) and a 128 ground everywhere else. The haze colour is the image's brightest wherever it lies: the
 /// ground goes to 43 at Dehaze +100 and 227 at -100 even 790 px from the white.
 #[test]
 fn dehaze_takes_the_haze_colour_from_the_whole_image() {
-    let doc = || painted(900, 200, &[(0, 0, 900, 200, "#808080"), (0, 0, 100, 200, "#ffffff")]);
+    let doc = || painted(900, 4, &[(0, 0, 900, 4, "#808080"), (0, 0, 100, 4, "#ffffff")]);
     for (dehaze, want) in [(100.0, 43), (-100.0, 227)] {
-        for x in [110, 450, 890] {
-            let got = levels(doc(), 0.0, dehaze, (x, 100));
+        let at = [(110, 2), (450, 2), (890, 2)];
+        for ((x, _), got) in at.into_iter().zip(levels(doc(), 0.0, dehaze, at)) {
             assert!(near(got, [want; 3]), "dehaze {dehaze} at x {x}: {got:?}, the reference {want}");
         }
     }
@@ -166,24 +169,25 @@ fn dehaze_takes_the_haze_colour_from_the_whole_image() {
 #[test]
 fn clarity_reaches_the_centre_of_a_128_px_square() {
     let s = painted(256, 256, &[(0, 0, 256, 256, "#b3b3b3"), (64, 64, 128, 128, "#4d4d4d")]);
-    let got = levels(s, 100.0, 0.0, (128, 128));
+    let [got] = levels(s, 100.0, 0.0, [(128, 128)]);
     assert!(near(got, [57; 3]), "{got:?}, the reference 57");
 }
 
-/// Measured on the reference application: a 900 x 200 image of 77 over x 0-449 and 179 from
-/// x 450. Clarity changes the step only near it: +100 sharpens it within 10 px, -100 softens it
+/// Measured on the reference application: a 900 x 200 image (drawn 4 px high here, its rows are all alike)
+/// of 77 over x 0-449 and 179 from x 450. Clarity changes the step only near it: +100 sharpens it within 10 px, -100 softens it
 /// within 50 px.
 #[test]
 fn clarity_changes_a_step_edge_only_near_it() {
-    let doc = || painted(900, 200, &[(0, 0, 900, 200, "#b3b3b3"), (0, 0, 450, 200, "#4d4d4d")]);
-    let cases =
-        [(100.0, [(440, 77), (449, 44), (450, 220), (460, 179)].as_slice()), (-100.0, [(440, 88), (449, 98), (450, 154), (460, 169), (500, 179)].as_slice())];
-    for (clarity, points) in cases {
-        for &(x, want) in points {
-            let got = levels(doc(), clarity, 0.0, (x, 100));
-            assert!(near(got, [want; 3]), "clarity {clarity} at x {x}: {got:?}, the reference {want}");
+    let doc = || painted(900, 4, &[(0, 0, 900, 4, "#b3b3b3"), (0, 0, 450, 4, "#4d4d4d")]);
+    // Each setting lists the points measured at it (x 500 only at -100).
+    fn check<const N: usize>(doc: Session, clarity: f32, want: [(i32, i32); N]) {
+        let at = want.map(|(x, _)| (x, 2));
+        for (((x, _), got), (_, want)) in at.into_iter().zip(levels(doc, clarity, 0.0, at)).zip(want) {
+            assert!(near(got, [want; 3]), "clarity {clarity} at x {x}: {got:?}, want {want}");
         }
     }
+    check(doc(), 100.0, [(440, 77), (449, 44), (450, 220), (460, 179)]);
+    check(doc(), -100.0, [(440, 88), (449, 98), (450, 154), (460, 169), (500, 179)]);
 }
 
 /// Measured on the reference application: a 100 px strip of 179 on a 128 ground. At Clarity +100
@@ -192,10 +196,12 @@ fn clarity_changes_a_step_edge_only_near_it() {
 #[test]
 fn clarity_matches_the_reference_at_an_edge() {
     let doc = || painted(700, 4, &[(0, 0, 700, 4, "#808080"), (300, 0, 100, 4, "#b3b3b3")]);
-    for (clarity, at, want) in [(100.0, (300, 2), 207), (50.0, (300, 2), 194), (100.0, (299, 2), 117), (100.0, (350, 2), 186)] {
-        let got = levels(doc(), clarity, 0.0, at);
-        assert!(near(got, [want; 3]), "clarity {clarity} at {at:?}: {got:?}, the reference {want}");
+    let at = [(300, 2), (299, 2), (350, 2)];
+    for ((at, got), want) in at.into_iter().zip(levels(doc(), 100.0, 0.0, at)).zip([207, 117, 186]) {
+        assert!(near(got, [want; 3]), "clarity 100 at {at:?}: {got:?}, the reference {want}");
     }
+    let [got] = levels(doc(), 50.0, 0.0, [(300, 2)]);
+    assert!(near(got, [194; 3]), "clarity 50: {got:?}, the reference 194");
 }
 
 #[test]
