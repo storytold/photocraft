@@ -149,6 +149,8 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         }
     }
     forget_attached_indices(id, &mut p);
+    // Steps stored before Gray and Index took slot 3 still reach the alpha channel they were recorded for (#27556).
+    crate::channel_cmds::supply_slot_numbering(id, &mut p);
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.

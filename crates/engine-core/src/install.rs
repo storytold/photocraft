@@ -123,6 +123,7 @@ const TABLES: &[Table] = &[
     ("mask_view_cmds", crate::mask_view_cmds::specs),
     ("layer_mask_props_cmds", crate::layer_mask_props_cmds::specs),
     ("actions_cmds", crate::actions_cmds::specs),
+    ("asset_library_cmds", crate::asset_library_cmds::specs),
 ];
 
 /// This crate's command tables, in registry order.
@@ -161,7 +162,9 @@ pub fn register(install: &mut Install) {
     install.slot::<Option<crate::print_cmds::PrinterSource>>();
     // store
     install.slot::<craft_tracked::Tracked<crate::presets::PresetState>>();
+    install.slot::<crate::presets::gradients::GivenPresets>();
     install.slot::<Option<crate::preset_store::PresetStore>>();
+    install.slot::<crate::preset_store::UnsavedLibraries>();
 
     let hooks = &mut install.hooks;
 
@@ -181,6 +184,10 @@ pub fn register(install: &mut Install) {
         Some(crate::gradient_fill_cmds::recorded_new_layer(s, crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
     }));
     hooks.recorded_steps.push(("edit.checkSpelling", |_, _, p, _| crate::type_spell_cmds::records(p).then(|| crate::type_spell_cmds::recorded_step(p))));
+    hooks.recorded_steps.push(("layer.newFillLayer.solidColor", |s, id, p, pre_selected| {
+        Some(crate::cmd::table::model::layer_menu::recorded_solid_color(crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
+    }));
+    hooks.check_params.push(crate::cmd::table::model::layer_menu::check_solid_color_options);
     hooks.check_params.push(crate::transform_cmds::check_params);
     hooks.check_params.push(crate::vector_cmds::check_params);
     hooks.check_params.push(crate::type_dynamic_cmds::check_params);
@@ -239,6 +246,7 @@ pub fn register(install: &mut Install) {
     hooks.document_closing.push(|s, index| {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
             s.presets_mut().clone.forget_doc(id);
+            s.slot_or_default_mut::<crate::presets::gradients::GivenPresets>().forget_doc(id);
         }
     });
     // A native file keeps its document id, so a proof left behind would be found again on reopening (#30841).
