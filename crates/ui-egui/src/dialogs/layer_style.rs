@@ -2018,6 +2018,23 @@ pub(crate) fn panel_effects(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> 
     Some((layer, effects))
 }
 
+/// What the Layers panel shows of the open dialog, for its version (`region_versions::panel`): the dialog's layer and
+/// its draft, with Preview on or off, and the live preview the panel's Opacity, Fill and blending badge read once the
+/// canvas built it ([`live_document`]). Edits in the dialog change the draft with no command and no input to the panel.
+/// `None` with no dialog open or with the dialog on another document than the active one, so Cancel and OK change the
+/// key.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> Option<u64> {
+    let (id, doc, layer) = app.layer_style_target?;
+    if app.session.active()?.doc.id != doc {
+        return None;
+    }
+    let style = &app.framework.dialogs.get_by_id::<HostedLayerStyle>(id)?.draft().style;
+    let live = live_document(app, doc).map(|d| Arc::as_ptr(&d) as usize);
+    let mut hasher = DefaultHasher::new();
+    (doc, layer, style.render_hash(), live).hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 /// The Layer Style step of `canvas::display_doc`: the preview for document `idx`, built once per
 /// key into `app.style_preview` (the only writer); `None` shows the document.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {

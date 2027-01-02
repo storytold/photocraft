@@ -273,7 +273,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
             // The new Pattern Fill layer an open dialog lists follows its values and leaves at Cancel (#25825).
-            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app));
+            // The effect rows, the effects badge and the Effect filter's kinds follow the open Layer Style dialog's draft,
+            // Preview on or off, and return at Cancel (#30648).
+            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app), crate::layer_style::panel_key(app));
             version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, holds, refusals(app)))
         }
         "info" => {

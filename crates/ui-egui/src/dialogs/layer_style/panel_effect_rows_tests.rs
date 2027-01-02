@@ -156,6 +156,30 @@ fn with_preview_on_opacity_and_fill_keep_following() {
     assert_eq!(p.opacity.round(), 60.0);
 }
 
+/// The version the docked Layers panel's body replays under: a draft edit, with Preview on or off, and Cancel must
+/// change it, or the panel keeps the rows it last ran with until input reaches it.
+#[test]
+fn the_layers_panel_runs_again_for_a_draft_edit_and_for_cancel_with_preview_on_or_off() {
+    let mut app = app_with_layer(32);
+    add_style(&mut app);
+    let version = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "layers");
+    for preview in [true, false] {
+        let at_rest = version(&app);
+        let id = open(&mut app, None).unwrap();
+        edit(&mut app, id, |d| d.preview = preview);
+        let opened = version(&app);
+        assert_ne!(opened, at_rest, "an open dialog is in the version (Preview {preview})");
+        apply_style_preset(&mut app, id, STYLE);
+        let styled = version(&app);
+        assert_ne!(styled, opened, "a draft edit runs the panel again (Preview {preview})");
+        let shadow = first_of(&app, id, StyleKind::DropShadow);
+        edit(&mut app, id, |d| d.style.effect_mut(shadow).unwrap().on = false);
+        assert_ne!(version(&app), styled, "an effect ticked off runs it again (Preview {preview})");
+        cancel(&mut app, id);
+        assert_eq!(version(&app), at_rest, "Cancel puts the version back (Preview {preview})");
+    }
+}
+
 #[test]
 fn a_panel_on_another_document_lists_its_own_rows() {
     let (mut app, id) = app_with_dialog();
