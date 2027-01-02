@@ -219,7 +219,7 @@ fn the_guide_options_reach_nothing_on_a_cylinder_warp_canvas() {
     settle(&mut app);
     app.ui.tool_options.warp_guides =
         WarpGuideOptions { color: WarpGuideColor::Red, opacity: 40.0, density: 9.0, show: WarpGuideShow::Never, ..WarpGuideOptions::default() };
-    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    let mut h = canvas_harness(app, egui::vec2(1400.0, 900.0));
     h.run_steps(4);
     assert_eq!(session_warp(h.state()).warp.style, WarpStyle::Cylinder, "the session holds a cylinder warp");
     let (before, at) = (cylinder_of(h.state()), active_view(h.state()).unwrap().to_screen(Point::new(320.0, 320.0)));

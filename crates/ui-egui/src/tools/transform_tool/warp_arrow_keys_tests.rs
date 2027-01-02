@@ -5,12 +5,17 @@ use egui::{Key, Modifiers};
 
 /// Warp mode over a pixel layer's square, 80..560 of a 640 px document, on the drawn canvas with `tool` selected.
 fn warp_harness(tool: Tool, setup: impl FnOnce(&mut PhotocraftApp)) -> Harness {
+    warp_in(canvas_harness, tool, setup)
+}
+
+/// [`warp_harness`] on the canvas or in the whole window, as `open` draws it.
+fn warp_in(open: fn(Box<PhotocraftApp>, egui::Vec2) -> Harness, tool: Tool, setup: impl FnOnce(&mut PhotocraftApp)) -> Harness {
     let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
     setup(&mut app);
     app.ui.tool = tool;
     let ctx = app.ctx().clone();
     begin_warp(&mut app, &ctx).unwrap();
-    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    let mut h = open(app, egui::vec2(1400.0, 900.0));
     h.run_steps(4);
     h
 }
@@ -56,7 +61,8 @@ fn steps(app: &PhotocraftApp) -> Vec<String> {
 
 #[test]
 fn arrow_keys_move_the_warp_and_enter_is_one_step() {
-    let mut h = warp_harness(Tool::Move, |_| {});
+    // The whole window, whose shortcuts and panels must leave the keys to the warp.
+    let mut h = warp_in(harness, Tool::Move, |_| {});
     let (mesh, bounds, history) = (warp_mesh(h.state()), layer_bounds(h.state()), steps(h.state()));
     arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 3);
     arrows(&mut h, Key::ArrowDown, Modifiers::SHIFT, 1);
@@ -71,7 +77,7 @@ fn arrow_keys_move_the_warp_and_enter_is_one_step() {
 
 #[test]
 fn escape_drops_the_arrow_moves() {
-    let mut h = warp_harness(Tool::Move, |_| {});
+    let mut h = warp_in(harness, Tool::Move, |_| {});
     let (bounds, history) = (layer_bounds(h.state()), steps(h.state()));
     arrows(&mut h, Key::ArrowRight, Modifiers::NONE, 3);
     h.key_press(Key::Escape);
@@ -284,7 +290,7 @@ fn a_type_layer_lands_where_the_preview_showed_its_fractional_steps() {
 fn an_arrow_in_the_same_pass_as_enter_counts() {
     let press = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
     for bar in [true, false] {
-        let mut h = warp_harness(Tool::Move, |app| app.ui.panels.options_bar = bar);
+        let mut h = warp_in(harness, Tool::Move, |app| app.ui.panels.options_bar = bar);
         let (bounds, history) = (layer_bounds(h.state()), steps(h.state()));
         h.input_mut().events.extend([press(Key::ArrowRight, true), press(Key::ArrowRight, false), press(Key::Enter, true), press(Key::Enter, false)]);
         h.run_steps(3);

@@ -27,7 +27,7 @@ fn handles_shown(h: &Harness) -> usize {
 
 #[test]
 fn a_fresh_warp_shows_its_edge_handles_without_hovering() {
-    let mut h = harness(app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560)), egui::vec2(1400.0, 900.0));
+    let mut h = canvas_harness(app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560)), egui::vec2(1400.0, 900.0));
     h.run_steps(4);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.warp", json!({})).unwrap();

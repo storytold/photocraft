@@ -10,7 +10,7 @@ fn warping() -> Harness {
     let mut app = app_with_square(800, photocraft_geom::Rect::new(200, 150, 600, 450));
     let ctx = app.ctx().clone();
     begin_warp(&mut app, &ctx).unwrap();
-    let mut h = harness(app, egui::vec2(1600.0, 1200.0));
+    let mut h = canvas_harness(app, egui::vec2(1600.0, 1200.0));
     h.run_steps(4);
     h
 }

@@ -16,13 +16,17 @@ fn click(h: &mut Harness, at: Pos2, button: PointerButton) {
 }
 
 fn started(size: u32, zoom: f32) -> Harness {
-    started_at_scale(size, zoom, 1.0)
+    moved_box(canvas_harness(square(size), egui::vec2(2000.0, 1300.0)), zoom)
+}
+
+fn square(size: u32) -> Box<PhotocraftApp> {
+    let fill = if size > 64 { photocraft_geom::Rect::new(400, 400, 500, 500) } else { photocraft_geom::Rect::new(8, 8, 24, 24) };
+    app_with_square(size, fill)
 }
 
 fn started_at_scale(size: u32, zoom: f32, scaling: f32) -> Harness {
-    let fill = if size > 64 { photocraft_geom::Rect::new(400, 400, 500, 500) } else { photocraft_geom::Rect::new(8, 8, 24, 24) };
-    let app = app_with_square(size, fill);
-    let mut h = egui_kittest::Harness::builder()
+    let app = square(size);
+    let h = egui_kittest::Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(2000.0, 1300.0))
         .with_pixels_per_point(scaling)
@@ -32,6 +36,11 @@ fn started_at_scale(size: u32, zoom: f32, scaling: f32) -> Harness {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             app
         });
+    moved_box(h, zoom)
+}
+
+/// Opens Free Transform at `zoom` and moves the box.
+fn moved_box(mut h: Harness, zoom: f32) -> Harness {
     h.run_steps(4);
     h.state_mut().ui.views[0].zoom = zoom;
     h.state_mut().ui.views[0].zoom_from = None;
@@ -131,7 +140,7 @@ fn an_auto_opened_frame_session_keeps_its_distant_menu() {
     let frame = LayerId(app.run("layer.new.frame", json!({"x":8,"y":8,"width":16,"height":16,"layer":image.0})).unwrap()["layer"].as_u64().unwrap());
     app.ui.tool = crate::state::Tool::Frame;
     crate::frame_tool::select(&mut app, frame, crate::frame_tool::Target::Frame);
-    let mut h = harness(app, egui::vec2(2000.0, 1300.0));
+    let mut h = canvas_harness(app, egui::vec2(2000.0, 1300.0));
     h.run_steps(4);
     let ctx = h.ctx.clone();
     begin_from_frame(h.state_mut(), &ctx).unwrap();

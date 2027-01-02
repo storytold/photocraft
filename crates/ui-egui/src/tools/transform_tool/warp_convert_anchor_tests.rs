@@ -1,5 +1,5 @@
 //! #28381: Convert Warp Anchor Point is enabled with a split point picked and makes it a corner, whose handles move
-//! alone, or smooth again, with its handles on one line. Driven through the window with pointer events.
+//! alone, or smooth again, with its handles on one line. Driven on the canvas with pointer events.
 
 use egui::{Modifiers, vec2};
 use egui_kittest::kittest::NodeT;
@@ -22,7 +22,7 @@ fn warping() -> Harness {
     let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
     let ctx = app.ctx().clone();
     begin_warp(&mut app, &ctx).unwrap();
-    let mut h = harness(app, vec2(1400.0, 1200.0));
+    let mut h = canvas_harness(app, vec2(1400.0, 1200.0));
     h.run_steps(3);
     invoke(&mut h, "edit.transform.warpGrid", json!({"size": 2}));
     h
