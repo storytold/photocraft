@@ -168,8 +168,11 @@ def hits(name):
 
 
 ch, pack = prep(os.path.join(d, "o8"))
-check("a later unchanged write cannot hide an added write, and a trailing comment keeps a write visible",
-      hits("early-err") == [(write_path, 4), (write_path, 8)])
+early = [(x["path"], x["line"], x["text"]) for x in rp.check(ch) if x["rule"] == "early-err"]
+check("a later unchanged write cannot hide an added write, and a trailing comment keeps a write visible", early == [
+    (write_path, 4, "can fail after line 2 already changed the session or document"),
+    (write_path, 8, "can fail after line 7 already changed the session or document"),
+])
 check("a scorecard and a FLOOR left behind are named", hits("generated-counts") == [(COUNT, 0), (FLOOR, 0)])
 check("a script is in the pack whole", "+x2999 = 2999" in pack and not any("long.py" in x for x in ch.partly))
 got = rp.fetch(ch, ["readers far", "fn calls_far", "show crates/a/src/far.rs 1-3", "show crates/a/src/far.rs 2-3"])
