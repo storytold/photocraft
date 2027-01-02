@@ -101,6 +101,11 @@ struct PresetFile {
     values: Map<String, Value>,
 }
 
+/// Says a preset that was chosen or asked about has left the list since.
+fn gone(name: &str) -> String {
+    crate::i18n::fmt(tl!("The preset “{name}” is no longer in the list."), &[("name", name)])
+}
+
 /// Whether `command`'s dialog has the Preset menu.
 pub(crate) fn offers(command: &str) -> bool {
     list_key(command).is_some()
@@ -665,7 +670,7 @@ pub(crate) fn check_dialog(app: &mut PhotocraftApp, result: &ParamResult) -> Res
 
 /// The OK of a dialog of [`owns_dialog`]. The name dialog writes the preset under the name, as a file dialog's answer
 /// would; the chooser asks before the chosen preset leaves the list. Nothing happens when the filter dialog closed
-/// meanwhile, or when the chosen preset is no longer listed.
+/// meanwhile; a chosen preset that is no longer listed is said so.
 pub(crate) fn run_dialog(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let captured = crate::dialogs::params::captured(app, &result.key);
     let Some(command) = captured.get("command").and_then(Value::as_str).filter(|command| offers(command)).map(str::to_owned) else { return };
@@ -679,8 +684,12 @@ pub(crate) fn run_dialog(app: &mut PhotocraftApp, _ctx: &egui::Context, result: 
         save_named(app, id, serial, &command, &name)
     } else {
         let chosen = result.fields.text(CHOSEN).unwrap_or_default();
-        let Some(name) = saved(app.ctx(), &command).into_iter().map(|preset| preset.name).find(|name| name == chosen) else { return };
-        let message = crate::i18n::fmt(tl!("Delete the preset “{name}”?"), &[("name", &name)]);
+        let listed = saved(app.ctx(), &command).into_iter().map(|preset| preset.name).find(|name| name == chosen);
+        let Some(name) = listed else {
+            tell(app, id, &command, gone(chosen));
+            return;
+        };
+        let message = crate::i18n::fmt(tl!("Remove the preset “{name}” from the list? A file saved from it stays."), &[("name", &name)]);
         let kind = AskKind::Delete { name };
         ask(app, id, message, (tl!("Yes"), tl!("No")), Ask { command: command.clone(), dialog: id, serial, kind })
     };
@@ -782,20 +791,30 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
             }
         }
         AskKind::Delete { name } => {
-            if let Some(key) = list_key(&command) {
-                let mut list = stored(app.ctx(), &command);
-                list.retain(|preset| !same_name(&preset.name, &name));
-                set_saved_value(app.ctx(), key, list);
-            }
-            match style(&command) {
+            let mut list = stored(app.ctx(), &command);
+            let held = list.len();
+            list.retain(|preset| !same_name(&preset.name, &name));
+            let Some(key) = list_key(&command).filter(|_| list.len() < held) else {
+                // Removed elsewhere while the question was open: nothing is deleted and the fields keep their values.
+                tell(app, dialog, &command, gone(&name));
+                return true;
+            };
+            set_saved_value(app.ctx(), key, list);
+            // The menu and the fields change away from the control that was used: say so.
+            let note = match style(&command) {
                 // The values stay; they are no longer a preset's.
                 Style::Render => {
                     set_hidden(app, dialog, KEY, json!(CUSTOM));
                     set_hidden(app, dialog, APPLIED, json!(CUSTOM));
+                    crate::i18n::fmt(tl!("Preset “{name}” deleted."), &[("name", &name)])
                 }
                 // As measured: the menu shows Default and the fields take the defaults.
-                Style::Chooser => apply_default(app, dialog, command.as_str()),
-            }
+                Style::Chooser => {
+                    apply_default(app, dialog, command.as_str());
+                    crate::i18n::fmt(tl!("Preset “{name}” deleted. The settings are back to Default."), &[("name", &name)])
+                }
+            };
+            craft::ui::runtime::access::announce(app.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
         }
     }
     true

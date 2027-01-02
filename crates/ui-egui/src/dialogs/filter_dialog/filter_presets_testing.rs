@@ -308,7 +308,7 @@ pub(crate) fn a_saved_preset_is_listed_and_gives_back_its_values(case: &Case) {
     );
     let held = file["values"].as_object().unwrap();
     assert!(held.keys().all(|key| !key.starts_with("__") && key != "path" && key != "newLayer"), "the settings alone: {file}");
-    assert!(held.contains_key("seed"), "the seed is part of a preset: {file}");
+    assert_eq!(held.contains_key("seed"), kept.contains_key("seed"), "a filter's seed is part of its preset: {file}");
     if case.command == photocraft_engine::render_cmds::PICTURE_FRAME {
         assert!(held.contains_key("frame"), "the frame design is part of a preset: {file}");
     }
@@ -679,7 +679,11 @@ pub(crate) fn an_answer_for_a_closed_dialog_changes_nothing(case: &Case) {
     // A question, and Smart Sharpen's chooser, close with their dialog.
     set(&mut o.h, o.id, KEY, json!(format!("{USER}Late")));
     set(&mut o.h, o.id, KEY, json!("delete"));
-    assert!(question(&o.h).is_some() || chooser(&o.h).is_some());
+    let asked = match style(case.command) {
+        Style::Render => question(&o.h).is_some(),
+        Style::Chooser => chooser(&o.h).is_some(),
+    };
+    assert!(asked, "Delete Preset… asks, or for Smart Sharpen chooses, before anything is deleted");
     crate::dialogs::cancel(o.h.state_mut(), &ctx, o.id).unwrap();
     o.h.run_steps(3);
     assert!(question(&o.h).is_none() && chooser(&o.h).is_none(), "the question closed with the dialog");

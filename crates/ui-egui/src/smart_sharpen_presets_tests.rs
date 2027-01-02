@@ -186,9 +186,50 @@ fn delete_chooses_a_preset_asks_yes_no_and_removes_only_that_one() {
     craft::ui::runtime::memory::set_saved_value(&o.h.ctx, super::list_key(SMART_SHARPEN).unwrap(), Vec::<super::Saved>::new());
     confirm(&mut o.h, chooser);
     assert!(testing::question(&o.h).is_none(), "no question about a preset that is gone");
+    let message = testing::take_alert(&mut o.h).expect("a delete of a preset that is gone says so");
+    assert!(message.contains("no longer") && message.contains("“B”"), "{message}");
     assert!(testing::names(&o.h, &case()).is_empty());
-    craft::ui::runtime::memory::set_saved_value(&o.h.ctx, super::list_key(SMART_SHARPEN).unwrap(), held);
+    craft::ui::runtime::memory::set_saved_value(&o.h.ctx, super::list_key(SMART_SHARPEN).unwrap(), held.clone());
     assert_eq!(testing::names(&o.h, &case()), ["B"]);
+
+    // The same when the preset leaves the list while the question is open: Yes deletes nothing, says so, and the
+    // fields keep their values instead of going back to Default.
+    testing::set(&mut o.h, o.id, KEY, json!("delete"));
+    let chooser = testing::chooser(&o.h).unwrap();
+    confirm(&mut o.h, chooser);
+    assert!(testing::question(&o.h).is_some(), "the chooser asks");
+    let kept = settings(&o.h, o.id);
+    craft::ui::runtime::memory::set_saved_value(&o.h.ctx, super::list_key(SMART_SHARPEN).unwrap(), Vec::<super::Saved>::new());
+    testing::answer_question(&mut o.h, true);
+    let message = testing::take_alert(&mut o.h).expect("a Yes for a preset that is gone says so");
+    assert!(message.contains("no longer") && message.contains("“B”"), "{message}");
+    assert_eq!(settings(&o.h, o.id), kept, "the fields keep their values");
+    craft::ui::runtime::memory::set_saved_value(&o.h.ctx, super::list_key(SMART_SHARPEN).unwrap(), held);
+
+    // A Yes that deletes is announced, as the menu and every field change away from the control: the next steps say so.
+    testing::set(&mut o.h, o.id, KEY, json!("delete"));
+    let chooser = testing::chooser(&o.h).unwrap();
+    confirm(&mut o.h, chooser);
+    let question = testing::question(&o.h).expect("the chooser asks");
+    let ctx = o.h.ctx.clone();
+    crate::dialogs::confirm(o.h.state_mut(), &ctx, question).unwrap();
+    let mut said = Vec::new();
+    for _ in 0..3 {
+        o.h.run_steps(1);
+        said.extend(craft::ui::runtime::frame::take_output(&o.h.ctx).announcements);
+    }
+    assert!(said.iter().any(|text| text.contains("“B”") && text.contains("Default")), "announced: {said:?}");
+}
+
+/// A New Filter Layer dialog of Smart Sharpen has its rows but opens under an id of its own, where the menu's picks
+/// would never be applied: it has no Preset row.
+#[test]
+fn the_filter_layer_dialog_has_no_preset_menu() {
+    let mut o = testing::open(&case());
+    let spec = photocraft_engine::commands::find(SMART_SHARPEN).unwrap();
+    let layer = crate::dialogs::filter_dialog::params(o.h.state_mut(), "layer.newFilterLayer.sharpen.smartSharpen", spec.params);
+    assert!(layer.iter().any(|row| row.key == case().edits[0].0), "it has Smart Sharpen's rows");
+    assert!(layer.iter().all(|row| row.key != KEY), "and no Preset menu");
 }
 
 /// Done when 6: the menu and the chooser work by keyboard, and both have accessible names.

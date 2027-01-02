@@ -802,6 +802,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }
     }
     let zigzag = command == "filter.distort.zigZag";
+    // The command the dialog opens under: a New Filter Layer dialog has its filter's rows, under an id of its own.
+    let opened_as = command;
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -1044,8 +1046,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
         }
     }
-    // Flame's and Picture Frame's Preset menu stands above every other row (#30308, #31602).
-    if filter_presets::offers(command) {
+    // The Preset menu of the filters in `filter_presets::COMMANDS` stands above every other row (#30308, #31602, #32284,
+    // #32025). Its picks are applied to the dialog under the filter's own id, so the New Filter Layer dialog of the
+    // same filter, which opens under another id, has no menu.
+    if opened_as == command && filter_presets::offers(command) {
         list.insert(0, filter_presets::row(command));
     }
     list
