@@ -21,6 +21,7 @@ fn app() -> Box<PhotocraftApp> {
     app.session.prefs.edit(|prefs| prefs.guides_grid_and_slices.slice_color = "#ff4a4a".into());
     let number = items(&app).iter().find(|item| item.origin == ItemOrigin::User).unwrap().number;
     app.ui.tool = Tool::SliceSelect;
+    app.ui.view.show.slices = true;
     app.ui.slices.selected = Some(number);
     app
 }
