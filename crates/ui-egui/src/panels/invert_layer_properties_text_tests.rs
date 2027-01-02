@@ -61,6 +61,24 @@ fn the_mask_tab_shows_the_vector_editor_for_vector_only_invert() {
     assert!(h.query_all_by_label("Feather").next().is_some(), "Invert vector-only Mask tab retains feather control");
 }
 
+/// #34495: an Invert layer without any mask shows its note on a page with no tabs, not an empty Mask page.
+#[test]
+fn an_invert_layer_without_a_mask_shows_its_note_and_no_tabs() {
+    let mut h = app_harness("invert", "rgb", 8);
+    let id = layer(&h).0;
+    if h.state().session.active().unwrap().doc.layer(id).unwrap().mask.is_some() {
+        h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
+    }
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.state_mut().ui.vector_mask_target = false;
+    h.run_steps(3);
+    let layer = h.state().session.active().unwrap().doc.layer(id).unwrap();
+    assert!(layer.mask.is_none() && layer.vector_mask.is_none(), "the fixture has no mask");
+    assert_eq!(h.query_all_by_role(egui::accesskit::Role::Tab).count(), 0, "no tabs without a mask");
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "the Adjustment page shows its note");
+}
+
 /// The Adjustment or Mask tab of the Invert Properties.
 fn invert_tab<'a>(h: &'a egui_kittest::Harness<'_, Box<crate::PhotocraftApp>>, name: &str) -> egui_kittest::Node<'a> {
     h.query_all_by_role(egui::accesskit::Role::Tab)
@@ -160,4 +178,56 @@ fn the_invert_page_starts_on_adjustment_under_another_inspector_target() {
     h.run_steps(2);
     assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "another target opens on Adjustment");
     assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "and shows the Adjustment page");
+}
+
+/// #34495: a mask deleted while its page is open takes the tabs away and leaves the keyboard focus on the page that
+/// stays; the layer's settings open on Adjustment with its next mask.
+#[test]
+fn an_invert_layer_whose_mask_is_deleted_on_its_page_goes_back_to_adjustment() {
+    let mut h = app_harness("invert", "rgb", 8);
+    let id = layer(&h).0;
+    invert_tab(&h, "Mask").click();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Density").next().is_some(), "the Mask page is open");
+    invert_tab(&h, "Mask").focus();
+    h.run_steps(2);
+    assert!(invert_tab(&h, "Mask").accesskit_node().is_focused(), "the Mask tab holds the keyboard focus");
+
+    h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_role(egui::accesskit::Role::Tab).count(), 0, "no tabs without a mask");
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "the Adjustment page shows instead of an empty one");
+    assert!(h.query_all_by_role(egui::accesskit::Role::Button).any(|b| b.accesskit_node().is_focused()), "a button of the page has the focus");
+
+    // The new mask is targeted; the layer's own thumbnail brings its settings back.
+    h.state_mut().run("layer.layerMask.revealAll", json!({"layer": id.0})).unwrap();
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.run_steps(3);
+    assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "the new mask leaves the settings on Adjustment");
+}
+
+/// #34495: the Mask tab is forgotten too when the layer loses its mask while it is a kind without tabs.
+#[test]
+fn an_invert_layer_that_lost_its_mask_as_another_kind_opens_on_adjustment() {
+    let mut h = app_harness("invert", "rgb", 8);
+    let id = layer(&h).0;
+    invert_tab(&h, "Mask").click();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Density").next().is_some(), "the Mask page is open");
+
+    h.state_mut().run("layer.replaceAdjustment", json!({"layer": id.0, "kind": "levels"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_role(egui::accesskit::Role::Tab).count(), 0, "Levels has no tabs");
+    h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
+    h.run_steps(3);
+
+    h.state_mut().run("layer.replaceAdjustment", json!({"layer": id.0, "kind": "invert"})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({"layer": id.0})).unwrap();
+    // The new mask is targeted; the layer's own thumbnail brings its settings back.
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.run_steps(3);
+    assert!(invert_tab(&h, "Adjustment").accesskit_node().is_selected() == Some(true), "the layer's settings open on Adjustment");
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "and show the Adjustment page");
 }
