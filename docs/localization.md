@@ -22,6 +22,7 @@ the commit in `craft-i18n.rev`; without it PhotoCraft builds and runs in English
 | 繁體中文 | `zh-hant` | one form |
 | Español | `es` | one / other |
 | Čeština | `cs` | one / few / other |
+| Slovenčina | `sk` | one / few / other |
 | Deutsch | `de` | one / other |
 | Bahasa Indonesia | `id` | one form |
 | Português (Brasil) | `pt-br` | singular for 0 and 1 / plural for 2+ |
