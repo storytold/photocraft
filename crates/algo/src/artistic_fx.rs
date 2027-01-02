@@ -1586,17 +1586,103 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> boo
             unsharp(win, HATCH_SIGMA, g("sharpness") * 0.3);
         }
         F::DarkStrokes => {
+            const RADIUS: usize = 8;
+            const SAMPLES: usize = 2 * RADIUS + 1;
             let (bal, bi, wi) = (g("balance") / 10.0, g("blackIntensity") / 10.0, g("whiteIntensity") / 10.0);
-            let l = win.lum();
-            let mut a = win.c.clone();
-            line_blur3(&mut a, w, h, (1, 1), 3);
-            line_blur3(&mut win.c, w, h, (1, -1), 8);
             let t = 0.25 + bal * 0.5;
-            for i in 0..win.c.len() {
-                let d = map(a[i], |v| v * (1.0 - bi * 0.85));
-                let li = map(win.c[i], |v| v + (1.0 - v) * wi * 0.5);
-                win.c[i] = mix(d, li, smoothstep(t - 0.1, t + 0.1, l[i]));
-            }
+            let bars = smoothstep(0.5, 1.0, bal);
+            let src = win.c.clone();
+            // The column average picks up sustained vertical borders but
+            // cancels out fine alternating shapes such as checks.
+            let columns = (bars > 0.0).then(|| {
+                // A non-finite sample would poison the running sum for the rest of
+                // its column and make the result depend on where a tile starts.
+                let mut col: Vec<Px> = src.iter().map(|q| q.map(|v| if v.is_finite() { v } else { 0.0 })).collect();
+                line_blur3(&mut col, w, h, (0, 1), RADIUS);
+                col
+            });
+            par_rows(&mut win.c, w, 1, |y, row| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let mut lo = *p;
+                    let mut hi = *p;
+                    let mut sum = [0.0; 3];
+                    let mut variation = [0.0; 3];
+                    let mut sharpest = [0.0f32; 3];
+                    let mut prev = *p;
+                    // The same scan across the other diagonal, along the row and
+                    // down the column, to tell a thin line of any direction from
+                    // the tip of a corner.
+                    let (mut cross_lo, mut cross_hi) = ([*p; 3], [*p; 3]);
+                    let mut cross_variation = [[0.0; 3]; 3];
+                    let mut cross_prev = [*p; 3];
+                    for k in 0..SAMPLES {
+                        let xx = (x + k).saturating_sub(RADIUS).min(w - 1);
+                        let yy = (y + RADIUS).saturating_sub(k).min(h - 1);
+                        let q = src[yy * w + xx];
+                        let cy = (y + k).saturating_sub(RADIUS).min(h - 1);
+                        let rs = [src[cy * w + xx], src[y * w + xx], src[cy * w + x]];
+                        for c in 0..3 {
+                            lo[c] = lo[c].min(q[c]);
+                            hi[c] = hi[c].max(q[c]);
+                            sum[c] += q[c];
+                            for (j, r) in rs.iter().enumerate() {
+                                cross_lo[j][c] = cross_lo[j][c].min(r[c]);
+                                cross_hi[j][c] = cross_hi[j][c].max(r[c]);
+                            }
+                            if k > 0 {
+                                let step = (q[c] - prev[c]).abs();
+                                variation[c] += step;
+                                sharpest[c] = sharpest[c].max(step);
+                                for (j, r) in rs.iter().enumerate() {
+                                    cross_variation[j][c] += (r[c] - cross_prev[j][c]).abs();
+                                }
+                            }
+                        }
+                        prev = q;
+                        cross_prev = rs;
+                    }
+                    // Restore the two sides of a single edge. When the stroke
+                    // crosses several edges, let dark runs join into stripes.
+                    // Gradual changes have no edge to restore, and a narrow
+                    // feature that is just as narrow across the other diagonal,
+                    // along the row or down the column is a line, which stays
+                    // as it is.
+                    let stroke = std::array::from_fn(|c| {
+                        let span = hi[c] - lo[c];
+                        if span <= 0.08 {
+                            return p[c];
+                        }
+                        let edge = smoothstep(0.25, 0.5, sharpest[c] / span);
+                        let repeated = variation[c] > 2.5 * span;
+                        let narrow = |v: f32, s: f32| s > 0.08 && v > 1.5 * s;
+                        let line = (0..3).any(|j| narrow(cross_variation[j][c], cross_hi[j][c] - cross_lo[j][c]));
+                        if !repeated && narrow(variation[c], span) && line {
+                            return p[c];
+                        }
+                        let level = (sum[c] / SAMPLES as f32 - lo[c]) / span;
+                        let weight = if repeated { smoothstep(0.46, 0.79, level) } else { smoothstep(0.44, 0.56, level) };
+                        let amount = if repeated { 1.0 } else { 1.0 - bars };
+                        p[c] + (lo[c] + span * weight - p[c]) * amount * edge
+                    });
+                    let d = map(stroke, |v| v * (1.0 - bi * 0.85));
+                    let li = map(stroke, |v| v + (1.0 - v) * wi * 0.5);
+                    *p = mix(d, li, smoothstep(t - 0.1, t + 0.1, lum(&stroke)));
+                    if let Some(col) = &columns {
+                        let a = col[y * w + x.saturating_sub(2)];
+                        let b = col[y * w + (x + 2).min(w - 1)];
+                        // Only a sharp change counts: a gradual one has no border to mark.
+                        let edge = (0..3)
+                            .map(|c| {
+                                let d = (a[c] - b[c]).abs();
+                                let at = |i: isize| col[y * w + (x as isize + i).clamp(0, w as isize - 1) as usize][c];
+                                let step = (-2..2).map(|i| (at(i + 1) - at(i)).abs()).fold(0.0, f32::max);
+                                d * smoothstep(0.3, 0.5, step / d.max(1e-6))
+                            })
+                            .fold(0.0, f32::max);
+                        *p = mix(*p, grey(0.05), bars * smoothstep(0.1, 0.4, edge));
+                    }
+                }
+            });
         }
         F::InkOutlines => {
             let (di, li) = (g("darkIntensity") / 50.0, g("lightIntensity") / 50.0);

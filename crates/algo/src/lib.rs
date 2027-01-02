@@ -2257,6 +2257,9 @@ mod filter_gallery_sumi_e_ink_tests;
 mod zigzag_mapping_tests;
 
 #[cfg(test)]
+mod filter_gallery_dark_strokes_edges_tests;
+
+#[cfg(test)]
 mod wave_generator_sum_tests;
 
 #[cfg(test)]
