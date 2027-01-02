@@ -823,7 +823,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
 
     fn distort_access_key(command: &str, p: Param) -> Param {
         match (command, p.key.as_str()) {
-            ("filter.distort.ripple", "amount") | ("filter.distort.twirl", "angle") => p.access_key('A'),
+            ("filter.distort.ripple", "amount") | ("filter.distort.spherize", "amount") | ("filter.distort.twirl", "angle") => p.access_key('A'),
             ("filter.distort.ripple", "size") => p.access_key('S'),
             _ => p,
         }
