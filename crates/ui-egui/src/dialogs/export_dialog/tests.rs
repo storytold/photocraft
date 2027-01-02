@@ -12,6 +12,93 @@ fn ico_export_is_available_and_rejects_oversize_output() {
     assert_eq!((resized.size.width, resized.size.height), (150, 100));
 }
 
+#[test]
+fn export_as_lists_the_flat_save_formats() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    for format in ["bmp", "cin", "dds", "dpx", "fits", "gif", "iff", "pdf", "pnm", "exr", "hdr"] {
+        assert!(FORMATS.iter().any(|(id, _)| *id == format), "Export As does not list .{format}");
+        assert!(dialog_formats().iter().any(|entry| entry.id == format), "Export As has no dialog entry for .{format}");
+        let fields = Map::from_iter([(String::from("format"), json!(format)), (String::from("scale"), json!(100))]);
+        let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+        let encoded = photocraft_io::export(&document, &format!("out.{format}"), &settings(&fields).io_options())
+            .unwrap_or_else(|error| panic!("Export As cannot encode .{format}: {error}"));
+        assert!(!encoded.bytes.is_empty(), "Export As produced an empty .{format} file");
+    }
+}
+
+#[test]
+fn alpha_capable_flat_formats_expose_transparency_and_honor_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "background": "transparent"})).unwrap();
+    for format in ["bmp", "dds", "dpx", "gif", "iff", "pnm", "exr"] {
+        assert!(dialog_formats().iter().any(|entry| entry.id == format && entry.transparency), ".{format} hides Transparency");
+        for transparency in [true, false] {
+            let fields = json!({"format": format, "scale": 100, "transparency": transparency}).as_object().unwrap().clone();
+            let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+            let path = format!("out.{format}");
+            let bytes = photocraft_io::export(&document, &path, &settings(&fields).io_options()).unwrap().bytes;
+            let decoded = photocraft_io::import(&path, &bytes).unwrap().document;
+            let pixel = photocraft_compose::render(&decoded, decoded.bounds()).px[0];
+            assert_eq!(pixel[3] == 0.0, transparency, ".{format}, transparency={transparency}: {pixel:?}");
+        }
+    }
+}
+
+#[test]
+fn netpbm_float_transparency_is_rejected_before_encoding() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "depth": 32, "background": "transparent"})).unwrap();
+    let fields = Map::from_iter([(String::from("format"), json!("pnm")), (String::from("scale"), json!(100)), (String::from("transparency"), json!(true))]);
+    let error = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap_err();
+    assert!(error.contains("Netpbm") && error.contains("32-bit"), "unexpected error: {error}");
+}
+
+#[test]
+fn opaque_netpbm_float_export_is_allowed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "depth": 32, "background": "white"})).unwrap();
+    let fields = Map::from_iter([(String::from("format"), json!("pnm")), (String::from("scale"), json!(100)), (String::from("transparency"), json!(true))]);
+    let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+    let encoded = photocraft_io::export(&document, "opaque.pnm", &settings(&fields).io_options()).unwrap();
+    assert!(!encoded.bytes.is_empty());
+}
+
+#[test]
+fn grayscale_dpx_transparency_is_rejected_before_encoding() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "mode": "grayscale", "background": "transparent"})).unwrap();
+    let fields = Map::from_iter([(String::from("format"), json!("dpx")), (String::from("scale"), json!(100)), (String::from("transparency"), json!(true))]);
+    let error = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap_err();
+    assert!(error.contains("DPX") && error.contains("grayscale"), "unexpected error: {error}");
+}
+
+#[test]
+fn opaque_grayscale_dpx_export_is_allowed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "mode": "grayscale", "background": "white"})).unwrap();
+    let fields = Map::from_iter([(String::from("format"), json!("dpx")), (String::from("scale"), json!(100)), (String::from("transparency"), json!(true))]);
+    let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+    let encoded = photocraft_io::export(&document, "opaque-gray.dpx", &settings(&fields).io_options()).unwrap();
+    assert!(!encoded.bytes.is_empty());
+}
+
+#[test]
+fn grayscale_dpx_srgb_export_is_allowed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 4, "height": 4, "mode": "grayscale", "background": "transparent"})).unwrap();
+    let fields = Map::from_iter([
+        (String::from("format"), json!("dpx")),
+        (String::from("profile"), json!("srgb")),
+        (String::from("scale"), json!(100)),
+        (String::from("transparency"), json!(true)),
+    ]);
+    let document = default_export_document(&app.session.active().unwrap().doc, &fields, None).unwrap();
+    assert_eq!(document.mode, ColorMode::Rgb);
+    let encoded = photocraft_io::export(&document, "srgb-gray.dpx", &settings(&fields).io_options()).unwrap();
+    assert!(!encoded.bytes.is_empty());
+}
+
 use super::*;
 use photocraft_engine::color_cmds::ColorExt;
 
@@ -158,8 +245,8 @@ fn a_replayed_export_needs_a_path_and_a_known_format() {
     for bad in [json!({}), json!({"path": ""}), json!("nope"), json!({"path": 3})] {
         assert!(replay(&mut app, &bad).unwrap_err().contains("path"), "{bad}");
     }
-    for format in [json!("bmp"), json!(7)] {
-        assert!(replay(&mut app, &json!({"path": "/x.bmp", "format": format})).unwrap_err().contains("format"), "{format}");
+    for format in [json!("qoi"), json!(7)] {
+        assert!(replay(&mut app, &json!({"path": "/x.qoi", "format": format})).unwrap_err().contains("format"), "{format}");
     }
     // A setting of the wrong type or out of the dialog's range is an error, not its default.
     for (key, v) in [
