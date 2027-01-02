@@ -1,7 +1,9 @@
 use super::{EngineError, Result, Session, Value, json};
 
 mod media;
+mod templates;
 pub use media::normalize_media_date;
+pub use templates::{MAX_TEMPLATE_BYTES, merge_template, validate_template};
 
 // ---------- File Info (XMP) ----------
 
@@ -208,11 +210,16 @@ fn attr_value<'a>(xmp: &'a str, at: usize, prop: &str) -> Option<(usize, &'a str
 /// Whether File Info's Copyright Status reads Copyrighted (`xmpRights:Marked` is `True`): the
 /// document's tab and window title then start with "© " (#13821).
 pub fn copyright_marked(xmp: Option<&str>) -> bool {
-    xmp.and_then(rights_marked) == Some("True")
+    // As File Info shows it; most packets do not name the property at all.
+    xmp.is_some_and(|packet| packet.contains("Marked")) && read_file_info(xmp)["copyrightStatus"] == "copyrighted"
 }
 
 /// File Info fields read from an XMP packet.
 pub fn read_file_info(xmp: Option<&str>) -> Value {
+    xmp.and_then(|packet| templates::basic_fields(packet).ok()).unwrap_or_else(|| read_basic_fields(xmp))
+}
+
+fn read_basic_fields(xmp: Option<&str>) -> Value {
     let mut m = serde_json::Map::new();
     let x = xmp.unwrap_or("");
     for (key, prop, kind) in INFO_FIELDS {
@@ -665,6 +672,21 @@ pub fn checked_file_info_preview(xmp: Option<&str>, info: &Value) -> Result<Stri
     Ok(xmp.filter(|stored| !stored.trim().is_empty()).unwrap_or(EMPTY_PACKET).to_owned())
 }
 
+/// The File Info fields ([`read_file_info`]) the metadata `xmp` has after the template `imports`
+/// (a list of `{packet, mode}`) are merged into it, as the step does when it runs. `None` when
+/// there are no imports or they are refused.
+pub fn imported_file_info(xmp: Option<&str>, imports: &Value) -> Option<Value> {
+    let merged = templates::import_all(xmp, imports).ok().flatten()?;
+    Some(read_file_info(Some(&merged)))
+}
+
+fn unchanged_file_info_value(key: &str, value: &Value, stored: &Value) -> bool {
+    if key != "keywords" {
+        return value == stored;
+    }
+    same_keywords(value, stored)
+}
+
 /// An unchanged dialog keyword display can be a string even though the packet stores a Bag.
 fn same_keywords(value: &Value, stored: &Value) -> bool {
     let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
@@ -746,15 +768,44 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     x
 }
 
+/// Camera Data, GPS Data and History, the read-only pages of File Info, for the packet `xmp` and the
+/// document's EXIF block.
+fn insert_read_only_pages(m: &mut serde_json::Map<String, Value>, exif: Option<&[u8]>, xmp: Option<&str>) {
+    m.insert("camera".into(), camera_data(exif, xmp));
+    m.insert("gps".into(), super::info_gps::gps_data(exif, xmp));
+    m.insert("history".into(), json!(file_history(xmp)));
+}
+
+/// The packet the edits of `p` leave on the metadata `xmp`, or `None` when they leave it as it is.
+/// Template `imports` (merged into `xmp` as the step runs) or a full `packet` replace the metadata
+/// first; the media and Basic edits of `p` then apply to the result.
 fn prepare_file_info(xmp: Option<&str>, p: &Value) -> Result<Option<String>> {
+    // Imported template packets merge into the metadata the document has when this runs, so a
+    // recorded step played on another document keeps that document's own properties.
+    let imported = match p.get("imports") {
+        None | Some(Value::Null) => None,
+        Some(imports) => templates::import_all(xmp, imports)?,
+    };
+    if imported.is_some() && p.get("packet").is_some() {
+        return Err(EngineError::Other("File Info takes imports or a packet, not both".into()));
+    }
+    let replacement = match imported {
+        Some(merged) => Some(merged),
+        None => p
+            .get("packet")
+            .map(|packet| packet.as_str().map(str::to_owned).ok_or_else(|| EngineError::Other("File Info packet must be text".into())))
+            .transpose()?,
+    };
+    let replaced = replacement.is_some();
+    let source = replacement.as_deref().or(xmp);
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let media = media::edits(p, &media::read(xmp.unwrap_or_default()))?;
-    let current = read_file_info(xmp);
+    let media = media::edits(p, &media::read(source.unwrap_or_default()))?;
+    let current = read_file_info(source);
     let basic: serde_json::Map<_, _> = keys
         .into_iter()
         .filter_map(|key| {
             let value = p.get(key)?;
-            let unchanged = if key == "keywords" && xmp.is_some_and(|stored| !stored.trim().is_empty()) {
+            let unchanged = if key == "keywords" && source.is_some_and(|stored| !stored.trim().is_empty()) {
                 current.get(key).is_some_and(|stored| same_keywords(value, stored))
             } else {
                 current.get(key) == Some(value)
@@ -774,11 +825,20 @@ fn prepare_file_info(xmp: Option<&str>, p: &Value) -> Result<Option<String>> {
     if basic.get("copyrightUrl").and_then(Value::as_str).is_some_and(|text| !valid_xml_text(text)) {
         return Err(EngineError::BadParams { cmd: "file.fileInfo".into(), msg: "copyrightUrl: contains invalid XML characters".into() });
     }
-    let media_packet = media::rewrite(xmp.unwrap_or_default(), &media)?;
-    if basic.is_empty() { Ok(media_packet) } else { Ok(Some(write_file_info(media_packet.as_deref().or(xmp), &Value::Object(basic)))) }
+    let media_packet = media::rewrite(source.unwrap_or_default(), &media)?.or(replacement);
+    let basic = Value::Object(basic);
+    match media_packet {
+        // A replacement packet is validated and written through the template writer even when no Basic field changes.
+        Some(packet) if replaced => Ok(Some(templates::write_basic(Some(&packet), &basic)?)),
+        packet if basic.as_object().is_some_and(serde_json::Map::is_empty) => Ok(packet),
+        packet => Ok(Some(templates::write_existing(packet.as_deref().or(xmp), &basic)?)),
+    }
 }
 
 pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(operation) = p.get("template") {
+        return templates::operation(s, operation);
+    }
     let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
     if let Some(new) = prepare_file_info(xmp.as_deref(), p)?
         && new != xmp.as_deref().unwrap_or_default()
@@ -791,9 +851,7 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut info = read_file_info(d.doc.metadata.xmp.as_deref());
     if let Value::Object(m) = &mut info {
-        m.insert("camera".into(), camera_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
-        m.insert("gps".into(), super::info_gps::gps_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
-        m.insert("history".into(), json!(file_history(d.doc.metadata.xmp.as_deref())));
+        insert_read_only_pages(m, d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref());
         m.extend(media::read(d.doc.metadata.xmp.as_deref().unwrap_or_default()));
     }
     Ok(info)

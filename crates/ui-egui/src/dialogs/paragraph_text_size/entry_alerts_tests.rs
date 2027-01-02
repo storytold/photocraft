@@ -34,7 +34,7 @@ fn rig(region: &str) -> (Fixture, App, DialogId) {
     app.sync_views();
     app.ui.tool = Tool::Type;
     let settings = crate::type_tool::TypeSnapshot::live(&app);
-    let id = open(&mut app, [10.0, 10.0], 99.5, 50.0, &settings);
+    let id = open(&mut app, [10.0, 10.0], 99.5, 50.0, [109.5, 60.0], &settings);
     let app = Rc::new(RefCell::new(app));
     let shown = Rc::clone(&app);
     let (i18n, _) = I18n::new(&[], &["en"]);
