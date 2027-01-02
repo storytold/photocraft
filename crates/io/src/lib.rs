@@ -1095,7 +1095,7 @@ fn import_verified_file(
     let FileImportReadback { identity_out, content_digest, raw_source } = readback;
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    let source = craft_psd::FileSource::open(path).map_err(read_failed)?;
+    let source = photocraft_format::open_for_read(path).and_then(craft_psd::FileSource::new).map_err(read_failed)?;
     let identity = FileIdentity::of_handle(source.file()).map_err(read_failed)?;
     *identity_out = Some(identity.clone());
     if expected.is_some_and(|expected| expected != &identity) {
