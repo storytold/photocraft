@@ -53,15 +53,33 @@ pub(crate) fn paint_param(f: &photocraft_doc::Fill) -> Value {
             offset,
             dither,
             align,
-            interpolation: _,
+            interpolation,
         } => {
-            json!({"gradient": {
+            let mut out = json!({"gradient": {
                 "stops": stops.iter().map(|(t, c)| json!([t, c])).collect::<Vec<_>>(),
                 "angle": angle, "scale": scale * 100.0, "aspectRatio": aspect_ratio, "style": format!("{style:?}").to_ascii_lowercase(), "reverse": reverse,
                 "opacityStops": opacity_stops, "midpoints": midpoints, "offset": [offset.0, offset.1], "dither": dither, "align": align,
-            }})
+            }});
+            if let Some(interpolation) = interpolation {
+                out["gradient"]["interpolation"] = json!(interpolation);
+            }
+            out
         }
         other => json!(color_of(other)),
+    }
+}
+
+/// The `shape.edit` parameter restoring `f`: a solid keeps its stored colour model (a native
+/// CMYK ink stays CMYK, where [`paint_param`] would flatten it to RGBA) and a gradient keeps
+/// its stops' models through [`paint_param`]. A pattern restores with its identity (`id`),
+/// orientation, link and phase, not just its name and scale.
+pub(crate) fn fill_param_exact(f: &photocraft_doc::Fill) -> Value {
+    match f {
+        photocraft_doc::Fill::Solid(c) => json!(c),
+        photocraft_doc::Fill::Pattern { name, scale, id, angle, link, phase } => {
+            json!({"pattern": name, "scale": scale * 100.0, "id": id, "angle": angle, "link": link, "phase": [phase.0, phase.1]})
+        }
+        other => paint_param(other),
     }
 }
 
