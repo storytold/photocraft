@@ -11,7 +11,7 @@
 //! Patterns are referenced by `"pattern": id | name` (document first, then library).
 
 use photocraft_color::{ColorMode, PixelFormat};
-use photocraft_doc::{Color, Document, Fill, Layer, LayerContent, Pattern, Rect};
+use photocraft_doc::{BlendMode, Color, Document, Fill, LabelColor, Layer, LayerContent, Pattern, Rect};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -137,6 +137,15 @@ pub(crate) fn resolve_or_named(s: &Session, key: &str, p: &Value) -> std::result
     }
 }
 
+/// Finds the recalled overlay's exact id or its stored name: the active document's first, then the library. `None` when
+/// neither holds it; a caller that shows a stand-in for a missing pattern picks it itself.
+/// The second return value indicates a library pattern whose pixels may still need to be read.
+pub fn recalled_overlay_pattern<'a>(s: &'a Session, id: &str, name: &str) -> Option<(&'a Pattern, bool)> {
+    use photocraft_doc::pattern::find;
+    let name = if id.is_empty() { name } else { "" };
+    s.active().and_then(|d| find(&d.doc.patterns, id, name).map(|p| (p, false))).or_else(|| find(&s.patterns.items, id, name).map(|p| (p, true)))
+}
+
 /// The pattern [`resolve_or_named`] finds, without reading its pixels, and whether the library
 /// holds it (a saved pattern's pixels are then still to be read, see [`full`]).
 fn locate_named<'a>(s: &'a Session, key: &str, p: &Value) -> Option<(&'a Pattern, bool)> {
@@ -157,7 +166,7 @@ fn locate_named<'a>(s: &'a Session, key: &str, p: &Value) -> Option<(&'a Pattern
 
 /// `pat`, or the reason it would paint nothing: a pattern too large for the compositor renders as
 /// transparent, so a command that would use one says so up front.
-fn paintable(cmd: &str, pat: Pattern) -> Result<Pattern> {
+pub(crate) fn paintable(cmd: &str, pat: Pattern) -> Result<Pattern> {
     match pat.paint_problem() {
         Some(why) => Err(bad(cmd, format!("pattern \"{}\" would paint nothing: {why}", pat.display_name()))),
         None => Ok(pat),
@@ -176,7 +185,7 @@ pub fn ensure_in_doc(doc: &mut Document, pat: &Pattern) {
 /// own); copied in under that id it would be skipped, and the effect would draw the document's
 /// pattern (#9805). Such a pattern takes the id of a document pattern with the same pixels, else
 /// a new one made from its name and pixels; an error when even that id is taken.
-fn own_id(s: &Session, pat: Pattern) -> std::result::Result<Pattern, String> {
+pub(crate) fn own_id(s: &Session, pat: Pattern) -> std::result::Result<Pattern, String> {
     let Some(d) = s.active() else { return Ok(pat) };
     let same = |p: &Pattern| (p.width, p.height, &p.surface) == (pat.width, pat.height, &pat.surface);
     if d.doc.patterns.iter().all(|p| p.id != pat.id || same(p)) {
@@ -198,20 +207,30 @@ fn own_id(s: &Session, pat: Pattern) -> std::result::Result<Pattern, String> {
 /// copy into the document. A pattern stroke or a bevel texture comes back as it is, with the
 /// pattern it names (see `named_pattern`) to copy into the document.
 pub fn resolve_effect(s: &Session, fx: photocraft_doc::Effect) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
-    resolve_effect_as(s, fx, false)
+    resolve_effect_as(s, fx, false, &Value::Null)
 }
 
 /// [`resolve_effect`] for an effect of a recorded Set of a layer's effects (`recorded`): an
 /// enabled pattern stroke or bevel texture then finds its pattern by id before any name, as a
 /// Pattern Overlay does, and fails with the reason when the pattern it finds cannot be read or
-/// would paint nothing. A switched-off one is left as recorded (#9805).
-pub(crate) fn resolve_effect_as(s: &Session, fx: photocraft_doc::Effect, recorded: bool) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
+/// would paint nothing. A switched-off one is left as recorded (#9805). The dialog can pass a
+/// recalled Pattern Overlay's typed identity in `params` to keep it through application.
+pub(crate) fn resolve_effect_as(s: &Session, fx: photocraft_doc::Effect, recorded: bool, params: &Value) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
     use photocraft_doc::{Effect, FxPaint};
     let enabled = fx.enabled();
     match fx {
         Effect::PatternOverlay { common, name, id, scale, angle, link, phase } => {
             const CMD: &str = "layer.layerStyle.patternOverlay";
-            let pat = if !id.is_empty() && !name.is_empty() {
+            let pat = if let Some(key) = params["pattern"].as_object() {
+                let id = key.get("id").and_then(Value::as_str);
+                let name = key.get("name").and_then(Value::as_str);
+                if key.len() != 1 || (id.is_none() && name.is_none()) {
+                    return Err(bad(CMD, "`pattern` needs one string id or name"));
+                }
+                let (pattern, in_library) = recalled_overlay_pattern(s, id.unwrap_or_default(), name.unwrap_or_default())
+                    .ok_or_else(|| bad(CMD, format!("no pattern \"{}\" (see pattern.list)", id.or(name).unwrap_or_default())))?;
+                if in_library { full(s, pattern).map_err(|e| bad(CMD, e))? } else { pattern.clone() }
+            } else if !id.is_empty() && !name.is_empty() {
                 // A loaded or recorded overlay names its pattern by both: a foreign id falls back
                 // to the name, as a recorded pattern step plays (#9805).
                 resolve_or_named(s, &id, &json!({ "patternName": name })).map_err(|e| bad(CMD, e))?
@@ -660,6 +679,63 @@ pub fn placement(cmd: &str, p: &Value) -> Result<(f32, f32, bool, (f32, f32))> {
     Ok(((scale / 100.0).clamp(0.01, 10.0), angle, p.get("link").and_then(Value::as_bool).unwrap_or(true), phase))
 }
 
+/// Optional New Layer properties. An omitted property keeps the existing behavior, including
+/// the name, opacity, blend mode and label of an empty pixel layer that is reused.
+struct PatternLayerProps<'a> {
+    name: Option<&'a str>,
+    label: Option<LabelColor>,
+    blend: Option<BlendMode>,
+    opacity: Option<f32>,
+    clipped: bool,
+}
+
+impl<'a> PatternLayerProps<'a> {
+    fn parse(doc: &Document, p: &'a Value) -> Result<Self> {
+        use crate::pattern_fill_cmds::CREATE;
+        let get = |key| p.get(key).filter(|v| !v.is_null());
+        let name = get("name").map(|v| v.as_str().ok_or_else(|| bad(CREATE, "`name` must be a string"))).transpose()?.filter(|n| !n.trim().is_empty());
+        let label = get("labelColor")
+            .map(|v| v.as_str().and_then(LabelColor::from_id).ok_or_else(|| bad(CREATE, "`labelColor` must be a layer color id")))
+            .transpose()?;
+        let blend = get("mode")
+            .map(|v| {
+                v.as_str()
+                    .and_then(crate::commands::parse_blend)
+                    .filter(|mode| *mode != BlendMode::PassThrough)
+                    .ok_or_else(|| bad(CREATE, "`mode` must be a layer blend mode"))
+            })
+            .transpose()?;
+        if let Some(blend) = blend {
+            crate::pixel_fill::check_layer_mode_available(CREATE, doc, blend)?;
+        }
+        let opacity = get("opacity")
+            .map(|v| v.as_f64().filter(|o| (0.0..=1.0).contains(o)).map(|o| o as f32).ok_or_else(|| bad(CREATE, "`opacity` must be a number from 0 to 1")))
+            .transpose()?;
+        let clipped = get("clipped").map(|v| v.as_bool().ok_or_else(|| bad(CREATE, "`clipped` must be true or false"))).transpose()?.unwrap_or(false);
+        Ok(Self { name, label, blend, opacity, clipped })
+    }
+
+    fn apply(&self, layer: &mut Layer) {
+        if let Some(label) = self.label {
+            layer.label = label;
+        }
+        if let Some(blend) = self.blend {
+            layer.blend = blend;
+        }
+        if let Some(opacity) = self.opacity {
+            layer.opacity = opacity;
+        }
+    }
+}
+
+/// Check the new properties before dispatch can settle a floating selection.
+pub(crate) fn precheck_fill_props(s: &Session, p: &Value) -> Result<()> {
+    if let Some(st) = s.active() {
+        PatternLayerProps::parse(&st.doc, p)?;
+    }
+    Ok(())
+}
+
 /// The edit of `layer.newFillLayer.pattern`: a Pattern Fill layer of `pat` placed as `p` asks,
 /// above `active`. The Pattern Fill dialog previews it on a copy of the document.
 pub(crate) fn insert_fill_layer(
@@ -669,19 +745,27 @@ pub(crate) fn insert_fill_layer(
     p: &Value,
     default_mask: bool,
 ) -> Result<photocraft_doc::LayerId> {
-    let l = build_fill_layer(doc, pat, p, default_mask)?;
+    let props = PatternLayerProps::parse(doc, p)?;
+    let mut l = build_fill_layer(doc, pat, p, default_mask)?;
+    if let Some(name) = props.name {
+        l.name = name.to_owned();
+    }
+    props.apply(&mut l);
+    l.clipped = props.clipped;
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one
-    // above it; it keeps its place, opacity and blending, and a name the user gave it.
-    if let Some(id) = *active
-        && crate::layer_place::is_empty_pixel_layer(doc, id)
-    {
+    // above it; its properties stay as they were unless explicitly supplied.
+    if let Some(id) = reused_layer(doc, *active).map(|l| l.id) {
         let target = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if is_default_layer_name(&target.name) {
+        if props.name.is_some() || is_default_layer_name(&target.name) {
             target.name = l.name;
         }
+        props.apply(target);
         target.content = l.content;
         target.mask = l.mask;
         target.vector_mask = l.vector_mask;
+        if props.clipped {
+            crate::clip_group::settle(doc, &[id], &Default::default(), true);
+        }
         return Ok(id);
     }
     let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
@@ -756,8 +840,15 @@ fn origin_phase(doc: &Document, l: &mut Layer) {
     }
 }
 
+/// The layer a new Pattern Fill takes over instead of adding one above `active`: an empty pixel layer. Its name (unless
+/// [`is_default_layer_name`]), label, blend mode and opacity stay as they are unless the creation params give them.
+pub fn reused_layer(doc: &Document, active: Option<photocraft_doc::LayerId>) -> Option<&Layer> {
+    let id = active.filter(|id| crate::layer_place::is_empty_pixel_layer(doc, *id))?;
+    doc.layer(id)
+}
+
 /// A name new layers get ("Layer 3"), so not one the user chose.
-fn is_default_layer_name(name: &str) -> bool {
+pub fn is_default_layer_name(name: &str) -> bool {
     name.strip_prefix("Layer ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -939,7 +1030,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Pattern…",
             menu: &["Layer", "New Fill Layer"],
             shortcut: None,
-            params: r##"{"pattern":id|name?=first library pattern,"patternName":name? (then `pattern` is an id; the name is used when no pattern has that id),"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phase":[x,y]?,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask)}"##,
+            params: r##"{"pattern":id|name?=first library pattern,"patternName":name? (then `pattern` is an id; the name is used when no pattern has that id),"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phase":[x,y]?,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask),"name":str?,"labelColor":layer color id?,"mode":blend mode?,"opacity":0..1?,"clipped":bool?}"##,
             enabled: new_fill_layer_enabled,
             journal: true,
             run: new_fill_layer,
@@ -1138,3 +1229,7 @@ mod pattern_rename_history_tests;
 #[cfg(test)]
 #[path = "pattern_name_length_tests.rs"]
 mod pattern_name_length_tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_layer_props_tests.rs"]
+mod pattern_fill_layer_props_tests;

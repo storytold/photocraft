@@ -1,7 +1,9 @@
 //! Direct Radial Blur, with immutable sampling tables shared by every output tile.
 //!
-//! Pixel positions and the quality-dependent interval ceilings match the upstream
-//! sampler. The hot loop keeps channels together, reads each bilinear tap once,
+//! Sample positions match `blur::radial` for every quality. Best keeps dense uniform
+//! sampling with a ceiling of 4096 intervals. Draft and Good use 4 and 16 stratified
+//! samples per pixel, respectively, with jitter hashed from the pixel position and stratum.
+//! The hot loop keeps channels together, reads each bilinear tap once,
 //! and preserves the upstream alpha arithmetic for every sample.
 
 use photocraft_geom::Rect;
@@ -15,8 +17,10 @@ pub(crate) struct Plan {
     center: (f32, f32),
     extent: f32,
     method: RadialMethod,
-    // Packed tables for interval counts 1..=max_intervals, each with n+1 samples.
-    // Best needs at most 8,394,752 pairs (about 64 MiB), reserved fallibly.
+    quality: RadialQuality,
+    // For Best: packed tables for interval counts 1..=max_intervals, each with n+1 samples
+    // (at most 8,394,752 pairs, about 64 MiB, reserved fallibly).
+    // For Draft/Good: flat table of `max_intervals * RADIAL_STRATUM_BINS` stratified positions.
     tables: Vec<(f32, f32)>,
     max_intervals: usize,
     valid: bool,
@@ -29,8 +33,9 @@ impl Plan {
             center: (0.0, 0.0),
             extent: 0.0,
             method,
+            quality: RadialQuality::Draft,
             tables: Vec::new(),
-            max_intervals: 64,
+            max_intervals: super::RADIAL_DRAFT_SAMPLES,
             valid: false,
         })
     }
@@ -79,38 +84,61 @@ impl Plan {
         }
         let extent = match method {
             RadialMethod::Spin => amount.to_radians(),
-            RadialMethod::Zoom => amount / 200.0,
+            RadialMethod::Zoom => super::zoom_span(amount),
         };
-        // Only prepare interval counts reachable in the requested output. This
-        // avoids preparing all Best tables (64MiB) for a tiny image/selection.
-        // Distance from a fixed center is greatest at a rectangle's corners.
-        let path = area.map_or(f32::INFINITY, |area| {
-            let mut radius = 0.0f32;
-            for y in [area.y0, area.y1.saturating_sub(1)] {
-                for x in [area.x0, area.x1.saturating_sub(1)] {
-                    let dx = x as f32 + 0.5 - center.0;
-                    let dy = y as f32 + 0.5 - center.1;
-                    radius = radius.max((dx * dx + dy * dy).sqrt());
-                }
-            }
-            extent * radius
-        });
-        let max_intervals = super::radial_intervals(path, quality);
-        let count = max_intervals.checked_mul(max_intervals.checked_add(3)?)?.checked_div(2)?;
         let mut tables = Vec::new();
-        tables.try_reserve_exact(count).ok()?;
-        for n in 1..=max_intervals {
-            if ctl.cancelled() {
-                return None;
-            }
-            for i in 0..=n {
-                tables.push(match method {
-                    RadialMethod::Spin => ((i as f32 / n as f32 - 0.5) * extent).sin_cos(),
-                    RadialMethod::Zoom => (0.0, 1.0 - extent * i as f32 / n as f32),
+        let max_intervals = match quality {
+            RadialQuality::Best => {
+                // Only prepare interval counts reachable in the requested output. This
+                // avoids preparing all Best tables (64MiB) for a tiny image/selection.
+                // Distance from a fixed center is greatest at a rectangle's corners.
+                let path = area.map_or(f32::INFINITY, |area| {
+                    let mut radius = 0.0f32;
+                    for y in [area.y0, area.y1.saturating_sub(1)] {
+                        for x in [area.x0, area.x1.saturating_sub(1)] {
+                            let dx = x as f32 + 0.5 - center.0;
+                            let dy = y as f32 + 0.5 - center.1;
+                            radius = radius.max((dx * dx + dy * dy).sqrt());
+                        }
+                    }
+                    extent * radius
                 });
+                let max_intervals = super::radial_intervals(path, quality);
+                let count = max_intervals.checked_mul(max_intervals.checked_add(3)?)?.checked_div(2)?;
+                tables.try_reserve_exact(count).ok()?;
+                for n in 1..=max_intervals {
+                    if ctl.cancelled() {
+                        return None;
+                    }
+                    for i in 0..=n {
+                        tables.push(match method {
+                            RadialMethod::Spin => ((i as f32 / n as f32 - 0.5) * extent).sin_cos(),
+                            RadialMethod::Zoom => (0.0, super::zoom_scale(extent, i, n)),
+                        });
+                    }
+                }
+                max_intervals
             }
-        }
-        Some(Self { center, extent, method, tables, max_intervals, valid: true })
+            RadialQuality::Draft | RadialQuality::Good => {
+                let samples = super::radial_intervals(0.0, quality);
+                let total = samples.checked_mul(super::RADIAL_STRATUM_BINS)?;
+                tables.try_reserve_exact(total).ok()?;
+                for k in 0..samples {
+                    if ctl.cancelled() {
+                        return None;
+                    }
+                    for bin in 0..super::RADIAL_STRATUM_BINS {
+                        let u = super::radial_stratified_u(k, bin, samples);
+                        tables.push(match method {
+                            RadialMethod::Spin => ((u - 0.5) * extent).sin_cos(),
+                            RadialMethod::Zoom => (0.0, 1.0 + (u - 0.5) * extent),
+                        });
+                    }
+                }
+                samples
+            }
+        };
+        Some(Self { center, extent, method, quality, tables, max_intervals, valid: true })
     }
 
     /// `None` on cancellation or invalid image storage or allocation failure. A tap past the
@@ -150,20 +178,45 @@ impl Plan {
 
     fn fixed<const N: usize, const ALPHA: bool, const SPIN: bool>(&self, src: &Source<'_>, out: Rect, ctl: &Interrupt<'_>, dst: &mut [f32]) -> Option<()> {
         let row_len = (out.width() as usize).checked_mul(N)?;
+        if self.quality == RadialQuality::Best {
+            for (row_index, row) in dst.chunks_exact_mut(row_len).enumerate() {
+                if row_index.is_multiple_of(8) && ctl.cancelled() {
+                    return None;
+                }
+                let dy = (i64::from(out.y0) + row_index as i64) as f32 + 0.5 - self.center.1;
+                for (column, pixel) in row.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+                    let dx = (i64::from(out.x0) + column as i64) as f32 + 0.5 - self.center.0;
+                    let table = self.table(dx, dy)?;
+                    let mut acc = [0.0; N];
+                    for &tap in table {
+                        let (x, y) = self.position::<SPIN>(dx, dy, tap);
+                        sample_fixed::<N, ALPHA>(src, x, y, &mut acc);
+                    }
+                    finish(&mut acc, 1.0 / table.len() as f32, ALPHA);
+                    pixel.copy_from_slice(&acc);
+                }
+            }
+            return Some(());
+        }
+        let samples = self.max_intervals;
+        let reciprocal = 1.0 / samples.max(1) as f32;
         for (row_index, row) in dst.chunks_exact_mut(row_len).enumerate() {
             if row_index.is_multiple_of(8) && ctl.cancelled() {
                 return None;
             }
-            let dy = (i64::from(out.y0) + row_index as i64) as f32 + 0.5 - self.center.1;
+            let py = (i64::from(out.y0) + row_index as i64) as f32 + 0.5;
+            let dy = py - self.center.1;
             for (column, pixel) in row.as_chunks_mut::<N>().0.iter_mut().enumerate() {
-                let dx = (i64::from(out.x0) + column as i64) as f32 + 0.5 - self.center.0;
-                let table = self.table(dx, dy)?;
+                let px = (i64::from(out.x0) + column as i64) as f32 + 0.5;
+                let dx = px - self.center.0;
                 let mut acc = [0.0; N];
-                for &tap in table {
+                for k in 0..samples {
+                    let slot = k * super::RADIAL_STRATUM_BINS + super::radial_jitter_bin(px, py, k);
+                    let &tap = self.tables.get(slot)?;
                     let (x, y) = self.position::<SPIN>(dx, dy, tap);
                     sample_fixed::<N, ALPHA>(src, x, y, &mut acc);
                 }
-                finish(&mut acc, 1.0 / table.len() as f32, ALPHA);
+                finish(&mut acc, reciprocal, ALPHA);
                 pixel.copy_from_slice(&acc);
             }
         }
@@ -185,19 +238,42 @@ impl Plan {
         let mut sample = Vec::new();
         sample.try_reserve_exact(n).ok()?;
         sample.resize(n, 0.0);
+        if self.quality == RadialQuality::Best {
+            for (row_index, row) in dst.chunks_exact_mut(row_len).enumerate() {
+                if row_index.is_multiple_of(8) && ctl.cancelled() {
+                    return None;
+                }
+                let dy = (i64::from(out.y0) + row_index as i64) as f32 + 0.5 - self.center.1;
+                for (column, pixel) in row.chunks_exact_mut(n).enumerate() {
+                    let dx = (i64::from(out.x0) + column as i64) as f32 + 0.5 - self.center.0;
+                    let table = self.table(dx, dy)?;
+                    for &tap in table {
+                        let (x, y) = self.position::<SPIN>(dx, dy, tap);
+                        sample_generic::<ALPHA>(src, x, y, pixel, &mut sample);
+                    }
+                    finish(pixel, 1.0 / table.len() as f32, ALPHA);
+                }
+            }
+            return Some(());
+        }
+        let samples = self.max_intervals;
+        let reciprocal = 1.0 / samples.max(1) as f32;
         for (row_index, row) in dst.chunks_exact_mut(row_len).enumerate() {
             if row_index.is_multiple_of(8) && ctl.cancelled() {
                 return None;
             }
-            let dy = (i64::from(out.y0) + row_index as i64) as f32 + 0.5 - self.center.1;
+            let py = (i64::from(out.y0) + row_index as i64) as f32 + 0.5;
+            let dy = py - self.center.1;
             for (column, pixel) in row.chunks_exact_mut(n).enumerate() {
-                let dx = (i64::from(out.x0) + column as i64) as f32 + 0.5 - self.center.0;
-                let table = self.table(dx, dy)?;
-                for &tap in table {
+                let px = (i64::from(out.x0) + column as i64) as f32 + 0.5;
+                let dx = px - self.center.0;
+                for k in 0..samples {
+                    let slot = k * super::RADIAL_STRATUM_BINS + super::radial_jitter_bin(px, py, k);
+                    let &tap = self.tables.get(slot)?;
                     let (x, y) = self.position::<SPIN>(dx, dy, tap);
                     sample_generic::<ALPHA>(src, x, y, pixel, &mut sample);
                 }
-                finish(pixel, 1.0 / table.len() as f32, ALPHA);
+                finish(pixel, reciprocal, ALPHA);
             }
         }
         Some(())
@@ -213,7 +289,11 @@ impl Plan {
 
     #[inline]
     fn position<const SPIN: bool>(&self, dx: f32, dy: f32, (s, c): (f32, f32)) -> (f32, f32) {
-        if SPIN { (self.center.0 + dx * c - dy * s, self.center.1 + dx * s + dy * c) } else { (self.center.0 + dx * c, self.center.1 + dy * c) }
+        if SPIN {
+            (self.center.0 + dx * c - dy * s, self.center.1 + dx * s + dy * c)
+        } else {
+            (super::zoom_coord(self.center.0, dx, c), super::zoom_coord(self.center.1, dy, c))
+        }
     }
 }
 

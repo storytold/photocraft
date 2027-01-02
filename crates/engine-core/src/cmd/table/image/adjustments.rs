@@ -294,7 +294,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 let eyedropped = if matches!(kind.as_str(), "levels" | "curves") { crate::adjust_params::eyedropper_from_params(s, &kind, p)? } else { None };
                 let mut adj = match eyedropped {
                     Some(adj) => adj,
-                    None => crate::adjust_params::from_command_params(&kind, p, None, doc_mode(s))?,
+                    None => {
+                        if kind == "curves" {
+                            crate::adjust_params::check_lab_curves_composite("layer.newAdjustmentLayer.curves", p, doc_mode(s))?;
+                        }
+                        crate::adjust_params::from_command_params(&kind, p, None, doc_mode(s))?
+                    }
                 };
                 if let photocraft_doc::Adjustment::PhotoFilter { preserve_luminosity, .. } = &mut adj
                     && p.get("preserveLuminosity").is_none_or(Value::is_null)
@@ -346,22 +351,24 @@ pub fn specs() -> Vec<CommandSpec> {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "exposure" => crate::adjust_cmds::exposure_enabled,
+                "photoFilter" => crate::adjust_cmds::photo_filter_enabled,
                 "posterize" => crate::adjust_cmds::posterize_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
                 "selectiveColor" => crate::adjust_cmds::selective_color_enabled,
+                "vibrance" => crate::adjust_cmds::vibrance_enabled,
                 // Threshold is refused in 32-bit documents and on a hidden pixel layer (#26665).
                 "threshold" => crate::adjust_cmds::threshold_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
-                if kind == "blackWhite" {
-                    crate::adjust_cmds::black_white_refusal(s, p)?;
-                }
-                if kind == "brightnessContrast" {
-                    crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                match kind.as_str() {
+                    "blackWhite" => crate::adjust_cmds::black_white_refusal(s, p)?,
+                    "brightnessContrast" => crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?,
+                    "photoFilter" => crate::adjust_cmds::photo_filter_empty_refusal(s, p)?,
+                    _ => {}
                 }
                 if kind == "posterize" {
                     crate::adjust_cmds::posterize_empty_refusal(s, p)?;
@@ -369,14 +376,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
                 }
-                if kind == "hueSaturation" {
-                    crate::adjust_cmds::hue_saturation_refusal(s, p)?;
-                }
-                if kind == "selectiveColor" {
-                    crate::adjust_cmds::selective_color_refusal(s, p)?;
-                }
-                if kind == "threshold" {
-                    crate::adjust_cmds::threshold_refusal(s, p)?;
+                match kind.as_str() {
+                    "hueSaturation" => crate::adjust_cmds::hue_saturation_refusal(s, p)?,
+                    "selectiveColor" => crate::adjust_cmds::selective_color_refusal(s, p)?,
+                    "threshold" => crate::adjust_cmds::threshold_refusal(s, p)?,
+                    "vibrance" => crate::adjust_cmds::vibrance_empty_refusal(s, p)?,
+                    _ => {}
                 }
                 let filled;
                 let p = if kind == "colorLookup" {
@@ -413,6 +418,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         } else {
                             p.clone()
                         };
+                        check_image_curves_lab(s, &kind, &tone, p)?;
                         crate::adjust_params::from_command_params(&kind, &tone, None, adjust_mode(s, p))?
                     }
                 };
@@ -482,15 +488,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 // re-runs from the source instead of baking into a copy of the pixels.
                 // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
                 let label = adj.label().to_string();
-                let result = if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
-                    Value::Null
+                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
+                    if let Some(choice) = color_balance_choice {
+                        s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                    }
+                    Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
                 } else {
-                    destructive_adjust(s, &label, adj, p)?
-                };
-                if let Some(choice) = color_balance_choice {
-                    s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                    // The destructive edit saves the choice when it lands.
+                    destructive_adjust(s, &label, adj, p, warnings, color_balance_choice)
                 }
-                Ok(crate::adjust_params::with_warnings(result, warnings))
             },
             journal: true,
         });
@@ -516,6 +522,13 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     });
     v
+}
+
+fn check_image_curves_lab(s: &crate::Session, kind: &str, tone: &Value, p: &Value) -> crate::Result<()> {
+    if kind == "curves" && crate::color_channels::target(s, p)?.is_none() {
+        crate::adjust_params::check_lab_curves_composite("image.adjustments.curves", tone, adjust_mode(s, p))?;
+    }
+    Ok(())
 }
 
 /// `p` with Color Lookup's defaults: tetrahedral interpolation and dither on, as the reference application applies

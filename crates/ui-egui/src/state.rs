@@ -31,7 +31,7 @@ pub use text_edit::{MaskSelectionMode, StyledTextClipboard, TextEdit, TypeInsert
 pub use tool::Tool;
 pub use tool_options::{
     GenerativeMode, GenerativeProcessing, MarqueeOptions, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY,
-    RemoveGenerative, SampleAllLayers, SelectionOverlayColor, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
+    RemoveGenerative, SampleAllLayers, SelectionOverlayColor, ToneOptions, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
 pub(crate) use transform::TransformHint;
@@ -147,6 +147,9 @@ pub struct View {
     /// Canvas camera rotation in degrees, wrapped to (−180, 180]. Turns the view, not the pixels.
     #[serde(default)]
     pub rotation: f32,
+    /// View › Flip Horizontal: this view is drawn mirrored; the document and its other views are untouched (#8461).
+    #[serde(default)]
+    pub flip_horizontal: bool,
     /// A discrete zoom command asks the canvas to ease to the camera above; never persisted.
     #[serde(skip)]
     pub(crate) zoom_animating: bool,
@@ -213,6 +216,7 @@ impl Default for View {
             pending: View::first_fit(),
             doc_size: [0, 0],
             rotation: 0.0,
+            flip_horizontal: false,
             zoom_animating: false,
             zoom_jumping: false,
             zoom_anchor: None,
@@ -553,6 +557,18 @@ pub struct UiState {
     /// gradient line edit the opacity stops. It stays on across tools and layers; not restored at launch.
     #[serde(skip)]
     pub gradient_opacity_stops: bool,
+    /// The Brushes panel's own selection, and the current preset it was made beside; without one the current preset is
+    /// the selected row.
+    #[serde(skip)]
+    pub(crate) brushes_selection: Option<(Option<BrushKey>, craft::behavior::Selection<BrushKey>)>,
+    /// The group and folder rows of that selection that a Shift range ending on a header held (that header and those it
+    /// crossed): the user did not pick them as such, so the next range from a preset to a preset takes them out again.
+    #[serde(skip)]
+    pub(crate) brushes_ranged: Vec<BrushKey>,
+    /// The Brushes panel's browser keeps its own outline while the current preset's key stays the same. Set, the panel
+    /// runs one pass with no current preset, so the browser drops that outline and takes the current preset's again.
+    #[serde(skip)]
+    pub(crate) brushes_reselect: bool,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip, default = "brush_picker_start")]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
@@ -690,6 +706,9 @@ pub struct UiState {
     /// Preset panels (Gradients, Patterns, Styles, Shapes, Tool Presets, Clone Source).
     #[serde(default)]
     pub presets_ui: crate::preset_panels::PresetUi,
+    /// The Libraries panel: the library shown, its form and selection; kept for the session.
+    #[serde(skip)]
+    pub libraries: crate::panels::libraries_panel::LibrariesUi,
     /// Character/Paragraph Styles, Glyphs and Check Spelling (see `type_panels_ui`).
     #[serde(default)]
     pub type_panels: crate::type_panels_ui::TypePanelsUi,
@@ -931,6 +950,9 @@ impl Default for UiState {
             properties_layer: None,
             brush_picker: None,
             brush_picker_state: brush_picker_start(),
+            brushes_selection: None,
+            brushes_ranged: Vec::new(),
+            brushes_reselect: false,
             brush_namesakes: None,
             tool_preset_picker: false,
             gradient_picker: None,
@@ -956,6 +978,7 @@ impl Default for UiState {
             layer_comp_selected: None,
             layer_comp_selected_doc: None,
             presets_ui: Default::default(),
+            libraries: Default::default(),
             type_panels: Default::default(),
             find_replace: Default::default(),
             font_filters: Default::default(),

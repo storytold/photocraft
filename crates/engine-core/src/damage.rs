@@ -48,7 +48,7 @@ fn surface_damage(a: &photocraft_raster::Surface, b: &photocraft_raster::Surface
 }
 
 /// Whether two surfaces hold identical pixels (see [`surface_damage`]).
-fn surfaces_equal(a: &photocraft_raster::Surface, b: &photocraft_raster::Surface) -> bool {
+pub(crate) fn surfaces_equal(a: &photocraft_raster::Surface, b: &photocraft_raster::Surface) -> bool {
     surface_damage(a, b) == Some(Rect::EMPTY)
 }
 
@@ -237,6 +237,9 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         channels,
         guides: _,
         ruler_origin: _,
+        artboard_origin: _,
+        artboard_auto_size_canvas: _,
+        artboard_shrinkwrap_on_save: _,
         selection: _,
         metadata: _,
         global_light,
@@ -266,6 +269,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         file_encoding: _,
         content_credentials: _,
         from_artboard,
+        first_ids: _,
         // Only the menu's label: nothing composited.
         effects_hidden: _,
         // Session bookkeeping; the canvas size is compared above.
@@ -385,6 +389,32 @@ fn video_frames_equal(a: &VideoData, b: &VideoData) -> bool {
         }
 }
 
+/// Whether every video layer of `a` holds the same frames as the one of `b` at the same place
+/// (painted and original, by tile pointer). `VideoData`'s own equality only compares the shape of
+/// the stacks, so a step that changes frames behind an unchanged display needs this on top of
+/// `Document`'s equality. Conservative (`false`) when the layer trees differ or past a nesting
+/// depth no real document reaches.
+pub(crate) fn same_video_frames(a: &Document, b: &Document) -> bool {
+    fn walk(xs: &[Layer], ys: &[Layer], depth: usize) -> bool {
+        depth < 256
+            && xs.len() == ys.len()
+            && xs.iter().zip(ys).all(|(x, y)| {
+                let video = match (&x.video, &y.video) {
+                    (None, None) => true,
+                    (Some(vx), Some(vy)) => video_frames_equal(vx, vy),
+                    _ => false,
+                };
+                video
+                    && match (x.children(), y.children()) {
+                        (Some(xc), Some(yc)) => walk(xc, yc, depth + 1),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+    }
+    walk(&a.layers, &b.layers, 0)
+}
+
 /// Whether `a` and `b` differ at most in their selection (#6865): a selection step, which must
 /// not mark a clean document modified. Pixels compare by tile pointer (as in [`same_pixels`],
 /// plus every frame of a video layer, whose own equality is shallow); every other field compares
@@ -404,6 +434,10 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         channels: _,
         guides,
         ruler_origin,
+        artboard_origin,
+        // Kept outside history: switching Auto-size Canvas or Shrinkwrap adds no history step.
+        artboard_auto_size_canvas: _,
+        artboard_shrinkwrap_on_save: _,
         selection: _,
         metadata,
         global_light: _,
@@ -434,6 +468,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         content_credentials,
         // Compared with the pixels it changes.
         from_artboard: _,
+        first_ids,
         effects_hidden,
         // Session bookkeeping, not content.
         canvas_state: _,
@@ -447,6 +482,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *layers == b.layers
         && *guides == b.guides
         && *ruler_origin == b.ruler_origin
+        && *artboard_origin == b.artboard_origin
         && *metadata == b.metadata
         && *paths == b.paths
         && *work_path == b.work_path
@@ -463,6 +499,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *variables == b.variables
         && *timeline == b.timeline
         && *file_encoding == b.file_encoding
+        && *first_ids == b.first_ids
         && *content_credentials == b.content_credentials
 }
 

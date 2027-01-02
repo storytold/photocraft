@@ -11,7 +11,13 @@ fn blurred(area: Rect, white: Rect, points: [[f32; 2]; 2], speed: f32, taper: f3
     let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
     layer.fill_rect(area, &[0.0, 0.0, 0.0, 1.0]);
     layer.fill_rect(white, &[1.0; 4]);
-    apply(&layer, &FilterParams::PathBlur { paths: vec![BlurPath { points: points.to_vec(), speed, taper }] }, area, area, None)
+    apply(
+        &layer,
+        &FilterParams::PathBlur { paths: vec![BlurPath { points: points.to_vec(), speed, taper }], strobe_strength: 0, strobe_flashes: 4 },
+        area,
+        area,
+        None,
+    )
 }
 
 fn pixel(x: i32, y: i32) -> Rect {
@@ -91,7 +97,7 @@ fn the_shortest_streaks_change_nothing_and_then_a_little() {
     layer.fill_rect(pixel(40, 40), &[0.8, 0.3, 0.1, 0.0]);
     let run = |points: [[f32; 2]; 2], speed: f32| {
         let paths = vec![BlurPath { points: points.to_vec(), speed, taper: 0.0 }];
-        apply(&layer, &FilterParams::PathBlur { paths }, AREA, AREA, None)
+        apply(&layer, &FilterParams::PathBlur { paths, strobe_strength: 0, strobe_flashes: 4 }, AREA, AREA, None)
     };
     for (points, still, short) in [(ACROSS, 0.5, 0.6), (DOWN, 0.5, 0.6), (DIAGONAL, 0.7, 0.8)] {
         assert_eq!(run(points, still).read_region(AREA), layer.read_region(AREA), "{still} px along {points:?}");
@@ -124,7 +130,7 @@ fn an_even_area_does_not_change() {
     let curve = vec![[0.1, 0.9], [0.5, 0.2], [0.9, 0.8]];
     for (speed, taper) in [(0.6, 0.0), (7.3, 100.0), (50.0, 0.01), (500.0, 40.0)] {
         let paths = vec![BlurPath { points: curve.clone(), speed, taper }, BlurPath { speed: speed / 2.0, ..BlurPath::default() }];
-        let out = apply(&layer, &FilterParams::PathBlur { paths }, AREA, AREA, None);
+        let out = apply(&layer, &FilterParams::PathBlur { paths, strobe_strength: 0, strobe_flashes: 4 }, AREA, AREA, None);
         for (x, y) in [(0, 0), (79, 79), (40, 30), (11, 63)] {
             let px = out.pixel(x, y);
             assert!(px.iter().zip([0.25, 0.5, 0.75, 0.6]).all(|(v, want)| (v - want).abs() < 1e-4), "{speed} px, Taper {taper}, ({x}, {y}): {px:?}");

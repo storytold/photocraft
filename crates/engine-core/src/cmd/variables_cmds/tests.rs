@@ -216,7 +216,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
             "image.variables.define",
             json!({"defs": [
                 {"name": "показать", "layer": badge.0, "type": "visibility"},
-                {"name": "заголовок café", "layer": title.0, "type": "textReplacement"},
+                {"name": "заголовок_café", "layer": title.0, "type": "textReplacement"},
             ]}),
         )
         .unwrap();
@@ -224,7 +224,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
         std::fs::write(
             &csv,
             format!(
-                "DataSet{delimiter}показать{delimiter}заголовок café\r\nНабор 日本語{delimiter}true{delimiter}Café\r\n\"Строка \"\"été\"\"\"{delimiter}false{delimiter}\"{}\"\r\n",
+                "DataSet{delimiter}показать{delimiter}заголовок_café\r\nНабор 日本語{delimiter}true{delimiter}Café\r\n\"Строка \"\"été\"\"\"{delimiter}false{delimiter}\"{}\"\r\n",
                 text.replace('"', "\"\"")
             ),
         )
@@ -233,7 +233,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
         assert_eq!(r["imported"], 2);
         let rows = s.execute("variables.list", json!({})).unwrap();
         assert_eq!(rows["dataSets"][0]["name"], "Набор 日本語");
-        assert_eq!(rows["dataSets"][0]["values"][1]["variable"], "заголовок café");
+        assert_eq!(rows["dataSets"][0]["values"][1]["variable"], "заголовок_café");
         assert_eq!(rows["dataSets"][1]["values"][1]["value"], text);
         s.execute("image.applyDataSet", json!({"name": "Набор 日本語"})).unwrap();
         assert_eq!(text_of(&s, title), "Café");
@@ -410,6 +410,25 @@ fn visibility_export_session(names: &[&str]) -> Session {
         names.iter().enumerate().map(|(i, name)| json!({"name": name, "values": [{"variable": "show", "kind": "visibility", "value": i == 0}]})).collect();
     s.execute("image.variables.dataSets", json!({"dataSets": sets})).unwrap();
     s
+}
+
+#[test]
+fn export_data_sets_refuses_a_partial_match_before_writing() {
+    let mut s = visibility_export_session(&["A", "B"]);
+    let root = tmp("missing-set");
+    let dir = format!("{root}/out");
+    let err = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "dataSets": ["A", "absent"]})).unwrap_err();
+    assert!(matches!(err, EngineError::BadParams { .. }) && err.to_string().contains("absent"), "{err}");
+    assert!(!std::path::Path::new(&dir).exists());
+}
+
+#[test]
+fn export_data_sets_matches_a_truncated_name_in_document_order() {
+    let stored = "é".repeat(255);
+    let s = visibility_export_session(&[&stored, "B"]);
+    let p = json!({"dataSets": ["B", format!("{stored}x")], "naming": "{index}"});
+    let plan = DataSetExport::plan(&s, &p).unwrap();
+    assert_eq!(plan.sets, doc(&s).variables.data_sets);
 }
 
 #[test]
@@ -666,10 +685,10 @@ fn applied_text_takes_the_first_runs_style_and_survives_empty_values() {
     assert_eq!(runs.len(), 1, "the replacement is one run");
     assert_eq!(runs[0].style, first, "in the first run's style");
 
-    // An empty value empties the layer without panicking and keeps the style for later text.
+    // An empty value keeps the previous text and its style for later replacements.
     s.execute("image.applyDataSet", json!({"name": "s1"})).unwrap();
     let empty = text_layer(&s, &id);
-    assert_eq!(empty.text, "");
+    assert_eq!(empty.text, after.text);
     assert_eq!(empty.char_runs()[0].style, first);
     s.execute("image.applyDataSet", json!({"name": "s0"})).unwrap();
     assert_eq!(text_layer(&s, &id).char_runs()[0].style, first);
@@ -886,4 +905,30 @@ fn data_sets_as_files_ignores_other_formats_save_params() {
         .execute("file.export.dataSetsAsFiles", json!({"dir": dir, "dataSets": ["Data Set 1"], "tgaBits": 16, "tiffCompression": "jpeg", "ddsCompression": 7}))
         .unwrap();
     assert_eq!(ok["files"], json!([format!("{dir}/Data Set 1.psd")]));
+}
+
+/// A data set may hold several entries for one variable. The first is the value, as the Data Sets table shows
+/// and edits it: a later entry never overrides it and never fails an apply.
+#[test]
+fn a_later_entry_for_a_variable_does_not_override_the_first() {
+    let (mut s, photo, _, title) = session();
+    s.execute(
+        "image.variables.define",
+        json!({"defs": [
+            {"name": "photo", "layer": photo.0, "type": "pixelReplacement", "method": "conform"},
+            {"name": "headline", "layer": title.0, "type": "textReplacement"},
+        ]}),
+    )
+    .unwrap();
+    s.execute(
+        "image.variables.dataSets",
+        json!({"dataSets": [{"name": "Two", "values": [
+            {"variable": "headline", "kind": "text", "value": "First"},
+            {"variable": "headline", "kind": "text", "value": "Later"},
+        ]}]}),
+    )
+    .unwrap();
+    s.execute("image.applyDataSet", json!({"name": "Two"})).unwrap();
+    assert_eq!(text_of(&s, title), "First");
+    assert_eq!(doc(&s).variables.data_sets[0].values.len(), 2, "the later entry stays stored");
 }
