@@ -441,7 +441,13 @@ fn refresh_layer(old: &Layer, l: &mut Layer, timeline: Option<&Timeline>, old_bo
         // Paint never touches the footage, so footage that is as it was needs no other look, unless the bounds the
         // footage is interpreted within changed or its samples were converted (the filter works on the converted
         // samples, not on the converted interpretation).
-        if old_bounds == bounds && old_raw.format() == raw.format() && old_raw.same_pixels(raw) {
+        // The frame is looked at too: an edit can change it and leave symmetric footage as it was (a flip of rows that
+        // mirror each other). A frame painted before the edit is found below, and one that only paint changed stays.
+        if old_bounds == bounds
+            && old_raw.format() == raw.format()
+            && old_raw.same_pixels(raw)
+            && ov.frames.get(i).is_some_and(|old| old.same_pixels(&v.frames[i]))
+        {
             continue;
         }
         // With Hide Altered Video on, the layer's content at the playhead is the interpreted footage whether or not the

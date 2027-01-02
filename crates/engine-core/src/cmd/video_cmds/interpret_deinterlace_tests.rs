@@ -640,3 +640,54 @@ fn a_reopened_document_has_the_painted_state_of_its_de_interlaced_frames_worked_
     assert!(known(&s2), "every frame's answer was kept without a menu check asking");
     assert!(!s2.is_enabled("layer.videoLayers.restoreAllFrames"), "nothing is painted");
 }
+
+#[test]
+fn a_reverted_document_has_the_painted_state_of_its_de_interlaced_frames_worked_out_in_the_background() {
+    let (mut s, id) = deinterlaced_session("revert", json!({"deinterlace": true, "field": "lower", "method": "interpolation"}));
+    let saved = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &photocraft_format::SaveOptions::default()).unwrap();
+    s.active_mut().unwrap().path = Some("reverted.pcraft".into());
+    crate::file_cmds::revert_with(&mut s, &saved).unwrap();
+
+    let known = |s: &Session| {
+        let st = s.active().unwrap();
+        let v = st.doc.layer(id).unwrap().video.as_ref().unwrap();
+        let raws = v.original_frames.as_ref().unwrap();
+        v.frames.iter().zip(raws).all(|(frame, raw)| super::known_unpainted(frame, raw, v.deinterlace, st.doc.bounds()))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !known(&s) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(known(&s), "every frame's answer was kept without a menu check asking");
+    assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"), "nothing is painted");
+}
+
+#[test]
+fn a_flip_of_footage_that_mirrors_itself_still_leaves_unpainted_frames_following_the_setting() {
+    let mirrored = |a: [u8; 4], b: [u8; 4], c: [u8; 4], d: [u8; 4]| [a, b, c, d, d, c, b, a];
+    let mut s = session();
+    let dir = tmpdir("mirrored");
+    write_striped_png(&dir.join("f01.png"), &mirrored([10, 20, 30, 255], [60, 70, 80, 255], [110, 120, 130, 255], [160, 170, 180, 255]));
+    write_striped_png(&dir.join("f02.png"), &mirrored([200, 10, 10, 255], [10, 200, 10, 255], [10, 10, 200, 255], [200, 200, 10, 255]));
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.to_string_lossy()})).unwrap()["layer"].as_u64().unwrap());
+    s.execute(INTERPRET, json!({"deinterlace": true, "field": "upper", "method": "duplication"})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+
+    let footage = |s: &Session| {
+        let st = s.active().unwrap();
+        let v = st.doc.layer(id).unwrap().video.as_ref().unwrap();
+        v.original_frames.as_ref().unwrap().iter().map(|f| f.read_region(st.doc.bounds())).collect::<Vec<_>>()
+    };
+    let before = footage(&s);
+    s.execute("image.imageRotation.flipCanvasVertical", json!({})).unwrap();
+    assert_eq!(footage(&s), before, "the footage is the same after the flip");
+    assert!(!s.is_enabled("layer.videoLayers.restoreFrame"), "the frame is still unpainted");
+    assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"));
+    s.execute(INTERPRET, json!({"deinterlace": false})).unwrap();
+    let st = s.active().unwrap();
+    let v = st.doc.layer(id).unwrap().video.as_ref().unwrap();
+    let originals = v.original_frames.as_ref().unwrap();
+    for i in 0..2 {
+        assert_eq!(v.frames[i].read_region(st.doc.bounds()), originals[i].read_region(st.doc.bounds()), "frame {i} shows the footage");
+    }
+}
