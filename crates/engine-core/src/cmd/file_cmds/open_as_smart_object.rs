@@ -7,7 +7,9 @@
 
 use super::open::import_result_for_open;
 use super::paths::{absolute_path, file_name, name_after_highest, read_file, stem};
-use super::{Affine, Arc, Document, EngineError, Layer, LayerContent, Result, Session, SmartObject, SmartSource, Value, flattened_checked, json, str_param};
+use super::{
+    Affine, Arc, ColorMode, Document, EngineError, Layer, LayerContent, Result, Session, SmartObject, SmartSource, Value, flattened_checked, json, str_param,
+};
 use crate::color_cmds::ColorExt;
 use crate::jobs::{JobCtx, OpenSource, PendingPsdPreflight, SourceFingerprint, Started};
 use crate::layer_place::Place;
@@ -192,10 +194,19 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
     // "<name>-1", or the number after the highest one open under that name.
     let name = numbered_name(s, &layer_name, |n| s.held_open_named(n));
 
-    let mut doc = Document::new(name.clone(), src.size, src.mode, src.depth);
+    // A mode that cannot hold layers (Indexed Color, Multichannel, Bitmap) becomes the one its pixels already use: RGB for
+    // the first two, Grayscale for Bitmap. The pixels, the embedded file and its Edit Contents mode stay as they are (#28385).
+    let mode = match src.mode {
+        ColorMode::Indexed | ColorMode::Multichannel => ColorMode::Rgb,
+        ColorMode::Bitmap => ColorMode::Grayscale,
+        other => other,
+    };
+    let mut doc = Document::new(name.clone(), src.size, mode, src.depth);
     doc.resolution_dpi = src.resolution_dpi;
-    doc.icc_profile = src.icc_profile.clone();
-    doc.color_table = src.color_table.clone();
+    // A Multichannel file has no colour profile of its own to carry over to RGB.
+    doc.icc_profile = if src.mode == ColorMode::Multichannel { None } else { src.icc_profile.clone() };
+    // The colour table belongs to Indexed Color; the new document is not.
+    doc.color_table = if mode == src.mode { src.color_table.clone() } else { None };
     doc.duotone = src.duotone.clone();
     // A developed RAW keeps its camera, so the opening defaults chosen for that camera apply
     // when the wrapper reaches the RAW Develop dialog, as they do for File › Open.
