@@ -253,9 +253,11 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         }
         defs.push(VariableDef { name, layer, kind });
     }
-    // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
-    // them up (#26707).
-    let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
+    // Drop data set values for previously defined variables that are held for a deleted layer, renamed, or removed in
+    // this Define, so a later variable of that name does not inherit stale values (#26707, #34801), while leaving
+    // unknown names newly sent in `dataSets` intact (#26717).
+    let stale: HashSet<String> =
+        doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none() || !defs.iter().any(|n| n.name == d.name)).map(|d| d.name.clone()).collect();
     // The dialog edits both pages at once: its OK is one command, so one history state.
     let mut sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
     if let Some(sets) = &mut sets {
@@ -1433,3 +1435,6 @@ mod smart_object_pixels_tests;
 
 #[cfg(test)]
 mod delete_layer_tests;
+
+#[cfg(test)]
+mod define_drop_stale_tests;
