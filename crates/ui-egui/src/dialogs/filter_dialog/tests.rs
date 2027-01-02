@@ -2190,6 +2190,34 @@ fn fibers_opens_with_a_new_seed_first_and_after_a_cancel() {
     assert_eq!(shown(&mut app).1[2], ran, "after a run without a seed");
 }
 
+/// #29838: Cancel in the editor Record Again opened on a Fibers step leaves the seed the menu dialog remembers, and the
+/// editor no longer holds the step; a Cancel of the menu dialog afterwards still gives the next one a new seed.
+#[test]
+fn cancelling_record_again_on_a_fibers_step_keeps_the_remembered_seed() {
+    const COMMAND: &str = "filter.render.fibers";
+    let shown = |app: &mut PhotocraftApp| {
+        let id = open(app, COMMAND).unwrap();
+        passes(app, 2);
+        (id, field_json(app, id, "seed").as_f64().unwrap())
+    };
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    app.run("actions.record", json!({"name": "Fibres"})).unwrap();
+    app.run(COMMAND, json!({"seed": 9})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    app.run(COMMAND, json!({"seed": 77})).unwrap();
+
+    crate::actions::record_again::open(&mut app, 0, 0).unwrap();
+    let editor = top_dialog(&app);
+    passes(&mut app, 2);
+    cancel(&mut app, editor);
+    assert!(app.held_record_again.is_none(), "the editor holds no step any more");
+    let (id, seed) = shown(&mut app);
+    assert_eq!(seed, 77.0, "after Cancel of Record Again");
+    cancel(&mut app, id);
+    assert_ne!(shown(&mut app).1, 77.0, "after Cancel of the menu dialog");
+}
+
 /// Editing a Clouds smart filter recorded with seed 0 (or none) keeps its preview: OK stores seed 0
 /// as it is and the object re-renders the same fixed clouds, which the preview shows.
 /// #31994: a Smart Blur filter recorded without a quality renders as High, so its editor opens on High;

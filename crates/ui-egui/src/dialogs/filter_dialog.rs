@@ -3013,15 +3013,18 @@ pub(crate) fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: Dialo
     app.filter_preview = None;
     if let Some(token) = crate::actions::token_of(app, dialog) {
         crate::actions::stopped(app, token);
-    } else if dialog == dialog_id(photocraft_engine::filters_ext::FIBERS)
-        && crate::dialogs::params::captured(app, photocraft_engine::filters_ext::FIBERS).is_null()
-    {
-        forget_fibers_seed(ctx);
+    } else if dialog == dialog_id(photocraft_engine::filters_ext::FIBERS) {
+        if crate::actions::record_again::owns_dialog(app, dialog) {
+            // Record Again's editor has its own values and no claim on the menu dialog's seed; it is done with the step.
+            crate::actions::record_again::cancel(app, dialog);
+        } else if crate::dialogs::params::captured(app, photocraft_engine::filters_ext::FIBERS).is_null() {
+            forget_fibers_seed(ctx);
+        }
     }
 }
 
 /// The Fibers dialog that opens after a cancelled one starts with a new seed; Variance and Strength stay remembered
-/// (#29838). The editor of a smart filter or an action step has its own values and forgets nothing.
+/// (#29838). The editor of a smart filter, an action step or Record Again has its own values and forgets nothing.
 fn forget_fibers_seed(ctx: &egui::Context) {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
     let key = SaveKey::named(super::params::memory_scope(photocraft_engine::filters_ext::FIBERS));
