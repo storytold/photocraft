@@ -21,6 +21,20 @@ fn fields_of(app: &PhotocraftApp, id: DialogId) -> DialogFields {
     app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().clone()
 }
 
+/// #31522: a recorded half in a Path Blur strobe row runs as the even whole number the field shows, and a whole value
+/// is sent as it is.
+#[test]
+fn path_blur_strobe_fractions_run_as_the_whole_numbers_shown() {
+    use craft::ui::patterns::form_dialogs::FieldValue;
+    let command = "filter.blurGallery.pathBlur";
+    for (strength, flashes, shown_strength, shown_flashes) in [(33.5, 4.5, 34.0, 4.0), (32.5, 5.5, 32.0, 6.0), (50.0, 6.0, 50.0, 6.0)] {
+        let fields = DialogFields::from_pairs([("strobeStrength", FieldValue::Number(strength)), ("strobeFlashes", FieldValue::Number(flashes))]);
+        let params = command_params(command, &fields);
+        assert_eq!(params["strobeStrength"], json!(shown_strength), "{strength} recorded");
+        assert_eq!(params["strobeFlashes"], json!(shown_flashes), "{flashes} recorded");
+    }
+}
+
 #[test]
 fn recorded_radial_blur_dialogs_keep_the_saved_center() {
     let mut app = new_app();
