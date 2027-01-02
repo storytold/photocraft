@@ -71,12 +71,7 @@ fn strict_overlap_and_nearby_cases_keep_their_behaviour() {
 #[test]
 fn single_full_span_margin_is_rejected_on_either_side_of_either_axis() {
     let mut s = session();
-    for p in [
-        json!({"margin": [0, 800, 0, 0]}),
-        json!({"margin": [0, 0, 0, 800]}),
-        json!({"margin": [600, 0, 0, 0]}),
-        json!({"margin": [0, 0, 600, 0]}),
-    ] {
+    for p in [json!({"margin": [0, 800, 0, 0]}), json!({"margin": [0, 0, 0, 800]}), json!({"margin": [600, 0, 0, 0]}), json!({"margin": [0, 0, 600, 0]})] {
         assert!(guide_layout::calculate(&s, &p).is_err(), "accepted {p}");
         assert!(s.execute("view.newGuideLayout", p.clone()).is_err(), "accepted {p}");
     }
