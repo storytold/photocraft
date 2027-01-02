@@ -257,7 +257,7 @@ fn the_filters_that_were_not_measured_stay_refused_until_a_channel_is_targeted()
     // One that Last Filter could repeat is not a way around it.
     s.execute("filter.blur.average", json!({"target": {"channel": 3}})).unwrap();
     s.undo();
-    for id in ["filter.stylize.diffuse", "filter.pixelate.pointillize", "filter.blur.average", "filter.lastFilter"] {
+    for id in ["filter.noise.despeckle", "filter.blur.average", "filter.lastFilter"] {
         assert!(!s.is_enabled(id), "{id}");
         assert!(s.execute(id, json!({})).unwrap_err().to_string().contains("target a channel"), "{id}");
     }
