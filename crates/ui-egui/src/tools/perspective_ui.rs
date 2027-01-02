@@ -316,6 +316,20 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     true
 }
 
+/// The two mode tabs while a Perspective Warp session owns the tool letters.
+pub(crate) fn mode_key(app: &mut PhotocraftApp, letter: char) {
+    let Some(s) = app.distort.perspective.as_mut() else { return };
+    match letter {
+        'L' => s.warp.apply(PerspectiveEdit::Mode(PlaneMode::Layout)),
+        'W' if !s.warp.planes().is_empty() => s.warp.apply(PerspectiveEdit::Mode(PlaneMode::Warp)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[path = "../perspective_warp_mode_keys_tests.rs"]
+mod perspective_warp_mode_keys_tests;
+
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.
 pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     if ui.get("commit").and_then(Value::as_bool) == Some(true) {
