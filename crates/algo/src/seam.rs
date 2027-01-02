@@ -736,12 +736,16 @@ pub fn resize_bilinear(w: usize, h: usize, ch: usize, img: &[f32], nw: usize, nh
 
 /// Skin-tone protection map (1 = skin) for RGB(A) buffers: the explicit RGB rule of
 /// J. Kovač, P. Peer, F. Solina, *Human Skin Colour Clustering for Face Detection*, EUROCON 2003.
+/// Fully transparent pixels have no visible skin to protect.
 pub fn skin_mask(w: usize, h: usize, ch: usize, img: &[f32]) -> Vec<f32> {
     let mut m = vec![0.0f32; w * h];
     if ch < 3 {
         return m;
     }
     for (i, v) in m.iter_mut().enumerate() {
+        if ch == 4 && img[i * ch + 3] <= 0.0 {
+            continue;
+        }
         let p = &img[i * ch..i * ch + 3];
         let (r, g, b) = (p[0] * 255.0, p[1] * 255.0, p[2] * 255.0);
         let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
