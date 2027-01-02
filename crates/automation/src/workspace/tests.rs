@@ -576,11 +576,29 @@ fn read_and_write_authority_are_separate() {
 }
 
 #[test]
-fn missing_parent_is_a_stable_error_before_any_file_is_created() {
-    let (inside, _, workspace) = roots("missing-parent");
-    let error = workspace.write("missing/output.txt", b"x").unwrap_err().to_string();
-    assert!(error.contains("automation write"), "{error}");
-    assert!(!inside.join("missing").exists());
+fn write_creates_missing_parent_folders_below_the_root_only() {
+    let (inside, outside, workspace) = roots("missing-parent");
+    workspace.write("art/brand/tvos/icon.png", b"x").unwrap();
+    assert_eq!(std::fs::read(inside.join("art/brand/tvos/icon.png")).unwrap(), b"x");
+    assert!(temp_files(&inside.join("art/brand/tvos")).is_empty());
+    let absolute = inside.join("deep/nested/out.png");
+    workspace.write(absolute.to_str().unwrap(), b"y").unwrap();
+    assert!(absolute.is_file());
+    for escaping in ["../outside/made/out.png", "art/../../outside/made/out.png"] {
+        assert!(workspace.write(escaping, b"z").is_err(), "{escaping}");
+    }
+    assert!(workspace.write(outside.join("made/out.png").to_str().unwrap(), b"z").is_err());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing is created outside the root");
+}
+
+#[cfg(unix)]
+#[test]
+fn write_does_not_create_folders_through_a_link_out_of_the_root() {
+    let (inside, outside, workspace) = roots("missing-parent-symlink");
+    std::os::unix::fs::symlink(&outside, inside.join("link")).unwrap();
+    let error = workspace.write("link/made/out.png", b"x").unwrap_err();
+    assert_eq!(error.code(), crate::AutomationErrorCode::PathNotAuthorized, "{error}");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing is created outside the root");
 }
 
 #[cfg(unix)]
