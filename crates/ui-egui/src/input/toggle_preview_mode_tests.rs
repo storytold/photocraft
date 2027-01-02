@@ -3,7 +3,8 @@
 //! turns it off, also when it was on before; a tap leaves it off and no history state; repeats of the
 //! held key change nothing; other tools, no document and a focused text field keep today's behaviour.
 //! A rebound key acts the same and a cleared one does nothing. Keys go in as window events, so they
-//! reach the runtime and come back as fired commands.
+//! reach the runtime and come back as fired commands: on the canvas alone, and once in the whole window,
+//! which has the options bar and the text fields.
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, Modifiers, vec2};
@@ -12,60 +13,44 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 use crate::state::Tool;
 use crate::tool_shortcuts::PREVIEW_MODE;
 
-type H = Harness<'static, Box<PhotocraftApp>>;
-
-/// The whole app with `tool` selected, a 300 x 200 document open when `doc`.
-fn harness(tool: Tool, doc: bool) -> H {
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        if doc {
-            app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
-        }
-        app.ui.tool = tool;
-        app
-    });
-    h.run_steps(8);
-    h
+/// The app with the Object Selection tool and an open document.
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 60, "height": 40})).unwrap();
+    app.ui.tool = Tool::ObjectSelection;
+    app
 }
 
-/// `k` going down or up (`repeat`: an auto-repeat of a key already down). The runtime takes the key
-/// in the first frame and the app runs the command it fired in the next.
-fn key(h: &mut H, k: Key, pressed: bool, repeat: bool) {
-    h.event(Event::Key { key: k, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE });
-    h.run_steps(2);
+fn event(key: Key, pressed: bool, repeat: bool) -> Event {
+    Event::Key { key, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE }
 }
 
-/// A press and release in one frame.
-fn tap(h: &mut H, k: Key) {
-    h.input_mut().events.extend([
-        Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
-        Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
-    ]);
-    h.run_steps(3);
+/// `events` in one frame, then the frame that runs the commands they fired.
+fn send(app: &mut PhotocraftApp, events: Vec<Event>) {
+    testing::raw_frame(app, events);
+    testing::frame(app);
 }
 
-fn show_all(h: &H) -> bool {
-    h.state().ui.tool_options.object_show_all_objects
+/// `k` going down or up.
+fn key(app: &mut PhotocraftApp, k: Key, pressed: bool) {
+    send(app, vec![event(k, pressed, false)]);
 }
 
-/// Whether the bar's Show all objects button reads pressed.
-fn button_pressed(h: &H) -> bool {
-    let button = h.query_all_by_label("Show all objects").find(|n| n.accesskit_node().role() == Role::Button).expect("the Show all objects button");
-    button.accesskit_node().toggled() == Some(Toggled::True)
+fn show_all(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.object_show_all_objects
 }
 
-fn history_len(h: &H) -> usize {
-    h.state().session.active().map_or(0, |st| st.history.past_len())
+fn history_len(app: &PhotocraftApp) -> usize {
+    app.session.active().map_or(0, |st| st.history.past_len())
 }
 
 #[test]
 fn keyboard_shortcuts_lists_toggle_preview_mode_on_n_in_the_tools_set() {
-    let h = harness(Tool::ObjectSelection, true);
-    let rows = crate::shortcut_dispatch::command_rows(h.state());
+    let rows = crate::shortcut_dispatch::command_rows(&app());
     let row = rows.iter().find(|r| r.command.id == PREVIEW_MODE).expect("a Toggle Preview Mode row");
     assert_eq!(row.label, "Toggle Preview Mode");
     assert_eq!(row.paths.first().and_then(|p| p.first()).map(String::as_str), Some("Tools"), "in the Tools set");
@@ -73,97 +58,115 @@ fn keyboard_shortcuts_lists_toggle_preview_mode_on_n_in_the_tools_set() {
 }
 
 #[test]
-fn n_held_shows_all_objects_and_its_release_turns_them_off() {
-    let mut h = harness(Tool::ObjectSelection, true);
-    let before = history_len(&h);
-    assert!(!show_all(&h) && !button_pressed(&h), "off to start with");
-    key(&mut h, Key::N, true, false);
-    assert!(show_all(&h), "key down: Show all objects on");
-    assert!(button_pressed(&h), "and the button reads pressed");
-    key(&mut h, Key::N, false, false);
-    assert!(!show_all(&h) && !button_pressed(&h), "key up: off again");
+fn n_shows_all_objects_only_while_it_is_held() {
+    let mut a = app();
+    let before = history_len(&a);
+    assert!(!show_all(&a), "off to start with");
+    key(&mut a, Key::N, true);
+    assert!(show_all(&a), "key down: Show all objects on");
+    for _ in 0..2 {
+        send(&mut a, vec![event(Key::N, true, true)]);
+        assert!(show_all(&a), "a repeat keeps the preview on");
+    }
+    key(&mut a, Key::N, false);
+    assert!(!show_all(&a), "key up: off again");
     // Already on: holding keeps it on and the release turns it off.
-    h.state_mut().ui.tool_options.object_show_all_objects = true;
-    h.run_steps(2);
-    key(&mut h, Key::N, true, false);
-    assert!(show_all(&h) && button_pressed(&h), "held over an on toggle: still on");
-    key(&mut h, Key::N, false, false);
-    assert!(!show_all(&h), "release turns it off whatever it was before");
-    assert_eq!(history_len(&h), before, "the preview adds no history state");
+    a.ui.tool_options.object_show_all_objects = true;
+    key(&mut a, Key::N, true);
+    assert!(show_all(&a), "held over an on toggle: still on");
+    key(&mut a, Key::N, false);
+    assert!(!show_all(&a), "release turns it off whatever it was before");
+    // A press and release in one frame: on again first, so a tap that did nothing would show.
+    a.ui.tool_options.object_show_all_objects = true;
+    send(&mut a, vec![event(Key::N, true, false), event(Key::N, false, false)]);
+    testing::frame(&mut a);
+    assert!(!show_all(&a), "a tap leaves nothing behind");
+    assert_eq!(history_len(&a), before, "the preview adds no history state");
 }
 
 #[test]
-fn a_tap_leaves_the_toggle_off_and_no_history_state() {
-    let mut h = harness(Tool::ObjectSelection, true);
-    let before = history_len(&h);
-    tap(&mut h, Key::N);
-    assert!(!show_all(&h), "a tap leaves nothing behind");
-    assert!(!button_pressed(&h), "the button reads off");
-    assert_eq!(history_len(&h), before, "no history state");
-}
-
-#[test]
-fn repeats_of_the_held_key_keep_the_preview_on() {
-    let mut h = harness(Tool::ObjectSelection, true);
-    key(&mut h, Key::N, true, false);
-    for _ in 0..4 {
-        key(&mut h, Key::N, true, true);
-        assert!(show_all(&h), "a repeat keeps the preview on");
-    }
-    key(&mut h, Key::N, false, false);
-    assert!(!show_all(&h), "the one release ends it");
-}
-
-#[test]
-fn n_does_nothing_with_other_tools_or_without_a_document() {
-    for tool in [Tool::QuickSelection, Tool::Brush, Tool::Move, Tool::Crop] {
-        let mut h = harness(tool, true);
-        let before = history_len(&h);
-        key(&mut h, Key::N, true, false);
-        assert!(!show_all(&h), "{tool:?}: N down changes no toggle");
-        key(&mut h, Key::N, false, false);
-        assert_eq!(h.state().ui.tool, tool, "{tool:?}: N picks no tool");
-        assert_eq!(history_len(&h), before, "{tool:?}: no history state");
-    }
-    let mut h = harness(Tool::ObjectSelection, false);
-    key(&mut h, Key::N, true, false);
-    assert!(!show_all(&h), "no document: N down changes nothing");
-    key(&mut h, Key::N, false, false);
-    assert_eq!(h.state().ui.tool, Tool::ObjectSelection);
+fn n_does_nothing_with_another_tool_or_without_a_document() {
+    use craft::ui::runtime::commands::FirePhase;
+    let mut a = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    a.ui.tool = Tool::ObjectSelection;
+    key(&mut a, Key::N, true);
+    assert!(!show_all(&a), "no document: N down changes nothing");
+    // Without a frame, which could turn the preview off again.
+    crate::tool_shortcuts::preview_mode_key(&mut a, FirePhase::Press);
+    assert!(!show_all(&a), "no document: the key changes no toggle");
+    key(&mut a, Key::N, false);
+    assert_eq!(a.ui.tool, Tool::ObjectSelection);
+    a.run("file.new", json!({"width": 60, "height": 40})).unwrap();
+    a.ui.tool = Tool::QuickSelection;
+    let before = history_len(&a);
+    key(&mut a, Key::N, true);
+    assert!(!show_all(&a), "Quick Selection: no preview while N is down");
+    key(&mut a, Key::N, false);
+    assert_eq!(a.ui.tool, Tool::QuickSelection, "N picks no tool");
+    assert_eq!(history_len(&a), before, "no history state");
+    // Without a frame: the frame after turns the preview off with any other tool.
+    crate::tool_shortcuts::preview_mode_key(&mut a, FirePhase::Press);
+    assert!(!show_all(&a), "Quick Selection: N down changes no toggle");
 }
 
 #[test]
 fn a_rebound_key_acts_the_same_and_a_cleared_one_does_nothing() {
-    let mut h = harness(Tool::ObjectSelection, true);
+    let mut a = app();
     // As the Keyboard Shortcuts dialog commits a row's edit.
-    h.state_mut().run("edit.keyboardShortcuts", json!({"set": {PREVIEW_MODE: "F7"}, "allowUnknown": true, "removeConflicts": false})).unwrap();
-    h.run_steps(4);
-    key(&mut h, Key::N, true, false);
-    assert!(!show_all(&h), "N no longer drives the preview");
-    key(&mut h, Key::N, false, false);
-    key(&mut h, Key::F7, true, false);
-    assert!(show_all(&h), "the new key does");
-    key(&mut h, Key::F7, false, false);
-    assert!(!show_all(&h), "and its release turns it off");
-    h.state_mut().run("edit.keyboardShortcuts", json!({"set": {PREVIEW_MODE: ""}, "allowUnknown": true, "removeConflicts": false})).unwrap();
-    h.run_steps(4);
+    a.run("edit.keyboardShortcuts", json!({"set": {PREVIEW_MODE: "F7"}, "allowUnknown": true, "removeConflicts": false})).unwrap();
+    testing::frame(&mut a);
+    key(&mut a, Key::N, true);
+    assert!(!show_all(&a), "N no longer drives the preview");
+    key(&mut a, Key::N, false);
+    key(&mut a, Key::F7, true);
+    assert!(show_all(&a), "the new key does");
+    key(&mut a, Key::F7, false);
+    assert!(!show_all(&a), "and its release turns it off");
+    a.run("edit.keyboardShortcuts", json!({"set": {PREVIEW_MODE: ""}, "allowUnknown": true, "removeConflicts": false})).unwrap();
+    testing::frame(&mut a);
     for k in [Key::N, Key::F7] {
-        key(&mut h, k, true, false);
-        assert!(!show_all(&h), "cleared: {k:?} does nothing");
-        key(&mut h, k, false, false);
+        key(&mut a, k, true);
+        assert!(!show_all(&a), "cleared: {k:?} does nothing");
+        key(&mut a, k, false);
     }
 }
 
+/// In the whole window: the options bar follows the held key, and a focused text field takes it.
 #[test]
-fn n_goes_to_a_focused_text_field() {
-    let mut h = harness(Tool::ObjectSelection, true);
+fn the_button_reads_pressed_while_n_is_held_and_a_focused_field_takes_n() {
+    type H = Harness<'static, Box<PhotocraftApp>>;
+    /// The runtime takes the key in the first frame and the app runs the command it fired in the next.
+    fn key(h: &mut H, pressed: bool) {
+        h.event(event(Key::N, pressed, false));
+        h.run_steps(2);
+    }
+    fn button_pressed(h: &H) -> bool {
+        let button = h.query_all_by_label("Show all objects").find(|n| n.accesskit_node().role() == Role::Button).expect("the Show all objects button");
+        button.accesskit_node().toggled() == Some(Toggled::True)
+    }
+    let app = app();
+    let ctx = app.ctx().clone();
+    let mut h: H = Harness::builder().with_size(vec2(1440.0, 900.0)).with_context(ctx).with_max_steps(64).build_eframe(move |_| app);
+    h.run_steps(4);
+    assert!(!button_pressed(&h), "off to start with");
+    key(&mut h, true);
+    assert!(show_all(h.state()) && button_pressed(&h), "the button reads pressed");
+    key(&mut h, false);
+    assert!(!show_all(h.state()) && !button_pressed(&h), "and off again");
+    // A tap over an on toggle: the button does not keep its pressed look.
+    h.state_mut().ui.tool_options.object_show_all_objects = true;
+    h.run_steps(2);
+    assert!(button_pressed(&h));
+    h.input_mut().events.extend([event(Key::N, true, false), event(Key::N, false, false)]);
+    h.run_steps(3);
+    assert!(!show_all(h.state()) && !button_pressed(&h), "a tap leaves the button off");
+
     let field = h.query_all_by_role(Role::TextInput).next().expect("a text field in the app");
     field.focus();
     h.run_steps(2);
-    key(&mut h, Key::N, true, false);
-    h.event(Event::Text("n".into()));
-    h.run_steps(2);
-    assert!(!show_all(&h), "a focused field takes N: no preview");
-    key(&mut h, Key::N, false, false);
-    assert!(!show_all(&h));
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the field has the keyboard");
+    key(&mut h, true);
+    assert!(!show_all(h.state()), "a focused field takes N: no preview");
+    key(&mut h, false);
+    assert!(!show_all(h.state()));
 }

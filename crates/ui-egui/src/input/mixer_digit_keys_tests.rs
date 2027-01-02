@@ -37,7 +37,7 @@ fn press(app: &mut PhotocraftApp, digit: u8, shift: bool, now_ms: f64) {
     crate::opacity_keys::fired(app, &fired);
 }
 
-/// Send the current catalog command; the real-app test below also sends the actual chord.
+/// Send the current catalog command; the keymap test below also sends the actual chord.
 fn alt_digit(app: &mut PhotocraftApp, key: egui::Key) {
     let digit = match key {
         egui::Key::Num0 => 0,
@@ -140,47 +140,35 @@ fn shift_pairs_and_smoothing_keep_the_current_shared_rules() {
     assert_eq!(a.session.tools.brush.mixer.flow, 0.45);
 }
 
-/// Exercise current full-App focus/shortcut dispatch and preserve every unrelated setting.
+/// The keys in the app's keymap, Alt's Smoothing binding included, set these three values and nothing else, with the airbrush off and on.
 #[test]
-fn real_app_keys_set_only_mixer_wet_flow_and_smoothing_with_either_airbrush_mode() {
-    use egui::{Event, Key, Modifiers};
-    use egui_kittest::Harness;
-    for build_up in [false, true] {
-        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            let mut a = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
-            a.run("file.new", json!({"width": 32, "height": 32})).unwrap();
-            a.run("layer.new.layer", json!({})).unwrap();
-            a.ui.tool = Tool::MixerBrush;
-            a
-        });
-        h.run_steps(4);
-        h.state_mut().session.tools.brush.build_up = build_up;
-        let options = h.state().ui.tool_options.clone();
-        let before_layer = layer(h.state());
-        let mut expected = (*h.state().session.tools.brush).clone();
-        for (key, modifiers, wet, flow, smoothing) in [
-            (Key::Num4, Modifiers::NONE, Some(0.4), None, None),
-            (Key::Num6, Modifiers::SHIFT, None, Some(0.6), None),
-            (Key::Num3, Modifiers::ALT, None, None, Some(0.3)),
-        ] {
-            h.event(Event::ModifiersChanged(modifiers));
-            h.event(Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers });
-            h.event(Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers });
-            h.run_steps(2);
-            if let Some(wet) = wet {
-                expected.mixer.wet = wet;
+fn keymap_keys_set_only_mixer_wet_flow_and_smoothing_with_either_airbrush_mode() {
+    use crate::canvas::testing;
+    use egui::{Key, Modifiers};
+    let mut a = app(Tool::MixerBrush);
+    testing::shown(&mut a);
+    let options = a.ui.tool_options.clone();
+    let before_layer = layer(&a);
+    // The values differ between the rounds, so a key that does nothing in the second one fails.
+    for (build_up, [wet, flow, smoothing], values) in
+        [(false, [Key::Num4, Key::Num6, Key::Num3], [0.4, 0.6, 0.3]), (true, [Key::Num7, Key::Num2, Key::Num5], [0.7, 0.2, 0.5])]
+    {
+        a.session.tools.brush.build_up = build_up;
+        a.session.tools.brush.smoothing.enabled = false;
+        let mut expected = (*a.session.tools.brush).clone();
+        for (at, key, modifiers) in [(0, wet, Modifiers::NONE), (1, flow, Modifiers::SHIFT), (2, smoothing, Modifiers::ALT)] {
+            testing::key(&mut a, key, modifiers);
+            match at {
+                0 => expected.mixer.wet = values[0],
+                1 => expected.mixer.flow = values[1],
+                _ => {
+                    expected.smoothing.enabled = true;
+                    expected.smoothing.amount = values[2];
+                }
             }
-            if let Some(flow) = flow {
-                expected.mixer.flow = flow;
-            }
-            if let Some(smoothing) = smoothing {
-                expected.smoothing.enabled = true;
-                expected.smoothing.amount = smoothing;
-            }
-            assert_eq!(*h.state().session.tools.brush, expected);
-            assert_eq!(h.state().ui.tool_options, options);
-            assert_eq!(layer(h.state()), before_layer);
+            assert_eq!(*a.session.tools.brush, expected, "{key:?} {modifiers:?}, airbrush {build_up}");
+            assert_eq!(a.ui.tool_options, options);
+            assert_eq!(layer(&a), before_layer);
         }
     }
 }

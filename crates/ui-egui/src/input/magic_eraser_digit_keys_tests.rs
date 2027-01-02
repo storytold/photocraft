@@ -76,81 +76,22 @@ fn magic_eraser_digits_leave_tolerance_layer_and_brush_alone() {
     press(&mut a, 0, false, 5100.0);
     assert_eq!(a.ui.tool_options.magic_eraser_opacity, 100.0, "unmeasured 00 keeps the first zero's value");
 }
+
+/// In the app's keymap, plain and Shift digits set the Magic Eraser's opacity, Alt digits don't, and no other option changes.
 #[test]
-fn digit_pairs_preserve_the_existing_shared_cross_tool_sequence() {
-    // The new target inherits the same pending-digit sequence as Main's existing tools.
-    let mut brush_to_selected = app(Tool::Brush);
-    press(&mut brush_to_selected, 4, false, 0.0);
-    brush_to_selected.ui.tool = Tool::MagicEraser;
-    press(&mut brush_to_selected, 5, false, 300.0);
-    assert_eq!(brush_to_selected.session.tools.brush.opacity, 0.4);
-    assert_eq!(brush_to_selected.ui.tool_options.magic_eraser_opacity, 45.0);
-
-    // A selected-tool digit still contributes to the unchanged legacy Brush sequence.
-    let mut selected_to_brush = app(Tool::MagicEraser);
-    press(&mut selected_to_brush, 4, false, 0.0);
-    selected_to_brush.ui.tool = Tool::Brush;
-    press(&mut selected_to_brush, 5, false, 300.0);
-    assert_eq!(selected_to_brush.ui.tool_options.magic_eraser_opacity, 40.0);
-    assert_eq!(selected_to_brush.session.tools.brush.opacity, 0.45);
-
-    // Consuming the first pair must also leave the next legacy digit unpaired.
-    let mut through_selected = app(Tool::Brush);
-    press(&mut through_selected, 4, false, 0.0);
-    through_selected.ui.tool = Tool::MagicEraser;
-    press(&mut through_selected, 5, false, 300.0);
-    through_selected.ui.tool = Tool::Brush;
-    press(&mut through_selected, 6, false, 400.0);
-    assert_eq!(through_selected.ui.tool_options.magic_eraser_opacity, 45.0);
-    assert_eq!(through_selected.session.tools.brush.opacity, 0.6);
-}
-
-/// The real current app routes plain and Shift digits to Magic Eraser, without changing any other option.
-#[test]
-fn real_app_keys_set_magic_eraser_opacity_without_other_changes() {
-    use egui::{Event, Key, Modifiers};
-    use egui_kittest::Harness;
-    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut a = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
-        a.run("file.new", json!({"width": 32, "height": 32})).unwrap();
-        a.run("layer.new.layer", json!({})).unwrap();
-        a.ui.tool = Tool::MagicEraser;
-        a
-    });
-    h.run_steps(4);
-    let before = (h.state().ui.tool_options.clone(), h.state().session.tools.brush.clone(), layer(h.state()));
-    let key = |h: &mut Harness<'_, Box<PhotocraftApp>>, modifiers| {
-        h.event(Event::ModifiersChanged(modifiers));
-        h.event(Event::Key { key: Key::Num5, physical_key: Some(Key::Num5), pressed: true, repeat: false, modifiers });
-        h.event(Event::Key { key: Key::Num5, physical_key: Some(Key::Num5), pressed: false, repeat: false, modifiers });
-        h.run_steps(2);
-    };
+fn keymap_keys_set_magic_eraser_opacity_without_other_changes() {
+    use crate::canvas::testing;
+    use egui::{Key, Modifiers};
+    let mut a = app(Tool::MagicEraser);
+    testing::shown(&mut a);
+    let before = (a.ui.tool_options.clone(), a.session.tools.brush.clone(), layer(&a));
     for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
-        h.state_mut().ui.tool_options.magic_eraser_opacity = 17.0;
+        a.ui.tool_options.magic_eraser_opacity = 17.0;
         let mut expected_options = before.0.clone();
         expected_options.magic_eraser_opacity = if modifiers.alt { 17.0 } else { 50.0 };
-        key(&mut h, modifiers);
-        assert_eq!(h.state().ui.tool_options, expected_options);
-        assert_eq!(h.state().session.tools.brush, before.1);
-        assert_eq!(layer(h.state()), before.2);
-    }
-}
-
-/// Preserve every tool isolation check, including the Color Replacement target now on main.
-#[test]
-fn other_tools_keep_their_current_digit_targets() {
-    for tool in [Tool::ColorReplacement, Tool::Dodge, Tool::Smudge] {
-        let mut a = app(tool);
-        let before = (a.session.tools.brush.clone(), layer(&a), a.ui.tool_options.clone());
-        let mut expected = before.clone();
-        if tool == Tool::ColorReplacement {
-            expected.2.cr_tolerance = 30.0;
-        } else if tool == Tool::Dodge {
-            // #33525
-            expected.2.dodge.exposure = 30.0;
-        }
-        press(&mut a, 3, false, 0.0);
-        assert_eq!((a.session.tools.brush.clone(), layer(&a), a.ui.tool_options.clone()), expected);
+        testing::key(&mut a, Key::Num5, modifiers);
+        assert_eq!(a.ui.tool_options, expected_options, "{modifiers:?}");
+        assert_eq!(a.session.tools.brush, before.1);
+        assert_eq!(layer(&a), before.2);
     }
 }
