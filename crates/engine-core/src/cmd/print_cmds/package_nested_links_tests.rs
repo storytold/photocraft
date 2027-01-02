@@ -85,6 +85,30 @@ fn packaged(r: &Value) -> Document {
 }
 
 #[test]
+fn package_preserves_the_decoded_layer_name_inside_embedded_contents() {
+    let (_root, dir) = temp_dir();
+    let path = write_link(&dir, "New Art.png").replace('%', "%25").replace(' ', "%20").replace('#', "%23");
+    let link = SmartSource::Linked { path: format!("file:///{}", path.trim_start_matches('/')) };
+    let inner = session_with(vec![("New Art", link)]);
+    let bytes = crate::file_cmds::encode(&inner.active().unwrap().doc, "inner.pcraft", None).unwrap().0;
+    let mut s = session_with(vec![("Outer", embedded(bytes))]);
+    let result = package(&mut s, &dir);
+    let outer = packaged(&result);
+    assert_eq!(links(&result).len(), 1);
+    assert_eq!(nested_links(&outer), links(&result));
+    let inner = outer
+        .walk()
+        .into_iter()
+        .find_map(|(_, _, l)| {
+            let LayerContent::Smart(so) = &l.content else { return None };
+            let SmartSource::Embedded { file_name, bytes } = &so.source else { return None };
+            Some(crate::file_cmds::import(file_name, bytes).unwrap())
+        })
+        .unwrap();
+    assert!(inner.walk().into_iter().any(|(_, _, l)| l.name == "New Art"));
+}
+
+#[test]
 fn a_link_inside_an_embedded_smart_object_is_copied_and_repointed() {
     let (_root, dir) = temp_dir();
     let link = write_link(&dir, "link-red.png");

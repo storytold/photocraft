@@ -106,8 +106,6 @@ enum Lost {
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     // Crst carries ClSz only; replay draws new cells, as seed 0 does (#7668, #27685).
     ("filter.pixelate.crystallize", &[("seed", Lost::ReplaysAs("0"))]),
-    // RdlB carries Amnt, BlrM and BlrQ; replay spins or zooms about the middle of the layer.
-    ("filter.blur.radialBlur", &[("centerX", Lost::ReplaysAs("0.5")), ("centerY", Lost::ReplaysAs("0.5"))]),
     // Mnm /Mxm carry Rds only; replay keeps squareness, and so does the command for anything but
     // the exact string "roundness" -- see `preserve` in filters.rs.
     ("filter.other.minimum", &[("preserve", Lost::DiffersAt("roundness"))]),
@@ -840,7 +838,14 @@ pub(super) const EVENTS: &[Event] = &[
         from: convert_mode_from,
         to: convert_mode_to,
     },
-    Event { code: "Dplc", name: "duplicate", label: "Duplicate", ids: &["layer.duplicate", "image.duplicate"], from: duplicate_from, to: duplicate_to },
+    Event {
+        code: "Dplc",
+        name: "duplicate",
+        label: "Duplicate",
+        ids: &["layer.duplicate", "image.duplicate", "select.saveSelection"],
+        from: duplicate_from,
+        to: duplicate_to,
+    },
     // Layers.
     Event { code: "", name: "scaleEffectsEvent", label: "Scale Effects", ids: &["layer.layerStyle.scaleEffects"], from: scale_from, to: style_to },
     target_event!("reverse", "Reverse", "layer.arrange.reverse"),
@@ -958,6 +963,7 @@ pub(super) const EVENTS: &[Event] = &[
             "image.calculations",
             "type.convertToShape",
             "type.createWorkPath",
+            super::steps_work_path::COMMAND,
             super::steps_frame_section::COMMAND,
             "layer.new.layer",
             "layer.layerStyle.createLayer",
@@ -1007,6 +1013,7 @@ pub(super) const EVENTS: &[Event] = &[
             "select.deselect",
             "select.reselect",
             "select.loadSelection",
+            "select.saveSelection",
             "select.rect",
             "select.lasso",
             "select.editInQuickMaskMode",
@@ -1258,6 +1265,30 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("", "smartBrushWorkspace", "Select and Mask", "select.refineEdge", SMART_BRUSH, unless has_refine_strokes),
     ev!("", "autoCutout", "Select Subject", "select.subject", &[F("sampleAllLayers", "sampleAllLayers", Kind::Bool)]),
     Event { code: "ClrR", name: "colorRange", label: "Color Range", ids: &["select.colorRange"], from: color_range_from, to: color_range_to },
+    Event {
+        code: "Add ",
+        name: "add",
+        label: "Add",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "add", "T   "),
+        to: |_, p| super::steps_make::save_selection_to(p, "add"),
+    },
+    Event {
+        code: "Sbtr",
+        name: "subtract",
+        label: "Subtract",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "subtract", "From"),
+        to: |_, p| super::steps_make::save_selection_to(p, "subtract"),
+    },
+    Event {
+        code: "Intr",
+        name: "intersect",
+        label: "Intersect",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "intersect", "With"),
+        to: |_, p| super::steps_make::save_selection_to(p, "intersect"),
+    },
     Event {
         code: "",
         name: "perspectiveCrop",

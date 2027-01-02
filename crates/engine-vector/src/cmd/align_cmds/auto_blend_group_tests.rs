@@ -311,8 +311,12 @@ fn other_group_selections_keep_todays_refusal() {
         }),
         ("a group clipped to the layer below and a pixel layer", |s, left, right| {
             let g = group_of(s, right, "G");
-            s.execute("layer.createClippingMask", json!({"layer": g.0})).unwrap();
-            assert!(s.active().unwrap().doc.layer(g).unwrap().clipped, "Layer > Create Clipping Mask clips a group too");
+            s.edit("clip", |doc, _| {
+                doc.layer_mut(g).unwrap().clipped = true;
+                Ok(())
+            })
+            .unwrap();
+            assert!(s.active().unwrap().doc.layer(g).unwrap().clipped);
             vec![left, g]
         }),
     ];

@@ -32,6 +32,7 @@ use egui::{Rect, Stroke, StrokeKind, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use crate::PhotocraftApp;
 
@@ -118,6 +119,26 @@ pub struct DataSetRow {
     /// One value per variable, in the order the user first showed them.
     #[serde(default)]
     pub values: Vec<SetValue>,
+}
+
+impl DataSetRow {
+    fn fill_values(&mut self, defs: &[VarDef]) {
+        let missing: Vec<_> = {
+            let mut present: HashSet<_> = self.values.iter().map(|value| value.variable.as_str()).collect();
+            defs.iter()
+                .filter(|&def| present.insert(def.name.as_str()))
+                .map(|def| {
+                    let (kind, value) = match def.ty.as_str() {
+                        "visibility" => ("visibility", Cell::Flag(true)),
+                        "pixelReplacement" => ("pixels", Cell::Text(String::new())),
+                        _ => ("text", Cell::Text(String::new())),
+                    };
+                    SetValue { variable: def.name.clone(), kind: kind.into(), value }
+                })
+                .collect()
+        };
+        self.values.extend(missing);
+    }
 }
 
 /// What the dialog edits. Its JSON is what `ui.inspect` lists and `ui.dialog.set` takes.
@@ -212,23 +233,6 @@ impl VariablesState {
     /// Keeps `cur` within the rows.
     fn clamp(&mut self) {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
-    }
-
-    /// Gives every data set one value per variable.
-    fn fill_values(&mut self) {
-        for set in &mut self.data_sets {
-            for def in &self.defs {
-                if set.values.iter().any(|v| v.variable == def.name) {
-                    continue;
-                }
-                let (kind, value) = match def.ty.as_str() {
-                    "visibility" => ("visibility", Cell::Flag(true)),
-                    "pixelReplacement" => ("pixels", Cell::Text(String::new())),
-                    _ => ("text", Cell::Text(String::new())),
-                };
-                set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
-            }
-        }
     }
 }
 
@@ -429,11 +433,13 @@ struct ValueTable {
     selected: Option<usize>,
     /// The editor writes through to the form, but the table keeps the pre-edit summary until blur.
     editing: Option<String>,
+    /// Missing values are filled once per set of definitions or imported data.
+    values_filled: bool,
 }
 
 impl Default for ValueTable {
     fn default() -> Self {
-        Self { sort: ColumnSort::ascending(NAME), selected: None, editing: None }
+        Self { sort: ColumnSort::ascending(NAME), selected: None, editing: None, values_filled: false }
     }
 }
 
@@ -457,6 +463,7 @@ fn value_summary(value: &Cell, ty: &str) -> String {
 
 struct ValueRow<'a> {
     index: usize,
+    cell: usize,
     def: &'a VarDef,
     value: String,
     layer: &'a str,
@@ -495,18 +502,28 @@ impl ValueTable {
     fn page_changed(&mut self, previous: Page, current: Page) {
         if previous != current && current == Page::DataSets {
             self.sort = ColumnSort::ascending(NAME);
+            self.values_filled = false;
         }
     }
 
     fn show(&mut self, ui: &mut egui::Ui, defs: &[VarDef], layers: &[(u64, String, bool)], set: &mut DataSetRow, cur: usize) {
         let previous = self.selected;
+        // The first stored entry still wins when an input contains duplicate keys.
+        let mut cells = HashMap::with_capacity(set.values.len());
+        for (index, value) in set.values.iter().enumerate() {
+            cells.entry(value.variable.as_str()).or_insert(index);
+        }
+        let mut layer_names = HashMap::with_capacity(layers.len());
+        for (id, name, _) in layers {
+            layer_names.entry(*id).or_insert(name.as_str());
+        }
         let mut rows = ValueRows(Vec::with_capacity(defs.len()));
         for (index, def) in defs.iter().enumerate() {
-            let Some(cell) = set.values.iter().find(|v| v.variable == def.name) else { continue };
-            let layer = layers.iter().find(|l| l.0 == def.layer).map_or("", |l| l.1.as_str());
+            let Some(&cell) = cells.get(def.name.as_str()) else { continue };
+            let layer = layer_names.get(&def.layer).copied().unwrap_or_default();
             let preview = self.editing.as_ref().filter(|_| previous == Some(index));
-            let value = preview.cloned().unwrap_or_else(|| value_summary(&cell.value, &def.ty));
-            rows.0.push(ValueRow { index, def, value, layer });
+            let value = preview.cloned().unwrap_or_else(|| value_summary(&set.values[cell].value, &def.ty));
+            rows.0.push(ValueRow { index, cell, def, value, layer });
         }
         sort_rows(&mut rows.0, Some(&self.sort), |a, b, column| {
             if *column == VALUE {
@@ -565,7 +582,7 @@ impl ValueTable {
         let was_editing = self.editing.take().is_some();
         let Some(row) = rows.0.into_iter().find(|r| r.index == selected) else { return };
         self.selected = Some(selected);
-        let Some(cell) = set.values.iter_mut().find(|v| v.variable == row.def.name) else { return };
+        let cell = &mut set.values[row.cell];
         let mut editing = false;
         with_env(
             ui,
@@ -601,7 +618,12 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64,
         Text::new(label(tl!("Define at least one variable first."))).show(ui);
         return None;
     }
-    state.fill_values();
+    if !table.values_filled {
+        for set in &mut state.data_sets {
+            set.fill_values(&state.defs);
+        }
+        table.values_filled = true;
+    }
     state.clamp();
     let total = state.data_sets.len();
     let previous = state.cur;
@@ -619,9 +641,10 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64,
         }
         if Button::new(label(tl!("New"))).show(ui).clicked() {
             let name = default_data_set_name(&state.data_sets);
-            state.data_sets.push(DataSetRow { name, values: Vec::new() });
+            let mut set = DataSetRow { name, values: Vec::new() };
+            set.fill_values(&state.defs);
+            state.data_sets.push(set);
             state.cur = state.data_sets.len() - 1;
-            state.fill_values();
         }
         if total > 0 && Button::new(label(tl!("Delete"))).show(ui).clicked() {
             state.data_sets.remove(state.cur);
@@ -707,12 +730,17 @@ impl StackDialog for VariablesDialog {
 
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
+        let previous_cur = self.state.cur;
         match field {
             "defs" => {
                 self.state.defs = serde_json::from_value(value).map_err(bad)?;
                 self.table.selected = None;
+                self.table.values_filled = false;
             }
-            "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
+            "dataSets" => {
+                self.state.data_sets = serde_json::from_value(value).map_err(bad)?;
+                self.table.values_filled = false;
+            }
             "page" => {
                 let page = serde_json::from_value(value).map_err(bad)?;
                 if self.state.page == page {
@@ -725,7 +753,10 @@ impl StackDialog for VariablesDialog {
             _ => return Err(format!("the Variables dialog has no field `{field}`")),
         }
         self.state.clamp();
-        self.table.editing = None;
+        // Setting the already displayed Data Set does not blur its value editor.
+        if field != "cur" || self.state.cur != previous_cur {
+            self.table.editing = None;
+        }
         Ok(())
     }
 }
@@ -753,25 +784,200 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
 
-/// Saves the edited definitions and data sets as one "Edit Variables" history state, then applies
-/// `index` when given. OK adds its state even when nothing changed; an Apply that follows no edit
-/// adds only its own.
-fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -> Result<(), String> {
-    let saved = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
-    let edited = saved.is_none_or(|saved| saved.defs != state.defs || saved.data_sets != state.data_sets);
-    if index.is_none() || edited {
-        app.run("image.variables.define", state.params())?;
-    }
-    if let Some(index) = index {
-        app.run("image.applyDataSet", json!({"index": index}))?;
-    }
-    Ok(())
+/// Where [`take`] keeps the open dialog's [`Step`] (in the framework's captured values), so the Cancel that follows
+/// can find the state its Apply clicks made.
+const STEP: &str = "photocraft.variables.step";
+
+/// Where [`cancel`] notes why it took nothing back, for the reply of `ui.dialog.cancel` ([`take_control_refusal`]).
+const REFUSAL: &str = "photocraft.variables.refusal";
+
+/// The name of the dialog's one history state, as `image.variables.define` names its step.
+const STATE_LABEL: &str = "Edit Variables";
+
+/// What an open dialog's Apply clicks left for its OK and its Cancel.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Step {
+    /// The `coalesce` key every Apply of the dialog and its OK pass, so they share one history state.
+    key: String,
+    /// The document the first Apply changed.
+    doc: u64,
+    /// That document's revision as the dialog's latest command left it, without the changes that leave the document as
+    /// it is (`DocState::document_revision`: a layer selection, a type layer redrawn for its font). Another revision
+    /// is a change that was not the dialog's, also one that made no history state (a new timeline, Content Credentials).
+    revision: u64,
+    /// That document's saved revision while the dialog has made no unsaved change in a document that had none: Cancel
+    /// leaves it saved again, unless a save moved the revision since.
+    saved: Option<u64>,
+    /// How often the document's own file had been written at the first Apply.
+    writes: u64,
+    /// That file and how it looked then, which also shows a write no save or copy counted (an export over it).
+    path: Option<String>,
+    stamp: Option<String>,
+    /// Another change (an edit, an undo, a redo, another document) came between two Apply clicks: the dialog's changes
+    /// are no longer one state, so Cancel takes none of them back.
+    split: bool,
 }
 
-/// What OK does: saves the definitions and data sets. It applies nothing; the Data Sets page's
-/// Apply and Image › Apply Data Set… do.
+/// The open dialog's step, when it has applied a data set.
+fn session_step(app: &PhotocraftApp) -> Option<Step> {
+    app.framework.captured.get(STEP).and_then(|step| serde_json::from_value(step.clone()).ok())
+}
+
+/// The document of `step`, when it is the active one.
+fn step_doc<'a>(app: &'a PhotocraftApp, step: &Step) -> Option<&'a photocraft_engine::DocState> {
+    app.session.active().filter(|st| st.doc.id.0 == step.doc)
+}
+
+/// Whether the dialog's one state is still the active document's last one, and nothing else changed the document.
+fn is_last(app: &PhotocraftApp, step: &Step) -> bool {
+    step_doc(app, step).is_some_and(|st| st.document_revision() == step.revision && st.coalesce.as_deref() == Some(step.key.as_str()))
+}
+
+/// The saved revision of `step`'s document, when it is the active one.
+fn saved_at(app: &PhotocraftApp, step: &Step) -> Option<u64> {
+    step_doc(app, step).map(|st| st.saved_revision)
+}
+
+/// What the file at `path` looks like now; `None` without one, or when it can't be read.
+fn file_stamp(app: &PhotocraftApp, path: Option<&str>) -> Option<String> {
+    let stamp = app.services.file_stamp.as_ref()?(path?)?;
+    Some(format!("{stamp:?}"))
+}
+
+/// A `coalesce` key no earlier state has: the document's revision only grows.
+fn new_key(st: &photocraft_engine::DocState) -> String {
+    format!("{}{}:{}", photocraft_engine::variables_cmds::DIALOG_KEY, st.doc.id.0, st.revision)
+}
+
+/// The open dialog's step, ready for another command: after another change, the dialog's next one starts a state of
+/// its own, so that undoing it leaves that change in place.
+fn resumed_step(app: &PhotocraftApp) -> Option<Step> {
+    let mut step = session_step(app)?;
+    if !is_last(app, &step)
+        && let Some(st) = app.session.active()
+    {
+        step.split = true;
+        step.key = new_key(st);
+        if st.doc.id.0 == step.doc {
+            step.revision = st.document_revision();
+        }
+    }
+    Some(step)
+}
+
+/// Runs one of the dialog's commands. Neither of them saves the file, so a move of the saved revision while one runs
+/// is the engine keeping a document with no unsaved change saved over a state that changes nothing: the definitions
+/// saved unchanged, a set that already matches the document, an Apply that fails. `step` follows that move and the
+/// revision the command reached, error or not, so Cancel takes neither for another's change.
+fn run_keyed(app: &mut PhotocraftApp, id: &str, mut params: Value, step: Option<&mut Step>) -> Result<(), String> {
+    let Some(step) = step else { return app.run(id, params).map(drop) };
+    params["coalesce"] = json!(step.key);
+    let unsaved_since = step.saved.is_some() && saved_at(app, step) == step.saved;
+    let ran = app.run(id, params).map(drop);
+    if let Some(revision) = step_doc(app, step).map(|st| st.document_revision()) {
+        step.revision = revision;
+    }
+    if unsaved_since && let Some(saved) = saved_at(app, step) {
+        step.saved = Some(saved);
+    }
+    ran
+}
+
+/// The step of the Apply about to run: the dialog's, or a new one for its first Apply.
+fn next_step(app: &PhotocraftApp) -> Option<Step> {
+    if let Some(step) = resumed_step(app) {
+        return Some(step);
+    }
+    let st = app.session.active()?;
+    Some(Step {
+        key: new_key(st),
+        doc: st.doc.id.0,
+        revision: st.document_revision(),
+        saved: st.at_saved_revision().then_some(st.saved_revision),
+        writes: st.own_file_writes,
+        path: st.path.clone(),
+        stamp: file_stamp(app, st.path.as_deref()),
+        split: false,
+    })
+}
+
+/// Saves the edited definitions and data sets, then applies `index` when given. OK saves, and adds its "Edit
+/// Variables" state, even when nothing changed; an Apply saves only pending edits, so a recorded action holds no
+/// definitions the user did not change. Every Apply of one dialog and the OK that follows share one "Edit Variables"
+/// state through `step`, whose key is their `coalesce` key (#26701); `None` is an OK with no Apply before it.
+fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>, mut step: Option<&mut Step>) -> Result<(), String> {
+    let edited = index.is_none()
+        || app.session.active().is_none_or(|st| {
+            let saved = VariablesState::from_doc(&st.doc, state.page);
+            saved.defs != state.defs || saved.data_sets != state.data_sets
+        });
+    if edited {
+        run_keyed(app, "image.variables.define", state.params(), step.as_deref_mut())?;
+    }
+    let Some(index) = index else { return Ok(()) };
+    let applied = run_keyed(app, "image.applyDataSet", json!({"index": index}), step.as_deref_mut());
+    if let Some(step) = step.as_deref() {
+        let made = app.session.active().is_some_and(|st| st.coalesce.as_deref() == Some(step.key.as_str()));
+        // The apply started the state when the dialog had nothing to save first: it is the dialog's "Edit Variables",
+        // not "Apply Data Set". An Apply that failed there is one too, which Cancel also takes back.
+        if made && let Some(st) = app.session.active_mut() {
+            st.history.set_current_label(STATE_LABEL);
+        }
+        // A first Apply that made no state leaves nothing for Cancel.
+        if made || app.framework.captured.contains_key(STEP) {
+            app.framework.captured.insert(STEP.to_owned(), json!(step));
+        }
+    }
+    applied
+}
+
+/// What OK does: saves the definitions and data sets, in the state the dialog's Apply clicks made when
+/// there were any. It applies nothing; the Data Sets page's Apply and Image › Apply Data Set… do.
 fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String> {
-    save(app, &answer.state, None)
+    let mut step = resumed_step(app);
+    app.framework.captured.remove(STEP);
+    save(app, &answer.state, None, step.as_mut())
+}
+
+/// What Cancel and Escape do: take back the state the dialog's Apply clicks made, so the document, its variables and
+/// its data sets are as they were when the dialog opened, and a document with no unsaved change has none again, unless
+/// its file was written since. That state is the dialog's only one, and the last one, only while nothing else changed
+/// the document after or between the Apply clicks; otherwise all of it stays (taking back only the last part would
+/// leave the rest). The status bar shows that as an error, as it does when the state could not be taken back (a job is
+/// running on the document), and so does the reply of `ui.dialog.cancel`.
+fn cancel(app: &mut PhotocraftApp) {
+    let Some(step) = session_step(app) else { return };
+    app.framework.captured.remove(STEP);
+    if step.split || !is_last(app, &step) {
+        refuse(app, tl!("Cancel could not take back the applied data set: other changes came after it."));
+        return;
+    }
+    let stamp = file_stamp(app, step.path.as_deref());
+    if !app.session.rollback() {
+        refuse(app, tl!("Cancel could not take back the applied data set."));
+        return;
+    }
+    // A save, or a copy or other write over the file, since the first Apply put the applied set there: the document
+    // then differs from its file and stays modified.
+    if let Some(st) = app.session.active_mut()
+        && step.saved == Some(st.saved_revision)
+        && st.own_file_writes == step.writes
+        && stamp == step.stamp
+    {
+        st.saved_revision = st.revision;
+    }
+}
+
+/// Reports a Cancel that left the applied data set in the document.
+fn refuse(app: &mut PhotocraftApp, why: &str) {
+    app.ui.status = why.into();
+    app.ui.status_error = true;
+    app.framework.captured.insert(REFUSAL.to_owned(), json!(why));
+}
+
+/// The refusal of the latest [`cancel`] that had one, taken once: `ui.dialog.cancel` replies with it.
+pub(crate) fn take_control_refusal(app: &mut PhotocraftApp) -> Option<String> {
+    app.framework.captured.remove(REFUSAL)?.as_str().map(str::to_owned)
 }
 
 /// The dialog's result pump (a `TAKERS` row): runs a pending Apply, then the result of a closed dialog. Each call
@@ -779,22 +985,28 @@ fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let pending = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.apply.take().map(|index| (index, d.state.clone())));
     if let Some((index, state)) = pending {
-        match save(app, &state, Some(index)) {
+        let mut step = next_step(app);
+        match save(app, &state, Some(index), step.as_mut()) {
             Ok(()) => {
                 let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
                 if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
                     fresh.cur = state.cur;
                     fresh.clamp();
                     dialog.state = fresh;
+                    dialog.table.values_filled = false;
                 }
             }
             Err(error) => app.ui.status = error,
         }
     }
-    if let Some(DialogResult::Ok(answer)) = app.framework.dialogs.take::<VariablesDialog>()
-        && let Err(error) = finish(app, answer)
-    {
-        app.ui.status = error;
+    match app.framework.dialogs.take::<VariablesDialog>() {
+        Some(DialogResult::Ok(answer)) => {
+            if let Err(error) = finish(app, answer) {
+                app.ui.status = error;
+            }
+        }
+        Some(DialogResult::Cancel) => cancel(app),
+        _ => {}
     }
 }
 

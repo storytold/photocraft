@@ -394,7 +394,10 @@ pub(crate) fn own_file_moved_on(app: &PhotocraftApp) -> bool {
 /// Layers panel's row menu and the Delete key on a targeted mask ask this too, so Layer › Layer Mask greyed as a whole
 /// does not hold them (#30512).
 pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
-    !crate::transform_tool::greys_layer_menu(app, id) && !crate::view_cmds::opentype_greyed_by_pixel_layer(app, id) && is_enabled_after_transform(app, id)
+    !crate::enable_rules::pin_warp_blocks_edit(app, id)
+        && !crate::transform_tool::greys_layer_menu(app, id)
+        && !crate::view_cmds::opentype_greyed_by_pixel_layer(app, id)
+        && is_enabled_after_transform(app, id)
 }
 
 /// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers

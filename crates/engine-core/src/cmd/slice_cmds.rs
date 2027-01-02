@@ -32,9 +32,29 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+impl Session {
+    /// Whether View › Lock Slices is on for the active document.
+    pub fn slices_locked(&self) -> bool {
+        self.active().is_some_and(|d| self.slices_locked_in(d.doc.id))
+    }
+
+    /// Whether View › Lock Slices is on for `document`.
+    pub fn slices_locked_in(&self, document: photocraft_doc::DocId) -> bool {
+        self.file_menu.slices_locked.contains(&document)
+    }
+
+    /// The documents with View › Lock Slices on.
+    pub fn documents_with_locked_slices(&self) -> &craft_tracked::Tracked<Vec<photocraft_doc::DocId>> {
+        &self.file_menu.slices_locked
+    }
+}
+
+/// The refusal the slice tools and New Layer Based Slice explain with the same alert.
+pub const SLICES_LOCKED: &str = "slices are locked (View › Lock Slices)";
+
 fn unlocked(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if s.file_menu.slices_locked { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
+    if s.slices_locked() { Err(SLICES_LOCKED.into()) } else { Ok(()) }
 }
 
 fn has_slices(s: &Session) -> std::result::Result<(), String> {
@@ -42,8 +62,13 @@ fn has_slices(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| !d.doc.slices.is_empty()) { Ok(()) } else { Err("the document has no user or layer-based slices".into()) }
 }
 
+/// The lock refusal for New Layer Based Slice in automation listings and command execution.
+/// The menu stays available on eligible layers so it can explain how to unlock slices (#30831).
+pub(crate) fn layer_slice_lock_reason(s: &Session, id: &str) -> Option<&'static str> {
+    (id == "layer.newLayerBasedSlice" && s.slices_locked()).then_some(SLICES_LOCKED)
+}
+
 fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
-    unlocked(s)?;
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
@@ -487,7 +512,7 @@ pub(crate) fn arrange_enabled(s: &Session, id: &str, p: &Value) -> Option<std::r
 /// Whether a valid Arrange Slice call changes nothing (the slice is already at that end): dispatch keeps a floating
 /// selection floating for it, as the call neither edits the document nor adds a History step.
 pub(crate) fn arrange_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
-    id == "slice.arrange" && !s.file_menu.slices_locked && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
+    id == "slice.arrange" && !s.slices_locked() && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
 }
 
 fn promote(s: &mut Session, p: &Value) -> Result<Value> {
@@ -742,7 +767,7 @@ fn list(s: &mut Session) -> Result<Value> {
         all.extend(stored_json(&d.doc, sl.id, &resolved));
     }
     let warnings: Vec<String> = slices::overflow_warning(&d.doc).into_iter().collect();
-    Ok(json!({"slices": all, "locked": s.file_menu.slices_locked, "warnings": warnings}))
+    Ok(json!({"slices": all, "locked": s.slices_locked(), "warnings": warnings}))
 }
 
 fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
@@ -795,8 +820,14 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn lock(s: &mut Session, p: &Value) -> Result<Value> {
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!s.file_menu.slices_locked);
-    s.file_menu.slices_locked = on;
+    let id = s.active().ok_or(EngineError::NoDocument)?.doc.id;
+    let was = s.slices_locked();
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!was);
+    if on && !was {
+        s.file_menu.slices_locked.push(id);
+    } else if was && !on {
+        s.file_menu.slices_locked.retain(|locked| *locked != id);
+    }
     Ok(json!({"locked": on}))
 }
 
@@ -947,3 +978,7 @@ mod arrange_tests;
 #[cfg(test)]
 #[path = "slice_cmds/flatten_keeps_slices_tests.rs"]
 mod flatten_keeps_slices_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/lock_per_document_tests.rs"]
+mod lock_per_document_tests;

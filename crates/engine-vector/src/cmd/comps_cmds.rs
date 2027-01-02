@@ -285,15 +285,21 @@ fn carried_position(
     Some((x, y))
 }
 
-/// The history label of a comp application.
+/// The history label of a comp application, and those of Next and Previous (#30497).
 const APPLY_LABEL: &str = "Apply Layer Comp";
+const NEXT_LABEL: &str = "Next Layer Comp";
+const PREVIOUS_LABEL: &str = "Previous Layer Comp";
+
+fn applies_a_comp(label: &str) -> bool {
+    [APPLY_LABEL, NEXT_LABEL, PREVIOUS_LABEL].contains(&label)
+}
 
 /// Whether every step since the last Apply Layer Comp left the layers' visibility, position and appearance alone
 /// (a selection or a view step, say), so the document still holds what that application produced.
 fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
     let labels = d.history.entries();
     let Some(current) = labels.len().checked_sub(1) else { return false };
-    if labels[current] == APPLY_LABEL {
+    if applies_a_comp(&labels[current]) {
         return true;
     }
     let now = capture_states(&d.doc);
@@ -302,7 +308,7 @@ fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
         if capture_states(&earlier) != now {
             return false;
         }
-        if labels[at] == APPLY_LABEL {
+        if applies_a_comp(&labels[at]) {
             return true;
         }
     }
@@ -428,17 +434,88 @@ pub(crate) fn recorded_export(p: &Value) -> Option<Value> {
     Some(Value::Object(fields))
 }
 
-fn step(s: &mut Session, delta: i64) -> Result<Value> {
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let n = d.doc.layer_comps.len() as i64;
-    let cur = d.doc.last_applied_comp.and_then(|id| d.doc.layer_comps.iter().position(|c| c.id == id));
-    let next = match cur {
-        Some(i) => (i as i64 + delta).rem_euclid(n),
-        None if delta > 0 => 0,
-        None => n - 1,
+/// Next (`delta` 1) and Previous (-1). With one comp `selected` that is not the applied one, both apply it. With several, the
+/// applied one among them, they step through these. Else they step through all comps.
+fn step(s: &mut Session, p: &Value, delta: i64) -> Result<Value> {
+    let (cmd, label) = if delta > 0 { ("layerComp.next", NEXT_LABEL) } else { ("layerComp.previous", PREVIOUS_LABEL) };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let selected = selected_comps(doc, p, cmd)?;
+    let applied = doc.last_applied_comp;
+    let ids: Vec<u32> = match selected.as_slice() {
+        [one] if applied != Some(*one) => selected,
+        [_, _, ..] if applied.is_some_and(|id| selected.contains(&id)) => selected,
+        _ => doc.layer_comps.iter().map(|comp| comp.id).collect(),
     };
-    let id = d.doc.layer_comps[next as usize].id;
-    apply(s, id, APPLY_LABEL)
+    let next = match applied.and_then(|applied| ids.iter().position(|id| *id == applied)) {
+        Some(i) => (i as i64 + delta).rem_euclid(ids.len() as i64) as usize,
+        None if delta > 0 => 0,
+        None => ids.len().saturating_sub(1),
+    };
+    let id = *ids.get(next).ok_or_else(|| bad(cmd, "the document has no layer comps"))?;
+    apply(s, id, label)
+}
+
+/// The comps `"selected"` lists by id, name or `{"name", "occurrence"}`, in the order of the panel.
+fn selected_comps(doc: &Document, p: &Value, cmd: &str) -> Result<Vec<u32>> {
+    let Some(selected) = p.get("selected").filter(|selected| !selected.is_null()) else { return Ok(Vec::new()) };
+    let list = selected.as_array().ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+    let ids = list.iter().map(|entry| selected_entry(doc, entry, cmd)).collect::<Result<Vec<u32>>>()?;
+    Ok(doc.layer_comps.iter().map(|comp| comp.id).filter(|id| ids.contains(id)).collect())
+}
+
+const SELECTED_SHAPE: &str = "\"selected\" must be a list of comp ids, names or {\"name\", \"occurrence\"} objects";
+
+/// One entry of `"selected"`. Every refusal names `selected`, the key the caller sent.
+fn selected_entry(doc: &Document, entry: &Value, cmd: &str) -> Result<u32> {
+    match entry {
+        Value::Number(_) => {
+            let id = entry.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+            doc.comp(id).map(|comp| comp.id).ok_or_else(|| bad(cmd, format!("\"selected\" has no layer comp with id {id}")))
+        }
+        Value::String(name) => doc
+            .layer_comps
+            .iter()
+            .find(|comp| comp.name == *name)
+            .map(|comp| comp.id)
+            .ok_or_else(|| bad(cmd, format!("\"selected\" has no layer comp named \"{name}\""))),
+        // The comp of that name, counted in panel order from 1: how an action tells comps of one name apart.
+        Value::Object(fields) if fields.len() == 2 => {
+            let name = fields.get("name").and_then(Value::as_str).ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+            let occurrence = fields.get("occurrence").and_then(Value::as_u64).filter(|n| *n >= 1).ok_or_else(|| bad(cmd, SELECTED_SHAPE))?;
+            let nth = usize::try_from(occurrence - 1).ok().and_then(|n| doc.layer_comps.iter().filter(|comp| comp.name == name).nth(n));
+            nth.map(|comp| comp.id).ok_or_else(|| bad(cmd, format!("\"selected\" has no layer comp number {occurrence} named \"{name}\"")))
+        }
+        _ => Err(bad(cmd, SELECTED_SHAPE)),
+    }
+}
+
+/// The `check_params` hook: a `selected` of Next or Previous that cannot be resolved is refused before a floating
+/// selection drops, so a refused call changes nothing and adds no History step. The commands check it again when they run.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match (id, s.active()) {
+        ("layerComp.next" | "layerComp.previous", Some(d)) => selected_comps(&d.doc, p, id).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// How an action records Next and Previous: with the selected comps by name, as [`recorded_apply`] does.
+/// A name that several comps share is recorded with the comp's place among them, so that playback
+/// finds the same comp and not the first of the name.
+pub(crate) fn recorded_step(s: &Session, p: &Value) -> Value {
+    let mut p = p.clone();
+    let doc = s.active().map(|d| &d.doc);
+    for comp in p.get_mut("selected").and_then(Value::as_array_mut).into_iter().flatten() {
+        let id = comp.as_u64().and_then(|id| u32::try_from(id).ok());
+        let Some((doc, known)) = doc.zip(id).and_then(|(doc, id)| doc.comp(id).map(|known| (doc, known))) else { continue };
+        let same = || doc.layer_comps.iter().filter(|other| other.name == known.name);
+        *comp = if same().count() > 1 {
+            let occurrence = same().position(|other| other.id == known.id).map_or(1, |n| n + 1);
+            json!({"name": known.name, "occurrence": occurrence})
+        } else {
+            json!(known.name)
+        };
+    }
+    p
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -867,8 +944,22 @@ pub fn specs() -> Vec<CommandSpec> {
             has_comps,
             apply_cmd
         ),
-        spec!("layerComp.previous", "Apply Previous Layer Comp", &[], "{}", has_comps, |s, _| step(s, -1)),
-        spec!("layerComp.next", "Apply Next Layer Comp", &[], "{}", has_comps, |s, _| step(s, 1)),
+        spec!(
+            "layerComp.previous",
+            "Apply Previous Layer Comp",
+            &[],
+            r##"{"selected":[id|name|{"name":str,"occurrence":uint}]? (the comps selected in the panel; an occurrence counts the comps of that name from 1 in panel order, as an action records comps that share a name: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
+            has_comps,
+            |s, p| step(s, p, -1)
+        ),
+        spec!(
+            "layerComp.next",
+            "Apply Next Layer Comp",
+            &[],
+            r##"{"selected":[id|name|{"name":str,"occurrence":uint}]? (the comps selected in the panel; an occurrence counts the comps of that name from 1 in panel order, as an action records comps that share a name: a single one that is not applied is applied; several, the applied one among them, are cycled; else all comps are)} → {comp, missingLayers}"##,
+            has_comps,
+            |s, p| step(s, p, 1)
+        ),
         spec!("layerComp.delete", "Delete Layer Comp", &[], r##"{"comp":id|name?}"##, has_comps, delete),
         spec!("layerComp.reorder", "Reorder Layer Comp", &[], r##"{"comp":id|name?,"index":integer (zero-based final position)}"##, has_comps, reorder),
         spec!("layerComp.duplicate", "Duplicate Layer Comp", &[], r##"{"comp":id|name?} → {comp}"##, has_comps, duplicate),
@@ -950,3 +1041,7 @@ mod layer_comps_to_files_options_tests;
 
 #[cfg(test)]
 mod layer_comps_rename_limit_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_step_selection_tests.rs"]
+mod layer_comps_step_selection_tests;

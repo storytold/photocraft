@@ -36,6 +36,7 @@ use crate::PhotocraftApp;
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
+pub(crate) const COLOR_TABLE: &str = "image.mode.colorTable";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
@@ -44,6 +45,7 @@ pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+pub(crate) const HSB_HSL: &str = "filter.other.hsbHsl";
 const DIFFUSE: &str = "filter.stylize.diffuse";
 const EXTRUDE: &str = "filter.stylize.extrude";
 const TRACE_CONTOUR: &str = "filter.stylize.traceContour";
@@ -70,6 +72,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     match command {
         POLAR_COORDINATES => polar_coordinates(params),
         INDEXED_COLOR => indexed_color(app, params),
+        COLOR_TABLE => color_table(params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
         photocraft_engine::lens_cmds::LENS => lens_correction(params),
@@ -77,11 +80,13 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        HSB_HSL => hsb_hsl(params),
         DIFFUSE => diffuse(params),
         EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
         TRACE_CONTOUR => trace_contour(params),
         "filter.stylize.tiles" => tiles(params),
+        "filter.distort.twirl" => twirl(params),
         super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
@@ -91,12 +96,19 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
+        photocraft_engine::render_cmds::PICTURE_FRAME => picture_frame(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+fn picture_frame(params: &mut [Param]) {
+    if let Some(p) = row(params, "lines") {
+        p.label = Label::from(tl!("Number of Lines"));
     }
 }
 
@@ -108,7 +120,25 @@ fn tiles(params: &mut [Param]) {
                 p.label = Label::from(tl!("Maximum Offset"));
                 p.unit = Some(super::UnitKind::Percent);
             }
-            "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
+            "fill" => {
+                let default = match &p.kind {
+                    ParamKind::Choice { default, .. } => default.clone(),
+                    _ => Some("background".to_owned()),
+                };
+                *p = Param::new(
+                    "fill",
+                    Label::from(tl!("Fill Empty Area With")),
+                    ParamKind::radio(
+                        vec![
+                            ("background".into(), Label::from(tl!("Background Color"))),
+                            ("foreground".into(), Label::from(tl!("Foreground Color"))),
+                            ("inverse".into(), Label::from(tl!("Inverse Image"))),
+                            ("unaltered".into(), Label::from(tl!("Unaltered Image"))),
+                        ],
+                        default,
+                    ),
+                );
+            }
             _ => {}
         }
     }
@@ -127,6 +157,7 @@ fn lens_correction(params: &mut [Param]) {
             "edge" => tl!("Edge"),
             "distortion" => tl!("Remove Distortion"),
             "redCyan" => tl!("Fix Red/Cyan Fringe"),
+            "greenMagenta" => tl!("Fix Green/Magenta Fringe"),
             "blueYellow" => tl!("Fix Blue/Yellow Fringe"),
             "vignetteAmount" => tl!("Vignette Amount"),
             "vignetteMidpoint" => tl!("Vignette Midpoint"),
@@ -195,6 +226,17 @@ fn trace_contour(params: &mut [Param]) {
     };
     let options = vec![("lower".to_owned(), Label::from(tl!("Lower"))), ("upper".to_owned(), Label::from(tl!("Upper")))];
     *p = Param::new("edge", Label::from(tl!("Edge")), ParamKind::radio(options, default));
+}
+
+/// Both groups show RGB first, but the initial output order is HSB (#30241).
+fn hsb_hsl(params: &mut [Param]) {
+    for (key, label, default) in [("inputMode", tl!("Input mode"), "rgb"), ("rowOrder", tl!("Row order"), "hsb")] {
+        if let Some(p) = row(params, key) {
+            let options =
+                vec![("rgb".to_owned(), Label::from(tl!("RGB"))), ("hsb".to_owned(), Label::from(tl!("HSB"))), ("hsl".to_owned(), Label::from(tl!("HSL")))];
+            *p = Param::new(key, Label::from(label), ParamKind::radio(options, Some(default.to_owned())));
+        }
+    }
 }
 
 // --- Diffuse ---------------------------------------------------------------------------------------------------
@@ -313,6 +355,29 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     params.insert(at + 1, matte_color);
 }
 
+/// Color Table's menu: Custom, then the built-in tables. It leaves out `web`, which the command takes as well (#14363).
+fn color_table(params: &mut [Param]) {
+    let table = menu([
+        ("custom", Label::from(tl!("Custom"))),
+        ("blackBody", Label::from(tl!("Black Body"))),
+        ("grayscale", Label::from(tl!("Grayscale"))),
+        ("spectrum", Label::from(tl!("Spectrum"))),
+        ("systemMac", Label::from(tl!("System (Mac OS)"))),
+        ("systemWindows", Label::from(tl!("System (Windows)"))),
+    ]);
+    relist(params, "table", table, &[1]);
+}
+
+/// Adds Web to Color Table's menu for a step `recorded` with it.
+pub(crate) fn offer_web_table(command: &str, params: &mut [Param], recorded: Option<&Value>) {
+    if command == COLOR_TABLE
+        && recorded.and_then(|step| step.get("table")).and_then(Value::as_str) == Some("web")
+        && let Some(ParamKind::Choice { options, .. }) = row(params, "table").map(|table| &mut table.kind)
+    {
+        options.push(("web".to_owned(), Label::from(tl!("Web"))));
+    }
+}
+
 /// The tool colours as the active document encodes them; `None` where the document cannot hold the colour.
 pub(crate) struct MatteColors {
     foreground: Option<[f32; 3]>,
@@ -403,9 +468,11 @@ pub(crate) fn channel_index(v: &Value, names: &[String]) -> Option<usize> {
     }
 }
 
-/// Lens Blur's Depth Map Source lists the document's alpha channels after None, Transparency
-/// and Layer Mask, as in Photoshop (#7400).
-fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
+/// Groups Lens Blur rows into Depth Map, Iris, Specular Highlights and Noise, then appends Seed and any other rows.
+/// Sets the Source, Blur Focal Distance and Amount labels and reuses Add Noise's Uniform and Gaussian radio buttons
+/// for Distribution. Lists Iris shapes by side count and appends the document's alpha channels to the Source menu
+/// after None, Transparency and Layer Mask (#7400).
+fn lens_blur(app: &PhotocraftApp, params: &mut Vec<Param>) {
     // The Iris Shape menu as the reference lists it: by side count, each name with its count; Hexagon stays the default.
     relist(params, "shape", lens_blur_shapes(), &[]);
     if let Some(shape) = row(params, "shape")
@@ -423,6 +490,43 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
         }
         *depth_map = depth_map.clone().not_remembered();
     }
+    if let Some(depth_map) = row(params, "depthMap")
+        && let ParamKind::Choice { options, .. } = &depth_map.kind
+    {
+        let sources: Vec<_> = options.iter().filter(|(id, _)| id != "none").map(|(id, _)| id.clone()).collect();
+        for key in ["focalDistance", "invert"] {
+            if let Some(field) = row(params, key) {
+                *field = field.clone().enabled_when_in("depthMap", sources.iter().cloned());
+            }
+        }
+    }
+
+    add_noise(params);
+    for p in params.iter_mut() {
+        p.label = Label::from(match p.key.as_str() {
+            "depthMap" => tl!("Source"),
+            "focalDistance" => tl!("Blur Focal Distance"),
+            "noise" => tl!("Amount"),
+            _ => continue,
+        });
+    }
+
+    // Move the configured rows together, keeping Seed and any other command fields at the end.
+    let mut rows = std::mem::take(params);
+    for (heading, keys) in [
+        (tl!("Depth Map"), &["depthMap", "focalDistance", "invert"][..]),
+        (tl!("Iris"), &["shape", "radius", "bladeCurvature", "rotation"]),
+        (tl!("Specular Highlights"), &["brightness", "threshold"]),
+        (tl!("Noise"), &["noise", "distribution", "monochromatic"]),
+    ] {
+        params.push(Param::section(Label::from(heading)));
+        for &key in keys {
+            if let Some(i) = rows.iter().position(|p| p.key == key) {
+                params.push(rows.remove(i));
+            }
+        }
+    }
+    params.append(&mut rows);
 }
 
 /// Lens Blur's Shape menu entries, from Triangle (3) to Octagon (8).
@@ -838,6 +942,15 @@ fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
             *p = p.clone().not_remembered();
         }
     }
+    // Fuzziness, Hue, Saturation and Lightness take whole numbers: the slider and its steps move by one, and a typed
+    // fraction rounds half up and, like a value past the range, says so with the integer alert. The three shifts write
+    // a positive value with its plus sign (#26055).
+    for key in REPLACE_COLOR_WHOLE {
+        if let Some(p) = row(params, key) {
+            let whole = p.clone().decimals(0).whole_only_inline_range();
+            *p = if key == "fuzziness" { whole } else { whole.explicit_plus() };
+        }
+    }
     // The reference application has no Range control: Localized Color Clusters changes how colours match, not where
     // (#26049). The command still accepts `range` from old recordings and ignores it.
     params.retain(|p| p.key != "range");
@@ -859,6 +972,19 @@ fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     }
     params.push(Param::section_end(RESULT_SECTION).beside());
     params.push(result_row());
+}
+
+/// Replace Color's rows that hold whole numbers.
+const REPLACE_COLOR_WHOLE: [&str; 4] = ["fuzziness", "hue", "saturation", "lightness"];
+
+/// Stores Replace Color's schema defaults in `values` as its whole-number rows do: they come as plain numbers, so Reset
+/// would otherwise give back 0.0 where the dialog opened on 0.
+pub(super) fn store_replace_color_defaults_whole(values: &mut DialogFields) {
+    for key in REPLACE_COLOR_WHOLE {
+        if let Some(number) = values.number(key) {
+            values.set(key, FieldValue::Int(number as i64));
+        }
+    }
 }
 
 /// The untitled sections of Replace Color's bottom block: the Hue, Saturation and Lightness rows, and the Result swatch.
@@ -1048,9 +1174,24 @@ fn hdr_toning(params: &mut Vec<Param>) {
 
 // --- Radial Blur -----------------------------------------------------------------------------------------------
 
-/// Radial Blur's centre is one point row, shown for both methods (Spin and Zoom). `centerX` and `centerY` stay the
-/// command's keys; the family splits the point back into them.
+/// Radial Blur's Method and Quality are two titled groups of radio buttons, "Blur Method" over "Quality", so all five
+/// choices show and each is one click away (#30134). The `method` and `quality` values stay, and each group opens on
+/// the default of the choice row it replaces, so actions, smart filters and `ui.dialog.set` read as before.
+///
+/// The centre is one point row, shown for both methods (Spin and Zoom). `centerX` and `centerY` stay the command's
+/// keys; the family splits the point back into them.
 fn radial_blur(params: &mut Vec<Param>) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    let methods = vec![option("spin", tl!("Spin")), option("zoom", tl!("Zoom"))];
+    let qualities = vec![option("draft", tl!("Draft")), option("good", tl!("Good")), option("best", tl!("Best"))];
+    for (key, title, options) in [("method", tl!("Blur Method"), methods), ("quality", tl!("Quality"), qualities)] {
+        let Some(p) = row(params, key) else { continue };
+        let default = match &p.kind {
+            ParamKind::Choice { default, .. } => default.clone(),
+            _ => None,
+        };
+        *p = Param::new(key, Label::from(title), ParamKind::radio(options, default));
+    }
     let at = params.iter().position(|p| p.key == "centerX").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "centerX" | "centerY"));
     // Point rows store percentages. The command uses fractions, with the same midpoint.
@@ -1070,10 +1211,44 @@ fn mezzotint(params: &mut [Param]) {
     let Some(p) = row(params, "type") else { return };
     let ParamKind::Choice { options, .. } = &p.kind else { return };
     let starts: Vec<usize> = options.iter().enumerate().filter(|(_, (id, _))| MEZZOTINT_GROUP_STARTS.contains(&id.as_str())).map(|(i, _)| i).collect();
+    // Type has initial focus. Enter on the closed list still applies the dialog (#30874).
+    *p = p.clone().choice_submits_on_enter(true);
     for index in starts {
         *p = p.clone().separated_at(index);
     }
 }
+
+#[path = "distort_grid.rs"]
+mod distort_grid;
+
+/// Twirl's cross of grid lines (#32297), drawn and described using the dialog's current Angle.
+fn twirl(params: &mut Vec<Param>) {
+    params.push(distort_grid::row("__twirlGrid", Label::from(tl!("Twirl preview")), 2, |env, fields| {
+        let angle = fields.number("angle").unwrap_or(50.0) as f32;
+        let angle = if angle.is_finite() { angle } else { 0.0 };
+        let template = if angle > 0.0 {
+            tl!("Cross twisted {angle}° clockwise")
+        } else if angle < 0.0 {
+            tl!("Cross twisted {angle}° counterclockwise")
+        } else {
+            tl!("Straight cross at {angle}°")
+        };
+        let magnitude = f64::from(angle.abs());
+        let units = env.units();
+        // A stored fractional angle can be too small to express at this precision.
+        let degrees = if magnitude > 0.0 && magnitude < 0.005 {
+            crate::i18n::fmt(tl!("less than {angle}"), &[("angle", &units.number_ungrouped(0.01, 2..=2))])
+        } else {
+            units.number_ungrouped(magnitude, 0..=2)
+        };
+        let description = crate::i18n::fmt(template, &[("angle", &degrees)]);
+        (description, move |u, v| photocraft_algo::twirl_point(u, v, angle))
+    }));
+}
+
+#[cfg(test)]
+#[path = "../../radial_blur_radio_groups_tests.rs"]
+mod radial_blur_radio_groups_tests;
 
 #[cfg(test)]
 #[path = "replace_color_swatch_tests.rs"]
