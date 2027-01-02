@@ -3370,7 +3370,7 @@ fn listed(menu: &CanvasToolMenu, command: &str) -> bool {
 }
 
 /// What a path row reports when there is no path it can act on.
-const NO_PATH: &str = "No path is available for this action";
+const NO_PATH: &str = tl_en!("No path is available for this action");
 
 fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
     let tool_points = matches!(menu.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint) && crate::vector_ui::free_transform_points(app);

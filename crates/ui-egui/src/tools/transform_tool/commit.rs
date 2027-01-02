@@ -12,12 +12,12 @@ use super::{
 };
 
 /// What Undo, Redo and Warp on type answer while the commit runs in the background (Free Transform, or Warp).
-pub(super) const STILL_APPLYING: &str = "Free Transform is still being applied";
+pub(super) const STILL_APPLYING: &str = tl_en!("Free Transform is still being applied");
 
-const STILL_WARPING: &str = "Warp is still being applied";
+const STILL_WARPING: &str = tl_en!("Warp is still being applied");
 
 /// A smart object's box that no longer maps its source anywhere.
-pub(super) const DEGENERATE_BOX: &str = "The transform box is degenerate";
+pub(super) const DEGENERATE_BOX: &str = tl_en!("The transform box is degenerate");
 
 /// Whether `layer` is a type layer with no Warp Text stored.
 fn unwarped_type(app: &PhotocraftApp, layer: u64) -> bool {

@@ -22,8 +22,8 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 #[macro_use(tl)]
 extern crate photocraft_ui_base;
 
-/// A string literal that stays English here because a menu translates it later; the name lets the translation
-/// coverage report list it: `tl_en!("Unlink Vector Mask")`.
+/// A string literal that stays English here because a menu, or the `tl!` call where it is shown, translates it
+/// later; the name lets the translation coverage report list it: `tl_en!("Unlink Vector Mask")`.
 macro_rules! tl_en {
     ($s:literal) => {
         $s

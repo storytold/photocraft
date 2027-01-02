@@ -366,8 +366,8 @@ pub(crate) fn curvature_delete_of(app: &PhotocraftApp, target: PathRef, anchors:
         PathRef::Work => CurvatureDelete::Whole(target),
         PathRef::Layer(id) if active_shape_path(app).is_some_and(|(shape, _)| shape == id) => CurvatureDelete::Whole(target),
         PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => CurvatureDelete::Command("path.delete", json!({"name": "layer", "layer": id})),
-        PathRef::Layer(_) => CurvatureDelete::Refused("Select the shape layer to delete it with all of its anchors"),
-        PathRef::TypePath(_) => CurvatureDelete::Refused("Can't delete every anchor of a Type Path"),
+        PathRef::Layer(_) => CurvatureDelete::Refused(tl_en!("Select the shape layer to delete it with all of its anchors")),
+        PathRef::TypePath(_) => CurvatureDelete::Refused(tl_en!("Can't delete every anchor of a Type Path")),
         PathRef::Saved(_) | PathRef::Pen => CurvatureDelete::Anchors(target, anchors.to_vec()),
     }
 }

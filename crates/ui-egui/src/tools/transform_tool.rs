@@ -580,7 +580,7 @@ pub const LINKED_LOCKED: &str = "Could not complete the Free Transform command b
 pub const TRANSFORM_LINKED_LOCKED: &str = "Could not transform because linked layers are locked.";
 
 /// Why Edit › Transform's modes and Warp refuse while Content-Aware Scale's box is open.
-pub const CAS_ONLY_SCALES: &str = "Content-Aware Scale only scales: commit or cancel it first";
+pub const CAS_ONLY_SCALES: &str = tl_en!("Content-Aware Scale only scales: commit or cancel it first");
 
 #[cfg(test)]
 pub(crate) fn corners(r: [f64; 4]) -> [[f64; 2]; 4] {

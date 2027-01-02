@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 /// The text of a remesh that leaves no pixels to move.
-const NO_PIXELS: &str = "Could not use Puppet Warp: no opaque pixels at this density and expansion";
+const NO_PIXELS: &str = tl_en!("Could not use Puppet Warp: no opaque pixels at this density and expansion");
 
 /// The texts of a session that cannot open: no pixels at all, or none opaque enough for a mesh.
 const EMPTY_LAYER: &str = "Could not use Puppet Warp: the layer is empty";

@@ -784,10 +784,10 @@ pub(super) fn moves_group(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 }
 
 /// Why Warp refuses with several layers selected.
-pub const WARP_ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
+pub const WARP_ONE_LAYER: &str = tl_en!("Warp works on one layer at a time: select a single layer");
 
 /// Why Warp refuses on a group (#16731).
-pub const WARP_GROUP: &str = "Warp doesn't work on a group";
+pub const WARP_GROUP: &str = tl_en!("Warp doesn't work on a group");
 
 /// Does the box move one layer that is linked to the Background? The box leaves the Background out, so it has no
 /// `layers`, but the layer doesn't warp (#28320).

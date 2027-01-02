@@ -51,7 +51,7 @@ const MIN_SCALE: f64 = 0.01;
 const MAX_SCALE: f64 = 100.0;
 
 /// The controls' names in the accessibility tree and in the History step of a drag.
-const BOX_LABEL: &str = "Shape bounds";
+const BOX_LABEL: &str = tl_en!("Shape bounds");
 const CORNERS_LABEL: &str = "Corner radius";
 const BOX_OUTLINE_LABEL: &str = "Scaled shape outlines";
 const CORNERS_OUTLINE_LABEL: &str = "Rounded shape outlines";

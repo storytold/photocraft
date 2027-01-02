@@ -352,7 +352,7 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 }
 
 /// The Move tool's transform box in the accessibility tree.
-const CONTROLS_LABEL: &str = "Transform controls";
+const CONTROLS_LABEL: &str = tl_en!("Transform controls");
 
 /// The measured zones, in screen points. They keep their size in screen pixels at every zoom (#28325), so the distances
 /// divide by the display scale, not the document zoom. Boxes too small on screen for them keep their original zones:

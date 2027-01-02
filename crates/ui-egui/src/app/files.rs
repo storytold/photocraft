@@ -1378,7 +1378,9 @@ fn replay_save_file(state: &photocraft_engine::DocState) -> Option<String> {
 }
 
 /// Why a replayed File › Save has no file to write back to.
-const REPLAY_SAVE_OWN_FILE: &str = "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything, and with Content Credentials on only .pcraft), or to its own flat file while the document is a single plain layer and the file held only that image";
+const REPLAY_SAVE_OWN_FILE: &str = tl_en!(
+    "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything, and with Content Credentials on only .pcraft), or to its own flat file while the document is a single plain layer and the file held only that image"
+);
 
 /// The name a new document starts with.
 const UNTITLED: &str = "Untitled-1";

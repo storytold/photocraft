@@ -122,12 +122,12 @@ impl SaveCopyFormats {
 /// Shadows/Highlights settings): offered alone, so the dialog never swaps their extension for a document
 /// format's. The menu-set type is the one the reference application's Save dialog shows for a menu set (#14450).
 const OTHER_SAVE_FILTERS: &[(&str, &[&str])] = &[
-    ("Color Swatches", &["aco"]),
-    ("Color Table", &["act"]),
-    ("Swatch Exchange", &["ase"]),
-    ("Custom toolbar", &["tbr"]),
-    ("Menu Customization", &["mnu"]),
-    ("Shadow Highlight Settings", &["shh"]),
+    (tl_en!("Color Swatches"), &["aco"]),
+    (tl_en!("Color Table"), &["act"]),
+    (tl_en!("Swatch Exchange"), &["ase"]),
+    (tl_en!("Custom toolbar"), &["tbr"]),
+    (tl_en!("Menu Customization"), &["mnu"]),
+    (tl_en!("Shadow Highlight Settings"), &["shh"]),
 ];
 
 /// The extensions a Netpbm subtype's name carries; the save types offer only the neutral `.pnm`.

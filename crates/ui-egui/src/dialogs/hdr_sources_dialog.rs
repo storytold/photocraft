@@ -49,10 +49,10 @@ pub const ADD_OPEN: &str = "addOpenFiles";
 /// The alert Add Open Files raises for an open document that is new or modified.
 pub const UNSAVED: &str = "Documents must be saved before they can be merged.";
 /// The error for Browse… answered with file contents instead of paths (a browser's picker).
-pub const CONTENTS: &str = "Merge to HDR Pro needs source files with a path on disk";
+pub const CONTENTS: &str = tl_en!("Merge to HDR Pro needs source files with a path on disk");
 /// The alert OK raises for sources of different pixel sizes (the merge's own refusal); the source dialog opens again
 /// under it with the same list.
-pub const DIFFERENT_SIZES: &str = "Images to be merged must be the same size";
+pub const DIFFERENT_SIZES: &str = tl_en!("Images to be merged must be the same size");
 /// How many files the merge needs before OK takes the list.
 pub const MIN_FILES: usize = 2;
 /// The list shows this many rows, then scrolls.
