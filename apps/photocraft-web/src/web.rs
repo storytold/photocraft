@@ -86,15 +86,23 @@ pub fn start() {
                 (None, bridge, Vec::new())
             }
         };
+        let (recovery_db, recovery) = match crate::indexed_recovery::load().await {
+            Ok((db, recovery)) => (Some(db), recovery),
+            Err(e) => {
+                log::warn!("Crash recovery unavailable: {e}");
+                (None, crate::recovery_bridge::Recovery::new(String::new()))
+            }
+        };
         let find_bindings = Rc::new(Cell::new(FindBindings::default()));
         options = listen_for_search(&canvas, find_bindings.clone(), options);
         let pen_target = canvas.clone();
-        let runner = eframe::WebRunner::new();
+        let runner = Rc::new(eframe::WebRunner::new());
         // After the runner's own panic handler, so the message is kept and the runner's handler
         // still runs (a panic aborts the module).
         keep_panic_message();
         // Before the app is built: a trap while building it shows the stopped message too.
         listen_for_trap();
+        save_when_hidden(runner.clone());
         let result = runner
             .start(
                 canvas,
@@ -119,6 +127,11 @@ pub fn start() {
                     let mut raw_base = crate::raw_preferences::take(&mut baseline);
                     services.save_prefs = Some(Box::new(move |text| save_local_preferences(text, &mut raw_base)));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
+                    // Crash recovery (#6615): the UI's autosave timer and launch recovery, over IndexedDB.
+                    let stored = crate::indexed_recovery::services(recovery_db, recovery, cc.egui_ctx.clone());
+                    (services.autosave, services.autosave_results, services.flush_autosaves) =
+                        (stored.autosave, stored.autosave_results, stored.flush_autosaves);
+                    (services.discard_autosave, services.recover, services.adopt_autosave) = (stored.discard_autosave, stored.recover, stored.adopt_autosave);
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
                     find_bindings.set(active_find_bindings(&app));
                     let notices = [
@@ -279,6 +292,35 @@ fn drag_pos_service(canvas: web_sys::HtmlCanvasElement, pos: DragPos) -> photocr
         let zoom = ctx.zoom_factor();
         (zoom.is_finite() && zoom > 0.0).then(|| egui::pos2((x - rect.left() as f32) / zoom, (y - rect.top() as f32) / zoom))
     })
+}
+
+/// Becoming hidden (tab switch, minimise, mobile app switch) is the last dependable moment to
+/// save: browsers discard background tabs without a `beforeunload`. A hidden page paints no
+/// frames, so the UI's frame-driven autosave timer cannot run then; this saves unsaved
+/// documents directly. `pagehide` does the same, though a write may not finish there.
+fn save_when_hidden(runner: Rc<eframe::WebRunner>) {
+    use wasm_bindgen::closure::Closure;
+    let Some(window) = web_sys::window() else { return };
+    let Some(document) = window.document() else { return };
+    let targets = [(web_sys::EventTarget::from(document.clone()), "visibilitychange"), (web_sys::EventTarget::from(window.clone()), "pagehide")];
+    for (target, event) in targets {
+        let (runner, document) = (runner.clone(), document.clone());
+        let cb = Closure::<dyn FnMut()>::new(move || {
+            if STOPPED.load(Ordering::Relaxed) {
+                return;
+            }
+            if event == "visibilitychange" && document.visibility_state() != web_sys::VisibilityState::Hidden {
+                return;
+            }
+            // `None` while a frame is running: the frame's own autosave covers it.
+            if let Some(mut shell) = runner.app_mut::<WebShell>() {
+                photocraft_ui_egui::prefs_ui::autosave_dirty_now(&mut shell.app);
+            }
+        });
+        if target.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref()).is_ok() {
+            cb.forget();
+        }
+    }
 }
 
 /// Closing or reloading the tab while a document has unsaved changes asks first, as closing the
@@ -534,6 +576,10 @@ impl WebShell {
 }
 
 impl eframe::App for WebShell {
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.pasted.borrow_mut().begin_frame(raw_input.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count());
         // A tap reaches eframe as Pointer Events and Touch Events: keep one press per tap, or the
