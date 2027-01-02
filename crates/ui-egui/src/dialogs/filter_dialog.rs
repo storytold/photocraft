@@ -380,6 +380,13 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
         },
         _ => k,
     });
+    // A new Motion Blur command runs a distance as the nearest whole number of pixels, from 1 to 2000 (#31164): 10 px at
+    // k = 4 became 2.5 = 3 proxy px = 12 px. Divide the whole distance evenly instead.
+    if command == MOTION_BLUR {
+        let Some(v) = params.get("distance").and_then(Value::as_f64).filter(|v| v.is_finite()) else { return k };
+        let distance = v.round().clamp(1.0, 2000.0) as u32;
+        return (1..=k).rev().find(|d| distance.is_multiple_of(*d)).unwrap_or(1);
+    }
     // Minimum and Maximum measure the radius in whole pixels (Squareness rounds it, Roundness
     // floors it, and 0 is the identity), so at k = 4 a typed 1.5 px became 0.375 = 0 proxy px and
     // the preview showed the untouched document while OK applied a real effect (#10474). Keep at
