@@ -205,9 +205,10 @@ fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what
     if what == "brushes" {
         p["select"] = json!(true);
     }
-    // A group of the same name with the user's presets: ask before importing (#10640).
-    if matches!(what, "brushes" | "gradients") {
-        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p, dropped: crate::file_open::in_preset_drop() };
+    // A group of the same name with the user's presets: ask before importing (#10640). A dropped file doesn't ask: it
+    // loads beside it, as a group of its own (#30938).
+    if matches!(what, "brushes" | "gradients") && !crate::file_open::in_preset_drop() {
+        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p };
         return match crate::preset_group_prompt::intercept(app, held) {
             Ok(Some(held)) => run_import(app, held.cmd, held.what, &held.stem, held.params),
             Ok(None) => Ok(()),

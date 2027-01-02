@@ -1507,3 +1507,7 @@ mod web_drop_pane_tests;
 mod file_drop_preset_panels_tests;
 #[cfg(test)]
 mod unreadable_alert_tests;
+
+#[cfg(test)]
+#[path = "file_drop_preset_again_tests.rs"]
+mod file_drop_preset_again_tests;

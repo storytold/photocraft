@@ -171,37 +171,25 @@ fn answer_group_question(app: &mut PhotocraftApp, choice: PromptChoice) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
 }
 
-/// A library that already holds user brushes in the group "Kit", then `Kit.abr` dropped on it.
-/// The library is seeded by a drop too, so Brushes is not in front and showing it is noticed.
-fn kit_dropped(background: bool) -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    let ctx = app.ctx().clone();
-    app.open_dropped(&ctx, vec![dropped_bytes("Kit.abr", abr_bytes())], DropTo::Window);
-    assert!(!is_front(&app, "brushes"));
-    app.background_jobs = background;
-    let initial = panel_snapshot(&app);
-    app.open_dropped(&ctx, vec![dropped_bytes("Kit.abr", abr_bytes())], DropTo::Window);
-    assert!(crate::dialogs::alerts::prompt_tagged::<crate::preset_group_prompt::PresetClash>(&app).is_some(), "the group question opens");
-    assert_eq!(panel_snapshot(&app), initial, "opening the group question for a dropped .abr must keep panels (background: {background})");
-    app
-}
-
+/// A brush file dropped on a library that holds its group loads beside it without a question (#30938).
 #[test]
-fn answering_the_group_question_of_a_dropped_brush_file_keeps_the_panels() {
-    for (background, choice) in
-        [(false, PromptChoice::Proceed), (false, PromptChoice::Alternate), (true, PromptChoice::Proceed), (true, PromptChoice::Alternate)]
-    {
-        let mut app = kit_dropped(background);
+fn a_brush_file_dropped_again_keeps_the_panels() {
+    for background in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.open_dropped(&ctx, vec![dropped_bytes("Kit.abr", abr_bytes())], DropTo::Window);
+        app.background_jobs = background;
         app.ui.status.clear();
         let initial = panel_snapshot(&app);
-        answer_group_question(&mut app, choice);
+        app.open_dropped(&ctx, vec![dropped_bytes("Kit.abr", abr_bytes())], DropTo::Window);
         if background {
-            assert_eq!(app.jobs.dropped_brush_imports.len(), 1, "the answered import is marked as a drop ({choice:?})");
+            assert_eq!(app.jobs.dropped_brush_imports.len(), 1, "the import is marked as a drop");
             tick_until_done(&mut app, |app| app.session.active_job().is_none() && app.jobs.dropped_brush_imports.is_empty());
         }
-        assert!(!app.ui.status_error, "{}", app.ui.status);
-        assert!(app.ui.status.contains("Kit"), "{}", app.ui.status);
-        assert_eq!(panel_snapshot(&app), initial, "answering for a dropped .abr must keep panels (background: {background}, {choice:?})");
+        assert!(crate::dialogs::alerts::prompt_tagged::<crate::preset_group_prompt::PresetClash>(&app).is_none());
+        assert!(!app.ui.status_error && app.ui.status.contains("Kit"), "{}", app.ui.status);
+        assert!(app.session.tools.presets.iter().any(|preset| preset.group == "Kit 2"));
+        assert_eq!(panel_snapshot(&app), initial, "a second drop must keep panels (background: {background})");
         assert!(!crate::file_open::in_preset_drop(), "the drop mark is not left behind");
     }
 }
