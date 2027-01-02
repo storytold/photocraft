@@ -2297,7 +2297,12 @@ pub(crate) fn admit_profile_command(s: &Session, id: &str, p: &Value) -> Result<
     let (Ok(intent), Ok(dither)) = (intent_or(p, s.color().settings.intent()), profile_option(p, "dither")) else { return Ok(()) };
     match target {
         profile_effect::Target::NColour => crate::multichannel_cmds::admit_n_colour(doc, &dst, intent, dither),
-        _ => profile_effect::admit(doc, &dst, target, intent),
+        _ => {
+            profile_effect::admit(doc, &s.color().document_profile(doc), &dst, target, intent)?;
+            // Malformed Flatten or Rasterize values are left to the command too.
+            let (Ok(flatten), Ok(rasterize)) = (profile_option(p, "flatten"), profile_option(p, "rasterizePlaced")) else { return Ok(()) };
+            profile_effect::admit_placed(doc, &dst, target, flatten || rasterize)
+        }
     }
 }
 
@@ -2350,6 +2355,9 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     // between the document's profile and itself: the document keeps its mode and its profile
     // (#27657, #27658). Built here, so a document or a profile it refuses changes nothing.
     let effect = profile_effect::transform(doc, &s.color().document_profile(doc), &dst, target, intent)?;
+    // A Smart Object would be drawn again from its unchanged source and lose the effect: refused
+    // unless Flatten or Rasterize turns it into pixels first.
+    profile_effect::admit_placed(doc, &dst, target, flatten || rasterize)?;
     let measured = matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab);
     let embedded = embedded_profile(doc);
     let same = effect.is_none() && measured && embedded.is_some_and(|p| p.same_colors(&dst));
@@ -2412,6 +2420,8 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let mut result = json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true });
     if let Some(effect) = target.effect_id() {
         result["effect"] = json!(effect);
+        // Neither route applies Black Point Compensation (`profile_effect::transform`).
+        result["bpc"] = json!(false);
     }
     Ok(crate::adjust_params::with_warnings(result, lost))
 }

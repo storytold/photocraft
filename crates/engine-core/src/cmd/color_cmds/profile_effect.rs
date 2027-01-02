@@ -13,6 +13,7 @@
 use craft_cms::pipeline::{Pipeline, Stage};
 use craft_cms::profile::{Lut, LutKind};
 use craft_cms::{Pcs, ProfileClass, TransformOptions};
+use photocraft_doc::{Layer, LayerContent};
 
 use super::{
     ColorMode, ColorSpace, Document, EngineError, Intent, PixelFormat, Profile, Result, SampleType, Transform, cms_err, convert_model_colors, convert_surface,
@@ -78,7 +79,7 @@ fn lut_for(luts: &[Option<Lut>; 3], intent: Intent) -> Option<&Lut> {
         Intent::RelativeColorimetric | Intent::AbsoluteColorimetric => 1,
         Intent::Saturation => 2,
     };
-    luts.get(own).and_then(Option::as_ref).or(luts[0].as_ref())
+    luts.get(own).and_then(Option::as_ref).or_else(|| luts.iter().flatten().next())
 }
 
 /// The table a device link runs `doc` through, or why Convert to Profile refuses the pair.
@@ -135,6 +136,12 @@ fn abstract_table<'a>(doc: &Document, effect: &'a Profile, intent: Intent) -> Re
             effect.pcs
         ));
     }
+    // The effect is applied in the document's profile. One that is embedded but cannot be read, or
+    // does not fit the mode, would silently become the working space while the broken tag stays;
+    // the ordinary conversion replaces such a tag, this route cannot.
+    if doc.icc_profile.is_some() && super::embedded_profile(doc).is_none() {
+        return refuse("the document's own profile cannot be read; assign a profile first".into());
+    }
     match lut_for(&effect.a2b, intent) {
         Some(lut) if lut.inputs == 3 && lut.outputs == 3 => Ok(lut),
         Some(lut) => refuse(format!("its table has {} inputs and {} outputs, not 3 of each", lut.inputs, lut.outputs)),
@@ -142,14 +149,43 @@ fn abstract_table<'a>(doc: &Document, effect: &'a Profile, intent: Intent) -> Re
     }
 }
 
-/// Refuses a document or a profile the effect does not support, before anything changes. `Ok`
-/// for the targets that are not an effect.
-pub(super) fn admit(doc: &Document, dst: &Profile, target: Target, intent: Intent) -> Result<()> {
-    match target {
-        Target::Link => link_table(doc, dst, intent).map(|_| ()),
-        Target::Abstract => abstract_table(doc, dst, intent).map(|_| ()),
-        Target::Profile | Target::NColour => Ok(()),
+/// Refuses a document or a profile the effect does not support, before anything changes: builds
+/// the same transform the command will (tables, and the document profile's way to and from Lab)
+/// and drops it. `Ok` for the targets that are not an effect.
+pub(super) fn admit(doc: &Document, doc_profile: &Profile, dst: &Profile, target: Target, intent: Intent) -> Result<()> {
+    transform(doc, doc_profile, dst, target, intent).map(|_| ())
+}
+
+/// The first Smart Object of `doc`, hidden and nested ones included.
+fn first_placed(doc: &Document) -> Option<&Layer> {
+    let mut pending: Vec<&Layer> = doc.layers.iter().collect();
+    while let Some(layer) = pending.pop() {
+        if matches!(layer.content, LayerContent::Smart(_)) {
+            return Some(layer);
+        }
+        if let Some(children) = layer.children() {
+            pending.extend(children);
+        }
     }
+    None
+}
+
+/// Refuses an effect on a document that keeps a Smart Object. The effect would change only the
+/// object's displayed pixels: the next render (a transform, a smart filter edit, a source update)
+/// draws it again from its source in the document's unchanged profile, and the effect is gone.
+/// With `freezes_placed` (Flatten or Rasterize Smart Objects) the objects become pixels first, so
+/// the effect stays. `Ok` for the targets that are not an effect.
+pub(super) fn admit_placed(doc: &Document, dst: &Profile, target: Target, freezes_placed: bool) -> Result<()> {
+    let kind = match target {
+        Target::Link => "device link",
+        Target::Abstract => "abstract",
+        Target::Profile | Target::NColour => return Ok(()),
+    };
+    let Some(layer) = first_placed(doc).filter(|_| !freezes_placed) else { return Ok(()) };
+    Err(EngineError::Other(format!(
+        "Convert to Profile with the {kind} profile `{}` is not available: the Smart Object `{}` would lose the effect when it is drawn again; rasterize Smart Objects (`rasterizePlaced`) or flatten the image (`flatten`) first",
+        dst.description, layer.name
+    )))
 }
 
 /// The document's colours through the effect: device values in, device values of the same mode

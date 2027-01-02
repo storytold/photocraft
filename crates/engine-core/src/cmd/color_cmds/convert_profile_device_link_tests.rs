@@ -468,6 +468,16 @@ fn an_action_step_naming_an_installed_link_runs_it() {
         assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
         replayed.execute("actions.play", json!({"action": loaded["actions"][0]})).unwrap();
         assert_eq!(levels(&replayed, "Patch 2", 15), [200, 60, 30]);
+
+        // The same file under another spelling of its path is the same link.
+        let spelled = dir.join(".").join("swap.icc").to_string_lossy().into_owned();
+        assert_ne!(spelled, path);
+        let mut s = patches(8);
+        s.execute("actions.record", json!({"name": "Swap again"})).unwrap();
+        s.execute("edit.convertToProfile", json!({"profile": spelled})).unwrap();
+        s.execute("actions.stop", json!({})).unwrap();
+        let saved = s.execute("actions.save", json!({"action": "Swap again"})).unwrap();
+        assert_eq!(saved["skipped"], json!([]), "{saved}");
     });
 }
 
@@ -612,5 +622,45 @@ fn junk_links_are_errors_not_panics() {
     let (dir, path) = profile_file("no-table", &icc(b"link", b"RGB ", b"RGB ", "No table", None));
     let err = patches(8).execute("edit.convertToProfile", json!({"profile": path})).unwrap_err().to_string();
     assert!(err.contains("it has no AToB table"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `patches(8)` with "Patch 1" turned into a Smart Object.
+pub(crate) fn patches_with_smart_object() -> Session {
+    let mut s = patches(8);
+    let id = layer(&s, "Patch 1").id;
+    s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": id.0})).unwrap();
+    assert!(matches!(layer(&s, "Patch 1").content, LayerContent::Smart(_)), "Patch 1 is a Smart Object");
+    s
+}
+
+/// A link would change only a Smart Object's displayed pixels, and its next render would bring
+/// the old colours back. So the link is refused while one is kept, before anything changes (also
+/// before a floating selection drops). Rasterize Smart Objects or Flatten turn it into pixels
+/// first, and then the link runs.
+#[test]
+fn a_link_is_refused_while_a_smart_object_would_lose_it() {
+    let (dir, path) = profile_file("smart", &swap_link());
+    let mut s = patches_with_smart_object();
+    let before = state(&s);
+    for params in [json!({"profile": path}), json!({"profile": path, "dither": true}), json!({"profile": path, "rasterizePlaced": false})] {
+        let err = s.execute("edit.convertToProfile", params.clone()).expect_err("refused").to_string();
+        assert!(err.contains("device link profile `") && err.contains("Smart Object `Patch 1`") && err.contains("rasterizePlaced"), "{params}: {err}");
+        assert_eq!(state(&s), before, "{params}: nothing changes, no history state");
+        let err = crate::color_cmds::admit_profile_command(&s, "edit.convertToProfile", &params).expect_err("refused before the drop").to_string();
+        assert!(err.contains("Smart Object `Patch 1`"), "{params}: {err}");
+    }
+
+    // Rasterized first: the object is pixels, and they go through the link.
+    let r = s.execute("edit.convertToProfile", json!({"profile": path, "rasterizePlaced": true})).unwrap();
+    assert_eq!(r["effect"].as_str(), Some("deviceLink"), "{r}");
+    assert!(matches!(layer(&s, "Patch 1").content, LayerContent::Raster(_)));
+    assert_eq!(levels(&s, "Patch 1", 5), [30, 30, 200]);
+
+    // Flattened first: one Background, through the link.
+    let mut s = patches_with_smart_object();
+    s.execute("edit.convertToProfile", json!({"profile": path, "flatten": true})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 1);
+    assert_eq!(levels(&s, "Background", 5), [30, 30, 200]);
     let _ = std::fs::remove_dir_all(dir);
 }

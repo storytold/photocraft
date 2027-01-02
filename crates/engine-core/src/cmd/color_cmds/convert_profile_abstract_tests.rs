@@ -4,7 +4,9 @@
 //! describes the measured one: Lab to Lab, it keeps L and halves a and b (ICC v2.1, one 16-bit
 //! table with two grid points per input and straight curves, so it is exact between its corners).
 
-use super::convert_profile_device_link_tests::{PATCHES, State, doc, fill_levels, icc, identity, layers, levels, near, patches, profile_file, state};
+use super::convert_profile_device_link_tests::{
+    PATCHES, State, doc, fill_levels, icc, identity, layers, levels, near, patches, patches_with_smart_object, profile_file, state,
+};
 use super::convert_profile_multichannel_tests::lut16;
 use super::*;
 
@@ -40,6 +42,8 @@ fn an_abstract_profile_applies_its_effect_and_keeps_the_document() {
         (Some(true), Some("Rgb"), Some("abstract"), Some(HALVE)),
         "{r}"
     );
+    // Black Point Compensation is on by default but this route does not apply it: the reply says so.
+    assert_eq!(r["bpc"].as_bool(), Some(false), "{r}");
     let d = doc(&s);
     assert_eq!((d.mode, d.depth), (ColorMode::Rgb, SampleType::U8), "not a Lab document");
     assert_eq!(d.icc_profile, tag, "the document keeps its own profile, byte for byte");
@@ -262,4 +266,109 @@ fn junk_abstract_profiles_are_errors_not_panics() {
         }
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// As for a device link: an abstract profile is refused while a Smart Object would lose its effect
+/// on the next render, and runs once Rasterize Smart Objects turns the object into pixels.
+#[test]
+fn an_abstract_profile_is_refused_while_a_smart_object_would_lose_it() {
+    let (dir, path) = profile_file("abstract-smart", &halving_profile());
+    let mut s = patches_with_smart_object();
+    let before = state(&s);
+    let err = s.execute("edit.convertToProfile", json!({"profile": path})).expect_err("refused").to_string();
+    assert!(err.contains("abstract profile `") && err.contains("Smart Object `Patch 1`"), "{err}");
+    assert_eq!(state(&s), before, "nothing changes, no history state");
+    s.execute("edit.convertToProfile", json!({"profile": path, "rasterizePlaced": true})).unwrap();
+    assert!(near(&levels(&s, "Patch 1", 5), &MEASURED[0]), "{:?}", levels(&s, "Patch 1", 5));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A table in the perceptual slot only, or in the saturation slot only, is still the profile's
+/// table when another intent asks for it, as the doc comment of `lut_for` says.
+#[test]
+fn an_intent_without_its_own_table_uses_the_first_one_there_is() {
+    for (slot, intent) in [(b"A2B1", "perceptual"), (b"A2B2", "relative"), (b"A2B2", "perceptual")] {
+        let mut bytes = halving_profile();
+        // The tag directory comes before the tag data, so the first match is the directory entry.
+        let at = bytes.windows(4).position(|w| w == b"A2B0").expect("table tag");
+        bytes[at..at + 4].copy_from_slice(slot);
+        let (dir, path) = profile_file("abstract-slot", &bytes);
+        let mut s = patches(8);
+        s.execute("edit.convertToProfile", json!({"profile": path, "intent": intent})).unwrap();
+        for (got, measured) in patch_levels(&s).iter().zip(MEASURED) {
+            assert!(near(got, &measured), "{} with {intent}: {got:?}, measured {measured:?}", String::from_utf8_lossy(slot));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// An embedded profile that cannot be read would be replaced by the ordinary conversion. The
+/// abstract route cannot replace it (the document keeps its profile), so it refuses.
+#[test]
+fn a_document_whose_own_profile_is_unreadable_is_refused_unchanged() {
+    let (dir, path) = profile_file("abstract-broken-tag", &halving_profile());
+    let mut s = patches(8);
+    s.edit("break the tag", |doc, _| {
+        doc.icc_profile = Some(Arc::new(b"not an icc profile".to_vec()));
+        Ok(())
+    })
+    .unwrap();
+    let before = state(&s);
+    let err = s.execute("edit.convertToProfile", json!({"profile": path})).expect_err("refused").to_string();
+    assert!(err.contains("abstract profile `") && err.contains("own profile cannot be read"), "{err}");
+    assert_eq!(state(&s), before, "unchanged");
+    assert!(crate::color_cmds::admit_profile_command(&s, "edit.convertToProfile", &json!({"profile": path})).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A flat colour that the effect moves to between two levels: without Use Dither every pixel gets
+/// the same level; with it, the rounding error is spread, so the levels differ from pixel to pixel
+/// and average to the exact value. Colours are tried until one lands between levels.
+#[test]
+fn use_dither_spreads_a_value_between_two_levels() {
+    let (dir, path) = profile_file("abstract-dither", &halving_profile());
+    let row = |s: &Session, name: &str| -> Vec<Vec<i32>> { (0..32).map(|x| levels(s, name, x)).collect() };
+    let mut varied = false;
+    for colour in ["#ff8000", "#3c78d2", "#c81e1e", "#50b478", "#a03c8c", "#e6d21e"] {
+        let mut plain: Option<Vec<i32>> = None;
+        for dither in [false, true] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 32, "height": 32, "background": colour})).unwrap();
+            s.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
+            s.execute("edit.convertToProfile", json!({"profile": path, "dither": dither})).unwrap();
+            let name = doc(&s).layers[0].name.clone();
+            let pixels = row(&s, &name);
+            if dither {
+                varied |= pixels.iter().any(|p| p != &pixels[0]);
+                assert!(near(&pixels[0], plain.as_ref().unwrap()), "{colour}: within a level of the plain result");
+            } else {
+                assert!(pixels.iter().all(|p| p == &pixels[0]), "{colour}: flat without dither");
+                plain = Some(pixels[0].clone());
+            }
+        }
+    }
+    assert!(varied, "Use Dither changed no pixel of any colour: the dithered route was not taken");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A document profile that can go to Lab but not back (an input-only profile, with no BToA table)
+/// is refused while the selection is still floating, not after it was committed.
+#[test]
+fn a_document_profile_without_a_way_back_is_refused_before_anything_changes() {
+    let (dir, path) = profile_file("abstract-one-way", &halving_profile());
+    let mut s = patches(8);
+    let input_only = icc(b"scnr", b"RGB ", b"XYZ ", "Input only", Some(&identity(3)));
+    s.edit("input-only profile", |doc, _| {
+        doc.icc_profile = Some(Arc::new(input_only));
+        Ok(())
+    })
+    .unwrap();
+    assert!(embedded_profile(doc(&s)).is_some(), "the profile itself is readable");
+    let before = state(&s);
+    for params in [json!({"profile": path}), json!({"profile": path, "flatten": true})] {
+        s.execute("edit.convertToProfile", params.clone()).expect_err("no way back from Lab");
+        assert!(crate::color_cmds::admit_profile_command(&s, "edit.convertToProfile", &params).is_err(), "refused at admission too");
+        assert_eq!(state(&s), before, "unchanged");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

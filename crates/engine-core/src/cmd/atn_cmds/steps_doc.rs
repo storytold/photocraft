@@ -947,6 +947,12 @@ pub(super) fn profile_from(d: &Descriptor, id: &str) -> Mapped {
     step(id, p)
 }
 
+/// Whether two spellings of a path (`dir/./a.icc`, a symlink) name one file; a path that cannot
+/// be resolved only equals its own spelling.
+fn same_file(a: &str, b: &str) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Export the supported profile and canonical rendering-intent identifier.
 /// Export effective native flags explicitly, with the `sdwM` value recorded for RGB targets.
 pub(super) fn profile_to(id: &str, p: &Value) -> Option<Descriptor> {
@@ -956,7 +962,7 @@ pub(super) fn profile_to(id: &str, p: &Value) -> Option<Descriptor> {
     // its description with one listed before it, would replay as another profile or not at all.
     let link = match lookup_back(PROFILES, profile) {
         None if id == "edit.convertToProfile" => crate::installed_profiles::device_link_description(std::path::Path::new(profile))
-            .filter(|description| crate::installed_profiles::device_link_named(description).as_deref() == Some(profile)),
+            .filter(|description| crate::installed_profiles::device_link_named(description).is_some_and(|found| same_file(&found, profile))),
         _ => None,
     };
     let name = lookup_back(PROFILES, profile).or(link.as_deref())?;
