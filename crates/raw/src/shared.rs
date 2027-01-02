@@ -462,8 +462,31 @@ mod tests {
         image.opcodes.list2 = vec![poly.clone(); MAX_CORRECTIONS];
         assert_eq!(adapt(image.clone()).polynomials.len(), MAX_CORRECTIONS);
         assert!(warnings(&image).is_empty(), "{:?}", warnings(&image));
-        image.opcodes.list2 = vec![poly; MAX_CORRECTIONS + 1];
+        image.opcodes.list2 = vec![poly.clone(); MAX_CORRECTIONS + 1];
         assert_eq!(adapt(image.clone()).polynomials.len(), MAX_CORRECTIONS);
         assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
+
+        // GainMaps are counted on their own: polynomials do not use up their allowance.
+        let gain = craft_raw::Opcode::GainMap {
+            area: Default::default(),
+            points_v: 1,
+            points_h: 1,
+            spacing: [1.0, 1.0],
+            origin: [0.0, 0.0],
+            map_planes: 1,
+            gains: vec![1.0],
+        };
+        image.opcodes.list1 = vec![gain.clone(); MAX_CORRECTIONS / 2];
+        image.opcodes.list2 = vec![poly; MAX_CORRECTIONS];
+        image.opcodes.list3 = vec![gain.clone(); MAX_CORRECTIONS / 2];
+        let sensor = adapt(image.clone());
+        assert_eq!(sensor.gain_maps.len(), MAX_CORRECTIONS);
+        assert_eq!(sensor.polynomials.len(), MAX_CORRECTIONS);
+        assert!(sensor.warnings.iter().all(|w| !w.contains("not applied")), "{:?}", sensor.warnings);
+        image.opcodes.list3.push(gain);
+        let sensor = adapt(image);
+        assert_eq!(sensor.gain_maps.len(), MAX_CORRECTIONS);
+        assert_eq!(sensor.polynomials.len(), MAX_CORRECTIONS);
+        assert!(sensor.warnings.iter().any(|w| w.contains("not applied")));
     }
 }
