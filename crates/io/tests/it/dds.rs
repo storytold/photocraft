@@ -67,6 +67,36 @@ fn alpha_as_channel_on_an_opaque_texture_makes_no_channel() {
     assert!(r.document.channels.is_empty(), "an all-opaque alpha holds no data to keep");
 }
 
+/// A car-skin-style BC3 texture whose alpha is zero everywhere: the default open keeps that
+/// transparency, while the channel answer shows the colour opaque and keeps the alpha as data
+/// instead of losing the texture to an apparently blank canvas (#15460).
+#[test]
+fn a_zero_alpha_texture_can_open_with_its_colors_opaque_and_alpha_as_data() {
+    let img = photocraft_codecs::Image::from_u8(4, 4, photocraft_codecs::ChannelLayout::Rgba, [180, 40, 20, 0].repeat(16)).unwrap();
+    let b = photocraft_codecs::encode(
+        &img,
+        photocraft_codecs::Format::Dds,
+        &photocraft_codecs::EncodeOptions {
+            dds: photocraft_codecs::DdsOptions { compression: DdsCompression::Bc3, ..Default::default() },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let r = import("t.dds", &b).unwrap();
+    let px = r.document.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 4, 4));
+    assert!(px.chunks(4).all(|p| p[3] == 0.0), "the default keeps the zero alpha as transparency");
+
+    let opts = ImportOptions { dds: DdsImport { alpha_as_channel: true, ..Default::default() }, ..Default::default() };
+    let r = import_with_options("t.dds", &b, &opts).unwrap();
+    let px = r.document.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 4, 4));
+    assert!(px.chunks(4).all(|p| p[3] == 1.0), "the channel answer makes the colour opaque");
+    assert!(px.chunks(4).all(|p| p[0] > p[1] && p[0] > p[2]), "the colour is still there: {px:?}");
+    let [channel] = &r.document.channels[..] else { panic!("the zero alpha becomes Alpha 1") };
+    let alpha = channel.surface.read_region(photocraft_geom::Rect::new(0, 0, 4, 4));
+    assert!(alpha.iter().all(|&a| a == 0.0), "the zero alpha is preserved as editable data");
+}
+
 #[test]
 fn alpha_as_channel_with_mips_moves_only_the_top_levels_alpha() {
     let opts = ImportOptions { dds: DdsImport { alpha_as_channel: true, mips_as_layers: true, ..Default::default() }, ..Default::default() };
