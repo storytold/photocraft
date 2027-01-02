@@ -71,8 +71,10 @@ fn a_refused_ink_count_leaves_a_moved_floating_selection_floating() {
     for bad in [inks(5), json!([])] {
         let mut s = grayscale();
         s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
+        // An empty layer's pixels cannot float (#27188); its mask can.
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-        s.execute("select.float", json!({"dx": 3})).unwrap();
+        s.execute("select.float", json!({"dx": 3, "target": "mask"})).unwrap();
         let before = state(&s);
         let float = crate::float_cmds::floating(s.active().unwrap()).expect("the moved piece floats").clone();
         assert!(s.execute("image.mode.duotone", json!({"type": "duotone", "inks": bad.clone()})).is_err(), "{bad}");

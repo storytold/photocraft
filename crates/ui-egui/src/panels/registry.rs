@@ -18,6 +18,7 @@ use egui::{Rect, pos2, vec2};
 use std::sync::Arc;
 
 use super::PhotocraftApp;
+use super::libraries_panel::PANEL as LIBRARIES;
 use super::plugins_panel::PANEL as PLUGINS;
 use crate::app::framework::{SourceStates, StatesOf, derived_states, no_states};
 use crate::tools::analysis::NOTES;
@@ -161,6 +162,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel)
     },
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
+    // It scrolls itself, over its footer.
+    PanelEntry {
+        rows: super::libraries_panel::panel_rows,
+        states: super::libraries_panel::source_states,
+        run: super::libraries_panel::run_fired,
+        ..panel(LIBRARIES, || tl!("Libraries").to_string(), super::libraries_panel::ICON, LEAST, super::libraries_panel::body)
+    },
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
         rows: crate::type_tool::character_menu_ui::panel_rows,
@@ -178,6 +186,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: crate::type_tool::paragraph_menu_ui::panel_rows,
         states: crate::type_tool::paragraph_menu_ui::source_states,
+        run: crate::type_tool::paragraph_menu_ui::run_fired,
         closing_rows_only: true,
         ..panel(
             "paragraph",
@@ -225,7 +234,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::comps_ui::run_fired,
         ..panel("layerComps", || tl!("Layer Comps").to_string(), "copy", LEAST, super::comps_ui::panel)
     },
-    panel(NOTES, || tl!("Notes").to_string(), "square_plus", LEAST, |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
+    panel(NOTES, || tl!("Notes").to_string(), "note", LEAST, crate::tools::analysis::notes_panel::body),
     PanelEntry {
         heights: Some(LAYERS_HEIGHTS),
         rows: super::layers_panel_ui::panel_rows,
@@ -291,16 +300,54 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         )
     },
     // Glyphs and Measurement Log hold collections that scroll themselves.
-    floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body),
+    PanelEntry {
+        rows: super::type_panels_ui::glyphs::panel_rows,
+        states: super::type_panels_ui::glyphs::source_states,
+        run: super::type_panels_ui::glyphs::run_fired,
+        closing_rows_only: true,
+        ..floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body)
+    },
     // The Timeline docks below the canvas; it lays out its own tracks.
-    panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body),
+    PanelEntry {
+        rows: |_| vec![PanelRow::Command(CommandRef::from(TimelineCommand::EnableShortcutKeys))],
+        states: timeline_source_states,
+        run: timeline_run,
+        ..panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body)
+    },
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
     floating("gradientEditor", || tl!("Gradient Editor").to_string(), "blend", [520.0, 440.0], |app, ui| scrolled(app, ui, crate::gradient_ui::editor::show)),
     // Window › Agent docks at the foot of the expanded column (`full_layout`); it lays out and scrolls its own
     // conversation.
     panel(crate::agent_panel::PANEL, || tl!("Agent").to_string(), "robot", 160.0, crate::agent_panel::body),
-    floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
+    PanelEntry {
+        rows: crate::tools::analysis::log_panel::panel_rows,
+        states: crate::tools::analysis::log_panel::source_states,
+        run: crate::tools::analysis::log_panel::run_fired,
+        ..floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body)
+    },
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[command(prefix = "timelinePanel")]
+enum TimelineCommand {
+    #[command(label = "Enable Timeline Shortcut Keys")]
+    EnableShortcutKeys,
+}
+
+fn timeline_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let on = super::timeline_ui::shortcut_keys(app);
+    derived_states(app, name, &on, || vec![(CommandRef::from(TimelineCommand::EnableShortcutKeys), CommandState::new().enabled(true).checked(on))])
+}
+
+fn timeline_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if TimelineCommand::from_ref(command) != Some(TimelineCommand::EnableShortcutKeys) {
+        return false;
+    }
+    let next = !super::timeline_ui::shortcut_keys(app);
+    super::timeline_ui::set_shortcut_keys(app, ctx, next);
+    ctx.request_repaint();
+    true
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "info")]
@@ -399,7 +446,10 @@ pub(crate) fn permissions(panel: &str) -> Permissions {
     match panel {
         CANVAS => Permissions::PROTECTED.accepts_splits(true),
         TOOLBAR => Permissions::ALL.collapses(false).shares_column(false).docks_outside_columns(false),
-        _ => Permissions::ALL,
+        // Dropped at the left or right edge of the documents, a panel gets a dock column with a collapse bar, unless a
+        // split stands between the documents and the dock (one saved by an earlier version, or made by a `left` or
+        // `right` zone beside the documents).
+        _ => Permissions::ALL.side_edge_columns(true),
     }
 }
 
@@ -465,8 +515,11 @@ const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 /// The panels of the History group that start closed, in every built-in workspace, and are not among [`LEGACY_GROUPS`].
 pub(super) const STARTS_CLOSED: [&str; 2] = [PLUGINS, NOTES];
 
-/// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group without joining the
-/// legacy visibility settings.
+/// The panels that share a group with [`LEGACY_GROUPS`] and have no index there.
+pub(super) const UNINDEXED: [&str; 3] = [PLUGINS, NOTES, LIBRARIES];
+
+/// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group, and Libraries (the last
+/// tab) the Properties group, without joining the legacy visibility settings.
 fn workspace_group(key: &str) -> Group<String> {
     let panels: &[&str] = match key {
         // Brush Settings is the first tab (#27467); `LEGACY_GROUPS` keeps the order the `dockTabs` indices count in.
@@ -477,6 +530,9 @@ fn workspace_group(key: &str) -> Group<String> {
     if key == "history" {
         panels.insert(panels.len().min(2), PLUGINS.to_owned());
         panels.push(NOTES.to_owned());
+    }
+    if key == "properties" {
+        panels.push(LIBRARIES.to_owned());
     }
     Group::new(panels, 0)
 }
@@ -536,6 +592,10 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
     shown.extend(
         LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()).filter(|panel| *panel != "brushSettings"),
     );
+    // The third tab beside Properties; in which other workspaces it opens is not measured (#31323).
+    if name == DEFAULT_PRESET {
+        shown.push(LIBRARIES);
+    }
     if name == "Motion" {
         shown.push("timeline");
     }

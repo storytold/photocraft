@@ -23,7 +23,8 @@ pub(crate) fn alt_flipped(tool: Tool, alt: bool) -> Tool {
 
 /// Fits the params `p` of a stroke of `tool` that ⌥ swapped from the other tool (`alt_flipped`).
 /// Dodge and Burn are marked, so the engine tones them as the reference does with Protect Tones off
-/// (#12676); with Protect Tones on the result stays the other tool's own. Blur and Sharpen take the
+/// (#12676); with Protect Tones on the result stays the other tool's own. They keep the options of
+/// the tool in hand, not those of the tool it swaps to (#33244). Blur and Sharpen take the
 /// Strength of the tool that was pressed, the one the options bar shows (#33405).
 pub(crate) fn alt_swap(app: &PhotocraftApp, tool: Tool, alt: bool, p: &mut Value) {
     if !alt {
@@ -31,7 +32,13 @@ pub(crate) fn alt_swap(app: &PhotocraftApp, tool: Tool, alt: bool, p: &mut Value
     }
     let o = &app.ui.tool_options;
     match tool {
-        Tool::Dodge | Tool::Burn => p["altSwap"] = json!(true),
+        Tool::Dodge | Tool::Burn => {
+            let own = o.tone(alt_flipped(tool, alt));
+            p["range"] = json!(own.range);
+            p["exposure"] = json!(own.exposure);
+            p["protectTones"] = json!(own.protect_tones);
+            p["altSwap"] = json!(true);
+        }
         Tool::Sharpen => p["strength"] = json!(o.strength),
         Tool::Blur => p["strength"] = json!(o.sharpen_strength),
         _ => {}
@@ -73,7 +80,7 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
     let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
-    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": app.ui.view.pattern_preview});
+    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": crate::view_cmds::pattern_preview_on(app)});
     if stroke_tool == Tool::Healing {
         p["ignoreAdjustments"] = json!(o.healing_ignore_adjustments);
     }
@@ -198,10 +205,10 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
             "paint.smudge",
             json!({"strength": o.smudge_strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
         ),
-        Tool::Dodge | Tool::Burn => (
-            if tool == Tool::Dodge { "paint.dodge" } else { "paint.burn" },
-            json!({"range": o.tone_range, "exposure": o.exposure, "protectTones": o.protect_tones}),
-        ),
+        Tool::Dodge | Tool::Burn => {
+            let t = o.tone(tool);
+            (if tool == Tool::Dodge { "paint.dodge" } else { "paint.burn" }, json!({"range": t.range, "exposure": t.exposure, "protectTones": t.protect_tones}))
+        }
         // Flow as the bar's field stores it (#12976), so a restored fraction paints what the bar shows.
         Tool::Sponge => ("paint.sponge", json!({"mode": o.sponge_mode, "flow": crate::eraser_ui::stored_tolerance(o.sponge_flow), "vibrance": o.vibrance})),
         _ => return None,
@@ -322,6 +329,14 @@ pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -
     } else {
         json!(points)
     }
+}
+
+/// Whether the `cmd` stroke with params `p` (its `target` set) sends its points as
+/// [`crate::stylus::Stylus::stroke_points`] writes them, times and pressure-presence marker
+/// included: only a timed Erase to History does (#18659). Another History Brush stroke sends
+/// `[x, y, pressure]`, which reads as supplied pressure. Its live preview follows the same choice.
+pub(crate) fn sends_timed_points(app: &PhotocraftApp, p: &Value, cmd: &str) -> bool {
+    p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, p, cmd)
 }
 
 /// Finish a stroke with a retouching tool. Returns false if `tool` isn't one.
@@ -489,11 +504,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     if let (Some(p), Some(Value::Object(extra))) = (p.as_object_mut(), art_history_extra) {
         p.extend(extra);
     }
-    p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
-        json!(app.stylus.stroke_points(points))
-    } else {
-        pts
-    };
+    p["points"] = if sends_timed_points(app, &p, cmd) { json!(app.stylus.stroke_points(points)) } else { pts };
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
     let mask = crate::brush_refusal::mask_target(&p["target"]);
@@ -762,6 +773,13 @@ fn art_history_points(app: &PhotocraftApp, points: &[[f64; 3]], o: &crate::state
 /// painted into: its fill always goes to a new layer above it (#12555).
 fn remove_params(o: &crate::state::ToolOptions, composite: bool, smart_object: bool) -> Value {
     json!({"sampleAllLayers": o.sample_all.remove, "newLayer": (o.remove_new_layer || smart_object) && composite})
+}
+
+/// The `paint.remove` params a press with the Remove tool leads to (without the strokes).
+pub(crate) fn remove_press_params(app: &PhotocraftApp) -> Value {
+    let mut params = remove_params(&app.ui.tool_options, crate::canvas::paint_target(app).as_str() == Some("pixels"), remove_on_smart_object(app));
+    params["target"] = remove_paint_target(app);
+    params
 }
 
 /// What a Remove stroke fills: the paint target, except that a pixel layer's selected mask stays as it is and the

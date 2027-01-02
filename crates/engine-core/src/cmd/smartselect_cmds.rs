@@ -20,7 +20,30 @@ use crate::{EngineError, Result, Session};
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+
+/// The workspace can make its own selection, but it always needs a supported document mode.
+pub fn select_mask_document(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    let d = s.active().ok_or_else(|| "no document open".to_string())?;
+    if matches!(d.doc.mode, ColorMode::Bitmap | ColorMode::Indexed) {
+        return Err("Select and Mask is unavailable in Bitmap and Indexed Color documents".into());
+    }
+    Ok(())
+}
+
+/// The enabled check of `select.focusArea`: a document that is not in Bitmap or Indexed Color mode (#27013). The
+/// reference application greys the command in both; Duotone and Multichannel are not measured and stay enabled.
+fn has_focus_area_mode(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    has_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
 fn has_selection_or_mask(s: &Session) -> std::result::Result<(), String> {
+    select_mask_document(s)?;
     let d = s.active().ok_or_else(|| "no document open".to_string())?;
     if d.doc.selection.is_some() {
         return Ok(());
@@ -259,6 +282,11 @@ pub fn quick_mode_refusal(mode: photocraft_color::ColorMode) -> Option<&'static 
     }
 }
 
+/// The brush diameter `select.quick` paints with for the params `p`.
+pub(crate) fn quick_size(p: &Value) -> f32 {
+    f(p, "size", 30.0).clamp(1.0, 5000.0)
+}
+
 /// Expands a selection around sampled points using image gradients, optionally enhancing edges.
 fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(why) = s.active().and_then(|d| quick_mode_refusal(d.doc.mode)) {
@@ -268,7 +296,7 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if pts.is_empty() {
         return Err(bad("select.quick", "needs at least one point"));
     }
-    let size = f(p, "size", 30.0).clamp(1.0, 5000.0);
+    let size = quick_size(p);
     let m = match p.get("mode").and_then(Value::as_str).unwrap_or("add") {
         "subtract" => SelectionMode::Subtract,
         "replace" | "new" => SelectionMode::Replace,
@@ -1252,6 +1280,7 @@ fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, noise) = (f(p, "range", 0.5).clamp(0.0, 1.0), f(p, "noise", 0.0).clamp(0.0, 1.0));
+    let soften_edge = b(p, "softenEdge", false);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let selected = d.doc.selection.is_some();
     let empty = || d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());
@@ -1264,7 +1293,7 @@ fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit("Focus Area", |_, _| Ok(()))?;
         return Ok(json!({ "selected": false, "changed": false }));
     }
-    let region = with_sampler(s, all_layers, |smp, doc| focus::focus_area(smp, doc.bounds(), range, noise))?;
+    let region = with_sampler(s, all_layers, |smp, doc| focus::focus_area(smp, doc.bounds(), range, noise, soften_edge))?;
     apply(s, "Focus Area", region.as_ref(), mode(p, "replace"))
 }
 
@@ -1485,8 +1514,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.focusArea",
             "Focus Area…",
             ["Select"],
-            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
-            has_doc,
+            r##"{"range":0..1=0.5,"noise":0..1=0,"softenEdge":bool=false,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged; softenEdge: adds a narrow soft band along the edge instead of a hard binary cut)"##,
+            has_focus_area_mode,
             focus_area
         ),
     ]
@@ -1494,6 +1523,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod focus_area_active_layer_tests;
+#[cfg(test)]
+mod focus_area_edge_tests;
+#[cfg(test)]
+mod focus_area_modes_tests;
 #[cfg(test)]
 mod object_hard_edge_tests;
 #[cfg(test)]
@@ -1521,6 +1554,9 @@ mod quick_add_full_tests;
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
+#[cfg(test)]
+#[path = "select_mask_modes_tests.rs"]
+mod select_mask_modes_tests;
 #[cfg(test)]
 #[path = "select_subject_background_bounds_tests.rs"]
 mod select_subject_background_bounds_tests;

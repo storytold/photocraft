@@ -21,6 +21,8 @@ mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
 #[cfg(test)]
+mod contract_off_canvas_tests;
+#[cfg(test)]
 mod wand_bitmap_refusal_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
@@ -478,6 +480,12 @@ pub struct ColorRangeSamples {
     plus_at: Vec<(f32, f32)>,
 }
 
+/// Whether a Lab bound of Color Range has at most two decimals, as an action writes the steps of the 8-bit Lab grid. One with
+/// more lies between two steps ([`ColorRangeSamples::recorded_box`]).
+fn names_grid_steps(bound: &[f64; 3]) -> bool {
+    bound.iter().all(|v| (v * 100.0 - (v * 100.0).round()).abs() < 1e-8)
+}
+
 impl ColorRangeSamples {
     /// Prepare the query without allocating a full-resolution composite. Point samples use
     /// exactly the same compositor/profile as the final selection.
@@ -520,6 +528,73 @@ impl ColorRangeSamples {
             Ok(samples)
         };
         Self::with_samples(s, p, area, &sample("points")?, &sample("subtractPoints")?)
+    }
+
+    /// The samples' box as an action keeps it (#26964). In an 8-bit document it is Lab colours with two decimals, which name the
+    /// same colours of its Lab grid. Elsewhere the box is not rounded: pixels there are compared with its exact edges, and
+    /// replay takes a box outside an 8-bit document as it is. A subtracted
+    /// sample can leave the box between two steps of the grid, however close to one: that box is kept as it is, and
+    /// [`names_grid_steps`] tells. A bound of it that happens to have two decimals, such as L 88, gets more in a place the
+    /// command does not read, and it is a bound that stayed on a step, so that the selection does not change.
+    pub(crate) fn recorded_box(&self) -> [[f64; 3]; 2] {
+        let steps = [self.range.lo, self.range.hi];
+        // Samples are steps of the grid exactly, so any other value is an edge that a subtracted one moved.
+        let on_grid = steps.iter().all(|c| sel::quantize_lab8(*c) == *c);
+        if self.grid && !on_grid {
+            let [mut lo, mut hi] = steps.map(|c| c.map(f64::from));
+            if names_grid_steps(&lo) && names_grid_steps(&hi) {
+                // Less than what separates two values of the command's precision. A bound that is a step of the grid moves
+                // outwards: no pixel lies between it and its new place, whatever the fuzziness. The edge a subtracted click
+                // moved must stay where it is, as a fuzziness of 1e-9 weighs its distance to black.
+                let more = |v: f64| (v.abs() * f64::from(f32::EPSILON) / 8.0).max(1e-9);
+                let snapped = steps.map(sel::quantize_lab8);
+                let on_step = |end: usize| (0..3).find(|i| snapped[end][*i] == steps[end][*i]);
+                if let Some(i) = on_step(0) {
+                    lo[i] -= more(lo[i]);
+                } else if let Some(i) = on_step(1) {
+                    hi[i] += more(hi[i]);
+                } else {
+                    // Every bound was moved: the lightness edges go away from their nearest step, which keeps one just above
+                    // zero above zero.
+                    let away = |v: f64| {
+                        let step = (v * 100.0).round() / 100.0;
+                        v + if v < step { -more(v) } else { more(v) }
+                    };
+                    lo[0] = away(lo[0]);
+                    hi[0] = away(hi[0]);
+                }
+            }
+            return [lo, hi];
+        }
+        // Outside 8-bit documents the box is compared as it is, so it is kept as it is: its shortest decimals name the same
+        // single-precision value again. In an 8-bit document the samples are steps of the grid, and two decimals name them.
+        let kept = |v: f32| if self.grid { (f64::from(v) * 100.0).round() / 100.0 } else { v.to_string().parse().unwrap_or_else(|_| f64::from(v)) };
+        [self.range.lo.map(kept), self.range.hi.map(kept)]
+    }
+
+    /// The box `labMinimum` and `labMaximum` give, named as for Replace Color (#26964), and whether it names steps of the 8-bit
+    /// Lab grid.
+    fn lab_box(p: &Value) -> Result<Option<(sel::LabRange, bool)>> {
+        let bad = |msg: &str| EngineError::BadParams { cmd: "select.colorRange".into(), msg: msg.into() };
+        if p.get("labMinimum").is_none() && p.get("labMaximum").is_none() {
+            return Ok(None);
+        }
+        let samples = ["color", "colors", "points", "subtractPoints", "order"].iter().any(|key| p.get(*key).is_some());
+        if samples || p.get("localized").is_some_and(|v| *v != Value::Bool(false)) {
+            return Err(bad("a Lab box takes no `color`, `colors`, `points`, `subtractPoints`, `order` or `localized`"));
+        }
+        let bound = |key: &str| {
+            let lab: Option<Vec<f64>> = p.get(key)?.as_array()?.iter().map(|v| v.as_f64().filter(|v| (*v as f32).is_finite())).collect();
+            <[f64; 3]>::try_from(lab?).ok()
+        };
+        let (Some(lo), Some(hi)) = (bound("labMinimum"), bound("labMaximum")) else {
+            return Err(bad("a Lab box needs both `labMinimum` and `labMaximum`, each [L, a, b]"));
+        };
+        if lo.iter().zip(hi).any(|(lo, hi)| *lo > hi) {
+            return Err(bad("`labMinimum` must not exceed `labMaximum`"));
+        }
+        let grid_steps = names_grid_steps(&lo) && names_grid_steps(&hi);
+        Ok(Some((sel::LabRange { lo: lo.map(|v| v as f32), hi: hi.map(|v| v as f32) }, grid_steps)))
     }
 
     fn with_samples(s: &Session, p: &Value, area: Rect, plus: &[sel::RangeSample], minus: &[sel::RangeSample]) -> Result<Self> {
@@ -594,7 +669,12 @@ impl ColorRangeSamples {
                 range = Some(range.unwrap_or_else(foreground).subtract(&colour_to_lab(&to_lab, x.color), fuzz(40.0)));
             }
         }
-        let range = range.unwrap_or_else(foreground);
+        let range = match Self::lab_box(p)? {
+            // A lower edge halfway between two steps of the 8-bit grid, such as L 30, takes the lower one (measured).
+            Some((given, true)) if grid => sel::LabRange { lo: sel::quantize_lab8(given.lo.map(|v| v - 1e-3)), hi: sel::quantize_lab8(given.hi) },
+            Some((given, _)) => given,
+            None => range.unwrap_or_else(foreground),
+        };
         Ok(Self { to_lab, range, grid, fuzziness: fuzz(40.0), localized, plus_at })
     }
 
@@ -650,6 +730,9 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
     // Photoshop's Detect Faces needs a face detector, which there is none of yet (#4455).
     if b(p, "detectFaces", false) {
         return Err(bad("detectFaces: face detection isn't available yet; select without it".into()));
+    }
+    if preset != "sampledColors" && (p.get("labMinimum").is_some() || p.get("labMaximum").is_some()) {
+        return Err(bad(format!("a Lab box is for `sampledColors`, not `{preset}`")));
     }
     let area = color_range_area(&s.active().ok_or(EngineError::NoDocument)?.doc, selection_mode);
     let (area, mut mask) = match preset {
@@ -707,7 +790,7 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
             // warning shows them: judged on the composite, in the space the canvas shows it in
             // (#14224), so the selection marks the same pixels the warning marks.
             let d = s.active().ok_or(EngineError::NoDocument)?;
-            let pv = s.color().proof(d.doc.id);
+            let pv = crate::color_cmds::session_proof(s, d.doc.id);
             let (m, _) = s.color().gamut_mask(&d.doc, &pv.setup, pv.gamut_threshold)?;
             (d.doc.bounds(), m.iter().map(|v| f32::from(*v) / 255.0).collect())
         }
@@ -754,10 +837,28 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     }
     // Feather's reach comes from its kernel. The other operations reach at most ceil(r).
     let reach = if op == "feather" { sel::feather_reach(r) } else { r.ceil() as usize };
-    // Keep both mask conversion and tiled replacement within the affected region. The
-    // zero halo makes internal window edges inert; nonzero edges can only be canvas edges,
-    // so the existing Apply effect at canvas bounds padding still has the same meaning.
-    let area = modify_window::area(doc, reach as f32);
+    // A crossing outline can extend far beyond the canvas. Check the window itself
+    // before allocating its mask, as well as the padded size below.
+    let area = match (op, at_bounds) {
+        ("feather", true) => modify_window::feather_area(doc, reach),
+        ("contract", true) => modify_window::contract_area(doc, reach as f32),
+        _ => modify_window::area(doc, reach as f32),
+    };
+    if area.size().area() > MAX_MODIFY_PIXELS as u64 {
+        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
+    }
+    // An enlarged window can be many canvases. Before reading it, budget the input,
+    // the padded copy and two more padded-size buffers for morphology or cropping (#10024).
+    if area.intersect(&canvas) != area {
+        let margin = (reach as u64).saturating_add(2).saturating_mul(2);
+        let side = |n: u32| u64::from(n).saturating_add(margin);
+        let padded_pixels = side(area.width()).saturating_mul(side(area.height()));
+        // Packing a multichannel input down to coverage retains the original allocation.
+        let channels = doc.selection.as_ref().map_or(1, Surface::channels) as u64;
+        let input_samples = area.size().area().saturating_mul(channels);
+        let peak_bytes = padded_pixels.saturating_mul(3).saturating_add(input_samples).saturating_mul(size_of::<f32>() as u64);
+        crate::memory_gate::ensure(&format!("{op} the selection"), peak_bytes)?;
+    }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the
@@ -780,10 +881,13 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "smooth" => sel::smooth(&padded, pw, ph, r),
         _ => sel::feather(&padded, pw, ph, r),
     };
-    let out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
+    let mut out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
+    if op == "feather" && at_bounds {
+        modify_window::preserve_short_kernel(doc, area, reach, r, &mut out);
+    }
     let label = match op {
         "expand" => "Expand Selection",
-        "contract" => "Contract Selection",
+        "contract" => "Contract",
         // The reference names the step "Border"; "Border Selection" is the dialog title only (#26943).
         "border" => "Border",
         "smooth" => "Smooth",
@@ -866,6 +970,8 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
     let (_, m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
     let matcher =
         sel::ColorMatcher::new(px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q)), tol).map_err(|message| EngineError::Other(message.into()))?;
+    // Similar at the highest tolerance was not measured.
+    let matcher = if contiguous { matcher.apart_from_transparent() } else { matcher };
     if matcher.is_empty() {
         return Err(EngineError::Other("selection is empty".into()));
     }
@@ -1150,7 +1256,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.colorRange",
             "Color Range…",
             ["Select"],
-            r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
+            r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]? (both, in place of colours and points: the box around the sampled colours, as an action keeps it; in 8-bit documents up to two decimals name the nearest step of the Lab grid),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
             has_color_range_mode,
             color_range
         ),
@@ -1211,7 +1317,11 @@ mod polygon_lasso_off_canvas_selection_tests;
 #[cfg(test)]
 mod border_history_name_tests;
 #[cfg(test)]
+mod contract_history_name_tests;
+#[cfg(test)]
 mod feather_history_name_tests;
+#[cfg(test)]
+mod feather_off_canvas_tests;
 
 #[cfg(test)]
 #[path = "select_modes_tests.rs"]

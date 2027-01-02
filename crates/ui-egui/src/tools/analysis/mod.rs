@@ -33,6 +33,10 @@ mod menu_enabled_no_doc_tests;
 mod tests;
 
 #[cfg(test)]
+mod log_auto_display_tests;
+#[cfg(test)]
+mod log_histogram_column_tests;
+#[cfg(test)]
 mod log_select_new_row_tests;
 
 #[cfg(test)]
@@ -48,10 +52,23 @@ mod sampler_ctrl_tests;
 mod sampler_shift_tests;
 
 #[cfg(test)]
+mod log_row_menu_tests;
+#[cfg(test)]
+mod log_row_number_tests;
+
+#[cfg(test)]
 mod data_points_submenu_tests;
 
 #[cfg(test)]
+mod log_button_strip_tests;
+#[cfg(test)]
+mod log_columns_enabled_points_tests;
+
+#[cfg(test)]
 mod scale_submenu_tests;
+
+#[cfg(test)]
+mod log_delete_confirm_tests;
 
 #[cfg(test)]
 #[path = "../count_readout_tests.rs"]
@@ -68,6 +85,9 @@ mod note_selection_per_document_tests;
 #[cfg(test)]
 #[path = "../notes_panel_layout_tests.rs"]
 mod notes_panel_layout_tests;
+#[cfg(test)]
+#[path = "../notes_panel_text_box_tests.rs"]
+mod notes_panel_text_box_tests;
 
 #[cfg(test)]
 #[path = "../count_options_bar_tests.rs"]
@@ -92,6 +112,14 @@ mod count_pixel_centre_tests;
 #[cfg(test)]
 #[path = "../note_options_edit_tests.rs"]
 mod note_options_edit_tests;
+
+#[cfg(test)]
+#[path = "../note_undo_selection_tests.rs"]
+mod note_undo_selection_tests;
+
+#[cfg(test)]
+#[path = "../notes_panel_refresh_tests.rs"]
+mod notes_panel_refresh_tests;
 
 /// The registry ids of the two panels the menu items toggle.
 pub(crate) const MEASUREMENT_LOG: &str = "measurementLog";
@@ -149,9 +177,17 @@ pub struct AnalysisUi {
     pub note_loaded: Option<(String, [f32; 3])>,
     /// Ruler options bar: show values in the measurement scale's units.
     pub use_measurement_scale: bool,
+    /// Measurement Log › Auto Display Panel: Record Measurements opens the panel (#30798).
+    pub log_auto_display: bool,
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
     #[serde(skip)]
     pub(crate) hide_color_samplers: bool,
+    /// The last note deletions made here, newest last, so undoing one selects its note again (#31274).
+    #[serde(skip)]
+    pub(crate) deleted_notes: Vec<DeletedNote>,
+    /// The last undo that selected a restored note, so one straight after it does not select again (#31274).
+    #[serde(skip)]
+    pub(crate) restored_note: Option<RestoredNote>,
     /// The openings of documents a sampler was placed in while View › Extras was off: their marks show without Extras
     /// until Extras is next turned off (#33281). Not the document ids: a file opened again keeps its id.
     #[serde(skip)]
@@ -165,6 +201,27 @@ pub(crate) fn panels_closed(app: &mut PhotocraftApp, closed: &[String]) {
         app.ui.analysis.log_columns = ColumnLayout::default();
     }
 }
+
+/// A note deletion: the document, its notes just before, the deleted note's index and the id of the History state
+/// the deletion made (it names that state however its step is called).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DeletedNote {
+    document: photocraft_doc::DocId,
+    before: Vec<photocraft_doc::Note>,
+    index: usize,
+    state: u64,
+}
+
+/// An undo that restored a deleted note: the document, the History state current after it and the selection it left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RestoredNote {
+    document: photocraft_doc::DocId,
+    state: u64,
+    selected: Option<usize>,
+}
+
+/// How many note deletions are kept for their undo; older ones are forgotten.
+const DELETED_NOTES_KEPT: usize = 32;
 
 impl AnalysisUi {
     fn restore_note_defaults(&mut self) {
@@ -189,7 +246,10 @@ impl Default for AnalysisUi {
             note_shown: None,
             note_loaded: None,
             use_measurement_scale: false,
+            log_auto_display: true,
             hide_color_samplers: false,
+            deleted_notes: Vec::new(),
+            restored_note: None,
             samplers_over_extras: HashSet::new(),
         }
     }
@@ -198,10 +258,16 @@ impl Default for AnalysisUi {
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
 pub(crate) use crate::menu_catalog::{DEFAULT_SCALE, SET_SCALE};
 const RECORD: &str = "image.analysis.recordMeasurements";
+/// Measurement Log › Auto Display Panel (#30798): `{"on": bool}` sets it, no params switch it.
+pub(crate) const AUTO_DISPLAY: &str = "measurementLog.autoDisplayPanel";
+/// The refusal of `measurementLog.autoDisplayPanel` for params it does not take, in the UI language.
+fn auto_display_params() -> String {
+    tl!("measurementLog.autoDisplayPanel takes {\"on\": true or false}, or nothing to switch it").to_string()
+}
 
 /// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
-    id == DEFAULT_SCALE || PANELS.contains(&id)
+    id == DEFAULT_SCALE || id == AUTO_DISPLAY || PANELS.contains(&id)
 }
 
 /// Menu state for the Analysis front ends that act differently from their headless commands.
@@ -235,6 +301,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
         "window.panel.measurementLog" => Some(crate::panel_docking::window_menu_checked(app, MEASUREMENT_LOG)),
         "window.panel.notes" => Some(crate::panel_docking::window_menu_checked(app, NOTES)),
+        AUTO_DISPLAY => Some(app.ui.analysis.log_auto_display),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
         // The data point set is always Custom until named presets are supported.
@@ -251,6 +318,18 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
+/// [`AUTO_DISPLAY`]: switches the setting, or sets it to `on`. Any other params are refused and change nothing.
+fn set_auto_display(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    let on = match params {
+        Value::Null => !app.ui.analysis.log_auto_display,
+        Value::Object(p) if p.is_empty() => !app.ui.analysis.log_auto_display,
+        Value::Object(p) if p.len() == 1 => p.get("on").and_then(Value::as_bool).ok_or_else(auto_display_params)?,
+        _ => return Err(auto_display_params()),
+    };
+    app.ui.analysis.log_auto_display = on;
+    Ok(json!({"on": on}))
+}
+
 fn no_params(p: &Value) -> bool {
     p.as_object().is_none_or(|o| o.is_empty())
 }
@@ -262,6 +341,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         let panel = if id.ends_with("measurementLog") { MEASUREMENT_LOG } else { NOTES };
         let show = params.get("show").and_then(Value::as_bool);
         return Some(crate::panel_docking::show_panel(app, panel, show).map(|visible| json!({"visible": visible})));
+    }
+    if id == AUTO_DISPLAY {
+        return Some(set_auto_display(app, params));
     }
     if !no_params(params) {
         return None;
@@ -309,7 +391,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             let r = app.run(id, json!({"source": source}));
             match &r {
                 Ok(_) => {
-                    let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                    if app.ui.analysis.log_auto_display {
+                        let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                    }
                     // The rows this recording added become the selection, so Export and Delete act on them.
                     let added: Vec<u64> = app.session.analysis.log.iter().map(|row| row.id).filter(|id| !before.contains(id)).collect();
                     if !added.is_empty() {
@@ -367,6 +451,70 @@ fn no_data_points_alert(app: &mut PhotocraftApp, error: &str) {
     let _ = crate::dialogs::alerts::open_prompt(app, prompt);
 }
 
+/// The "Don't show again" choice of the delete question, kept with the other dialog preferences.
+pub(crate) const DELETE_MEASUREMENTS_PREF: &str = "measurementLog.delete.confirmation";
+
+/// The tag of the question the Measurement Log's trash button asks, with the rows it would delete.
+pub(crate) struct DeleteMeasurements(Vec<u64>);
+
+fn log_delete_skipped(app: &PhotocraftApp) -> bool {
+    app.session.prefs().dialogs.get(DELETE_MEASUREMENTS_PREF).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true)
+}
+
+/// Deletes `rows` of the log and leaves nothing selected.
+fn delete_measurements(app: &mut PhotocraftApp, rows: Vec<u64>) -> Result<(), String> {
+    app.run("measurementLog.delete", json!({"rows": rows}))?;
+    app.ui.analysis.log_selected = Selection::default();
+    Ok(())
+}
+
+/// The trash button: asks whether to delete the selected measurements, as the reference does, since a delete cannot
+/// be undone. Yes deletes them; No and Escape change nothing. "Don't show again" makes the next delete go at once.
+/// `measurementLog.delete` through automation never asks.
+pub(crate) fn ask_delete_measurements(app: &mut PhotocraftApp, rows: Vec<u64>) {
+    if rows.is_empty() {
+        return;
+    }
+    if log_delete_skipped(app) {
+        if let Err(e) = delete_measurements(app, rows) {
+            app.ui.status = e;
+        }
+        return;
+    }
+    let prompt = StandardPrompt::custom(tl!("Delete the selected measurements?"))
+        .title(tl!("PhotoCraft"))
+        .paragraph(tl!("This cannot be undone."))
+        .icon(craft::behavior::IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("Yes"))
+        .button(PromptChoice::Cancel, tl!("No"))
+        .escape(PromptChoice::Cancel)
+        .dont_show_again()
+        .tag(DeleteMeasurements(rows));
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+}
+
+/// The `PROMPTS` entry of that question: Yes deletes the rows that were selected when it was asked (those still in
+/// the log) and keeps "Don't show again".
+pub(crate) fn delete_measurements_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(DeleteMeasurements(rows)) = answer.take_tag::<DeleteMeasurements>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    if let Err(e) = delete_measurements(app, rows) {
+        app.ui.status = e;
+    }
+    if answer.skip {
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert(DELETE_MEASUREMENTS_PREF.into(), json!({"skip": true}));
+        });
+        if let Err(error) = crate::prefs_ui::save_preferences(app) {
+            app.ui.status = crate::i18n::fmt(tl!("Measurements deleted, but the preference could not be saved: {error}"), &[("error", &error)]);
+            app.ui.status_error = true;
+        }
+    }
+    true
+}
+
 /// The `PROMPTS` entry of that alert: Set Data Points… opens Select Data Points, whose OK only stores the set.
 pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     if answer.take_tag::<NoDataPoints>().is_none() {
@@ -380,15 +528,52 @@ pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
     true
 }
 
-/// Export the Measurement Log (or the given rows) as CSV through the save picker.
+/// Export the Measurement Log (or the given rows) as tab-delimited text through the save picker, with the histogram files in
+/// a folder `<export name> Data` beside it (#30804).
 pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Result<Value, String> {
-    let p = rows.map_or(json!({}), |r| json!({"rows": r}));
-    let csv = app.run("measurementLog.export", p)?;
-    let text = csv["csv"].as_str().unwrap_or_default().to_string();
-    app.pick_save("Measurements.csv", move |app, path| {
+    let decimal = if crate::i18n::decimal_separator() == Some(',') { "," } else { "." };
+    let mut p = json!({"format": "text", "decimal": decimal});
+    if let Some(rows) = rows {
+        p["rows"] = json!(rows);
+    }
+    let log = app.run("measurementLog.export", p)?;
+    let mut request =
+        craft::host::PickRequest::save("measurementLog").file_name(tl!("Untitled.txt")).filter(tl!("TXT (Tab delimited)"), &["txt"]).suggested_extension("txt");
+    // Starts where the active document was last saved, else beside it, as the other saves do.
+    let document = app.session.active().map(|document| document.doc.id);
+    let folder = app.session.active().and_then(|document| {
+        let saved = app.save_dirs.get(&document.doc.id).cloned();
+        saved.or_else(|| std::path::Path::new(document.path.as_deref()?).parent().map(std::path::Path::to_path_buf))
+    });
+    if let Some(folder) = folder.filter(|folder| !folder.as_os_str().is_empty()) {
+        request = request.directory(folder);
+    }
+    app.ask_file(request, move |app, picked| {
+        let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or("no file chosen")?;
+        let chosen = std::path::Path::new(&path).parent().filter(|folder| !folder.as_os_str().is_empty());
+        if let (Some(document), Some(folder)) = (document, chosen) {
+            app.save_dirs.insert(document, folder.to_path_buf());
+        }
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, text.as_bytes())?;
-        Ok(json!({"path": path, "rows": csv["rows"]}))
+        let text = log["text"].as_str().unwrap_or_default();
+        write(&path, &analysis_cmds::log_text_file(text))?;
+        let mut data = std::path::PathBuf::from(&path).with_extension("").into_os_string();
+        data.push(" Data");
+        let data = std::path::PathBuf::from(data);
+        let histograms = log["histograms"].as_array().map(Vec::as_slice).unwrap_or_default();
+        // A browser downloads each file by its name alone.
+        #[cfg(not(target_arch = "wasm32"))]
+        let folder = if histograms.is_empty() { Ok(()) } else { std::fs::create_dir_all(&data).map_err(|e| e.to_string()) };
+        #[cfg(target_arch = "wasm32")]
+        let folder = Ok(());
+        // The dialog asked about the text file alone: a link in the place of one of these is replaced, not written through.
+        let write = app.services.write_entry.as_mut().or(app.services.write.as_mut()).ok_or("no writer configured")?;
+        let files = histograms.iter().map(|file| (file["name"].as_str().unwrap_or_default(), file["csv"].as_str().unwrap_or_default()));
+        folder.and_then(|()| files.into_iter().try_for_each(|(name, csv)| write(&data.join(name).to_string_lossy(), csv.as_bytes()))).map_err(|error| {
+            let template = tl!("The measurements were exported, but not all of their histogram files: {error}");
+            crate::i18n::fmt(template, &[("error", &error)])
+        })?;
+        Ok(json!({"path": path, "rows": log["rows"], "histograms": histograms.len()}))
     })
 }
 
@@ -427,6 +612,66 @@ pub(crate) fn select_note(app: &mut PhotocraftApp, index: Option<usize>) {
         Some(i) => app.ui.analysis.note_selected.insert(opening, i),
         None => app.ui.analysis.note_selected.remove(&opening),
     };
+}
+
+/// Remembers that note `index` of the active document was just deleted, `before` being its notes just before.
+pub(crate) fn remember_deleted_note(app: &mut PhotocraftApp, before: Vec<photocraft_doc::Note>, index: usize) {
+    let Some((document, state)) = app.session.active().map(|s| (s.doc.id, s.history.current_id())) else { return };
+    let kept = &mut app.ui.analysis.deleted_notes;
+    if kept.len() >= DELETED_NOTES_KEPT {
+        kept.remove(0);
+    }
+    kept.push(DeletedNote { document, before, index, state });
+}
+
+/// Forgets the deletions and the restored-note record of documents that are no longer open. A document that is closed
+/// and opened again can come back with the same id and a new History, whose state ids repeat the old ones (#31274).
+pub(crate) fn retire_closed_note_records(app: &mut PhotocraftApp) {
+    let analysis = &mut app.ui.analysis;
+    if analysis.deleted_notes.is_empty() && analysis.restored_note.is_none() {
+        return;
+    }
+    let session = &app.session;
+    let open = |id: photocraft_doc::DocId| session.documents().iter().any(|d| d.doc.id == id);
+    analysis.deleted_notes.retain(|d| open(d.document));
+    if analysis.restored_note.is_some_and(|r| !open(r.document)) {
+        analysis.restored_note = None;
+    }
+}
+
+/// The active document and its number of notes, read before a command runs.
+pub(crate) fn note_count(app: &PhotocraftApp) -> Option<(photocraft_doc::DocId, usize)> {
+    app.session.active().map(|s| (s.doc.id, s.doc.notes.len()))
+}
+
+/// After a command that added one note to the active document: when the History state it stepped back over (the next
+/// redo, or the one legacy ⌘Z holds) is a remembered deletion's, by id, and the notes are again as they were just before
+/// it, the command undid that deletion, and the restored note is selected (#31274). An undo straight after one that
+/// selected a restored note selects nothing, as undoing several deletions in a row did before: only the command right
+/// after it counts, and a note picked in between ends it. Any other command, the undo of Clear All included,
+/// leaves the selection as it is.
+pub(crate) fn reselect_restored_note(app: &mut PhotocraftApp, before: Option<(photocraft_doc::DocId, usize)>) {
+    retire_closed_note_records(app);
+    let previous = app.ui.analysis.restored_note.take();
+    let Some((document, count)) = before else { return };
+    if app.ui.analysis.deleted_notes.is_empty() {
+        return;
+    }
+    let Some(state) = app.session.active().filter(|s| s.doc.id == document && s.doc.notes.len() == count.saturating_add(1)) else { return };
+    let history = &state.history;
+    let Some(undone) = history.held_id().or_else(|| history.row_id(history.past_len().saturating_add(1))) else { return };
+    let Some(index) =
+        app.ui.analysis.deleted_notes.iter().rev().find(|d| d.document == document && d.state == undone && d.before == state.doc.notes).map(|d| d.index)
+    else {
+        return;
+    };
+    let current = history.current_id();
+    let opening = state.opening;
+    let selected = app.ui.analysis.note_selected.get(&opening).copied();
+    let in_a_row = previous.is_some_and(|r| r.document == document && r.state == undone && r.selected == selected);
+    let selected = if in_a_row { None } else { Some(index) };
+    select_note(app, selected);
+    app.ui.analysis.restored_note = Some(RestoredNote { document, state: current, selected });
 }
 
 /// Selecting note `i` shows its author and colour in the Note tool's options bar, as Photoshop
@@ -498,6 +743,15 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
 }
 
 #[cfg(test)]
+#[path = "log_export_text_format_tests.rs"]
+mod log_export_text_format_tests;
+#[cfg(test)]
+#[path = "../notes_panel_empty_note_tests.rs"]
+mod notes_panel_empty_note_tests;
+#[cfg(test)]
+#[path = "../notes_panel_hint_tests.rs"]
+mod notes_panel_hint_tests;
+#[cfg(test)]
 mod record_empty_source_tests;
 #[cfg(test)]
 mod record_enabled_rule_tests;
@@ -506,3 +760,6 @@ mod record_marquee_source_tests;
 #[cfg(test)]
 #[path = "record_no_data_points_alert_tests.rs"]
 mod record_no_data_points_alert_tests;
+
+#[cfg(test)]
+mod log_header_tooltip_tests;

@@ -113,6 +113,7 @@ mod tests {
         near(a.pressure, b.pressure) && near(a.tilt_x, b.tilt_x) && near(a.tilt_y, b.tilt_y) && near(a.rotation, b.rotation) && a.eraser == b.eraser
     }
     use photocraft_ui_egui::PhotocraftApp;
+    use photocraft_ui_egui::canvas::active_view;
     use photocraft_ui_egui::state::Tool;
     use serde_json::{Value, json};
 
@@ -167,7 +168,7 @@ mod tests {
             PhotocraftApp::with_context(cc.egui_ctx.clone(), session, Default::default())
         });
         let sink = sink(h.state().stylus.feed.clone());
-        // PLAN: assumed `PhotocraftApp::sync_views`, `last_canvas_rect` and `ui.views[..]` are public, as the app's own tests read them.
+        // PLAN: assumed `PhotocraftApp::sync_views` and `ui.views[..]` are public, as the app's own tests read them.
         h.state_mut().sync_views();
         h.run_steps(4);
         // The tool first: each tool keeps its own brush, so the brush below is the Brush's.
@@ -184,7 +185,9 @@ mod tests {
         }
         h.run_steps(2);
         // The document point (x, y) on screen, with the view at 100 % centred on (120, 40).
-        let at = |h: &Harness<'_, Box<PhotocraftApp>>, x: f64, y: f64| h.state().last_canvas_rect.center() + egui::vec2((x - 120.0) as f32, (y - 40.0) as f32);
+        let at = |h: &Harness<'_, Box<PhotocraftApp>>, x: f64, y: f64| {
+            active_view(h.state()).unwrap().rect.center() + egui::vec2((x - 120.0) as f32, (y - 40.0) as f32)
+        };
         let n = 20;
         for i in 0..=n {
             let t = i as f32 / n as f32;
@@ -303,7 +306,7 @@ mod tests {
                 view.clear_pending();
             }
             h.run_steps(2);
-            let at = |h: &Harness<'_, Box<PhotocraftApp>>, x: f64| h.state().last_canvas_rect.center() + egui::vec2((x - 60.0) as f32, -20.0);
+            let at = |h: &Harness<'_, Box<PhotocraftApp>>, x: f64| active_view(h.state()).unwrap().rect.center() + egui::vec2((x - 60.0) as f32, -20.0);
             let raw = [53107.0, 50289.0, 17296.0];
             for (index, value) in raw.into_iter().enumerate() {
                 // The pen's event and its master's copy (device 2, the pen as source), in either order.
@@ -382,7 +385,7 @@ mod tests {
             view.clear_pending();
         }
         h.run_steps(2);
-        let origin = h.state().last_canvas_rect.center() - egui::vec2(60.0, 40.0);
+        let origin = active_view(h.state()).unwrap().rect.center() - egui::vec2(60.0, 40.0);
         let mut tool = WlTool::default();
         let mut last = None;
         let mut frame = |h: &mut Harness<'_, Box<PhotocraftApp>>, events: &[ToolEvent]| {

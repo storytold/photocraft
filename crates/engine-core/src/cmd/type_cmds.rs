@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, ListMarker, ListStyle, Numbering, Orientation, ParagraphRun,
-    ParagraphStyle, SpacingRange, TextAlign, TextDirection, TextRun, TextShape,
+    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, Kinsoku, ListMarker, ListStyle, Mojikumi, Numbering, Orientation,
+    ParagraphRun, ParagraphStyle, SpacingRange, TextAlign, TextDirection, TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_geom::Rect;
@@ -69,7 +69,7 @@ fn char_at(text: &str, bi: usize) -> usize {
 }
 
 /// `range: [start, end]` in characters → byte range (whole text when absent).
-fn range_param(text: &str, p: &Value) -> (usize, usize) {
+pub(crate) fn range_param(text: &str, p: &Value) -> (usize, usize) {
     match p.get("range").and_then(Value::as_array) {
         Some(r) if r.len() == 2 => {
             let a = r[0].as_u64().unwrap_or(0) as usize;
@@ -156,8 +156,8 @@ pub fn check_spacing(p: &Value) -> std::result::Result<(), String> {
 }
 
 /// Refuses an `autoLeading` below 0 % or above 500 % (negative values run lines upwards, huge ones push them out of the
-/// box), hyphenation limits outside their ranges, and a `hyphenateCapitalized` or `hangingPunctuation` that is no
-/// boolean, which would set nothing.
+/// box), hyphenation limits outside their ranges, a `hyphenateCapitalized` or `hangingPunctuation` that is no
+/// boolean, which would set nothing, and unknown `kinsoku` and `mojikumi` names.
 fn check_paragraph(p: &Value) -> std::result::Result<(), String> {
     match p.get("autoLeading").filter(|v| !v.is_null()) {
         Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => return Err("autoLeading must be between 0 and 500 %".into()),
@@ -176,7 +176,7 @@ fn check_paragraph(p: &Value) -> std::result::Result<(), String> {
             return Err(format!("{key} must be true or false"));
         }
     }
-    Ok(())
+    check_kinsoku_mojikumi(p)
 }
 
 /// Refuses paragraph values outside their ranges.
@@ -196,9 +196,9 @@ fn check_antialias(p: &Value) -> std::result::Result<(), String> {
 }
 
 /// The `check_params` hook: an `autoLeading`, a hyphenation limit or a spacing outside its range, a `hyphenateCapitalized`
-/// or `hangingPunctuation` that is no boolean, a `type.edit` `antialias` that names no method, or a `paragraph` to paste
-/// that cannot be applied, is refused before a floating selection drops, so a refused call changes nothing and adds no
-/// History step. The commands check it again when they run (direct callers).
+/// or `hangingPunctuation` that is no boolean, a `kinsoku` or `mojikumi` it cannot take, a `type.edit` `antialias` that names no
+/// method, or a `paragraph` to paste that cannot be applied, is refused before a floating selection drops, so a refused
+/// call changes nothing and adds no History step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id == "type.pasteTextAttributes" {
         check_pasted_paragraph(p).map_err(|m| bad(id, m))?;
@@ -242,6 +242,11 @@ pub(crate) fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
             Some(tracking) if tracking.is_finite() && (TRACKING_MIN..=TRACKING_MAX).contains(&tracking) => {}
             _ => return Err(format!("tracking must be between {TRACKING_MIN} and {TRACKING_MAX} (1/1000 em)")),
         }
+    }
+    if let Some(v) = p.get("tsume")
+        && !v.as_f64().is_some_and(|share| (0.0..=100.0).contains(&share))
+    {
+        return Err("tsume must be between 0 and 100 %".into());
     }
     if let Some(v) = p.get("leading") {
         let (min, max) = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
@@ -587,6 +592,11 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
         s.tracking = v;
         hit(true);
     }
+    // Divided before it is rounded to f32, so a style's share comes back as it was.
+    if let Some(v) = p.get("tsume").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+        s.tsume = (v.clamp(0.0, 100.0) / 100.0) as f32;
+        hit(true);
+    }
     match p.get("leading") {
         Some(Value::Null) => {
             s.leading_pt = None;
@@ -757,18 +767,79 @@ fn digits_of(v: &str) -> Option<Digits> {
     })
 }
 
+/// Keys of `type.setStyle` that pick targets or steer History, not a style.
+const STYLE_META: [&str; 5] = ["layer", "layers", "range", "metricsAsShown", "coalesce"];
+
 /// The History name of a `type.setStyle` call, as in the reference (#12048): only character keys
 /// are Set Character Style, only paragraph keys Set Paragraph Style; a mix was not measured.
 fn style_label(p: &Value) -> &'static str {
-    // Keys that pick targets or steer History, not a style.
-    const META: [&str; 5] = ["layer", "layers", "range", "metricsAsShown", "coalesce"];
     let keys: Vec<&str> =
-        p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !META.contains(k) && !k.starts_with("__")).collect()).unwrap_or_default();
+        p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !STYLE_META.contains(k) && !k.starts_with("__")).collect()).unwrap_or_default();
     let para = keys.iter().filter(|k| apply_para_props(&mut ParagraphStyle::default(), &json!({ **k: p[**k].clone() }))).count();
     match (para, keys.len() - para) {
         (0, 1..) => "Set Character Style",
         (1.., 0) => "Set Paragraph Style",
         _ => "Set Type Style",
+    }
+}
+
+/// The `kinsoku` names of the type commands.
+const KINSOKU_NAMES: [(&str, Kinsoku); 3] = [("none", Kinsoku::None), ("jisWeak", Kinsoku::JisWeak), ("jisMaximum", Kinsoku::JisMaximum)];
+/// The `mojikumi` names of the type commands.
+const MOJIKUMI_NAMES: [(&str, Mojikumi); 5] =
+    [("none", Mojikumi::None), ("set1", Mojikumi::Set1), ("set2", Mojikumi::Set2), ("set3", Mojikumi::Set3), ("set4", Mojikumi::Set4)];
+
+/// The setting that the paragraph key `key` of `p` names in `names`, in any letter case, as `type.info` reports a
+/// listed one in another; `None` without the key or for null, an error for another value.
+fn named_setting<T: Clone>(p: &Value, key: &str, names: &[(&str, T)]) -> std::result::Result<Option<T>, String> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    match names.iter().find(|(name, _)| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(name))) {
+        Some((_, setting)) => Ok(Some(setting.clone())),
+        None => Err(format!("{key} must be one of {}", names.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// Validates the `kinsoku` and `mojikumi` keys, so a typo is an error rather than no change.
+fn check_kinsoku_mojikumi(p: &Value) -> std::result::Result<(), String> {
+    named_setting(p, "kinsoku", &KINSOKU_NAMES)?;
+    named_setting(p, "mojikumi", &MOJIKUMI_NAMES).map(|_| ())
+}
+
+/// Whether the paragraph keys of the `type.setStyle` call `p` are only ones the layout does not follow, and it has no
+/// character key, so that the layer's pixels stay as they are.
+fn keeps_pixels(p: &Value) -> bool {
+    let keys = p.as_object().map(|o| o.keys().map(String::as_str)).into_iter().flatten().filter(|k| !STYLE_META.contains(k) && !k.starts_with("__"));
+    let mut keys = keys.peekable();
+    keys.peek().is_some() && keys.all(|k| matches!(k, "kinsoku" | "mojikumi"))
+}
+
+/// Whether the `type.edit` call `p` only picks a kinsoku or mojikumi set: an empty replacement at one place, with
+/// `paragraph` keys the layout does not follow, and nothing else that changes the text or its layout.
+fn edit_keeps_pixels(p: &Value) -> bool {
+    let only_known =
+        p.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "layer" | "replace" | "paragraph" | "coalesce") || k.starts_with("__")));
+    let empty_replace = p.get("replace").is_some_and(|r| {
+        let (start, end) = (r.get("start").and_then(Value::as_u64).unwrap_or(0), r.get("end").and_then(Value::as_u64));
+        end == Some(start) && r.get("text").and_then(Value::as_str).is_none_or(str::is_empty)
+    });
+    only_known && empty_replace && p.get("paragraph").is_some_and(keeps_pixels)
+}
+
+/// Adds to the result `out` that a kinsoku or mojikumi set chosen by `p` is stored but not laid out yet.
+pub fn warn_kinsoku_mojikumi(p: &Value, out: &mut Value) {
+    // A name, or a model form such as `{"Other": "name"}`: any value but null and "none" chooses a set.
+    let chosen = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => false,
+        Some(Value::String(name)) => !name.eq_ignore_ascii_case("none"),
+        Some(_) => true,
+    };
+    if !chosen("kinsoku") && !chosen("mojikumi") {
+        return;
+    }
+    let note = json!("kinsoku and mojikumi are kept with the text and saved, but do not change its line breaks or spacing yet");
+    match out.get_mut("warnings").and_then(Value::as_array_mut) {
+        Some(warnings) => warnings.push(note),
+        None => out["warnings"] = json!([note]),
     }
 }
 
@@ -839,6 +910,14 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     if let Some(Ok(list)) = p.get("list").map(list_of) {
         s.list = list;
+        any = true;
+    }
+    if let Ok(Some(kinsoku)) = named_setting(p, "kinsoku", &KINSOKU_NAMES) {
+        s.kinsoku = kinsoku;
+        any = true;
+    }
+    if let Ok(Some(mojikumi)) = named_setting(p, "mojikumi", &MOJIKUMI_NAMES) {
+        s.mojikumi = mojikumi;
         any = true;
     }
     any
@@ -994,6 +1073,59 @@ pub fn shown_paragraph_style_at(t: &TextLayer, at: usize) -> ParagraphStyle {
     paragraph_style_at(t, start)
 }
 
+/// Whether the paragraph at bytes `start..end` of `text` is one a paragraph change to bytes `a..b` touches. The whole text
+/// reaches the empty paragraph after a trailing line break too, which has no bytes for a range to cover: a layer styled as
+/// a whole is styled in every paragraph (#26175).
+fn paragraph_touched(text: &str, start: usize, end: usize, a: usize, b: usize) -> bool {
+    let whole = a == 0 && b == text.len() && b > 0;
+    let trailing_break = text.ends_with(['\r', '\n']);
+    whole || (start < b && end > a) || (a == b && a >= start && (a < end || start == end || (end == text.len() && !trailing_break)))
+}
+
+/// The paragraph styles that a paragraph change to bytes `a..b` of `t` (`style_paragraphs`) changes: every run of each
+/// paragraph it touches, so a paragraph with runs of different styles shows them all, not only the ones inside `a..b`.
+pub fn touched_paragraph_styles(t: &TextLayer, a: usize, b: usize) -> Vec<ParagraphStyle> {
+    let runs = t.paragraph_runs();
+    let mut starts = Vec::with_capacity(runs.len());
+    let mut at = 0usize;
+    for r in &runs {
+        starts.push(at);
+        at = at.saturating_add(r.len);
+    }
+    let mut out = Vec::new();
+    // Paragraphs and runs both come in text order, so the first run that reaches past a paragraph's start only moves on: one
+    // pass over the runs for all the paragraphs, not one per paragraph.
+    let mut first = 0usize;
+    for pr in photocraft_text::layout::split_paragraphs(&t.text) {
+        while let Some((r, s)) = runs.get(first).zip(starts.get(first)) {
+            if s.saturating_add(r.len) > pr.start {
+                break;
+            }
+            first += 1;
+        }
+        if !paragraph_touched(&t.text, pr.start, pr.end, a, b) {
+            continue;
+        }
+        let inside: Vec<_> = if pr.start < pr.end {
+            let from = first.min(runs.len());
+            runs[from..]
+                .iter()
+                .zip(&starts[from..])
+                .take_while(|(_, s)| **s < pr.end)
+                .filter(|(r, s)| s.saturating_add(r.len) > pr.start)
+                .map(|(r, _)| r)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        match inside.as_slice() {
+            [] => out.extend(starts.partition_point(|&s| s <= pr.start).checked_sub(1).or(Some(0)).and_then(|i| runs.get(i)).map(|r| r.style.clone())),
+            found => out.extend(found.iter().map(|r| r.style.clone())),
+        }
+    }
+    out
+}
+
 /// Applies `f` to every paragraph touching bytes `a..b` (paragraph runs follow paragraphs). `f` is applied to every
 /// run of a touched paragraph, so each run keeps the fields `f` leaves alone; the other paragraphs keep their runs.
 pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut ParagraphStyle)) {
@@ -1009,14 +1141,10 @@ pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut P
     let style_at = |off: usize| old[starts.iter().rposition(|&s| s <= off).unwrap_or(0)].style.clone();
     let mut out: Vec<(usize, ParagraphStyle)> = Vec::new();
     let trailing_break = t.text.ends_with(['\r', '\n']);
-    // The whole text reaches the empty paragraph after a trailing line break too, which has no bytes for a range to
-    // cover: a layer styled as a whole is styled in every paragraph (#26175).
-    let whole = a == 0 && b == t.text.len() && b > 0;
     for pr in photocraft_text::layout::split_paragraphs(&t.text) {
         let mut st = style_at(pr.start);
         let terminal_empty = pr.start == pr.end;
-        let touches =
-            whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
+        let touches = paragraph_touched(&t.text, pr.start, pr.end, a, b);
         if !terminal_empty {
             // Each run of the paragraph keeps its own fields: `f` is applied to every run of a touched paragraph, and an
             // untouched paragraph keeps the runs it has, also when they differ inside it.
@@ -1167,6 +1295,23 @@ pub(crate) fn refresh_checked_at(dpi: f32, format: PixelFormat, t: &mut TextLaye
     Ok(())
 }
 
+/// [`refresh_at`] after an edit the layout does not follow: the pixels stay, also a file's own for a missing font, and so do
+/// the bounds in the PSD type data, which is written anew. A layer without
+/// pixels is drawn, and one without such data gets it from a layout.
+pub fn refresh_undrawn(dpi: f32, format: PixelFormat, t: &mut TextLayer) {
+    photocraft_text::psd::restore_dynamic_text(t);
+    match photocraft_text::psd::rebuild_tysh(t, dpi).filter(|_| t.cache.is_some()) {
+        Some(raw) => t.psd_raw = Some(Arc::new(raw)),
+        None => {
+            let pixels = (t.cache.clone(), t.cache_from_file);
+            refresh_at(dpi, format, t);
+            if pixels.0.is_some() {
+                (t.cache, t.cache_from_file) = pixels;
+            }
+        }
+    }
+}
+
 fn store_render(t: &mut TextLayer, dpi: f32, layout: photocraft_text::TextLayout, rendered: photocraft_text::Rendered) {
     t.cache = Some(rendered.surface);
     t.cache_from_file = Some(false);
@@ -1217,6 +1362,17 @@ pub(crate) fn check_text_unlocked(doc: &Document, id: LayerId) -> Result<()> {
 /// `name`), which is applied in the same step; otherwise an auto-named layer follows its text.
 /// `f` gets the document's resolution (dpi).
 fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut TextLayer, f32, &mut Option<String>) -> Result<R>) -> Result<R> {
+    with_text_layer_keeping(s, p, label, false, f)
+}
+
+/// [`with_text_layer`]; with `keep_pixels` the layer's pixels stay as they are ([`refresh_undrawn`]) instead of being drawn again.
+fn with_text_layer_keeping<R>(
+    s: &mut Session,
+    p: &Value,
+    label: &str,
+    keep_pixels: bool,
+    f: impl FnOnce(&mut TextLayer, f32, &mut Option<String>) -> Result<R>,
+) -> Result<R> {
     let id = layer_id(s, p)?;
     check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let typed = typed_name(s, id);
@@ -1239,7 +1395,11 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
         followed = auto_named;
         let mut rename = None;
         let r = f(t, dpi, &mut rename)?;
-        refresh_at(dpi, format, t);
+        if keep_pixels {
+            refresh_undrawn(dpi, format, t);
+        } else {
+            refresh_at(dpi, format, t);
+        }
         // Only this layer's pixels changed: the canvas recomposites their old and new area
         // instead of the whole document (#124). Unknown old pixels mean a full refresh.
         let damage = before.zip(t.cache.as_ref().map(|c| c.tile_bounds())).map(|(a, b)| a.union(&b));
@@ -1254,7 +1414,8 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     if let Some(n) = named {
         // The Type tool's commit names its provisional layer after the text (#12047): that name is
         // the text's, not one the user typed, so the layer keeps following its text.
-        if !provisional {
+        // Its "Layer N" for a layer left without text (#33088) is not the user's either.
+        if !provisional && p.get("provisionalName").and_then(Value::as_bool) != Some(true) {
             note_typed_name(s, id, &n);
         }
         if let Some(d) = s.active_mut() {
@@ -1379,7 +1540,11 @@ pub(crate) fn with_text_targets(
             let before = t.cache.as_ref().map(|c| c.tile_bounds());
             let range = if p.get("layers").is_none() || p.get("layer").is_some() { range_param(&t.text, p) } else { (0, t.text.len()) };
             f(t, range)?;
-            refresh_at(dpi, format, t);
+            if keeps_pixels(p) {
+                refresh_undrawn(dpi, format, t);
+            } else {
+                refresh_at(dpi, format, t);
+            }
             // An unknown old/new cache retains Session.edit's full-refresh fallback.
             damage = damage.zip(before).zip(t.cache.as_ref().map(|c| c.tile_bounds())).map(|((all, a), b)| all.union(&a).union(&b));
         }
@@ -1418,7 +1583,7 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
 /// starts under the document's generic "Layer N" name instead, which is *not* an automatic name:
 /// it keeps it while its text is still being edited (`DocState::provisional_names`, also when the
 /// text reads "Layer 1"), and takes the name of the text only when the commit sends `type.edit`
-/// with `name` (#12047).
+/// with `name` (#12047). On a layer without text "Layer N" is automatic: the tool gives it to one left empty (#33088).
 pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     let LayerContent::Text(t) = &l.content else { return false };
     let auto = layer_name(&t.text);
@@ -1426,7 +1591,13 @@ pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     // Duplicate Layer names a copy of "Title copy" "Title copy 2", not "Title copy copy". A saved copy of a
     // name an earlier rule gave counts too (#12047, #32910).
     let is_copy_of = |root: &str| copy_root(&l.name).is_some_and(|r| r == copy_root(root).unwrap_or(root));
-    typed != Some(l.name.as_str()) && (l.name == auto || previous.contains(&l.name) || is_copy_of(&auto) || previous.iter().any(|p| is_copy_of(p)))
+    // The Type tool's name for a layer left without text (#33088), and its duplicate's.
+    let is_numbered = || {
+        t.text.is_empty()
+            && copy_root(&l.name).unwrap_or(&l.name).strip_prefix("Layer ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    typed != Some(l.name.as_str())
+        && (l.name == auto || previous.contains(&l.name) || is_copy_of(&auto) || previous.iter().any(|p| is_copy_of(p)) || is_numbered())
 }
 
 /// Whether a type layer reads the provisional "Layer N" name the Type tool gave it (`given`) again,
@@ -1440,7 +1611,7 @@ pub(crate) fn is_restored_provisional(l: &Layer, given: Option<&str>, typed: Opt
 /// provisional one), and not the Type tool's provisional "Layer N" while its first edit is still open.
 /// The same test `type.edit` makes before it changes the text. After the edit succeeds, pass the result to
 /// [`forget_typed_name`].
-pub(crate) fn follows_text(s: &Session, id: LayerId) -> bool {
+pub fn follows_text(s: &Session, id: LayerId) -> bool {
     let Some(d) = s.active() else { return false };
     let Some(l) = d.doc.layer(id) else { return false };
     let typed = typed_name(s, id);
@@ -1497,7 +1668,8 @@ const LAYER_NAME_MAX_CHARS: usize = 63;
 /// "Hello\nB CA" is "Hello B CA" (#32910), cut at [`LAYER_NAME_MAX_CHARS`] characters. A line's
 /// leading and trailing spaces are trimmed and a blank line adds nothing, as they always did;
 /// empty (or all-space) text falls back to "Type Layer". The Type tool gives a new layer the
-/// document's next "Layer N" name instead until its first commit (#12047), and names a layer
+/// document's next "Layer N" name instead until its first commit (#12047), gives one to an existing
+/// layer that still follows its text and is committed without it (#33088), and names a layer
 /// whose text was already set (a script's `type.create`) with this.
 pub fn layer_name(text: &str) -> String {
     let name = joined_lines(text, " ");
@@ -1709,7 +1881,7 @@ fn antialias_named(name: &str) -> AntiAlias {
     }
 }
 
-const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
+const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.01..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"tsume":0..=100 % (blank taken from both sides of each character),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"rotateRoman":bool (vertical type: roman text turned 90° clockwise along the column; false = upright),"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam|arabicIndic|persian""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
 pub fn specs() -> Vec<CommandSpec> {
@@ -1719,7 +1891,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"hangingPunctuation":bool?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"hangingPunctuation":bool?,"kinsoku":"none|jisWeak|jisMaximum"?,"mojikumi":"none|set1|set2|set3|set4"? (both kept and saved, no effect on the layout yet),"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1767,6 +1939,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(d) = s.active() {
                     cut_text::report(&d.doc, id, None, &mut out);
                 }
+                warn_kinsoku_mojikumi(p, &mut out);
                 Ok(out)
             },
         },
@@ -1856,7 +2029,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"?,"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N" for a layer left without text; the next text names the layer),"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1910,7 +2083,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 };
                 let label = if kern_pair.is_some() { "Kerning" } else { "Edit Type Layer" };
-                with_text_layer(s, p, label, |t, dpi, rename| {
+                with_text_layer_keeping(s, p, label, edit_keeps_pixels(p), |t, dpi, rename| {
                     if let Some((at, by)) = kern_pair {
                         // Photoshop's Alt+←/→: the pair before the caret becomes manually kerned,
                         // starting from what it shows now (its metrics/optical or manual value).
@@ -2006,7 +2179,12 @@ pub fn specs() -> Vec<CommandSpec> {
                     *rename = name.clone();
                     Ok(())
                 })?;
-                info(s, &json!({ "layer": id.0 }))
+                let mut out = info(s, &json!({ "layer": id.0 }))?;
+                // `paragraph` styles the paragraph of a replacement; without one nothing was set.
+                if let Some(para) = p.get("paragraph").filter(|_| p.get("replace").is_some()) {
+                    warn_kinsoku_mojikumi(para, &mut out);
+                }
+                Ok(out)
             },
         },
         CommandSpec {
@@ -2015,7 +2193,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"hyphenateWordSize":3..=26 (words with more letters hyphenate),"hyphenateAfterFirst":1..=15,"hyphenateBeforeLast":1..=15 (fewest letters on each side of the hyphen),"hyphenateLimit":0..=25 (hyphenated lines in a row, 0 = no limit),"hyphenationZone":0..=8640 (px a line must be left with to hyphenate; not for justified text),"hyphenateCapitalized":bool,"hangingPunctuation":bool (box text: punctuation at a line's ends stands outside the text edge),"wordSpacing":{{"minimum":n,"desired":n,"maximum":n}} (0..1000 % of the font's space; default 80, 100, 133),"letterSpacing":{{"minimum":n,"desired":n,"maximum":n}} (-100..500 % of the font's space, added after each character; default 0),"glyphScaling":{{"minimum":n,"desired":n,"maximum":n}} (50..200 % glyph width; default 100),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"hyphenateWordSize":3..=26 (words with more letters hyphenate),"hyphenateAfterFirst":1..=15,"hyphenateBeforeLast":1..=15 (fewest letters on each side of the hyphen),"hyphenateLimit":0..=25 (hyphenated lines in a row, 0 = no limit),"hyphenationZone":0..=8640 (px a line must be left with to hyphenate; not for justified text),"hyphenateCapitalized":bool,"hangingPunctuation":bool (box text: punctuation at a line's ends stands outside the text edge),"kinsoku":"none|jisWeak|jisMaximum","mojikumi":"none|set1|set2|set3|set4" (both kept and saved, no effect on the layout yet),"wordSpacing":{{"minimum":n,"desired":n,"maximum":n}} (0..1000 % of the font's space; default 80, 100, 133),"letterSpacing":{{"minimum":n,"desired":n,"maximum":n}} (-100..500 % of the font's space, added after each character; default 0),"glyphScaling":{{"minimum":n,"desired":n,"maximum":n}} (50..200 % glyph width; default 100),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -2060,6 +2238,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         cut_text::warn(&d.doc, *other, &mut out);
                     }
                 }
+                warn_kinsoku_mojikumi(p, &mut out);
                 Ok(out)
             },
         },
@@ -2081,7 +2260,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             id: "type.rasterize",
             label: "Rasterize Type",
-            menu: &["Layer", "Rasterize"],
+            menu: &[], // Layer › Rasterize has its own Type entry, `layer.rasterize.type` (#30594)
             shortcut: None,
             params: r##"{"layer":id?}"##,
             enabled: has_doc,

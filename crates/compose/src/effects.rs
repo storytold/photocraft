@@ -38,17 +38,20 @@ mod composite;
 mod distance;
 mod paint;
 
-pub use bevel::{BEVEL_H_EPS, BevelGeom, BevelPaint, TextureCtx, bevel_chisel_h, bevel_geom, satin_distance};
+pub use bevel::{
+    BEVEL_H_EPS, BevelGeom, BevelPaint, TextureCtx, bevel_chisel_h, bevel_geom, bevel_texture_gain, bevel_texture_measured, bevel_texture_placement,
+    horizon_lit, satin_distance,
+};
 #[cfg(test)]
 use bevel::{bevel_maps, satin_map};
 #[cfg(test)]
 use blur::{blur, box_line, dilate, tent, tent_direct};
 pub use blur::{size_one_kernel, tent_kernel};
 pub(crate) use composite::stroke_shape_bounds;
-pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, map_count, stroke_frame_from_bounds};
+pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, paint_inner_bevel_layer, stroke_frame_from_bounds};
 pub use composite::{
-    build_maps, build_maps_with_stroke_frame, composite_with_effects, estimates_edge, fill_in_blend, groups_interior, outline_share, premerges_layer,
-    shadow_see_through, stroke_under_interior, stroke_widths,
+    build_maps, build_maps_with_stroke_frame, composite_with_effects, estimates_edge, fill_in_blend, groups_interior, map_count, outline_share,
+    premerges_layer, shadow_see_through, stroke_under_interior, stroke_widths,
 };
 pub use distance::{FieldKind, STROKE_CHAMFER_MAX, bevel_distance_fields, distance_field, stroke_outside_exact};
 #[cfg(test)]
@@ -609,6 +612,8 @@ impl FxMaps {
 }
 
 #[cfg(test)]
+mod bevel_texture_shading_tests;
+#[cfg(test)]
 mod drop_shadow_anti_alias_tests;
 #[cfg(test)]
 mod inner_shadow_anti_alias_tests;
@@ -645,6 +650,9 @@ mod tests;
 
 #[cfg(test)]
 mod outer_glow_range_one_tests;
+
+#[cfg(test)]
+mod bevel_altitude_zero_tests;
 
 #[cfg(test)]
 mod satin_anti_alias_tests;
@@ -686,3 +694,6 @@ mod pattern_overlay_resampling_tests;
 
 #[cfg(test)]
 mod bevel_contour_range_tests;
+
+#[cfg(test)]
+mod bevel_outer_band_tests;

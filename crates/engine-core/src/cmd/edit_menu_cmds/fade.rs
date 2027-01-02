@@ -156,7 +156,8 @@ struct FadeJob {
     area: Rect,
     mode: BlendMode,
     opacity: f32,
-    /// The document's selection, which is the step's: changing the selection disables Fade.
+    /// The document's selection, which is the step's: changing the selection disables Fade. `None`
+    /// for a step that ignored the selection ([`FadeSource::ignored_selection`]).
     selection: Option<Surface>,
 }
 
@@ -211,7 +212,9 @@ fn fade_job(s: &Session, p: &Value) -> Result<FadeJob> {
     // A uniform mask can change every pixel without storing a single tile. In that case
     // the content bounds are empty, but Fade must still blend across the canvas.
     let area = if before.default_pixel() != now.default_pixel() { st.doc.bounds() } else { before.content_bounds().union(&now.content_bounds()) };
-    Ok(FadeJob { target: src.target, label: src.label, before, area, mode, opacity, selection: st.doc.selection.clone() })
+    // A step that changed the whole layer whatever was selected has no selection to weigh by.
+    let selection = if src.ignored_selection { None } else { st.doc.selection.clone() };
+    Ok(FadeJob { target: src.target, label: src.label, before, area, mode, opacity, selection })
 }
 
 fn apply_fade(doc: &mut Document, j: &FadeJob) -> Result<()> {

@@ -33,6 +33,7 @@ mod layout_perf;
 mod magnetic_lasso_right_click;
 mod mixer_reset_defaults;
 mod paint_bucket_all_layers;
+mod path_blur_strobe_greying;
 mod pending_remove_pointer;
 mod print_scale_range;
 mod print_size_link;
@@ -41,6 +42,7 @@ mod save_memory_gate;
 mod spot_healing_reset_tip;
 mod system_locale;
 mod tone_targets;
+mod variables_cancel_apply;
 mod variables_data_sets;
 mod workspace_presets;
 
@@ -52,6 +54,15 @@ pub(crate) static HEADROOM: Mutex<()> = Mutex::new(());
 /// Takes one of the locks above; a failed test that held it does not fail the next.
 pub(crate) fn lock(lock: &'static Mutex<()>) -> MutexGuard<'static, ()> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Gives the scratch folder the longer setup wait. Every test calls it before it builds an app,
+/// whether or not it reads the status: the first test of the process to configure the scratch disk
+/// fixes the settings, so one that paused spilling on a slow folder would leave the warning in the
+/// status of every test that follows (`spill::configure` doesn't run again for equal settings).
+pub(crate) fn longer_scratch_wait() {
+    #[cfg(not(target_arch = "wasm32"))]
+    photocraft_raster::spill::use_test_setup_wait(true);
 }
 
 // Tests that draw on a GPU device. nextest runs every test in a `gpu_tests` module in its `gpu`

@@ -67,7 +67,7 @@ fn reset_tool_keeps_each_pencil_pressure_toggle_and_resets_the_tip_and_dynamics(
 }
 
 #[test]
-fn first_use_reset_all_and_other_tools_are_unchanged() {
+fn first_use_and_reset_all_clear_the_toggles_and_each_tool_has_its_own_reset() {
     let mut app = app();
     pick(&mut app, Tool::Pencil);
     assert_eq!(pressure(&mut app), (false, false), "first use starts with both off");
@@ -80,6 +80,7 @@ fn first_use_reset_all_and_other_tools_are_unchanged() {
         pick(&mut app, tool);
         app.run("tools.setBrush", json!({"brush": {"pressureSize": true, "pressureOpacity": true}})).unwrap();
         invoke(&mut app, "tool.reset", json!({}));
-        assert_eq!(pressure(&mut app), (false, false), "{tool:?}: Reset Tool still clears both");
+        let kept = tool == Tool::Brush;
+        assert_eq!(pressure(&mut app), (kept, kept), "{tool:?}: Reset Tool");
     }
 }
