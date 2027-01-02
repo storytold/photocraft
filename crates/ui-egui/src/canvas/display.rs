@@ -471,7 +471,8 @@ pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Do
     // Keep the curve/matrix/curve stages separate: interpolating a finished display
     // transform on a 33³ lattice crushes shadows when the monitor curve is steep near zero.
     if let Ok(Some(shaper)) = app.session.color().gpu_canvas_matrix_shaper_for(doc, display) {
-        gpu.set_display_matrix_shaper(key, output, &shaper);
+        let desaturate = app.session.color().settings.monitor_desaturation();
+        gpu.set_display_matrix_shaper(key, output, &shaper, desaturate);
         gpu.cache_display_lut_signature(key, output, sig, 3);
         return 3;
     }
@@ -525,6 +526,9 @@ pub(super) struct ShaderLook {
     /// The 32-bit preview's factor for linear light and the exponent after it.
     hdr: Option<[f32; 2]>,
     table: LookTable,
+    /// Color Settings › Desaturate Monitor Colors By (0..=1), applied after [`LookTable::Transform`];
+    /// [`LookTable::Lut`] already bakes it into the LUT.
+    desaturate: f32,
     /// Where the colours are outside the proof gamut (red above one half), and the warning's colour and opacity.
     warning: Option<(craft::cms::Lut3d, crate::gpu_canvas::CanvasStyle)>,
     /// The warning mixes in linear light, as over the current document ([`gamut_mode`]).
@@ -566,10 +570,11 @@ impl ShaderLook {
         }
         let encode_srgb = color.canvas_display_for(doc, display).is_ok_and(|shown| shown.encode_srgb);
         let hdr = hdr.map(|[exposure, gamma]| [exposure.exp2(), 1.0 / gamma]);
-        let (mut table, mut warning) = (LookTable::None, None);
+        let (mut table, mut desaturate, mut warning) = (LookTable::None, 0.0, None);
         // The order `sync_display_lut` asks in.
         if let Ok(Some(_)) = color.gpu_canvas_matrix_shaper_for(doc, display) {
             table = color.display_transform_for(doc, display).map_or(LookTable::None, LookTable::Transform);
+            desaturate = color.settings.monitor_desaturation();
         } else if let Ok(Some(bytes)) = color.gpu_canvas_lut_for(doc, DISPLAY_LUT, display) {
             let texels = bytes.as_chunks::<4>().0;
             let at = |rgb: [f32; 3]| {
@@ -583,7 +588,7 @@ impl ShaderLook {
                 warning = Some((outside, style));
             }
         }
-        let look = std::sync::Arc::new(ShaderLook { key, encode_srgb, hdr, table, warning, linear_warning });
+        let look = std::sync::Arc::new(ShaderLook { key, encode_srgb, hdr, table, desaturate, warning, linear_warning });
         app.ctx().data_mut(|data| data.insert_temp(slot, look.clone()));
         Some(look)
     }
@@ -622,6 +627,15 @@ impl ShaderLook {
             if let LookTable::Transform(transform) = &self.table {
                 // An RGB transform; were it refused, the pixels stay unconverted.
                 let _ = transform.apply(part.as_flattened_mut(), 4);
+                let k = self.desaturate.clamp(0.0, 1.0);
+                if k > 0.0 {
+                    for px in part.iter_mut() {
+                        let y = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+                        for c in &mut px[..3] {
+                            *c += (y - *c) * k;
+                        }
+                    }
+                }
             }
         };
         #[cfg(not(target_arch = "wasm32"))]

@@ -17,7 +17,7 @@ struct Tile { r: vec4<f32>, core: vec4<f32>, m: vec4<f32> }; // x, y, w, h in do
 @group(1) @binding(1) var<uniform> tile: Tile;
 @group(2) @binding(0) var lut: texture_3d<f32>;
 @group(2) @binding(1) var display_curves: texture_2d<f32>;
-struct DisplayMatrix { r: vec4<f32>, g: vec4<f32>, b: vec4<f32> };
+struct DisplayMatrix { r: vec4<f32>, g: vec4<f32>, b: vec4<f32>, extra: vec4<f32> };
 @group(2) @binding(2) var<uniform> display_matrix: DisplayMatrix;
 
 fn curve_entry(index: u32) -> vec3<f32> {
@@ -44,7 +44,13 @@ fn matrix_display(c: vec3<f32>) -> vec3<f32> {
     let v = vec4(display_curve(c, 0u, 4096.0), 1.0);
     let linear = vec3(dot(display_matrix.r, v), dot(display_matrix.g, v), dot(display_matrix.b, v));
     let u = sqrt(sqrt(clamp(linear, vec3(0.0), vec3(1.0))));
-    return display_curve(u, 4097u, 4095.0);
+    let out = display_curve(u, 4097u, 4095.0);
+    let k = clamp(display_matrix.extra.x, 0.0, 1.0);
+    if (k > 0.0) {
+        let y = dot(out, vec3(0.2126, 0.7152, 0.0722));
+        return mix(out, vec3(y), k);
+    }
+    return out;
 }
 
 struct VOut { @builtin(position) pos: vec4<f32> };

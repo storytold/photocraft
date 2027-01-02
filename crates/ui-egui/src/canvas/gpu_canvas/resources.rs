@@ -82,6 +82,7 @@ pub(super) fn lut_bind_group(
     size: u32,
     bytes: &[u8],
     shaper: Option<&craft::cms::GpuMatrixShaper>,
+    desaturate: f32,
 ) -> wgpu::BindGroup {
     let extent = wgpu::Extent3d { width: size, height: size, depth_or_array_layers: size };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -133,7 +134,8 @@ pub(super) fn lut_bind_group(
         extent,
     );
     let curves_view = curves_texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let matrix_bytes: Vec<u8> = matrix.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    let extra = [desaturate.clamp(0.0, 1.0), 0.0, 0.0, 0.0];
+    let matrix_bytes: Vec<u8> = matrix.iter().flatten().chain(extra.iter()).flat_map(|v| v.to_le_bytes()).collect();
     let matrix_buffer = init_buffer(device, "pc_display_matrix", &matrix_bytes, wgpu::BufferUsages::UNIFORM);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("pc_display_lut"),
@@ -303,7 +305,7 @@ impl Resources {
         };
         let lut_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pc_display_lut"),
-            entries: &[lut_entry, curves_entry, uniform_entry(2, 48, wgpu::ShaderStages::FRAGMENT, false)],
+            entries: &[lut_entry, curves_entry, uniform_entry(2, 64, wgpu::ShaderStages::FRAGMENT, false)],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pc_canvas"),
@@ -364,7 +366,7 @@ impl Resources {
         });
         let encode_pipeline = pipeline(device, "pc_encode", &encode_layout, &encode_module, ("vs", "fs"), FORMAT, None);
         let encode_pipeline_high = high.then(|| pipeline(device, "pc_encode_16f", &encode_layout, &encode_module, ("vs", "fs"), FORMAT_HIGH, None));
-        let identity_lut = lut_bind_group(device, queue, &lut_bgl, 2, &identity_lut_bytes(), None);
+        let identity_lut = lut_bind_group(device, queue, &lut_bgl, 2, &identity_lut_bytes(), None, 0.0);
         Self {
             lut_bgl,
             luts: HashMap::new(),

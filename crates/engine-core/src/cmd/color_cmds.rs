@@ -1031,16 +1031,12 @@ impl ColorState {
     }
 
     /// Accurate GPU representation of RGB matrix/TRC display transforms. Gamut warnings,
-    /// proof simulations beyond profile conversion, Desaturate Monitor Colors By, and transforms
-    /// containing a CLUT retain the existing 3D LUT path. The shader applies the 32-bit preview before this transform,
-    /// just as it does before the display LUT.
+    /// proof simulations beyond profile conversion, and transforms containing a CLUT retain the
+    /// existing 3D LUT path. The shader applies the 32-bit preview before this transform and
+    /// monitor desaturation after it, matching the display LUT.
     pub fn gpu_canvas_matrix_shaper_for(&self, doc: &Document, display: Option<u32>) -> Result<Option<craft_cms::GpuMatrixShaper>> {
         let proof = self.proof(doc.id);
         if proof.gamut_warning || (proof.enabled && proof.setup.kind != crate::proof_sim::ProofKind::Profile) {
-            return Ok(None);
-        }
-        // Desaturate Monitor Colors (#14244) is baked into the display LUT.
-        if self.settings.monitor_desaturation() > 0.0 {
             return Ok(None);
         }
         if !proof.enabled && self.canvas_display_for(doc, display)?.transform.is_none() {

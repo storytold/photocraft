@@ -1203,25 +1203,26 @@ impl GpuCanvas {
                     log::warn!("set_display_lut: {} bytes for a {size}³ LUT; ignored", bytes.len());
                     return;
                 }
-                let bg = lut_bind_group(device, queue, &res.lut_bgl, size, bytes, None);
+                let bg = lut_bind_group(device, queue, &res.lut_bgl, size, bytes, None, 0.0);
                 res.luts.insert((doc, output), bg);
             }
         }
     }
 
-    /// Set a separately sampled curve/matrix/curve display transform. CMS validates this
-    /// representation and provides bounded tables; no profile interpretation lives in the UI.
-    pub fn set_display_matrix_shaper(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper) {
-        self.health.guard(Some(&self.rs.device), || self.set_display_matrix_shaper_unguarded(doc, output, shaper));
+    /// Set a separately sampled curve/matrix/curve display transform with optional monitor
+    /// desaturation. CMS validates this representation and provides bounded tables; no profile
+    /// interpretation lives in the UI.
+    pub fn set_display_matrix_shaper(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper, desaturate: f32) {
+        self.health.guard(Some(&self.rs.device), || self.set_display_matrix_shaper_unguarded(doc, output, shaper, desaturate));
     }
 
-    fn set_display_matrix_shaper_unguarded(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper) {
+    fn set_display_matrix_shaper_unguarded(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper, desaturate: f32) {
         if !self.health.is_ok() {
             return;
         }
         let mut renderer = self.rs.renderer.write();
         let Some(res) = renderer.callback_resources.get_mut::<Resources>() else { return };
-        let bg = lut_bind_group(&self.rs.device, &self.rs.queue, &res.lut_bgl, 2, &identity_lut_bytes(), Some(shaper));
+        let bg = lut_bind_group(&self.rs.device, &self.rs.queue, &res.lut_bgl, 2, &identity_lut_bytes(), Some(shaper), desaturate);
         res.display_lut_signatures.remove(&(doc, output));
         res.luts.insert((doc, output), bg);
     }
