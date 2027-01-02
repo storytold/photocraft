@@ -130,10 +130,26 @@ fn ok_with_a_smart_object_asks_before_converting() {
 
 #[test]
 fn the_question_names_the_mode_change_only_when_the_mode_changes() {
-    let app = app();
-    let ask = |profile: &str| super::convert_profile_smart_alert::question(&app, &json!({"profile": profile}));
-    assert_ne!(ask("adobe-rgb-compat"), ask("sgray"), "a gray profile changes the mode, another RGB profile does not");
-    assert_eq!(ask("adobe-rgb-compat"), ask("display-p3"), "two RGB profiles are asked the same way");
+    let mut app = app();
+    let ask = |app: &PhotocraftApp, profile: &str| super::convert_profile_smart_alert::question(app, &json!({"profile": profile}));
+    let same_mode = ask(&app, "adobe-rgb-compat");
+    let other_mode = ask(&app, "sgray");
+
+    assert_ne!(same_mode, other_mode, "a gray profile changes the mode, another RGB profile does not");
+    assert_eq!(same_mode, ask(&app, "display-p3"), "two RGB profiles are asked the same way");
+    assert!(other_mode.contains("Changing modes") && other_mode.contains("before the mode change"), "mode-change wording: {other_mode}");
+    assert!(same_mode.contains("document profile") && same_mode.contains("before changing profile"), "profile-change wording: {same_mode}");
+
+    // Verify the opened alert displays the matching sentence for each destination.
+    for (profile, expected) in [("adobe-rgb-compat", same_mode), ("sgray", other_mode)] {
+        let id = dialog(&mut app);
+        set(&mut app, id, "profile", json!(profile));
+        ok(&mut app, id);
+        let q = question(&app).expect("the question is open");
+        let prompt = app.framework.dialogs.get_by_id::<craft::ui::dialog::StandardPrompt>(q).expect("StandardPrompt is open");
+        assert_eq!(prompt.shown_message(app.framework.host()), expected, "profile={profile}");
+        answer(&mut app, q, "cancel");
+    }
 }
 
 #[test]

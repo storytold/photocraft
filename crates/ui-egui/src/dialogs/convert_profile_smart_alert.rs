@@ -20,9 +20,10 @@ use crate::PhotocraftApp;
 pub(crate) const COMMAND: &str = "edit.convertToProfile";
 
 /// PhotoCraft's own wording; a destination of another colour mode.
-const MODE_QUESTION: &str = "Converting to another color mode can change how smart objects look. Rasterize the smart objects first?";
+const MODE_QUESTION: &str = tl_en!("Changing modes can affect the appearance of smart objects. Rasterize the smart objects before the mode change?");
 /// PhotoCraft's own wording; a destination of the document's colour mode.
-const PROFILE_QUESTION: &str = "Converting to another profile can change how smart objects look. Rasterize the smart objects first?";
+const PROFILE_QUESTION: &str =
+    tl_en!("Changing the document profile can affect the appearance of smart objects. Rasterize the smart objects before changing profile?");
 
 /// The tag of the open question: the document it was asked on and the conversion OK would run.
 pub(crate) struct ConvertSmartAsk {
