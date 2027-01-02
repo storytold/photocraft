@@ -456,7 +456,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Import Profile",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":"<file.icc>","data":"<base64>","name":"<file name>"} → {path, description, class, colorSpace} (`data` wins when both are set). Copies an RGB, CMYK or Gray input, display, output or color-space .icc/.icm, or an n-colour (2CLR to FCLR) output one (listed by edit.installedProfiles with colorSpace ncolor, reported as color(5) and so on), into the app's Profiles folder (the settings directory, or PHOTOCRAFT_CONFIG_DIR/Profiles). Proof and print menus then list it, and a display or colour-space profile is also offered as a working space; a bad file is refused and nothing is written."##,
+            params: r##"{"path":"<file.icc>","data":"<base64>","name":"<file name>"} → {path, description, class, colorSpace} (`data` wins when both are set). Copies an RGB, CMYK or Gray input, display, output or color-space .icc/.icm, or an n-colour (2CLR to FCLR) output one (listed by edit.installedProfiles with colorSpace ncolor, reported as color(5) and so on), into the app's Profiles folder (the settings directory, or PHOTOCRAFT_CONFIG_DIR/Profiles). Proof and print menus then list an RGB, CMYK or Gray one, and a display or colour-space profile is also offered as a working space; an n-colour profile is only listed by edit.installedProfiles, and Convert to Profile takes only a five-colour output profile with tables in both directions and no ink names for now; a bad file is refused and nothing is written."##,
             enabled: |_| Ok(()),
             run: import_cmd,
             journal: false,

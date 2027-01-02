@@ -518,6 +518,19 @@ fn a_refused_conversion_keeps_a_floating_selection() {
     assert!(err.contains("Use Dither"), "{err}");
     assert!(s.active().unwrap().floating.is_some(), "the refusal left the piece floating");
     assert_eq!(state(&s), before);
+    // A document refusal and a profile refusal keep the piece floating too.
+    let (odd_dir, odd) = profile_file("floating-six", &profile(Spec { colorants: 6, ..FIVE }, "Odd profile"));
+    let mut deep = three_patches(16);
+    deep.execute("select.all", json!({})).unwrap();
+    deep.execute("select.float", json!({"dx": 1})).unwrap();
+    for (s, profile, expect) in [(&mut deep, path.clone(), "only 8-bit RGB documents"), (&mut s, odd, "it has 6 colorants")] {
+        let before = state(s);
+        let err = s.execute("edit.convertToProfile", json!({"profile": profile})).unwrap_err().to_string();
+        assert!(err.contains(expect), "{err}");
+        assert!(s.active().unwrap().floating.is_some(), "{expect}: the piece stays floating");
+        assert_eq!(state(s), before, "{expect}");
+    }
+    let _ = std::fs::remove_dir_all(odd_dir);
     let admit = |s: &Session, p: Value| crate::color_cmds::admit_profile_command(s, "edit.convertToProfile", &p);
     assert!(admit(&s, json!({"profile": path})).is_ok());
     // Params the command refuses itself are left to it.
@@ -548,4 +561,23 @@ fn junk_profiles_are_errors_not_panics() {
         }
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// Opening a converted document again (policies on, a working RGB that is not the default) leaves its n-colour tag:
+/// it is neither replaced by the working profile nor asked about as a missing profile.
+#[test]
+fn reopening_keeps_the_n_colour_tag_whatever_the_rgb_policy() {
+    let (dir, path) = profile_file("reopen", &five_colour_profile());
+    let mut s = three_patches(8);
+    s.execute("edit.convertToProfile", json!({"profile": path})).unwrap();
+    let mut reopened = doc(&s).clone();
+    let tag = reopened.icc_profile.clone();
+    s.execute("edit.colorSettings", json!({"workingRgb": "adobe-rgb-compat", "policyRgb": "convert", "askOnMissing": true, "askOnMismatch": true})).unwrap();
+    assert!(s.color().open_question(&reopened).is_none());
+    assert_eq!(s.color().open_policy(&mut reopened, false)["action"], "kept");
+    assert_eq!(reopened.icc_profile, tag);
+    // A tag that does not fit the inks is no n-colour tag of this document: the policy treats it as before.
+    reopened.channels.pop();
+    assert!(s.color().open_question(&reopened).is_some());
+    let _ = std::fs::remove_dir_all(dir);
 }
