@@ -692,6 +692,14 @@ fn history_steps(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.past_len()
 }
 
+/// OK in the question that names `failed`, a file that can't be placed while others wait (#30961).
+fn place_the_rest(app: &mut PhotocraftApp, failed: &str) {
+    let question = app.framework.dialogs.get::<StandardPrompt>().expect("the failed file asks");
+    let (id, message) = (question.id(), question.shown_message(app.framework.host()));
+    assert!(message.contains(failed), "{message}");
+    crate::dialogs::testing::confirm(app, id).unwrap();
+}
+
 /// As in the reference app, files dropped on the canvas are placed one at a time, each in Free
 /// Transform; the next is placed once the previous transform is committed or cancelled.
 #[test]
@@ -729,9 +737,10 @@ fn files_dropped_onto_the_canvas_are_placed_in_free_transform_one_by_one() {
     crate::transform_tool::commit(&mut app);
     assert_eq!((layer_count(&app), history_steps(&app)), (layers + 1, steps + 1));
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Place Embedded Smart Object"));
-    // Next frame: the undecodable file is reported, the next one placed and transformed.
+    // Next frame: the undecodable file asks whether to go on; then the next one is placed and transformed.
     app.place_next_dropped(&ctx);
-    assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
+    assert!(app.ui.transform.is_none());
+    place_the_rest(&mut app, "bad.png");
     assert_eq!(layer_count(&app), layers + 2);
     let st = app.session.active().unwrap();
     let top = st.doc.layer(st.active_layer.unwrap()).unwrap();
@@ -905,7 +914,8 @@ fn stepped_places_from_a_path_fail_and_cancel_like_background_ones() {
     assert!(!app.ui.status_error);
     // The queue went on to the damaged file, which fails by name.
     assert_eq!(app.jobs.place.as_ref().map(|p| p.name.as_str()), Some("bad.png"));
-    tick_until(&mut app, &ctx, |app| app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")));
+    tick_until(&mut app, &ctx, alerts::prompt_open);
+    place_the_rest(&mut app, "bad.png");
     assert_eq!(app.jobs.place.as_ref().map(|p| p.name.as_str()), Some("last.png"));
     tick_until(&mut app, &ctx, |app| app.jobs.place.is_none());
     assert_eq!(layer_count(&app), layers + 1);
@@ -935,7 +945,7 @@ fn a_cooperative_drop_from_a_path_completes_in_slices() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A file that can't be decoded is reported by name and the files dropped after it go on.
+/// A file that can't be decoded is named in the question whether the files dropped after it go on.
 #[test]
 fn a_background_place_that_fails_reports_it_and_the_queue_continues() {
     let mut app = app_with_canvas();
@@ -945,13 +955,13 @@ fn a_background_place_that_fails_reports_it_and_the_queue_continues() {
     app.open_dropped(&ctx, vec![dropped("bad.png", Ok(b"bad".to_vec())), dropped("good.png", Ok(png_bytes(2, 2)))], DropTo::Canvas { at: None });
     app.place_next_dropped(&ctx);
     assert_eq!(app.jobs.place.as_ref().map(|p| p.name.as_str()), Some("bad.png"));
-    tick_until(&mut app, &ctx, |app| app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")));
+    tick_until(&mut app, &ctx, alerts::prompt_open);
     assert_eq!(layer_count(&app), layers, "nothing was placed");
-    assert_eq!(app.jobs.place.as_ref().map(|p| p.name.as_str()), Some("good.png"), "the next file started at once");
+    place_the_rest(&mut app, "bad.png");
+    assert_eq!(app.jobs.place.as_ref().map(|p| p.name.as_str()), Some("good.png"), "the next file started");
     tick_until(&mut app, &ctx, |app| app.jobs.place.is_none());
     assert_eq!(layer_count(&app), layers + 1);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
-    assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
 }
 
 /// #23908: opening more files than the background job limit queues the rest instead of failing
@@ -1035,7 +1045,7 @@ fn skip_transform_when_placing_places_background_drops_without_free_transform() 
 }
 
 /// #8492: inline (background jobs off, as on the web) the preference places every queued drop
-/// without Free Transform, a file that can't be placed reported on the way.
+/// without Free Transform, going on past a file that can't be placed once the question is answered.
 #[test]
 fn skip_transform_when_placing_places_inline_drops_without_free_transform() {
     let mut app = app_with_canvas();
@@ -1048,9 +1058,9 @@ fn skip_transform_when_placing_places_inline_drops_without_free_transform() {
         DropTo::Canvas { at: None },
     );
     app.place_next_dropped(&ctx);
+    place_the_rest(&mut app, "bad.png");
     assert!(app.ui.transform.is_none() && app.drop_places.is_empty());
     assert_eq!((layer_count(&app), history_steps(&app)), (layers + 2, steps + 2));
-    assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")).count(), 1);
 }
 
 /// #8492: Skip Transform when Placing only concerns the interactive place. `file.placeEmbedded`

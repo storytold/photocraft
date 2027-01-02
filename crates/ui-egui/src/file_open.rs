@@ -6,9 +6,11 @@
 //! file, remembers its path (File › Save writes back to it) and adds it to Open Recent. Failures
 //! are shown as modal alerts and in the status bar; import warnings as a notice.
 
+use crate::dialogs::alerts;
 use crate::svg_open_ui::DropSlot;
 use crate::{PhotocraftApp, notices};
-use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog};
+use craft::behavior::IconId;
+use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, PromptAnswer, PromptChoice, StackDialog, StandardPrompt};
 use craft::ui::runtime::drag::OsFile;
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use photocraft_doc::DocId;
@@ -171,6 +173,21 @@ pub(crate) enum DropPlace {
 }
 
 impl DropPlace {
+    /// Whether it is a file dropped on the canvas, still whole: cancelling one asks whether to go on with the others
+    /// (#30961). Files chosen in Place Embedded's dialog and the pages of a dropped PDF weren't measured and don't ask.
+    fn is_dropped_file(&self) -> bool {
+        match self {
+            // Contents tagged Canvas came from the web's Place Embedded dialog.
+            Self::At { source, target } => match source.as_ref() {
+                Self::File(_) => true,
+                Self::Bytes(..) => *target != CanvasDropTarget::Canvas,
+                _ => false,
+            },
+            Self::File(_) | Self::Bytes(..) => true,
+            Self::Path(_) | Self::Pages { .. } => false,
+        }
+    }
+
     /// The file contents held while it waits for its document (a path drop holds none yet).
     fn queued_bytes(&self) -> usize {
         match self {
@@ -191,6 +208,20 @@ impl DropPlace {
             Self::Bytes(..) => true,
         }
     }
+}
+
+/// The question whether to place the files still waiting for this document, after one dropped with them was cancelled or
+/// couldn't be placed (#30961).
+struct PlaceRemaining(DocId);
+
+/// The question's answer: OK starts the next file, Cancel (or Escape) drops the waiting ones.
+pub(crate) fn answer_place_remaining(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(PlaceRemaining(asked)) = answer.take_tag::<PlaceRemaining>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        app.drop_places.retain(|(doc, place)| *doc != asked || !place.is_dropped_file());
+    }
+    app.place_next_dropped(ctx);
+    true
 }
 
 /// The most browser drops, each holding its whole file, that can wait for their document to come
@@ -749,9 +780,37 @@ impl PhotocraftApp {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn drain_pending_opens(&mut self) {}
 
-    /// Show "Couldn't place <name>: <error>" as an error (status bar + notice).
+    /// Show "Couldn't place <name>: <error>" as an error (status bar + notice), or in the question whether to go on
+    /// when other files dropped with it still wait.
     pub fn place_failed(&mut self, name: &str, err: &str) {
-        self.failed(crate::i18n::fmt(tl!("Couldn't place {name}: {error}"), &[("name", name), ("error", err)]));
+        let message = crate::i18n::fmt(tl!("Couldn't place {name}: {error}"), &[("name", name), ("error", err)]);
+        if self.ask_place_remaining(Some(&message)) {
+            log::warn!("{message}");
+        } else {
+            self.failed(message);
+        }
+    }
+
+    /// Ask whether to place the files that still wait behind the dropped one that was cancelled, or couldn't be placed
+    /// for the reason `failure` gives (#30961). The queue waits for the answer. False when nothing was asked: the file
+    /// wasn't dropped on the canvas, or no other one waits.
+    pub(crate) fn ask_place_remaining(&mut self, failure: Option<&str>) -> bool {
+        let Some(doc) = self.drop_placing.filter(|doc| self.session.active().is_some_and(|st| st.doc.id == *doc)) else { return false };
+        if !self.drop_places.iter().find(|(queued, _)| *queued == doc).is_some_and(|(_, place)| place.is_dropped_file()) {
+            return false;
+        }
+        let question = tl!("Do you want to place the remaining files?");
+        let prompt = match failure {
+            Some(failure) => StandardPrompt::custom(failure.to_owned()).paragraph(question),
+            None => StandardPrompt::custom(question),
+        };
+        let prompt = prompt
+            .title(tl!("Place Files"))
+            .icon(IconId::new("warning"))
+            .button(PromptChoice::Proceed, tl!("OK"))
+            .button(PromptChoice::Cancel, tl!("Cancel"))
+            .tag(PlaceRemaining(doc));
+        alerts::open_prompt(self, prompt).is_ok()
     }
 
     /// Log `msg` and show it as an error (status bar + notice).
@@ -1048,11 +1107,18 @@ impl PhotocraftApp {
             }
             return;
         }
-        while self.ui.transform.is_none() && self.transform_preparing.is_none() && self.jobs.place.is_none() && self.session.active_job().is_none() {
+        while self.ui.transform.is_none()
+            && self.transform_preparing.is_none()
+            && self.jobs.place.is_none()
+            && self.session.active_job().is_none()
+            && alerts::prompt_tagged::<PlaceRemaining>(self).is_none()
+        {
+            self.drop_placing = None;
             let Some(active) = self.session.active().map(|st| st.doc.id) else { return };
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
                 return;
             };
+            let dropped_file = next.is_dropped_file();
             let (next, mut target) = match next {
                 DropPlace::At { source, target } => (*source, Some(target)),
                 next => (next, None),
@@ -1075,6 +1141,7 @@ impl PhotocraftApp {
                 }
                 None => next,
             };
+            self.drop_placing = (dropped_file && !matches!(next, DropPlace::Pages { .. })).then_some(active);
             let params = target.map_or_else(|| serde_json::json!({}), |target| target.place_params(self, browser_drop));
             let (name, placed) = match next {
                 DropPlace::At { .. } => {
@@ -1491,6 +1558,9 @@ impl PhotocraftApp {
 mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
+#[cfg(test)]
+#[path = "file_drop_continue_tests.rs"]
+mod file_drop_continue_tests;
 #[cfg(test)]
 #[path = "file_drop_selection_tests.rs"]
 mod file_drop_selection_tests;
