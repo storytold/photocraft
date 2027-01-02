@@ -252,6 +252,7 @@ pub(crate) use dialogs::pattern_fill_ui;
 pub use dialogs::pdf_options_ui;
 pub use dialogs::preset_group_prompt;
 pub use dialogs::rasterize_prompt;
+pub(crate) use dialogs::save_as_icc_ui;
 pub use dialogs::screen_picker;
 pub use dialogs::select_mask_ui;
 pub use dialogs::shape_dialog;
@@ -693,8 +694,9 @@ pub struct PhotocraftApp {
     /// keyed by the dialog.
     pub(crate) opened_on_satin: bool,
     pub(crate) layer_style_target: Option<(craft::ui::dialog::DialogId, DocId, photocraft_doc::LayerId)>,
-    /// The open Layer Style dialog's loaded instances, each with the snapshot it was loaded with.
+    /// The open Layer Style dialog's loaded instance snapshots for effects other than Pattern Overlay.
     pub(crate) layer_style_loaded: Vec<(craft::imaging::layer_style::EffectId, String)>,
+    pub(crate) layer_style_pattern_edits: dialogs::layer_style::PatternOverlayEdits,
     /// The layer's name the open Layer Style dialog's Name field started with: OK renames only when the field differs.
     pub(crate) layer_style_opened_name: String,
     pub(crate) select_mask_target: Option<(craft::ui::dialog::DialogId, DocId, photocraft_doc::LayerId, std::sync::Arc<select_mask_ui::PcSelectMaskSource>)>,
@@ -795,6 +797,10 @@ pub struct PhotocraftApp {
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
     pub(crate) point_box_memo: std::cell::Cell<Option<canvas::PointBoxMemo>>,
+    /// The document point of a selection tool's plain ⌘ press that it accepted as inside the selection and handed to the
+    /// Move tool (#29255). The Move press takes it, so it keeps the active layer whatever the selection's hit test says at
+    /// the same point, and Auto-Select does not pick another layer.
+    pub(crate) selection_inside_handoff: Option<[f64; 2]>,
     /// Move-tool ⇧/⌥ drag state (move_mods).
     pub(crate) move_mods: move_mods::MoveDrag,
     /// Cached document for a modal text Style Options color preview.
@@ -1164,6 +1170,8 @@ mod layer_new_submenu_separator_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
+mod liquify_locked_transparency_tests;
+#[cfg(test)]
 mod load_selection_fresh_values_tests;
 #[cfg(test)]
 mod load_selection_operation_labels_tests;
@@ -1249,6 +1257,8 @@ mod wand_no_pixels_warning_tests;
 mod wave_script_values_tests;
 #[cfg(test)]
 mod wave_slider_scale_tests;
+#[cfg(test)]
+mod zigzag_empty_field_alert_tests;
 #[cfg(test)]
 mod zigzag_last_values_tests;
 #[cfg(test)]
@@ -1453,10 +1463,15 @@ mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
 #[cfg(test)]
+mod paragraph_styles_buttons_tests;
+#[cfg(test)]
 mod paragraph_styles_modifier_click_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
+
+#[cfg(test)]
+mod save_as_icc_option_tests;
 
 #[cfg(test)]
 mod type_missing_font_brackets_tests;
@@ -2041,6 +2056,9 @@ mod mixer_reset_transfer_flow_tests;
 #[path = "tools/quick_selection_reset_tests.rs"]
 mod quick_selection_reset_tests;
 #[cfg(test)]
+mod radial_blur_range_alert_tests;
+
+#[cfg(test)]
 mod radial_blur_slider_integer_tests;
 #[cfg(test)]
 mod reset_tip_tests;
@@ -2069,6 +2087,8 @@ mod red_eye_context_menu_tests;
 mod red_eye_cursor_tests;
 #[cfg(test)]
 mod red_eye_options_bar_tests;
+#[cfg(test)]
+mod reduce_noise_grayscale_tests;
 #[cfg(test)]
 mod reduce_noise_tooltips_tests;
 #[cfg(test)]
@@ -2152,6 +2172,15 @@ mod view_pixel_aspect_correction_note_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod blur_gallery_row_name_tests;
+#[cfg(test)]
+mod last_filter_dialog_values_tests;
+#[cfg(test)]
+mod lens_blur_layout_tests;
+#[cfg(test)]
+mod lens_blur_remembered_source_tests;
+
+#[cfg(test)]
 mod lens_blur_shape_menu_tests;
 
 #[cfg(test)]
@@ -2204,6 +2233,8 @@ mod pointillize_mnemonic_tests;
 #[cfg(test)]
 mod tiles_radio_buttons_tests;
 #[cfg(test)]
+mod tiles_range_alert_tests;
+#[cfg(test)]
 mod tiles_scripted_values_tests;
 #[cfg(test)]
 mod tiles_slider_whole_numbers_tests;
@@ -2226,4 +2257,12 @@ mod new_artboard_size_fields_tests;
 mod file_drop_actions_tests;
 
 #[cfg(test)]
+mod perspective_warp_hints_tests;
+
+#[cfg(test)]
 mod twirl_grid_preview_tests;
+#[cfg(test)]
+mod wave_layout_tests;
+
+#[cfg(test)]
+mod unsharp_mask_whole_number_tests;

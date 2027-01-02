@@ -107,6 +107,7 @@ pub fn start() {
                     let served: Served = Arc::default();
                     load_font_manifest(served.clone(), cc.egui_ctx.clone());
                     let (session, warnings) = crate::preset_bridge::session(presets.clone());
+                    let library_problems = presets.library_problems();
                     let actions_revision = session.actions().list.revision();
                     preset_warnings.extend(warnings);
                     let drag = listen_drag(&pen_target);
@@ -121,14 +122,12 @@ pub fn start() {
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
                     find_bindings.set(active_find_bindings(&app));
-                    if !preset_warnings.is_empty() {
-                        photocraft_ui_egui::notices::post(
-                            &mut app,
-                            i18n::t("Some brush presets could not be loaded"),
-                            preset_warnings,
-                            photocraft_ui_egui::notices::Tone::Bad,
-                            None,
-                        );
+                    let notices = [
+                        (i18n::t("Some brush presets could not be loaded"), preset_warnings),
+                        (i18n::t("Some libraries could not be loaded"), library_problems),
+                    ];
+                    for (title, problems) in notices.into_iter().filter(|(_, problems)| !problems.is_empty()) {
+                        photocraft_ui_egui::notices::post(&mut app, title, problems, photocraft_ui_egui::notices::Tone::Bad, None);
                     }
                     listen_pen(&pen_target, app.stylus.feed.clone());
                     app.set_theme(&cc.egui_ctx, AppTheme::pro());
@@ -559,9 +558,19 @@ impl eframe::App for WebShell {
                 dropped.iter().map(|f| f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into())).collect();
             // Decided now, where the drop landed: on the document's canvas the files are placed
             // as layers (as on the desktop), elsewhere opened.
-            let (places, target) = self.app.dropped_on_canvas(ctx, &names);
+            let (routes, target) = self.app.dropped_on_canvas(ctx, &names);
             let target_doc = self.app.session.active().map(|st| st.doc.id);
-            let mut files: Vec<_> = dropped.into_iter().zip(names).zip(places).map(|((f, name), place)| (f, name, place, target_doc)).collect();
+            // A file refused while a placement is being edited is neither placed nor opened.
+            let mut files: Vec<_> = dropped
+                .into_iter()
+                .zip(names)
+                .zip(routes)
+                .filter_map(|((f, name), route)| match route {
+                    photocraft_ui_egui::file_open::CanvasDropFate::Place => Some((f, name, true, target_doc)),
+                    photocraft_ui_egui::file_open::CanvasDropFate::Open => Some((f, name, false, target_doc)),
+                    photocraft_ui_egui::file_open::CanvasDropFate::Refused => None,
+                })
+                .collect();
             // Files to open go in name order (`page_2` before `page_10`), as on the desktop, not
             // the order the browser lists them in (#12806); placed ones stay in drop order.
             if files.iter().all(|(_, _, place, _)| !place) {

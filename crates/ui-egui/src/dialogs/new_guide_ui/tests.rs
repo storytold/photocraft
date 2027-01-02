@@ -419,3 +419,38 @@ fn typing_a_position_changes_the_canvas_version() {
     set(&mut h, id, "position", json!(30.0));
     assert_ne!(crate::panels::region_versions::canvas(h.state()), first);
 }
+
+/// Edit Selected Guides' preview runs `view.editGuide` on a copy of the session, and the copy's Script Events are off:
+/// no typed position, and no Cancel, leaves the trace of a script (here a file a Quick Export writes). The committed
+/// edit runs the command once in the real session, which fires its custom event once.
+#[test]
+fn a_guide_preview_runs_no_script_but_the_committed_edit_runs_it_once() {
+    const MANAGER: &str = "file.scripts.scriptEventsManager";
+    let dir = tempfile::tempdir().unwrap();
+    let trace = dir.path().join("trace.png");
+    let (mut h, id) = edit_fixture();
+    cancel(&mut h, id);
+    h.state_mut().session.execute(MANAGER, json!({"enabled": true, "addEvent": {"name": "Edit Guide", "label": "view.editGuide"}})).unwrap();
+    let export = json!([["file.export.quickExport", {"path": trace.to_string_lossy()}]]);
+    h.state_mut().session.execute(MANAGER, json!({"add": {"event": "view.editGuide", "steps": export}})).unwrap();
+
+    crate::guide_select::select(h.state_mut(), true, 0);
+    let id = open_edit_dialog(&mut h);
+    for position in [30.0, 40.0, 50.0] {
+        set(&mut h, id, "position", json!(position));
+        assert_eq!(edit_preview(h.state(), &h.state().session.active().unwrap().doc).unwrap().vertical[0], position, "the preview moved");
+    }
+    assert!(!trace.exists(), "the preview ran a script");
+    cancel(&mut h, id);
+    assert!(!trace.exists(), "Cancel ran a script");
+    assert!(h.state().session.file_menu.event_log.is_empty());
+
+    crate::guide_select::select(h.state_mut(), true, 0);
+    let id = open_edit_dialog(&mut h);
+    set(&mut h, id, "position", json!(60.0));
+    assert!(!trace.exists(), "the preview ran a script");
+    assert!(confirm(&mut h, id));
+    assert_eq!(guides(h.state()).1[0], 60.0);
+    assert!(trace.exists(), "the committed edit fires its event");
+    assert_eq!(h.state().session.file_menu.event_log.len(), 1, "{:?}", h.state().session.file_menu.event_log);
+}

@@ -126,3 +126,47 @@ fn a_fully_erased_layer_is_empty() {
     s.execute("layer.align.leftEdges", json!({})).unwrap();
     assert_eq!(listed(&mut s, c), json!([70, 75, 20, 20]), "the empty layer gives no edge to align to");
 }
+
+#[test]
+fn layer_based_slice_covers_only_the_visible_half() {
+    for depth in [8, 16, 32] {
+        // Creating a layer-based slice on an already half-erased layer frames only the visible half.
+        let (mut s, id) = half_erased(depth);
+        let created = s.execute("layer.newLayerBasedSlice", json!({"layer": id})).unwrap();
+        assert_eq!(created["rect"], json!([40, 10, 20, 20]), "{depth}-bit: new layer-based slice frames the visible half");
+
+        // An existing layer-based slice shrinks to the visible half when the layer is erased.
+        let b = rect_layer(&mut s, Rect::new(80, 40, 120, 60));
+        let before = s.execute("layer.newLayerBasedSlice", json!({"layer": b})).unwrap();
+        assert_eq!(before["rect"], json!([80, 40, 40, 20]), "{depth}-bit: slice starts on the full rectangle");
+        let slice_id = before["slice"].as_u64().unwrap() as u32;
+        erase(&mut s, Rect::new(80, 40, 100, 60));
+        let px = pixel(&s, b, 85, 50);
+        assert!(px[3] == 0.0 && px[2] > 0.0, "{depth}-bit: erased pixels keep their colour");
+        let refreshed = s.active().unwrap().doc.slices.get(slice_id).unwrap().rect;
+        assert_eq!(refreshed, Rect::new(100, 40, 120, 60), "{depth}-bit: existing slice follows the visible half");
+    }
+
+    // A group's layer-based slice also excludes clear coloured pixels, and a fully erased layer is refused.
+    let (mut s, a) = half_erased(8);
+    select(&mut s, &[a]);
+    let group = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let grouped = s.execute("layer.newLayerBasedSlice", json!({"layer": group})).unwrap();
+    assert_eq!(grouped["rect"], json!([40, 10, 20, 20]), "group layer-based slice frames the visible half");
+
+    select(&mut s, &[a]);
+    erase(&mut s, Rect::new(40, 10, 60, 30));
+    assert!(s.execute("layer.newLayerBasedSlice", json!({"layer": a})).is_err(), "fully erased layer has no visible pixels to slice");
+}
+
+#[test]
+fn layer_comp_restores_position_of_half_erased_layer() {
+    let (mut s, id) = half_erased(8);
+    let hidden = pixel(&s, id, 25, 20);
+    let comp = s.execute("layerComp.new", json!({"position": true, "visibility": false, "appearance": false})).unwrap()["comp"].clone();
+    s.execute("layer.translate", json!({"layer": id, "dx": 35, "dy": 15})).unwrap();
+    assert_eq!(listed(&mut s, id), json!([75, 25, 20, 20]));
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_eq!(listed(&mut s, id), json!([40, 10, 20, 20]), "layer comp restores the visible pixels");
+    assert_eq!(pixel(&s, id, 25, 20), hidden, "layer comp restores the hidden colour along with the layer");
+}

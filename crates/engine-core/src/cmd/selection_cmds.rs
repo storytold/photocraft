@@ -133,6 +133,11 @@ fn current_mask(doc: &Document) -> (Rect, Vec<f32>) {
 /// visible alpha, Quick Mask, or the active layer's mask. The Magic Wand selects from this
 /// so a white alpha stays one region instead of breaking up along the RGB underneath.
 fn shown_gray(s: &Session) -> Option<(Rect, Vec<[u8; 4]>)> {
+    let (area, surf) = shown_gray_surface(s)?;
+    Some((area, sel::rgba8_image(surf, area)))
+}
+
+fn shown_gray_surface(s: &Session) -> Option<(Rect, &Surface)> {
     let st = s.active()?;
     let doc = &st.doc;
     let area = doc.bounds();
@@ -153,7 +158,7 @@ fn shown_gray(s: &Session) -> Option<(Rect, Vec<[u8; 4]>)> {
     } else {
         return None;
     };
-    Some((area, sel::rgba8_image(surf, area)))
+    Some((area, surf))
 }
 
 /// 8-bit RGBA of the active layer (or the composite with `all_layers`) over the canvas. A layer
@@ -181,13 +186,17 @@ fn selected_wand_colors(s: &Session) -> Option<crate::color_channels::ColorChann
     st.channel_view.color_selection(crate::channel_cmds::color_count(&st.doc))
 }
 
+fn selected_wand_rgb(s: &Session) -> Option<crate::color_channels::ColorChannels> {
+    selected_wand_colors(s).filter(|_| s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb))
+}
+
 /// Zero every colour component of interleaved `pixels` (`stride` values each, the colour
 /// components first) that is not in `colors`, so only the targeted ones can tell pixels apart.
-fn keep_wand_colors(pixels: &mut [u8], stride: usize, components: usize, colors: crate::color_channels::ColorChannels) {
+fn keep_wand_colors<T: Default>(pixels: &mut [T], stride: usize, components: usize, colors: crate::color_channels::ColorChannels) {
     for pixel in pixels.chunks_exact_mut(stride) {
         for (c, value) in pixel.iter_mut().enumerate().take(components) {
             if !colors.contains(c) {
-                *value = 0;
+                *value = T::default();
             }
         }
     }
@@ -230,7 +239,7 @@ enum WandPicture {
 /// The rest of the table keeps today's sampling, because that is what it says: RGB and Grayscale
 /// documents at 8, 16 and 32 bits, Lab and CMYK documents at 16 and 32 bits and Sample All Layers
 /// are all marked *not measured* there.
-fn wand_document_channels(s: &Session, all_layers: bool) -> Option<DocumentChannels> {
+fn wand_native_surface(s: &Session, all_layers: bool) -> Option<(Rect, &Surface)> {
     let d = s.active()?;
     if all_layers || d.doc.depth != photocraft_doc::SampleType::U8 || !matches!(d.doc.mode, photocraft_doc::ColorMode::Lab | photocraft_doc::ColorMode::Cmyk) {
         return None;
@@ -242,8 +251,19 @@ fn wand_document_channels(s: &Session, all_layers: bool) -> Option<DocumentChann
     if fmt.mode != d.doc.mode || fmt.sample != photocraft_doc::SampleType::U8 || fmt.channels() > sel::MAX_WAND_CHANNELS {
         return None;
     }
-    let area = d.doc.bounds();
-    Some(DocumentChannels { area, levels: sel::stored_levels_planes(surf, area), channels: fmt.channels(), alpha: fmt.alpha.then_some(fmt.channels() - 1) })
+    Some((d.doc.bounds(), surf))
+}
+
+fn wand_document_channels(s: &Session, all_layers: bool) -> Option<DocumentChannels> {
+    let (area, surf) = wand_native_surface(s, all_layers)?;
+    let fmt = surf.format();
+    let mut d =
+        DocumentChannels { area, levels: sel::stored_levels_planes(surf, area), channels: fmt.channels(), alpha: fmt.alpha.then_some(fmt.channels() - 1) };
+    if let Some(colors) = selected_wand_colors(s) {
+        let components = d.alpha.unwrap_or(d.channels);
+        keep_wand_colors(&mut d.levels, d.channels, components, colors);
+    }
+    Some(d)
 }
 
 /// The Magic Wand's `sampleSize` param: 1 (Point Sample, the default) or the side of the
@@ -367,17 +387,10 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(EngineError::Other(WAND_GROUP_TARGET_ERROR.into()));
             }
             match wand_document_channels(s, all_layers) {
-                Some(mut d) => {
-                    // A Lab or CMYK document compares only the targeted components of its own channels.
-                    if let Some(colors) = selected_wand_colors(s) {
-                        let components = d.alpha.unwrap_or(d.channels);
-                        keep_wand_colors(&mut d.levels, d.channels, components, colors);
-                    }
-                    WandPicture::Channels(d)
-                }
+                Some(d) => WandPicture::Channels(d),
                 None => {
                     let (area, mut img) = sample_rgba8(s, all_layers)?;
-                    if let Some(colors) = selected_wand_colors(s).filter(|_| s.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)) {
+                    if let Some(colors) = selected_wand_rgb(s) {
                         // The wand compares the targeted components while retaining the sample's alpha.
                         keep_wand_colors(img.as_flattened_mut(), 4, 3, colors);
                     }
@@ -480,6 +493,12 @@ pub struct ColorRangeSamples {
     plus_at: Vec<(f32, f32)>,
 }
 
+/// Whether a Lab bound of Color Range has at most two decimals, as an action writes the steps of the 8-bit Lab grid. One with
+/// more lies between two steps ([`ColorRangeSamples::recorded_box`]).
+fn names_grid_steps(bound: &[f64; 3]) -> bool {
+    bound.iter().all(|v| (v * 100.0 - (v * 100.0).round()).abs() < 1e-8)
+}
+
 impl ColorRangeSamples {
     /// Prepare the query without allocating a full-resolution composite. Point samples use
     /// exactly the same compositor/profile as the final selection.
@@ -522,6 +541,73 @@ impl ColorRangeSamples {
             Ok(samples)
         };
         Self::with_samples(s, p, area, &sample("points")?, &sample("subtractPoints")?)
+    }
+
+    /// The samples' box as an action keeps it (#26964). In an 8-bit document it is Lab colours with two decimals, which name the
+    /// same colours of its Lab grid. Elsewhere the box is not rounded: pixels there are compared with its exact edges, and
+    /// replay takes a box outside an 8-bit document as it is. A subtracted
+    /// sample can leave the box between two steps of the grid, however close to one: that box is kept as it is, and
+    /// [`names_grid_steps`] tells. A bound of it that happens to have two decimals, such as L 88, gets more in a place the
+    /// command does not read, and it is a bound that stayed on a step, so that the selection does not change.
+    pub(crate) fn recorded_box(&self) -> [[f64; 3]; 2] {
+        let steps = [self.range.lo, self.range.hi];
+        // Samples are steps of the grid exactly, so any other value is an edge that a subtracted one moved.
+        let on_grid = steps.iter().all(|c| sel::quantize_lab8(*c) == *c);
+        if self.grid && !on_grid {
+            let [mut lo, mut hi] = steps.map(|c| c.map(f64::from));
+            if names_grid_steps(&lo) && names_grid_steps(&hi) {
+                // Less than what separates two values of the command's precision. A bound that is a step of the grid moves
+                // outwards: no pixel lies between it and its new place, whatever the fuzziness. The edge a subtracted click
+                // moved must stay where it is, as a fuzziness of 1e-9 weighs its distance to black.
+                let more = |v: f64| (v.abs() * f64::from(f32::EPSILON) / 8.0).max(1e-9);
+                let snapped = steps.map(sel::quantize_lab8);
+                let on_step = |end: usize| (0..3).find(|i| snapped[end][*i] == steps[end][*i]);
+                if let Some(i) = on_step(0) {
+                    lo[i] -= more(lo[i]);
+                } else if let Some(i) = on_step(1) {
+                    hi[i] += more(hi[i]);
+                } else {
+                    // Every bound was moved: the lightness edges go away from their nearest step, which keeps one just above
+                    // zero above zero.
+                    let away = |v: f64| {
+                        let step = (v * 100.0).round() / 100.0;
+                        v + if v < step { -more(v) } else { more(v) }
+                    };
+                    lo[0] = away(lo[0]);
+                    hi[0] = away(hi[0]);
+                }
+            }
+            return [lo, hi];
+        }
+        // Outside 8-bit documents the box is compared as it is, so it is kept as it is: its shortest decimals name the same
+        // single-precision value again. In an 8-bit document the samples are steps of the grid, and two decimals name them.
+        let kept = |v: f32| if self.grid { (f64::from(v) * 100.0).round() / 100.0 } else { v.to_string().parse().unwrap_or_else(|_| f64::from(v)) };
+        [self.range.lo.map(kept), self.range.hi.map(kept)]
+    }
+
+    /// The box `labMinimum` and `labMaximum` give, named as for Replace Color (#26964), and whether it names steps of the 8-bit
+    /// Lab grid.
+    fn lab_box(p: &Value) -> Result<Option<(sel::LabRange, bool)>> {
+        let bad = |msg: &str| EngineError::BadParams { cmd: "select.colorRange".into(), msg: msg.into() };
+        if p.get("labMinimum").is_none() && p.get("labMaximum").is_none() {
+            return Ok(None);
+        }
+        let samples = ["color", "colors", "points", "subtractPoints", "order"].iter().any(|key| p.get(*key).is_some());
+        if samples || p.get("localized").is_some_and(|v| *v != Value::Bool(false)) {
+            return Err(bad("a Lab box takes no `color`, `colors`, `points`, `subtractPoints`, `order` or `localized`"));
+        }
+        let bound = |key: &str| {
+            let lab: Option<Vec<f64>> = p.get(key)?.as_array()?.iter().map(|v| v.as_f64().filter(|v| (*v as f32).is_finite())).collect();
+            <[f64; 3]>::try_from(lab?).ok()
+        };
+        let (Some(lo), Some(hi)) = (bound("labMinimum"), bound("labMaximum")) else {
+            return Err(bad("a Lab box needs both `labMinimum` and `labMaximum`, each [L, a, b]"));
+        };
+        if lo.iter().zip(hi).any(|(lo, hi)| *lo > hi) {
+            return Err(bad("`labMinimum` must not exceed `labMaximum`"));
+        }
+        let grid_steps = names_grid_steps(&lo) && names_grid_steps(&hi);
+        Ok(Some((sel::LabRange { lo: lo.map(|v| v as f32), hi: hi.map(|v| v as f32) }, grid_steps)))
     }
 
     fn with_samples(s: &Session, p: &Value, area: Rect, plus: &[sel::RangeSample], minus: &[sel::RangeSample]) -> Result<Self> {
@@ -596,7 +682,12 @@ impl ColorRangeSamples {
                 range = Some(range.unwrap_or_else(foreground).subtract(&colour_to_lab(&to_lab, x.color), fuzz(40.0)));
             }
         }
-        let range = range.unwrap_or_else(foreground);
+        let range = match Self::lab_box(p)? {
+            // A lower edge halfway between two steps of the 8-bit grid, such as L 30, takes the lower one (measured).
+            Some((given, true)) if grid => sel::LabRange { lo: sel::quantize_lab8(given.lo.map(|v| v - 1e-3)), hi: sel::quantize_lab8(given.hi) },
+            Some((given, _)) => given,
+            None => range.unwrap_or_else(foreground),
+        };
         Ok(Self { to_lab, range, grid, fuzziness: fuzz(40.0), localized, plus_at })
     }
 
@@ -652,6 +743,9 @@ fn color_range(s: &mut Session, p: &Value) -> Result<Value> {
     // Photoshop's Detect Faces needs a face detector, which there is none of yet (#4455).
     if b(p, "detectFaces", false) {
         return Err(bad("detectFaces: face detection isn't available yet; select without it".into()));
+    }
+    if preset != "sampledColors" && (p.get("labMinimum").is_some() || p.get("labMaximum").is_some()) {
+        return Err(bad(format!("a Lab box is for `sampledColors`, not `{preset}`")));
     }
     let area = color_range_area(&s.active().ok_or(EngineError::NoDocument)?.doc, selection_mode);
     let (area, mut mask) = match preset {
@@ -813,7 +907,23 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
         _ => "Feather",
     };
-    set_selection(s, label, area, out, SelectionMode::Replace)
+    let mut reply = set_selection(s, label, area, out, SelectionMode::Replace)?;
+    if op == "feather" {
+        report_weak_selection(s, &mut reply);
+    }
+    Ok(reply)
+}
+
+/// Reports `"noPixelsAbove50Percent": true` on `reply` when the part of the active selection on the canvas is nonempty
+/// but has no pixel above 50 % coverage (#18107, #29830, #34064), without opening modal UI. Pixels off the canvas are
+/// not examined.
+fn report_weak_selection(s: &Session, reply: &mut Value) {
+    let weak = s
+        .active()
+        .is_some_and(|st| st.doc.selection.as_ref().is_some_and(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, st.doc.bounds())));
+    if weak {
+        reply["noPixelsAbove50Percent"] = json!(true);
+    }
 }
 
 /// The largest padded mask Modify works on (a 300000 × 300000 canvas is 9e10 pixels; this caps a
@@ -874,6 +984,9 @@ fn group_active(s: &Session) -> bool {
 }
 
 fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
+    // Gray mask views have no measured soft edge. Never derive one from the hidden image; the
+    // result says so instead of presenting a hard edge as the smoothing that was asked for.
+    let gray_shown = b(p, "antiAlias", false) && shown_gray_surface(s).is_some();
     // Grow with a group active selects the whole canvas, wherever it starts (#31857).
     if contiguous && !b(p, "sampleAllLayers", false) && group_active(s) {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
@@ -881,20 +994,79 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
         let (area, mask) = current_mask(doc);
         if mask.iter().any(|v| *v >= 0.5) {
             let whole = crate::allocation::filled(mask.len(), 1.0f32, "growing a selection")?;
-            return set_selection(s, "Grow", area, whole, SelectionMode::Replace);
+            let result = set_selection(s, "Grow", area, whole, SelectionMode::Replace)?;
+            let warnings = if gray_shown { vec![GRAY_VIEW_ANTI_ALIAS_WARNING.to_string()] } else { Vec::new() };
+            return Ok(crate::adjust_params::with_warnings(result, warnings));
         }
     }
-    let tol = f(p, "tolerance", 32.0) / 255.0;
-    let (area, px) = sample_pixels(s, b(p, "sampleAllLayers", false), None)?;
-    let (_, m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
-    let matcher =
-        sel::ColorMatcher::new(px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q)), tol).map_err(|message| EngineError::Other(message.into()))?;
-    // Similar at the highest tolerance was not measured.
-    let matcher = if contiguous { matcher.apart_from_transparent() } else { matcher };
+    let tolerance = f(p, "tolerance", 32.0);
+    let tol = tolerance / 255.0;
+    let all_layers = b(p, "sampleAllLayers", false);
+    let anti_alias = b(p, "antiAlias", false) && !gray_shown;
+    let (area, mut px) = sample_pixels(s, all_layers, None)?;
+    // A hidden RGB channel must not stop the region before the visible edge. The default
+    // non-antialiased commands keep comparing the full picture.
+    if anti_alias && let Some(colors) = selected_wand_rgb(s) {
+        keep_wand_colors(px.as_flattened_mut(), 4, 3, colors);
+    }
+    let (_, mut m) = current_mask(&s.active().ok_or(EngineError::NoDocument)?.doc);
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let distance = wand_distance(s);
+    let any_opacity = !all_layers && s.active().is_some_and(|d| d.active_layer.and_then(|id| d.doc.layer(id)).and_then(|l| l.surface()).is_some());
+    let native = if anti_alias { wand_native_surface(s, all_layers) } else { None };
+    // An anti-aliased RGB selection measures colour and opacity as the wand does, on 8-bit
+    // levels, whatever the number of seed colours, so another seed colour never removes pixels a
+    // single one selected. That holds on 16- and 32-bit pictures (stored values finer than a
+    // level or past the wand's 0..1 range) and on the composite of all layers or a group.
+    // Opacity plays no part only where the wand ignores it (a layer's own pixels).
+    let wand_levels = anti_alias && native.is_none();
+    let selected = px.iter().zip(&m).filter_map(|(q, v)| (*v >= 0.5).then_some(*q));
+    let matcher = if wand_levels {
+        let max_diff = (tolerance + 1e-3).floor().max(0.0);
+        sel::ColorMatcher::new(selected.map(level_colour), max_diff / 255.0).map(|m| if any_opacity { m.ignoring_opacity() } else { m })
+    } else {
+        sel::ColorMatcher::new(selected, tol)
+    }
+    .map_err(|message| EngineError::Other(message.into()))?;
+    // Similar at the highest tolerance was not measured. The wand has no such rule, so the
+    // wand's levels keep none: a single colour's region must stay within the several-colour one.
+    let matcher = if contiguous && !wand_levels { matcher.apart_from_transparent() } else { matcher };
     if matcher.is_empty() {
         return Err(EngineError::Other("selection is empty".into()));
     }
-    let (w, h) = (area.width() as usize, area.height() as usize);
+    let colors = selected_wand_colors(s);
+    let bound = if native.is_some() { sel::WandBound::Below } else { sel::WandBound::AtMost };
+    let sample = |i: usize| {
+        // Only seeds and the one-pixel border need native levels. Read into a stack
+        // buffer instead of allocating another plane for the entire canvas.
+        if let Some((bounds, surf)) = native {
+            let mut pixel = [0.0; 5];
+            surf.read_pixel(bounds.x0 + (i % w) as i32, bounds.y0 + (i / w) as i32, &mut pixel);
+            let components = surf.channels() - usize::from(surf.format().alpha);
+            let mut sample = pixel.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            let alpha = if surf.format().alpha { sample[components] } else { 255 };
+            sample[components..4].fill(0);
+            sample[4] = alpha;
+            if let Some(colors) = colors {
+                keep_wand_colors(&mut sample, 5, components, colors);
+            }
+            return sample;
+        }
+        rgba_levels(px[i])
+    };
+    let fringe = anti_alias.then(|| {
+        let seeds = m.iter().enumerate().filter(|(_, v)| **v >= 0.5).map(|(i, _)| sample(i));
+        sel::WandFringe::new(seeds, distance, any_opacity, tolerance, bound)
+    });
+    // An anti-aliased RGB selection of one visible colour grows by the wand's own colour
+    // distance, so the fringe surrounds the region the wand would select. Everything else
+    // keeps the matcher.
+    let wand_region = fringe.as_ref().filter(|f| native.is_none() && f.is_single_colour());
+    let hit = |q: [f32; 4]| match wand_region {
+        Some(fringe) => fringe.region_contains(rgba_levels(q)),
+        None if wand_levels => matcher.matches(level_colour(q)),
+        None => matcher.matches(q),
+    };
     let mut out = crate::allocation::filled(m.len(), 0.0f32, "growing a selection")?;
     for (o, v) in out.iter_mut().zip(&m) {
         *o = if *v >= 0.5 { 1.0 } else { 0.0 };
@@ -920,7 +1092,7 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
             let (x, y) = (i % w, i / w);
             let n = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
             for j in n.into_iter().flatten() {
-                if out[j] == 0.0 && matcher.matches(px[j]) {
+                if out[j] == 0.0 && hit(px[j]) {
                     out[j] = 1.0;
                     try_push(&mut stack, j)?;
                 }
@@ -931,19 +1103,55 @@ fn grow_similar(s: &mut Session, p: &Value, contiguous: bool) -> Result<Value> {
         {
             use rayon::prelude::*;
             out.par_iter_mut().zip(px.par_iter()).for_each(|(o, q)| {
-                if *o == 0.0 && matcher.matches(*q) {
+                if *o == 0.0 && hit(*q) {
                     *o = 1.0;
                 }
             });
         }
         #[cfg(target_arch = "wasm32")]
         for (o, q) in out.iter_mut().zip(&px) {
-            if *o == 0.0 && matcher.matches(*q) {
+            if *o == 0.0 && hit(*q) {
                 *o = 1.0;
             }
         }
     }
-    set_selection(s, if contiguous { "Grow" } else { "Similar" }, area, out, SelectionMode::Replace)
+    drop(matcher);
+    if let Some(fringe) = fringe {
+        // Read only the hard mask so a fringe can never grow another fringe. Reuse the
+        // original selection buffer instead of allocating another canvas-sized mask.
+        for (i, value) in m.iter_mut().enumerate() {
+            *value = out[i];
+            if out[i] != 0.0 || px[i][3] <= 0.0 {
+                continue;
+            }
+            let (x, y) = (i % w, i / w);
+            let mut neighbours = (y.saturating_sub(1)..=(y + 1).min(h - 1))
+                .flat_map(|row| (x.saturating_sub(1)..=(x + 1).min(w - 1)).map(move |col| row * w + col))
+                .filter(|&j| out[j] != 0.0)
+                .peekable();
+            if neighbours.peek().is_some() {
+                *value = fringe.coverage(sample(i), neighbours.map(sample));
+            }
+        }
+        out = m;
+    }
+    let result = set_selection(s, if contiguous { "Grow" } else { "Similar" }, area, out, SelectionMode::Replace)?;
+    let warnings = if gray_shown { vec![GRAY_VIEW_ANTI_ALIAS_WARNING.to_string()] } else { Vec::new() };
+    Ok(crate::adjust_params::with_warnings(result, warnings))
+}
+
+/// `antiAlias: true` of Grow and Similar with a gray plane shown as the picture: the edge stays hard.
+const GRAY_VIEW_ANTI_ALIAS_WARNING: &str = "antiAlias was not applied: a gray layer mask, alpha channel or Quick Mask is shown as the picture and its soft edge is not measured, so the selection keeps hard edges";
+
+/// A sampled pixel as the 8-bit levels the wand measures: colour, a fourth colour left at zero, opacity.
+fn rgba_levels(q: [f32; 4]) -> [u8; 5] {
+    let [r, g, b, a] = q.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+    [r, g, b, 0, a]
+}
+
+/// A sampled pixel rounded to the wand's 8-bit levels, as 0..1 values.
+fn level_colour(q: [f32; 4]) -> [f32; 4] {
+    q.map(|v| f32::from((v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8) / 255.0)
 }
 
 fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
@@ -971,13 +1179,7 @@ fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
     let step = if b(p, "polygonal", false) { "Polygonal Lasso" } else { named.unwrap_or("Lasso") };
     let mut reply = polygon_selection(s, "select.lasso", step, &pts, p)?;
     // Automation reports what the Lasso gesture warns about, without opening UI (#34064).
-    let weak = s.active().is_some_and(|st| {
-        let mask = st.doc.selection.as_ref();
-        mask.is_some_and(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, st.doc.bounds()))
-    });
-    if weak {
-        reply["noPixelsAbove50Percent"] = json!(true);
-    }
+    report_weak_selection(s, &mut reply);
     Ok(reply)
 }
 
@@ -1175,7 +1377,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.colorRange",
             "Color Range…",
             ["Select"],
-            r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
+            r##"{"select":"sampledColors|reds|yellows|greens|cyans|blues|magentas|highlights|midtones|shadows|skinTones|outOfGamut"="sampledColors","color":"#rrggbb"=foreground,"colors":["#rrggbb",…]?,"points":[[x,y],…]? (eyedropper samples),"subtractPoints":[[x,y],…]? (minus eyedropper),"order":["+"|"-",…]? (click order of points and subtractPoints; default all points first),"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]? (both, in place of colours and points: the box around the sampled colours, as an action keeps it; in 8-bit documents up to two decimals name the nearest step of the Lab grid),"fuzziness":0..200=40 (tones: 0..100 %=20),"detectFaces":bool=false (not available yet: refused),"localized":bool=false,"range":0..100=100 (% of the longer side),"tonalRange":level|[lo,hi] (shadows 65, highlights 190, midtones [105,150]),"invert":bool=false,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
             has_color_range_mode,
             color_range
         ),
@@ -1198,21 +1400,31 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.modify.feather",
             "Feather…",
             ["Select", "Modify"],
-            r##"{"radius":0.1..1000=1,"applyAtCanvasBounds":bool=false}"##,
+            r##"{"radius":0.1..1000=1,"applyAtCanvasBounds":bool=false} (the result has noPixelsAbove50Percent: true when the part of the feathered selection on the canvas is not empty but has no pixel more than half selected; the selection and the history step stay, and nothing opens)"##,
             has_selection,
             |s, p| modify(s, p, "feather")
         ),
-        spec!("select.grow", "Grow", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, grow_similar_enabled, |s, p| grow_similar(
-            s, p, true
-        )),
-        spec!("select.similar", "Similar", ["Select"], r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false}"##, grow_similar_enabled, |s, p| grow_similar(
-            s, p, false
-        )),
+        spec!(
+            "select.grow",
+            "Grow",
+            ["Select"],
+            r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false,"antiAlias":bool=false (true softens the first column of pixels outside the selection as the Magic Wand does; while a gray layer mask, alpha channel or Quick Mask is shown as the picture the edge stays hard and the result carries a warning)}"##,
+            grow_similar_enabled,
+            |s, p| grow_similar(s, p, true)
+        ),
+        spec!(
+            "select.similar",
+            "Similar",
+            ["Select"],
+            r##"{"tolerance":0..255=32,"sampleAllLayers":bool=false,"antiAlias":bool=false (true softens the first column of pixels outside the selection as the Magic Wand does; while a gray layer mask, alpha channel or Quick Mask is shown as the picture the edge stays hard and the result carries a warning)}"##,
+            grow_similar_enabled,
+            |s, p| grow_similar(s, p, false)
+        ),
         spec!(
             "select.lasso",
             "Lasso",
             [],
-            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"clipToCanvas":bool=false (true drops the part past the canvas edge, as the Lasso tool does; with a feather it is always dropped),"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")}"##,
+            r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"clipToCanvas":bool=false (true drops the part past the canvas edge, as the Lasso tool does; with a feather it is always dropped),"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")} (the result has noPixelsAbove50Percent: true when the part of the selection on the canvas is not empty but has no pixel more than half selected)"##,
             has_doc,
             lasso
         ),
@@ -1245,3 +1457,7 @@ mod feather_off_canvas_tests;
 #[cfg(test)]
 #[path = "select_modes_tests.rs"]
 mod select_modes_tests;
+
+#[cfg(test)]
+#[path = "grow_similar_anti_alias_tests.rs"]
+mod grow_similar_anti_alias_tests;

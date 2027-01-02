@@ -72,6 +72,7 @@ fn the_menu_item_is_greyed_without_a_document_and_while_text_is_edited() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     assert!(!crate::menus::is_enabled(&app, COMMAND), "text being edited");
     assert!(open(&mut app).is_err(), "the window does not open while text is edited");

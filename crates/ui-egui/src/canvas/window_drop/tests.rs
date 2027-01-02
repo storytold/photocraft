@@ -168,7 +168,7 @@ fn check_artboard_drop(browser: bool) {
         h.step();
         let ctx = h.ctx.clone();
         let (places, destination) = h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_owned()]);
-        assert_eq!(places, [true]);
+        assert_eq!(places, [crate::file_open::CanvasDropFate::Place]);
         assert!(matches!(destination, Some(crate::file_open::CanvasDropTarget::Artboard(id)) if id == target));
         let doc = h.state().session.active().unwrap().doc.id;
         h.state_mut().run("layer.select", json!({"layer": other.0})).unwrap();
@@ -299,10 +299,13 @@ fn the_browser_drop_of_an_action_file_activates_no_pane_but_one_with_an_image_st
     let ctx = h.ctx.clone();
     h.event(egui::Event::PointerMoved(at));
     h.step();
-    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["set.atn".to_owned()]).0, [false]);
+    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["set.atn".to_owned()]).0, [crate::file_open::CanvasDropFate::Open]);
     assert_eq!(h.state().session.active_index(), Some(1), "an action set alone leaves the active document");
     assert!(h.state().ui.transform.is_some(), "and its Free Transform");
-    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["set.atn".to_owned(), "photo.png".to_owned()]).0, [false, true]);
+    assert_eq!(
+        h.state_mut().dropped_on_canvas(&ctx, &["set.atn".to_owned(), "photo.png".to_owned()]).0,
+        [crate::file_open::CanvasDropFate::Open, crate::file_open::CanvasDropFate::Place]
+    );
     assert_eq!(h.state().session.active_index(), Some(0), "the image is placed in the document under the drop");
 }
 

@@ -44,8 +44,9 @@ mod limits {
 
 /// Largest canvas side an SVG opens at; a larger drawing is scaled down to fit.
 pub const MAX_SIDE: u32 = 16_384;
-/// A rasterised fallback layer or a smart-object render never exceeds this many pixels.
-const MAX_RASTER_PIXELS: u64 = 24_000_000;
+/// A rasterised fallback layer or a smart-object render never exceeds this many pixels, and an
+/// SVG image embedding more than this many raster pixels is opened without them.
+pub const MAX_RASTER_PIXELS: u64 = 24_000_000;
 
 /// Aggregate memory for retained fallback surfaces in the document's pixel format.
 const MAX_PIXEL_BYTES: u64 = 1 << 30;

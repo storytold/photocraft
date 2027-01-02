@@ -109,6 +109,8 @@ mod pattern_overlay_drag_tests;
 #[cfg(test)]
 mod pattern_overlay_gear_tests;
 #[cfg(test)]
+mod pattern_overlay_last_values_tests;
+#[cfg(test)]
 mod pattern_overlay_link_toggle_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
@@ -164,6 +166,9 @@ fn defaults(kind: &str) -> Value {
     } else if kind == "stroke" {
         // The Gradient and Pattern Fill Types' rows (#16766).
         stroke_fill::defaults(&mut p);
+    } else if kind == EffectKind::PatternOverlay.key() {
+        p["phaseX"] = json!(0.0);
+        p["phaseY"] = json!(0.0);
     }
     p
 }
@@ -413,8 +418,8 @@ fn style_params(kind: EffectKind, values: &Value, fx: Option<&Value>) -> StylePa
     let spec = EffectSpec::photoshop(kind);
     let mut params = BTreeMap::new();
     for (key, v) in values.as_object().into_iter().flatten() {
-        // The transparency stops and the colour midpoints are part of the Gradient value.
-        if key == gradient_field::OPACITY_KEY || key == gradient_field::MIDPOINTS_KEY {
+        // Gradient metadata belongs to the Gradient value. Pattern bookkeeping is set by the dialog.
+        if matches!(key.as_str(), gradient_field::OPACITY_KEY | gradient_field::MIDPOINTS_KEY | PATTERN_OVERLAY_AT_LOAD | RECALLED_PATTERN) {
             continue;
         }
         let typed = match spec.field(key).map(|f| &f.kind) {
@@ -434,7 +439,7 @@ fn style_params(kind: EffectKind, values: &Value, fx: Option<&Value>) -> StylePa
     StyleParams(params)
 }
 
-/// The command parameters for the draft's `params`, without the `fx` snapshot ([`fx_of`]).
+/// The command parameters for the draft's `params`, without snapshots or recalled pattern metadata.
 fn style_params_json(params: &StyleParams) -> Value {
     let mut o = Map::new();
     for (key, v) in &params.0 {
@@ -452,7 +457,7 @@ fn style_params_json(params: &StyleParams) -> Value {
                 continue;
             }
             StyleValue::Point(p) => json!(p),
-            StyleValue::Other(_) if key == "fx" => continue,
+            StyleValue::Other(_) if matches!(key.as_str(), "fx" | PATTERN_OVERLAY_AT_LOAD | RECALLED_PATTERN) => continue,
             StyleValue::Other(s) => serde_json::from_str(s).unwrap_or(Value::Null),
             // A value kind the dialog does not know carries nothing the command grammar names.
             _ => continue,
@@ -462,8 +467,8 @@ fn style_params_json(params: &StyleParams) -> Value {
     Value::Object(o)
 }
 
-/// Adds each effect's command parameters (`params`, as [`style_params_json`] gives them, and the `fx` snapshot it was
-/// loaded with) and the Blending Options (`blendingOptions`) to the open Layer Style dialog's entry of `dialogs`, the
+/// Adds each effect's command parameters (`params`, as [`style_params_json`] gives them, and the `fx` snapshot used
+/// when applying it) and the Blending Options (`blendingOptions`) to the open Layer Style dialog's entry of `dialogs`, the
 /// `ui.inspect` listing: the framework's own listing names the effects but not their values, and an agent reads a
 /// gradient's stops or a colour from here and edits them as `p:<id>` / `p:blendingOptions` (`control_fields`).
 pub(crate) fn describe_params(app: &PhotocraftApp, dialogs: &mut Value) {
@@ -488,7 +493,7 @@ pub(crate) fn describe_params(app: &PhotocraftApp, dialogs: &mut Value) {
     }
 }
 
-/// The effect snapshot the instance was loaded with; none for an instance added in the dialog.
+/// The current snapshot for applying the instance, including any re-anchoring from Reset to Default.
 fn fx_of(params: &StyleParams) -> Option<Value> {
     match params.get("fx") {
         Some(StyleValue::Other(s)) => serde_json::from_str(s).ok().filter(Value::is_object),
@@ -515,7 +520,9 @@ pub(crate) fn draft_of(layer: &Layer, light: f32, mode: photocraft_color::ColorM
         .collect();
     let mut blending = Blending::default();
     set_blending_fields(&mut blending, layer, mode);
-    LayerStyle { effects, blending, global_light: light }
+    let mut style = LayerStyle { effects, blending, global_light: light };
+    record_loaded_pattern_overlays(&mut style);
+    style
 }
 
 /// The Channels check boxes of a document mode on the Blending Options page, as the reference application names
@@ -654,6 +661,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     let specs = dialog_specs(app, light);
     let mut draft = LayerStyleDraft::new(draft_of(&layer, light, mode));
     let loaded = loaded_instances(&draft.style);
+    app.layer_style_pattern_edits = PatternOverlayEdits::new(&draft.style);
     match select {
         None => {
             if let Some(first) = draft.style.effects.first() {
@@ -726,6 +734,10 @@ fn dialog_specs(app: &PhotocraftApp, light: f32) -> Vec<EffectSpec> {
         user.insert("satin".into(), last.clone());
     }
     let mut specs = specs(&blend_keys(), &user, light);
+    if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == EffectKind::PatternOverlay) {
+        let values = restore_pattern(&app.session, style_params_json(&spec.defaults));
+        spec.defaults = style_params(spec.kind, &values, None).over(&spec.defaults);
+    }
     start_from_last_committed(app, &mut specs, light);
     new_gradient_overlay_method(&mut specs);
     if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == EffectKind::OuterGlow)
@@ -783,10 +795,144 @@ pub(crate) fn canvas_drag_hint(app: &PhotocraftApp) -> Option<&'static str> {
     }
 }
 
+/// The edit order of enabled Pattern Overlays in the open dialog.
+#[derive(Default)]
+pub(crate) struct PatternOverlayEdits {
+    overlays: HashMap<EffectId, (StyleParams, u64)>,
+    edit_order: u64,
+}
+
+fn enabled_pattern_overlay_drafts(style: &LayerStyle) -> impl Iterator<Item = &EffectInstance> {
+    style.effects.iter().filter(|effect| effect.on && effect.kind == EffectKind::PatternOverlay)
+}
+
+impl PatternOverlayEdits {
+    fn new(style: &LayerStyle) -> Self {
+        Self { overlays: enabled_pattern_overlay_drafts(style).map(|effect| (effect.id, (effect.params.clone(), 0))).collect(), edit_order: 0 }
+    }
+
+    fn observe(&mut self, style: &LayerStyle) {
+        let enabled: HashSet<_> = enabled_pattern_overlay_drafts(style).map(|effect| effect.id).collect();
+        self.overlays.retain(|id, _| enabled.contains(id));
+        // An atomic preset can change several overlays in one pass. Use their draft order.
+        for effect in enabled_pattern_overlay_drafts(style) {
+            if self.overlays.get(&effect.id).is_some_and(|(params, _)| params == &effect.params) {
+                continue;
+            }
+            self.edit_order = self.edit_order.saturating_add(1);
+            self.overlays.insert(effect.id, (effect.params.clone(), self.edit_order));
+        }
+    }
+
+    fn order_of(&self, id: EffectId) -> Option<u64> {
+        self.overlays.get(&id).map(|(_, order)| *order).filter(|order| *order != 0)
+    }
+}
+
+/// The page's value for a stored pattern: the one with `id`, else the one with `name` (an empty key finds none), in this
+/// document or the library. A missing pattern falls back to the first library pattern.
+fn stored_pattern(session: &Session, id: &str, name: &str) -> String {
+    use photocraft_doc::pattern::find;
+    let in_document = session.active().and_then(|st| find(&st.doc.patterns, id, name));
+    let found = in_document.or_else(|| find(&session.patterns.items, id, name)).or(session.patterns.items.first());
+    found.map(|pattern| if pattern.id.is_empty() { &pattern.name } else { &pattern.id }).cloned().unwrap_or_default()
+}
+
+/// Resolves the pattern of a stored default, which holds an id or a name as the commands take it.
+fn restore_pattern(session: &Session, mut params: Value) -> Value {
+    if let Some(key) = params["pattern"].as_str().filter(|key| !key.is_empty()) {
+        params["pattern"] = json!(stored_pattern(session, key, key));
+    }
+    params
+}
+
+/// The key a remembered Pattern Overlay's pattern goes under when it has no id. `pattern` then holds ids only: a deleted
+/// pattern's id must not find another pattern that has it for a name (#15745 review).
+const PATTERN_NAME: &str = "patternName";
+/// Draft-only identity, alongside the display key in `pattern`.
+const RECALLED_PATTERN: &str = "recalledPattern";
+
+fn recalled_pattern_choice(params: &StyleParams) -> Option<Value> {
+    let Some(StyleValue::Other(identity)) = params.get(RECALLED_PATTERN) else { return None };
+    let Some(StyleValue::Text(shown)) = params.get("pattern") else { return None };
+    let mut identity: Value = serde_json::from_str(identity).ok()?;
+    (identity["shown"].as_str() == Some(shown.as_str())).then(|| identity["pattern"].take())
+}
+
+/// Drops the recalled identity of each instance whose Pattern field no longer shows what the recall showed, unless
+/// `keep_recalled` is set: choosing the shown pattern again is then a choice of the remembered one, by its typed id or
+/// name, which a plain key would not keep apart from another pattern's name. Only a remembered pattern that was found
+/// keeps an identity ([`recall_pattern`]); the fallback shown for a missing one is a plain key, so a pattern imported
+/// since never takes its place. Commands that set a field name a plain key, so they drop it (`keep_recalled` unset).
+fn drop_changed_recalled_patterns(style: &mut LayerStyle, keep_recalled: bool) {
+    for effect in &mut style.effects {
+        drop_changed_recalled_pattern(&mut effect.params, keep_recalled);
+    }
+}
+
+/// [`drop_changed_recalled_patterns`] for one instance's `params`.
+fn drop_changed_recalled_pattern(params: &mut StyleParams, keep_recalled: bool) {
+    if !keep_recalled && recalled_pattern_choice(params).is_none() {
+        params.0.remove(RECALLED_PATTERN);
+    }
+}
+
+/// Puts the first library pattern in place of a recalled pattern that has gone from the document and the library since
+/// the dialog opened, as opening without it shows: the engine refuses an identity that finds nothing.
+fn replace_lost_recalled_patterns(session: &Session, style: &mut LayerStyle) {
+    for effect in &mut style.effects {
+        let Some(identity) = recalled_pattern_choice(&effect.params) else { continue };
+        let key = |field| identity[field].as_str().unwrap_or_default();
+        if photocraft_engine::pattern_cmds::recalled_overlay_pattern(session, key("id"), key("name")).is_some() {
+            continue;
+        }
+        effect.params.0.remove(RECALLED_PATTERN);
+        effect.params.0.insert("pattern".into(), StyleValue::Text(stored_pattern(session, "", "")));
+    }
+}
+
+/// The values an applied Pattern Overlay leaves for new ones ([`recall_pattern`] reads its pattern back).
+fn remembered_pattern_overlay(effect: &Effect, light: f32) -> Value {
+    let mut values = values_of(effect, light);
+    if let Effect::PatternOverlay { name, id, .. } = effect
+        && id.is_empty()
+        && let Some(o) = values.as_object_mut()
+    {
+        o.remove("pattern");
+        o.insert(PATTERN_NAME.into(), json!(name));
+    }
+    values
+}
+
+/// Resolves the pattern of remembered values. The page shows the remembered pattern, or the first library pattern when
+/// it is in neither the document nor the library. Only a remembered pattern that was found keeps its identity for
+/// preview and OK; the fallback goes on as the plain key shown, so it is never taken for the remembered pattern.
+fn recall_pattern(session: &Session, last: &mut Value) -> Option<Value> {
+    let last = last.as_object_mut()?;
+    let mut take_key = |key| last.remove(key).and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
+    let (id, name) = (take_key("pattern"), take_key(PATTERN_NAME));
+    if id.is_empty() && name.is_empty() {
+        return None;
+    }
+    let found = photocraft_engine::pattern_cmds::recalled_overlay_pattern(session, &id, &name).map(|(pattern, _)| pattern);
+    let shown = found.or_else(|| session.patterns.items.first()).map_or("", |p| if p.id.is_empty() { p.name.as_str() } else { p.id.as_str() });
+    let identity = found.map(|_| if id.is_empty() { json!({"name": name}) } else { json!({"id": id}) });
+    last.insert("pattern".into(), json!(shown));
+    identity.map(|identity| json!({"shown": shown, "pattern": identity}))
+}
+
 /// Effects whose new instances start from the last successful OK. Drop Shadow, Gradient Overlay,
-/// Inner Glow, Color Overlay and Inner Shadow (#14932) use saved memory; Stroke (#25702) remembers only this app session.
-const STARTS_FROM_LAST: &[EffectKind] =
-    &[EffectKind::DropShadow, EffectKind::GradientOverlay, EffectKind::InnerGlow, EffectKind::ColorOverlay, EffectKind::InnerShadow, EffectKind::Stroke];
+/// Inner Glow, Color Overlay, Inner Shadow (#14932) and Pattern Overlay (#14972) use saved memory;
+/// Stroke (#25702) remembers only this app session.
+const STARTS_FROM_LAST: &[EffectKind] = &[
+    EffectKind::DropShadow,
+    EffectKind::GradientOverlay,
+    EffectKind::InnerGlow,
+    EffectKind::ColorOverlay,
+    EffectKind::InnerShadow,
+    EffectKind::Stroke,
+    EffectKind::PatternOverlay,
+];
 
 /// The memory key for an effect's last committed values.
 fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
@@ -815,6 +961,7 @@ fn set_last_committed_values(app: &PhotocraftApp, kind: EffectKind, values: Opti
 fn start_from_last_committed(app: &PhotocraftApp, specs: &mut [EffectSpec], light: f32) {
     for spec in specs.iter_mut().filter(|s| STARTS_FROM_LAST.contains(&s.kind)) {
         let Some(mut last) = last_committed_values(app, spec.kind) else { continue };
+        let recalled_pattern = (spec.kind == EffectKind::PatternOverlay).then(|| recall_pattern(&app.session, &mut last)).flatten();
         let fx = last.as_object_mut().and_then(|o| o.remove("fx")).and_then(|fx| serde_json::from_str::<Value>(fx.as_str()?).ok());
         let fx = fx.filter(|fx| serde_json::from_value::<Effect>(fx.clone()).is_ok());
         let mut values = style_params_json(&spec.defaults);
@@ -830,6 +977,9 @@ fn start_from_last_committed(app: &PhotocraftApp, specs: &mut [EffectSpec], ligh
             values["angle"] = json!(light);
         }
         spec.defaults = style_params(spec.kind, &values, fx.as_ref()).over(&spec.defaults);
+        if let Some(identity) = recalled_pattern {
+            spec.defaults.0.insert(RECALLED_PATTERN.into(), StyleValue::Other(identity.to_string()));
+        }
     }
 }
 
@@ -858,13 +1008,14 @@ fn new_gradient_overlay_method(specs: &mut [EffectSpec]) {
     }
 }
 
-/// The draft's instances that are loaded effects (the layer's, when the dialog opens, or a style preset's), each with
-/// the snapshot (`fx`) it was loaded with. A new instance started from the last OK carries that OK's snapshot too, so
-/// the snapshot alone does not tell a loaded instance from an added one (#16354 review).
+/// The loaded instances of other effect kinds, each with its snapshot (`fx`). A new instance started from the last OK
+/// may carry that OK's snapshot too, so the snapshot alone does not identify a loaded instance (#16354 review).
+/// Pattern Overlay keeps its original snapshot with the instance itself ([`record_loaded_pattern_overlays`]).
 fn loaded_instances(style: &LayerStyle) -> Vec<(EffectId, String)> {
     style
         .effects
         .iter()
+        .filter(|e| e.kind != EffectKind::PatternOverlay)
         .filter_map(|e| match e.params.get("fx") {
             Some(StyleValue::Other(fx)) => Some((e.id, fx.clone())),
             _ => None,
@@ -888,11 +1039,59 @@ fn edited_in_dialog(e: &EffectInstance, light: f32, loaded: &[(EffectId, String)
     loaded.enabled() != e.on || style_params_json(&effect_params(e.kind, &loaded, light)) != style_params_json(&params)
 }
 
+/// Pattern Overlay keeps its loaded snapshot with its draft instance. The instance id distinguishes a copy
+/// from its source, and the dialog's Reset restores the record along with the opening draft.
+const PATTERN_OVERLAY_AT_LOAD: &str = "patternOverlayAtLoad";
+
+fn record_loaded_pattern_overlays(style: &mut LayerStyle) {
+    for effect in style.effects.iter_mut().filter(|e| e.kind == EffectKind::PatternOverlay) {
+        if let Some(StyleValue::Other(fx)) = effect.params.get("fx") {
+            let loaded = format!("{}:{fx}", effect.id.0);
+            effect.params.0.insert(PATTERN_OVERLAY_AT_LOAD.into(), StyleValue::Other(loaded));
+        }
+    }
+}
+
+fn pattern_overlay_at_load(draft: &EffectInstance) -> Option<Effect> {
+    let Some(StyleValue::Other(loaded)) = draft.params.get(PATTERN_OVERLAY_AT_LOAD) else { return None };
+    let (id, fx) = loaded.split_once(':')?;
+    if id.parse::<u32>().ok()? != draft.id.0 {
+        return None;
+    }
+    serde_json::from_str(fx).ok()
+}
+
+/// Compares the applied Pattern Overlay with what OK makes of the effect it was loaded as. Reset to Default can
+/// re-anchor the current snapshot, and OK fills in the id of a pattern the loaded effect only names.
+fn pattern_overlay_edited(session: &Session, draft: &EffectInstance, applied: &Effect, light: f32) -> bool {
+    let Some(at_load) = pattern_overlay_at_load(draft) else { return true };
+    let unedited = photocraft_engine::pattern_cmds::resolve_effect(session, at_load.clone()).map_or(at_load, |(effect, _)| effect);
+    unedited.enabled() != applied.enabled() || values_of(&unedited, light) != values_of(applied, light)
+}
+
 /// After an OK: keeps the values of the committed style's last enabled instance of each [`STARTS_FROM_LAST`] kind that
 /// was added or changed in the dialog (`loaded`: see [`loaded_instances`]); a kind with no such instance keeps what it
-/// had.
-fn keep_last_committed(app: &PhotocraftApp, style: &LayerStyle, loaded: &[(EffectId, String)]) {
+/// had. Pattern Overlay uses dialog edit order and compares applied values to its own loaded snapshot.
+fn keep_last_committed(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle, loaded: &[(EffectId, String)]) {
     for kind in STARTS_FROM_LAST {
+        if *kind == EffectKind::PatternOverlay {
+            // Within a kind the engine preserves draft order. Keep the resolved pattern and
+            // the applied phase after Link with Layer, in edit order rather than list order.
+            let Some(layer) = app.session.active().and_then(|st| st.doc.layer(layer)) else { continue };
+            let drafts = style.effects.iter().filter(|e| e.kind == *kind);
+            let applied = layer.effects.items.iter().filter(|e| matches!(e, Effect::PatternOverlay { .. }));
+            let latest = drafts
+                .zip(applied)
+                .filter_map(|(draft, effect)| {
+                    let order = app.layer_style_pattern_edits.order_of(draft.id)?;
+                    (effect.enabled() && pattern_overlay_edited(&app.session, draft, effect, style.global_light)).then_some((order, effect))
+                })
+                .max_by_key(|(order, _)| *order);
+            if let Some((_, effect)) = latest {
+                set_last_committed_values(app, *kind, Some(remembered_pattern_overlay(effect, style.global_light)));
+            }
+            continue;
+        }
         let Some(e) = style.effects.iter().rev().find(|e| e.kind == *kind && e.on && edited_in_dialog(e, style.global_light, loaded)) else { continue };
         let mut values = style_params_json(&e.params);
         if let Some(o) = values.as_object_mut() {
@@ -1444,6 +1643,9 @@ pub(crate) fn apply(style: &LayerStyle, layer: LayerId, light: Option<f64>, run:
         .map(|e| {
             let mut params = style_params_json(&e.params);
             params["enabled"] = json!(e.on);
+            if let Some(identity) = recalled_pattern_choice(&e.params) {
+                params["pattern"] = identity;
+            }
             effect_entry(fx_of(&e.params).as_ref(), e.kind.key(), params, light)
         })
         .collect();
@@ -1533,14 +1735,19 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         discard_child(app, id);
         let loaded = std::mem::take(&mut app.layer_style_loaded);
         let opened_name = std::mem::take(&mut app.layer_style_opened_name);
-        if let DialogResult::Ok(answer) = result {
+        if let DialogResult::Ok(mut answer) = result {
+            drop_changed_recalled_patterns(&mut answer.style, true);
+            replace_lost_recalled_patterns(&app.session, &mut answer.style);
             let name = answer.name.as_deref().filter(|text| *text != opened_name);
+            app.layer_style_pattern_edits.observe(&answer.style);
             finish(app, doc, layer, &answer.style, name, &loaded);
         }
+        app.layer_style_pattern_edits = PatternOverlayEdits::default();
         return;
     }
     if app.framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_none() {
         app.layer_style_target = None;
+        app.layer_style_pattern_edits = PatternOverlayEdits::default();
         return;
     }
     // The document or layer went away under the dialog: the cancel result is taken on the next pass.
@@ -1584,10 +1791,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                             // A Make Default after the last OK is the newer choice for new instances.
                             set_last_committed_values(app, kind, None);
                         }
-                        if kind == EffectKind::Stroke {
-                            // The loaded snapshot still has the link the stroke was opened with: a stroke added from
-                            // these defaults would convert the phase, already converted above, a second time.
+                        if matches!(kind, EffectKind::PatternOverlay | EffectKind::Stroke) {
+                            // The loaded snapshot still has the link the phase was converted from above: an effect added
+                            // from these defaults would convert it a second time. Defaults carry no loaded instance record.
                             params.0.remove("fx");
+                            params.0.remove(PATTERN_OVERLAY_AT_LOAD);
+                            params.0.remove(RECALLED_PATTERN);
                         }
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
                             dialog.set_defaults(kind, params);
@@ -1612,6 +1821,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     contour::answered(app, id);
     gradient_field::answered(app, id);
     gradient_field::picked(app, id);
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
+        drop_changed_recalled_patterns(&mut dialog.draft_mut().style, true);
+        app.layer_style_pattern_edits.observe(&dialog.draft().style);
+    }
 }
 
 /// The new name OK gives `layer` from the Name field's `text`: none when the field is empty (the layer keeps its name)
@@ -1667,7 +1880,7 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
         // The dialog's values: the applied effect's colour is already converted to the document's mode.
         app.session.presets_mut().last_satin = Some(style_params_json(&confirmed.params));
     }
-    keep_last_committed(app, style, loaded);
+    keep_last_committed(app, layer, style, loaded);
     keep_outer_glow(app, layer, style);
     keep_bevel_emboss(app, layer, style);
 }
@@ -1681,6 +1894,7 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     let effects =
         style.effects.iter().filter_map(|e| EffectKind::from_key(kind_of(e)).map(|kind| (kind, e.enabled(), effect_params(kind, e, light)))).collect();
     dialog.draft_mut().apply_preset(effects);
+    record_loaded_pattern_overlays(&mut dialog.draft_mut().style);
     let loaded = loaded_instances(&dialog.draft().style);
     let b = &mut dialog.draft_mut().style.blending;
     if let Some(blend) = style.blend {
@@ -1692,7 +1906,8 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     if let Some(o) = style.opacity {
         b.opacity = (o * 100.0).round();
     }
-    app.layer_style_loaded = loaded;
+    // Added to the layer's own, which the dialog's Reset brings back.
+    app.layer_style_loaded.extend(loaded);
 }
 
 /// The `style.presets.new` effect list for the draft's enabled instances, each with the factory
@@ -1852,6 +2067,9 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         stroke_fill::reset_gradient_rows(&mut values, &defaults(kind.key()));
     }
     drop_from_to(&mut values);
+    if kind == EffectKind::PatternOverlay {
+        values = restore_pattern(&app.session, values);
+    }
     let mut params = style_params(kind, &values, None);
     let starts_from_last = STARTS_FROM_LAST.contains(&kind);
     if starts_from_last {
@@ -1860,6 +2078,15 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         // framework's, as a new page gets them in `specs` (#14900 made them differ for Gradient Overlay).
         let factory = style_params(kind, &fresh_params(kind.key(), light as f32, None), None).over(&EffectSpec::photoshop(kind).defaults);
         params = params.over(&factory);
+    }
+    // A loaded pattern with only one saved phase axis keeps the other in its original
+    // coordinate space until reanchor_pattern_snapshot converts it below.
+    if kind == EffectKind::PatternOverlay
+        && values["phaseX"].is_number() != values["phaseY"].is_number()
+        && let Some(e) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).and_then(|d| d.draft().style.effect(instance))
+        && e.params.get("fx").is_some()
+    {
+        params.0.remove(if values["phaseX"].is_number() { "phaseY" } else { "phaseX" });
     }
     if kind == EffectKind::GradientOverlay && !params.0.contains_key("smoothness") {
         // Set, not left out: a loaded overlay's recorded interpolation keeps its Smoothness for a missing key, so a
@@ -1890,9 +2117,13 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
             d.draft_mut().set_param(instance, &key, value);
         }
         // A key neither default gives may still hold the last OK's value: it goes, so the engine's default for a
-        // missing key applies. The loaded snapshot (`fx`) stays.
+        // missing key applies. Keep the snapshots and any unprovided pattern phase.
         if starts_from_last && let Some(e) = d.draft_mut().style.effect_mut(instance) {
-            e.params.0.retain(|key, _| key == "fx" || keys.contains(key));
+            e.params.0.retain(|key, _| {
+                key == "fx"
+                    || keys.contains(key)
+                    || (kind == EffectKind::PatternOverlay && matches!(key.as_str(), PATTERN_OVERLAY_AT_LOAD | "phaseX" | "phaseY"))
+            });
         }
         if let Some(angle) = local_angle {
             d.draft_mut().set_param(instance, LOCAL_ANGLE, StyleValue::Number(angle));
@@ -1922,9 +2153,17 @@ fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerI
     if !dialog.draft().preview || dialog.is_comparing() {
         return None;
     }
-    let style = color_picker::preview_style(app)?;
+    let mut style = color_picker::preview_style(app)?;
+    replace_lost_recalled_patterns(&app.session, &mut style);
     let mut hasher = DefaultHasher::new();
     (doc, layer, st.revision, style.render_hash()).hash(&mut hasher);
+    for identity in style.effects.iter().filter_map(|effect| recalled_pattern_choice(&effect.params)) {
+        let id = identity["id"].as_str().unwrap_or_default();
+        let name = identity["name"].as_str().unwrap_or_default();
+        let found = photocraft_engine::pattern_cmds::recalled_overlay_pattern(&app.session, id, name);
+        found.map(|(p, in_library)| (&p.id, &p.name, in_library)).hash(&mut hasher);
+        app.session.patterns.pixels_rev.hash(&mut hasher);
+    }
     let key = hasher.finish() | 1 << 63;
     Some((style, layer, key))
 }
@@ -1941,16 +2180,21 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
 fn scratch_patterns(session: &Session, style: &LayerStyle) -> PatternLibrary {
     let mut library = session.patterns.clone();
     let keys = style.effects.iter().flat_map(|effect| effect.params.0.values()).filter_map(|value| match value {
-        StyleValue::Text(key) => Some(key.as_str()),
+        StyleValue::Text(key) => photocraft_doc::pattern::find(&session.patterns.items, key, key).map(|p| &p.id),
         _ => None,
     });
-    for key in keys {
-        // The pattern the command resolves `key` to (ids before names), when it is saved.
-        let Some(id) = photocraft_doc::pattern::find(&library.items, key, key).map(|p| p.id.clone()) else { continue };
-        if !library.stored.contains_key(&id) {
+    let recalled = style.effects.iter().filter_map(|effect| {
+        let identity = recalled_pattern_choice(&effect.params)?;
+        let id = identity["id"].as_str().unwrap_or_default();
+        let name = identity["name"].as_str().unwrap_or_default();
+        let (pattern, in_library) = photocraft_engine::pattern_cmds::recalled_overlay_pattern(session, id, name)?;
+        in_library.then_some(&pattern.id)
+    });
+    for id in keys.chain(recalled) {
+        if !library.stored.contains_key(id) {
             continue;
         }
-        let Some(at) = library.items.iter().position(|p| p.id == id) else { continue };
+        let Some(at) = library.items.iter().position(|p| &p.id == id) else { continue };
         if let Ok(full) = photocraft_engine::pattern_cmds::full(session, &library.items[at]) {
             library.stored.remove(&full.id);
             library.items[at] = full;
