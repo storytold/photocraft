@@ -50,6 +50,24 @@ fn retry_seconds(st: &spill::SpillStats) -> u64 {
 }
 
 #[test]
+fn scratch_pause_explains_the_reserve_even_when_a_larger_size_limit_is_set() {
+    let _scratch = crate::lock(&crate::SCRATCH);
+    let dir = std::env::temp_dir().join(format!("photocraft-scratch-reserve-{}", std::process::id()));
+    // 10 GiB free on a 240 GiB volume. A 4 GiB file would fit, but the system reserve is 12 GiB.
+    spill::set_volume_space_for_tests(|_| Some((10 << 30, 240 << 30)));
+    spill::set_size_cap(Some(4 << 30));
+    let result = spill::configure_for_tests(&dir, 8 * TILE_BYTES);
+    spill::configure(None, 0).unwrap();
+    spill::set_size_cap(None);
+    spill::use_test_volume_space();
+    let _ = std::fs::remove_dir(&dir);
+
+    let warning = result.unwrap_err();
+    assert!(warning.contains("reserve") && warning.contains("12288 MiB"), "{warning}");
+    assert!(!warning.contains("size limit"), "an empty scratch file has not hit its cap: {warning}");
+}
+
+#[test]
 fn full_or_missing_scratch_disk_pauses_and_recovers() {
     let _scratch = crate::lock(&crate::SCRATCH);
     let root = std::env::temp_dir().join(format!("photocraft-scratch-recovery-{}", std::process::id()));
@@ -74,6 +92,8 @@ fn full_or_missing_scratch_disk_pauses_and_recovers() {
     // still being written, and the pause's own retry finds the disk still full and doubles it
     // (run 46778374176). Either way it is paused with a backoff.
     assert!(st.last_error.as_deref().is_some_and(|e| e.contains("paused")), "{st:?}");
+    let reason = st.last_error.as_deref().unwrap();
+    assert!(reason.contains("size limit") && !reason.contains("low on free space"), "{reason}");
     let first = retry_seconds(&st);
     check(&a, 1, 64);
 

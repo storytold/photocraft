@@ -365,8 +365,14 @@ struct Config {
     backoff: Duration,
     /// Explicit scratch size limit ([`set_size_cap`]); the free-space reserve always applies.
     size_cap: Option<u64>,
-    /// Scratch bytes the volume allows, as of the last answer; `None` = unmeasured.
-    room: Option<u64>,
+    /// Keep the reserve with the limit so a pause can explain the last answer without querying the disk again.
+    room: Option<VolumeRoom>,
+}
+
+#[derive(Clone, Copy)]
+struct VolumeRoom {
+    limit: u64,
+    reserve: u64,
 }
 
 struct Pause {
@@ -551,7 +557,7 @@ impl Manager {
             return;
         }
         if used >= self.space_limit.load(Ordering::Relaxed) {
-            let msg = no_room(dir, c.size_cap);
+            let msg = no_room(dir, &c, used);
             self.pause(&mut c, &msg);
             return;
         }
@@ -655,7 +661,7 @@ impl Manager {
             return true;
         }
         if c.paused.is_none() {
-            let msg = no_room(&dir, c.size_cap);
+            let msg = no_room(&dir, &c, used);
             self.pause(&mut c, &msg);
         }
         false
@@ -732,13 +738,14 @@ fn apply_space(c: &mut Config, used: u64, space: Option<(u64, u64)>) {
     M.next_space_check.store(used.saturating_add(SPACE_CHECK_EVERY), Ordering::Relaxed);
 }
 
-fn growth_limit(used: u64, available: u64, total: u64) -> u64 {
-    used.saturating_add(available.saturating_sub(RESERVE_MIN.max(total / 20)))
+fn growth_limit(used: u64, available: u64, total: u64) -> VolumeRoom {
+    let reserve = RESERVE_MIN.max(total / 20);
+    VolumeRoom { limit: used.saturating_add(available.saturating_sub(reserve)), reserve }
 }
 
 /// Publish the scratch size the volume and the size limit allow.
 fn store_limit(c: &Config) {
-    let room = c.room.unwrap_or(u64::MAX);
+    let room = c.room.map_or(u64::MAX, |room| room.limit);
     M.space_limit.store(c.size_cap.map_or(room, |cap| cap.min(room)), Ordering::Relaxed);
 }
 
@@ -850,9 +857,16 @@ fn close_retired() {
     }
 }
 
-fn no_room(dir: &Path, cap: Option<u64>) -> String {
-    match cap {
-        Some(cap) => format!("scratch disk {} reached its size limit ({} MB) or is low on free space", dir.display(), cap >> 20),
+fn no_room(dir: &Path, c: &Config, used: u64) -> String {
+    if let Some(cap) = c.size_cap.filter(|&cap| used >= cap) {
+        return format!("scratch disk {} reached its size limit ({} MiB)", dir.display(), cap >> 20);
+    }
+    match c.room {
+        Some(room) => format!(
+            "scratch disk {} has no space left above the system reserve of {} MiB (5% of the volume, at least 1 GiB)",
+            dir.display(),
+            room.reserve.div_ceil(1 << 20)
+        ),
         None => format!("scratch disk {} is low on free space", dir.display()),
     }
 }
@@ -1188,7 +1202,7 @@ pub fn scratch_capacity() -> Option<u64> {
     }
     let used = c.file.as_ref().map_or(0, |f| f.used());
     let cap = c.size_cap;
-    let room = c.room.map(|room| room.saturating_sub(used));
+    let room = c.room.map(|room| room.limit.saturating_sub(used));
     drop(c);
     let room = match (room, cap) {
         (Some(room), Some(cap)) => room.min(cap.saturating_sub(used)),
@@ -1343,9 +1357,9 @@ pub(crate) mod tests {
     fn scratch_growth_preserves_the_larger_of_one_gib_or_five_percent() {
         const GIB: u64 = 1 << 30;
         let used = 3 * GIB;
-        assert_eq!(growth_limit(used, 2 * GIB, 10 * GIB), used + GIB);
-        assert_eq!(growth_limit(used, 7 * GIB, 100 * GIB), used + 2 * GIB);
-        assert_eq!(growth_limit(used, 3 * GIB, 100 * GIB), used);
+        assert_eq!(growth_limit(used, 2 * GIB, 10 * GIB).limit, used + GIB);
+        assert_eq!(growth_limit(used, 7 * GIB, 100 * GIB).limit, used + 2 * GIB);
+        assert_eq!(growth_limit(used, 3 * GIB, 100 * GIB).limit, used);
     }
 
     #[cfg(windows)]
