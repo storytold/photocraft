@@ -5,7 +5,9 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use crate::{DiffuseMode, FilterParams, apply_in, apply_tiled};
+use super::anisotropic;
+use crate::image::Image;
+use crate::{Ctx, DiffuseMode, FilterParams, apply_in, apply_tiled};
 
 fn aniso(seed: u32) -> FilterParams {
     FilterParams::Diffuse { mode: DiffuseMode::Anisotropic, seed }
@@ -110,6 +112,21 @@ fn a_steep_ramp_keeps_its_border_pixels() {
         }
     }
     assert_eq!(at(&run(&wide, &aniso(5)), 63, 3)[0], 252);
+}
+
+/// A window next to the limits of i32 is read without overflow and still gives the flat value.
+#[test]
+fn coordinates_next_to_the_i32_limits_do_not_overflow() {
+    for x0 in [i32::MIN, i32::MIN + 3, i32::MAX - 1] {
+        let rect = Rect::new(x0, i32::MIN + 1, x0 + 1, i32::MIN + 5);
+        let mut src = Image::new(rect, 3);
+        src.data.fill(0.5);
+        let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: false };
+        for extent in [None, Some(rect)] {
+            let out = anisotropic(&src, rect, &ctx, extent);
+            assert_eq!(out, vec![0.5; 12], "x0 {x0}, extent {extent:?}");
+        }
+    }
 }
 
 #[test]

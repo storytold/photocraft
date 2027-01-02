@@ -117,7 +117,9 @@ pub(crate) fn anisotropic(src: &Image, out: Rect, ctx: &Ctx, extent: Option<Rect
     let (pw, ph) = (w + 2 * r, h + 2 * r);
     let at = |x: usize, y: usize| y * pw + x;
     let colours = if ctx.alpha { n.saturating_sub(1) } else { n };
-    let (sx, sy) = (out.x0 - ANISOTROPIC_REACH, out.y0 - ANISOTROPIC_REACH);
+    // Positions in i64, so that a window next to the limits of i32 neither overflows nor shifts.
+    let (sx, sy) = (i64::from(out.x0) - i64::from(ANISOTROPIC_REACH), i64::from(out.y0) - i64::from(ANISOTROPIC_REACH));
+    let (xs, ys) = ((i64::from(src.rect.x0), i64::from(src.rect.x1) - 1), (i64::from(src.rect.y0), i64::from(src.rect.y1) - 1));
     let mut plane = vec![0.0f32; pw * ph];
     let mut extreme = vec![0u8; pw * ph];
     let mut tmp = vec![0.0f32; pw * ph];
@@ -125,9 +127,9 @@ pub(crate) fn anisotropic(src: &Image, out: Rect, ctx: &Ctx, extent: Option<Rect
     for c in 0..colours {
         // The channel around `out`, the edge of `src` repeated.
         for (j, line) in plane.chunks_exact_mut(pw).enumerate() {
-            let y = (sy + j as i32).clamp(src.rect.y0, src.rect.y1 - 1);
+            let y = (sy + j as i64).clamp(ys.0, ys.1) as i32;
             for (i, v) in line.iter_mut().enumerate() {
-                *v = src.get((sx + i as i32).clamp(src.rect.x0, src.rect.x1 - 1), y, c);
+                *v = src.get((sx + i as i64).clamp(xs.0, xs.1) as i32, y, c);
             }
         }
         // Strict extremes across or along, within 2 px of `out`.
