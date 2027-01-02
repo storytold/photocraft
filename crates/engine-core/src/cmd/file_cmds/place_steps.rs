@@ -339,6 +339,7 @@ impl PlaceSteps {
             content,
             layer_name: stem(&input.name),
             label,
+            place_step: input.params.get("placeStep").and_then(Value::as_bool).unwrap_or(false),
             scale,
             bounds,
             smart,
