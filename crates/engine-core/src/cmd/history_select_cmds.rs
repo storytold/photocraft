@@ -12,6 +12,7 @@ use photocraft_color::ColorMode;
 use photocraft_doc::{Document, LayerId};
 use serde_json::{Value, json};
 
+use crate::ClickReturn;
 use crate::channel_cmds::{self, ChannelTarget, ChannelView};
 use crate::commands::{CommandSpec, int};
 use crate::mask_view_cmds::LayerMaskView;
@@ -134,6 +135,26 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => int(p, "state").ok_or_else(|| bad("`state` must be a number"))?,
     };
     let target = usize::try_from(v).ok().filter(|i| *i <= last).ok_or_else(|| bad(format!("`state` = {v} is not a state (0..={last})")))?;
+    let (leaving, generation) = (st.history.current_id(), st.history.generation());
+    // A click that follows another click or a Toggle Last State swap keeps today's Toggle Last State (not measured).
+    let first_click = st.click_return.is_none_or(|c| c.generation != generation);
+    let out = move_to_state(s, target)?;
+    if let Some(st) = s.active_mut() {
+        if st.history.current_id() != leaving {
+            st.click_return = Some(ClickReturn { generation: st.history.generation(), before: leaving, clicked: st.history.current_id(), armed: first_click });
+        } else if let Some(c) = st.click_return.as_mut().filter(|c| c.generation == generation) {
+            // A click on the current state moves nothing. Without an earlier click or swap it leaves the next click to arm
+            // the swap; after one it is a click of the run, so the pair is disarmed and Toggle Last State acts as before.
+            c.armed = false;
+        }
+    }
+    Ok(out)
+}
+
+/// Return the document to History row `target` in one step (see the module docs). The caller checked the bounds.
+fn move_to_state(s: &mut Session, target: usize) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let past = st.history.past_len();
     // A background job is computing from the current state: it must not move under it.
     if s.active_job().is_some() {
         return Err(EngineError::Other("the history can't move while a command is still running on this document".into()));

@@ -182,6 +182,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
+pub(crate) use doc_state::ClickReturn;
 pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, FollowedPreset, Opening, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
@@ -602,6 +603,8 @@ mod smart_object_bicubic_variants_tests;
 mod smart_object_interpolation_preference_tests;
 #[cfg(test)]
 mod surface_blur_script_values_tests;
+#[cfg(test)]
+mod toggle_last_state_history_click_tests;
 #[cfg(test)]
 mod vanishing_point_selection_tests;
 
