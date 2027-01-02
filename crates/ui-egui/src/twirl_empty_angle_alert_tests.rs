@@ -103,6 +103,25 @@ fn cancelling_twirl_after_emptying_angle_leaves_no_phantom_alert_on_reopen() {
 }
 
 #[test]
+fn an_angle_set_from_outside_while_ok_is_held_drops_the_deferred_emptied_alert() {
+    let (mut h, id) = open(TWIRL);
+
+    clear_spin_button(&mut h, "Angle");
+    let ok = h.get_by_role_and_label(Role::Button, "OK").rect().center();
+    h.event(egui::Event::PointerMoved(ok));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: ok, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "angle", json!(75)).unwrap();
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: ok, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+
+    assert_eq!(alerts(&h), [], "the emptied entry no longer stands, so no alert reports it");
+}
+
+#[test]
 fn out_of_range_twirl_angle_still_clamps_with_range_alert() {
     let (mut h, id) = open(TWIRL);
 

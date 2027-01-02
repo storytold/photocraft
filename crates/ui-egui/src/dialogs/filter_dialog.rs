@@ -1618,16 +1618,28 @@ fn twirl_session_id() -> egui::Id {
 }
 
 /// The Angle field's edit target: another one once the values changed outside the row, by the dialog's Undo or Redo too,
-/// so the field's own Undo can't step through text typed before that.
+/// so the field's own Undo can't step through text typed before that. An Angle replaced from outside also drops the
+/// deferred emptied alert, as the field no longer holds the emptied entry. A measuring run only reads the session, so the
+/// real run of the same pass still sees the change.
 fn twirl_text_session(ui: &egui::Ui, fields: &DialogFields) -> u64 {
-    ui.ctx().data_mut(|d| {
+    let measuring = craft::ui::runtime::measure::active(ui.ctx());
+    let (target, replaced) = ui.ctx().data_mut(|d| {
         let session = d.get_temp_mut_or_default::<TwirlSession>(twirl_session_id());
-        if session.left.as_ref() != Some(fields) {
-            session.left = Some(fields.clone());
-            session.outside += 1;
+        if session.left.as_ref() == Some(fields) {
+            return (session.outside, false);
         }
-        session.outside
-    })
+        let replaced = session.left.as_ref().is_some_and(|left| left.number(TWIRL_ANGLE) != fields.number(TWIRL_ANGLE));
+        if measuring {
+            return (session.outside + 1, replaced);
+        }
+        session.left = Some(fields.clone());
+        session.outside += 1;
+        (session.outside, replaced)
+    });
+    if replaced && !measuring {
+        clear_twirl_pending_alert(ui.ctx());
+    }
+    target
 }
 
 /// Replaces Twirl's Angle range row with a custom `SliderField` row inside [`builder`] so clearing Angle and leaving it
