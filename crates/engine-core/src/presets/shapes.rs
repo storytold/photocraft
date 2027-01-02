@@ -557,7 +557,8 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// Whether placing a dropped shape directly above `id` stays unclipped and out of locked groups (#31955).
+/// Whether placing a dropped shape directly above `id` stays unclipped (`id` is not clipped and no
+/// clipped layer sits right above it) and out of locked groups (#31955).
 fn drop_target_editable(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> bool {
     let Some(layer) = doc.layer(id) else {
         return false;
@@ -568,6 +569,15 @@ fn drop_target_editable(doc: &photocraft_doc::Document, id: photocraft_doc::Laye
     let Some(path) = doc.path_of(id) else {
         return false;
     };
+    // A clipped layer directly above the slot would clip the new shape to `id` (its base).
+    if let Some(slot) = doc.insertion_path(id)
+        && let Some((&k, parent)) = slot.split_last()
+    {
+        let next = if parent.is_empty() { doc.layers.get(k + 1) } else { doc.layer_at(parent).and_then(|p| p.children()).and_then(|sib| sib.get(k + 1)) };
+        if next.is_some_and(|above| above.clipped) {
+            return false;
+        }
+    }
     let locks = doc.locks_at(&path[..path.len().saturating_sub(1)]);
     !(locks.all || locks.pixels || locks.transparency || locks.position || locks.artboard)
 }

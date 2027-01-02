@@ -149,6 +149,37 @@ fn panel_drop_uses_hit_layer_in_one_step() {
 }
 
 #[test]
+fn drop_on_base_with_clipped_layer_above_keeps_active_placement() {
+    let mut app = app();
+    let base = paint_corner(&mut app, Rect::from_xywh(10, 10, 40, 40));
+    let clipped = paint_corner(&mut app, Rect::from_xywh(10, 10, 10, 10));
+    app.run("layer.createClippingMask", json!({})).unwrap();
+    let top_active = paint_corner(&mut app, Rect::from_xywh(120, 80, 30, 30));
+    assert_eq!(active(&app), top_active);
+
+    // The drop hits the base outside the clipped layer's pixels; above the base the shape would be clipped.
+    let placed = place_at(&mut app, [40, 40]);
+    assert_eq!(order(&app).last().copied(), Some(placed));
+    let doc = &app.session.active().unwrap().doc;
+    assert!(!doc.layer(placed).unwrap().clipped);
+    assert!(doc.layer(clipped).unwrap().clipped);
+    assert!(order(&app).contains(&base));
+}
+
+#[test]
+fn shape_create_rejects_a_malformed_or_unknown_above() {
+    let mut app = app();
+    let top = paint_corner(&mut app, Rect::from_xywh(10, 10, 40, 40));
+    let before = order(&app);
+    for above in [json!("5"), json!(1.5), json!(-1), json!(true), json!(999_999)] {
+        assert!(app.session.execute("shape.create", json!({"kind": "rect", "rect": [0, 0, 10, 10], "above": above})).is_err(), "{above}");
+        assert_eq!(order(&app), before);
+    }
+    let placed = made(app.session.execute("shape.create", json!({"kind": "rect", "rect": [0, 0, 10, 10], "above": top.0})).unwrap());
+    assert_eq!(order(&app).last().copied(), Some(placed));
+}
+
+#[test]
 fn drop_on_clipped_layer_or_locked_group_child_keeps_active_placement() {
     let mut app = app();
     let background = active(&app);
