@@ -437,6 +437,7 @@ fn scalar_adjustment(adjustment: &photocraft_doc::Adjustment, k: usize) -> photo
                 space: ToneSpace::Rgb,
                 black: Vec::new(),
                 pencil: *pencil,
+                gray_pick_midpoints: None,
             }
         }
         other => other.clone(),

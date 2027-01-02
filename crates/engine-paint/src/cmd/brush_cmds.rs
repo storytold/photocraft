@@ -213,10 +213,15 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
         out.texture.pattern_id = None;
     }
     if patch.get("size").is_some() && !touches(&["dualBrush", "size"]) {
-        let new_size = out.size;
+        // Fitted first: the Dual Brush is scaled once, by the size the brush takes.
+        let new_size = out.fit_size(out.size);
         out.size = base.size;
         out.resize_with_dual_brush(new_size);
+    } else if touches(&["dualBrush", "size"]) {
+        // A Dual Brush size the patch gives is kept as it is: only the main size is fitted.
+        out.size = out.fit_size(out.size);
     }
+    out.fit_to_tip();
     Ok(out)
 }
 
@@ -243,7 +248,8 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     // A library preset's tips stay on disk until a stroke uses them (#1843).
     s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
     if let Some(v) = num(p, "size") {
-        b.resize_with_dual_brush(v.max(0.5));
+        b.resize_with_dual_brush(b.fit_size(v.max(0.5)));
+        b.fit_to_tip();
     }
     if let Some(v) = num(p, "hardness") {
         b.hardness = v.clamp(0.0, 1.0);
@@ -547,11 +553,11 @@ fn erase_locked(brush: &mut BrushSettings, lock: bool, bg: [f32; 4], bg_inks: Op
     }
 }
 
-/// The Pencil paints the transparent pixels that a conversion to Indexed Color with the Exact palette
-/// locks on `layer` (#28573). That conversion alone also sets the artboard lock of its Background. The
-/// Eraser, also in its Pencil mode, and the Brush respect the lock, and so does the Pencil on layers
-/// of other palettes, which were not measured. `table` is the colour table when the target is layer
-/// pixels ([`paint_color_table`]).
+/// The Pencil paints the transparent pixels that a conversion to Indexed Color locks on `layer`
+/// (#28573): the Index layer, which every palette with a transparent entry gives (#29076). That
+/// conversion alone also sets the artboard lock of its Background. The Eraser, also in its Pencil
+/// mode, and the Brush respect the lock, and so does the Pencil on a Background without the artboard
+/// lock. `table` is the colour table when the target is layer pixels ([`paint_color_table`]).
 fn paints_locked_index(
     cmd: &str,
     brush: &BrushSettings,
@@ -2167,7 +2173,7 @@ fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
                 "builtin": pr.builtin,
                 "size": pr.brush.size,
                 "hardness": pr.brush.hardness,
-                "tip": match &*pr.brush.tip { TipShape::Round => "round", TipShape::Sampled(_) | TipShape::Stored(_) => "sampled" },
+                "tip": match &*pr.brush.tip { TipShape::Round => "round", TipShape::Sampled(_) | TipShape::Stored(_) => "sampled", TipShape::Bristle(_) => "bristle" },
             });
             if let Some(pattern) = &pr.captures.pattern {
                 v["pattern"] = json!(pattern);
@@ -3261,7 +3267,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "tools.setBrush",
             "Set Brush",
-            r##"{"preset":name?,"presetOccurrence":n?=0 (which of the presets named `preset`, 0 the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
+            r##"{"preset":name?,"presetOccurrence":n?=0 (which of the presets named `preset`, 0 the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; tip:"round" or {"sampled":{…}} or {"bristle":{"shape":roundPoint|roundBlunt|roundCurve|roundAngle|roundFan|flatPoint|flatBlunt|flatCurve|flatAngle|flatFan,"density":0.01..1,"length":0.25..5,"thickness":0.01..2,"stiffness":0.01..1}} (values out of range take the closest one, size at most 300 px; not for dualBrush.tip); pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
             always,
             set_brush,
             true
