@@ -4,28 +4,11 @@
 
 use craft::layers::ui::tree::LayerPart;
 use egui::Modifiers;
-use egui_kittest::Harness;
 use photocraft_engine::Session;
 use photocraft_geom::Rect;
 use serde_json::json;
 
-use crate::PhotocraftApp;
-use crate::layers_panel_nodes::{click, thumb};
-
-type H = Harness<'static, Box<PhotocraftApp>>;
-
-/// The app with `s` open and the Layers panel showing.
-fn harness(s: Session) -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
-    });
-    let ctx = h.ctx.clone();
-    let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color", "properties", "history", "navigator"]}}));
-    crate::control::handle(h.state_mut(), &ctx, &r);
-    h.run_steps(8);
-    h
-}
+use crate::layers_panel_nodes::{click, panel_harness, thumb};
 
 /// An opaque "Photo" layer, white with a red rectangle for Remove Background to find.
 fn photo() -> Session {
@@ -51,7 +34,7 @@ fn photo() -> Session {
 
 #[test]
 fn a_click_on_the_layer_thumbnail_targets_its_pixels_after_its_mask() {
-    let mut h = harness(photo());
+    let mut h = panel_harness(photo());
     h.state_mut().run("layer.removeBackground", json!({})).unwrap();
     h.run_steps(4);
     assert_eq!(crate::canvas::paint_target(h.state()), json!("mask"), "Remove Background targets the new mask");

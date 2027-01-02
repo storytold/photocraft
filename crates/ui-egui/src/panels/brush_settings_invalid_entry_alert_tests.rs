@@ -15,17 +15,21 @@ use crate::state::Tool;
 type Panel = Harness<'static, Box<PhotocraftApp>>;
 
 const SHAPE_DYNAMICS: usize = 1;
+const SCATTERING: usize = 2;
 
-/// The measured fields of each page, by section, with the unit each shows.
-const FIELDS: [(usize, &[(&str, &str)]); 8] = [
-    (0, &[("Size", "px"), ("Angle", "\u{b0}"), ("Roundness", "%"), ("Hardness", "%"), ("Spacing", "%")]),
-    (SHAPE_DYNAMICS, &[("Size Jitter", "%"), ("Fade steps", ""), ("Minimum Diameter", "%"), ("Angle Jitter", "%"), ("Roundness Jitter", "%")]),
-    (2, &[("Scatter", "%"), ("Fade steps", ""), ("Count", ""), ("Count Jitter", "%")]),
-    (3, &[("Scale", "%"), ("Brightness", ""), ("Contrast", ""), ("Depth", "%")]),
-    (4, &[("Size", "px"), ("Spacing", "%"), ("Scatter", "%"), ("Count", "")]),
-    (5, &[("Fade steps", ""), ("Purity", "%")]),
-    (6, &[("Opacity Jitter", "%"), ("Fade steps", ""), ("Flow Jitter", "%")]),
-    (7, &[("Tilt X", "%"), ("Tilt Y", "%"), ("Rotation", "\u{b0}"), ("Pressure", "%")]),
+/// A field per place that reads a typed value: the tip's Size, Hardness and Spacing rows and the plain number row, the
+/// steps of a Control row (Shape Dynamics' Size row, which draws its own wrapper, and Scattering's, which does not), and
+/// the Dual Brush rows, a page with a tip of its own: its Size goes through the same row as the tip's, its Spacing
+/// reports on its own. By section, with the unit each shows.
+const FIELDS: [(usize, &str, &str); 8] = [
+    (0, "Size", "px"),
+    (0, "Angle", "\u{b0}"),
+    (0, "Hardness", "%"),
+    (0, "Spacing", "%"),
+    (SHAPE_DYNAMICS, "Fade steps", ""),
+    (SCATTERING, "Fade steps", ""),
+    (4, "Size", "px"),
+    (4, "Spacing", "%"),
 ];
 
 /// The Brush Settings panel on page `section`, every page's box ticked and `control` in each Control row used here.
@@ -105,46 +109,47 @@ fn squashed(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '.' | ',' | '\'' | '\u{2019}')).collect::<String>().replace('\u{2212}', "-")
 }
 
+/// Shows the page `section`, with `control` in the Size and Roundness rows of Shape Dynamics.
+fn turn_to(h: &mut Panel, section: usize, control: Control) {
+    h.state_mut().ui.brush_section = section;
+    let mut brush = (*h.state().session.tools.brush).clone();
+    brush.shape_dynamics.size.control = control;
+    brush.shape_dynamics.roundness.control = control;
+    h.state_mut().run("tools.setBrush", json!({"brush": brush})).unwrap();
+    h.run_steps(3);
+}
+
+/// Each field past both ends; an end typed exactly opens none.
 #[test]
 fn a_value_typed_past_either_end_of_a_field_takes_the_closest_with_one_alert() {
-    for (section, fields) in FIELDS {
-        let mut h = panel(section, Control::Fade);
-        for (label, unit) in fields {
-            let (low, high) = limits(&h, label);
-            for (typed, closest) in [(high + 1.0, high), (low - 1.0, low)] {
-                enter(&mut h, label, &format!("{typed}"));
-                let open = alerts(&h);
-                assert_eq!(open.len(), 1, "page {section}, {label} {typed}: {open:?}");
-                let range = squashed(&format!("between {low}{unit} and {high}{unit} is"));
-                assert!(squashed(&open[0]).contains(&range), "page {section}, {label}: {} names the range {range}", open[0]);
-                h.get_by_label("OK").click();
-                h.run_steps(4);
-                assert_eq!(alerts(&h).len(), 0, "page {section}, {label} {typed}: OK closes the only alert");
-                assert_eq!(value(&h, label), closest, "page {section}, {label} {typed}");
-            }
+    let mut h = panel(0, Control::Fade);
+    for (section, label, unit) in FIELDS {
+        turn_to(&mut h, section, Control::Fade);
+        let (low, high) = limits(&h, label);
+        for (typed, closest) in [(high + 1.0, high), (low - 1.0, low)] {
+            enter(&mut h, label, &format!("{typed}"));
+            let open = alerts(&h);
+            assert_eq!(open.len(), 1, "page {section}, {label} {typed}: {open:?}");
+            let range = squashed(&format!("between {low}{unit} and {high}{unit} is"));
+            assert!(squashed(&open[0]).contains(&range), "page {section}, {label}: {} names the range {range}", open[0]);
+            h.get_by_label("OK").click();
+            h.run_steps(4);
+            assert_eq!(alerts(&h).len(), 0, "page {section}, {label} {typed}: OK closes the only alert");
+            assert_eq!(value(&h, label), closest, "page {section}, {label} {typed}");
+        }
+        for end in [high, low] {
+            enter(&mut h, label, &format!("{end}"));
+            assert_eq!((value(&h, label), alerts(&h).len()), (end, 0), "page {section}, {label}: its end typed exactly opens no alert");
         }
     }
 }
 
+/// A drag past the end, a range that is not measured (the value is held to it without a word) and text that is no number.
 #[test]
-fn a_value_within_the_range_opens_no_alert() {
-    for (section, fields) in FIELDS {
-        let mut h = panel(section, Control::Fade);
-        for (label, _) in fields {
-            let (low, high) = limits(&h, label);
-            for typed in [high, low] {
-                enter(&mut h, label, &format!("{typed}"));
-                assert_eq!(value(&h, label), typed, "page {section}, {label}");
-                assert_eq!(alerts(&h).len(), 0, "page {section}, {label} {typed}");
-            }
-        }
-    }
-}
-
-#[test]
-fn dragging_a_slider_past_its_end_opens_no_alert() {
-    for (section, label) in [(0, "Size"), (0, "Hardness"), (0, "Spacing"), (2, "Count"), (3, "Contrast")] {
-        let mut h = panel(section, Control::Fade);
+fn slider_drags_unmeasured_ranges_and_text_that_is_no_number_open_no_alert() {
+    let mut h = panel(0, Control::Fade);
+    for (section, label) in [(0, "Size"), (0, "Hardness"), (0, "Spacing"), (2, "Count")] {
+        turn_to(&mut h, section, Control::Fade);
         let (_, high) = limits(&h, label);
         let track = control(&h, Role::Slider, label).rect();
         let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
@@ -160,25 +165,22 @@ fn dragging_a_slider_past_its_end_opens_no_alert() {
         assert_eq!(value(&h, label), high, "{label}: the drag reached the end");
         assert_eq!(alerts(&h).len(), 0, "{label}");
     }
-}
 
-/// Not measured, so as before: the value is held to the range, or kept, without a word.
-#[test]
-fn unmeasured_ranges_and_text_that_is_no_number_stay_silent() {
+    for (section, label) in [(0, "Size"), (0, "Angle"), (SHAPE_DYNAMICS, "Fade steps")] {
+        turn_to(&mut h, section, Control::Fade);
+        let before = value(&h, label);
+        enter(&mut h, label, "abc");
+        assert_eq!(alerts(&h).len(), 0, "{label}: text that is no number");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!(value(&h, label), before, "{label}: the value stays");
+    }
+
     for (control, label) in [(Control::PenTilt, "Tilt Scale"), (Control::Fade, "Minimum Roundness")] {
-        let mut h = panel(SHAPE_DYNAMICS, control);
+        turn_to(&mut h, SHAPE_DYNAMICS, control);
         let (_, high) = limits(&h, label);
         enter(&mut h, label, &format!("{}", high + 1.0));
         assert_eq!(value(&h, label), high, "{label}");
         assert_eq!(alerts(&h).len(), 0, "{label}");
-    }
-    for (section, label) in [(0, "Size"), (0, "Angle"), (SHAPE_DYNAMICS, "Fade steps")] {
-        let mut h = panel(section, Control::Fade);
-        let before = value(&h, label);
-        enter(&mut h, label, "abc");
-        assert_eq!(alerts(&h).len(), 0, "{label}");
-        h.key_press(Key::Escape);
-        h.run_steps(3);
-        assert_eq!(value(&h, label), before, "{label}");
     }
 }

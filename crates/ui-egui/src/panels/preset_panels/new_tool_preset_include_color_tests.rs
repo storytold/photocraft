@@ -16,6 +16,18 @@ fn app() -> Box<PhotocraftApp> {
     app
 }
 
+/// The app's dialogs alone, without its window.
+fn harness() -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    let app = app();
+    PhotocraftApp::setup_context(app.ctx(), Default::default());
+    let mut h = egui_kittest::Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    h.run_steps(2);
+    h
+}
+
 fn dialog(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, tool: Tool) -> craft::ui::dialog::DialogId {
     let id = open(h.state_mut(), tool).unwrap();
     h.run_steps(2);
@@ -25,7 +37,7 @@ fn dialog(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, tool: Tool
 
 #[test]
 fn include_color_follows_successful_saves_only() {
-    let mut h = crate::shortcut_dispatch::tests::app_harness(app());
+    let mut h = harness();
     let ctx = h.ctx.clone();
     let first = dialog(&mut h, Tool::Brush);
     assert_eq!(fields(h.state(), first).bool("includeColor"), Some(true));
@@ -61,13 +73,13 @@ fn include_color_follows_successful_saves_only() {
 
 #[test]
 fn fresh_app_and_headless_defaults_are_independent() {
-    let mut h = crate::shortcut_dispatch::tests::app_harness(app());
+    let mut h = harness();
     let ctx = h.ctx.clone();
     let first = dialog(&mut h, Tool::Brush);
     set(h.state_mut(), first, "includeColor", json!(false)).unwrap();
     crate::dialogs::confirm(h.state_mut(), &ctx, first).unwrap();
 
-    let mut fresh = crate::shortcut_dispatch::tests::app_harness(app());
+    let mut fresh = harness();
     let first = dialog(&mut fresh, Tool::Brush);
     assert_eq!(fields(fresh.state(), first).bool("includeColor"), Some(true));
 

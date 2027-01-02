@@ -6,7 +6,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2};
 use photocraft_engine::Session;
 use serde_json::json;
 
-use crate::layers_panel_nodes::{H, drag, harness, layer_id, name_point, row, row_drawn};
+use crate::layers_panel_nodes::{H, drag, layer_id, name_point, panel_harness, row, row_drawn};
 
 /// The id of the active document's layer named `name`.
 fn id(s: &Session, name: &str) -> u64 {
@@ -62,7 +62,7 @@ fn panel(rows: Rows) -> H {
         let layer = id(&s, group);
         s.execute("layer.setExpanded", json!({"layer": layer, "expanded": expanded})).unwrap();
     }
-    let h = harness(s);
+    let h = panel_harness(s);
     assert_eq!(row_drawn(&h, "Upper 1"), !matches!(rows, Rows::ClosedGroup), "{rows:?}: an open group shows its layers");
     h
 }

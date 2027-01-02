@@ -7,7 +7,7 @@ use photocraft_engine::Session;
 use photocraft_engine::channel_cmds::ChannelTarget;
 use serde_json::json;
 
-use crate::layers_panel_nodes::{H, click, harness, layer_id, name_point, thumb};
+use crate::layers_panel_nodes::{H, click, layer_id, name_point, panel_harness, thumb};
 
 /// A Background, "Masked" with a layer mask, "Top" (active) and an alpha channel, with `channel` targeted.
 fn targeting(channel: &str) -> H {
@@ -18,7 +18,7 @@ fn targeting(channel: &str) -> H {
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
     s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
     s.execute("channel.target", json!({"channel": channel})).unwrap();
-    harness(s)
+    panel_harness(s)
 }
 
 /// The composite is active and the canvas shows the picture: every colour channel, no alpha.
@@ -80,7 +80,7 @@ fn an_alt_click_on_a_vector_mask_thumbnail_makes_the_composite_active() {
     s.execute("layer.vectorMask.revealAll", json!({"layer": masked})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
     s.execute("channel.target", json!({"channel": "red"})).unwrap();
-    let mut h = harness(s);
+    let mut h = panel_harness(s);
     assert!(!shows_composite(&h), "red is targeted first");
     let at = thumb(&h, "Masked", LayerPart::VectorMask).center();
     click(&mut h, at, Modifiers::ALT);
@@ -129,7 +129,7 @@ fn a_thumbnail_click_that_selects_by_itself_makes_the_composite_active() {
         }
         s.execute("layer.select", json!({"layer": "Background", "mode": "replace"})).unwrap();
         s.execute("channel.target", json!({"channel": "red"})).unwrap();
-        let mut h = harness(s);
+        let mut h = panel_harness(s);
         assert!(!shows_composite(&h), "red is targeted first");
         let at = thumb(&h, name, part).center();
         click(&mut h, at, mods);
@@ -154,7 +154,7 @@ fn a_click_on_a_frames_content_compares_with_the_child_it_selects() {
         let child = s.active().unwrap().doc.layer(photocraft_doc::LayerId(frame)).unwrap().children().unwrap()[0].id;
         s.execute("layer.select", json!({"layer": if from_child { child.0 } else { frame }, "mode": "replace"})).unwrap();
         s.execute("channel.target", json!({"channel": "red"})).unwrap();
-        let mut h = harness(s);
+        let mut h = panel_harness(s);
         assert!(!shows_composite(&h), "red is targeted first");
         let at = thumb(&h, "Frame", LayerPart::FrameContent).center();
         click(&mut h, at, Modifiers::NONE);

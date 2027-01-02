@@ -1,5 +1,6 @@
 //! #29241: the Channels list scrolls to the channel that became active (a new one, or one targeted by its key) and
-//! otherwise stays where the user left it. The whole window runs, as its dock also measures the panel's body.
+//! otherwise stays where the user left it. One test runs the whole window, as its dock also measures the panel's body; the
+//! others ask `reveal` which row a pass scrolls to.
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Rect, TouchPhase, vec2};
@@ -7,6 +8,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
+use super::{Row, reveal, rows};
 use crate::PhotocraftApp;
 use crate::shortcut_dispatch::tests::{app_harness, tap};
 
@@ -15,20 +17,15 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 /// More channels than the panel has room for.
 const CHANNELS: usize = 24;
 
-/// The app with the Channels panel in front and `CHANNELS` alpha channels made with its New button.
-fn harness() -> H {
+/// The app with the Channels panel in front and `CHANNELS` alpha channels, the last one active.
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 60, "height": 40, "background": "white"})).unwrap();
-    crate::panel_docking::show_panel(&mut app, "channels", Some(true)).unwrap();
-    let mut h = app_harness(app);
-    assert!(in_view(&h, "RGB"), "the list starts at the top");
-    for n in 1..=CHANNELS {
-        h.get_by_label("Create new channel").click();
-        h.run_steps(4);
-        assert!(in_view(&h, &format!("Alpha {n}")), "the new Alpha {n} is wholly in view");
+    for _ in 0..CHANNELS {
+        app.run("channel.new", json!({})).unwrap();
     }
-    assert!(!in_view(&h, "RGB"), "the top scrolled away");
-    h
+    crate::panel_docking::show_panel(&mut app, "channels", Some(true)).unwrap();
+    app
 }
 
 /// The rows' view: the lowest of the nodes named Channels that hold rows (the tab is one row high, the panel around
@@ -66,72 +63,81 @@ fn wheel_to_top(h: &mut H) {
 }
 
 #[test]
-fn a_channel_made_active_scrolls_into_view() {
-    let mut h = harness();
+fn a_channel_made_active_scrolls_into_view_and_the_list_stays_where_the_user_scrolled_it() {
+    let mut h = app_harness(app());
     let last = format!("Alpha {CHANNELS}");
+    run(&mut h, "channel.target", json!({"channel": 0}));
+    run(&mut h, "channel.target", json!({"channel": CHANNELS - 1}));
+    assert!(in_view(&h, &last) && !in_view(&h, "RGB"), "the command scrolls down to the last channel");
     tap(&mut h, Key::Num2, Modifiers::COMMAND);
     h.run_steps(8);
     assert!(in_view(&h, "RGB") && !in_view(&h, &last), "the composite's key scrolls back to the top");
-    run(&mut h, "channel.target", json!({"channel": CHANNELS - 1}));
-    assert!(in_view(&h, &last), "the command scrolls down to the last channel");
-}
-
-#[test]
-fn the_list_stays_where_the_user_scrolled_it_while_the_active_channel_is_the_same() {
-    let mut h = harness();
+    h.get_by_label("Create new channel").click();
+    h.run_steps(8);
+    assert!(in_view(&h, &format!("Alpha {}", CHANNELS + 1)), "the New button's channel is wholly in view");
     wheel_to_top(&mut h);
     assert!(in_view(&h, "RGB"), "the wheel scrolls away from the active channel");
     run(&mut h, "edit.fill", json!({"contents": "white"}));
     assert!(in_view(&h, "RGB"), "an edit does not scroll back");
-    // The active last channel gets another index, but stays the active channel.
-    run(&mut h, "channel.move", json!({"channel": CHANNELS - 1, "to": CHANNELS - 3}));
+    run(&mut h, "channel.move", json!({"channel": CHANNELS, "to": CHANNELS - 2}));
     assert!(in_view(&h, "RGB"), "moving the active channel does not scroll back");
-    run(&mut h, "channel.move", json!({"channel": 0, "to": CHANNELS - 1}));
-    assert!(in_view(&h, "RGB"), "moving another channel past it does not scroll back");
-    run(&mut h, "channel.delete", json!({"channel": 0}));
-    assert!(in_view(&h, "RGB"), "deleting a channel above it does not scroll back");
+
+    run(&mut h, "channel.target", json!({"channel": CHANNELS}));
+    assert!(in_view(&h, &last) && !in_view(&h, "RGB"), "the list is at its end");
+    run(&mut h, "channel.delete", json!({"channel": CHANNELS}));
+    assert!(!in_view(&h, "RGB"), "deleting the active channel does not jump to the composite");
+    let left = h.state().session.active().unwrap().doc.channels.last().unwrap().name.clone();
+    assert!(in_view(&h, &left), "the last channel left is in view");
 }
 
-#[test]
-fn deleting_the_active_channel_leaves_the_list_at_its_place() {
-    let mut h = harness();
-    run(&mut h, "channel.delete", json!({"channel": CHANNELS - 1}));
-    assert!(!in_view(&h, "RGB"), "the list does not jump to the composite");
-    assert!(in_view(&h, &format!("Alpha {}", CHANNELS - 1)), "the last channel left is in view");
+/// The row the next pass scrolls to after `commands` ran between two passes.
+fn revealed(app: &mut PhotocraftApp, commands: &[(&str, serde_json::Value)]) -> Option<Row> {
+    let pass = |app: &PhotocraftApp| reveal(app.ctx(), app.session.active().unwrap(), &rows(app));
+    pass(app);
+    for (id, params) in commands {
+        app.run(id, params.clone()).unwrap();
+    }
+    pass(app)
 }
 
-/// Another channel is deleted and the composite targeted before the panel draws again: the active channel was not the
-/// deleted one, so the composite is revealed.
+/// A move, or a channel deleted above it, gives the active channel another index, but it stays the active one.
 #[test]
-fn the_composite_targeted_after_deleting_another_channel_scrolls_into_view() {
-    let mut h = harness();
-    assert!(!in_view(&h, "RGB"), "the list is at its end");
-    h.state_mut().run("channel.delete", json!({"channel": 0})).unwrap();
-    run(&mut h, "channel.target", json!({"channel": "composite"}));
-    assert!(in_view(&h, "RGB"), "the composite is in view");
+fn the_list_stays_while_the_active_channel_is_the_same_under_another_index() {
+    let mut app = app();
+    app.run("channel.target", json!({"channel": CHANNELS - 1})).unwrap();
+    assert_eq!(revealed(&mut app, &[("channel.move", json!({"channel": CHANNELS - 1, "to": CHANNELS - 3}))]), None, "the active channel moved");
+    assert_eq!(revealed(&mut app, &[("channel.move", json!({"channel": 0, "to": CHANNELS - 1}))]), None, "another one moved past it");
+    assert_eq!(revealed(&mut app, &[("channel.delete", json!({"channel": 0}))]), None, "one above it deleted");
+}
+
+/// Deleting the active channel falls back to the composite, which the list does not jump to. With another channel deleted
+/// before the composite is targeted, the active channel was not the deleted one, so the composite is revealed.
+#[test]
+fn the_composite_scrolls_into_view_when_targeted_but_not_after_deleting_the_active_channel() {
+    let mut app = app();
+    assert_eq!(revealed(&mut app, &[("channel.delete", json!({"channel": CHANNELS - 1}))]), None, "the active channel deleted");
+    app.run("channel.target", json!({"channel": CHANNELS - 2})).unwrap();
+    let commands = [("channel.delete", json!({"channel": 0})), ("channel.target", json!({"channel": "composite"}))];
+    assert_eq!(revealed(&mut app, &commands), Some(Row::Composite), "another one deleted, then the composite targeted");
 }
 
 /// The layer mask's row goes with its layer: fewer rows without a deleted channel.
 #[test]
 fn a_channel_made_active_while_the_mask_row_goes_scrolls_into_view() {
-    let mut h = harness();
-    run(&mut h, "layer.new.layer", json!({"name": "Masked"}));
-    run(&mut h, "layer.layerMask.revealAll", json!({}));
-    run(&mut h, "channel.target", json!({"channel": "composite"}));
-    assert!(in_view(&h, "Masked Mask") && in_view(&h, "RGB"), "the mask's row shows at the top");
-    let last = format!("Alpha {CHANNELS}");
-    h.state_mut().run("layer.select", json!({"name": "Background"})).unwrap();
-    run(&mut h, "channel.target", json!({"channel": CHANNELS - 1}));
-    assert!(in_view(&h, &last), "the last channel is in view");
+    let mut app = app();
+    app.run("layer.new.layer", json!({"name": "Masked"})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    assert!(rows(&app).iter().any(|row| row.key == Row::LayerMask), "the mask has a row");
+    let commands = [("layer.select", json!({"name": "Background"})), ("channel.target", json!({"channel": CHANNELS - 1}))];
+    assert_eq!(revealed(&mut app, &commands), Some(Row::Alpha(CHANNELS - 1)));
 }
 
 /// Two channels can share a name, so the same active name does not mean the same channel.
 #[test]
 fn a_channel_made_active_under_the_name_of_the_last_one_scrolls_into_view() {
-    let mut h = harness();
-    run(&mut h, "channel.target", json!({"channel": 0}));
-    assert!(in_view(&h, "Alpha 1") && !in_view(&h, &format!("Alpha {}", CHANNELS - 1)), "the first channel is active at the top");
-    h.state_mut().run("channel.rename", json!({"channel": CHANNELS - 1, "name": "Alpha 1"})).unwrap();
-    run(&mut h, "channel.target", json!({"channel": CHANNELS - 1}));
-    assert!(in_view(&h, "Alpha 1") && in_view(&h, &format!("Alpha {}", CHANNELS - 1)), "the list scrolled to the renamed last channel");
+    let mut app = app();
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    let commands = [("channel.rename", json!({"channel": CHANNELS - 1, "name": "Alpha 1"})), ("channel.target", json!({"channel": CHANNELS - 1}))];
+    assert_eq!(revealed(&mut app, &commands), Some(Row::Alpha(CHANNELS - 1)));
 }

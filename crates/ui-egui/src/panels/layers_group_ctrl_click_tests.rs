@@ -3,27 +3,10 @@
 
 use craft::layers::ui::tree::LayerPart;
 use egui::Modifiers;
-use egui_kittest::Harness;
 use photocraft_engine::Session;
 use serde_json::json;
 
-use crate::PhotocraftApp;
-use crate::layers_panel_nodes::{click, layer_id, thumb};
-
-type H = Harness<'static, Box<PhotocraftApp>>;
-
-/// The app with `s` open and the Layers panel showing.
-fn harness(s: Session) -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
-    });
-    let ctx = h.ctx.clone();
-    let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color", "properties", "history", "navigator"]}}));
-    crate::control::handle(h.state_mut(), &ctx, &r);
-    h.run_steps(8);
-    h
-}
+use crate::layers_panel_nodes::{H, click, layer_id, panel_harness, thumb};
 
 /// 800 × 500: "Group" holds "Rect" (black at 300, 200, 200 × 80); "Top", active, above it. The group has a
 /// layer mask revealing 100, 50, 60 × 40.
@@ -71,7 +54,7 @@ fn a_ctrl_click_on_a_groups_folder_icon_loads_no_selection() {
         ("Ctrl+Alt", Modifiers::COMMAND | Modifiers::ALT),
         ("Ctrl+Shift+Alt", Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT),
     ];
-    let mut h = harness(grouped());
+    let mut h = panel_harness(grouped());
     // A selection to keep: Alt subtracts from it and Shift+Alt intersects with it, which an empty one wouldn't show.
     h.state_mut().run("select.rect", json!({"x": 20, "y": 30, "width": 40, "height": 50})).unwrap();
     h.run_steps(2);
@@ -89,7 +72,7 @@ fn a_ctrl_click_on_a_groups_folder_icon_loads_no_selection() {
 /// Neighbours: a pixel layer inside the group still loads its pixels, and the group's own layer mask still loads.
 #[test]
 fn a_ctrl_click_still_loads_a_layer_in_the_group_and_the_groups_mask() {
-    let mut h = harness(grouped());
+    let mut h = panel_harness(grouped());
     let at = thumb(&h, "Rect", LayerPart::Pixels).center();
     click(&mut h, at, Modifiers::COMMAND);
     assert_eq!(selection(&h), Some((300, 200, 200, 80)), "the layer in the group loads its pixels: {}", h.state().ui.status);

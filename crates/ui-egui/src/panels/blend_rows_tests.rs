@@ -123,6 +123,14 @@ fn harness_sized(size: egui::Vec2, width: u32, height: u32) -> Harness<'static, 
     h
 }
 
+/// The Layers panel alone on a document with one more layer.
+fn panel() -> Harness<'static, Box<PhotocraftApp>> {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    crate::layers_panel_nodes::panel_harness(s)
+}
+
 fn active_blend(h: &Harness<'_, Box<PhotocraftApp>>) -> BlendMode {
     let st = h.state().session.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().blend
@@ -212,7 +220,7 @@ fn option(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> egui::Pos2 {
 /// document nor its history until a click picks it, which is one step (#970, #22767).
 #[test]
 fn a_hovered_blend_mode_previews_until_the_list_closes() {
-    let mut h = harness(64, 64);
+    let mut h = panel();
     let before = recorded(&h);
     let canvas_before = super::region_versions::canvas(h.state());
     open_list(&mut h);
@@ -240,7 +248,8 @@ fn a_hovered_blend_mode_previews_until_the_list_closes() {
 }
 
 /// The arrow keys in the open list preview the mode they reach as the pointer does; Escape puts the
-/// document's mode back with no step, and Enter applies the reached mode in one step.
+/// document's mode back with no step, and Enter applies the reached mode in one step. In the whole window, so a key that
+/// also reached the app's shortcuts would show.
 #[test]
 fn arrow_keys_in_the_open_blend_list_preview_the_mode_they_reach() {
     let mut h = harness(64, 64);
