@@ -1,7 +1,7 @@
 use super::content_aware::channel_mask;
 use super::{
-    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, content_aware_scale_layer, f32_or, json, to_rgba,
-    visible_pixel_layer, writable_surface,
+    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, content_aware_scale_layer, content_aware_scale_locked,
+    f32_or, json, to_rgba, visible_pixel_layer,
 };
 
 // ------------------------------------------------------------------ Content-Aware Scale
@@ -143,9 +143,13 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
             s.edit(label, |doc, _| {
                 // The scaled area is vacated as Delete leaves it: transparent, or on the Background,
                 // which can't hold transparency, the background colour (Photoshop).
-                writable_surface(doc, id)?;
-                crate::edit_cmds::clear_area(doc, id, region, None, background)?;
-                let surf = writable_surface(doc, id)?;
+                let on_background = doc.is_background(id);
+                let surf = scaled_surface(doc, id)?;
+                if on_background {
+                    crate::pixels::try_fill_surface(surf, region, background, None, true)?;
+                } else {
+                    crate::pixels::try_clear_surface(surf, region, None)?;
+                }
                 surf.write_region(dst, &out);
                 surf.prune();
                 // A rectangular selection outlines the scaled box afterwards (#30949). Only a proven
@@ -171,6 +175,19 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"from": [w, h], "to": [nw, nh], "bounds": [dst.x0, dst.y0, nw, nh]}))
         },
     )
+}
+
+/// The pixels the commit scales, under Content-Aware Scale's own lock rule ([`content_aware_scale_locked`]): Lock
+/// image pixels lets a scale without a selection through, which the rule of other pixel edits refuses (#30944).
+fn scaled_surface(doc: &mut Document, id: LayerId) -> Result<&mut Surface> {
+    if let Some(why) = content_aware_scale_locked(doc, id) {
+        return Err(EngineError::Other(format!("Could not complete your request because {why}")));
+    }
+    let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+    if l.generative.is_some() {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
+    l.surface_mut().ok_or_else(|| EngineError::Other("not a pixel layer".into()))
 }
 
 /// Content-Aware Scale on a reduced copy, for the transform box's live preview (#3096): the

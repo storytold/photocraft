@@ -877,7 +877,8 @@ fn content_aware_scale_keeps_engine_disabled_reasons() {
     assert!(app.ui.status.contains("no document open"), "{}", app.ui.status);
     app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
     app.run("layer.new.layerFromBackground", json!({"name": "Photo"})).unwrap();
-    app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+    // Lock position refuses it without a selection; Lock image pixels doesn't (#30944).
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
     super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
     assert!(app.ui.status.contains("locked"), "{}", app.ui.status);
     assert!(!app.ui.status.contains("Layer from Background"));
