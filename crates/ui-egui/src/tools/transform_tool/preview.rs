@@ -1482,6 +1482,11 @@ fn reset_groups_around(d: &mut Document, id: LayerId) {
             g.mask = None;
             g.vector_mask = None;
             g.blend_if = Default::default();
+            // The in-place composite clips at the destination. Clipping these source pixels
+            // here too would hide anything the box brings back onto the artboard (#7106).
+            if let LayerContent::Group(group) = &mut g.content {
+                group.artboard = None;
+            }
         }
     }
 }

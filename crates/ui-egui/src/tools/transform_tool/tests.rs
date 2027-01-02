@@ -1943,6 +1943,33 @@ fn artboard_solo_preview_keeps_holes_transparent_and_the_board_clip() {
 }
 
 #[test]
+fn artboard_transform_keeps_off_board_source_pixels_for_the_in_place_composite() {
+    use photocraft_doc::{ArtboardBackground, Layer};
+    let (mut doc, board, red) = artboard_doc(ArtboardBackground::White);
+    let edge = photocraft_geom::Rect::new(16, 0, 64, 64);
+    let LayerContent::Group(g) = &mut doc.layer_mut(board).unwrap().content else { panic!("board") };
+    g.artboard.as_mut().unwrap().rect = edge;
+    // The red square crosses the left edge. Multiply above it makes the box put its
+    // texture back in the stack, where the board will clip it after the move.
+    let pixels = g.children.remove(0);
+    let target = Layer::group("moving", vec![pixels]);
+    let id = target.id;
+    g.children.insert(0, target);
+    g.children[1].blend = photocraft_color::BlendMode::Multiply;
+    assert!(in_place::needed(&doc, id));
+    let bounds = photocraft_geom::Rect::new(8, 8, 24, 24);
+    let how = preview::Texels::flat(preview::Flat::box_phase(true).in_place(true));
+    let ((image, _), _) = preview::moving_preview_image(&doc, id, None, bounds, 4096, how, &[]);
+    assert_eq!(image.pixels[4 * image.size[0] + 4], Color32::RED, "the left half can move onto the board");
+    assert_eq!(image.pixels[4 * image.size[0] + 12], Color32::RED, "the visible half stays intact");
+    // The several-layer stack reads each moving layer separately.
+    let alone = preview::alone(&doc, red, false);
+    assert_eq!(photocraft_compose::render(&alone, bounds).px[4 * 16 + 4], [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(doc.layer(board).unwrap().artboard().unwrap().rect, edge);
+    assert_eq!(photocraft_compose::render(&doc, bounds).px[4 * 16 + 4], [0.0; 4], "the live document still clips");
+}
+
+#[test]
 fn artboard_moved_as_a_whole_keeps_its_background() {
     use photocraft_doc::ArtboardBackground;
     let (mut doc, board_id, _) = artboard_doc(ArtboardBackground::Black);
