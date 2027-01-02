@@ -2188,6 +2188,8 @@ impl Session {
             || requires_pixels
             || empty_message.is_some()
             || adjustment
+            // Equalize refuses a mask with one brightness value in the command, after the drop.
+            || id == "image.adjustments.equalize"
             || id == "filter.distort.displace"
             || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
