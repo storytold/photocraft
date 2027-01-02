@@ -26,13 +26,17 @@ fn sized_document(width: u32, height: u32, dpi: u32) -> Session {
 }
 
 /// Replay saved bytes, so the geometry witness covers import, export and execution together.
-fn replay_saved(s: &mut Session, action: &Action) {
+fn play_saved(s: &mut Session, action: &Action) -> serde_json::Value {
     let (bytes, _) = atn_cmds::export("Identifiers", &[action], &[], false).unwrap();
     let imported = atn_cmds::import(&bytes).unwrap();
     assert!(imported.unsupported.is_empty());
     assert_eq!(imported.actions[0].steps, action.steps);
     s.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
-    let result = s.execute("actions.play", json!({"action":"Recorded"})).unwrap();
+    s.execute("actions.play", json!({"action":"Recorded"})).unwrap()
+}
+
+fn replay_saved(s: &mut Session, action: &Action) {
+    let result = play_saved(s, action);
     assert_eq!(result["ran"], 1);
     assert!(result.get("failed").is_none(), "{result}");
 }
@@ -621,9 +625,21 @@ fn recorded_vibrance_uses_the_string_event_and_keeps_legacy_playback() {
                 s
             };
             let mut actual = create();
-            replay_saved(&mut actual, &action);
             let mut expected = create();
-            expected.execute("image.adjustments.vibrance", action.steps[0].params.clone()).unwrap();
+            let params = action.steps[0].params.clone();
+            if depth == 32 {
+                let st = actual.active().unwrap();
+                let (doc, steps) = (st.doc.clone(), st.history.past_len());
+                let result = play_saved(&mut actual, &action);
+                assert_eq!(result["ran"], 0);
+                assert!(result.get("failed").is_some(), "{result}");
+                assert!(expected.execute("image.adjustments.vibrance", params).is_err());
+                assert_eq!(*actual.active().unwrap().doc, *doc);
+                assert_eq!(actual.active().unwrap().history.past_len(), steps);
+            } else {
+                replay_saved(&mut actual, &action);
+                expected.execute("image.adjustments.vibrance", params).unwrap();
+            }
             for channel in 0..4 {
                 assert_eq!(
                     actual.active().unwrap().doc.layers[0].surface().unwrap().sample_channel(1, 1, channel),

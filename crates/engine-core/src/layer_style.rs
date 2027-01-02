@@ -1274,7 +1274,7 @@ pub(crate) fn instance_limit(items: &[Effect], e: &Effect) -> Option<String> {
 }
 
 /// A user style edit supersedes preserved Photoshop style payloads. Keep unrelated layer blocks.
-fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
+pub(crate) fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
     let is_group = layer.is_group();
     if !is_group {
         layer.effects.psd_raw = None;

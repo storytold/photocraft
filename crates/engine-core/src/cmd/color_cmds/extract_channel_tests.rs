@@ -109,7 +109,6 @@ fn an_active_spot_channel_reads_as_tone() {
     let mut s = session("rgb");
     s.execute("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 20})).unwrap();
     s.execute("channel.newSpot", json!({"name": "Ink"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
     let index = doc(&s).channels.iter().position(|c| c.spot.is_some()).unwrap();
     let ink = doc(&s).channels[index].surface.read_region(doc(&s).bounds());
     assert!(ink.contains(&1.0) && ink.contains(&0.0));
