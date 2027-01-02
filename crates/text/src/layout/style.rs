@@ -250,6 +250,15 @@ pub(crate) fn synthetic_bold(matcher_says: bool, requested: u16, face_weight: f3
     matcher_says && requested >= 600 && face_weight <= 500.0
 }
 
+/// The matched face's own weight class (OS/2 `usWeightClass`, falling back to `head.macStyle`),
+/// matching how `fontique` reads face weight. `parley::Run::font_attrs()` carries the requested
+/// style's weight rather than the matched face's.
+pub(super) fn matched_face_weight(fd: &parley::FontData) -> Option<f32> {
+    use skrifa::MetadataProvider;
+    let font = skrifa::FontRef::from_index(fd.data.as_ref(), fd.index).ok()?;
+    Some(font.attributes().weight.value())
+}
+
 /// How far the first baseline of box text lies below the box's top: the greatest [`first_line_height`]
 /// of the line's runs.
 pub(super) fn first_ascent(line: &parley::Line<'_, RunBrush>) -> Option<f32> {

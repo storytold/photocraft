@@ -812,6 +812,43 @@ fn styles_change_pixels() {
     assert!(hrect.width() as f32 > prect.width() as f32 * 1.7);
 }
 
+/// #35371: requesting weight >= 600 on a Regular-only family must synthetically embolden it
+/// using the matched face's actual weight, while sub-600 requests, families with a bold/semibold
+/// face (> 500), and variable `wght` faces must not be synthetically emboldened.
+#[test]
+fn synthetic_bold_applies_to_regular_only_families() {
+    let mut e = TextEngine::new();
+    let mono = |weight| CharStyle { font_family: crate::fonts::MONO_FAMILY.into(), size_pt: 50.0, weight, ..Default::default() };
+    let layer = |s: CharStyle| TextLayer { transform: Affine::translate(10.0, 80.0), ..styled("HELLO", s) };
+
+    // Regular-only bundled JetBrains Mono (OS/2 weight 400).
+    let (reg_layout, reg_rendered) = e.render(&layer(mono(400)), 72.0, PixelFormat::RGBA8);
+    assert!(!reg_layout.faces.is_empty());
+    assert!(reg_layout.faces.iter().all(|f| !f.embolden), "weight 400 must not embolden");
+    assert!(e.layout(&layer(mono(500)), 72.0).faces.iter().all(|f| !f.embolden), "weight 500 (< 600) must not embolden");
+    assert!(e.layout(&layer(mono(600)), 72.0).faces.iter().all(|f| f.embolden), "weight 600 on Regular-only face must embolden");
+
+    let (bold_layout, bold_rendered) = e.render(&layer(mono(700)), 72.0, PixelFormat::RGBA8);
+    assert!(!bold_layout.faces.is_empty());
+    assert!(bold_layout.faces.iter().all(|f| f.embolden), "weight 700 on Regular-only face must embolden");
+    let reg_ink = alpha_sum(&reg_rendered.surface, reg_rendered.rect);
+    let bold_ink = alpha_sum(&bold_rendered.surface, bold_rendered.rect);
+    assert!(bold_ink > reg_ink * 1.1, "synthetic bold must render heavier ink: {reg_ink} -> {bold_ink}");
+
+    // Bundled Inter has SemiBold (600): weight 700 matches SemiBold (> 500), so no synthetic bold.
+    let inter_bold = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), size_pt: 50.0, weight: 700, ..Default::default() };
+    let inter_layout = e.layout(&layer(inter_bold), 72.0);
+    assert!(!inter_layout.faces.is_empty());
+    assert!(inter_layout.faces.iter().all(|f| !f.embolden), "SemiBold face (> 500) must not be synthetically emboldened");
+
+    // Variable font with a `wght` axis (100-900): weight 700 uses the axis, not synthetic bold.
+    e.fonts.register_font_data(crate::fonts::font_names_tests::instance_font(&crate::fonts::INTER_REGULAR));
+    let var_bold = CharStyle { font_family: "Instance Test".into(), size_pt: 50.0, weight: 700, ..Default::default() };
+    let var_layout = e.layout(&layer(var_bold), 72.0);
+    assert!(!var_layout.faces.is_empty());
+    assert!(var_layout.faces.iter().all(|f| !f.embolden), "variable wght face must not be synthetically emboldened");
+}
+
 /// #5645: superscript and subscript runs are drawn at 58.3% of their size, raised or lowered by
 /// 33.3% of it, as Photoshop draws them; they used to be drawn as plain text.
 #[test]
