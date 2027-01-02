@@ -20,6 +20,18 @@ fn chart(depth: u32) -> Box<PhotocraftApp> {
     app
 }
 
+/// The app's dialogs alone, without the canvas or the rest of the window.
+fn dialogs_only(app: Box<PhotocraftApp>) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    let mut h = egui_kittest::Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.state_mut().use_en_us_number_region_in_raw_ui();
+    h
+}
+
 #[test]
 fn framework_eyedropper_and_picker_preserve_native_inks_at_all_depths() {
     for depth in [8, 16, 32] {
@@ -74,7 +86,6 @@ fn framework_dialog_dropper_keeps_native_model_values() {
 
 #[test]
 fn foreground_picker_shows_and_keeps_inks_from_an_embedded_cmyk_profile() {
-    use crate::input::shortcut_dispatch::tests::app_harness;
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
     use photocraft_doc::ColorMode;
@@ -94,9 +105,9 @@ fn foreground_picker_shows_and_keeps_inks_from_an_embedded_cmyk_profile() {
     assert_ne!(app.session.color().document_profile(doc).content_hash(), app.session.color().working(ColorMode::Cmyk).content_hash());
     let source = doc.layers[0].surface().unwrap().pixel(3, 3);
 
-    let mut h = app_harness(app);
-    tool_event(h.state_mut(), ToolEvent::Down { x: 3.0, y: 3.0, pressure: 1.0 }, egui::Modifiers::NONE);
-    tool_event(h.state_mut(), ToolEvent::Up { x: 3.0, y: 3.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Down { x: 3.0, y: 3.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 3.0, y: 3.0 }, egui::Modifiers::NONE);
+    let mut h = dialogs_only(app);
     let picker = color_picker_ui::open(h.state_mut(), "foreground");
     h.run_steps(6);
     let channels = ["Cyan", "Magenta", "Yellow", "Black"];
@@ -207,7 +218,6 @@ fn inks_edited_after_another_documents_pick_convert_through_the_working_profile(
 
 #[test]
 fn sampling_in_a_reopened_tool_picker_switches_to_the_sample_profile() {
-    use crate::input::shortcut_dispatch::tests::app_harness;
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -219,7 +229,7 @@ fn sampling_in_a_reopened_tool_picker_switches_to_the_sample_profile() {
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
 
     app.run("edit.assignProfile", json!({"profile":"coated-cmyk"})).unwrap();
-    let mut h = app_harness(app);
+    let mut h = dialogs_only(app);
     let id = color_picker_ui::open(h.state_mut(), "foreground");
     h.run_steps(4);
     crate::dialogs::canvas_input::arm_dropper(h.state_mut(), id, "foreground".into());

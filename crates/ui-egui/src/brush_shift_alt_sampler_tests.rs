@@ -44,17 +44,22 @@ fn steps(app: &PhotocraftApp) -> usize {
 
 #[test]
 fn shift_alt_click_adds_a_sampler_with_every_alt_eyedropper_tool() {
-    for tool in [Tool::Brush, Tool::Pencil, Tool::Gradient, Tool::PaintBucket, Tool::BackgroundEraser] {
-        let mut app = app(tool);
-        let fg = foreground(&app);
-        let before = steps(&app);
-        let document = app.session.active().unwrap().doc.clone();
-        click(&mut app, 199.7, 120.2, SHIFT_ALT);
+    let mut app = app(Tool::Brush);
+    let (fg, before) = (foreground(&app), steps(&app));
+    let document = app.session.active().unwrap().doc.clone();
+    // Each tool at a place of its own, so no click is the second one of a double-click.
+    for (tool, x) in [
+        (Tool::Brush, 199.7),
+        (Tool::Pencil, 69.7),
+        (Tool::Gradient, 229.7),
+        (Tool::PaintBucket, 99.7),
+        (Tool::BackgroundEraser, 259.7),
+        (Tool::ColorReplacement, 129.7),
+    ] {
+        let y = 120.2;
+        app.ui.tool = tool;
+        click(&mut app, x, y, SHIFT_ALT);
         let got = samplers(&mut app);
-        // The point the Color Sampler tool's command places for the same click.
-        let mut twin = self::app(tool);
-        twin.run("view.colorSamplers.add", json!({"x": 199.7, "y": 120.2})).unwrap();
-        assert_eq!(got, samplers(&mut twin), "{tool:?}: one sampler at the clicked pixel");
         assert_eq!(got.len(), 1, "{tool:?}");
         assert_eq!(foreground(&app), fg, "{tool:?}: the foreground stays");
         assert_eq!(steps(&app), before + 1, "{tool:?}: one sampler History step");
@@ -63,6 +68,10 @@ fn shift_alt_click_adds_a_sampler_with_every_alt_eyedropper_tool() {
         assert_eq!(state.doc.as_ref(), document.as_ref(), "{tool:?}: nothing painted");
         app.run("edit.undo", json!({})).unwrap();
         assert!(samplers(&mut app).is_empty(), "{tool:?}: undo removes the sampler");
+        // The point the Color Sampler tool's command places for the same click.
+        app.run("view.colorSamplers.add", json!({"x": x, "y": y})).unwrap();
+        assert_eq!(got, samplers(&mut app), "{tool:?}: the sampler is at the clicked pixel");
+        app.run("edit.undo", json!({})).unwrap();
     }
 }
 

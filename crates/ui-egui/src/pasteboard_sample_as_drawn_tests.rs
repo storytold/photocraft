@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::testing;
+use crate::color_picker_ui;
 use crate::state::Tool;
 
 /// A point of the plain area left of the page, clear of the page's shadow.
@@ -24,14 +25,23 @@ enum With {
     Tool,
 }
 
-fn app(with: With, preferences: Value) -> Box<PhotocraftApp> {
+fn prefer(app: &mut PhotocraftApp, preferences: Value) {
+    app.run("prefs.set", json!({"values": preferences})).unwrap();
+    testing::shown(app);
+}
+
+/// A white page in a theme with a canvas pattern, with no border line, shadow or dots drawn yet.
+fn app(with: With) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
     app.session.execute("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
-    app.run("prefs.set", json!({"values": preferences})).unwrap();
     app.ui.tool = Tool::Eyedropper;
     app.sync_views();
     testing::window(&mut app, egui::vec2(1200.0, 800.0));
+    prefer(
+        &mut app,
+        json!({"interface.appearanceMode": "dark", "interface.darkTheme": "studio", "interface.canvasBorder": "none", "interface.showCanvasDots": false}),
+    );
     if with == With::Picker {
         let reply = testing::control(&mut app, "ui.dialog.open", json!({"kind": "colorPicker", "target": "foreground"}));
         assert_eq!(reply["ok"], true, "{reply}");
@@ -41,26 +51,25 @@ fn app(with: With, preferences: Value) -> Box<PhotocraftApp> {
     app
 }
 
-fn color(app: &mut PhotocraftApp, with: With) -> String {
+fn color(app: &PhotocraftApp, with: With) -> String {
     if with == With::Tool {
         let [r, g, b, _] = app.session.tools.foreground.map(|v| (v * 255.0).round() as u8);
         return format!("#{r:02x}{g:02x}{b:02x}");
     }
-    let report = testing::control(app, "ui.inspect", json!({}));
-    let picker = report["result"]["dialogs"].as_array().unwrap().last().expect("the Color Picker is open").clone();
-    picker["fields"]["color"].as_str().unwrap().to_owned()
+    let picker = app.framework.dialogs.stack().top().expect("the Color Picker is open");
+    let [r, g, b] = color_picker_ui::testing::current(app, picker).expect("its colour").color.to_rgb_array().map(|v| (v * 255.0).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// The colour a click at `at` takes, which a drag that ends there takes too.
+/// The colour a click at `at` takes, after a click on the white page: none of the places tried is white, so a
+/// click that takes nothing shows.
 fn sample(app: &mut PhotocraftApp, with: With, at: [f64; 2]) -> String {
+    testing::click(app, [16.0, 32.0], Modifiers::NONE);
+    assert_eq!(color(app, with), "#ffffff", "{with:?}: the white page");
     testing::click(app, at, Modifiers::NONE);
-    let clicked = color(app, with);
-    testing::press(app, [16.0, 32.0], Modifiers::NONE);
-    assert_eq!(color(app, with), "#ffffff", "{with:?}: the drag starts on the white page");
-    testing::move_to(app, at, Modifiers::NONE);
-    assert_eq!(color(app, with), clicked, "{with:?}: the drag samples as the click does");
-    testing::release(app, at, Modifiers::NONE);
-    clicked
+    let taken = color(app, with);
+    assert_ne!(taken, "#ffffff", "{with:?}: the click at {at:?} takes a colour");
+    taken
 }
 
 fn light(color: &str) -> u32 {
@@ -75,50 +84,39 @@ fn dot(app: &PhotocraftApp) -> [f64; 2] {
     [at.x, at.y]
 }
 
-#[test]
-fn a_sample_in_the_pages_shadow_is_darker_than_the_plain_area() {
-    for with in [With::Picker, With::Tool] {
-        let mut app = app(with, json!({"interface.canvasBorder": "dropShadow", "interface.showCanvasDots": false}));
-        let (shadow, plain) = (sample(&mut app, with, SHADOW), sample(&mut app, with, PLAIN));
-        assert!(light(&shadow) < light(&plain), "{with:?}: {shadow} in the shadow, {plain} on the plain area");
+fn samples_take_what_is_drawn(with: With) {
+    let mut app = app(with);
+    let on_dot = dot(&app);
+    let fill = sample(&mut app, with, PLAIN);
+    for at in [SHADOW, LINE, on_dot] {
+        assert_eq!(sample(&mut app, with, at), fill, "{with:?}: nothing is drawn over the fill at {at:?}");
     }
+
+    prefer(&mut app, json!({"interface.canvasBorder": "line"}));
+    let line = sample(&mut app, with, LINE);
+    assert_ne!(line, fill, "{with:?}: the line has a colour of its own");
+    testing::press(&mut app, [16.0, 32.0], Modifiers::NONE);
+    assert_eq!(color(&app, with), "#ffffff", "{with:?}: the drag starts on the white page");
+    testing::move_to(&mut app, LINE, Modifiers::NONE);
+    assert_eq!(color(&app, with), line, "{with:?}: the drag samples as the click does");
+    testing::release(&mut app, LINE, Modifiers::NONE);
+
+    prefer(&mut app, json!({"interface.canvasBorder": "dropShadow"}));
+    let shadow = sample(&mut app, with, SHADOW);
+    assert!(light(&shadow) < light(&fill), "{with:?}: {shadow} in the shadow, {fill} on the plain area");
+
+    prefer(&mut app, json!({"interface.canvasBorder": "none", "interface.showCanvasDots": true}));
+    assert_ne!(sample(&mut app, with, on_dot), fill, "{with:?}: the dot with the pattern on");
+    prefer(&mut app, json!({"interface.canvasColor": "custom", "interface.canvasCustomColor": "#526474"}));
+    assert_eq!(sample(&mut app, with, on_dot), "#526474", "{with:?}: a custom colour has no dots");
 }
 
 #[test]
-fn a_sample_on_the_border_line_takes_the_line() {
-    for with in [With::Picker, With::Tool] {
-        let mut app = app(with, json!({"interface.canvasBorder": "line", "interface.showCanvasDots": false}));
-        let (line, plain) = (sample(&mut app, with, LINE), sample(&mut app, with, PLAIN));
-        assert_ne!(line, plain, "{with:?}: the line has a colour of its own");
-    }
+fn the_color_picker_takes_the_colour_drawn_around_the_page() {
+    samples_take_what_is_drawn(With::Picker);
 }
 
 #[test]
-fn a_sample_on_a_dot_of_the_canvas_pattern_takes_the_dot() {
-    for with in [With::Picker, With::Tool] {
-        let taken = [true, false].map(|dots| {
-            // A theme with a pattern.
-            let theme = json!({"interface.appearanceMode": "dark", "interface.darkTheme": "studio", "interface.canvasBorder": "none", "interface.showCanvasDots": dots});
-            let mut app = app(with, theme);
-            let at = dot(&app);
-            sample(&mut app, with, at)
-        });
-        assert_ne!(taken[0], taken[1], "{with:?}: the dot with the pattern on, the fill with it off");
-    }
-}
-
-#[test]
-fn with_no_border_or_with_a_custom_canvas_colour_the_fill_is_taken() {
-    for with in [With::Picker, With::Tool] {
-        let mut plain = app(with, json!({"interface.canvasBorder": "none", "interface.showCanvasDots": false}));
-        let fill = sample(&mut plain, with, PLAIN);
-        for at in [SHADOW, LINE] {
-            assert_eq!(sample(&mut plain, with, at), fill, "{with:?}: nothing is drawn over the fill at {at:?}");
-        }
-        let mut custom = app(with, json!({"interface.canvasColor": "custom", "interface.canvasCustomColor": "#526474"}));
-        let on_dot = dot(&custom);
-        for at in [PLAIN, on_dot] {
-            assert_eq!(sample(&mut custom, with, at), "#526474", "{with:?}: a custom colour has no dots");
-        }
-    }
+fn the_eyedropper_takes_the_colour_drawn_around_the_page() {
+    samples_take_what_is_drawn(With::Tool);
 }

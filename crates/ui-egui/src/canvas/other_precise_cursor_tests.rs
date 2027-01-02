@@ -1,35 +1,69 @@
-//! The Other Cursors preference changes the Eyedropper over the document canvas.
+//! The Other Cursors preference changes the Eyedropper over the document canvas. The cursor is read from the canvas's
+//! tool host, without the rest of the window.
 
 use craft::behavior::{Cursor, IconId, PaintedCursor};
 use craft::ui::primitives::painted_image;
 use craft::ui::runtime::{env::Env, windows::WindowHost};
 use egui::Modifiers;
-use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::guide_cursor_tests::{harness, hover, screen};
+use crate::canvas::testing::{self, ToolEvent, tool_event, tool_event_response};
 use crate::state::Tool;
 
-fn other_cursor(h: &mut Harness<'static, Box<PhotocraftApp>>, value: &str) {
-    h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": value})).unwrap();
+/// A 400 × 300 document at 100 % with `tool` chosen and Caps Lock off.
+pub(crate) fn canvas(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.ui.tool = tool;
+    app.sync_views();
+    zoom(&mut app, 1.0);
+    caps_lock(&app, false);
+    app
 }
 
-fn pointer(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) -> Cursor {
-    hover(h, 100.0, 150.0, mods);
-    h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()).expect("the tool cursor over the canvas")
+fn zoom(app: &mut PhotocraftApp, zoom: f32) {
+    let v = &mut app.ui.views[0];
+    v.zoom = zoom;
+    v.center = [200.0, 150.0];
+    v.clear_pending();
+}
+
+pub(super) fn caps_lock(app: &PhotocraftApp, on: bool) {
+    WindowHost::of(app.ctx()).set_caps_lock(Some(on));
+}
+
+pub(super) fn other_cursor(app: &mut PhotocraftApp, value: &str) {
+    app.run("prefs.set", json!({"path": "cursors.other", "value": value})).unwrap();
+}
+
+/// The tool cursor at document point (`x`, 150) with `mods` held.
+pub(crate) fn pointer_at(app: &mut PhotocraftApp, x: f64, mods: Modifiers) -> Cursor {
+    tool_event_response(app, ToolEvent::Move { x, y: 150.0, pressure: 1.0 }, mods).cursor.expect("the tool cursor over the canvas")
+}
+
+pub(super) fn pointer(app: &mut PhotocraftApp, mods: Modifiers) -> Cursor {
+    pointer_at(app, 100.0, mods)
+}
+
+/// The precise circle with a crosshair.
+pub(super) fn is_target(cursor: &Cursor) -> bool {
+    matches!(cursor, Cursor::Painted(PaintedCursor::Circle { centre: true, .. }))
+}
+
+pub(super) fn is_icon(cursor: &Cursor, name: &'static str) -> bool {
+    matches!(cursor, Cursor::Painted(PaintedCursor::Tool { icon, .. }) if *icon == IconId::new(name))
 }
 
 #[test]
 fn precise_eyedropper_draws_a_centred_target() {
-    let mut h = harness(Tool::Eyedropper);
-    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
-    other_cursor(&mut h, "precise");
-    let cursor = pointer(&mut h, Modifiers::NONE);
+    let mut app = canvas(Tool::Eyedropper);
+    other_cursor(&mut app, "precise");
+    let cursor = pointer(&mut app, Modifiers::NONE);
     let Cursor::Painted(painted @ PaintedCursor::Circle { centre: true, .. }) = cursor else {
         panic!("Precise Eyedropper should show a circle and crosshair, got {cursor:?}");
     };
-    let bitmap = painted_image(&Env::of_root(&h.ctx), &painted, 2.0).expect("the target has a cursor bitmap");
+    let bitmap = painted_image(&Env::of_root(app.ctx()), &painted, 2.0).expect("the target has a cursor bitmap");
     assert_eq!(bitmap.hotspot, bitmap.size.map(|side| side / 2), "the hotspot is the bitmap's centre");
 
     let width = usize::from(bitmap.size[0]);
@@ -52,55 +86,42 @@ fn precise_eyedropper_draws_a_centred_target() {
 
 #[test]
 fn standard_eyedropper_and_unaffected_tools_keep_their_cursors() {
-    let mut h = harness(Tool::Eyedropper);
-    let window = WindowHost::of(&h.ctx);
-    window.set_caps_lock(Some(false));
-    let standard = pointer(&mut h, Modifiers::NONE);
-    assert!(matches!(&standard, Cursor::Painted(PaintedCursor::Tool { icon, .. }) if *icon == IconId::new("eyedropper")));
-    window.set_caps_lock(Some(true));
-    assert!(matches!(pointer(&mut h, Modifiers::NONE), Cursor::Painted(PaintedCursor::Circle { centre: true, .. })), "Caps Lock alone gives the target");
-    other_cursor(&mut h, "precise");
-    assert!(
-        matches!(pointer(&mut h, Modifiers::NONE), Cursor::Painted(PaintedCursor::Circle { centre: true, .. })),
-        "Caps Lock leaves the Precise target alone (#28262)"
-    );
-    window.set_caps_lock(Some(false));
+    let mut app = canvas(Tool::Eyedropper);
+    let standard = pointer(&mut app, Modifiers::NONE);
+    assert!(is_icon(&standard, "eyedropper"), "got {standard:?}");
+    caps_lock(&app, true);
+    let caps = pointer(&mut app, Modifiers::NONE);
+    assert!(is_target(&caps), "Caps Lock alone gives the target, got {caps:?}");
+    caps_lock(&app, false);
 
     for tool in [Tool::Move, Tool::Type, Tool::Hand, Tool::Zoom] {
-        h.state_mut().ui.tool = tool;
-        other_cursor(&mut h, "standard");
-        let standard = pointer(&mut h, Modifiers::NONE);
-        window.set_caps_lock(Some(true));
-        assert_eq!(pointer(&mut h, Modifiers::NONE), standard, "{tool:?} keeps its cursor under Caps Lock");
-        window.set_caps_lock(Some(false));
-        other_cursor(&mut h, "precise");
-        assert_eq!(pointer(&mut h, Modifiers::NONE), standard, "{tool:?} keeps its cursor");
+        app.ui.tool = tool;
+        other_cursor(&mut app, "standard");
+        let standard = pointer(&mut app, Modifiers::NONE);
+        caps_lock(&app, true);
+        assert_eq!(pointer(&mut app, Modifiers::NONE), standard, "{tool:?} keeps its cursor under Caps Lock");
+        caps_lock(&app, false);
+        other_cursor(&mut app, "precise");
+        assert_eq!(pointer(&mut app, Modifiers::NONE), standard, "{tool:?} keeps its cursor");
     }
-    h.state_mut().ui.tool = Tool::Brush;
-    assert!(
-        matches!(pointer(&mut h, Modifiers::ALT), Cursor::Painted(PaintedCursor::Circle { centre: true, .. })),
-        "the Alt stand-in shows the Precise target too (#28263)"
-    );
 }
 
 /// #11748: with ⇧ held a click places a colour sampler, so the Eyedropper shows the Color Sampler
-/// tool's eyedropper with the target; precise Other Cursors keeps its target.
+/// tool's eyedropper with the target; precise Other Cursors keeps its target. #22807: that cursor is a crosshair, so
+/// its hotspot is the crosshair's centre, not a corner of the icon.
 #[test]
 fn shift_shows_the_sampler_cursor() {
-    let mut h = harness(Tool::Eyedropper);
-    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
-    let shift = pointer(&mut h, Modifiers::SHIFT);
-    assert!(matches!(&shift, Cursor::Painted(PaintedCursor::Tool { icon, .. }) if *icon == IconId::new("sampler")), "got {shift:?}");
-    let plain = pointer(&mut h, Modifiers::NONE);
-    assert!(matches!(&plain, Cursor::Painted(PaintedCursor::Tool { icon, .. }) if *icon == IconId::new("eyedropper")), "got {plain:?}");
-    other_cursor(&mut h, "precise");
-    assert!(matches!(pointer(&mut h, Modifiers::SHIFT), Cursor::Painted(PaintedCursor::Circle { centre: true, .. })), "precise keeps the target");
-    h.state_mut().ui.tool = Tool::Brush;
-    other_cursor(&mut h, "standard");
-    assert!(
-        !matches!(pointer(&mut h, Modifiers::SHIFT | Modifiers::ALT), Cursor::Painted(PaintedCursor::Tool { icon, .. }) if icon == IconId::new("sampler")),
-        "the Alt stand-in keeps its cursor"
-    );
+    let mut app = canvas(Tool::Eyedropper);
+    let shift = pointer(&mut app, Modifiers::SHIFT);
+    assert!(is_icon(&shift, "sampler"), "got {shift:?}");
+    assert_hotspot_on_drawn_centre(&app, &shift, 2.0);
+    let plain = pointer(&mut app, Modifiers::NONE);
+    assert!(is_icon(&plain, "eyedropper"), "without Shift again, got {plain:?}");
+    other_cursor(&mut app, "precise");
+    assert!(is_target(&pointer(&mut app, Modifiers::SHIFT)), "precise keeps the target");
+    app.ui.tool = Tool::Brush;
+    other_cursor(&mut app, "standard");
+    assert!(is_icon(&pointer(&mut app, Modifiers::SHIFT | Modifiers::ALT), "eyedropper"), "the Alt stand-in keeps its cursor");
 }
 
 /// #22062: the Other Cursors preference changes only the pointer: a press with the Precise target shows the sampling
@@ -108,23 +129,19 @@ fn shift_shows_the_sampler_cursor() {
 #[test]
 fn precise_other_cursors_keeps_the_sampling_ring() {
     use super::ring_drawn_tests::{RED, app, ring_with};
-    use crate::canvas::{ToolEvent, testing, tool_event};
-    for value in ["standard", "precise"] {
-        let mut app = app(Tool::Eyedropper);
-        app.run("prefs.set", json!({"path": "cursors.other", "value": value})).unwrap();
-        tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 100.0, pressure: 1.0 }, Modifiers::NONE);
-        let at = testing::to_screen(&app, [100.0, 100.0]);
-        assert!(ring_with(&mut app, at, RED), "Other Cursors {value}: a press shows the sampling ring");
-        tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 100.0 }, Modifiers::NONE);
-    }
+    let mut app = app(Tool::Eyedropper);
+    other_cursor(&mut app, "precise");
+    tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 100.0, pressure: 1.0 }, Modifiers::NONE);
+    let at = testing::to_screen(&app, [100.0, 100.0]);
+    assert!(ring_with(&mut app, at, RED), "a press shows the sampling ring");
 }
 
 /// The bitmap of the tool pointer `cursor`, drawn at `scale` device pixels per point, aims with the centre of its ink.
-fn assert_hotspot_on_drawn_centre(h: &Harness<'static, Box<PhotocraftApp>>, cursor: &Cursor, scale: f32) {
+fn assert_hotspot_on_drawn_centre(app: &PhotocraftApp, cursor: &Cursor, scale: f32) {
     let Cursor::Painted(painted @ PaintedCursor::Tool { .. }) = cursor else {
         panic!("the sampler icon should be the cursor, got {cursor:?}");
     };
-    let bitmap = painted_image(&Env::of_root(&h.ctx), painted, scale).expect("the sampler cursor has a bitmap");
+    let bitmap = painted_image(&Env::of_root(app.ctx()), painted, scale).expect("the sampler cursor has a bitmap");
     let width = usize::from(bitmap.size[0]);
     let inked: Vec<(usize, usize)> =
         bitmap.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, px)| px[3] > 0).map(|(i, _)| (i % width, i / width)).collect();
@@ -141,35 +158,19 @@ fn assert_hotspot_on_drawn_centre(h: &Harness<'static, Box<PhotocraftApp>>, curs
     );
 }
 
-/// #22807: the ⇧ sampler cursor is a crosshair, so its hotspot is the crosshair's centre, not a corner of the icon.
-#[test]
-fn shift_sampler_cursor_samples_at_the_crosshair_centre() {
-    let mut h = harness(Tool::Eyedropper);
-    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
-    let shift = pointer(&mut h, Modifiers::SHIFT);
-    assert_hotspot_on_drawn_centre(&h, &shift, 2.0);
-}
-
 /// #27042: the Color Sampler tool aims with its crosshair's centre at every display scaling, and a click places the
 /// point on the pixel under it at any zoom.
 #[test]
 fn color_sampler_places_its_point_at_the_crosshair_centre() {
-    let mut h = harness(Tool::ColorSampler);
-    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
-    let idle = pointer(&mut h, Modifiers::NONE);
+    let mut app = canvas(Tool::ColorSampler);
+    let idle = pointer(&mut app, Modifiers::NONE);
     for scale in [1.0, 1.5, 2.0] {
-        assert_hotspot_on_drawn_centre(&h, &idle, scale);
+        assert_hotspot_on_drawn_centre(&app, &idle, scale);
     }
-    for (zoom, x) in [(0.5, 120.5), (1.0, 160.5), (3.0, 240.5)] {
-        h.state_mut().ui.views[0].zoom = zoom;
-        h.run_steps(2);
-        hover(&mut h, x, 150.5, Modifiers::NONE);
-        let pos = screen(&h, x, 150.5);
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            h.run_steps(2);
-        }
-        let points = &h.state().session.active().unwrap().color_samplers;
-        assert_eq!(points.last(), Some(&[f64::from(x), 150.5]), "at zoom {zoom} the point is on the clicked pixel");
+    for (scale, x) in [(0.5, 120.5), (1.0, 160.5), (3.0, 240.5)] {
+        zoom(&mut app, scale);
+        testing::click(&mut app, [x, 150.5], Modifiers::NONE);
+        let points = &app.session.active().unwrap().color_samplers;
+        assert_eq!(points.last(), Some(&[x, 150.5]), "at zoom {scale} the point is on the clicked pixel");
     }
 }

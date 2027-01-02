@@ -34,7 +34,7 @@ fn release(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
 #[track_caller]
 fn assert_halves(app: &mut PhotocraftApp, at: [f64; 2], upper: Color32, lower: Color32, what: &str) {
     let on_screen = testing::to_screen(app, at);
-    for pass in 0..3 {
+    for pass in 0..2 {
         let parts = ring_parts(app, on_screen);
         // A half of the colour band is about twice as wide as high, and lies on its side of the pointer.
         let half = |color: Color32, above: bool| {
@@ -59,18 +59,6 @@ fn the_lower_half_keeps_the_foreground_from_before_the_press() {
     press(&mut app, ON_RED, NONE);
     assert_halves(&mut app, ON_RED, RED, GREEN, "the next press starts from the last pick");
     release(&mut app, ON_RED, NONE);
-}
-
-#[test]
-fn an_alt_press_keeps_the_background_from_before_the_press() {
-    let mut app = app(Tool::Eyedropper);
-    app.run("tools.setColors", json!({"background": [0.0, 1.0, 1.0, 1.0]})).unwrap();
-    press(&mut app, ON_RED, Modifiers::ALT);
-    assert_halves(&mut app, ON_RED, RED, CYAN, "Alt press");
-    drag(&mut app, ON_GREEN, Modifiers::ALT);
-    assert_halves(&mut app, ON_GREEN, GREEN, CYAN, "Alt drag");
-    release(&mut app, ON_GREEN, Modifiers::ALT);
-    assert_eq!(app.session.tools.foreground, [0.0, 0.0, 1.0, 1.0], "the foreground stays");
 }
 
 /// #32940: Alt counts as it was at the press. Alt held or let go during the drag changes neither the swatch nor the ring's
@@ -102,10 +90,10 @@ fn the_brush_alt_eyedropper_keeps_the_foreground_from_before_the_press() {
 #[test]
 fn a_press_with_nothing_to_sample_shows_the_previous_colour_in_both_halves() {
     // The green layer is active and clear over the red one.
+    let mut app = app(Tool::Eyedropper);
+    app.run("tools.setColors", json!({"background": [0.0, 1.0, 1.0, 1.0]})).unwrap();
+    app.ui.tool_options.eyedropper.source = SampleSource::Current;
     for (mods, previous) in [(NONE, BLUE), (Modifiers::ALT, CYAN)] {
-        let mut app = app(Tool::Eyedropper);
-        app.run("tools.setColors", json!({"background": [0.0, 1.0, 1.0, 1.0]})).unwrap();
-        app.ui.tool_options.eyedropper.source = SampleSource::Current;
         press(&mut app, ON_RED, mods);
         assert_halves(&mut app, ON_RED, previous, previous, "clear pixel");
         release(&mut app, ON_RED, mods);

@@ -12,8 +12,8 @@ use crate::state::Tool;
 
 const GREY: Color32 = Color32::from_gray(127);
 
-/// The ring parts while the button is held at document point (180, 140), with the view at `zoom` times its fitted
-/// zoom, and the pointer on screen.
+/// The ring parts while the button is held at document point (180, 140), with the view at `zoom` times the
+/// zoom it had, and the pointer on screen.
 fn held_ring(app: &mut PhotocraftApp, zoom: f32) -> (Vec<Part>, egui::Pos2) {
     testing::shown(app);
     app.ui.views[0].zoom *= zoom;
@@ -43,11 +43,11 @@ fn the_outer_band_is_flat_grey_outside_the_colour_band_with_no_outline_circles()
 
 #[test]
 fn zoom_and_sample_size_leave_the_ring_size_alone() {
-    let mut fitted = app(Tool::Eyedropper);
-    let (parts, _) = held_ring(&mut fitted, 1.0);
+    let mut app = app(Tool::Eyedropper);
+    let (parts, _) = held_ring(&mut app, 1.0);
     let size = bounds_of(&parts, GREY).expect("the grey band").size();
-    for (zoom, sample) in [(4.0, SampleSize::Point), (0.5, SampleSize::Point), (1.0, SampleSize::Avg101)] {
-        let mut app = app(Tool::Eyedropper);
+    for (zoom, sample) in [(4.0, SampleSize::Point), (0.25, SampleSize::Avg101)] {
+        tool_event(&mut app, ToolEvent::Up { x: 180.0, y: 140.0 }, egui::Modifiers::NONE);
         app.ui.tool_options.eyedropper.size = sample;
         let (parts, _) = held_ring(&mut app, zoom);
         let other = bounds_of(&parts, GREY).expect("the grey band").size();

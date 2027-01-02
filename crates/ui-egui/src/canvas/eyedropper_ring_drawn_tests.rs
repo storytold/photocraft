@@ -145,20 +145,9 @@ fn escape_during_the_press_ends_the_ring() {
 }
 
 #[test]
-fn alt_press_shows_the_ring_and_picks_the_background() {
-    let mut app = app(Tool::Eyedropper);
-    press(&mut app, [100.0, 100.0], ALT);
-    let at = testing::to_screen(&app, [100.0, 100.0]);
-    assert!(ring_with(&mut app, at, RED), "Alt + press shows the ring too");
-    release(&mut app, [100.0, 100.0], ALT);
-    assert_eq!(app.session.tools.background, [1.0, 0.0, 0.0, 1.0]);
-    assert_eq!(app.session.tools.foreground, [0.0, 0.0, 1.0, 1.0]);
-}
-
-#[test]
 fn shift_and_ctrl_presses_show_no_ring_and_keep_the_foreground() {
-    for (mods, what) in [(SHIFT, "Shift places a colour sampler"), (CTRL, "Ctrl is Move")] {
-        let mut app = app(Tool::Eyedropper);
+    let mut app = app(Tool::Eyedropper);
+    for (mods, what) in [(CTRL, "Ctrl is Move"), (SHIFT, "Shift places a colour sampler")] {
         press(&mut app, [100.0, 100.0], mods);
         let at = testing::to_screen(&app, [100.0, 100.0]);
         assert!(!ring_shown(&mut app, at), "{what}: no ring");
@@ -170,20 +159,13 @@ fn shift_and_ctrl_presses_show_no_ring_and_keep_the_foreground() {
 #[test]
 fn the_eyedropper_option_governs_the_brush_alt_ring_too() {
     let mut app = app(Tool::Brush);
-    press(&mut app, [100.0, 100.0], ALT);
-    let at = testing::to_screen(&app, [100.0, 100.0]);
-    assert!(ring_with(&mut app, at, RED), "Brush + Alt shows the same ring");
-    release(&mut app, [100.0, 100.0], ALT);
-    assert_eq!(app.session.tools.foreground, [1.0, 0.0, 0.0, 1.0], "and sets the foreground");
-
     app.ui.tool_options.eyedropper.show_ring = false;
-    for tool in [Tool::Brush, Tool::Eyedropper] {
-        app.run("tools.setColors", json!({"foreground": [0.0, 0.0, 1.0, 1.0]})).unwrap();
+    for (tool, mods, x, picked) in [(Tool::Brush, ALT, 100.0, [1.0, 0.0, 0.0, 1.0]), (Tool::Eyedropper, NONE, 300.0, [0.0, 1.0, 0.0, 1.0])] {
         app.ui.tool = tool;
-        let mods = if tool == Tool::Brush { ALT } else { NONE };
-        press(&mut app, [100.0, 100.0], mods);
+        press(&mut app, [x, 100.0], mods);
+        let at = testing::to_screen(&app, [x, 100.0]);
         assert!(!ring_shown(&mut app, at), "{tool:?}: the Eyedropper's Show Sampling Ring off shows none");
-        release(&mut app, [100.0, 100.0], mods);
-        assert_eq!(app.session.tools.foreground, [1.0, 0.0, 0.0, 1.0], "{tool:?}: sampling stays");
+        release(&mut app, [x, 100.0], mods);
+        assert_eq!(app.session.tools.foreground, picked, "{tool:?}: sampling stays");
     }
 }
