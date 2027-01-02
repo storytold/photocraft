@@ -100,7 +100,9 @@ pub fn install(app: &mut PhotocraftApp, ctx: &egui::Context, delivered: Vec<(Str
 
 /// Re-renders `layers` and any layers matching `families`, reverting an active Apply Data Set
 /// preview beforehand so `pick` and [`photocraft_engine::Session::refresh_type_layers`] act on the
-/// real document (preserving its clean state) and rebuilding the preview afterward (#34884).
+/// real document (preserving its clean state) and showing the preview afterward (#34884): the
+/// same previewed document when the refresh left the real one unchanged, else one rebuilt from the
+/// refreshed document.
 pub(super) fn refresh_with_fonts(
     app: &mut PhotocraftApp,
     pending: &Mutex<Vec<TypeLayerRef>>,
@@ -110,9 +112,7 @@ pub(super) fn refresh_with_fonts(
 ) {
     let preview_doc = crate::panels::apply_data_set_ui::preview_doc(app);
     let touches_preview = preview_doc.is_some_and(|doc| !families.is_empty() || layers.iter().any(|l| l.doc == doc && app.session.job_on(doc).is_none()));
-    if touches_preview {
-        crate::panels::apply_data_set_ui::end_preview(app);
-    }
+    let suspended = if touches_preview { crate::panels::apply_data_set_ui::suspend_preview(app) } else { None };
     if !families.is_empty() {
         pick(&app.session, families, &mut layers);
     }
@@ -121,8 +121,8 @@ pub(super) fn refresh_with_fonts(
         let busy = app.session.refresh_type_layers(&layers);
         pending.lock().unwrap_or_else(PoisonError::into_inner).extend(busy);
     }
-    if touches_preview {
-        crate::panels::apply_data_set_ui::sync_preview(app);
+    if let Some(suspended) = suspended {
+        crate::panels::apply_data_set_ui::resume_preview(app, suspended);
     }
 }
 
