@@ -293,7 +293,7 @@ fn the_letters_are_read_and_set_over_the_control_channel_and_bad_values_never_pa
         json!(["Move"]),
         json!({"Move": 5}),
         json!({"NoSuchTool": "Y"}),
-        json!({"Move": "Y", "Crop": "5"}),
+        json!({"Crop": "Y", "Move": "5"}),
         json!({"Move": "q"}),
         json!({"Move": "YY"}),
         json!({"Move": "\u{e9}"}),
