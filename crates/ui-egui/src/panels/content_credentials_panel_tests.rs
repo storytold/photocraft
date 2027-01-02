@@ -24,6 +24,7 @@ const NO_DOCUMENT: &str = "Open a document to see its Content Credentials.";
 const OFF: &str = "Content Credentials are off for this document.";
 const ON: &str = "Content Credentials are on for this document.";
 const NOT_SAVED_YET: &str = "Saved files don't carry them yet.";
+const HELD: &str = "Finish or cancel the running operation first.";
 
 /// The app over `services` with a document per name, the last one active, and the panel open.
 pub(super) fn app(services: Services, documents: &[&str]) -> Box<PhotocraftApp> {
@@ -222,7 +223,96 @@ fn the_button_is_greyed_while_a_free_transform_is_open() {
     h.run_steps(4);
     assert!(h.state().ui.transform.is_some(), "the box is open");
     assert!(greyed(&h));
+    assert!(says(&h, HELD), "the reason is a line of text, as a greyed button takes no focus: {:?}", names(&h));
     assert_eq!(flags(h.state()), [false]);
+}
+
+/// Something that holds `file.setContentCredentials` without being a transform box: the button and the menu's Disable
+/// row grey, the panel says why, and both come back when it ends.
+fn held_by(start: fn(&mut H), stop: fn(&mut H)) {
+    let greyed = |h: &H| button(h).expect("the button").accesskit_node().is_disabled();
+    // The flag off: the button.
+    let mut h = harness(&["doc"]);
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    assert!(!greyed(&h) && !says(&h, HELD));
+    start(&mut h);
+    h.run_steps(6);
+    assert!(greyed(&h), "the button is greyed");
+    assert!(says(&h, HELD), "the reason is text: {:?}", names(&h));
+    stop(&mut h);
+    h.run_steps(6);
+    assert!(!greyed(&h) && !says(&h, HELD), "the button is back");
+    // The flag on: the menu's Disable row.
+    h.state_mut().run(COMMAND, json!({"enabled": true})).unwrap();
+    h.run_steps(6);
+    start(&mut h);
+    h.run_steps(6);
+    open_menu(&mut h);
+    let held: Vec<(String, bool)> = entries(&h).into_iter().filter(|(label, _)| label == DISABLE).collect();
+    assert_eq!(held, [(DISABLE.to_owned(), false)], "Disable is greyed");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(6);
+    stop(&mut h);
+    h.run_steps(6);
+    open_menu(&mut h);
+    assert!(entries(&h).iter().any(|(label, enabled)| label == DISABLE && *enabled), "Disable is back");
+}
+
+pub(super) fn compare(h: &mut H, on: bool) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, crate::canvas::compare_split::COMMAND, json!({"on": on})).unwrap();
+    assert_eq!(crate::canvas::compare_split::on(h.state()), on);
+}
+
+#[test]
+fn the_button_and_the_disable_row_are_greyed_while_comparing_with_the_original() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    held_by(|h| compare(h, true), |h| compare(h, false));
+}
+
+#[test]
+fn the_button_and_the_disable_row_are_greyed_while_remove_strokes_wait() {
+    use crate::canvas::{ToolEvent, testing, tool_event};
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    held_by(
+        |h| {
+            let app = h.state_mut();
+            app.ui.tool = crate::state::Tool::Remove;
+            app.ui.tool_options.remove_after_each_stroke = false;
+            testing::shown(app);
+            for y in [20.0, 40.0] {
+                tool_event(app, ToolEvent::Down { x: 12.0, y, pressure: 1.0 }, egui::Modifiers::NONE);
+                tool_event(app, ToolEvent::Up { x: 40.0, y }, egui::Modifiers::NONE);
+            }
+            assert!(crate::retouch_ui::bar::strokes_wait(app), "strokes wait");
+        },
+        |h| {
+            // What Reset all strokes does: the strokes go and nothing waits.
+            h.state_mut().remove_pending.clear();
+            assert!(!crate::retouch_ui::bar::strokes_wait(h.state()), "the strokes are gone");
+        },
+    );
+}
+
+/// A background job on the document holds the setting: the panel's state says busy while it runs and free once it
+/// landed. (A frame would land a job this small before the panel is looked at, so the state is read directly.)
+#[test]
+fn a_job_on_the_document_holds_the_setting_until_it_lands() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness(&["doc"]);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert!(!super::content_credentials::busy(app), "nothing runs");
+    app.background_jobs = true;
+    crate::menus::invoke(app, &ctx, "filter.blur.gaussianBlur", json!({"radius": 8.0})).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    let job = app.session.job_on(doc).expect("the blur runs as a background job").id;
+    assert!(super::content_credentials::busy(app), "the job holds the setting");
+    app.session.wait_job(job).unwrap();
+    crate::jobs_ui::tick(app, &ctx);
+    assert!(app.session.job_on(doc).is_none(), "the job landed");
+    assert!(!super::content_credentials::busy(app), "the setting is free again");
 }
 
 #[test]

@@ -10,7 +10,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::content_credentials::PANEL;
-use super::content_credentials_panel_tests::{COMMAND, DISABLE, H, VERIFY, app, commands, entries, harness, open_menu, pick};
+use super::content_credentials_panel_tests::{COMMAND, DISABLE, H, VERIFY, app, commands, compare, entries, harness, open_menu, pick};
 use super::registry;
 use crate::{PhotocraftApp, Services};
 
@@ -129,4 +129,27 @@ fn no_learn_more_identity_or_show_on_enable_rows() {
     for word in ["Learn More", "Show on", "Identit", "Connect", "Sign", "Account"] {
         assert!(!shown.iter().any(|(label, _)| label.contains(word)), "{word}: {shown:?}");
     }
+}
+
+/// Preferences opens through `edit.preferences.historyLog`, which Compare with Original holds: the row is greyed then
+/// and works again afterwards, instead of reporting an error when it is picked.
+#[test]
+fn the_preferences_row_is_greyed_while_comparing_with_the_original() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness(&["doc"]);
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    let preferences = |h: &mut H| {
+        open_menu(h);
+        let enabled = entries(h).into_iter().find(|(label, _)| label == "Preferences").map(|(_, enabled)| enabled);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(6);
+        enabled
+    };
+    assert_eq!(preferences(&mut h), Some(true));
+    compare(&mut h, true);
+    h.run_steps(6);
+    assert_eq!(preferences(&mut h), Some(false), "held while comparing");
+    compare(&mut h, false);
+    h.run_steps(6);
+    assert_eq!(preferences(&mut h), Some(true), "back afterwards");
 }

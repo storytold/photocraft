@@ -29,6 +29,9 @@ pub(crate) const ICON: &str = "fingerprint";
 /// The engine command behind the button and the Disable row.
 const COMMAND: &str = "file.setContentCredentials";
 
+/// The command behind the Preferences row.
+const PREFERENCES: &str = "edit.preferences.historyLog";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "contentCredentials")]
 enum CredentialsCommand {
@@ -47,15 +50,23 @@ struct Shown {
     doc: DocId,
     /// Its Content Credentials are on.
     on: bool,
-    /// A free transform is open or a job runs on the document: the setting can't change now, as in the document tab's
-    /// menu (#27779).
+    /// The setting can't change now: a free transform is open, a job runs on the document, or the command is held by
+    /// something else that holds the menus (waiting Remove strokes, Compare with Original, a pending crop). The document
+    /// tab's menu greys its entry for the first two (#27779).
     busy: bool,
 }
 
 fn shown(app: &PhotocraftApp) -> Option<Shown> {
     let st = app.session.active()?;
     let doc = st.doc.id;
-    Some(Shown { doc, on: st.doc.content_credentials, busy: app.ui.transform.is_some() || app.session.job_on(doc).is_some() })
+    let busy = app.ui.transform.is_some() || app.session.job_on(doc).is_some() || !crate::menus::is_enabled(app, COMMAND);
+    Some(Shown { doc, on: st.doc.content_credentials, busy })
+}
+
+/// Whether the setting can't change now, for the tests.
+#[cfg(test)]
+pub(super) fn busy(app: &PhotocraftApp) -> bool {
+    shown(app).is_some_and(|shown| shown.busy)
 }
 
 /// The panel menu's rows; the dock adds Tab Group before them, and Close and Close Tab Group after them.
@@ -71,13 +82,15 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
 }
 
 /// The states of the panel menu's rows: Disable Content Credentials needs an active document that has them on and can
-/// change them now; the other rows are always enabled.
+/// change them now; Preferences is as enabled as the command it opens, which waiting Remove strokes and Compare with
+/// Original hold; the links are always enabled.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let can_disable = shown(app).is_some_and(|shown| shown.on && !shown.busy);
-    derived_states(app, name, &can_disable, || {
+    let can_open_preferences = crate::menus::is_enabled(app, PREFERENCES);
+    derived_states(app, name, &(can_disable, can_open_preferences), || {
         vec![
             (CredentialsCommand::Disable.into(), CommandState::new().enabled(can_disable)),
-            (CredentialsCommand::Preferences.into(), CommandState::new()),
+            (CredentialsCommand::Preferences.into(), CommandState::new().enabled(can_open_preferences)),
             (CredentialsCommand::Verify.into(), CommandState::new()),
             (CredentialsCommand::Feedback.into(), CommandState::new()),
         ]
@@ -95,7 +108,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             }
         }
         CredentialsCommand::Preferences => {
-            let opened = crate::menus::invoke(app, ctx, "edit.preferences.historyLog", json!({}));
+            let opened = crate::menus::invoke(app, ctx, PREFERENCES, json!({}));
             alerts::report(app, opened);
         }
         CredentialsCommand::Verify => drop(crate::links::open(app, ctx, crate::links::CONTENT_CREDENTIALS_VERIFY)),
@@ -128,11 +141,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         line(ui, tl!("Content Credentials are off for this document."));
         line(ui, tl!("Content Credentials record how an image was made and edited, so others can check where it came from."));
-        let mut button = Button::new(tl!("Enable Content Credentials")).enabled(!shown.busy).sizing(Sizing::FillWidth);
+        // A greyed button can't take focus, so the reason is a line of text, not only a tooltip.
         if shown.busy {
-            button = button.tooltip(tl!("Finish or cancel the running operation first.").to_string());
+            line(ui, tl!("Finish or cancel the running operation first."));
         }
-        enable = button.show(ui).clicked();
+        enable = Button::new(tl!("Enable Content Credentials")).enabled(!shown.busy).sizing(Sizing::FillWidth).show(ui).clicked();
     });
     if enable {
         let ctx = ui.ctx().clone();
