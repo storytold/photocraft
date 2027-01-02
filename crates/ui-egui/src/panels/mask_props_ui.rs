@@ -132,20 +132,19 @@ pub fn shape_mask_page(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer
         })
         .inner;
 
-    if add_mask && let Err(error) = app.run("layer.layerMask.revealAll", json!({"layer": layer.id.0})) {
-        app.ui.status = error;
-        app.ui.status_error = true;
+    // `app.run` reports a refusal in the status bar itself, in the interface language.
+    if add_mask {
+        // A live shape selected beside another layer may be shown while that layer is active: the mask target is read
+        // against the active layer, so the shown shape becomes the active one first, the selection kept.
+        if app.session.active().is_some_and(|st| st.active_layer != Some(layer.id)) {
+            let _ = app.run("layer.select", json!({"layer": layer.id.0, "mode": "add"}));
+        }
+        let _ = app.run("layer.layerMask.revealAll", json!({"layer": layer.id.0}));
     }
-    if load_selection {
-        match app.run("select.loadSelection", json!({"channel": "transparency", "layer": layer.id.0})) {
-            Ok(reply) => match crate::jobs_ui::pending_job(&reply) {
-                Some(job) => app.jobs.panel_channel_loads.push(job),
-                None => crate::shortcut_dispatch::warn_weak_load(app, &reply),
-            },
-            Err(error) => {
-                app.ui.status = error;
-                app.ui.status_error = true;
-            }
+    if load_selection && let Ok(reply) = app.run("select.loadSelection", json!({"channel": "transparency", "layer": layer.id.0})) {
+        match crate::jobs_ui::pending_job(&reply) {
+            Some(job) => app.jobs.panel_channel_loads.push(job),
+            None => crate::shortcut_dispatch::warn_weak_load(app, &reply),
         }
     }
 }

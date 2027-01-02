@@ -495,9 +495,10 @@ fn layer_body(
     } else if layer.frame.is_some() {
         crate::frame_tool::properties(app, ui, layer);
     } else if let LayerContent::Shape(sh) = &layer.content
-        && (sh.live.is_none() || self::invert_page(ui.ctx(), shape_page) == 1)
+        && if sh.live.is_none() { app.session.active().is_none_or(|st| st.selected_layers().len() <= 1) } else { self::invert_page(ui.ctx(), shape_page) == 1 }
     {
-        // A path-only shape has only the masks page; a live shape shows it when the Masks tab is selected (#31403).
+        // A path-only shape alone has only the masks page (with several layers selected it keeps the Transform, Align
+        // and Distribute of the selection); a live shape shows it when the Masks tab is selected (#31403).
         if layer.vector_mask.is_some() {
             crate::mask_props_ui::vector_properties(app, ui, layer);
         } else {

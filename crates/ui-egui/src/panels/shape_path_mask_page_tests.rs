@@ -179,6 +179,54 @@ fn load_selection_from_shape_path_selects_rectangle_area_in_one_step() {
 }
 
 #[test]
+fn non_live_path_shape_selected_with_a_pixel_layer_keeps_align_and_distribute() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let pixel = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
+    let path = json!({"subpaths": [{"closed": true, "knots": [[10, 10], [50, 10], [30, 50]]}]});
+    let shape = s.execute("shape.create", json!({"kind": "path", "path": path})).unwrap()["layer"].as_u64().unwrap();
+    let mut h = harness(s);
+    // The pixel layer is selected first, so the shape is the active layer of the two.
+    h.state_mut().run("layer.select", json!({"layer": pixel, "mode": "replace"})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": shape, "mode": "add"})).unwrap();
+    frames(&mut h, 4);
+
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.selected_layers().len(), 2);
+    assert_eq!(st.active_layer.map(|id| id.0), Some(shape));
+    assert!(h.query_by_role_and_label(Role::Heading, "Align and Distribute").is_some(), "Align and Distribute stays with several layers selected");
+    assert!(h.query_by_role_and_label(Role::Heading, "Transform").is_some(), "the selection keeps its Transform");
+    assert!(h.query_by_role_and_label(Role::Button, "Add Layer Mask").is_none(), "no masks-only page with several layers selected");
+}
+
+#[test]
+fn add_layer_mask_on_a_shown_shape_beside_an_active_masked_layer_opens_the_shapes_mask() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let pixel = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.layerMask.revealAll", json!({"layer": pixel})).unwrap();
+    let shape = s.execute("shape.create", json!({"kind": "rect", "rect": [12, 16, 24, 20], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap();
+    let mut h = harness(s);
+    h.state_mut().run("layer.select", json!({"layer": shape, "mode": "replace"})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": pixel, "mode": "add"})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    frames(&mut h, 4);
+    assert_eq!(h.state().session.active().unwrap().active_layer.map(|id| id.0), Some(pixel));
+    h.get_by_role_and_label(Role::Tab, "Masks").click();
+    frames(&mut h, 3);
+
+    h.get_by_role_and_label(Role::Button, "Add Layer Mask").click();
+    frames(&mut h, 4);
+
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.active_layer.map(|id| id.0), Some(shape), "the shown shape is active");
+    assert_eq!(st.selected_layers().len(), 2, "the selection is kept");
+    assert!(st.doc.layer(LayerId(shape)).unwrap().mask.is_some(), "the shape has its mask");
+    assert!(h.state().ui.mask_target, "the shape's layer mask is targeted");
+    assert!(h.query_by_role_and_label(Role::Heading, "Layer Mask").is_some(), "the shape's Layer Mask page is shown");
+}
+
+#[test]
 fn non_live_path_shape_shows_only_masks_page() {
     let h = harness(path_shape_session());
 
