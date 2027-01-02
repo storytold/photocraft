@@ -87,19 +87,23 @@ pub(super) fn assert_m_replaced_the_selection(h: &mut H, what: &str) {
     assert_eq!(h.state_mut().run("type.info", json!({})).unwrap()["text"], "m", "{what}");
 }
 
+/// The next round: a fresh edit text, all of it selected.
+fn select_ab_again(h: &mut H) {
+    tap(h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("ab".into()));
+    h.run_steps(2);
+    tap(h, Key::A, Modifiers::COMMAND);
+    assert_eq!(h.state_mut().run("type.info", json!({})).unwrap()["text"], "ab");
+}
+
 #[test]
-fn letters_after_a_clicked_button_go_into_the_text() {
+fn letters_after_a_control_is_done_go_into_the_text() {
     let mut h = editing();
     let center = control(&h, Role::Button, "Center text");
     click_at(&mut h, center);
     assert_m_replaced_the_selection(&mut h, "Center");
-    tap(&mut h, Key::Enter, Modifiers::COMMAND);
-    assert!(h.state().ui.text_edit.is_none(), "Ctrl+Enter commits");
-}
 
-#[test]
-fn letters_after_a_size_entered_with_enter_go_into_the_text() {
-    let mut h = editing();
+    select_ab_again(&mut h);
     click_size_field(&mut h);
     tap(&mut h, Key::A, Modifiers::COMMAND);
     h.event(Event::Text("80".into()));
@@ -107,11 +111,8 @@ fn letters_after_a_size_entered_with_enter_go_into_the_text() {
     assert_eq!(h.state_mut().run("type.info", json!({})).unwrap()["text"], "ab", "the digits are the field's");
     tap(&mut h, Key::Enter, Modifiers::NONE);
     assert_m_replaced_the_selection(&mut h, "size");
-}
 
-#[test]
-fn letters_after_the_colour_picker_closes_go_into_the_text() {
-    let mut h = editing();
+    select_ab_again(&mut h);
     let well = control(&h, Role::ColorWell, "Text color");
     click_at(&mut h, well);
     h.run_steps(3);
@@ -121,12 +122,9 @@ fn letters_after_the_colour_picker_closes_go_into_the_text() {
     tap(&mut h, Key::Enter, Modifiers::NONE);
     assert!(!h.state().dialog_open(), "Enter is its OK");
     assert_m_replaced_the_selection(&mut h, "colour");
-}
 
-/// A list the click opened keeps the keys while it is open, and gives them to the text when it closes.
-#[test]
-fn letters_after_a_list_closes_go_into_the_text() {
-    let mut h = editing();
+    // A list the click opened keeps the keys while it is open, and gives them to the text when it closes.
+    select_ab_again(&mut h);
     let style = h.get_by_label("Set font style").rect().center();
     click_at(&mut h, style);
     h.run_steps(4);
@@ -135,6 +133,9 @@ fn letters_after_a_list_closes_go_into_the_text() {
     tap(&mut h, Key::Escape, Modifiers::NONE);
     assert!(!open(&h), "Escape closes it");
     assert_m_replaced_the_selection(&mut h, "font style list");
+
+    tap(&mut h, Key::Enter, Modifiers::COMMAND);
+    assert!(h.state().ui.text_edit.is_none(), "Ctrl+Enter commits");
 }
 
 /// The bar stays usable by keyboard: a control reached with Tab keeps the focus.

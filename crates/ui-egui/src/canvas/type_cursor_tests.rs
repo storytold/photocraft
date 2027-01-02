@@ -42,39 +42,38 @@ fn cursor_at(h: &mut Harness<'static, Box<PhotocraftApp>>, (x, y): (f32, f32), m
     h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone())
 }
 
+/// The new-text cursor where a click starts new text, the plain I-beam over text a click would edit.
 #[test]
-fn empty_canvas_shows_the_new_text_cursor() {
-    let mut h = with_text();
-    assert_eq!(cursor_at(&mut h, EMPTY, Modifiers::NONE), new_text());
-}
-
-#[test]
-fn text_a_click_would_edit_shows_the_plain_i_beam() {
-    let mut h = with_text();
-    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain());
-}
-
-#[test]
-fn shift_over_text_starts_new_text_so_shows_the_new_text_cursor() {
-    let mut h = with_text();
-    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::SHIFT), new_text());
-}
-
-#[test]
-fn text_added_under_a_still_pointer_turns_the_cursor_plain() {
-    // The hover hit is remembered for a still pointer; a document change must not keep the stale answer.
+fn the_cursor_tells_new_text_from_text_a_click_would_edit() {
     let mut h = harness(Tool::Type);
-    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), new_text());
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), new_text(), "no text there yet");
+    // The hover hit is remembered for a still pointer; a document change must not keep the stale answer.
     add_text(&mut h);
-    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain());
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain(), "text added under a still pointer");
+    assert_eq!(cursor_at(&mut h, EMPTY, Modifiers::NONE), new_text(), "empty canvas beside the text");
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain(), "back over the text");
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::SHIFT), new_text(), "a Shift click over text starts new text");
+
+    // The Type tool is not among the tools Precise Other Cursors swaps for the crosshair, before or after #12060.
+    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
+    h.state_mut().ui.tool = Tool::Eyedropper;
+    h.run_steps(1);
+    let eyedropper = cursor_at(&mut h, EMPTY, Modifiers::NONE);
+    h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": "precise"})).unwrap();
+    assert_ne!(cursor_at(&mut h, EMPTY, Modifiers::NONE), eyedropper, "the preference swaps the Eyedropper's cursor");
+    h.state_mut().ui.tool = Tool::Type;
+    h.run_steps(1);
+    assert_eq!(cursor_at(&mut h, EMPTY, Modifiers::NONE), new_text(), "Precise Other Cursors, empty canvas");
+    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain(), "Precise Other Cursors, over text");
 }
 
 #[test]
 fn command_shows_the_move_cursor_until_it_is_released() {
     let move_cursor = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move))));
+    let mut h = with_text();
     for tool in [Tool::Type, Tool::VerticalType, Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
-        let mut h = harness(tool);
-        add_text(&mut h);
+        h.state_mut().ui.tool = tool;
+        h.run_steps(1);
         for at in [EMPTY, ON_TEXT] {
             let own = cursor_at(&mut h, at, Modifiers::NONE);
             assert_ne!(own, move_cursor, "{tool:?} at {at:?}: its own cursor");
@@ -101,19 +100,14 @@ fn command_while_editing_text_shows_no_move_tool_cursor() {
 }
 
 #[test]
-fn precise_other_cursors_keep_the_type_cursors() {
-    // The Type tool is not among the tools Precise Other Cursors swaps for the crosshair, before or after #12060.
-    let mut h = with_text();
-    WindowHost::of(&h.ctx).set_caps_lock(Some(false));
-    h.state_mut().run("prefs.set", json!({"path": "cursors.other", "value": "precise"})).unwrap();
-    assert_eq!(cursor_at(&mut h, EMPTY, Modifiers::NONE), new_text());
-    assert_eq!(cursor_at(&mut h, ON_TEXT, Modifiers::NONE), plain());
-}
-
-#[test]
 fn the_other_type_tools_keep_their_cursors_over_empty_canvas() {
+    let mut h = harness(Tool::Type);
     for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
-        let mut h = harness(tool);
+        h.state_mut().ui.tool = Tool::Type;
+        h.run_steps(1);
+        assert_eq!(cursor_at(&mut h, EMPTY, Modifiers::NONE), new_text(), "the Type tool's, before {tool:?}");
+        h.state_mut().ui.tool = tool;
+        h.run_steps(1);
         let cursor = cursor_at(&mut h, EMPTY, Modifiers::NONE);
         assert_ne!(cursor, new_text(), "{tool:?}");
         assert!(matches!(cursor, Some(Cursor::System(_))), "{tool:?}: {cursor:?}");

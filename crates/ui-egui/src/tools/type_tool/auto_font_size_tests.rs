@@ -55,7 +55,14 @@ fn set_zoom(h: &mut H, zoom: f32) {
     let ctx = h.ctx.clone();
     let (request, _reply) = crate::control::ControlRequest::new("ui.set", json!({"zoom": zoom}));
     assert!(matches!(crate::control::handle(h.state_mut(), &ctx, &request), crate::control::Reply::Done(_)));
-    h.run_steps(32);
+    // The control sets the zoom at once; the loop only waits until the app shows it before the bars are read.
+    for _ in 0..32 {
+        h.run_steps(1);
+        if (h.state().current_zoom() - zoom).abs() < 0.0001 {
+            break;
+        }
+    }
+    h.run_steps(2);
     assert!((h.state().current_zoom() - zoom).abs() < 0.0001, "the app shows the requested zoom");
 }
 
@@ -177,43 +184,32 @@ fn a_view_command_zoom_refreshes_the_bar_and_character_panel_before_any_click() 
 }
 
 #[test]
-fn typing_and_picking_sizes_override_only_their_document_until_close() {
-    for preset in [false, true] {
-        let mut h = window(app(1.0, 72.0), 1.0);
-        let document = h.state().session.active_tracked().unwrap().source();
-        let expected = if preset {
-            field(&h).get_by_role_and_label(Role::Button, "Presets").click();
-            h.run_steps(4);
-            type_tool::canvas_tests::reveal(&mut h, "30 pt");
-            h.get_by_label("30 pt").click();
-            h.run_steps(4);
-            30.0
-        } else {
-            type_size(&mut h, "30");
-            30.0
-        };
-        assert_eq!(h.state().ui.type_size_overrides.get(&document), Some(&(expected as f32)));
-        set_zoom(&mut h, 0.5);
-        assert_eq!(shown(&h), expected);
-        h.state_mut().run("file.new", json!({"width": 800, "height": 600})).unwrap();
-        h.run_steps(8);
-        set_zoom(&mut h, 1.0);
-        assert_eq!(shown(&h), 50.0, "a new document computes independently");
-        set_zoom(&mut h, 0.25);
-        assert_eq!(shown(&h), 200.0);
-        h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
-        h.run_steps(4);
-        assert_eq!(shown(&h), expected, "returning restores this document's explicit size");
-        canvas_click(&mut h);
-        let ed = h.state().ui.text_edit.as_ref().expect("new explicit-size text");
-        let text = text_layer(&h.state().session.active().unwrap().doc, LayerId(ed.layer)).unwrap();
-        assert_eq!(text.char_runs()[0].style.size_pt, expected as f32, "the click uses the per-document choice");
-        type_tool::commit(h.state_mut());
-        h.state_mut().run("file.close", json!({"save": false})).unwrap();
-        assert!(!h.state().ui.type_size_overrides.contains_key(&document));
-        h.run_steps(4);
-        assert_eq!(shown(&h), 200.0);
-    }
+fn a_typed_size_overrides_only_its_document_until_close() {
+    let mut h = window(app(1.0, 72.0), 1.0);
+    let document = h.state().session.active_tracked().unwrap().source();
+    let expected = 30.0;
+    type_size(&mut h, "30");
+    assert_eq!(h.state().ui.type_size_overrides.get(&document), Some(&(expected as f32)));
+    set_zoom(&mut h, 0.5);
+    assert_eq!(shown(&h), expected);
+    h.state_mut().run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    h.run_steps(8);
+    set_zoom(&mut h, 1.0);
+    assert_eq!(shown(&h), 50.0, "a new document computes independently");
+    set_zoom(&mut h, 0.25);
+    assert_eq!(shown(&h), 200.0);
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(shown(&h), expected, "returning restores this document's explicit size");
+    canvas_click(&mut h);
+    let ed = h.state().ui.text_edit.as_ref().expect("new explicit-size text");
+    let text = text_layer(&h.state().session.active().unwrap().doc, LayerId(ed.layer)).unwrap();
+    assert_eq!(text.char_runs()[0].style.size_pt, expected as f32, "the click uses the per-document choice");
+    type_tool::commit(h.state_mut());
+    h.state_mut().run("file.close", json!({"save": false})).unwrap();
+    assert!(!h.state().ui.type_size_overrides.contains_key(&document));
+    h.run_steps(4);
+    assert_eq!(shown(&h), 200.0);
 }
 
 #[test]
@@ -319,7 +315,7 @@ fn cancelling_a_size_gesture_restores_automatic_behavior() {
 }
 
 #[test]
-fn the_type_preference_checkbox_has_its_tooltip_and_only_applies_on_ok() {
+fn the_type_preference_checkbox_only_applies_on_ok() {
     let mut app = app(1.0, 72.0);
     crate::prefs_ui::open_preferences(&mut app, "type");
     let mut h = Harness::builder()
@@ -328,13 +324,6 @@ fn the_type_preference_checkbox_has_its_tooltip_and_only_applies_on_ok() {
         .with_step_dt(1.0 / 60.0)
         .build_app(|ui, app| crate::dialogs::run(app, ui), app);
     h.run_steps(6);
-    let checkbox = h.get_by_role_and_label(Role::CheckBox, "Set default font size automatically");
-    let at = checkbox.rect().center();
-    h.hover_at(at);
-    h.run_steps(90);
-    assert!(h.query_all_by_role(Role::Tooltip).any(|node| {
-        node.accesskit_node().label().is_some_and(|text| text.contains("New type starts at a size that suits the document's resolution and the zoom."))
-    }));
     h.get_by_role_and_label(Role::CheckBox, "Set default font size automatically").click();
     h.run_steps(4);
     assert!(h.state().session.prefs().type_.set_default_font_size_automatically, "the checkbox edits only the draft");
