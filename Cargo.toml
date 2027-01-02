@@ -445,11 +445,12 @@ egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "3825167f
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }
 
-# wgpu 30.0.1 with storytold/wgpu#8: on a software adapter Direct3D 12 uploads through normal memory instead of
-# write-combined memory, which the CPU reads hundreds of times slower (#29839). The crates wgpu-hal shares types
-# with come from the same commit. Remove once a wgpu release has the change.
-wgpu-hal = { git = "https://github.com/storytold/wgpu", rev = "d8d7971acc8cf7b42f2f45c0bbea5b089b00274e" }
-wgpu-types = { git = "https://github.com/storytold/wgpu", rev = "d8d7971acc8cf7b42f2f45c0bbea5b089b00274e" }
-wgpu-naga-bridge = { git = "https://github.com/storytold/wgpu", rev = "d8d7971acc8cf7b42f2f45c0bbea5b089b00274e" }
-naga = { git = "https://github.com/storytold/wgpu", rev = "d8d7971acc8cf7b42f2f45c0bbea5b089b00274e" }
-naga-types = { git = "https://github.com/storytold/wgpu", rev = "d8d7971acc8cf7b42f2f45c0bbea5b089b00274e" }
+# wgpu 30.0.2 with two DX12 fixes: avoid stretching HWND windows (storytold/wgpu#7)
+# and keep uploads in normal memory on software adapters (storytold/wgpu#8, #29839).
+# Pin the crates that share types with wgpu-hal together. Remove the patches once a
+# release includes both fixes and PhotoCraft verifies HWND scaling (gfx-rs/wgpu#10196).
+wgpu-hal = { git = "https://github.com/storytold/wgpu", rev = "ef29643a2452e073dfa98645ca29430006a20c8f" }
+wgpu-types = { git = "https://github.com/storytold/wgpu", rev = "ef29643a2452e073dfa98645ca29430006a20c8f" }
+wgpu-naga-bridge = { git = "https://github.com/storytold/wgpu", rev = "ef29643a2452e073dfa98645ca29430006a20c8f" }
+naga = { git = "https://github.com/storytold/wgpu", rev = "ef29643a2452e073dfa98645ca29430006a20c8f" }
+naga-types = { git = "https://github.com/storytold/wgpu", rev = "ef29643a2452e073dfa98645ca29430006a20c8f" }
