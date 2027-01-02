@@ -93,6 +93,34 @@ fn app_save_refuses_a_protected_pdf_over_the_documents_own_file() {
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("own.pdf"), "the copy did not become the document's file");
 }
 
+/// #31009: under a write root the document's file is the resolved location, so a request path spelled relative to the
+/// root is refused when it lands on the document's own file.
+#[test]
+fn app_save_refuses_a_protected_pdf_that_lands_on_the_documents_own_file_under_a_write_root() {
+    let written: Rc<RefCell<Vec<String>>> = Rc::default();
+    let w = written.clone();
+    let services = crate::Services {
+        export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new())))),
+        automation_write: Some(Box::new(move |path: &str, _: &[u8]| {
+            w.borrow_mut().push(path.to_string());
+            Ok(())
+        })),
+        automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    app.session.active_mut().unwrap().path = Some("/write-root/own.pdf".into());
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "own.pdf", "pdfOpenPassword": "hunter2"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("own file") && !r.to_string().contains("hunter2"), "{r}");
+    assert!(written.borrow().is_empty(), "nothing was written");
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "copy.pdf", "pdfOpenPassword": "hunter2"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/write-root/own.pdf"));
+}
+
 /// #26174: the desktop port's `engine.commands` takes `filter` as headless `serve` does: only matching rows, by id,
 /// label or keywords and ignoring case; no filter lists them all.
 #[test]

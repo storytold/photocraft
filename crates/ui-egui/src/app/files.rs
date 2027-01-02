@@ -1349,7 +1349,14 @@ impl PhotocraftApp {
         // A protected PDF is a copy, as from the dialog: PhotoCraft can't open it again, so it never becomes the
         // document's file, and it may not replace that file (Revert would fail on it). Its passwords are not recorded.
         let protected = settings.pdf_security.is_some();
-        if protected && state.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(&target, own)) {
+        // Judged where the write lands: the document records the resolved location, and a write root resolves a
+        // relative request path under itself, not in the working directory.
+        let replaces_own = |own: &str| {
+            photocraft_engine::file_cmds::same_file(&target, own)
+                || location.as_deref().is_some_and(|written| photocraft_engine::file_cmds::same_file(written, own))
+                || self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(&target, own))
+        };
+        if protected && state.path.as_deref().is_some_and(replaces_own) {
             return Err(invalid("a password-protected PDF can't replace the document's own file: choose another path".into()));
         }
         let copy = copy || protected;
