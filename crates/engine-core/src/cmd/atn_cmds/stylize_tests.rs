@@ -398,6 +398,13 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             step.params["seed"] = json!(7);
             list.replace_step(0, mezzotint, step).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
+            // Pointillize draws new dots on every run without a seed (#31653): pin both sides to the same nonzero seed for pixel comparison.
+            let pntl = steps.iter().position(|step| step.command == "filter.pixelate.pointillize").unwrap();
+            let unseeded_pntl = steps[pntl].clone();
+            let mut seeded_pntl = unseeded_pntl.clone();
+            seeded_pntl.params["seed"] = json!(7);
+            imported.actions_mut().list.delete_step(0, pntl).unwrap();
+            imported.actions_mut().list.insert_step(0, pntl, seeded_pntl).unwrap();
             // Extrude is refused in these documents (#29824), Tiles in RGB 16 and 32 bit (#32177).
             let refused: Vec<usize> = steps
                 .iter()
@@ -421,7 +428,10 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let result = imported.execute("actions.play", json!({"action":"A"})).unwrap();
             assert!(result.get("failed").is_none(), "{depth}/{mode}: {result}");
             assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - 2 * usize::from(rgb_32) - refused.len() - usize::from(wind_refused));
-            for (index, ActionStep { command: id, params }) in steps.into_iter().enumerate() {
+            for (index, ActionStep { command: id, mut params }) in steps.into_iter().enumerate() {
+                if index == pntl {
+                    params["seed"] = json!(7);
+                }
                 if index != 10
                     && !(mode == "lab" && index == solarize)
                     && !(rgb_32 && (index == find_edges || index == solarize))
@@ -451,6 +461,7 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             assert_eq!(imported.active().unwrap().doc.as_ref(), after_doc.as_ref(), "{depth}/{mode} redo");
             // An actions file has no place for the seed.
             imported.actions_mut().list.replace_step(0, mezzotint, unseeded).unwrap();
+            imported.actions_mut().list.replace_step(0, pntl, unseeded_pntl).unwrap();
             let saved = saved_items(&mut imported);
             assert!(!saved[10].enabled);
             assert!(saved[0].with_dialog);

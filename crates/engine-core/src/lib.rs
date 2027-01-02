@@ -676,6 +676,8 @@ mod maximum_radius_clamp_tests;
 #[cfg(test)]
 mod mezzotint_seed_tests;
 #[cfg(test)]
+mod pointillize_seed_tests;
+#[cfg(test)]
 mod smart_blur_bit_depth_tests;
 #[cfg(test)]
 mod unsharp_mask_script_values_tests;

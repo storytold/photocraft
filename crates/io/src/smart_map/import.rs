@@ -1,4 +1,4 @@
-use super::export::{CELL_SIZE, blend_options, is_meta, pi, rgbc, whole};
+use super::export::{CELL_SIZE, PATTERN_SEED_KEY, blend_options, is_meta, pi, rgbc, whole};
 use super::placed::enumv;
 use super::{
     BlendMode, Descriptor, Id, J, Map, ReferenceItem, SmartFilter, UNSUPPORTED_FILTER, UnicodeString, Value, bool_or, camera_raw, displace, enum_of, get_desc,
@@ -628,7 +628,7 @@ const WAVE_KEYS: [&str; 10] = ["Wvtp", "NmbG", "WLMn", "WLMx", "AmMn", "AmMx", "
 
 /// Our command and parameters for a known Photoshop filter; `None` when the filter (or one of its
 /// settings) is not modelled. `item` is the whole `filterFX` entry (Pointillize reads its `BckC`,
-/// Tiles its colours).
+/// Tiles its colours, Crystallize and Pointillize PhotoCraft's seed).
 pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descriptor) -> Option<(&'static str, J)> {
     let k = KNOWN.iter().find(|k| k.class == class)?;
     let params = match f {
@@ -800,17 +800,26 @@ fn pixel_filter_params(class: &str, f: &Descriptor, item: &Descriptor) -> Option
         }
         ("Dfs ", Some(f)) => json!({"mode": enum_from(f, "Md  ", "DfsM", &DIFFUSE_MODES)?}),
         ("TrcC", Some(f)) => json!({"level": int_in(f, "Lvl ", 0, 255)?, "edge": enum_from(f, "Edg ", "CntE", &TRACE_EDGES)?}),
-        ("Crst", Some(f)) => json!({"cellSize": int_in(f, "ClSz", CELL_SIZE.0, CELL_SIZE.1)?}),
+        ("Crst", Some(f)) => with_pattern_seed(json!({"cellSize": int_in(f, "ClSz", CELL_SIZE.0, CELL_SIZE.1)?}), item),
         ("Pntl", Some(f)) => {
             let mut p = json!({"cellSize": int_in(f, "ClSz", CELL_SIZE.0, CELL_SIZE.1)?});
             // Pointillize paints the gaps in the background colour the entry carries.
             if item.get("BckC").is_some() {
                 p["background"] = get_desc(item, "BckC").and_then(rgbc_colour)?;
             }
-            p
+            with_pattern_seed(p, item)
         }
         _ => return None,
     })
+}
+
+/// `params` with the seed PhotoCraft stored on the entry. Without one (a Photoshop file, or one
+/// saved before it was stored) there is no seed, which renders as seed 0.
+fn with_pattern_seed(mut params: J, item: &Descriptor) -> J {
+    if let Some(seed) = int(item, PATTERN_SEED_KEY) {
+        params["seed"] = json!(seed as u32);
+    }
+    params
 }
 
 fn stylize_filter_params(class: &str, f: &Descriptor, item: &Descriptor) -> Option<J> {

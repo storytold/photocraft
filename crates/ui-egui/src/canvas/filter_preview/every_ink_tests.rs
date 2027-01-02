@@ -29,11 +29,12 @@ fn pointillize_previews_the_single_ink_background_in_every_channel() {
     app.session.execute("channel.target", json!({"channel": "composite"})).unwrap();
     let command = "filter.pixelate.pointillize";
     let before = channels(&app.session.active().unwrap().doc);
-    crate::filter_dialog::open(&mut app, command).unwrap();
+    let id = crate::filter_dialog::open(&mut app, command).unwrap();
     crate::dialogs::testing::show(&mut app);
     let preview = previewed(&mut app);
     assert!(preview.iter().zip(&before).all(|(p, b)| p != b));
-    app.run(command, json!({})).unwrap();
+    // Pointillize draws a fresh seed per seedless run (#31653), so OK shares the preview's drawn seed while a bare run draws its own.
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert_eq!(channels(&app.session.active().unwrap().doc), preview);
 }
 

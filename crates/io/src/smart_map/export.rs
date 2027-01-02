@@ -278,7 +278,8 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
             let whole = |key: &str, default: f64, lo: f64, hi: f64| Value::Integer(pf(p, key, default).round().clamp(lo, hi) as i32);
             d.with("Rds ", whole("radius", 1.0, 1.0, 500.0)).with("Thsh", whole("threshold", 0.0, 0.0, 255.0))
         }
-        // Photoshop stores no random seed for these: `seed` is ours only and is not written.
+        // Photoshop stores no random seed for these: `seed` is ours only and is not written to `Fltr`
+        // (`item_for_filter` keeps Crystallize's and Pointillize's beside it).
         "Dfs " => d.with("Md  ", enum_out(p, "mode", "normal", "DfsM", &DIFFUSE_MODES)?),
         "TrcC" => d.with("Lvl ", pi_in(p, "level", 128.0, 0, 255)).with("Edg ", enum_out(p, "edge", "upper", "CntE", &TRACE_EDGES)?),
         "Crst" => d.with("ClSz", pi_in(p, "cellSize", 10.0, CELL_SIZE.0, CELL_SIZE.1)),
@@ -381,6 +382,10 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
     }))
 }
 
+/// PhotoCraft's key on a Crystallize or Pointillize `filterFX` entry: the seed, as the signed
+/// `long` with its bit pattern.
+pub(super) const PATTERN_SEED_KEY: &str = "pcSd";
+
 /// The `filterFXList` item for one smart filter, or why it can't be written.
 pub fn item_for_filter(f: &SmartFilter) -> Result<Descriptor, String> {
     if f.command == camera_raw::COMMAND {
@@ -440,7 +445,16 @@ pub fn item_for_filter(f: &SmartFilter) -> Result<Descriptor, String> {
     if let Some(x) = fltr {
         d = d.with("Fltr", Value::Descriptor(x));
     }
-    Ok(d.with("filterID", Value::Integer(k.filter_id)))
+    let mut d = d.with("filterID", Value::Integer(k.filter_id));
+    // Photoshop has no seed for Crystallize and Pointillize: ours is kept beside its settings, so a
+    // re-render draws the same pattern (#31653). Seed 0 is what an entry without it reads as.
+    if matches!(k.class, "Crst" | "Pntl") {
+        let seed = seed_param(&f.params);
+        if seed != Value::Integer(0) {
+            d = d.with(PATTERN_SEED_KEY, seed);
+        }
+    }
+    Ok(d)
 }
 
 fn named(mut d: Descriptor, name: &str) -> Descriptor {

@@ -64,6 +64,8 @@ fn modelled_filters_round_trip() {
         sf("filter.pixelate.crystallize", json!({"cellSize": 300})),
         sf("filter.pixelate.pointillize", json!({"cellSize": 7, "background": [1.0, 1.0, 1.0, 1.0]})),
         sf("filter.pixelate.pointillize", json!({"cellSize": 300, "background": [0.0, 0.5, 1.0, 1.0]})),
+        sf("filter.pixelate.crystallize", json!({"cellSize": 10, "seed": 4_000_000_000u32})),
+        sf("filter.pixelate.pointillize", json!({"cellSize": 7, "background": [1.0, 1.0, 1.0, 1.0], "seed": 37})),
         sf("filter.other.offset", json!({"horizontal": 12, "vertical": -7, "undefinedAreas": "transparent"})),
         sf("filter.other.custom", json!({"kernel": SHARPEN, "scale": 1, "offset": 0})),
         sf("image.adjustments.levels", json!({"inBlack": 20, "inWhite": 220, "gamma": 1.4, "red": {"inBlack": 0, "inWhite": 255, "gamma": 0.8}})),
