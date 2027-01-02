@@ -146,6 +146,8 @@ impl FilterCatalog for PcCatalog {
 pub(crate) struct PcGallerySource {
     src: Arc<Surface>,
     canvas: Rect,
+    selection: Option<Arc<Surface>>,
+    selection_bounds: bool,
     target: Value,
     foreground: [f32; 4],
     background: [f32; 4],
@@ -158,11 +160,21 @@ pub(crate) struct PcGallerySource {
 }
 
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
+    fn new(
+        src: Surface,
+        canvas: Rect,
+        selection: Option<Arc<Surface>>,
+        selection_bounds: bool,
+        target: Value,
+        colours: [[f32; 4]; 2],
+        thumb_revision: Revision,
+    ) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
             canvas,
+            selection,
+            selection_bounds,
             target,
             foreground: colours[0],
             background: colours[1],
@@ -187,9 +199,26 @@ impl PcGallerySource {
 }
 
 /// Renders `vis` at 1/`k` into `picture` and returns the time it took; the render job's body.
+#[cfg(test)]
 fn paint_preview(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, picture: &SharedPicture, ctl: &Interrupt) -> Result<Duration, String> {
+    paint_preview_in(src, canvas, None, true, params, vis, k, picture, ctl)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_preview_in(
+    src: &Surface,
+    canvas: Rect,
+    selection: Option<&Surface>,
+    selection_bounds: bool,
+    params: &Value,
+    vis: Rect,
+    k: u32,
+    picture: &SharedPicture,
+    ctl: &Interrupt,
+) -> Result<Duration, String> {
     let t0 = crate::gpu_canvas::now_ms();
-    let out = preview_pixels(src, canvas, params, vis, k, ctl).ok_or_else(|| "the Filter Gallery preview was cancelled".to_string())?;
+    let out = preview_pixels_in(src, canvas, selection, selection_bounds, params, vis, k, ctl)
+        .ok_or_else(|| "the Filter Gallery preview was cancelled".to_string())?;
     picture.replace(image(&out, reduced(vis.width(), k), reduced(vis.height(), k)), k, [vis.x0, vis.y0]);
     Ok(Duration::from_secs_f64(((crate::gpu_canvas::now_ms() - t0) / 1000.0).max(0.0)))
 }
@@ -216,12 +245,13 @@ impl FilterGallerySource for PcGallerySource {
         }
         let k = preview_factor(zoom);
         let params = self.command_params(effects);
-        let (src, canvas, picture) = (self.src.clone(), self.canvas, self.preview.clone());
+        let (src, canvas, selection, selection_bounds, picture) =
+            (self.src.clone(), self.canvas, self.selection.clone(), self.selection_bounds, self.preview.clone());
         Job::new(move |progress, cancel| {
             let cancelled = || cancel.is_cancelled();
             let report = |fraction: f32| progress.report(fraction);
             let ctl = Interrupt::new(&cancelled, &report);
-            paint_preview(&src, canvas, &params, vis, k, &picture, &ctl).map(PreviewDone::new)
+            paint_preview_in(&src, canvas, selection.as_deref(), selection_bounds, &params, vis, k, &picture, &ctl).map(PreviewDone::new)
         })
     }
 
@@ -373,7 +403,22 @@ fn render(src: &Surface, params: &Value) -> Surface {
 /// (same bounds, same canvas-edge handling, textures and noise seeded by document position), so
 /// the pixels equal the same crop of the applied result; then `k`×`k` blocks are averaged.
 /// `None` when cancelled.
+#[cfg(test)]
 fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
+    preview_pixels_in(src, canvas, None, true, params, vis, k, ctl)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preview_pixels_in(
+    src: &Surface,
+    canvas: Rect,
+    selection: Option<&Surface>,
+    selection_bounds: bool,
+    params: &Value,
+    vis: Rect,
+    k: u32,
+    ctl: &Interrupt,
+) -> Option<Surface> {
     let effects = photocraft_engine::gallery_cmds::effects_from_json(params).unwrap_or_default();
     let fp = FilterParams::FilterGallery { effects };
     let mut content = src.content_bounds();
@@ -381,8 +426,14 @@ fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32
     if photocraft_engine::channel_cmds::gray_target(params).is_some() {
         content = content.union(&canvas);
     }
-    let area = photocraft_algo::output_area(&fp, content, canvas, None).intersect(&vis);
-    let mut full = if area.is_empty() { src.clone() } else { photocraft_algo::apply_in_with(src, &fp, area, canvas, None, canvas.union(&content), ctl)? };
+    let sel_bounds = selection.map(Surface::content_bounds);
+    let bounds = if selection_bounds { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(canvas) } else { canvas };
+    let area = photocraft_algo::output_area(&fp, content, bounds, sel_bounds).intersect(&vis);
+    let mut full = if area.is_empty() {
+        src.clone()
+    } else {
+        photocraft_algo::with_canvas(canvas, || photocraft_algo::apply_in_with(src, &fp, area, bounds, selection, canvas.union(&content), ctl))?
+    };
     if let Some(colors) = photocraft_engine::color_channels::explicit(params, src.format().mode.color_channels()).ok()? {
         photocraft_engine::color_channels::restrict_region(src, &mut full, colors, area).ok()?;
     }
@@ -558,6 +609,29 @@ fn open_on(
 ) -> Result<(), String> {
     let st = app.session.active().ok_or("no document")?;
     let canvas = st.doc.bounds();
+    let mask_or_channel = photocraft_engine::channel_cmds::gray_target(&photocraft_engine::channel_cmds::inject_target(
+        &app.session,
+        KEY,
+        app.with_mask_target(KEY, Value::Null),
+    ))
+    .is_some();
+    let renderable_smart = match st.doc.layer(layer).map(|l| &l.content) {
+        Some(LayerContent::Smart(sm)) if smart_filter.is_none() && !mask_or_channel && (target.is_null() || target == json!("pixels")) => {
+            photocraft_engine::smart_cmds::source_bytes(&st.doc.metadata, &sm.source).is_some().then_some(sm)
+        }
+        _ => None,
+    };
+    let (selection, selection_bounds) = if let Some(sm) = renderable_smart {
+        // Renderable smart-layer pixels run filters on canvas bounds and mix through the enabled
+        // filter mask when present, or the active selection when creating the first filter mask.
+        let mask = match &sm.filter_mask {
+            Some(m) => m.enabled.then(|| Arc::new(m.surface.clone())),
+            None => st.doc.selection.clone().map(Arc::new),
+        };
+        (mask, false)
+    } else {
+        (smart_filter.is_none().then(|| st.doc.selection.clone()).flatten().map(Arc::new), true)
+    };
     let document = st.doc.id;
     let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     let mut session = FilterGallerySession::new(GalleryFilter::ColoredPencil.key(), &PcCatalog);
@@ -566,7 +640,7 @@ fn open_on(
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision));
+    let source = Arc::new(PcGallerySource::new(src, canvas, selection, selection_bounds, target, colours, thumb_revision));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();

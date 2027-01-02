@@ -671,3 +671,26 @@ fn the_gallery_edits_an_alpha_channel_over_an_adjustment_layer() {
     assert_ne!(plane(&app), before);
     assert!(app.session.active().unwrap().doc.layers == layers, "the layers are untouched");
 }
+
+#[test]
+fn renderable_smart_layer_bas_relief_preview_with_selection_matches_commit() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 15, "width": 50, "height": 30})).unwrap();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "basRelief"})).unwrap();
+    let source = source_of(&app);
+    assert!(!source.selection_bounds);
+    let params = source.command_params(&effects_of(&app));
+    let preview =
+        preview_pixels_in(&source.src, source.canvas, source.selection.as_deref(), source.selection_bounds, &params, source.canvas, 1, &Interrupt::NONE)
+            .unwrap();
+
+    ui(&mut app, json!({"commit": true})).unwrap();
+    take(&mut app, &ctx);
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let rendered = layer.surface().unwrap();
+    assert_eq!(rendered.read_region(source.canvas), preview.read_region(source.canvas));
+}
