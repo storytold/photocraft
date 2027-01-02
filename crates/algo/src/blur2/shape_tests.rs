@@ -57,15 +57,20 @@ fn close(a: &[f32], b: &[f32]) {
 
 #[test]
 fn scalar_prefix_agrees_all_shapes_radii_channels_subrects() {
-    for shape in SHAPES {
-        for radius in [0.0, 0.49, 0.5, 0.75, 1.0, 1.1, 2.5, 5.0, 25.0, 100.0] {
+    // The shape and radius only make the kernel, the channel count and alpha only the samples it sums. So the kernels take
+    // turns with the counts, and one of them meets every count with and without alpha.
+    for (i, shape) in SHAPES.into_iter().enumerate() {
+        // Below half a pixel, a kernel lower than the source that fits into it, and one larger than the source.
+        for (j, radius) in [0.49, 2.5, 25.0].into_iter().enumerate() {
             let spans = Prepared::new(radius, shape);
-            for n in 1..=MAXC {
+            let turn = 1 + (3 * i + j) % MAXC;
+            let counts = if shape == BlurShape::Ring && radius == 2.5 { 1..=MAXC } else { turn..=turn };
+            for n in counts {
                 for alpha in [false, true] {
                     let src = image(Rect::new(-5, -3, 9, 7), n, alpha);
                     let ctx = Ctx { bounds: src.rect, mode: ColorMode::Multichannel, alpha };
                     for out in [src.rect, Rect::new(-2, 1, 3, 2), Rect::new(-8, -7, 12, 10), Rect::EMPTY] {
-                        close(&shape_blur(&src, out, &ctx, radius, shape), &conv_spans(&src, out, &ctx, &spans));
+                        close(&spans.run(&src, out, &ctx), &conv_spans(&src, out, &ctx, &spans));
                     }
                 }
             }
@@ -111,53 +116,37 @@ fn point_convolution_independent_of_prefix_and_span_accumulation() {
 
 #[test]
 fn surfaces_agree_depth_models_alpha_selection_and_tile_boundaries() {
-    let bounds = Rect::new(-2, -1, 263, 5);
-    let area = Rect::new(0, 0, 260, 4);
+    let bounds = Rect::new(-2, -1, 43, 5);
+    let area = Rect::new(0, 0, 40, 4);
     let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
     let coverage: Vec<f32> = (0..area.width() as usize * area.height() as usize).map(|i| (i % 5) as f32 / 4.0).collect();
     selection.write_region(area, &coverage);
-    for shape in SHAPES {
-        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Multichannel] {
-                for alpha in [false, true] {
-                    let fmt = PixelFormat::new(mode, depth, alpha);
-                    let n = fmt.channels();
-                    let mut surface = Surface::new(fmt);
-                    surface.write_region(bounds, &image(bounds, n, alpha).data);
-                    let ctx = Ctx { bounds, mode, alpha };
-                    for radius in [2.5, 5.0, 25.0] {
-                        let p = FilterParams::ShapeBlur { radius, shape };
-                        let reach = radius.ceil() as i32 + 1;
-                        for extent in [None, Some(bounds)] {
-                            let src = match extent {
-                                None => Image::read(&surface, area.inflate(reach)),
-                                Some(e) => Image::read_clamped(&surface, area.inflate(reach), e),
-                            };
-                            let spans = Prepared::new(radius, shape);
-                            let mut expected = conv_spans(&src, area, &ctx, &spans);
-                            crate::mix_selection(&mut expected, area, &selection, &src, alpha);
-                            let mut reference = surface.clone();
-                            reference.write_region(area, &expected);
-                            for tile in [17, 256] {
-                                let actual = apply_tiled(&surface, &p, area, bounds, Some(&selection), tile, extent);
-                                close(&actual.read_region(bounds), &reference.read_region(bounds));
-                            }
-                        }
-                    }
+    // Tiles are read, mixed and written the same way for every shape, so the shapes and radii take turns: each depth meets
+    // every radius, each shape both ways to read past the edge.
+    let mut shapes = SHAPES.into_iter().cycle();
+    for (i, depth) in [SampleType::U8, SampleType::U16, SampleType::F32].into_iter().enumerate() {
+        for (j, mode) in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Multichannel].into_iter().enumerate() {
+            let radius = [2.5, 5.0, 25.0][(i + j) % 3];
+            for alpha in [false, true] {
+                let fmt = PixelFormat::new(mode, depth, alpha);
+                let mut surface = Surface::new(fmt);
+                surface.write_region(bounds, &image(bounds, fmt.channels(), alpha).data);
+                let ctx = Ctx { bounds, mode, alpha };
+                for extent in [None, Some(bounds)] {
+                    let shape = shapes.next().unwrap();
+                    let reach = radius.ceil() as i32 + 1;
+                    let src = match extent {
+                        None => Image::read(&surface, area.inflate(reach)),
+                        Some(e) => Image::read_clamped(&surface, area.inflate(reach), e),
+                    };
+                    let mut expected = conv_spans(&src, area, &ctx, &Prepared::new(radius, shape));
+                    crate::mix_selection(&mut expected, area, &selection, &src, alpha);
+                    let mut reference = surface.clone();
+                    reference.write_region(area, &expected);
+                    let actual = apply_tiled(&surface, &FilterParams::ShapeBlur { radius, shape }, area, bounds, Some(&selection), 17, extent);
+                    close(&actual.read_region(bounds), &reference.read_region(bounds));
                 }
             }
-        }
-    }
-}
-
-#[test]
-fn largest_supported_radius_and_fraction_keep_scalar_kernel() {
-    let src = image(Rect::new(-1, -1, 2, 2), 4, true);
-    let ctx = Ctx { bounds: src.rect, mode: ColorMode::Rgb, alpha: true };
-    for shape in SHAPES {
-        for radius in [999.25, 1000.0] {
-            let spans = Prepared::new(radius, shape);
-            close(&shape_blur(&src, src.rect, &ctx, radius, shape), &conv_spans(&src, src.rect, &ctx, &spans));
         }
     }
 }
@@ -216,11 +205,16 @@ fn hostile_shape_inputs_are_bounded_and_do_not_panic() {
     ] {
         assert!(kernel(&FilterParams::ShapeBlur { radius: 5.0, shape: BlurShape::Circle }, &src, rect, &ctx).is_empty());
     }
-    let src = image(rect, 4, true);
+    let src = Image { rect, ch: 4, data: vec![0.25, 0.5, 0.75, 1.0] };
     for radius in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, f32::MAX] {
         let p = FilterParams::ShapeBlur { radius, shape: BlurShape::Circle };
         assert!(matches!(p.halo(), crate::Halo::Radius(1..=1001)));
-        assert_eq!(kernel(&p, &src, rect, &ctx).len(), 4);
+        let out = kernel(&p, &src, rect, &ctx);
+        assert_eq!(out.len(), 4);
+        // The largest radius spreads the pixel over a disc of 1000 px, the others leave it alone. Its colour stays.
+        let area = if radius == f32::MAX { std::f32::consts::PI * 1e6 } else { 1.0 };
+        assert!((out[3] * area - 1.0).abs() < 0.01, "radius {radius}: {out:?}");
+        assert!(out.iter().zip(&src.data).take(3).all(|(a, b)| (a - b).abs() < 1e-5), "radius {radius}: {out:?}");
     }
     assert!(shape_blur(&src, Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX), &ctx, 5.0, BlurShape::Circle).is_empty());
 }

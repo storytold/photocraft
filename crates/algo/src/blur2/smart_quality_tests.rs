@@ -8,14 +8,15 @@ fn low_row(radius: f32, level: impl Fn(i32) -> u8) -> Vec<i32> {
     middle_row(radius, 25.0, BlurQuality::Low, |x, _| level(x))
 }
 
-const OUTPUT: Rect = Rect::new(0, 0, 200, 40);
+/// The one row the tests look at.
+const OUTPUT: Rect = Rect::new(0, 20, 200, 21);
 
-/// Row 20 of the output, with room for the pattern to continue past its edges.
+/// The output for a pattern with room to continue past its edges.
 fn middle_row(radius: f32, threshold: f32, quality: BlurQuality, level: impl Fn(i32, i32) -> u8) -> Vec<i32> {
     row_of(OUTPUT.inflate(radius.ceil() as i32), radius, threshold, quality, level)
 }
 
-/// Row 20 of the output for an image covering `area`, whose edge pixels repeat beyond it.
+/// The output for an image covering `area`, whose edge pixels repeat beyond it.
 fn row_of(area: Rect, radius: f32, threshold: f32, quality: BlurQuality, level: impl Fn(i32, i32) -> u8) -> Vec<i32> {
     let mut image = Surface::new(PixelFormat::RGBA8);
     let pixels: Vec<u8> = (0..area.width() * area.height())
