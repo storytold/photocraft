@@ -613,6 +613,8 @@ impl Session {
                 self.link_out_of_date.retain(|(d, _)| *d != id.0);
             }
             self.link_scan = None;
+            // A saved copy opened later can have the same ID: it keeps the pixels its file came with.
+            self.stale_type_layers.retain(|l| l.doc != id);
             self.smart_origins.retain(|(doc, _, _, _)| *doc != id);
             // A file keeps the id of its document, so it would open locked again (#30832).
             if self.file_menu.slices_locked.contains(&id) {
