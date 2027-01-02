@@ -206,3 +206,42 @@ fn a_locked_layer_greys_the_entries_for_an_align_to_the_canvas_too() {
         assert!(s.is_enabled_with(entry, &canvas), "{entry}: Lock Image Pixels does not block");
     }
 }
+
+/// #26995: Move tool drags move an Indexed Color or Bitmap Background (#20119), but Align to a selection still
+/// refuses its position lock instead of shifting the Background and leaving a white strip.
+#[test]
+fn align_to_selection_refuses_indexed_and_bitmap_background() {
+    for (label, modes) in [
+        ("Indexed", vec![("image.mode.indexedColor", json!({}))]),
+        ("Bitmap", vec![("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({"method": "threshold"}))]),
+    ] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 80, "height": 60})).unwrap();
+        s.edit("black", |doc, _| {
+            let bounds = doc.bounds();
+            let photocraft_doc::LayerContent::Raster(surf) = &mut doc.background_mut().unwrap().content else {
+                panic!("the Background is a pixel layer");
+            };
+            let mut black = vec![0.0; surf.channels()];
+            if surf.format().alpha {
+                *black.last_mut().unwrap() = 1.0;
+            }
+            surf.fill_rect(bounds, &black);
+            Ok(())
+        })
+        .unwrap();
+        for (cmd, params) in modes {
+            s.execute(cmd, params).unwrap();
+        }
+        s.execute("select.rect", json!({"x": 20, "y": 15, "width": 30, "height": 20})).unwrap();
+        let before = doc(&s).clone();
+        let states_before = states(&s);
+        for entry in ENTRIES {
+            assert!(s.is_enabled(entry), "{label}, {entry}: keeps the menu entry enabled");
+            let error = s.execute(entry, json!({})).expect_err(&format!("{label}, {entry}: refused as position-locked"));
+            assert!(error.to_string().contains("position-locked"), "{label}, {entry}: {error}");
+            assert!(*doc(&s) == before, "{label}, {entry}: Background unchanged, no white strip");
+            assert_eq!(states(&s), states_before, "{label}, {entry}: no History state");
+        }
+    }
+}

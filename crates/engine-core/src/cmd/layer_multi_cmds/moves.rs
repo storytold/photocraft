@@ -103,7 +103,9 @@ pub fn move_locks(doc: &Document, id: LayerId) -> Locks {
 /// vector content (shapes, linked vector masks) all move together. `before` is `doc` as it was
 /// before any of the moves (the edit's starting document), read when type and shapes re-render.
 pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)]) -> Result<()> {
-    move_layers_wrapped(doc, before, moves, None)?;
+    // Only the Move tool (`layer.translate` via `move_layers_wrapped`) moves an Indexed, Bitmap or Multichannel
+    // Background past its position lock (#20119, #26995).
+    move_layers_in(doc, before, moves, None, false)?;
     let ids: Vec<_> = moves.iter().filter(|(_, dx, dy)| (*dx, *dy) != (0, 0)).map(|(id, _, _)| *id).collect();
     refresh_moved_mockups(doc, &ids, false)
 }
@@ -111,22 +113,34 @@ pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(Layer
 /// [`move_layers`] of one layer, for an edit that moves it as part of its step: a loose layer moved past the canvas grows
 /// it, as `layer.translate` does. Returns the canvas's shift for [`crate::artboard_cmds::follow_shift`].
 pub(crate) fn move_layer_fitting(doc: &mut Document, before: &Document, id: LayerId, dx: i32, dy: i32) -> Result<(i32, i32)> {
-    move_layers_wrapped(doc, before, &[(id, dx, dy)], None)?;
+    move_layers_in(doc, before, &[(id, dx, dy)], None, false)?;
     let shift = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &[id]);
     refresh_moved_mockups(doc, &[id], doc.bounds() != before.bounds() || shift != (0, 0))?;
     Ok(shift)
 }
 
-/// [`move_layers`]. `wrap` is the canvas when View › Pattern Preview is on: raster pixels and
-/// linked masks on those layers that leave it come back on the opposite edge. `dx`/`dy` stay raw.
+/// [`move_layers`] for Move-tool moves, letting Indexed, Bitmap and Multichannel Backgrounds move freely. `wrap` is
+/// the canvas when View › Pattern Preview is on: raster pixels and linked masks on those layers that leave it come
+/// back on the opposite edge. `dx`/`dy` stay raw.
 pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)], wrap: Option<photocraft_geom::Rect>) -> Result<()> {
+    move_layers_in(doc, before, moves, wrap, true)
+}
+
+fn move_layers_in(
+    doc: &mut Document,
+    before: &Document,
+    moves: &[(LayerId, i32, i32)],
+    wrap: Option<photocraft_geom::Rect>,
+    allow_free_background: bool,
+) -> Result<()> {
     for &(id, dx, dy) in moves {
         if dx == 0 && dy == 0 {
             continue;
         }
-        let locked = position_locked(doc, id);
-        let free_background = background_moves_freely(doc, id);
-        let inks = moves_inks(doc, id);
+        let free_background = allow_free_background && background_moves_freely(doc, id);
+        let locks = move_locks(doc, id);
+        let locked = locks.all || locks.position && !free_background;
+        let inks = free_background && moves_inks(doc, id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locked {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
