@@ -2326,3 +2326,58 @@ fn render_filters_made_in_photocraft_are_written() {
     assert!(item_for_filter(&sf("filter.render.lensFlare", json!({"lens": "fisheye"}))).unwrap_err().contains("fisheye"));
     assert!(item_for_filter(&sf("filter.render.clouds", json!({"foreground": "red"}))).is_err());
 }
+
+#[test]
+fn clear_sold_warp_clears_unreadable_and_quilt_warps_preserving_metadata() {
+    use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
+
+    let spec = |warp| PlacedSpec {
+        idnt: "test-uuid",
+        placed: "test-placed",
+        transform: Affine::IDENTITY,
+        perspective: None,
+        size: (80.0, 40.0),
+        dpi: 72.0,
+        warp,
+        filter_fx: None,
+    };
+    let clean = sold_bytes(None, &spec(None), &mut Vec::new());
+    assert!(clear_sold_warp(&clean).is_none(), "a block with warpNone needs no rewrite");
+
+    // Unreadable warp style (`warpZzz`) with custom `PgNm` metadata.
+    let arc = Warp::preset(WarpStyle::Arc, 35.0, [0.0, 0.0, 80.0, 40.0]);
+    let mut with_arc = sold_bytes(None, &spec(Some(&arc)), &mut Vec::new());
+    let mut parsed = parse_sold(&with_arc).unwrap();
+    set(&mut parsed.descriptor, "PgNm", Value::Integer(4));
+    with_arc = sold_bytes(Some(&parsed.descriptor), &spec(Some(&arc)), &mut Vec::new());
+    let mut unreadable = with_arc;
+    let pos = unreadable.windows(7).position(|w| w == b"warpArc").expect("warpArc present");
+    unreadable[pos..pos + 7].copy_from_slice(b"warpZzz");
+    assert!(crate::blocks::placed_warp_unreadable(b"SoLd", &unreadable));
+
+    let cleared = clear_sold_warp(&unreadable).expect("unreadable warp is cleared");
+    assert!(!crate::blocks::placed_warp_unreadable(b"SoLd", &cleared));
+    assert_eq!(crate::blocks::parse_placed_warp(b"SoLd", &cleared), None);
+    let after = parse_sold(&cleared).expect("cleared block parses");
+    assert_eq!(after.descriptor.get("PgNm"), Some(&Value::Integer(4)));
+    assert_eq!(stored_size(&after.descriptor), Some((80.0, 40.0)));
+    assert!(clear_sold_warp(&cleared).is_none(), "clearing is idempotent");
+
+    // Split (`quiltWarp`) warp is dropped too.
+    let split = Warp::custom(BezierMesh::identity([0.0, 0.0, 80.0, 40.0], 2, 2), [0.0, 0.0, 80.0, 40.0]);
+    let with_quilt = sold_bytes(None, &spec(Some(&split)), &mut Vec::new());
+    assert!(get_desc(&parse_sold(&with_quilt).unwrap().descriptor, "quiltWarp").is_some());
+    let cleared_quilt = clear_sold_warp(&with_quilt).expect("quiltWarp is cleared");
+    let after_quilt = parse_sold(&cleared_quilt).unwrap();
+    assert!(get_desc(&after_quilt.descriptor, "quiltWarp").is_none());
+    assert!(!crate::blocks::placed_warp_unreadable(b"SoLd", &cleared_quilt));
+    assert!(clear_sold_warp(&cleared_quilt).is_none());
+
+    // Any 8-byte header that `placed_warp_unreadable` reads is also clearable (no header drift).
+    let mut alt_header = unreadable;
+    alt_header[..4].copy_from_slice(b"soLE");
+    assert!(crate::blocks::placed_warp_unreadable(b"SoLd", &alt_header));
+    let cleared_alt = clear_sold_warp(&alt_header).expect("non-soLD header flagged unreadable is cleared");
+    assert_eq!(&cleared_alt[..4], b"soLE");
+    assert!(!crate::blocks::placed_warp_unreadable(b"SoLd", &cleared_alt));
+}

@@ -707,6 +707,7 @@ impl Loader<'_> {
                 smart_filters: smart_filters.clone(),
                 cache: self.opt_surface(cache)?,
                 psd_raw: self.opt_blob(psd_raw)?,
+                psd_warp_cleared: false,
                 filters_enabled: *filters_enabled,
                 filter_mask: match filter_mask {
                     Some(mm) => Some(LayerMask {

@@ -874,14 +874,14 @@ impl Ex<'_> {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));
                 }
                 let parsed = sm.psd_raw.as_deref().and_then(|d| crate::smart_map::parse_sold(d));
-                if sm.psd_raw.is_some() && parsed.is_none() && !self.plld_edited(sm) {
+                if sm.psd_raw.is_some() && parsed.is_none() && !sm.psd_warp_cleared && !self.plld_edited(sm) {
                     // Placed-layer data that isn't `SoLd` (a CS2 `PlLd` record, or one we can't
                     // read) and still says what the layer is: kept verbatim.
                     self.smart.prune_ok = false;
                     set_principal(&mut raw, smart_keys(sm.psd_raw.as_deref().map(Vec::as_slice)), sm.psd_raw.as_ref());
                 } else {
-                    // An edited CS2 `PlLd`-only layer is written like any other smart object
-                    // (`SoLd` and a regenerated `PlLd`), with its current placement (#2465).
+                    // An edited CS2 `PlLd`-only layer or a cleared alternate-header placed record
+                    // is written like any other smart object (`SoLd` and a regenerated `PlLd`) (#2465, #34373).
                     self.smart_blocks(l, sm, parsed, &mut raw);
                 }
             }
@@ -1193,7 +1193,8 @@ impl Ex<'_> {
     /// Whether an imported placed layer still says what the smart object is: transform, warp,
     /// filter stack and filter mask as stored.
     fn placed_unchanged(&self, t: &crate::smart_map::Placed, data: &[u8], sm: &photocraft_doc::SmartObject, stack: &crate::smart_map::FilterStack) -> bool {
-        if t.transform != sm.transform
+        if sm.psd_warp_cleared
+            || t.transform != sm.transform
             || blocks::parse_smart_perspective(b"SoLd", data) != sm.perspective
             || blocks::parse_placed_warp(b"SoLd", data) != sm.warp
             || t.stack.clone().unwrap_or_default() != *stack

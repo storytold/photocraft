@@ -599,6 +599,41 @@ pub(super) fn rebase_placed_blocks(blocks: &mut [([u8; 4], Arc<Vec<u8>>)], old_r
     }
 }
 
+/// Clears an unreadable stored PSD warp (`warp` → `warpNone`, dropping `quiltWarp`) on `layer`'s
+/// smart object record (`psd_raw`) and retained `SoLd`/`SoLE` blocks while keeping all other
+/// placed-layer metadata (`PgNm`, `totalPages`, `Crop`, linked-file ids, `Sz  `). Readable stored
+/// warps are left intact so PSD export (`placed_unchanged`) still sees that the warp was removed
+/// and regenerates `SoLd`, `PlLd`, and `FEid` (#34373).
+pub(crate) fn clear_record_warp(layer: &mut Layer) {
+    let clear_unreadable =
+        |raw: &[u8]| photocraft_io::blocks::placed_warp_unreadable(b"SoLd", raw).then(|| photocraft_io::smart_map::clear_sold_warp(raw)).flatten();
+    let mut old_raw = None;
+    let mut new_raw = None;
+    let mut cleared_any = false;
+    if let LayerContent::Smart(sm) = &mut layer.content {
+        old_raw = sm.psd_raw.clone();
+        if let Some(cleared) = sm.psd_raw.as_ref().and_then(|raw| clear_unreadable(raw)) {
+            let arc = Arc::new(cleared);
+            sm.psd_raw = Some(arc.clone());
+            new_raw = Some(arc);
+            cleared_any = true;
+        }
+    }
+    for (_, data) in layer.psd_blocks.iter_mut().filter(|(key, _)| matches!(key, b"SoLd" | b"SoLE")) {
+        if let (Some(old), Some(new)) = (old_raw.as_ref(), new_raw.as_ref())
+            && Arc::ptr_eq(data, old)
+        {
+            *data = new.clone();
+        } else if let Some(cleared) = clear_unreadable(data) {
+            *data = Arc::new(cleared);
+            cleared_any = true;
+        }
+    }
+    if cleared_any && let LayerContent::Smart(sm) = &mut layer.content {
+        sm.psd_warp_cleared = true;
+    }
+}
+
 /// [`rebase_placed_blocks`] after a redraw that may have rebased `old_raw`, the record before it.
 pub(super) fn follow_rebased_record(blocks: &mut [([u8; 4], Arc<Vec<u8>>)], old_raw: Option<&Arc<Vec<u8>>>, sm: &SmartObject) {
     let (Some(old), Some(new)) = (old_raw, sm.psd_raw.as_ref()) else { return };
