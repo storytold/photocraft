@@ -458,6 +458,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
     PANELS.iter().any(|panel| (panel.run)(app, ctx, command))
 }
 
+/// Why the panel menu command `id` does nothing now because the feature is not supported yet (the reason the menu
+/// shows on its greyed entry), for the callers that reach a command without the menu's state: the control channel. `None` for any other command.
+pub(crate) fn unsupported_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    super::properties::unsupported_refusal(app, id)
+}
+
 /// The groups of saved layouts written before the workspace (`panels.<group>`, `dockTabs.<group>`,
 /// `dock.collapsed`): each old group key with its panels in the fixed legacy order the `dockTabs` indices count in (the built-in
 /// workspaces may list a group's tabs differently: Brush Settings comes first there). Color, Properties, Character and

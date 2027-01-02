@@ -45,7 +45,8 @@ mod posterize_layer_properties_flyout_tests;
 mod threshold_layer_properties_flyout_tests;
 
 /// The Properties panel menu's own rows, before the dock's: the mask entries while a targeted mask shows, else the
-/// entries of a Levels (#25709), Vibrance (#19661), Color Balance (#25611), Photo Filter (#25851), Posterize (#25890) or Threshold (#26663) layer.
+/// entries of a Levels (#25709), Vibrance (#19661), Color Balance (#25611), Photo Filter (#25851), Posterize (#25890),
+/// Threshold (#26663) or Channel Mixer (#25596) layer.
 pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let rows = masks_flyout::panel_rows(app);
     if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
@@ -68,6 +69,13 @@ pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: 
     masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
 }
 
+/// Why a fired entry of the menu does nothing because it is not supported yet; `None` for any other command.
+pub(super) fn unsupported_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    adjustments::unsupported_refusal(app, id)
+}
+
+#[cfg(test)]
+mod channel_mixer_layer_flyout_tests;
 #[cfg(test)]
 mod combine_shapes_tests;
 #[cfg(test)]
