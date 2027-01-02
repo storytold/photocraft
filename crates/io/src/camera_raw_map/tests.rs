@@ -393,6 +393,29 @@ fn fractional_slider_levels_round_instead_of_dropping_the_filter() {
 }
 
 #[test]
+fn fractional_curve_splits_reopen_as_editable_camera_raw() {
+    // #9507: the editable PSD reader requires three distinct integer percentages.
+    for (input, expected) in [
+        ([24.6, 25.3, 75.0], [24.0, 25.0, 75.0]),
+        ([25.0, 49.9, 50.4], [25.0, 50.0, 51.0]),
+        ([0.0, 0.1, 0.2], [0.0, 1.0, 2.0]),
+        ([99.8, 99.9, 100.0], [98.0, 99.0, 100.0]),
+    ] {
+        let mut filter = filter_from_item(&source_item());
+        filter.params["curveSplits"] = json!(input);
+        let item = item_for_filter(&filter).unwrap();
+        let mut back = filter_from_item(&Descriptor::from_bytes(&item.to_bytes()).unwrap());
+        assert_eq!(back.command, COMMAND, "{input:?}");
+        assert_eq!(back.params["curveSplits"], json!(expected));
+        assert_eq!(back.params["curveDarks"], -21.0);
+        back.params["contrast"] = json!(18);
+        let edited = filter_from_item(&item_for_filter(&back).unwrap());
+        assert_eq!(edited.params["curveSplits"], json!(expected));
+        assert_eq!(edited.params["contrast"], 18.0);
+    }
+}
+
+#[test]
 fn unsupported_or_malformed_exports_report_errors() {
     for params in [
         J::Null,
