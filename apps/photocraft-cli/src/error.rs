@@ -19,6 +19,9 @@ pub(crate) enum CliError {
     Actions(#[from] ActionsError),
     #[error("{}: {source}", path.display())]
     ReadDir { path: PathBuf, source: std::io::Error },
+    /// A `--commands` file starts a `run` that has no <FILE> or --new with something other than a merge.
+    #[error(transparent)]
+    RunSource(#[from] crate::args::RunSourceRequired),
     #[error("--params must follow a --cmd")]
     ParamsBeforeCmd,
     /// A `--cmd` value that carries its parameters (#8673); both parts are shortened already.

@@ -495,6 +495,114 @@ fn run_continues_after_successful_action_and_exports() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// Steps from a file run where `--commands` stands among the `--cmd` flags, even past the
+/// 32,767-character command line Windows allows (#23840).
+#[test]
+fn run_reads_steps_from_a_commands_file() {
+    let d = tmp("run-commands-file");
+    let points: Vec<Value> = (0..4000).map(|i| json!([2 + i % 30, 2 + (i / 30) % 20, 1])).collect();
+    let steps = json!([
+        {"command": "layer.new.layer", "params": {"name": "Ink"}},
+        {"command": "paint.stroke", "params": {"points": points, "size": 3, "color": "#3366cc"}},
+        ["layer.new.layer", {"name": "Notes"}],
+    ])
+    .to_string();
+    assert!(steps.len() > 32_767, "{} characters", steps.len());
+    let file = d.join("steps.json");
+    std::fs::write(&file, &steps).unwrap();
+    let native = d.join("r.pcraft");
+    let out = ok(bin()
+        .args(["run", "--new", r#"{"width":40,"height":30}"#, "--cmd", "layer.new.layer", "--params", r#"{"name":"First"}"#, "--commands"])
+        .arg(&file)
+        .args(["--cmd", "document.inspect", "--out"])
+        .arg(&native))
+    .stdout;
+    let commands: Vec<String> = out.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["command"].as_str().unwrap_or_default().to_string()).collect();
+    assert_eq!(commands, ["layer.new.layer", "layer.new.layer", "paint.stroke", "layer.new.layer", "document.inspect"]);
+    let v: Value = serde_json::from_str(&ok(bin().arg("info").arg(&native)).stdout).unwrap();
+    let names: Vec<&str> = v["layers"].as_array().unwrap().iter().filter_map(|l| l["name"].as_str()).collect();
+    assert_eq!(names, ["Notes", "Ink", "First", "Background"]);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// `--commands -` reads JSON Lines from standard input, with a byte order mark, CRLF line ends
+/// and blank lines (#23840).
+#[test]
+fn run_reads_json_lines_commands_from_standard_input() {
+    let mut child = bin()
+        .args(["run", "--new", r#"{"width":8,"height":8}"#, "--commands", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(
+            "\u{feff}{\"command\":\"layer.new.layer\",\"params\":{\"name\":\"A\"}}\r\n\r\n\"layer.new.layer\"\r\n{\"id\":\"document.inspect\"}\r\n".as_bytes(),
+        )
+        .unwrap();
+    drop(stdin);
+    let o = child.wait_with_output().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success(), "{stderr}");
+    let lines: Vec<Value> = stdout.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 3, "{stdout}");
+    assert_eq!(lines[2]["command"], "document.inspect");
+    assert_eq!(lines[2]["result"]["layers"].as_array().map(Vec::len), Some(3), "{}", lines[2]);
+}
+
+/// A `--commands` file that can't be read or doesn't parse stops the run before any command, and
+/// says which entry or line (#23840).
+#[test]
+fn run_refuses_a_bad_commands_file_before_running_anything() {
+    let d = tmp("run-commands-bad");
+    let out = d.join("never.png");
+    for (name, text, expected) in [
+        ("lines.jsonl", "\"layer.new.layer\"\n{\"command\": 3}\n", "line 2"),
+        ("broken.jsonl", "\"layer.new.layer\"\n\n{\"command\"\n", "line 3"),
+        ("array.json", r#"["layer.new.layer", 7]"#, "entry 2"),
+        ("binary.json", "\"layer.new.layer\"\n\u{0}\u{ff}", "line 2"),
+        // A pretty-printed array names the line the syntax error is on, not the first line.
+        ("pretty.json", "[\n  \"layer.new.layer\"\n  \"layer.new.layer\"\n]\n", "line 3"),
+        ("truncated.json", "[\n  \"layer.new.layer\",\n  \"layer.new.layer\"\n", "line 4"),
+        // A file with no steps is a failed generator, not a successful empty run.
+        ("empty.json", "", "holds no steps"),
+        ("blank.jsonl", "\n  \n", "holds no steps"),
+        ("none.json", "[]", "holds no steps"),
+    ] {
+        let file = d.join(name);
+        std::fs::write(&file, text).unwrap();
+        let o = bin().args(["run", "--new", r#"{"width":8,"height":8}"#, "--commands"]).arg(&file).arg("--out").arg(&out).output().unwrap();
+        assert_eq!(o.status.code(), Some(1), "{name}");
+        assert!(o.stdout.is_empty(), "{name}: no command ran");
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(e.contains("--commands") && e.contains(name) && e.contains(expected), "{name}: {e}");
+        assert!(!out.exists(), "{name}");
+    }
+    // Bytes that aren't UTF-8 (0xFF never occurs in UTF-8).
+    let file = d.join("raw.bin");
+    std::fs::write(&file, b"\"layer.new.layer\"\n\xff\xfe").unwrap();
+    let o = bin().args(["run", "--new", r#"{"width":8,"height":8}"#, "--commands"]).arg(&file).arg("--out").arg(&out).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("raw.bin") && e.contains("not UTF-8 text"), "{e}");
+    assert!(!out.exists());
+    let o = bin().args(["run", "--new", "{}", "--commands"]).arg(d.join("missing.json")).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("missing.json"));
+    // The commands are read before the input opens: a missing input doesn't hide a bad commands file.
+    let o = bin().args(["run"]).arg(d.join("no-such-input.png")).arg("--commands").arg(d.join("missing.json")).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("missing.json"), "{e}");
+    // `--params` belongs to a `--cmd`, never to the last step of a file: a usage error.
+    let o = bin().args(["run", "--new", "{}", "--commands", "steps.json", "--params", "{}"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--params must follow a --cmd"));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn run_can_use_photo_automation_paths_without_an_initial_document() {
     use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
@@ -2874,4 +2982,37 @@ fn perf_report_writes_a_file_that_names_nobody() {
     assert!(rows.iter().all(|row| row.get("error").is_none()), "{text}");
     assert!(report["environment"]["machine"]["threads"].as_u64() >= Some(1));
     assert!(!text.contains("SecretPerson"));
+}
+
+/// `--control` reads its own script, so a `--commands` file would be ignored: refused (#23845).
+#[test]
+fn run_control_refuses_a_commands_file() {
+    let output = bin().args(["run", "--control", "7878", "script.jsonl", "--commands", "steps.json"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("cannot be used with") && stderr.contains("--commands"), "{stderr}");
+}
+
+/// A commands file can start with Photomerge or Merge to HDR Pro when there is no <FILE> or --new,
+/// as `--cmd` can. Any other first step still needs one, and nothing is written (#23845).
+#[test]
+fn run_starts_a_commands_file_with_a_merge_and_no_input() {
+    let dir = tmp("commands-merge");
+    let photo = dir.join("photo.png");
+    write_png(&photo, 16, 16, 1);
+    let steps = dir.join("steps.json");
+    let out = dir.join("hdr.png");
+    let merge = json!({"paths": [&photo, &photo], "exposures": [0, 1], "align": false, "mode": "8"});
+    std::fs::write(&steps, json!([{"command": "file.automate.mergeToHdrPro", "params": merge}]).to_string()).unwrap();
+    ok(bin().arg("run").arg("--commands").arg(&steps).arg("--out").arg(&out));
+    assert!(out.is_file());
+
+    std::fs::remove_file(&out).unwrap();
+    std::fs::write(&steps, r#"["layer.new.layer"]"#).unwrap();
+    let output = bin().arg("run").arg("--commands").arg(&steps).arg("--out").arg(&out).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("give <FILE> or --new"), "{stderr}");
+    assert!(output.stdout.is_empty() && !out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

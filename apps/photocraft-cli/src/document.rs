@@ -10,7 +10,7 @@ use photocraft_io::ExportOptions;
 
 use crate::{
     CliError, Result,
-    args::{ConvertArgs, InfoArgs, RunArgs, Step, is_photo_merge},
+    args::{ConvertArgs, InfoArgs, RunArgs, RunSourceRequired, Step, is_photo_merge},
     output::{JsonStyle, print_json, warn_all, warn_dedup},
 };
 
@@ -95,7 +95,7 @@ pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
     print_json(out, &doc, if a.compact { JsonStyle::Compact } else { JsonStyle::Pretty })
 }
 
-/// `(id, params)` pairs from repeated `--cmd`/`--params` flags.
+/// `(id, params)` pairs from repeated `--cmd`/`--params` flags and the `--commands` file, in order.
 fn command_list(a: &RunArgs) -> Result<Vec<(String, Value)>> {
     let mut cmds: Vec<(String, Value)> = Vec::new();
     for step in &a.steps {
@@ -105,6 +105,7 @@ fn command_list(a: &RunArgs) -> Result<Vec<(String, Value)>> {
                 None => cmds.push((id.clone(), json!({}))),
             },
             Step::Params(p) => cmds.last_mut().ok_or(CliError::ParamsBeforeCmd)?.1 = p.clone(),
+            Step::Commands(file) => cmds.extend(crate::actions::read_commands(file)?),
         }
     }
     Ok(cmds)
@@ -159,7 +160,14 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     // Opening, running commands and exporting can all notice the same missing font:
     // one `run` invocation reports each warning line at most once.
     let mut reported_fonts = std::collections::HashSet::<String>::new();
-    // The parser permits neither source only when the first command loads its own images.
+    // The commands are read first: a missing or malformed --commands file is reported before the
+    // input is opened (or `file.new` runs), and an input that won't open doesn't hide it.
+    let cmds = command_list(a)?;
+    // The parser permits neither source only when the first command loads its own images; a
+    // --commands file that starts the list is held to that here, now that it has been read.
+    if a.new.is_none() && a.file.is_none() && !cmds.first().is_some_and(|(id, _)| is_photo_merge(id)) {
+        return Err(RunSourceRequired.into());
+    }
     if let Some(new) = &a.new {
         h.command_run("file.new", new.clone()).map_err(CliError::New)?;
     } else if let Some(file) = &a.file {
@@ -172,7 +180,6 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
         warn_all(err, &ws);
         reported_fonts.extend(ws);
     }
-    let cmds = command_list(a)?;
     for (id, mut params) in cmds {
         if let Some(output) = a.out.as_deref()
             && !a.in_place

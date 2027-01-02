@@ -342,6 +342,7 @@ cargo run -p photocraft-cli -- info out.psd --detail                    # also t
 cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name":"Ink"}' \
                                           --cmd filter.blur.gaussianBlur --params '{"radius":3}' --out out.psd
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
+cargo run -p photocraft-cli -- run in.psd --commands steps.json --out out.psd   # steps from a file (- reads standard input)
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
 cargo run -p photocraft-cli -- commands                                  # command groups and their most used ids
 cargo run -p photocraft-cli -- commands shape                            # the ids of one group
@@ -349,6 +350,8 @@ cargo run -p photocraft-cli -- commands type.create type.info            # param
 cargo run -p photocraft-cli -- commands --filter blur                    # search ids, labels and keywords
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
+
+`run --commands FILE` reads the steps from a file, or from standard input with `-`, so a long run isn't bound by the command-line length (Windows stops at 32,767 characters). The file is a JSON array of steps or JSON Lines, one step per line; each step is `{"command": ID, "params": {…}}`, `[ID, params]` or a bare ID, as `batch --actions` reads them, except that a file whose only line is `[ID, params]` is that one step (to run a bare ID and then a step object, put them on separate lines or in a multi-line array). The steps run where `--commands` stands among the `--cmd` flags, and an error names the entry or line, and a file with no steps is an error. The file may hold up to 64 MiB and 100,000 steps. With no `<FILE>` or `--new`, its first step must be Photomerge or Merge to HDR Pro, as for `--cmd`. `--control` reads its own script and refuses `--commands`.
 
 `commands` alone prints a short overview; `--all` lists every command with its label and menu. `commands <ID> --json` returns one registry entry as an object. `commands --json`, and `--json` with a group or several IDs, return an array. `--filter` searches all commands, with or without `--json`, and cannot be combined with IDs or groups.
 
