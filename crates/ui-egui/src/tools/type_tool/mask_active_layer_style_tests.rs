@@ -12,7 +12,7 @@ use photocraft_doc::LayerId;
 use serde_json::json;
 
 use super::super::commit;
-use super::super::mask_replace_selection_tests::{click, new_app, selection};
+use super::super::mask_replace_selection_tests::{bounds, click, new_app, selection};
 use super::super::{current_text, text_layer};
 use crate::PhotocraftApp;
 use crate::canvas::testing::{ToolEvent, tool_event};
@@ -98,7 +98,9 @@ fn a_mask_click_takes_the_active_layers_font_style_and_size_and_changes_nothing(
     assert_eq!(style(&app, id), before_style, "nor its font, style or size");
     assert_eq!(active_layer(&app), Some(id), "and it is the active layer again after the commit");
     assert_eq!(layers(&app), count, "no layer is left behind");
-    assert!(selection(&app).is_some(), "the selection is what the commit made");
+    // Taller than the tool's 48 pt could make it, and not the 100 px rectangle the document started with.
+    let selected = bounds(&selection(&app)).expect("a selection");
+    assert!(selected.height() > TOOL.2 as u32 && selected.height() < 100, "the 80 pt outline: {selected:?}");
     let o = &app.ui.tool_options;
     assert_eq!((o.type_font.as_str(), o.type_style.as_str(), o.type_size), TOOL, "the tool options are untouched");
 }
@@ -106,7 +108,7 @@ fn a_mask_click_takes_the_active_layers_font_style_and_size_and_changes_nothing(
 #[test]
 fn a_mask_takes_what_the_options_bar_shows_for_the_layer_and_nothing_else() {
     let mut app = app();
-    // Not measured, so they stay behind: every character setting besides the bar's font, style and size.
+    // Not measured, so they stay behind: leading, tracking, baseline shift and underline.
     add_text(&mut app, json!({"size": 80, "leading": 100, "tracking": 200, "baselineShift": 5, "underline": true}));
     mask(&mut app, (60.0, 300.0), "M");
     let c = char_style(&app, LayerId(app.ui.text_edit.as_ref().unwrap().layer));
@@ -147,11 +149,6 @@ fn other_active_layers_the_vertical_mask_and_a_paragraph_drag_keep_the_tool_opti
     assert_eq!(mask_style(&app), named(TOOL), "a paragraph drag");
     commit(&mut app);
 
-    add_text(&mut app, json!({"size": 70, "orientation": "vertical"}));
-    mask(&mut app, (600.0, 300.0), "M");
-    assert_eq!(mask_style(&app), named(TOOL), "a vertical text layer active");
-    commit(&mut app);
-
     app.run("layer.new.layer", json!({})).unwrap();
     mask(&mut app, (600.0, 300.0), "M");
     assert_eq!(mask_style(&app), named(TOOL), "a pixel layer active");
@@ -161,6 +158,12 @@ fn other_active_layers_the_vertical_mask_and_a_paragraph_drag_keep_the_tool_opti
     assert_eq!(active_layer(&app), None);
     mask(&mut app, (600.0, 300.0), "M");
     assert_eq!(mask_style(&app), named(TOOL), "no active layer");
+    commit(&mut app);
+
+    // Last: above, the only text below the active layer is one a wrong fallback would take the style from.
+    add_text(&mut app, json!({"size": 70, "orientation": "vertical"}));
+    mask(&mut app, (600.0, 300.0), "M");
+    assert_eq!(mask_style(&app), named(TOOL), "a vertical text layer active");
 }
 
 /// A document as a corrupt file can leave it: the active layer's runs carry `bad` as their size, a

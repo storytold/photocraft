@@ -65,8 +65,7 @@ fn a_type_mask_click_on_text_edits_that_layer_as_the_type_tool_does() {
     commit(&mut app);
     let type_tools = history(&app).pop();
 
-    // Each mask tool over text of the other orientation: here, and in the next test.
-    let tool = Tool::VerticalTypeMask;
+    let tool = Tool::HorizontalTypeMask;
     let (mut app, id, at) = txt(tool);
     let (before, count) = (history(&app), layers(&app));
     click(&mut app, at.0, at.1, Modifiers::NONE);
@@ -75,8 +74,10 @@ fn a_type_mask_click_on_text_edits_that_layer_as_the_type_tool_does() {
     assert_eq!((ed.anchor, ed.caret), (1, 1), "the caret where clicked");
     assert_eq!(active_layer(&app), Some(id), "the layer becomes active");
     assert_eq!(app.ui.tool, Tool::Type, "the edit is the Type tool's");
-    // Whole app frames, which the edit must outlive for the letter to land. "Use Escape to Commit" is on by default.
-    let app = frames(app, vec![egui::Event::Text("Y".into()), key(egui::Key::Escape, Modifiers::NONE)]);
+    let app = frames(app, Vec::new());
+    assert!(app.ui.text_edit.is_some(), "the edit outlives the frame");
+    // "Use Escape to Commit" is on by default.
+    let mut app = frames(app, vec![egui::Event::Text("Y".into()), key(egui::Key::Escape, Modifiers::NONE)]);
     assert!(app.ui.text_edit.is_none());
     assert_eq!(app.ui.tool, tool, "the tool in hand is back");
     assert_eq!(current_text(&app, id).as_deref(), Some("TYXT"));
@@ -85,6 +86,15 @@ fn a_type_mask_click_on_text_edits_that_layer_as_the_type_tool_does() {
     assert_eq!(after.last(), type_tools.as_ref(), "the Type tool's state");
     assert_eq!(layers(&app), count, "no layer is added");
     assert!(selection(&app).is_none(), "no selection");
+
+    app.run("edit.undo", json!({})).unwrap();
+    app.ui.tool = Tool::VerticalTypeMask;
+    click(&mut app, at.0, at.1, Modifiers::NONE);
+    let ed = app.ui.text_edit.clone().expect("the Vertical Type Mask's click opens an edit");
+    assert_eq!((ed.layer, ed.mask, ed.caret), (id.0, false, 1));
+    assert_eq!(app.ui.tool, Tool::Type);
+    commit(&mut app);
+    assert_eq!(app.ui.tool, Tool::VerticalTypeMask);
 }
 
 #[test]

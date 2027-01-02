@@ -109,19 +109,20 @@ fn a_shift_click_on_a_text_layer_takes_the_active_layers_style() {
 }
 
 #[test]
-fn a_box_drag_a_pixel_layer_and_a_text_layer_in_a_group_keep_the_tools_options() {
+fn a_pixel_layer_a_box_drag_and_a_text_layer_in_a_group_keep_the_tools_options() {
     let (mut app, alpha) = alpha_active();
-    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 250.0, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(&mut app, ToolEvent::Up { x: 300.0, y: 350.0 }, Modifiers::NONE);
-    assert_eq!(style(&app, new_layer(&app)), tool(), "a paragraph box");
-    commit(&mut app);
-
+    // First, while Alpha is the only text a wrong fallback could take the style from.
     app.run("layer.new.layer", json!({})).unwrap();
     click(&mut app, 420.0, 320.0, Modifiers::NONE);
     assert_eq!(style(&app, new_layer(&app)), tool(), "a pixel layer active");
     commit(&mut app);
 
     app.run("layer.select", json!({"layer": alpha.0})).unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 250.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 300.0, y: 350.0 }, Modifiers::NONE);
+    assert_eq!(style(&app, new_layer(&app)), tool(), "a paragraph box");
+    commit(&mut app);
+
     app.run("layer.groupLayers", json!({"layer": alpha.0})).unwrap();
     app.run("layer.select", json!({"layer": alpha.0})).unwrap();
     click(&mut app, 420.0, 200.0, Modifiers::NONE);
