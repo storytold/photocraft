@@ -677,6 +677,7 @@ fn a_psd_placed_vector_fits_its_sold_frame_even_when_source_decodes_at_higher_dp
         perspective: None,
         size: (72.0, 36.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -726,6 +727,7 @@ fn replace_after_reset_transforms_uses_decoded_frame_not_stale_sold_size() {
         perspective: None,
         size: (72.0, 36.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -790,6 +792,7 @@ fn reset_transform_with_fractional_preview_does_not_shrink_on_copy_or_replace() 
             perspective: None,
             size: initial_size,
             dpi: 72.0,
+            page: None,
             warp: None,
             filter_fx: None,
         };
@@ -866,6 +869,7 @@ fn reset_transform_rebases_both_sold_and_sole_blocks_and_exports_consistently() 
         perspective: None,
         size: (10.0, 5.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -986,6 +990,7 @@ fn a_redraw_of_a_linked_psd_layer_records_the_size_it_restated_for() {
         perspective: None,
         size: (80.0, 40.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -1019,6 +1024,7 @@ fn linked_psd_session(path: &str) -> (Session, LayerId) {
         perspective: None,
         size: (80.0, 40.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };

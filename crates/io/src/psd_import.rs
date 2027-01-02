@@ -881,6 +881,8 @@ impl Ctx<'_> {
         });
         // As for the marker below, an unknown payload can be stored ahead of the block.
         let drawn_interpolation = rec.blocks.iter().filter(|b| b.key == crate::smart_map::METHOD_KEY).find_map(|b| crate::smart_map::read_method(&b.data));
+        let pdf_page = placed.as_ref().and_then(|p| crate::smart_map::stored_pdf_page(&p.descriptor));
+        let pdf_dpi = pdf_page.and_then(|_| placed.as_ref().and_then(|p| crate::smart_map::stored_dpi(&p.descriptor)));
         let mut sm = SmartObject {
             contents_id,
             // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
@@ -890,7 +892,8 @@ impl Ctx<'_> {
             vector_preview,
             // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
             svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
-            pdf_page: None,
+            pdf_page,
+            pdf_dpi,
             transform,
             smart_filters: stack.filters,
             cache: Some(cache),

@@ -66,6 +66,7 @@ fn original_format_real_editor_save_watcher_and_psd_roundtrip() {
         bytes: Arc::new(base64::engine::general_purpose::STANDARD.decode(handoff["sourceBase64"].as_str().unwrap()).unwrap()),
         extension: handoff["extension"].as_str().unwrap().into(),
         size: serde_json::from_value(handoff["sourceSize"].clone()).unwrap(),
+        pdf_page: serde_json::from_value(handoff["pdfPage"].clone()).unwrap(),
     };
     let before = photo.active().unwrap().doc.clone();
     let (_send, stop) = mpsc::channel();

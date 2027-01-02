@@ -213,7 +213,8 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             source_size: s.source_size.filter(|_| matches!(s.source, SmartSource::Linked { .. })),
             vector_preview: s.vector_preview.as_ref().map(|preview| VectorPreviewM { source_hash: preview.source_hash, svg: sink.blob(&preview.svg) }),
             svgz_as_vector: s.svgz_as_vector,
-            pdf_page: s.pdf_page.filter(|&p| p >= 1 && matches!(s.source, SmartSource::Embedded { .. })),
+            pdf_page: s.pdf_page.filter(|&p| p >= 1),
+            pdf_dpi: s.pdf_page.filter(|&p| p >= 1).and_then(|_| s.pdf_dpi.filter(|d| d.is_finite() && *d > 0.0)),
             transform: s.transform,
             smart_filters: s.smart_filters.clone(),
             cache: s.cache.as_ref().map(|c| surface_m(c, sink)),
@@ -666,6 +667,7 @@ impl Loader<'_> {
                 vector_preview,
                 svgz_as_vector,
                 pdf_page,
+                pdf_dpi,
                 transform,
                 smart_filters,
                 cache,
@@ -686,7 +688,8 @@ impl Loader<'_> {
                 source_size: source_size
                     .filter(|size| !size.is_empty() && size.width.max(size.height) <= crate::MAX_CANVAS_SIDE && matches!(source, SmartSourceM::Linked { .. })),
                 svgz_as_vector: *svgz_as_vector,
-                pdf_page: pdf_page.filter(|&p| p >= 1 && matches!(source, SmartSourceM::Embedded { .. })),
+                pdf_page: pdf_page.filter(|&p| p >= 1),
+                pdf_dpi: pdf_page.filter(|&p| p >= 1).and_then(|_| pdf_dpi.filter(|d| d.is_finite() && *d > 0.0)),
                 vector_preview: match vector_preview {
                     // A display-only preview must not prevent recovery of the native source
                     // and cached pixels if its optional blob is missing or damaged.

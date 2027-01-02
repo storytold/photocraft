@@ -16,6 +16,7 @@ use std::sync::{Mutex, Weak};
 struct StackDecode {
     svg: Option<bool>,
     pdf_page: Option<u32>,
+    pdf_dpi: Option<f32>,
 }
 
 /// Layer › Smart Objects › Stack Mode: the source's layers (or, when it holds a single group, the
@@ -53,8 +54,9 @@ fn stack_image_classified(
     };
     let path: &[u8] = if svg { b"svg" } else { b"import" };
     let page_tag = decode.pdf_page.unwrap_or(0).to_le_bytes();
+    let dpi_tag = decode.pdf_dpi.filter(|d| d.is_finite() && *d > 0.0).map_or(0u32, f32::to_bits).to_le_bytes();
     key.0 = *blake3::hash(
-        &[&key.0[..], b"stack-source-v5:", depth_tag, blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes(), path, &page_tag].concat(),
+        &[&key.0[..], b"stack-source-v5:", depth_tag, blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes(), path, &page_tag, &dpi_tag].concat(),
     )
     .as_bytes();
     if let Some(profile) = destination {
@@ -63,7 +65,7 @@ fn stack_image_classified(
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
-    let doc = super::decode_source_classified(file_name, bytes, svg, decode.pdf_page)?;
+    let doc = super::decode_source_classified(file_name, bytes, svg, decode.pdf_page, decode.pdf_dpi)?;
     let layers: &[Layer] = match doc.layers.as_slice() {
         [only] if only.is_group() => only.children().unwrap_or_default(),
         all => all,
@@ -344,7 +346,15 @@ fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_
     let fmt = doc.pixel_format();
     match sm.stack_mode {
         Some(mode) if is_svg => convert_svg_source(
-            stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, StackDecode { svg: Some(true), pdf_page: sm.pdf_page }, None)?,
+            stack_image_classified(
+                name,
+                bytes,
+                PixelFormat::RGBA32F,
+                stack_depth(fmt),
+                mode,
+                StackDecode { svg: Some(true), pdf_page: sm.pdf_page, pdf_dpi: sm.pdf_dpi },
+                None,
+            )?,
             doc,
         ),
         Some(mode) => stack_image_classified(
@@ -353,10 +363,10 @@ fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_
             fmt,
             stack_depth(fmt),
             mode,
-            StackDecode { svg: Some(false), pdf_page: sm.pdf_page },
+            StackDecode { svg: Some(false), pdf_page: sm.pdf_page, pdf_dpi: sm.pdf_dpi },
             Some(&raster_profile(doc)),
         ),
-        None => super::source::source_image_classified(name, bytes, fmt, false, sm.pdf_page, &raster_profile(doc)),
+        None => super::source::source_image_classified(name, bytes, fmt, false, sm.pdf_page, sm.pdf_dpi, &raster_profile(doc)),
     }
 }
 
@@ -565,13 +575,13 @@ fn display_box(doc: &Document, sm: &SmartObject, name: &str, bytes: &[u8]) -> Op
                 fmt,
                 stack_depth(fmt),
                 mode,
-                StackDecode { svg: Some(is_vector_svg(sm, name, bytes)), pdf_page: sm.pdf_page },
+                StackDecode { svg: Some(is_vector_svg(sm, name, bytes)), pdf_page: sm.pdf_page, pdf_dpi: sm.pdf_dpi },
                 Some(&raster_profile(doc)),
             )
             .ok()?
             .bounds
         }
-        None => super::source::source_image_classified(name, bytes, fmt, false, sm.pdf_page, &raster_profile(doc)).ok()?.bounds,
+        None => super::source::source_image_classified(name, bytes, fmt, false, sm.pdf_page, sm.pdf_dpi, &raster_profile(doc)).ok()?.bounds,
     };
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }

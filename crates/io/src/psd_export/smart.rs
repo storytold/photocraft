@@ -7,6 +7,8 @@ pub(super) struct Source {
     /// Pixel size of the source document.
     pub(super) size: (f64, f64),
     pub(super) dpi: f64,
+    /// Total page count of the embedded PDF when a specific page is selected.
+    pub(super) total_pages: Option<u32>,
 }
 
 pub(super) fn contents_uuid(contents_id: SmartContentsId, bytes: &[u8]) -> String {
@@ -28,8 +30,8 @@ pub(super) fn embed_source_hash(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
 }
 
-pub(super) type ConvertedKey = (SmartContentsId, [u8; 32], bool, Option<u32>);
-pub(super) type CompositeKey = (String, Option<u32>);
+pub(super) type ConvertedKey = (SmartContentsId, [u8; 32], bool, Option<u32>, Option<u32>);
+pub(super) type CompositeKey = (String, Option<u32>, Option<u32>);
 pub(super) type CachedComposite = Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)>;
 
 /// Smart-object state collected while emitting layers, written into the global blocks at the end.

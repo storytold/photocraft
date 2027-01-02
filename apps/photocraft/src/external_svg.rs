@@ -889,6 +889,7 @@ mod native {
                                 bytes: std::sync::Arc::new(bytes.clone()),
                                 extension: source.extension.clone(),
                                 size: source.size,
+                                pdf_page: source.pdf_page,
                             };
                             match super::vector_conversion::render_preview(editor, &snapshot, &stopped) {
                                 Ok(svg) => Some(svg),
@@ -974,7 +975,12 @@ mod native {
                 let bytes = expected.unwrap_or(initial);
                 let owned = OwnedSvg::create(bytes).unwrap();
                 // An SVG already supplies its own preview. This test doesn't launch any program.
-                let source = photocraft_ui_egui::ExternalVectorSource { bytes: std::sync::Arc::new(initial.to_vec()), extension: "svg".into(), size: None };
+                let source = photocraft_ui_egui::ExternalVectorSource {
+                    bytes: std::sync::Arc::new(initial.to_vec()),
+                    extension: "svg".into(),
+                    size: None,
+                    pdf_page: None,
+                };
                 let editor = owned.root.join("unused-for-svg-tests");
                 let (mut watcher, settled) = start_native_test(owned, initial.to_vec(), editor, source).unwrap();
                 settled.recv_timeout(Duration::from_secs(10)).expect("the watcher handles its first settled read");

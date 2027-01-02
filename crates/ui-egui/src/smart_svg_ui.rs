@@ -35,6 +35,7 @@ struct Target {
     svg: Arc<Vec<u8>>,
     extension: String,
     size: Option<(f64, f64)>,
+    pdf_page: Option<u32>,
 }
 
 struct Pending {
@@ -126,13 +127,14 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         };
         let size: Option<(f64, f64)> =
             serde_json::from_value(exported.get("sourceSize").cloned().unwrap_or(Value::Null)).map_err(|_| "Invalid vector source size")?;
+        let pdf_page: Option<u32> = serde_json::from_value(exported.get("pdfPage").cloned().unwrap_or(Value::Null)).map_err(|_| "Invalid vector PDF page")?;
         if svg.len() > MAX_SVG_BYTES {
             return Err("The SVG exceeds the 16 MiB editor limit".into());
         }
         let fingerprint = exported.get("fingerprint").filter(|v| !v.is_null()).cloned().ok_or("The SVG fingerprint is missing")?;
         let contents_id = exported.get("contentsId").filter(|v| !v.is_null()).cloned().ok_or("The Smart Object identity is missing")?;
         app.smart_svg.pending = Some(Pending {
-            target: Target { doc, layer, contents_id, fingerprint, svg: Arc::new(svg), extension, size },
+            target: Target { doc, layer, contents_id, fingerprint, svg: Arc::new(svg), extension, size, pdf_page },
             editor: Editor::VectorCraft,
             program: None,
         });
@@ -204,7 +206,12 @@ fn confirm(app: &mut PhotocraftApp) -> Result<Value, String> {
     let open = app.services.open_external_svg.as_mut().ok_or("External SVG editing is unavailable")?;
     let session = open(
         editor,
-        crate::ExternalVectorSource { bytes: pending.target.svg.clone(), extension: pending.target.extension.clone(), size: pending.target.size },
+        crate::ExternalVectorSource {
+            bytes: pending.target.svg.clone(),
+            extension: pending.target.extension.clone(),
+            size: pending.target.size,
+            pdf_page: pending.target.pdf_page,
+        },
     )?;
     if let Some(index) = existing {
         app.smart_svg.editing.remove(index);

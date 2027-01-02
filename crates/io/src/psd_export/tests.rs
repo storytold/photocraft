@@ -989,6 +989,7 @@ fn a_linked_fifo_is_not_read() {
         perspective: None,
         vector_preview: None,
         pdf_page: None,
+        pdf_dpi: None,
         svgz_as_vector: false,
     };
     doc.layers.push(Layer::new("Linked", LayerContent::Smart(smart)));
@@ -1386,4 +1387,73 @@ fn filtered_multipage_pdf_smart_object_exports_only_its_placed_page() {
     assert!(px[2] > 0.8 && px[0] < 0.2 && px[3] > 0.8, "FEid unfiltered pixel should be blue page 2, got {px:?}");
     let beyond = unfiltered.pixel(bounds.x1 + 20, (bounds.y0 + bounds.y1) / 2);
     assert!(beyond[3] < 0.1, "area past page 2 should be transparent (not page 1 + page 2 side by side), got {beyond:?}");
+}
+
+/// #26779: PSD export writes `PgNm` / `totalPages` and `Rslt` for placed PDF pages and PSD import
+/// restores `pdf_page` & `pdf_dpi`, distinguishing selected page 1 (`PgNm=1, totalPages=2`) from
+/// a whole-file placement (`PgNm=1, totalPages=1`).
+#[test]
+fn multipage_pdf_page_selection_persists_across_psd_roundtrip() {
+    let make_pdf = |pages: &[(u32, u32)]| -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        let mut object = |out: &mut Vec<u8>, n: usize, body: String| {
+            offsets.push((n, out.len()));
+            out.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+        };
+        object(&mut out, 1, "<< /Type /Catalog /Pages 2 0 R >>".into());
+        let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 3 + i)).collect();
+        object(&mut out, 2, format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()));
+        for (i, (w, h)) in pages.iter().enumerate() {
+            object(&mut out, 3 + i, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << >> >>"));
+        }
+        offsets.sort();
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+        for (_, at) in &offsets {
+            out.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
+        out
+    };
+    let pdf = std::sync::Arc::new(make_pdf(&[(100, 40), (72, 72)]));
+    let mut doc = Document::new("deck", photocraft_geom::Size::new(400, 400), ColorMode::Rgb, SampleType::U8);
+    let fmt = doc.pixel_format();
+    let make_layer = |name: &str, page: Option<u32>, dpi: Option<f32>| {
+        let mut cache = Surface::new(fmt);
+        cache.fill_rect(photocraft_geom::Rect::new(0, 0, 40, 40), &[0.2, 0.4, 0.8, 1.0]);
+        let mut sm = photocraft_doc::SmartObject::new(
+            photocraft_doc::SmartSource::Embedded { file_name: "deck.pdf".into(), bytes: pdf.clone() },
+            photocraft_geom::Affine::IDENTITY,
+            Some(cache),
+        );
+        sm.pdf_page = page;
+        sm.pdf_dpi = dpi;
+        photocraft_doc::Layer::new(name, LayerContent::Smart(sm))
+    };
+    doc.layers =
+        vec![make_layer("Page 2 at 72", Some(2), Some(72.0)), make_layer("Page 1 selected", Some(1), Some(72.0)), make_layer("Whole PDF", None, None)].into();
+
+    let (psd, _) = document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap();
+    let bytes = psd.to_bytes().unwrap();
+    let reopened = crate::import_with_options("deck.psd", &bytes, &crate::ImportOptions::default()).unwrap().document;
+    let find = |name: &str| {
+        reopened
+            .walk()
+            .into_iter()
+            .find_map(|(_, _, l)| match &l.content {
+                LayerContent::Smart(sm) if l.name == name => Some(sm.clone()),
+                _ => None,
+            })
+            .expect(name)
+    };
+    let p2 = find("Page 2 at 72");
+    assert_eq!(p2.pdf_page, Some(2));
+    assert_eq!(p2.pdf_dpi, Some(72.0));
+    let p1 = find("Page 1 selected");
+    assert_eq!(p1.pdf_page, Some(1), "selected page 1 of a 2-page PDF is preserved");
+    assert_eq!(p1.pdf_dpi, Some(72.0));
+    let whole = find("Whole PDF");
+    assert_eq!(whole.pdf_page, None, "whole-file placement stays None");
+    assert_eq!(whole.pdf_dpi, None);
 }

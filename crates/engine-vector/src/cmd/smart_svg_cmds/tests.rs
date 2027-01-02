@@ -506,6 +506,7 @@ fn native_save_keeps_fractional_psd_frame_and_rejects_a_resized_preview() {
         perspective: None,
         size: (8.3, 6.2),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -555,6 +556,7 @@ fn shared_native_instances_check_one_preview_identity_once_and_keep_per_instance
         perspective: None,
         size: (10.0, 6.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -702,6 +704,7 @@ fn native_save_keeps_the_frame_of_a_source_that_decodes_at_another_size() {
             perspective: None,
             size: stored,
             dpi: 72.0,
+            page: None,
             warp: None,
             filter_fx: None,
         };
@@ -763,8 +766,17 @@ fn multipage_pdf_placed_page_supports_external_vector_editing() {
 
     let exported = s.execute(EXPORT, json!({"layer": id.0})).unwrap();
     assert_eq!(exported["extension"], "pdf");
+    assert_eq!(exported["pdfPage"], 2);
     let decoded = base64::engine::general_purpose::STANDARD.decode(exported["sourceBase64"].as_str().unwrap()).unwrap();
     assert_eq!(decoded, original);
+
+    // A saved PDF with fewer pages than the placed `pdf_page` is rejected before committing.
+    let truncated = make_pdf(&[(100, 60)]);
+    let mut bad_params = native_request(&mut s, id, "pdf", &truncated);
+    bad_params["previewSvg"] = json!(BLUE);
+    let err = s.execute(UPDATE_VECTOR, bad_params).unwrap_err();
+    assert!(err.to_string().contains("page 2"), "unexpected error for truncated PDF: {err}");
+    assert_eq!(source(&s, id), original, "rejected save must keep original PDF bytes");
 
     let edited = [original.as_slice(), b"% edited\n"].concat();
     let mut params = native_request(&mut s, id, "pdf", &edited);

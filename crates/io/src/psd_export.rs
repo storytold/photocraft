@@ -1020,7 +1020,7 @@ impl Ex<'_> {
         // explicit choice (including Bicubic), or a placement drawn anew with the Image Interpolation preference, here
         // or before the file was saved, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
         let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none() {
-            self.source_composite(&src.uuid, sm.pdf_page)
+            self.source_composite(&src.uuid, sm.pdf_page, sm.pdf_dpi)
         } else {
             None
         };
@@ -1087,6 +1087,7 @@ impl Ex<'_> {
             perspective: sm.perspective,
             size,
             dpi: src.dpi,
+            page: sm.pdf_page.map(|p| (p, src.total_pages.unwrap_or(p).max(p))),
             warp: sm.warp.as_ref(),
             filter_fx: fx,
         };
@@ -1113,7 +1114,7 @@ impl Ex<'_> {
             } else {
                 let unfiltered = match (sm.stack_mode, resampled) {
                     (None, Some(unfiltered)) => Some(Ok(unfiltered)),
-                    (None, None) => self.source_composite(&src.uuid, sm.pdf_page).map(|(img, bounds)| place_unfiltered(sm, &img, bounds)),
+                    (None, None) => self.source_composite(&src.uuid, sm.pdf_page, sm.pdf_dpi).map(|(img, bounds)| place_unfiltered(sm, &img, bounds)),
                     _ => None,
                 };
                 match unfiltered {
@@ -1183,6 +1184,7 @@ impl Ex<'_> {
         if t.transform != sm.transform
             || blocks::parse_smart_perspective(b"SoLd", data) != sm.perspective
             || blocks::parse_placed_warp(b"SoLd", data) != sm.warp
+            || crate::smart_map::stored_pdf_page(&t.descriptor) != sm.pdf_page
             || t.stack.clone().unwrap_or_default() != *stack
         {
             return false;
@@ -1212,10 +1214,18 @@ impl Ex<'_> {
             // link stays a smart object, as in Photoshop).
             SmartSource::Linked { path } if self.smart.known.contains(path) || template.is_some_and(|t| t.idnt == *path) => {
                 let stored = template.filter(|t| t.idnt == *path).and_then(|t| crate::smart_map::stored_size(&t.descriptor));
-                let geometry = stored.map(|size| (size, f64::from(self.dpi))).or_else(|| {
+                let stored_dpi = template.filter(|t| t.idnt == *path).and_then(|t| crate::smart_map::stored_dpi(&t.descriptor)).map(f64::from);
+                let geometry = stored.map(|size| (size, stored_dpi.unwrap_or_else(|| f64::from(self.dpi)))).or_else(|| {
                     let meta = photocraft_doc::Metadata { psd_global_blocks: self.smart.globals.clone(), ..Default::default() };
                     let f = crate::linked::find_linked_file(&meta, path)?;
-                    crate::linked::source_geometry(&f.file_name, &f.bytes, &photocraft_raster::Interrupt::NONE).ok()
+                    crate::linked::source_geometry_for_page(&f.file_name, &f.bytes, sm.pdf_page, sm.pdf_dpi, &photocraft_raster::Interrupt::NONE).ok()
+                });
+                let total_pages = sm.pdf_page.and_then(|_| {
+                    template.filter(|t| t.idnt == *path).and_then(|t| crate::smart_map::stored_total_pages(&t.descriptor)).or_else(|| {
+                        let meta = photocraft_doc::Metadata { psd_global_blocks: self.smart.globals.clone(), ..Default::default() };
+                        let f = crate::linked::find_linked_file(&meta, path)?;
+                        crate::pdf_import::page_count(&f.bytes).and_then(|n| u32::try_from(n).ok()).filter(|&n| n >= 1)
+                    })
                 });
                 let (size, dpi) = geometry.unwrap_or((size_from_layer(sm), f64::from(self.dpi)));
                 let original = self.smart.linked_contents.entry(path.clone()).or_insert(sm.contents_id);
@@ -1242,7 +1252,7 @@ impl Ex<'_> {
                     }
                     uuid
                 };
-                Ok(Source { uuid, size, dpi })
+                Ok(Source { uuid, size, dpi, total_pages })
             }
             SmartSource::Linked { path } => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1255,7 +1265,7 @@ impl Ex<'_> {
                     // and one to a device such as `/dev/zero` would never end (#8601).
                     let bytes = photocraft_format::read_file(&file).map_err(|e| format!("the linked file {path} can't be read: {e}"))?;
                     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
-                    let source = self.embed(sm.contents_id, &name, &bytes, true)?;
+                    let source = self.embed(sm.contents_id, &name, &bytes, true, sm.pdf_page, sm.pdf_dpi)?;
                     self.warnings.push(format!("the linked smart object {name} was embedded (PSD export keeps no external links)"));
                     Ok(source)
                 }
@@ -1265,7 +1275,7 @@ impl Ex<'_> {
             SmartSource::Embedded { file_name, bytes } => {
                 let identity = std::sync::Arc::as_ptr(bytes).addr();
                 let hash = self.smart.embedded_hashes.entry(identity).or_insert_with(|| (bytes.clone(), embed_source_hash(bytes))).1;
-                self.embed_hashed(sm.contents_id, file_name, bytes, false, sm.pdf_page, hash)
+                self.embed_hashed(sm.contents_id, file_name, bytes, false, sm.pdf_page, sm.pdf_dpi, hash)
             }
         }?;
         if let Some((preview, frame)) = preview {
@@ -1277,8 +1287,9 @@ impl Ex<'_> {
 
     /// The composite of the source `uuid` (an embedded file of this export or of the imported
     /// document) in the document's pixel format, its top-left at the origin; decoded once.
-    fn source_composite(&mut self, uuid: &str, pdf_page: Option<u32>) -> Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)> {
-        let key = (uuid.to_string(), pdf_page);
+    fn source_composite(&mut self, uuid: &str, pdf_page: Option<u32>, pdf_dpi: Option<f32>) -> Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)> {
+        let dpi_key = pdf_dpi.filter(|d| d.is_finite() && *d > 0.0).map(f32::to_bits);
+        let key = (uuid.to_string(), pdf_page, dpi_key);
         if let Some(c) = self.smart.composites.get(&key) {
             return c.clone();
         }
@@ -1292,7 +1303,10 @@ impl Ex<'_> {
                     };
                     crate::linked::find_linked_file(&meta, uuid)
                 });
-                let opts = crate::ImportOptions { svg_unit_pixels: true, pdf_pages: pdf_page.map(|p| (p, p)), ..Default::default() };
+                let mut opts = crate::ImportOptions { svg_unit_pixels: true, pdf_pages: pdf_page.map(|p| (p, p)), ..Default::default() };
+                if let Some(dpi) = pdf_dpi.filter(|d| d.is_finite() && *d > 0.0) {
+                    opts.pdf_dpi = dpi;
+                }
                 file.and_then(|f| crate::import_with_options_and_interrupt(&f.file_name, &f.bytes, &opts, &photocraft_raster::Interrupt::NONE).ok())
                     .map(|r| r.document)
             }
@@ -1322,11 +1336,20 @@ impl Ex<'_> {
     /// `linked`: the bytes were read from a path the document names, so only a file PhotoCraft
     /// can open is embedded (a link to a text or settings file is written as pixels instead).
     #[cfg(not(target_arch = "wasm32"))]
-    fn embed(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool) -> Result<Source, String> {
-        self.embed_hashed(contents_id, file_name, bytes, linked, None, embed_source_hash(bytes))
+    fn embed(
+        &mut self,
+        contents_id: SmartContentsId,
+        file_name: &str,
+        bytes: &[u8],
+        linked: bool,
+        pdf_page: Option<u32>,
+        pdf_dpi: Option<f32>,
+    ) -> Result<Source, String> {
+        self.embed_hashed(contents_id, file_name, bytes, linked, pdf_page, pdf_dpi, embed_source_hash(bytes))
     }
 
     /// Reuse conversion only for the same contents identity, actual-byte digest and linked-file policy.
+    #[allow(clippy::too_many_arguments)]
     fn embed_hashed(
         &mut self,
         contents_id: SmartContentsId,
@@ -1334,19 +1357,29 @@ impl Ex<'_> {
         bytes: &[u8],
         linked: bool,
         pdf_page: Option<u32>,
+        pdf_dpi: Option<f32>,
         hash: [u8; 32],
     ) -> Result<Source, String> {
-        let key = (contents_id, hash, linked, pdf_page);
+        let dpi_key = pdf_dpi.filter(|d| d.is_finite() && *d > 0.0).map(f32::to_bits);
+        let key = (contents_id, hash, linked, pdf_page, dpi_key);
         if let Some(r) = self.smart.converted.get(&key) {
             return r.clone();
         }
-        let r = self.convert_source(contents_id, file_name, bytes, linked, pdf_page);
+        let r = self.convert_source(contents_id, file_name, bytes, linked, pdf_page, pdf_dpi);
         self.smart.converted.insert(key, r.clone());
         r
     }
 
-    fn convert_source(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool, pdf_page: Option<u32>) -> Result<Source, String> {
-        let (name, data, size, dpi, nested) = if photocraft_format::is_pcraft(bytes) {
+    fn convert_source(
+        &mut self,
+        contents_id: SmartContentsId,
+        file_name: &str,
+        bytes: &[u8],
+        linked: bool,
+        pdf_page: Option<u32>,
+        pdf_dpi: Option<f32>,
+    ) -> Result<Source, String> {
+        let (name, data, size, dpi, total_pages, nested) = if photocraft_format::is_pcraft(bytes) {
             if self.smart.depth >= MAX_NESTING {
                 return Err(format!("smart objects nest more than {MAX_NESTING} deep"));
             }
@@ -1362,16 +1395,17 @@ impl Ex<'_> {
             let stem = file_name.rsplit_once('.').map_or(file_name, |(a, _)| a);
             self.warnings.extend(warnings.into_iter().map(|w| format!("smart object {stem}: {w}")));
             let size = (f64::from(doc.size.width), f64::from(doc.size.height));
-            (format!("{stem}.psb"), data, size, f64::from(doc.resolution_dpi), Some(doc))
+            (format!("{stem}.psb"), data, size, f64::from(doc.resolution_dpi), None, Some(doc))
         } else {
             // Embedded formats we can't decode (vector PDF/AI…) are kept; their size comes from the
             // layer. A linked file we can't decode is not embedded.
-            let (size, dpi) = match crate::linked::source_geometry_for_page(file_name, bytes, pdf_page, &photocraft_raster::Interrupt::NONE) {
+            let (size, dpi) = match crate::linked::source_geometry_for_page(file_name, bytes, pdf_page, pdf_dpi, &photocraft_raster::Interrupt::NONE) {
                 Ok(geometry) => geometry,
                 Err(e) if linked => return Err(format!("the linked file {file_name} is not an image PhotoCraft can open: {e}")),
                 Err(_) => ((0.0, 0.0), f64::from(self.dpi)),
             };
-            (file_name.to_string(), bytes.to_vec(), size, dpi, None)
+            let total_pages = pdf_page.and_then(|_| crate::pdf_import::page_count(bytes)).and_then(|n| u32::try_from(n).ok()).filter(|&n| n >= 1);
+            (file_name.to_string(), bytes.to_vec(), size, dpi, total_pages, None)
         };
         let uuid = contents_uuid(contents_id, &data);
         if let Some(d) = nested {
@@ -1380,7 +1414,7 @@ impl Ex<'_> {
         if !self.smart.known.contains(&uuid) && !self.smart.add.iter().any(|f| f.uuid == uuid) {
             self.smart.add.push(crate::linked::LinkedFile { uuid: uuid.clone(), file_name: name, bytes: data });
         }
-        Ok(Source { uuid, size, dpi })
+        Ok(Source { uuid, size, dpi, total_pages })
     }
 
     /// Pixels for a fill layer: Photoshop's cached rendering while valid,
