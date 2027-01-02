@@ -71,10 +71,11 @@ impl FrameBox {
     fn new(spec: &FrameSpec, canvas: Rect, corner: Corner) -> Self {
         let (cw, ch) = (canvas.width().max(1) as f32, canvas.height().max(1) as f32);
         let short = cw.min(ch).max(8.0);
-        let number = |v: f32, or: f32, hi: f32| if v.is_finite() { v.clamp(0.0, hi) } else { or };
-        let inset = (short * MARGIN_SHARE * number(spec.margin, 0.0, 100.0)).min(short * 0.3);
+        let number = |v: f32, or: f32, hi: f32| if v.is_finite() { v.clamp(1.0, hi) } else { or };
+        // Margin and Size both run from 1, as the command's ranges do: a recorded 0 plays as 1.
+        let inset = (short * MARGIN_SHARE * number(spec.margin, 1.0, 100.0)).min(short * 0.3);
         // The frame keeps half of the box free, so two corners never meet on a side.
-        let width = (short * WIDTH_SHARE * number(spec.size, 1.0, 100.0).max(1.0)).min(0.25 * (short - 2.0 * inset)).max(1.0);
+        let width = (short * WIDTH_SHARE * number(spec.size, 1.0, 100.0)).min(0.25 * (short - 2.0 * inset)).max(1.0);
         Self {
             x0: canvas.x0 as f32 + inset,
             y0: canvas.y0 as f32 + inset,
