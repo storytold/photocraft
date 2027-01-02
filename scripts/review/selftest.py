@@ -142,6 +142,9 @@ rp.check(ch)
 check("no rule is named when all ran", ch.broken == [])
 git("checkout", "-qf", "-b", "texts", "main")
 COUNT, FLOOR = "docs/parity-checklist.md", "crates/ui-egui/src/menus/parity.rs"
+write_path = "crates/a/src/write.rs"
+later = "    s.edit(f); // existing write\n    validate()?;\n}\n"
+put(write_path, "fn save() {\n" + later)
 put("docs/scorecard.md", "**5 of 9**\n")
 put(COUNT, "**5 of 9 menu items live (55.6%).**\n")
 put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 1;\n")
@@ -153,8 +156,8 @@ put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 2;\n")
 put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn long() {\n" + "    far();\n" * 200 + "}\n")
 put("crates/a/src/aa.rs", "pub fn farther() {}\n// a comment names Widg\nstruct WidgetBox;\n")
 put("crates/a/src/loc.rs", "// fn draw is in craft-libs\npub fn flip(a: &mut u8) {\n    *a ^= 1;  // \u26a0\n}\n")
-write_path = "crates/a/src/write.rs"
-put(write_path, "fn save() {\n    s.edit(f); // apply\n    validate()?;\n}\n"
+put(write_path, "fn save() {\n    s.edit(g);\n" + later +
+                "fn apply() {\n    s.edit(f); // apply\n    validate()?;\n}\n"
                 "fn dry_run() {\n    // s.edit(f);\n    validate()?;\n}\n")
 put("scripts/long.py", "".join(f"x{i} = {i}\n" for i in range(3_000)))
 git("add", "scripts")
@@ -165,7 +168,8 @@ def hits(name):
 
 
 ch, pack = prep(os.path.join(d, "o8"))
-check("a trailing comment keeps a write visible but a commented-out write does not count", hits("early-err") == [(write_path, 3)])
+check("a later unchanged write cannot hide an added write, and a trailing comment keeps a write visible",
+      hits("early-err") == [(write_path, 4), (write_path, 8)])
 check("a scorecard and a FLOOR left behind are named", hits("generated-counts") == [(COUNT, 0), (FLOOR, 0)])
 check("a script is in the pack whole", "+x2999 = 2999" in pack and not any("long.py" in x for x in ch.partly))
 got = rp.fetch(ch, ["readers far", "fn calls_far", "show crates/a/src/far.rs 1-3", "show crates/a/src/far.rs 2-3"])
