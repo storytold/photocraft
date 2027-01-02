@@ -169,7 +169,8 @@ pub(super) fn row_key(adj: &Adjustment, depth: photocraft_color::SampleType) -> 
                 level(&mut h, c);
             }
         }
-        Adjustment::Curves { master, per_channel, space, black, pencil } => {
+        // Midpoint provenance guides future eyedropper edits.
+        Adjustment::Curves { master, per_channel, space, black, pencil, gray_pick_midpoints: _ } => {
             (1u8, depth, *space as u8, *pencil).hash(&mut h);
             for c in [master, &per_channel[0], &per_channel[1], &per_channel[2], black] {
                 curve(&mut h, c);
