@@ -1554,6 +1554,7 @@ fn spherize_amount_row(p: Param) -> Param {
             .edit_target(session)
             .layout(SliderFieldLayout::Stacked)
             .step(1.0)
+            .typed_decimals(0)
             .unit_kind(UnitKind::Percent)
             .field_decimals(FieldDecimals::AtMost(0))
             .after_slider(AfterSlider::FocusNumber);
@@ -2857,6 +2858,16 @@ fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: 
     }
 }
 
+/// An Amount recorded or remembered with a fraction (or past the limits) runs as Spherize's row shows it: a whole
+/// percentage within `-100..=100`, also when the row is never edited (#32051).
+fn apply_shown_spherize_amount(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if is_spherize(command)
+        && let Some(amount) = fields.number(SPHERIZE_AMOUNT).filter(|v| v.is_finite())
+    {
+        params.insert(SPHERIZE_AMOUNT.into(), json!(amount.round().clamp(-100.0, 100.0)));
+    }
+}
+
 /// A size remembered with a fraction runs as the whole number Crystallize's field shows (#27711).
 fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == "filter.pixelate.crystallize"
@@ -2990,6 +3001,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("depthChannel".into(), json!(index));
     }
     apply_whole_radial_blur_amount(command, fields, &mut map);
+    apply_shown_spherize_amount(command, fields, &mut map);
     // Older Wave dialogs could remember fractions that the field now shows as a whole number.
     if command == "filter.distort.wave" {
         for key in WAVE_SLIDERS {
