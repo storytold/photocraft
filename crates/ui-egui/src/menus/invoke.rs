@@ -1759,6 +1759,13 @@ pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: 
     Some(if taken { Ok(json!({"pasted": true})) } else { Err("the paste was not taken".into()) })
 }
 
+/// Whether the active document is a flat Grayscale 8 image (one layer), which Indexed Color converts without its dialog.
+fn gray_converts_directly(app: &PhotocraftApp) -> bool {
+    app.session
+        .active()
+        .is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Grayscale && st.doc.depth == photocraft_color::SampleType::U8 && st.doc.layers.len() == 1)
+}
+
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     // Edit › Transform Points' Rotate and Flip turn only the anchors selected with Direct Selection (#16902), Add or
     // Delete Anchor Point, else the work path selected in the Paths panel (#29734).
@@ -1933,6 +1940,27 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                     Before::Ran(reply) => reply,
                 })
             })
+        }
+        // Image › Mode › Indexed Color from a flat Grayscale 8 document converts at once, each gray staying one gray (#30431).
+        "image.mode.indexedColor" if params.as_object().is_none_or(|object| object.is_empty()) && gray_converts_directly(app) => {
+            // The engine refuses some gray documents (Exact with transparency needs 255 or fewer colours): the
+            // dialog opens as before, with no error left in the status bar.
+            // It runs inline, not as a background job, so the refusal is known here (a flat Grayscale 8 image
+            // converts quickly).
+            let status = (app.ui.status.clone(), app.ui.status_error);
+            let background = std::mem::replace(&mut app.background_jobs, false);
+            let ran = app.run(id, json!({"palette": "exact", "dither": "none", "forced": "none"}));
+            app.background_jobs = background;
+            match ran {
+                Ok(reply) => Some(Ok(reply)),
+                // Only the engine's own refusal of the exact palette falls back; the app's refusals (such as an
+                // open question) keep their message.
+                Err(e) if e.contains("Exact with transparency needs") => {
+                    (app.ui.status, app.ui.status_error) = status;
+                    Some(crate::filter_dialog::open(app, id).map(dialog_reply))
+                }
+                Err(e) => Some(Err(e)),
+            }
         }
         fl if crate::filter_dialog::has_dialog(fl)
             && !crate::filter_dialog::menu_runs_at_once(fl)

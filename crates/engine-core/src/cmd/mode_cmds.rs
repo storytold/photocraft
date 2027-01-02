@@ -1394,6 +1394,10 @@ mod mode_indexed_matte_none_tests;
 mod duotone_ink_count_tests;
 
 #[cfg(test)]
+#[path = "gray_to_indexed_direct_tests.rs"]
+mod gray_to_indexed_direct_tests;
+
+#[cfg(test)]
 #[path = "gray_to_indexed_brightness_tests.rs"]
 mod gray_to_indexed_brightness_tests;
 

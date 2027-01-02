@@ -19,6 +19,8 @@ pub(crate) mod facts;
 #[cfg(test)]
 mod fade_label_tests;
 #[cfg(test)]
+mod gray_to_indexed_direct_tests;
+#[cfg(test)]
 mod image_assets_location_tests;
 #[cfg(test)]
 mod image_menu_type_edit_tests;

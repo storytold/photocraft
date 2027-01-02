@@ -155,6 +155,14 @@ fn open_dialog(
     Some(show(app, title, LiveShapeAsk::Edit(PathEdit { layer, document, revision, command, params: params.clone(), select: select.map(Box::new) })))
 }
 
+/// Test helper: the live-shape question is open for the active document, as another command left it.
+#[cfg(test)]
+pub(crate) fn open_for_test(app: &mut PhotocraftApp) {
+    let Some((document, revision)) = app.session.active().map(|st| (st.doc.id.0, st.revision)) else { return };
+    let edit = PathEdit { layer: 0, document, revision, command: "path.deleteAnchor", params: Value::Null };
+    let _ = show(app, "Delete Anchor Point", LiveShapeAsk::Edit(edit));
+}
+
 /// Opens the one question of the family.
 fn show(app: &mut PhotocraftApp, title: &str, ask: LiveShapeAsk) -> Result<DialogId, DialogId> {
     let prompt = StandardPrompt::custom(tl!(QUESTION).to_owned())
