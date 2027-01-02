@@ -300,6 +300,13 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
     finish_drag_pressed(app, kind, geometry, mods, Mods::default());
 }
 
+/// Over a shape layer that is hidden or has Lock All, a Custom Shape press with Shift alone picks no
+/// path operation, so the options bar decides: New Layer makes a new layer (#33426). Not measured, so
+/// unchanged: Alt, Shift+Alt, a pixel lock alone, and a layer locked or hidden only by its group.
+fn active_shape_locked_or_hidden(app: &PhotocraftApp) -> bool {
+    super::options::selected_shape(&app.session).and_then(|id| app.session.active()?.doc.layer(id)).is_some_and(|layer| layer.locks.all || !layer.visible)
+}
+
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
 /// make a shape layer. While the Quick Mask or an alpha channel is edited, every tool outside Path mode paints there
@@ -307,6 +314,8 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 /// at release; `press` holds the modifiers at mouse-down, which can pick the Line, Rectangle, Polygon,
 /// Triangle, Ellipse or Custom Shape path operation.
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
+    let shift_alone = press.shift && !press.alt;
+    let press = if kind == ShapeKind::Custom && shift_alone && active_shape_locked_or_hidden(app) { Mods { shift: false, ..press } } else { press };
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
     if paints_channel(app) {
         let Some(outline) = outline_of(app, kind, &geometry, mods.shift) else {
