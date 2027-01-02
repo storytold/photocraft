@@ -965,7 +965,7 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_color_settings(app, ctx);
     // Artboard from Layers' Preset fills the size and follows its edits (#14575).
     crate::filter_dialog::reconcile_artboard_preset(app);
-    // Flame's and Picture Frame's Preset menu follows each pick and edit (#30308, #31602).
+    // The Preset menu of Flame, Picture Frame, Tree and Smart Sharpen follows each pick and edit (#30308, #31602, #32284, #32025).
     crate::filter_dialog::reconcile_filter_presets(app, ctx);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);

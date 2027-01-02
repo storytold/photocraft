@@ -364,8 +364,19 @@ pub(crate) fn apply_default(app: &mut PhotocraftApp, id: DialogId, command: &str
     }
     let rows = kept_rows(app, command);
     let opening = super::fields(app, command, &rows);
-    let values: Vec<(String, FieldValue)> =
-        rows.iter().filter_map(|row| opening.get(&row.key).cloned().or_else(|| row.kind.default_value()).map(|value| (row.key.clone(), value))).collect();
+    let (mut values, mut unset) = (Vec::new(), Vec::new());
+    for row in &rows {
+        match opening.get(&row.key).cloned().or_else(|| row.kind.default_value()) {
+            Some(value) => values.push((row.key.clone(), value)),
+            None => unset.push(row.key.clone()),
+        }
+    }
+    // A row without a default has no value after Reset (Tree's colours): a value picked before is removed, not kept.
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+        for key in &unset {
+            dialog.clear_field(key);
+        }
+    }
     apply(app, id, &rows, values, DEFAULT);
 }
 
@@ -799,9 +810,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
             let mut list = stored(app.ctx(), &command);
             let held = list.len();
             // Only the chosen preset: a list written elsewhere may hold another whose name differs in case alone.
-            match list.iter().position(|preset| preset.name == name) {
-                Some(at) => drop(list.remove(at)),
-                None => list.retain(|preset| !same_name(&preset.name, &name)),
+            if let Some(at) = list.iter().position(|preset| preset.name == name) {
+                drop(list.remove(at));
             }
             let Some(key) = list_key(&command).filter(|_| list.len() < held) else {
                 // Removed elsewhere while the question was open: nothing is deleted and the fields keep their values.
