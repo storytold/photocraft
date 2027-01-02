@@ -1423,7 +1423,8 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: its
 /// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
 /// Restore Frame and Restore All Frames discard paint). On a layer saved before footage frames
-/// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
+/// were stored, the frame shown stays, as it may be painted, but it is not marked as painted, so a later
+/// reload judges it by its pixels against its footage. Every other frame keeps its footage and
 /// its edits. The file's frame lands where the layer was moved to. Alpha in the reloaded source enables alpha
 /// interpretation and preserves the current alpha setting and matte. A file that no longer reaches the
 /// frame, or footage that [`move_footage`] refuses there, is an error and changes nothing.
@@ -1478,7 +1479,8 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
             if let Some(shown) = v.frames.get_mut(at) {
                 *shown = interpret_frame(&fresh, alpha, matte, &tone);
             }
-        } else {
+        } else if !legacy {
+            // A legacy frame is kept as shown but not marked: nothing says it was painted, so a later reload judges it by its pixels.
             v.mark_painted(at, true);
         }
         // Other frames can still carry alpha after reloading from an opaque source.

@@ -730,3 +730,30 @@ fn reload_frame_preserves_painted_status_when_reloaded_footage_matches_paint() {
     assert!(restored_red.abs_diff(159) <= 1, "Restore Frame demultiplies reloaded footage: got {restored_red}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A layer saved before footage frames were stored keeps the frame shown on Reload Frame without marking it painted, so a later reload
+/// judges it by its pixels: an untouched frame follows the file and Restore Frame stays off.
+#[test]
+fn reload_frame_on_a_legacy_layer_does_not_mark_the_shown_frame_painted() {
+    let dir = tmpdir("reload-legacy");
+    let f1 = format!("{dir}/frame_001.png");
+    write_half_rgba_png(&f1, 4, 2, [100, 0, 0, 128]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "white"})).unwrap();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": f1.clone()})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("legacy", |doc, _| {
+        doc.layer_mut(id).unwrap().video.as_mut().unwrap().original_frames = None;
+        Ok(())
+    })
+    .unwrap();
+
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().marked_painted(0), "a legacy frame is kept, not marked");
+    assert!(!s.is_enabled("layer.videoLayers.restoreFrame"), "the frame matches its footage");
+
+    write_half_rgba_png(&f1, 4, 2, [60, 0, 0, 128]);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    let red = (s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(0, 0)[0] * 255.0).round() as u8;
+    assert_eq!(red, 60, "the untouched frame follows the file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
