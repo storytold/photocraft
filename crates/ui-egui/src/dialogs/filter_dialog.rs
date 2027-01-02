@@ -1754,14 +1754,14 @@ pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
 }
 
-/// The texts of Feather, Smooth, Expand and Contract, not the ones made from their parameter keys (#27217, #32008,
-/// #26986, #26974).
+/// Field labels for Select > Modify dialogs (#27217, #32008, #26986, #26974, #26942).
 fn name_feather_row(command: &str, p: &mut Param) {
     let label = match (command, p.key.as_str()) {
         ("select.modify.feather", "radius") => tl!("Feather Radius"),
         ("select.modify.smooth", "radius") => tl!("Sample Radius"),
         ("select.modify.expand", "radius") => tl!("Expand By"),
         ("select.modify.contract", "radius") => tl!("Contract By"),
+        ("select.modify.border", "radius") => tl!("Width"),
         ("select.modify.feather" | "select.modify.smooth" | "select.modify.expand" | "select.modify.contract", "applyAtCanvasBounds") => {
             tl!("Apply effect at canvas bounds")
         }
@@ -1793,6 +1793,9 @@ fn dialog_title(command: &str, label: &str) -> Label {
     }
     if command == "select.modify.contract" {
         return Label::from(tl!("Contract Selection"));
+    }
+    if command == "select.modify.border" {
+        return Label::from(tl!("Border Selection"));
     }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
@@ -4322,6 +4325,9 @@ pub struct FilterPreviewKey {
 mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+#[path = "border_selection_labels_tests.rs"]
+mod border_selection_labels_tests;
 #[cfg(test)]
 #[path = "color_halftone_angle_range_tests.rs"]
 mod color_halftone_angle_range_tests;
