@@ -265,9 +265,16 @@ impl DataPoints {
 /// One Measurement Log row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LogRow {
+    /// Unique in the session: a number in the first column can come again, an id does not.
     pub id: u64,
+    /// The row number the log shows (#30792). It stays with the row and starts at 1 again once the log is empty.
+    #[serde(default)]
+    pub number: u64,
     /// Data point values by key (see [`COLUMNS`](crate::analysis_cmds::COLUMNS)).
     pub values: Map<String, Value>,
+    /// Whether an RGB document was measured, whose histogram the text export writes to a file of its own (#30804).
+    #[serde(skip)]
+    pub rgb: bool,
 }
 
 /// Session-wide analysis state (`Session::analysis`).
@@ -275,6 +282,8 @@ pub struct LogRow {
 pub struct AnalysisState {
     pub log: Vec<LogRow>,
     pub(crate) next_row: u64,
+    /// The number of the last row recorded since the log was empty.
+    pub(crate) last_number: u64,
     /// Independent per-source counters for "Measurement N", "Ruler N", and "Count N" labels.
     pub(crate) next_measurement: u64,
     pub(crate) next_ruler: u64,

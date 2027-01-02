@@ -92,10 +92,7 @@ fn dragged_radius_and_threshold_are_the_whole_numbers_the_fields_show() {
             assert_eq!(shown(&h, label), value, "{label} at {share}: the field shows what OK sends");
             dragged.push(value);
         }
-        assert!(
-            dragged.windows(2).all(|pair| pair[0] < pair[1]),
-            "{label}: farther along the track must send a larger value, got {dragged:?}"
-        );
+        assert!(dragged.windows(2).all(|pair| pair[0] < pair[1]), "{label}: farther along the track must send a larger value, got {dragged:?}");
     }
 }
 

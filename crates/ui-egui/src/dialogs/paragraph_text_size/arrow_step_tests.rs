@@ -25,7 +25,7 @@ fn the_arrow_keys_step_by_a_hundred_from_the_value_as_it_is_and_stop_at_zero() {
     });
     h.run_steps(3);
     let settings = crate::type_tool::TypeSnapshot::live(h.state());
-    open(h.state_mut(), [10.0, 10.0], 101.0, 12.53, &settings);
+    open(h.state_mut(), [10.0, 10.0], 101.0, 12.53, [111.0, 22.53], &settings);
     h.run_steps(4);
 
     let (up, down) = (Key::ArrowUp, Key::ArrowDown);

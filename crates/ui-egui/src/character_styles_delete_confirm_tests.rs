@@ -18,7 +18,7 @@ use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 pub(crate) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// Delete on the Character Styles panel and on the Paragraph Styles panel.
-const TRASH: [&str; 2] = ["Delete the character style", "Delete style"];
+const TRASH: [&str; 2] = ["Delete the character style", "Delete the paragraph style"];
 pub(crate) const SKIP: &str = "Don't show again";
 const DELETE_LOUD: &str = "Delete the character style \"Loud\"?";
 const DELETE_SELECTED: &str = "Delete selected character styles?";
