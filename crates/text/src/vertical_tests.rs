@@ -1,6 +1,7 @@
 //! Vertical type (tategaki): column flow, upright CJK, vertical alternates, rotated Latin,
 //! box wrapping, carets and hit tests. Tests needing a CJK font use an installed system font
-//! and skip (with a note) when none is found.
+//! and skip (with a note) when none is found; the 行頭禁則 tests use the Japanese craft fonts
+//! the gate requires (`CRAFT_FONTS_DIR`, `CRAFT_FONTS_REQUIRED=1`) and never skip.
 
 use photocraft_color::PixelFormat;
 use photocraft_doc::TextLayer;
@@ -8,7 +9,7 @@ use photocraft_doc::text::{CharStyle, Orientation, TextRun, TextShape};
 use photocraft_geom::Affine;
 
 use crate::TextEngine;
-use crate::layout::{GlyphOrient, VClass, vertical_class};
+use crate::layout::{FORCED_LINE_BREAK, GlyphOrient, VClass, forbidden_line_start, vertical_class};
 
 fn vertical(text: &str, family: &str, size_pt: f32) -> TextLayer {
     TextLayer {
@@ -44,6 +45,18 @@ fn cjk_engine() -> Option<(TextEngine, String)> {
     }
     eprintln!("no CJK system font found: skipping");
     None
+}
+
+/// An engine and Japanese family from the embedded craft fonts. The gate builds with
+/// `CRAFT_FONTS_DIR` at the pinned checkout and `CRAFT_FONTS_REQUIRED=1`, so this asserts the
+/// font is there rather than returning early: the shaping rules must be tested against real
+/// glyphs, not skipped because no system CJK font is installed.
+fn craft_japanese_engine() -> (TextEngine, &'static str) {
+    let fam = crate::craft_fonts::japanese_families()
+        .first()
+        .copied()
+        .expect("a Japanese craft font is required; build with CRAFT_FONTS_DIR and CRAFT_FONTS_REQUIRED=1");
+    (TextEngine::new(), fam)
 }
 
 #[test]
@@ -215,6 +228,104 @@ fn horizontal_layout_is_unchanged_by_the_vertical_path() {
     assert!(!l.vertical && l.glyphs.iter().all(|g| g.orient == GlyphOrient::Horizontal));
     assert_eq!(l.bounds(), l.line_bounds());
     assert_eq!(l.to_text(3.0, 4.0), (3.0, 4.0));
+}
+
+/// JIS X 4051 行頭禁則: a vertical column must not begin with a small kana, the long-vowel mark, a
+/// closing bracket, sentence punctuation or an iteration mark — the break moves one character
+/// earlier instead. A forced line break is respected (the next line may start with one), and
+/// horizontal type keeps Unicode's UAX #14 breaks.
+#[test]
+fn line_start_kinsoku_keeps_forbidden_characters_off_the_column_start() {
+    // The character sets, without a font.
+    for c in [
+        'ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'っ', 'ゃ', 'ゅ', 'ょ', 'ゎ', 'ゕ', 'ゖ', 'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ッ', 'ャ', 'ュ', 'ョ', 'ヮ', 'ヵ', 'ヶ', 'ｧ',
+        'ｯ', 'ー', 'ｰ', '、', '。', '，', '．', '・', '：', '；', '？', '！', '｡', '､', '･', '」', '』', '）', '］', '｝', '】', '〉', '》', '〟', '々', 'ゝ',
+        'ヽ', '゛', '゜', '”', '’',
+    ] {
+        assert!(forbidden_line_start(c), "{c}");
+    }
+    for c in ['あ', '漢', 'ア', 'a', '1', '「', '（', ' '] {
+        assert!(!forbidden_line_start(c), "{c}");
+    }
+    let (mut e, fam) = craft_japanese_engine();
+    // Two characters per column at this box height (20 pt type, 45 pt columns).
+    let box_layer = |text: &str| TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 45.0 }, ..vertical(text, fam, 20.0) };
+    // The break before the forbidden character moves one character earlier: "あいょーうえ" would
+    // start its second column with ょ without 行頭禁則.
+    let text = "あいょーうえ";
+    let l = e.layout(&box_layer(text), 72.0);
+    assert!(l.lines.len() >= 2, "{fam}: {text}");
+    assert!(text[l.lines[1].range.clone()].starts_with('い'), "{fam}: {:?}", l.lines.iter().map(|l| &text[l.range.clone()]).collect::<Vec<_>>());
+    for (text, forbidden) in [("あいょ、うえ", 'ょ'), ("コヒーと", 'ー'), ("あい」うえ", '」'), ("あい、うえ", '、'), ("あい々うえ", '々')]
+    {
+        let l = e.layout(&box_layer(text), 72.0);
+        assert!(l.lines.len() >= 2, "{fam}: {text} needs columns");
+        for (i, line) in l.lines.iter().enumerate() {
+            let start = text[line.range.clone()].chars().next();
+            assert!(!start.is_some_and(forbidden_line_start), "{fam}: {text} line {i} starts with {start:?}");
+        }
+        assert!(l.lines.iter().skip(1).all(|line| !text[line.range.clone()].starts_with(forbidden)), "{fam}: {text}");
+    }
+    // A forced line break is respected: the line after it may begin with the forbidden character.
+    let forced = format!("あい{FORCED_LINE_BREAK}ょう");
+    let l = e.layout(&box_layer(&forced), 72.0);
+    assert!(l.lines.len() >= 2, "{fam}");
+    assert!(forced[l.lines[1].range.clone()].starts_with('ょ'), "{fam}: {:?}", l.lines.iter().map(|l| &forced[l.range.clone()]).collect::<Vec<_>>());
+    // Horizontal type is unchanged: UAX #14 still allows a break before a small kana, so the
+    // second line of a two-character-wide box begins with it (no 行頭禁則 in horizontal type).
+    let horizontal = "あいょ";
+    let h = e.layout(
+        &TextLayer {
+            orientation: Orientation::Horizontal,
+            shape: TextShape::Box { x: 0.0, y: 0.0, width: 20.0, height: 1000.0 },
+            ..vertical(horizontal, fam, 20.0)
+        },
+        72.0,
+    );
+    assert!(h.lines.len() >= 2, "{fam}: {horizontal}");
+    assert!(
+        h.lines.iter().skip(1).any(|line| horizontal[line.range.clone()].starts_with('ょ')),
+        "{fam}: {:?}",
+        h.lines.iter().map(|l| &horizontal[l.range.clone()]).collect::<Vec<_>>()
+    );
+}
+
+/// U+301F 〟 is a closing quotation mark (JLREQ cl-02) used in vertical composition. In a narrow
+/// one-character column an emergency BreakWord break would otherwise start a column with it:
+/// "あい〟うえ" would set 〟 at the start of the third column. 行頭禁則 keeps it on the previous
+/// column instead.
+#[test]
+fn narrow_box_keeps_u301f_quote_off_the_column_start() {
+    let (mut e, fam) = craft_japanese_engine();
+    let text = "あい〟うえ";
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 30.0 }, ..vertical(text, fam, 20.0) };
+    let l = e.layout(&layer, 72.0);
+    assert!(l.lines.len() >= 2, "{fam}: {text} needs columns");
+    let columns: Vec<&str> = l.lines.iter().map(|line| &text[line.range.clone()]).collect();
+    assert!(!columns.iter().any(|column| column.starts_with('〟')), "{fam}: {columns:?}");
+}
+
+/// The vertical shaping override is one callback: 行頭禁則 and the ideographic-space break both
+/// apply in the same vertical layout. Parley's setter replaces its callback, so installing the
+/// two rules one after the other would lose the first. The embedded craft font makes this
+/// deterministic; a build without the gate's fonts fails instead of skipping.
+#[test]
+fn vertical_shaping_composes_kinsoku_and_ideographic_space_breaks() {
+    let (mut e, fam) = craft_japanese_engine();
+    // Two full-width characters fit a column at 20 pt in this 45 pt tall box. The ideographic
+    // spaces follow 一二, which exactly fill the first column; the ASCII space before ょ gives
+    // ICU a break opportunity before the small kana (UAX #14 breaks after a space), which
+    // 行頭禁則 suppresses.
+    let text = "一二\u{3000}\u{3000}\u{3000}六い ょーうえ";
+    let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 45.0 }, ..vertical(text, fam, 20.0) };
+    let l = e.layout(&layer, 72.0);
+    let columns: Vec<&str> = l.lines.iter().map(|line| &text[line.range.clone()]).collect();
+    // The ideographic-space rule lets the full column end before the spaces, which start the next
+    // column; without it 二 would move down with them. 行頭禁則 suppresses the break before ょ,
+    // so い stays alone and the next column starts with the space that was moved down with ょ;
+    // without it a column would begin with ょ.
+    assert_eq!(columns, ["一二", "\u{3000}\u{3000}", "\u{3000}六", "い", " ょー", "うえ"], "{fam}");
+    assert!(columns.iter().all(|column| !column.chars().next().is_some_and(forbidden_line_start)), "{fam}: {columns:?}");
 }
 
 #[test]
