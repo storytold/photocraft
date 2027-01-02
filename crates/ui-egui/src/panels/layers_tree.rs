@@ -1390,6 +1390,15 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             }
             let clipping_mask =
                 out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
+            let clipping_mask = if !target.on_selection
+                && let Some(mask) = &l.vector_mask
+            {
+                let toggle = Entry::new(format!("{VECTOR_MASK}layer.vectorMask.enabled"), tl!(vector_mask_toggle_label(mask.enabled)).to_string());
+                out.insert(clipping_mask.unwrap_or(out.len()), toggle);
+                clipping_mask.map(|i| i + 1)
+            } else {
+                clipping_mask
+            };
             let blending = out.iter().position(|entry| entry.value().is_some_and(|id| id == "layer.layerStyle.blendingOptions"));
             let mut rows: Vec<_> = out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             if !target.on_selection

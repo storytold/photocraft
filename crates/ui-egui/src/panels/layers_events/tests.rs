@@ -706,6 +706,44 @@ fn panel_lock_all_preserves_an_empty_new_type_layer() {
     assert!(!app.ui.status_error, "and says nothing");
 }
 
+/// #15753: the row menu follows and toggles the clicked layer's vector mask.
+#[test]
+fn vector_mask_toggle_in_layer_row_menu() {
+    let (s, masked, other) = session();
+    let mut app = app_of(s);
+    let target = MenuTarget::new(Some(LayerRowKey::Layer(LayerId(masked))));
+    let other_row = MenuTarget::new(Some(LayerRowKey::Layer(LayerId(other))));
+    let mut multi = target.clone();
+    multi.on_selection = true;
+    let id = format!("{}layer.vectorMask.enabled", layers_tree::VECTOR_MASK);
+    let rows = |app: &PhotocraftApp, target: &MenuTarget<LayerId>| {
+        let st = app.session.active().unwrap();
+        let tree = PhotoLayers::new(app, st, &app.ui.layer_filter, false, None);
+        layers_tree::row_menu(app, &tree, target)
+    };
+    let toggle = |app: &PhotocraftApp| {
+        let entries = rows(app, &target);
+        let entry = entries.iter().find(|r| r.value().is_some_and(|v| v == &id)).expect("vector mask toggle in the layer row menu");
+        assert!(entry.is_enabled());
+        entry.label().as_str().to_owned()
+    };
+    for target in [&other_row, &multi] {
+        assert!(!rows(&app, target).iter().any(|r| r.value().is_some_and(|v| v == &id)));
+    }
+
+    for (label, enabled) in [("Disable Vector Mask", false), ("Enable Vector Mask", true)] {
+        assert_eq!(toggle(&app), label);
+        // The menu can still be open when the active layer changes.
+        app.run("layer.select", json!({"layer": other})).unwrap();
+        send(&mut app, vec![LayersEvent::menu(target.clone(), &id)]);
+        assert_eq!(active(&app), Some(LayerId(other)));
+        let changed = layer(&app, masked);
+        assert_eq!(changed.vector_mask.unwrap().enabled, enabled);
+        assert!(changed.mask.unwrap().enabled, "the pixel mask is independent");
+    }
+    assert_eq!(toggle(&app), "Disable Vector Mask");
+}
+
 /// Layer › Vector Mask's `id` entry as the menu shows it: its label and whether it is enabled.
 fn vector_mask_row(app: &PhotocraftApp, id: &str) -> (String, bool) {
     let rows = crate::menus::menu_rows(app);
