@@ -127,18 +127,24 @@ fn digest(w: i32, h: i32) -> u64 {
     px.iter().fold(0xcbf2_9ce4_8422_2325u64, |a, v| (a ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// Sizes whose lattice already fit their sides (or that don't tile) render exactly as before
-/// #30230 (digests computed on main 79f531a578, seed 7).
+/// A seed renders the same pixels on every run and every build, so a smart filter re-renders
+/// what it showed from its stored seed: digests of seed 7 at sizes whose lattice fits their
+/// sides, is fitted to them, or doesn't tile. (Before #30229 these were the digests from before
+/// #30230; the noise scale changed every pattern, so they were computed again on this branch.
+/// 128 × 64, 256 × 1024, 640 × 480 and 32 × 256 changed once more when a side holding a single
+/// coarse cell got two fitted ones, fitted cells stopped halving below 2 px, and a finer octave
+/// that would wrap to one cell stopped wrapping.)
 #[test]
-fn clouds_that_already_tiled_are_unchanged() {
+fn clouds_render_the_same_pixels_per_seed() {
     for (w, h, want) in [
-        (256, 256, 0xf6cb_00dd_322f_228au64),
-        (512, 512, 0xd3b4_1890_52d9_9d35),
-        (128, 64, 0xa2f7_c0ae_f7be_25b2),
-        (32, 256, 0xd5f3_43bc_e5a6_a390),
-        (256, 1024, 0xe8d5_bae8_6e03_7fa6),
-        (512, 300, 0xd22c_30f3_041a_155a),
-        (300, 200, 0x540b_230c_1fb2_76e2),
+        (256, 256, 0x2d11_1c24_0f18_c72fu64),
+        (512, 512, 0xcd16_bb14_d821_6bbc),
+        (128, 64, 0xb812_9e6c_b94a_505f),
+        (32, 256, 0x4a08_8ee0_cbef_ef24),
+        (256, 1024, 0x8349_fe9a_528f_ad74),
+        (512, 300, 0xb205_f81d_1968_f46c),
+        (300, 200, 0x03ab_40e0_ca7e_cfd5),
+        (640, 480, 0x9f92_0a09_36d2_0d9b),
     ] {
         assert_eq!(digest(w, h), want, "{w} × {h}");
     }

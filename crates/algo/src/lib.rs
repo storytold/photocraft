@@ -37,6 +37,8 @@ mod blur2;
 pub mod camera_raw;
 pub mod channel_noise;
 #[cfg(test)]
+mod clouds_noise_scale_tests;
+#[cfg(test)]
 mod clouds_tiling_tests;
 #[cfg(test)]
 mod color_halftone_grid_origin_tests;
@@ -530,7 +532,8 @@ pub enum FilterParams {
 
     // ---- Render ----
     /// Clouds (or Difference Clouds, which subtracts them from the pixels) between two straight
-    /// sRGB RGBA colours; the cloud size follows the bounds.
+    /// sRGB RGBA colours; the cloud cells are a fixed size in pixels (2 to 256 px), and the
+    /// longer side of the bounds decides how coarse the largest ones get.
     Clouds {
         seed: u32,
         difference: bool,

@@ -1349,6 +1349,15 @@ fn diff_at_quarter(a: &Document, b: &Document) -> f32 {
     a.px.iter().zip(&b.px).map(|(p, q)| (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0).sum::<f32>() / a.px.len() as f32
 }
 
+/// #30229: Clouds' cells are a fixed size in document pixels (2 to 256 px), so on a proxy reduced by k they would
+/// preview k times too large; Clouds and Difference Clouds preview at full resolution, as Fibers does.
+#[test]
+fn clouds_preview_at_full_resolution() {
+    for cmd in ["filter.render.clouds", "filter.render.differenceClouds", "filter.render.fibers"] {
+        assert_eq!(preview_factor(cmd, &json!({"seed": 7}), 4), 1, "{cmd}");
+    }
+}
+
 /// #2063: these filters drew their features in proxy pixels (noise, dots, dither, strokes,
 /// kernels, scan lines, contour lines, streaks, depths, a tree's segments), so a 1/4 preview
 /// showed them 4x larger than OK applied them. Their preview now runs at full resolution and
