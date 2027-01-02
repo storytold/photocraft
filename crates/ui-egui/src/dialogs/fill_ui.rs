@@ -69,7 +69,8 @@ fn delete_key_id() -> egui::Id {
 
 /// Runs `f`, which opens Fill for Delete / Backspace with a selection on the Background (#18438): that Fill starts on
 /// Content-Aware, Color Adaptation on, Normal, 100 % and Preserve Transparency off, whatever an earlier Fill
-/// remembered, and doesn't remember its own values. Edit › Fill and its other keys are unchanged.
+/// remembered, and doesn't remember its own values. With a channel targeted it opens as Edit › Fill does (#28474).
+/// Edit › Fill and its other keys are unchanged.
 pub(crate) fn opened_by_delete_key<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
     ctx.data_mut(|d| d.insert_temp(delete_key_id(), true));
     let r = f();
@@ -227,6 +228,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let layer_bound = target.as_str() != Some("quickMask") && target.get("channel").is_none();
     let preserve = forced_preserve(app, &target);
     let surroundings = surroundings_available(app, &target);
+    let on_pixels = target.as_str() == Some("pixels");
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
         held["document"] = json!(st.doc.id.0);
@@ -242,7 +244,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
     let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
     reset.set("contents", opening_contents(surroundings));
-    let delete_key = app.ctx().data(|d| d.get_temp::<bool>(delete_key_id())).unwrap_or(false);
+    let delete_key = on_pixels && app.ctx().data(|d| d.get_temp::<bool>(delete_key_id())).unwrap_or(false);
     let mut fields = opening_fields(app.ctx(), COMMAND);
     // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
     fields.set("color", FieldValue::Color([r, g, b]));
