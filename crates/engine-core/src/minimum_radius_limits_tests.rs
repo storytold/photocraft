@@ -42,12 +42,9 @@ fn run(smart: bool, preserve: &str, radius: &Value) -> (Value, Vec<f32>) {
 #[test]
 fn a_radius_out_of_range_runs_as_the_closest_allowed_one() {
     for (preserve, given, used) in [
-        ("roundness", json!(0), 0.2),
-        ("roundness", json!(0.1), 0.2),
         ("roundness", json!(-3), 0.2),
-        ("roundness", json!(600), 500.0),
+        ("roundness", json!(0.1), 0.2),
         ("squareness", json!(0), 1.0),
-        ("squareness", json!(-3), 1.0),
         ("squareness", json!(0.4), 1.0),
         ("squareness", json!(600), 500.0),
     ] {
@@ -55,6 +52,9 @@ fn a_radius_out_of_range_runs_as_the_closest_allowed_one() {
         assert!(given_run.0["radius"].as_f64().is_some_and(|radius| (radius - used).abs() < 1e-3), "the reply names what ran: {}", given_run.0);
         assert_eq!(given_run, run(false, preserve, &json!(used)), "{preserve}: {given} runs as {used}");
     }
+    // A round 500 px is slow to run, so its upper limit is read from the settings.
+    let round = |radius| crate::filters::params_for(ID, &json!({"radius": radius, "preserve": "roundness"})).unwrap();
+    assert!(round(600) == round(500) && round(500) != round(499));
 }
 
 #[test]

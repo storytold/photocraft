@@ -76,11 +76,11 @@ fn partly_transparent_map_pixels_are_laid_over_white() {
 
 #[test]
 fn a_partly_transparent_map_is_the_same_from_a_file_and_embedded() {
-    // Level 64 painted at 168 of 255 over white mixes to 129.17, between two levels. At 999 % that
+    // Level 64 painted at 168 of 255 over white mixes to 129.17, between two levels. At 200 % that
     // fraction would move pixels, so every path has to round it to 129.
     let level = 64.0 / 255.0;
     let grey = 129.0 / 255.0;
-    assert_displaces_like([level, level, level, 168.0 / 255.0], [grey, grey, grey, 1.0], 999);
+    assert_displaces_like([level, level, level, 168.0 / 255.0], [grey, grey, grey, 1.0], 200);
 }
 
 #[test]

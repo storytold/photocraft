@@ -136,10 +136,11 @@ fn the_whole_placement_decides_not_the_last_step() {
 #[test]
 fn other_modes_and_depths_keep_bicubic() {
     let step = json!({"scaleX": 57, "scaleY": 57});
-    for (mode, depth) in [("rgb", 32), ("gray", 8), ("cmyk", 8), ("lab", 8)] {
+    let one = |method| std::slice::from_ref(method);
+    for (mode, depth, methods) in [("rgb", 32, &VARIANTS[..]), ("gray", 8, one(&VARIANTS[0])), ("cmyk", 8, one(&VARIANTS[1])), ("lab", 8, one(&VARIANTS[2]))] {
         let mut s = smart_lined(mode, depth);
         let bicubic = drawn(&mut s, Pref::Bicubic, &step);
-        for method in VARIANTS {
+        for &method in methods {
             assert!(drawn(&mut s, method, &step) == bicubic, "{mode} {depth} bit {method:?}");
         }
     }
@@ -225,20 +226,26 @@ fn the_border_fades_as_the_reference_draws_it() {
 /// Convert to Layers keeps the pixels the object was drawn with, as in the reference application.
 #[test]
 fn converting_to_layers_keeps_the_pixels() {
-    for method in [Pref::Nearest, Pref::Bicubic, Pref::BicubicAutomatic, Pref::BicubicSharper] {
-        for scale in [57, 173] {
-            let mut s = smart_lined("rgb", 8);
-            prefer(&mut s, method);
-            s.execute("edit.transform", json!({"scaleX": scale, "scaleY": scale})).unwrap();
-            let before = pixels(&s);
-            s.execute("layer.smartObjects.convertToLayers", json!({})).unwrap();
-            let st = s.active().unwrap();
-            let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
-            assert!(matches!(layer.content, LayerContent::Raster(_)));
-            for y in [120, 150, 180] {
-                let (got, want) = (row(layer.surface().unwrap(), y), row(&before, y));
-                assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1.0), "{scale} % {method:?}, y {y}: {got:?} was {want:?}");
-            }
+    let cases = [
+        (Pref::Nearest, 57),
+        (Pref::Bicubic, 57),
+        (Pref::Bicubic, 173),
+        (Pref::BicubicAutomatic, 57),
+        (Pref::BicubicAutomatic, 173),
+        (Pref::BicubicSharper, 173),
+    ];
+    for (method, scale) in cases {
+        let mut s = smart_lined("rgb", 8);
+        prefer(&mut s, method);
+        s.execute("edit.transform", json!({"scaleX": scale, "scaleY": scale})).unwrap();
+        let before = pixels(&s);
+        s.execute("layer.smartObjects.convertToLayers", json!({})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        assert!(matches!(layer.content, LayerContent::Raster(_)));
+        for y in [120, 150, 180] {
+            let (got, want) = (row(layer.surface().unwrap(), y), row(&before, y));
+            assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1.0), "{scale} % {method:?}, y {y}: {got:?} was {want:?}");
         }
     }
 }

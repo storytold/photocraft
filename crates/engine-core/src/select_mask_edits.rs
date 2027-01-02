@@ -438,8 +438,9 @@ mod tests {
     }
 
     /// The #8783 review: a size-1 Brush edit from corner to corner of a 100,000 px canvas sweeps
-    /// about 141,000 px but its bounding box is 10 billion; it, a Lasso sliver and an erasing
-    /// stroke paint only the tiles they cross, and keep the selection there was.
+    /// about 141,000 px but its bounding box is 10 billion; it and a Lasso sliver paint
+    /// only the tiles they cross, and keep the selection there was. The eraser paints as the brush does,
+    /// so it only takes back a short piece of the line.
     #[test]
     fn thin_edits_across_a_huge_canvas_paint_only_their_tiles() {
         let doc = Document::new("huge", photocraft_doc::Size::new(100_000, 100_000), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8);
@@ -447,10 +448,10 @@ mod tests {
         let mut small = Surface::new(photocraft_color::PixelFormat::GRAY8);
         small.fill_rect(Rect::new(10, 60, 20, 70), &[1.0]);
         let diagonal = vec![(0.0, 0.0), (99_999.0, 99_999.0)];
-        let brush = |size: f32, add: bool| SelectionEdit::Brush { points: diagonal.clone(), size, hardness: 100.0, add };
+        let brush = |points: Vec<(f32, f32)>, size: f32, add: bool| SelectionEdit::Brush { points, size, hardness: 100.0, add };
         // The other diagonal, from the top right corner.
         let lasso = SelectionEdit::Lasso { points: vec![(99_999.0, 0.0), (0.0, 99_999.0), (99_999.0, 1.5)], add: true };
-        let edits = [brush(1.0, true), lasso, brush(9.0, false)];
+        let edits = [brush(diagonal, 1.0, true), lasso, brush(vec![(19_500.0, 19_500.0), (20_500.0, 20_500.0)], 9.0, false)];
         assert!(check_size(&edits, canvas).is_ok());
         let t = std::time::Instant::now();
         // One after the other, each on what the one before left.
@@ -468,7 +469,8 @@ mod tests {
         let (on_brush, on_lasso) = painted(&edits[1]);
         assert!(on_brush > 0.0 && on_lasso, "both lines");
         let (on_brush, on_lasso) = painted(&edits[2]);
-        assert!(on_brush == 0.0 && on_lasso, "the eraser takes the brush's line back");
+        assert!(on_brush == 0.0 && on_lasso, "the eraser takes a piece of the brush's line back");
+        assert!(s.sample_channel(50_000, 50_000, 0) > 0.0, "and leaves the rest of it");
         assert_huge_canvas_time(t);
         // A zigzag across more tiles than one edit may paint is refused before painting.
         let zigzag: Vec<(f32, f32)> = (0..20).map(|i| (if i % 2 == 0 { 0.0 } else { 99_999.0 }, i as f32 * 5000.0)).collect();

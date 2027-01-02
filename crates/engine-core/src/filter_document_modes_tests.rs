@@ -57,9 +57,11 @@ fn each_filter_and_its_repeat_are_refused_where_they_are_not_offered() {
                 assert_refused(&mut s, filter, kind);
                 assert_refused(&mut s, "filter.lastFilter", kind);
             } else {
-                for command in [filter, "filter.lastFilter"] {
-                    s.execute(command, json!({})).unwrap_or_else(|e| panic!("{command} after {filter} in {kind}: {e}"));
-                }
+                // The repeat runs the filter in this document, so one run shows both.
+                assert!(s.is_enabled(filter), "{filter} is offered in {kind}");
+                let steps = s.active().unwrap().history.past_len();
+                s.execute("filter.lastFilter", json!({})).unwrap_or_else(|e| panic!("{filter} again in {kind}: {e}"));
+                assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{filter} again in {kind} is a step");
             }
         }
     }

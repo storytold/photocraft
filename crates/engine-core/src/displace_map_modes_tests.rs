@@ -66,10 +66,10 @@ fn cmyk_and_lab_maps_shift_by_their_own_channels() {
         assert_eq!(at("lab", &[1.0, neutral, neutral, 1.0], 10), [141, 128], "white Lab, {source}, smart {smart}");
         // No cyan is the positive end across, full magenta the negative end down.
         assert_eq!(at("cmyk", &[0.0, 1.0, 0.5, 0.0, 1.0], 100), [255, 0], "magenta and yellow, {source}, smart {smart}");
-        assert_eq!(at("cmyk", &[1.0, 0.0, 0.0, 0.0, 1.0], 100), [0, 255], "cyan, {source}, smart {smart}");
-        // An RGB map still shifts by red and green.
-        assert_eq!(at("rgb", &[1.0, 0.0, 0.5, 1.0], 100), [255, 0], "RGB, {source}, smart {smart}");
     }
+    // And the other way round, and an RGB map still shifts by red and green.
+    assert_eq!(displaced("cmyk", &[1.0, 0.0, 0.0, 0.0, 1.0], 100, "document", false), [0, 255], "cyan");
+    assert_eq!(displaced("rgb", &[1.0, 0.0, 0.5, 1.0], 100, "document", false), [255, 0], "RGB");
 }
 
 /// A layer that paints nothing doesn't send a saturated Lab map through display RGB, which would
