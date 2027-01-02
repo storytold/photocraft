@@ -124,6 +124,8 @@ pub const MAX_BROWSER_LIBRARY_BYTES: u64 = 512 << 20;
 struct State {
     files: BTreeMap<String, Arc<[u8]>>,
     bytes: u64,
+    /// The bytes of the files of libraries among `bytes`.
+    library_bytes: u64,
     dirty: BTreeSet<String>,
     writing: bool,
     unavailable: bool,
@@ -204,17 +206,19 @@ impl Bridge {
         if size > MAX_STORE_BYTES || (!s.files.contains_key(name) && s.files.len() >= MAX_RECORDS) {
             return Err("browser preset store is full".into());
         }
-        if is_library_record(name) {
-            let held: u64 = s.files.iter().filter(|(file, _)| is_library_record(file)).map(|(_, b)| b.len() as u64).sum();
-            if held.saturating_sub(old).saturating_add(len) > MAX_BROWSER_LIBRARY_BYTES {
-                return Err(format!("the libraries in the browser take more than {} MB", MAX_BROWSER_LIBRARY_BYTES >> 20));
-            }
+        // `library_bytes` is kept by `insert` and `remove`, so this costs the same with a thousand library files as with one.
+        if is_library_record(name) && s.library_bytes.saturating_sub(old).saturating_add(len) > MAX_BROWSER_LIBRARY_BYTES {
+            return Err(format!("the libraries in the browser take more than {} MB", MAX_BROWSER_LIBRARY_BYTES >> 20));
         }
         Ok(size)
     }
 
     fn insert(s: &mut State, name: &str, bytes: &[u8]) -> Result<(), String> {
         let size = Self::room(s, name, bytes.len() as u64)?;
+        if is_library_record(name) {
+            let old = s.files.get(name).map_or(0, |b| b.len() as u64);
+            s.library_bytes = s.library_bytes.saturating_sub(old).saturating_add(bytes.len() as u64);
+        }
         s.files.insert(name.to_string(), Arc::from(bytes));
         s.bytes = size;
         Ok(())
@@ -444,6 +448,9 @@ impl PresetBackend for Bridge {
         }
         if let Some(bytes) = s.files.remove(name) {
             s.bytes = s.bytes.saturating_sub(bytes.len() as u64);
+            if is_library_record(name) {
+                s.library_bytes = s.library_bytes.saturating_sub(bytes.len() as u64);
+            }
             s.dirty.insert(name.to_string());
         }
         s.rejected.remove(name);
@@ -744,6 +751,28 @@ mod tests {
         assert!(b.has_room("index.json", 1).is_ok());
         // Replacing a file counts its old size out.
         assert!(b.has_room(first, preset_store::MAX_LIBRARY_RECORD_BYTES).is_ok());
+    }
+
+    #[test]
+    fn the_bytes_of_the_libraries_follow_every_change_of_their_files() {
+        let b = Bridge::default();
+        let (first, second) = ("libraries/0123456789abcdef.json", "libraries/fedcba9876543210.json");
+        b.load(first, vec![0; 100]).unwrap();
+        b.load(second, vec![0; 50]).unwrap();
+        b.load("index.json", vec![0; 7]).unwrap();
+        assert_eq!(b.state().library_bytes, 150, "a brush record is not counted");
+        b.load(first, vec![0; 30]).unwrap();
+        assert_eq!(b.state().library_bytes, 80, "a file that is replaced counts once");
+        assert!(b.load(first, vec![0; (preset_store::MAX_LIBRARY_RECORD_BYTES + 1) as usize]).is_err());
+        assert_eq!(b.state().library_bytes, 80, "a refused file changes nothing");
+        b.remove(first).unwrap();
+        b.remove(first).unwrap();
+        b.remove("index.json").unwrap();
+        assert_eq!(b.state().library_bytes, 50);
+        b.write(second, &[1; 10]).unwrap();
+        assert_eq!(b.state().library_bytes, 10);
+        let held: u64 = b.state().files.iter().filter(|(name, _)| is_library_record(name)).map(|(_, bytes)| bytes.len() as u64).sum();
+        assert_eq!(held, b.state().library_bytes);
     }
 
     #[test]
