@@ -1176,6 +1176,8 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             || (id == crate::new_layer_ui::COMMAND && crate::new_layer_ui::from_footer_request(&p))
             || id == "layer.newFillLayer.solidColor"
             || id == photocraft_engine::pattern_fill_cmds::CREATE
+            // A frame's content thumbnail names its smart object: a missing linked file asks where it is (#31387).
+            || id == "layer.smartObjects.editContents"
         {
             let params = if p.is_null() { json!({}) } else { p };
             if let Err(e) = crate::menus::invoke::invoke_from_layers_panel(app, ctx, &id, params) {
