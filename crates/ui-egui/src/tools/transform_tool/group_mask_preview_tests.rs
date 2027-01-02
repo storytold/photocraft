@@ -437,9 +437,10 @@ fn masked_layer_inside_masked_group_matches_commit_when_resized() {
 #[test]
 fn gpu_masked_group_preview_reuses_cached_textures_while_resizing() {
     let _gpu = photocraft_testkit::gpu_lock();
+    let require_gpu = std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some();
     let renderer = match std::panic::catch_unwind(egui_kittest::wgpu::WgpuTestRenderer::new) {
         Ok(r) => r,
-        Err(error) if std::env::var_os("PHOTOCRAFT_REQUIRE_GPU_TESTS").is_some() => std::panic::resume_unwind(error),
+        Err(error) if require_gpu => std::panic::resume_unwind(error),
         Err(_) => return,
     };
     let mut harness = egui_kittest::Harness::<Box<PhotocraftApp>>::builder()
@@ -464,6 +465,12 @@ fn gpu_masked_group_preview_reuses_cached_textures_while_resizing() {
     harness.run_steps(2);
     let _ = harness.render();
     if harness.state().gpu.is_none() {
+        assert!(
+            !require_gpu,
+            "PHOTOCRAFT_REQUIRE_GPU_TESTS is set but app.gpu failed to initialize (fallback={:?}, fault={:?})",
+            harness.state().perf.gpu_info.fallback,
+            harness.state().gpu_fault,
+        );
         return;
     }
     let id = harness.state().session.active().unwrap().active_layer.unwrap();
