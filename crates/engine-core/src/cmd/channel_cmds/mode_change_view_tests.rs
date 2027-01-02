@@ -53,10 +53,11 @@ fn a_mode_change_targets_the_composite_instead_of_one_colour_channel() {
     }
 }
 
-/// The alpha channel alone on the canvas stays so: CMYK's fourth channel does not show up in it.
+/// The alpha channel alone on the canvas stays so: CMYK's fourth channel does not show up in it. Grayscale instead
+/// makes that channel the whole picture (#29064), which `extract_channel_tests` covers.
 #[test]
 fn an_active_alpha_channel_stays_active_and_shown_alone() {
-    for conversion in CONVERSIONS {
+    for conversion in CONVERSIONS.into_iter().filter(|(command, _)| *command != "image.mode.grayscale") {
         let mut s = session();
         target(&mut s, "Alpha 1");
         convert(&mut s, conversion);
@@ -210,4 +211,19 @@ fn redo_of_folded_mode_changes_keeps_an_alpha_channel_shown_alone() {
     assert!(s.redo());
     let again = view(&s);
     assert_eq!((again.target, again.visible_colors(3), again.alpha_shown(0)), (ChannelTarget::Alpha(0), 0, true));
+}
+
+/// With History States at 1 the state before a coalesced run is held out of the list, and undo still takes the
+/// channel view back to the one from before the mode change (#31119).
+#[test]
+fn undo_of_a_coalesced_mode_change_at_limit_one_restores_the_view() {
+    let mut s = session();
+    s.active_mut().unwrap().history.max_states = 1;
+    target(&mut s, "red");
+    let before = view(&s);
+    s.execute("image.adjustments.invert", json!({"coalesce": "k"})).unwrap();
+    s.execute("image.mode.cmyk", json!({"coalesce": "k"})).unwrap();
+    assert_whole_composite(&s, "after the mode change");
+    assert!(s.undo());
+    assert_eq!(view(&s), before);
 }

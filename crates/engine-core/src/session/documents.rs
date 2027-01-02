@@ -15,6 +15,18 @@ pub fn move_item<T>(v: &mut Vec<T>, i: usize, to: usize) -> Option<usize> {
     Some(to)
 }
 
+/// One opening of a document id ([`Session::instance_of`]): an id that closed and opened again is another one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DocInstance(u64);
+
+/// The order of use as [`Session::use_order`] took it.
+#[derive(Clone)]
+pub struct UseOrder {
+    order: Vec<(photocraft_doc::DocId, DocInstance)>,
+    /// The document that was active then without counting as used: a run was visiting it.
+    uncounted: Option<(photocraft_doc::DocId, DocInstance)>,
+}
+
 impl Session {
     /// A session on the process's command registry. It installs nothing itself: the process
     /// installs the commands first (`photocraft_engine::Session::new()`, or an engine crate's
@@ -63,6 +75,12 @@ impl Session {
         self.docs.iter().find(|d| d.doc.id == id)
     }
 
+    /// The admission serial of the open document `id`: differs between two documents that had the
+    /// same ID one after the other. `None` when no open document has it.
+    pub fn document_serial(&self, id: photocraft_doc::DocId) -> Option<u64> {
+        self.open_serials.get(&id).copied()
+    }
+
     /// The native save cache of the open document `id`, which its save workers share.
     pub fn pcraft_cache(&self, id: photocraft_doc::DocId) -> Option<&photocraft_io::PcraftExportCache> {
         self.pcraft_caches.get(&id)
@@ -107,7 +125,147 @@ impl Session {
             self.active_layer_changes = self.active_layer_changes.wrapping_add(1);
             self.active_doc_for_generation = id;
             self.active_generation = self.active_generation.wrapping_add(1);
+            self.note_used();
         }
+    }
+
+    /// Move the active document to the recent end of the order of use.
+    fn note_used(&mut self) {
+        self.provisional_use = None;
+        if let Some(id) = self.active().map(|st| st.doc.id) {
+            self.used_order.retain(|&used| used != id);
+            self.used_order.push(id);
+        }
+    }
+
+    /// The order of use, for a caller that makes another document active for its own work and then goes back:
+    /// [`Self::restore_use_order`] undoes what the visit recorded.
+    pub fn use_order(&self) -> UseOrder {
+        let instance = |id: photocraft_doc::DocId| self.document_instances.get(&id).map(|&instance| (id, instance));
+        let uncounted = self.visited_active().and_then(instance);
+        UseOrder { order: self.used_order.iter().filter_map(|&id| instance(id)).collect(), uncounted }
+    }
+
+    /// The opening of the open document `id`, for [`Self::note_replaced`].
+    pub fn instance_of(&self, id: photocraft_doc::DocId) -> Option<DocInstance> {
+        self.document_instances.get(&id).copied()
+    }
+
+    /// The document `old` was closed and `new` opened in its place under another id. An order of use taken
+    /// while `old` was open ([`Self::use_order`]) gives `new` the place `old` had in it, instead of
+    /// counting `new` as opened since.
+    pub fn note_replaced(&mut self, old: DocInstance, new: photocraft_doc::DocId) {
+        let Some(&new_instance) = self.document_instances.get(&new) else { return };
+        self.replaced_documents.push((old, new_instance));
+        // A replacement is only followed to a document that is still open, or on to its own replacement.
+        loop {
+            let before = self.replaced_documents.len();
+            let kept: Vec<_> = self
+                .replaced_documents
+                .iter()
+                .copied()
+                .filter(|(_, to)| self.document_instances.values().any(|open| open == to) || self.replaced_documents.iter().any(|(from, _)| from == to))
+                .collect();
+            self.replaced_documents = kept;
+            if self.replaced_documents.len() == before {
+                break;
+            }
+        }
+    }
+
+    /// The document an entry of a saved order stands for now: itself while that opening is still open, the
+    /// document that replaced it, or none.
+    fn current_of(&self, id: photocraft_doc::DocId, instance: DocInstance) -> Option<photocraft_doc::DocId> {
+        if self.document_instances.get(&id) == Some(&instance) {
+            return Some(id);
+        }
+        let mut at = instance;
+        for _ in 0..=self.replaced_documents.len() {
+            at = self.replaced_documents.iter().find(|(from, _)| *from == at)?.1;
+            if let Some((&id, _)) = self.document_instances.iter().find(|(_, open)| **open == at) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Put back an order taken with [`Self::use_order`], once the caller's own document is active again.
+    /// Documents opened in between stay in the order, as used after the ones it holds. A document that was
+    /// only being visited when the order was taken still does not count.
+    pub fn restore_use_order(&mut self, used: UseOrder) {
+        let uncounted = used.uncounted.and_then(|(id, instance)| self.current_of(id, instance));
+        self.keep_use_order(used);
+        if self.active().map(|st| st.doc.id) != uncounted {
+            self.note_used();
+        }
+    }
+
+    /// [`Self::restore_use_order`] while the visited document stays active: it does not count as used.
+    pub(crate) fn keep_use_order(&mut self, used: UseOrder) {
+        self.provisional_use = None;
+        let mut order: Vec<photocraft_doc::DocId> = Vec::new();
+        for (id, instance) in used.order {
+            if let Some(id) = self.current_of(id, instance)
+                && !order.contains(&id)
+            {
+                order.push(id);
+            }
+        }
+        let opened: Vec<_> = self.used_order.iter().copied().filter(|id| !order.contains(id)).collect();
+        order.extend(opened);
+        self.used_order = order;
+        self.used_order.retain(|&id| self.docs.iter().any(|st| st.doc.id == id));
+    }
+
+    /// Make document `index` active for a run that may wait on the user, without counting it as used. What the
+    /// user activates meanwhile counts as usual. End the run with [`Self::return_from_visits`].
+    pub fn visit(&mut self, index: usize) -> bool {
+        let used = self.use_order();
+        let found = self.set_active(index);
+        self.keep_use_order(used);
+        found
+    }
+
+    /// The active document when another run is visiting it, so that it does not count as used: `None` when the
+    /// active document counts. A run that starts then passes it to [`Self::return_from_visits`].
+    pub fn visited_active(&self) -> Option<photocraft_doc::DocId> {
+        self.active().map(|st| st.doc.id).filter(|id| self.used_order.last() != Some(id))
+    }
+
+    /// End a run of visits: make `previous` active again, or, once it has closed, the document used most
+    /// recently. The document the run visited last does not count as used. `previous` was only being visited by
+    /// another run when this one started when it is `visited` ([`Self::visited_active`]): it stays uncounted.
+    pub fn return_from_visits(&mut self, previous: Option<photocraft_doc::DocId>, visited: Option<photocraft_doc::DocId>) {
+        let position = |id: photocraft_doc::DocId| self.docs.iter().position(|st| st.doc.id == id);
+        let back = previous.and_then(position).or_else(|| self.used_order.iter().rev().find_map(|&id| position(id)));
+        if let Some(index) = back {
+            let used = self.use_order();
+            self.set_active(index);
+            if visited.is_some_and(|id| self.docs[index].doc.id == id) {
+                self.keep_use_order(used);
+            } else {
+                // Also when the run's last visit was to this document, which `set_active` then does not count.
+                self.note_used();
+            }
+        }
+    }
+
+    /// For a caller that closed the document `closed` and is about to make `next` active right after: when that close
+    /// picked the neighbouring tab of a floating window or pane ([`Self::set_neighbour_close_documents`]), the pick was
+    /// a stop-gap, so it does not count as used. It counts when it is `next`. Does nothing for a pick made by the close
+    /// of another document, or once anything else changed the active document or the order of use since the close. A
+    /// caller that closed no document has no stop-gap to discard and does not call this.
+    pub fn discard_provisional_use(&mut self, closed: photocraft_doc::DocId, next: photocraft_doc::DocId) {
+        let Some((_, picked, order)) = self.provisional_use.take_if(|(by, ..)| *by == closed) else { return };
+        if picked != next && self.active().map(|st| st.doc.id) == Some(picked) {
+            self.used_order = order;
+            self.used_order.retain(|&id| self.docs.iter().any(|st| st.doc.id == id));
+        }
+    }
+
+    /// The documents whose close keeps the neighbouring-tab choice in place of the order of use.
+    pub fn set_neighbour_close_documents(&mut self, documents: Vec<photocraft_doc::DocId>) {
+        self.neighbour_close_documents = documents;
     }
 
     /// The active document and its active layer, for [`Self::note_layer_change`].
@@ -170,15 +328,23 @@ impl Session {
         self.symmetry_map = Some(geometry);
     }
 
+    /// The next [`Session::edit`] makes the canvas change `step`: the document's before image takes it along
+    /// ([`crate::DocState::before_image`]). Cleared by the edit it is set for.
+    pub(crate) fn set_canvas_step(&mut self, step: crate::before_image_cmds::CanvasStep) {
+        self.canvas_step = Some(step);
+    }
+
     pub fn sync_tools_mask_target(&mut self) {
         let mask = self.active().is_some_and(|st| st.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask);
         self.set_tools_mask_target(mask);
     }
 
-    /// Synchronize the swatches with the mask target supplied by the canvas and the active alpha channel.
+    /// Synchronize the swatches with the mask target supplied by the canvas and the active document's targeted channels.
     pub fn set_tools_mask_target(&mut self, mask: bool) {
         let alpha = self.active().is_some_and(|st| st.channel_view.targets_alpha_swatches(&st.doc));
+        let several = !mask && self.active().is_some_and(|st| st.channel_view.several_inks(&st.doc));
         self.tools.target_mask_with_alpha(mask, alpha);
+        self.tools.several_channels(several);
     }
 
     /// Refresh the underlying alpha-channel swatches, then show the independent Quick Mask pair
@@ -271,6 +437,10 @@ impl Session {
             st.open_snapshot = None;
         }
         self.pcraft_caches.insert(st.doc.id, Default::default());
+        self.next_document_instance = self.next_document_instance.wrapping_add(1);
+        self.document_instances.insert(st.doc.id, DocInstance(self.next_document_instance));
+        self.last_open_serial += 1;
+        self.open_serials.insert(st.doc.id, self.last_open_serial);
         self.docs.push(craft_tracked::Tracked::new(st));
         self.documents_generation = self.documents_generation.wrapping_add(1);
         let i = self.docs.len() - 1;
@@ -278,8 +448,19 @@ impl Session {
         // Its linked files that changed while it was closed make their layers out of date (#18180).
         crate::link_watch::note_opened(self, i);
         self.note_active_change();
-        // A new document opens outside Quick Mask (#17490).
+        // A new document opens outside Quick Mask (#17490), and its own target decides the pair (#28469).
+        self.sync_tools_mask_target();
         self.sync_tools_quick_mask();
+        i
+    }
+
+    /// [`Self::add_document`] for a document a command made (a merge, a stack, a copy): no file holds it, so it counts
+    /// as unsaved. Closing it asks, and crash recovery keeps it.
+    pub(crate) fn add_unsaved_document(&mut self, doc: Document) -> usize {
+        let i = self.add_document(doc, None);
+        if let Some(st) = self.docs.get_mut(i) {
+            st.saved_revision = 0;
+        }
         i
     }
 
@@ -331,6 +512,25 @@ impl Session {
         self.next_held_open
     }
 
+    /// Keeps the identity of the file an open's import decoded, until the shell takes it
+    /// ([`Self::take_source_file`]); returns its id. The shell takes one for every open result that names it, so only
+    /// the newest few are kept: an open result that is never handled cannot grow the list.
+    pub(crate) fn keep_source_file(&mut self, identity: photocraft_io::FileIdentity) -> u64 {
+        const KEPT: usize = 64;
+        self.next_source_file = self.next_source_file.wrapping_add(1);
+        if self.source_files.len() >= KEPT {
+            self.source_files.remove(0);
+        }
+        self.source_files.push((self.next_source_file, identity));
+        self.next_source_file
+    }
+
+    /// Takes the identity [`Self::keep_source_file`] kept under `id`; `None` when it is not there (already taken).
+    pub fn take_source_file(&mut self, id: u64) -> Option<photocraft_io::FileIdentity> {
+        let i = self.source_files.iter().position(|(kept, _)| *kept == id)?;
+        Some(self.source_files.remove(i).1)
+    }
+
     /// Whether a document held back for its prompt already has `name`.
     pub(crate) fn held_open_named(&self, name: &str) -> bool {
         self.held_opens.iter().any(|(_, d, _)| d.name == name)
@@ -342,6 +542,59 @@ impl Session {
         let i = self.held_opens.iter().position(|(h, _, _)| *h == id)?;
         let (_, doc, read_only) = self.held_opens.remove(i);
         Some((doc, read_only))
+    }
+
+    /// Records the file the embedded `bytes` of `contents` in `doc` came from
+    /// ([`Session::smart_origins`]). Entries whose bytes nothing holds any more can never match
+    /// again and are dropped.
+    pub(crate) fn note_smart_origin(
+        &mut self,
+        doc: photocraft_doc::DocId,
+        contents: photocraft_doc::SmartContentsId,
+        origin: String,
+        bytes: &std::sync::Arc<Vec<u8>>,
+    ) {
+        let bytes = std::sync::Arc::downgrade(bytes);
+        self.smart_origins.retain(|(d, c, _, b)| b.strong_count() > 0 && !((*d, *c) == (doc, contents) && b.ptr_eq(&bytes)));
+        self.smart_origins.push((doc, contents, origin, bytes));
+    }
+
+    /// The file `contents` in `doc` came from, while it still holds the `bytes` that was recorded for.
+    pub(crate) fn smart_origin(
+        &self,
+        doc: photocraft_doc::DocId,
+        contents: photocraft_doc::SmartContentsId,
+        bytes: &std::sync::Arc<Vec<u8>>,
+    ) -> Option<String> {
+        let held = std::sync::Arc::as_ptr(bytes);
+        self.smart_origins.iter().find(|(d, c, _, b)| (*d, *c) == (doc, contents) && std::ptr::eq(b.as_ptr(), held)).map(|(_, _, origin, _)| origin.clone())
+    }
+
+    /// Takes `doc`'s smart object origins ([`Session::smart_origins`]), for a shell that holds the document back from
+    /// opening: they are given back with [`Session::give_smart_origins`], or dropped with the document.
+    pub fn take_smart_origins(&mut self, doc: photocraft_doc::DocId) -> Vec<crate::state::SmartOrigin> {
+        let (taken, kept) = std::mem::take(&mut self.smart_origins).into_iter().partition(|(id, ..)| *id == doc);
+        self.smart_origins = kept;
+        taken
+    }
+
+    /// Gives origins taken with [`Session::take_smart_origins`] back to their document, admitted as `doc`.
+    pub fn give_smart_origins(&mut self, doc: photocraft_doc::DocId, origins: Vec<crate::state::SmartOrigin>) {
+        self.smart_origins.extend(origins.into_iter().map(|(_, contents, origin, bytes)| (doc, contents, origin, bytes)));
+    }
+
+    /// The document [`Self::close`] leaves active when it closes document `index`: the active one when another closes;
+    /// when the active one closes, the one used most recently, or the tab that takes its place (the last tab when it
+    /// was the last) for a document whose close keeps the neighbouring tab ([`Self::set_neighbour_close_documents`]) or
+    /// when no other has been used. `None` when no other document is open or there is no document `index`.
+    pub fn active_after_closing(&self, index: usize) -> Option<photocraft_doc::DocId> {
+        let closed = self.docs.get(index)?.doc.id;
+        let rest: Vec<photocraft_doc::DocId> = self.docs.iter().map(|st| st.doc.id).filter(|&id| id != closed).collect();
+        if let Some(active) = self.active.filter(|&active| active != index) {
+            return self.docs.get(active).map(|st| st.doc.id);
+        }
+        let recent = if self.neighbour_close_documents.contains(&closed) { None } else { self.used_order.iter().rev().copied().find(|id| rest.contains(id)) };
+        recent.or_else(|| rest.get(index.min(rest.len().checked_sub(1)?)).copied())
     }
 
     pub fn close(&mut self, index: usize) -> Option<DocState> {
@@ -360,22 +613,29 @@ impl Session {
                 self.link_out_of_date.retain(|(d, _)| *d != id.0);
             }
             self.link_scan = None;
+            self.smart_origins.retain(|(doc, _, _, _)| *doc != id);
+            // A file keeps the id of its document, so it would open locked again (#30832).
+            if self.file_menu.slices_locked.contains(&id) {
+                self.file_menu.slices_locked.retain(|locked| *locked != id);
+            }
         }
+        let next = self.active_after_closing(index);
         let d = self.docs.remove(index).into_inner();
+        self.release_image_processor_raw_preview(d.doc.id);
         self.pcraft_caches.remove(&d.doc.id);
+        self.document_instances.remove(&d.doc.id);
+        self.open_serials.remove(&d.doc.id);
         self.documents_generation = self.documents_generation.wrapping_add(1);
         self.open_document_order.retain(|&id| id != d.doc.id);
-        self.active = if self.docs.is_empty() {
-            None
-        } else {
-            Some(match self.active {
-                Some(active) if active > index => active - 1,
-                Some(active) if active < index => active,
-                _ => index.min(self.docs.len() - 1),
-            })
-        };
+        self.used_order.retain(|&id| id != d.doc.id);
+        let neighbour = self.neighbour_close_documents.contains(&d.doc.id);
+        let stop_gap = neighbour && self.active == Some(index);
+        let order_before = stop_gap.then(|| self.used_order.clone());
+        self.active = next.and_then(|id| self.docs.iter().position(|st| st.doc.id == id));
         self.note_active_change();
-        // The swatches follow the document now active, in or out of Quick Mask (#17490).
+        self.provisional_use = order_before.zip(self.active().map(|st| st.doc.id)).map(|(order, picked)| (d.doc.id, picked, order));
+        // The swatches follow the document now active, in or out of Quick Mask (#17490), and by its own target (#28469).
+        self.sync_tools_mask_target();
         self.sync_tools_quick_mask();
         Some(d)
     }
@@ -499,6 +759,10 @@ pub(super) fn fix_active(st: &mut DocState) {
     fix_selection(st);
     channel_cmds::fix_view(st);
 }
+
+#[cfg(test)]
+#[path = "document_close_recent_tests.rs"]
+mod document_close_recent_tests;
 
 #[cfg(test)]
 mod close_tests {

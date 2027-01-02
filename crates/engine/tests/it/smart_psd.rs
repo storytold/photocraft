@@ -125,7 +125,9 @@ fn smart_objects_and_filters_survive_psd() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 64})).unwrap();
         s.execute("filter.noise.addNoise", json!({"amount": 20, "seed": 3, "distribution": "gaussian"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5, "blend": "screen"})).unwrap();
+        // RGB 32-bit documents refuse Screen (#26619).
+        let blend = if depth == 32 { "multiply" } else { "screen" };
+        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5, "blend": blend})).unwrap();
         s.execute("filter.stylize.emboss", json!({"angle": 120, "height": 2, "amount": 80})).unwrap();
         s.execute("layer.smartFilter.setVisible", json!({"index": 2, "visible": false})).unwrap();
         let id = s.active().unwrap().active_layer.unwrap().0;
@@ -153,6 +155,8 @@ fn smart_objects_and_filters_survive_psd() {
             }
         }
         assert_eq!(after.filters_enabled, before.filters_enabled);
+        assert_eq!(before.drawn_interpolation, Some(photocraft_geom::Interpolation::BicubicAutomatic), "the default preference");
+        assert_eq!(after.drawn_interpolation, before.drawn_interpolation, "depth {depth}: drawing method");
         // The filter mask covers the same pixels (PSD extends it with white past its bounds).
         let (ma, mb) = (after.filter_mask.as_ref().unwrap(), before.filter_mask.as_ref().unwrap());
         assert_eq!((ma.enabled, ma.linked), (mb.enabled, mb.linked));
@@ -696,6 +700,8 @@ fn cs2_plld_only_smart_object_opens_its_contents() {
     for (a, b) in after.transform.m.iter().zip(before.transform.m) {
         assert!((a - b).abs() < 1e-9, "transform {:?} vs {:?}", after.transform, before.transform);
     }
+    assert_eq!(before.drawn_interpolation, Some(photocraft_geom::Interpolation::BicubicAutomatic), "the default preference");
+    assert_eq!(after.drawn_interpolation, before.drawn_interpolation);
     let (name, src) = photocraft_engine::smart_cmds::contents_of(&back, photocraft_doc::LayerId(bid)).expect("the contents are available");
     let inner = decode_source(&name, &src).unwrap();
     assert_eq!((inner.size, inner.layers.len()), (nested.size, nested.layers.len()));

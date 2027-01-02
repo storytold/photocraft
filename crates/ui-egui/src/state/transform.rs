@@ -1,6 +1,5 @@
 use super::{Deserialize, Serialize};
 
-use craft::behavior::Anchor9;
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::geometry::quad::{BoxDrag, BoxPart, BoxState};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
@@ -59,10 +58,11 @@ pub struct SessionWarp {
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
-    /// How far the arrow keys moved the whole warp (#27831), as shown and committed: whole pixels over type. Kept beside
-    /// the warp, since a preset style is defined over its box and has no place of its own.
+    /// How far the arrow keys (#27831) and drags inside a preset (#29968) moved the whole warp, as shown and committed:
+    /// whole pixels over type. Kept beside the warp, since a preset style is defined over its box and has no place of its
+    /// own.
     pub moved: Vec2,
-    /// The exact sum of the arrow keys' steps, which [`moved`](Self::moved) is made from: over type the sum is rounded,
+    /// The exact sum of those moves, which [`moved`](Self::moved) is made from: over type the sum is rounded,
     /// not each step, so in a turned view the warp keeps to the arrow's direction.
     pub nudged: Vec2,
     /// The grid with no edits, where the box (or a smart object's placement) holds it. It may have other patches than
@@ -123,9 +123,9 @@ impl SessionWarp {
         if by == Vec2::ZERO {
             return self.warp.clone();
         }
-        self.cylinder()
-            .and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds))
-            .unwrap_or_else(|| Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds))
+        self.cylinder().and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds)).unwrap_or_else(|| {
+            Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds).with_corners(&self.warp.corners)
+        })
     }
 
     /// The seven values of a cylinder where the canvas shows it; `None` for any other warp.
@@ -179,14 +179,13 @@ impl TransformWarp for SessionWarp {
 }
 
 /// The box a smart object opens on: its corners where its placement puts the source's own rect,
-/// with the reference point where the placement puts that rect's centre (where the box's diagonals
-/// cross, which under perspective is not the corners' average). The Free Transform
-/// session and the Move tool's controls both start from it.
+/// with the reference point at the mean of the four corners, as the reference application opens it (#25396; on a
+/// distorted box that is not where the diagonals cross). The Free Transform session and the Move tool's controls both
+/// start from it.
 pub fn placed_state(quad: [[f64; 2]; 4]) -> BoxState {
     let points = quad.map(|[x, y]| Point::new(x, y));
-    let mut state = BoxState::new(points, points[0]);
-    state.pivot = state.point_at(Anchor9::Centre);
-    state
+    let (x, y) = points.iter().fold((0.0, 0.0), |(x, y), p| (x + p.x, y + p.y));
+    BoxState::new(points, Point::new(x / 4.0, y / 4.0))
 }
 
 /// A smart object's box that keeps referencing the object's own bounds (its source rect, as the
@@ -272,13 +271,20 @@ pub struct FreeTransform {
     /// The box part the canvas's open press holds and what its drag does; `None` between presses
     /// ([`note_press`](Self::note_press)).
     pub(crate) drag: Option<(BoxPart, Option<BoxDrag>)>,
+
+    /// The part of the Content-Aware Scale box the open press holds, else the one a press at the pointer would take,
+    /// as the canvas last reported it: the box's Info hint follows it (#30956). `None` off the box and its handles,
+    /// and for every other box. The pass that ends a press is the exception ([`note_pointed`](Self::note_pointed)).
+    pub(crate) pointed: Option<BoxPart>,
 }
 
 /// What the Info panel's hint says about an open box ([`FreeTransform::hint_state`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TransformHint {
-    /// No drag runs on the box.
+    /// No drag runs on the box; for Content-Aware Scale, also the pointer is off the box and its handles.
     Idle,
+    /// Content-Aware Scale with the pointer where a drag moves the box.
+    Move,
     /// A corner or an edge is dragged in Skew, Distort or Perspective mode.
     Skew,
     /// A corner is dragged to scale the box.
@@ -301,13 +307,39 @@ impl FreeTransform {
         self.drag = held.map(|part| (part, self.session.box_rules(settings).drag_kind(part, mods)));
     }
 
-    /// What the Info panel's hint describes (#25382). `None` for what was not measured in the reference application,
-    /// which leaves the line to the active tool: Warp, Content-Aware Scale and the other drags (an edge scale, a
-    /// move, the reference point, a corner or edge that Ctrl or Command distorts or skews in Free mode). Where the box
-    /// refuses to distort (editable type) those keys do nothing and the corner drag is a plain scale, so it is named so.
+    /// Keeps the part of the Content-Aware Scale box this canvas pass reported ([`pointed`](Self::pointed)). The pass
+    /// that ends a press (a release, or Escape) reports none although the pointer may be on one, so the hint keeps its
+    /// line, and `true` asks for another pass to read the hover. `was_dragging` is from before this pass's edits.
+    /// Call before [`note_press`](Self::note_press).
+    pub(crate) fn note_pointed(&mut self, pointed: Option<BoxPart>, was_dragging: bool) -> bool {
+        let hover_unread = self.content_aware.is_some() && self.drag.is_some() && pointed.is_none();
+        if !hover_unread {
+            self.pointed = pointed;
+        } else if was_dragging {
+            // A drag's line was the tool's, as on the reference point; the pointer may have left the part it held.
+            self.pointed = Some(BoxPart::Pivot);
+        }
+        hover_unread
+    }
+
+    /// What the Info panel's hint describes (#25382, #30956). `None` for what was not measured in the reference
+    /// application, which leaves the line to the active tool: Warp, Content-Aware Scale during a drag or with the
+    /// pointer on a handle or the reference point, and the other drags (an edge scale, a move, the reference point, a
+    /// corner or edge that Ctrl or Command distorts or skews in Free mode). Where the box refuses to distort
+    /// (editable type) those keys do nothing and the corner drag is a plain scale, so it is named so.
     pub(crate) fn hint_state(&self) -> Option<TransformHint> {
-        if self.session.phase() == TransformPhase::Warp || self.content_aware.is_some() {
+        if self.session.phase() == TransformPhase::Warp {
             return None;
+        }
+        if self.content_aware.is_some() {
+            if self.session.dragging() {
+                return None;
+            }
+            return match self.pointed {
+                Some(BoxPart::Inside) => Some(TransformHint::Move),
+                Some(BoxPart::Corner(_) | BoxPart::Edge(_) | BoxPart::Pivot) => None,
+                _ => Some(TransformHint::Idle),
+            };
         }
         // A press that has not moved is not a drag yet, and a field's scrub holds no part of the box.
         let Some((part, kind)) = self.drag.filter(|_| self.session.dragging()) else { return Some(TransformHint::Idle) };
@@ -353,6 +385,17 @@ impl FreeTransform {
             (Some(p), None) => self.session.quad() == p.quad,
             _ => self.session.is_untouched(),
         }
+    }
+
+    /// Whether the box has been changed by what is applied so far: a running drag on the box counts once it ends.
+    /// In Warp mode the warp alone decides, against the one the box opened with; the session stores a warp drag as it
+    /// runs, so that one counts from its first move.
+    pub(crate) fn change_applied(&self) -> bool {
+        if self.session.warp().is_some() {
+            return if self.warp_opening.is_some() { self.warp_differs_from_opening() } else { !self.untouched() };
+        }
+        let opened = self.placed.as_ref().map_or_else(|| BoxState::from_rect(self.session.rect()).quad, |p| p.quad);
+        self.session.applied_state().quad != opened
     }
 
     /// The corners of a changed box, also through a running drag; in Warp mode those of the box it was entered
@@ -465,11 +508,31 @@ pub struct ContentAwareOptions {
     pub protect: Option<String>,
     #[serde(default)]
     pub protect_skin_tones: bool,
+    /// The W/H link of this session: on at every start, whatever Free Transform's own link is (#30922). It lives
+    /// with the session, so turning it off here leaves Free Transform's remembered link alone.
+    #[serde(default = "linked")]
+    pub aspect_linked: bool,
+}
+
+fn linked() -> bool {
+    true
+}
+
+impl ContentAwareOptions {
+    /// What a new session opens with: the options the last session left, the link on. The Protect channel is matched by
+    /// name in this document's `channels`; without such a channel the session shows None and runs without protection,
+    /// while the remembered name stays for a document that has it.
+    pub fn remembered(stored: &super::ToolOptions, channels: &[String]) -> Self {
+        let amount = stored.content_aware_amount;
+        let amount = if amount.is_finite() { amount.clamp(0.0, 100.0).round() } else { 100.0 };
+        let protect = stored.content_aware_protect.clone().filter(|name| channels.contains(name));
+        Self { amount, protect, protect_skin_tones: stored.content_aware_skin_tones, ..Self::default() }
+    }
 }
 
 impl Default for ContentAwareOptions {
     fn default() -> Self {
-        Self { amount: 100.0, protect: None, protect_skin_tones: false }
+        Self { amount: 100.0, protect: None, protect_skin_tones: false, aspect_linked: true }
     }
 }
 
@@ -489,6 +552,8 @@ pub enum MadeLayer {
 pub struct CamTransform {
     pub document: u64,
     pub revision: u64,
+    /// The box's own id: the contextual task bar tells one drop's box from the next by it.
+    pub id: u64,
     /// How far the selection was dragged; the session's frame is the selection's bounds there.
     pub offset: [i32; 2],
     /// The box over the dropped patch.

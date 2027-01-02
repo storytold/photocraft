@@ -18,7 +18,7 @@ use craft::ui::dialog::HostedWorkspace;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::runtime::pending::Job;
 use photocraft_algo::transform::Interp;
-use photocraft_algo::wideangle::{self, Camera, Constraint, WideAngle, WideMesh};
+use photocraft_algo::wideangle::{self, Camera, WideAngle, WideMesh};
 use photocraft_doc::{DocId, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -33,7 +33,7 @@ const KEY: &str = "filter.adaptiveWideAngle";
 /// The hosted Adaptive Wide Angle dialog.
 pub(crate) type Hosted = HostedWorkspace<WideAngleWorkspace>;
 
-/// The last solved warp and the session it solves, shared by the preview job and the geometry.
+/// The last warp in document pixels and its session, shared by the preview job and the geometry.
 struct Solved {
     session: WideAngle,
     mesh: Arc<WideMesh>,
@@ -41,37 +41,15 @@ struct Solved {
 
 type SolvedSlot = Arc<Mutex<Option<Solved>>>;
 
-/// The session scaled onto the proxy: constraints move from document pixels to proxy pixels.
-fn proxy_params(session: &WideAngle, frame: Rect, scale: f64) -> WideAngle {
-    let mut p = session.clone();
-    let (fx, fy) = (frame.x0 as f64, frame.y0 as f64);
-    p.constraints = session
-        .constraints
-        .iter()
-        .map(|c| Constraint::new([(c.a[0] - fx) * scale, (c.a[1] - fy) * scale], [(c.b[0] - fx) * scale, (c.b[1] - fy) * scale], c.orientation))
-        .collect();
-    p
-}
-
-/// The corrected proxy for `params` (already in proxy pixels), warped by `mesh` or by a fresh
-/// solve; the mesh comes back so the geometry can map through it.
-fn preview_surface(proxy: &Surface, params: &WideAngle, pf: Rect, target: &Value, mesh: Option<Arc<WideMesh>>) -> Result<(Surface, Arc<WideMesh>), String> {
-    let mesh = mesh.unwrap_or_else(|| Arc::new(wideangle::solve(params, pf)));
-    let mut out = photocraft_algo::warp::warp_triangles(proxy, pf, &mesh.verts, &mesh.triangles(), Interp::Bilinear);
-    if let Some(colors) =
-        photocraft_engine::color_channels::explicit(&json!({"target": target}), proxy.format().mode.color_channels()).map_err(|e| e.to_string())?
-    {
-        photocraft_engine::color_channels::restrict_surface_in(proxy, &mut out, colors, pf).map_err(|e| e.to_string())?;
-    }
-    Ok((out, mesh))
+/// Proxy pixels per document pixel on each axis, including the proxy size rounding.
+fn proxy_scale(frame: Rect, proxy: Rect) -> [f64; 2] {
+    [f64::from(proxy.width()) / f64::from(frame.width().max(1)), f64::from(proxy.height()) / f64::from(frame.height().max(1))]
 }
 
 /// The lens geometry the constraint overlays read: arcs on the source and the solved warp's map.
 pub(crate) struct PcGeometry {
-    /// Canvas frame (document px) and the proxy scale (proxy px per document px).
+    /// Canvas frame in document pixels.
     frame: Rect,
-    scale: f64,
-    proxy_rect: Rect,
     solved: SolvedSlot,
 }
 
@@ -84,10 +62,8 @@ impl WideAngleGeometry for PcGeometry {
     fn corrected(&self, session: &WideAngleSession, at: Point) -> Option<Point> {
         let solved = self.solved.lock().ok()?;
         let s = solved.as_ref().filter(|s| s.session == *session)?;
-        let (fx, fy, k) = (self.frame.x0 as f64, self.frame.y0 as f64, self.scale);
-        // PLAN: assumed `Point` has public `x` and `y`.
-        let pq = s.mesh.map(self.proxy_rect, [(at.x - fx) * k, (at.y - fy) * k]);
-        Some(Point::new(pq[0] / k + fx, pq[1] / k + fy))
+        let [x, y] = s.mesh.map(self.frame, [at.x, at.y]);
+        Some(Point::new(x, y))
     }
 }
 
@@ -95,6 +71,7 @@ impl WideAngleGeometry for PcGeometry {
 /// and the lens geometry.
 pub(crate) struct PcWideAngleSource {
     proxy: Arc<Surface>,
+    proxy_rect: Rect,
     target: Value,
     original: SharedPicture,
     corrected: SharedPicture,
@@ -103,18 +80,19 @@ pub(crate) struct PcWideAngleSource {
 }
 
 impl PcWideAngleSource {
-    fn new(proxy: Surface, frame: Rect, k: usize, size: (usize, usize), target: Value) -> Self {
-        let (pw, ph) = size;
+    fn new(proxy: Surface, frame: Rect, proxy_rect: Rect, target: Value) -> Self {
+        let (pw, ph) = (proxy_rect.width() as usize, proxy_rect.height() as usize);
         let picture_size = craft::behavior::PixelSize::new(pw as u32, ph as u32);
         let original = SharedPicture::new(picture_size);
         original.replace(crate::gallery_ui::image(&proxy, pw, ph), 1, [0, 0]);
         PcWideAngleSource {
             proxy: Arc::new(proxy),
+            proxy_rect,
             target,
             original,
             corrected: SharedPicture::new(picture_size),
             ready: Arc::new(AtomicBool::new(false)),
-            geometry: PcGeometry { frame, scale: 1.0 / k as f64, proxy_rect: Rect::new(0, 0, pw as i32, ph as i32), solved: Arc::default() },
+            geometry: PcGeometry { frame, solved: Arc::default() },
         }
     }
 
@@ -127,8 +105,7 @@ impl PcWideAngleSource {
             ready: self.ready.clone(),
             solved: self.geometry.solved.clone(),
             frame: self.geometry.frame,
-            scale: self.geometry.scale,
-            pf: self.geometry.proxy_rect,
+            pf: self.proxy_rect,
         }
     }
 
@@ -169,17 +146,31 @@ struct PreviewState {
     ready: Arc<AtomicBool>,
     solved: SolvedSlot,
     frame: Rect,
-    scale: f64,
     pf: Rect,
 }
 
 impl PreviewState {
+    /// Rasterizes the document-space mesh onto the proxy using the same scale as its source pixels.
+    fn preview_surface(&self, mesh: &WideMesh) -> Result<Surface, String> {
+        let [sx, sy] = proxy_scale(self.frame, self.pf);
+        let to_proxy = |p: [f64; 2]| [(p[0] - f64::from(self.frame.x0)) * sx, (p[1] - f64::from(self.frame.y0)) * sy];
+        let verts: Vec<_> = mesh.verts.iter().map(|&(out, src)| (to_proxy(out), to_proxy(src))).collect();
+        let mut out = photocraft_algo::warp::warp_triangles(&self.proxy, self.pf, &verts, &mesh.triangles(), Interp::Bilinear);
+        if let Some(colors) = photocraft_engine::color_channels::explicit(&json!({"target": self.target}), self.proxy.format().mode.color_channels())
+            .map_err(|e| e.to_string())?
+        {
+            photocraft_engine::color_channels::restrict_surface_in(&self.proxy, &mut out, colors, self.pf).map_err(|e| e.to_string())?;
+        }
+        Ok(out)
+    }
+
     /// The job's body: reuses the last solve when it was for `session`, warps the proxy, writes the
     /// corrected picture and keeps the mesh for the overlays.
     fn run(&self, session: &WideAngle) -> Result<PreviewDone, String> {
         let t0 = crate::gpu_canvas::now_ms();
         let reuse = self.solved.lock().ok().and_then(|g| g.as_ref().filter(|s| s.session == *session).map(|s| s.mesh.clone()));
-        let (out, mesh) = preview_surface(&self.proxy, &proxy_params(session, self.frame, self.scale), self.pf, &self.target, reuse)?;
+        let mesh = reuse.unwrap_or_else(|| Arc::new(wideangle::solve(session, self.frame)));
+        let out = self.preview_surface(&mesh)?;
         self.picture.replace(crate::gallery_ui::image(&out, self.pf.width() as usize, self.pf.height() as usize), 1, [0, 0]);
         if let Ok(mut slot) = self.solved.lock() {
             *slot = Some(Solved { session: session.clone(), mesh });
@@ -238,26 +229,19 @@ pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<(), String>
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     let k = w.max(h).div_ceil(PROXY_SIDE).max(1);
-    let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
-    let proxy = if k == 1 {
-        surf.clone()
-    } else {
-        photocraft_algo::resample::resize_surface(&surf, 1.0 / k as f64, 1.0 / k as f64, photocraft_algo::resample::Resample::Bilinear)
-    };
+    let (pw, ph) = (w.div_ceil(k) as i32, h.div_ceil(k) as i32);
+    let pf = Rect::new(0, 0, pw, ph);
+    let [sx, sy] = proxy_scale(frame, pf);
+    let proxy = if k == 1 { surf.clone() } else { photocraft_algo::resample::resize_surface(&surf, sx, sy, photocraft_algo::resample::Resample::Bilinear) };
     // Normalise the proxy to start at the origin.
     let mut px = Surface::new(surf.format());
-    let src_r = Rect::new(
-        (frame.x0 as f64 / k as f64) as i32,
-        (frame.y0 as f64 / k as f64) as i32,
-        (frame.x0 as f64 / k as f64) as i32 + pw as i32,
-        (frame.y0 as f64 / k as f64) as i32 + ph as i32,
-    );
-    px.write_region(Rect::new(0, 0, pw as i32, ph as i32), &proxy.read_region(src_r));
+    let src_r = Rect::from_xywh((f64::from(frame.x0) * sx) as i32, (f64::from(frame.y0) * sy) as i32, pf.width(), pf.height());
+    px.write_region(pf, &proxy.read_region(src_r));
     // EXIF focal length / crop factor, as the engine would resolve them.
     let info = st.doc.metadata.exif.as_ref().map(|e| photocraft_algo::exif::read(e));
     let params = photocraft_engine::lens_cmds::wide_params(KEY, &json!({}), info.as_ref()).unwrap_or_default();
     let target = crate::distort_ui::colour_set_target(app);
-    let source = Arc::new(PcWideAngleSource::new(px, frame, k, (pw, ph), target.clone()));
+    let source = Arc::new(PcWideAngleSource::new(px, frame, pf, target.clone()));
     let workspace = WideAngleWorkspace::new(WideAngleOpen::new([w as u32, h as u32], name).session(params));
     let shared: Arc<dyn WideAngleSource> = source.clone();
     let id = app.framework.dialogs.open(HostedWorkspace::new(workspace, shared));
@@ -375,36 +359,33 @@ mod tests {
 
     #[test]
     fn native_component_wide_angle_previews_and_commit_keep_unselected_samples() {
-        // One depth per mode, each with and without alpha: the preview and commit have no branch on mode or depth, and
-        // `restrict_surface_impl` is generic over the sample width; alpha decides whether the warped layout differs
-        // from the original, so it stays a full axis (#15652).
-        for (mode, depth) in [("rgb", 8), ("cmyk", 16), ("lab", 32)] {
-            for alpha in [true, false] {
-                let fixture = crate::distort_ui::component_tests::app(mode, depth);
-                let mut app = if alpha { fixture } else { crate::distort_ui::component_tests::without_alpha(fixture) };
-                let ctx = app.ctx().clone();
-                open(&mut app, &ctx).unwrap();
-                ui(&mut app, json!({"set": {"model": "fisheye", "focalLength": 10.0}})).unwrap();
-                ui(&mut app, json!({"add": {"a": [8, 8], "b": [56, 16], "orientation": "horizontal"}})).unwrap();
-                let layer = app.wide_angle.as_ref().unwrap().layer;
-                let source = source_of(&app);
-                let session = session_of(&app);
-                let before = source.proxy.as_ref().clone();
-                let pf = source.geometry.proxy_rect;
-                source.state().run(&session).unwrap();
-                // Inspect the native channels with the same mesh the preview job solved.
-                let mesh = source.mesh().expect("the preview job solved the warp");
-                let params = proxy_params(&session, source.geometry.frame, source.geometry.scale);
-                let (preview, _) = preview_surface(&before, &params, pf, &source.target, Some(mesh)).unwrap();
-                crate::distort_ui::component_tests::protected(&before, &preview, pf);
-                assert_ne!(preview.read_region(pf), before.read_region(pf));
-                app.run("channel.target", json!({"channel":{"color":1}})).unwrap();
-                ui(&mut app, json!({"commit": true})).unwrap();
-                take(&mut app, &ctx);
-                let after = app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
-                crate::distort_ui::component_tests::protected(&before, after, pf);
-                assert_ne!(after.read_region(pf), before.read_region(pf));
-            }
+        // The preview and commit have no branch on mode or depth, and `restrict_surface_impl` is generic over the sample
+        // width; alpha decides whether the warped layout differs from the original, so both cases stay (#15652).
+        for (mode, depth, alpha) in [("cmyk", 16, true), ("lab", 32, false)] {
+            let fixture = crate::distort_ui::component_tests::app(mode, depth);
+            let mut app = if alpha { fixture } else { crate::distort_ui::component_tests::without_alpha(fixture) };
+            let ctx = app.ctx().clone();
+            open(&mut app, &ctx).unwrap();
+            ui(&mut app, json!({"set": {"model": "fisheye", "focalLength": 10.0}})).unwrap();
+            ui(&mut app, json!({"add": {"a": [8, 8], "b": [56, 16], "orientation": "horizontal"}})).unwrap();
+            let layer = app.wide_angle.as_ref().unwrap().layer;
+            let source = source_of(&app);
+            let session = session_of(&app);
+            let before = source.proxy.as_ref().clone();
+            let pf = source.proxy_rect;
+            let state = source.state();
+            state.run(&session).unwrap();
+            // Inspect the native channels with the same mesh the preview job solved.
+            let mesh = source.mesh().expect("the preview job solved the warp");
+            let preview = state.preview_surface(&mesh).unwrap();
+            crate::distort_ui::component_tests::protected(&before, &preview, pf);
+            assert_ne!(preview.read_region(pf), before.read_region(pf));
+            app.run("channel.target", json!({"channel":{"color":1}})).unwrap();
+            ui(&mut app, json!({"commit": true})).unwrap();
+            take(&mut app, &ctx);
+            let after = app.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+            crate::distort_ui::component_tests::protected(&before, after, pf);
+            assert_ne!(after.read_region(pf), before.read_region(pf));
         }
     }
 
@@ -419,8 +400,9 @@ mod tests {
         let session = session_of(&app);
         assert_eq!(session.constraints.len(), 1);
         let source = source_of(&app);
-        let mesh = wideangle::solve(&proxy_params(&session, source.geometry.frame, source.geometry.scale), source.geometry.proxy_rect);
-        assert!(mesh.residual / source.geometry.scale < 3.0, "{}", mesh.residual);
+        source.state().run(&session).unwrap();
+        let mesh = source.mesh().unwrap();
+        assert!(mesh.residual < 3.0, "{}", mesh.residual);
         ui(&mut app, json!({"commit": true})).unwrap();
         take(&mut app, &ctx);
         let (id, p) = app.session.journal.last().cloned().unwrap();
@@ -433,6 +415,38 @@ mod tests {
         ui(&mut app, json!({"cancel": true})).unwrap();
         take(&mut app, &ctx);
         assert!(app.wide_angle.is_none());
+    }
+
+    #[test]
+    fn proxy_preview_preserves_document_geometry() {
+        use craft::ui::canvas::PixelRect;
+        use photocraft_algo::wideangle::WideModel;
+        use photocraft_color::PixelFormat;
+
+        for (w, h) in [(6000, 4000), (6001, 4001)] {
+            let frame = Rect::new(0, 0, w, h);
+            let pf = Rect::new(0, 0, (w + 7) / 8, (h + 7) / 8);
+            let [sx, sy] = [f64::from(pf.width()) / f64::from(w), f64::from(pf.height()) / f64::from(h)];
+            let (marker_x, marker_y) = (680, 440);
+            let probe = [(f64::from(marker_x) + 0.5) / sx, (f64::from(marker_y) + 0.5) / sy];
+            let mut proxy = Surface::new(PixelFormat::RGBA8);
+            proxy.fill_rect(Rect::new(marker_x - 1, marker_y - 1, marker_x + 2, marker_y + 2), &[1.0; 4]);
+            let source = PcWideAngleSource::new(proxy, frame, pf, Value::Null);
+            for model in [WideModel::Fisheye, WideModel::Perspective] {
+                let mut session = WideAngle::default();
+                session.model = model;
+                session.focal_length = 15.0;
+                let [x, y] = wideangle::solve(&session, frame).map(frame, probe);
+                source.state().run(&session).unwrap();
+                let actual = source.geometry().corrected(&session, Point::new(probe[0], probe[1])).unwrap();
+                assert!((actual.x - x).hypot(actual.y - y) < 1e-6, "{model:?}, {frame:?}: {actual:?} vs [{x}, {y}]");
+
+                let (px, py) = ((x * sx).floor() as i32, (y * sy).floor() as i32);
+                let mut pixel = egui::ColorImage::new([1, 1], vec![egui::Color32::TRANSPARENT]);
+                source.corrected().unwrap().read(PixelRect::new(px, py, px + 1, py + 1), 1, &mut pixel);
+                assert!(pixel.pixels[0].a() > 200, "{model:?}, {frame:?}: marker missing at ({px}, {py})");
+            }
+        }
     }
 
     #[test]

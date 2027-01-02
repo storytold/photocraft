@@ -32,6 +32,7 @@ pub mod masks;
 pub mod multichannel;
 pub mod native;
 pub mod native_lab;
+mod par;
 pub mod pattern;
 #[cfg(test)]
 mod pattern_rotation_origin_tests;
@@ -72,25 +73,28 @@ use content::render_content;
 #[cfg(test)]
 use content::render_fill;
 pub use content::{
-    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_in,
-    stroke_frame, surface_to_buffer,
+    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_bands,
+    render_fill_content_in, stroke_frame, surface_to_buffer, try_render_fill_content_over,
 };
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]
 use ctx::{PREPARE_DEPTH, effect_layers, prepare_tones};
 use extents::mask_vals;
 pub use extents::{
-    Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, composite_bounds_uncropped, effect_outline,
-    effect_source_bounds, effects_frame, effects_frames, effects_reach, gradient_overlay_box, gradient_overlay_frame_in, hard_shape_bounds, layer_bounds,
-    layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, shape_path_frame, siblings_of, soft_shape_frame, transparent_outside,
+    Ancestors, Placement, adjustment_reach, bounded_fill_mask_area, change_bounds, change_bounds_in, composite_bounds, composite_bounds_uncropped,
+    effect_outline, effect_source_bounds, effects_frame, effects_frames, effects_reach, gradient_overlay_box, gradient_overlay_frame_in, hard_shape_bounds,
+    layer_bounds, layer_change_bounds, paint_bounds, relayout_damage, reveal_all_group_mask, shape_bounds, shape_path_frame, shape_render_reach,
+    shape_transform_frame, siblings_of, soft_shape_frame, transparent_outside,
 };
 #[cfg(test)]
 use extents::{mask_k, shapeless_stroke_bounds, trim_to_painted};
 pub use fx_cache::{
-    DEFAULT_FX_CACHE_BUDGET, discard_unreadable_pixel_caches, effect_cache_budget, effect_cache_bytes, purge_effect_cache, set_effect_cache_budget,
+    DEFAULT_FX_CACHE_BUDGET, discard_unreadable_pixel_caches, effect_cache_budget, effect_cache_bytes, group_gradient_stroke_frame, purge_effect_cache,
+    set_effect_cache_budget,
 };
 #[cfg(test)]
 use fx_cache::{effect_maps, effect_region, fx_region_bytes};
+pub use par::{multithreaded, set_multithreaded};
 pub use prefix::{PREFIX_CACHE_BYTES, PrefixCache};
 pub use reduced::{
     PROXY_THUMBNAIL_PIXELS, render_reduced, render_reduced_by, render_reduced_damage, render_reduced_rect, render_sampled_by, thumbnail, thumbnail_buffer,
@@ -104,8 +108,9 @@ use render::render_tiled_with;
 pub(crate) use render::visible_layers;
 pub use render::{
     BAND_PIXELS, MAX_RENDER_PIXELS, MAX_SPATIAL_MARGIN, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt,
-    flatten, flatten_to_surface, forget_haze, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled,
-    retain_haze, spatial_margin_in, spatial_reach_in, try_render_bands,
+    flatten, flatten_to_surface, forget_haze, render, render_bands, render_bands_cached, render_cached, render_inner_bevel_layer, render_layer,
+    render_layer_in, render_tiled, render_until, render_with_proxy_group_strokes, retain_haze, spatial_margin_in, spatial_reach_above, spatial_reach_in,
+    try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.
@@ -179,13 +184,8 @@ impl Buffer {
         let out = img.pixels.as_chunks_mut::<4>().0;
         // In parallel off wasm: a 24 MP composite took 120 ms on one core (the CPU canvas,
         // previews, thumbnails and 8-bit exports all come through here).
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use rayon::prelude::*;
-            out.par_chunks_mut(16 * 1024).zip(self.px.par_chunks(16 * 1024)).for_each(|(o, p)| quantize(o, p));
-        }
-        #[cfg(target_arch = "wasm32")]
-        quantize(out, &self.px);
+        const CHUNK: usize = 16 * 1024;
+        par::for_each_chunk(out, CHUNK, |i, o| quantize(o, self.px.get(i * CHUNK..).unwrap_or_default()));
         img
     }
     /// Flatten over an opaque background colour.
@@ -246,6 +246,7 @@ pub(crate) trait BufferAlloc {
     }
     /// Fill layers' pixels end at this rectangle (the canvas) instead of running on past it: the
     /// shape a group holding fill layers gives its effects (`extents::fill_layer_ends_at_canvas`).
+    /// A fill with a valid cache keeps the pixels the cache gives it.
     fn fills_end_at(&self) -> Option<Rect> {
         None
     }
@@ -256,6 +257,11 @@ pub(crate) trait BufferAlloc {
     }
     /// Give back a reservation once its build is finished.
     fn release_effect_bytes(&self, _bytes: u64) {}
+    /// Asked before each piece of a long pass that takes no buffers: a render that may be told to
+    /// stop gives up here.
+    fn check(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;
     fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error>;
     fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error>;
@@ -316,3 +322,7 @@ mod exposure_dark_toe_tests;
 
 #[cfg(test)]
 mod color_lookup_layer_cmyk_lab_tests;
+
+// About threads, which the web build does not have.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod multithreaded_pref_tests;

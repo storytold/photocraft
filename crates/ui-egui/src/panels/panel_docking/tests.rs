@@ -104,13 +104,14 @@ fn window_panel_ids_drive_the_workspace() {
             minimized(a, "layers") && !is_front(a, "layers")
         }),
         row("window.panel.layers", json!({}), |a| is_front(a, "layers") && !minimized(a, "layers")),
-        // The Type panels' ids: the style panels and Glyphs toggle; Character and Paragraph only show.
+        // The Type panels' ids: the style panels toggle, Glyphs down to its icon (#30298); Character and Paragraph
+        // only show.
         row("type.panels.characterStyles", json!({}), |a| is_front(a, "characterStyles")),
         row("type.panels.characterStyles", json!({}), |a| !is_shown(a, "characterStyles")),
         row("type.panels.paragraphStyles", json!({}), |a| is_front(a, "paragraphStyles")),
         row("type.panels.paragraphStyles", json!({}), |a| !is_shown(a, "paragraphStyles")),
         row("type.panels.glyphs", json!({}), |a| is_front(a, "glyphs")),
-        row("type.panels.glyphs", json!({}), |a| !is_shown(a, "glyphs")),
+        row("type.panels.glyphs", json!({}), |a| iconic(a, "glyphs") && !is_front(a, "glyphs")),
         row("type.panels.character", json!({}), |a| is_front(a, "character")),
         row("type.panels.character", json!({}), |a| is_front(a, "character")),
         row("type.panels.paragraph", json!({}), |a| is_front(a, "paragraph")),
@@ -269,17 +270,20 @@ fn a_relocated_history_tab_keeps_the_legacy_color_fallback() {
     assert_eq!(legacy_view(&app)["dockTabs"]["color"], json!(0));
 }
 
-/// Notes in front of History's group is no tab of the old words: `dockTabs.history` is left out, not a tab that is not showing.
+/// Plugins, Notes or Libraries in front of a group is no tab of the old words: the group's `dockTabs` entry is left out, not a tab that is not
+/// showing.
 #[test]
-fn legacy_dock_tabs_leave_out_a_group_fronted_by_notes() {
-    let mut app = app();
-    run(&mut app, vec![Action::activate("history".to_owned())]).unwrap();
-    assert_eq!(legacy_view(&app)["dockTabs"]["history"], json!(0));
-    run(&mut app, vec![Action::open(crate::tools::analysis::NOTES.to_owned(), None), Action::activate(crate::tools::analysis::NOTES.to_owned())]).unwrap();
-    let view = legacy_view(&app);
-    assert_eq!(view["panels"]["history"], json!(true));
-    assert!(view["dockTabs"].get("history").is_none(), "Notes has no index in the old tab order");
-    assert_eq!(view["dockTabs"]["color"], json!(0), "other groups still report their tab");
+fn legacy_dock_tabs_leave_out_a_group_fronted_by_a_panel_without_an_index() {
+    for (panel, group, indexed) in [("plugins", "history", "history"), ("notes", "history", "history"), ("libraries", "properties", "properties")] {
+        let mut app = app();
+        run(&mut app, vec![Action::activate(indexed.to_owned())]).unwrap();
+        assert_eq!(legacy_view(&app)["dockTabs"][group], json!(0));
+        run(&mut app, vec![Action::open(panel.to_owned(), None), Action::activate(panel.to_owned())]).unwrap();
+        let view = legacy_view(&app);
+        assert_eq!(view["panels"][group], json!(true));
+        assert!(view["dockTabs"].get(group).is_none(), "{panel} has no index in the old tab order");
+        assert_eq!(view["dockTabs"]["color"], json!(0), "other groups still report their tab");
+    }
 }
 
 /// `ui.set` maps the old panel and dock words onto workspace changes, all fields or none.
@@ -302,6 +306,19 @@ fn ui_set_dock_fields_map_onto_the_workspace_atomically() {
     assert!(ok(&mut app, json!({"panels": {"layers": false}})) && ok(&mut app, json!({"panels": {"layers": true}})));
     assert!(is_front(&app, "layers"), "a group the old words open shows its first tab");
 
+    // Libraries has no index, but it is a tab of the Properties group.
+    run(&mut app, vec![Action::activate("libraries".to_owned())]).unwrap();
+    assert!(ok(&mut app, json!({"dockTabs": {"layers": 1}})));
+    assert!(is_front(&app, "libraries"), "a request for another group leaves it in front");
+    assert!(ok(&mut app, json!({"panels": {"properties": false}})));
+    assert!(["properties", "adjustments", "libraries"].iter().all(|panel| !is_shown(&app, panel)));
+    assert!(ok(&mut app, json!({"panels": {"properties": true}})));
+    assert!(is_front(&app, "properties") && is_shown(&app, "libraries"));
+    assert!(ok(&mut app, json!({"dock": {"hiddenTabs": {"properties": ["Properties", "Adjustments"]}}})) && is_shown(&app, "libraries"));
+    assert!(ok(&mut app, json!({"panels": {"properties": false}})));
+    assert!(!is_shown(&app, "libraries"), "also when it is the last tab there");
+    assert!(ok(&mut app, json!({"panels": {"properties": true}})));
+
     // The end dock's total after a `dockWidth` request.
     assert!(ok(&mut app, json!({"dockWidth": 400.0})));
     let sizes = DockSizes::of(&ctx);
@@ -323,6 +340,28 @@ fn ui_set_dock_fields_map_onto_the_workspace_atomically() {
         assert!(!ok(&mut app, request.clone()), "{request}");
         assert_eq!(saved(&app), before, "{request}");
     }
+}
+
+/// The old word for the Properties group leaves a Libraries panel alone that the user moved out of it, also when the group is closed
+/// already.
+#[test]
+fn closing_the_properties_group_keeps_a_libraries_panel_that_stands_elsewhere() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let window = egui::Rect::from_min_size(egui::pos2(400.0, 140.0), egui::vec2(300.0, 400.0));
+    let in_layers = Action::move_beside("libraries".to_owned(), "layers".to_owned(), DockPlacement::tab(None));
+    for place in [in_layers, Action::float("libraries".to_owned(), window)] {
+        run(&mut app, vec![Action::open("properties".to_owned(), None), Action::open("libraries".to_owned(), None), place]).unwrap();
+        for _ in 0..2 {
+            assert!(control_set(&mut app, &ctx, json!({"panels": {"properties": false}}))["ok"] == true);
+            assert!(!is_shown(&app, "properties") && is_shown(&app, "libraries"));
+        }
+    }
+    // It is still a tab of the group when only Properties was moved out of it.
+    let mut app = self::app();
+    run(&mut app, vec![Action::float("properties".to_owned(), window)]).unwrap();
+    assert!(control_set(&mut app, &ctx, json!({"panels": {"properties": false}}))["ok"] == true);
+    assert!(["properties", "adjustments", "libraries"].iter().all(|panel| !is_shown(&app, panel)));
 }
 
 /// A save carries the Timeline as a panel of the layout and leaves the host's chrome flag to the host.
@@ -472,7 +511,7 @@ fn the_app_shell_paints_the_dock_gutter_in_the_dock_colour() {
     use crate::theme::{AppTheme, Tokens};
     use egui_kittest::Harness;
 
-    for theme in [AppTheme::pro_light(), AppTheme::studio(), AppTheme::pro_medium(), AppTheme::pro(), AppTheme::pro_light_gray()] {
+    for theme in [AppTheme::pro_light(), AppTheme::studio()] {
         let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());

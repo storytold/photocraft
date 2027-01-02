@@ -96,6 +96,9 @@ pub mod vector_map;
 pub mod vector_preview;
 mod xcf;
 
+#[cfg(test)]
+mod character_styles_no_type_layer_tests;
+
 use craft_psd::{PsdError, PsdFile};
 pub use export_estimate::{estimate_export_bytes, estimate_export_bytes_with};
 use photocraft_codecs::{CodecError, EncodeOptions};
@@ -106,15 +109,17 @@ pub use adjust_map::ADJUSTMENT_KEYS;
 pub use flat::{
     DDS_COMPRESSIONS, DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, apply_file_encoding, dds_compression, document_to_image, document_to_image_with_renderer,
     export_flat, export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames,
-    import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
+    import_tiff_page, import_tiff_page_with_options, import_webp_frames, linear_light_profile, opaque_surface, tga_alpha_channel_to_transparency,
+    tga_default_bits,
 };
+pub use pdf::{PdfOptions, PdfX, PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output, pdf_x_takes_source, pdf_x_trim_box};
 pub use png_steps::PngImport;
 // How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
 pub use pdf_import::page_count as pdf_page_count;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;
-pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with};
+pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with, psd_always_has_merged_image};
 pub use psd_import::{psd_to_document, psd_to_document_with};
 
 /// Errors from import/export.
@@ -156,6 +161,9 @@ pub enum IoError {
     /// this machine has no memory for it.
     #[error("not enough memory: {0}")]
     OutOfMemory(String),
+    /// A file over one of PhotoCraft's size limits; the message names the limit.
+    #[error("{0}")]
+    OverLimit(String),
     /// Codec failure.
     #[error("codec: {0}")]
     Codec(#[from] CodecError),
@@ -449,8 +457,9 @@ pub enum XmpEmbed {
     /// Embed the document's whole XMP packet and free-form text.
     #[default]
     All,
-    /// Leave the document's own XMP packet and free-form text out. Metadata a format writes
-    /// about the file itself, such as a PDF's spot-plate description, is still written.
+    /// Leave the document's own XMP packet and free-form text out, and a PDF's notes. Metadata a
+    /// format writes about the file itself, such as a PDF's spot-plate description, is still
+    /// written.
     None,
     /// Export As's Copyright and Contact Info: a packet holding only the document's title,
     /// author, copyright notice and copyright URL, an empty usage-terms entry and the document and
@@ -502,6 +511,9 @@ pub struct ExportOptions {
     /// File Compatibility (see [`PsdExportOptions::maximize_compatibility`]). On by default, as
     /// Photoshop's Always.
     pub psd_maximize_compatibility: bool,
+    /// PSD/PSB: write layer, mask and merged-image channels raw, Preferences › File Handling ›
+    /// Disable Compression of PSD and PSB Files. Off by default.
+    pub psd_disable_compression: bool,
     /// The path of the document's own file, which linked smart objects that PSD/PSB and layered
     /// TIFF embed are resolved against ([`doc_path::resolve`]).
     pub document_path: Option<std::path::PathBuf>,
@@ -516,11 +528,17 @@ pub struct ExportOptions {
     /// Grayscale or CMYK document loses its plates and a Multichannel document, which has no
     /// image to write, is refused.
     pub pdf_spot_plates: bool,
+    /// PDF: a plain PDF, or PDF/X for a print shop ([`PdfOptions::x`]), which is always one
+    /// flattened page without spot plates or the document's own XMP.
+    pub pdf: PdfOptions,
     /// `.pcraft`: request the flattened document at its canvas size as `composite/full.png`
     /// (Preferences › File Handling › Save Full-Size Composite in .pcraft Files). The save may
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
+    /// A document save (File › Save, Save As), not an export or Save a Copy: a document with Content Credentials on gets
+    /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838). Off by default, so exports are unchanged.
+    pub document_save: bool,
     /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): keep
     /// the alpha channel even when every pixel turns out opaque. The document such a caller passes
     /// already stores the area its layer never painted as white with a zero alpha, decided where the
@@ -544,11 +562,14 @@ impl Default for ExportOptions {
             bmp_bits: None,
             image_previews: true,
             psd_maximize_compatibility: true,
+            psd_disable_compression: false,
             document_path: None,
             pcraft_cache: None,
             read_linked_files: true,
             pdf_spot_plates: true,
+            pdf: PdfOptions::default(),
             pcraft_full_composite: false,
+            document_save: false,
             layer_alpha: false,
         }
     }
@@ -699,16 +720,24 @@ pub fn import_with_svg_group_depth_and_interrupt(
     import_with_options_and_interrupt(name, bytes, &ImportOptions { max_group_depth, ..Default::default() }, ctl)
 }
 
+/// [`import_with`] for a smart object's contents: an SVG keeps one pixel to each unit
+/// ([`ImportOptions::svg_unit_pixels`]), the size smart objects measure and render it at, and a PDF page
+/// renders at [`ImportOptions::pdf_dpi`] whoever saved it ([`ImportOptions::pdf_own_flat`] is off).
+pub(crate) fn import_contents(name: &str, bytes: &[u8], ctl: &photocraft_raster::Interrupt) -> Result<ImportResult, IoError> {
+    import_with_options_and_interrupt(name, bytes, &ImportOptions { svg_unit_pixels: true, pdf_own_flat: false, ..Default::default() }, ctl)
+}
+
 /// The user's settings that shape an import.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ImportOptions {
     /// SVG groups nested deeper than this are rasterised.
     pub max_group_depth: usize,
     /// The demosaic method camera raws are developed with.
     pub demosaic: raw::Demosaic,
     /// Keep a developed raw's sensor data for its open-time Camera Raw dialog
-    /// ([`raw::take_kept_decode`]) instead of decoding the file again there.
+    /// ([`raw::preview_decode`]) instead of decoding the file again there.
     pub keep_raw: bool,
+    pub camera_matching: Option<std::sync::Arc<raw::CameraMatching>>,
     /// PSD layer/mask/merged pixel allowance, including conversion workspace, and the
     /// equivalent allowance for a layered TIFF's composite and retained decoded image. May
     /// lower the default cap; 0 uses the adaptive budget. Does not cover metadata or
@@ -734,12 +763,23 @@ pub struct ImportOptions {
     /// Optional estimate limit for high-memory approval. When set, approval only applies if
     /// the fresh preflight estimate does not exceed this amount.
     pub psd_approved_estimate: Option<u64>,
+    /// An SVG opens at this × its drawing's own size (1; File › Open asks, #8910).
+    pub svg_scale: f32,
     /// Open a flat image as its pixels are stored, without turning it by its EXIF orientation
     /// (Preferences › File Handling › Ignore Rotation Metadata). JPEG, PNG (an animated one
     /// included) and still WebP open as stored; an animated WebP opened as a document, flat TIFF, JPEG XL,
     /// HEIF, AVIF and camera raws are still turned upright, and a layered TIFF keeps its stored orientation,
     /// as it always did.
     pub ignore_rotation: bool,
+    /// Import an SVG with one pixel to each unit of the drawing, also when its page is given in inches or another
+    /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
+    /// and placing one keeps that size.
+    pub svg_unit_pixels: bool,
+    /// Open a one-page flat PDF that PhotoCraft saved at its saved pixel size, resolution and colour mode
+    /// instead of rendering the page at [`Self::pdf_dpi`]. Off for a file that becomes the contents of a
+    /// smart object or is placed into another document: those measure a PDF by its page at the import
+    /// resolution, as for a PDF from any other program. On by default (File › Open, Revert).
+    pub pdf_own_flat: bool,
 }
 
 impl Default for ImportOptions {
@@ -748,6 +788,7 @@ impl Default for ImportOptions {
             max_group_depth: photocraft_doc::MAX_GROUP_DEPTH,
             demosaic: raw::Demosaic::default(),
             keep_raw: false,
+            camera_matching: None,
             psd_max_pixel_bytes: 0,
             flat_max_pixel_bytes: 0,
             pdf_dpi: 300.0,
@@ -755,7 +796,10 @@ impl Default for ImportOptions {
             pdf_editable: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
+            svg_scale: 1.0,
             ignore_rotation: false,
+            svg_unit_pixels: false,
+            pdf_own_flat: true,
         }
     }
 }
@@ -969,7 +1013,22 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
-    import_verified_file(name, path, expected, None, opts, ctl, identity_out)
+    import_verified_with_raw_source(name, path, expected, opts, ctl, identity_out, None)
+}
+
+/// Like the verified open, optionally transferring the bytes of a developed RAW to the caller
+/// so a later development pass cannot accidentally read a replacement file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_verified_with_raw_source(
+    name: &str,
+    path: &std::path::Path,
+    expected: Option<&FileIdentity>,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    identity_out: &mut Option<FileIdentity>,
+    raw_source: Option<&mut Option<Vec<u8>>>,
+) -> Result<(ImportResult, bool), IoError> {
+    import_verified_file(name, path, expected, opts, ctl, FileImportReadback { identity_out, content_digest: None, raw_source })
 }
 
 /// Opens the claimed file with the native document decoder. The claim must include the Windows
@@ -986,7 +1045,42 @@ pub fn import_claimed_native_document(
     if claim.windows_file_id.is_none() {
         return Err(IoError::SourceChanged);
     }
-    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None)
+    import_verified_file(
+        name,
+        path,
+        Some(claim),
+        opts,
+        ctl,
+        FileImportReadback { identity_out: &mut None, content_digest: Some(content_digest), raw_source: None },
+    )
+}
+
+/// Open from one file handle and retain its bytes only for a developed RAW. This lets callers
+/// apply sensor-stage adjustments without reopening the path or buffering a streamed PSD.
+#[cfg(any(unix, windows))]
+pub fn import_file_with_raw_source(
+    name: &str,
+    path: &std::path::Path,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<(ImportResult, Option<Vec<u8>>), IoError> {
+    let mut raw_source = None;
+    let (imported, _) = import_verified_file(
+        name,
+        path,
+        None,
+        opts,
+        ctl,
+        FileImportReadback { identity_out: &mut None, content_digest: None, raw_source: Some(&mut raw_source) },
+    )?;
+    Ok((imported, raw_source))
+}
+
+#[cfg(any(unix, windows))]
+struct FileImportReadback<'a> {
+    identity_out: &'a mut Option<FileIdentity>,
+    content_digest: Option<&'a mut Option<String>>,
+    raw_source: Option<&'a mut Option<Vec<u8>>>,
 }
 
 #[cfg(any(unix, windows))]
@@ -994,11 +1088,11 @@ fn import_verified_file(
     name: &str,
     path: &std::path::Path,
     expected: Option<&FileIdentity>,
-    content_digest: Option<&mut Option<String>>,
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
-    identity_out: &mut Option<FileIdentity>,
+    readback: FileImportReadback<'_>,
 ) -> Result<(ImportResult, bool), IoError> {
+    let FileImportReadback { identity_out, content_digest, raw_source } = readback;
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let source = craft_psd::FileSource::open(path).map_err(read_failed)?;
@@ -1050,7 +1144,13 @@ fn import_verified_file(
             Some(result) => Ok((result, false)),
             None => {
                 let bytes = photocraft_format::read::read_all(&mut file, craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
-                import_for_open_with(name, &bytes, opts, ctl)
+                let result = import_for_open_with(name, &bytes, opts, ctl);
+                if let Some(raw_source) = raw_source
+                    && result.as_ref().is_ok_and(|(imported, _)| imported.warnings.iter().any(|warning| warning.contains(raw::DEVELOPED_NOTE)))
+                {
+                    *raw_source = Some(bytes);
+                }
+                result
             }
         }
     };
@@ -1201,7 +1301,7 @@ fn import_stages(
         // SVG content wins over a misleading `.pdf` suffix, matching the preflight (which checks SVG
         // before PDF).
         if is_svg_input(name, bytes) {
-            return svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth);
+            return svg::import_svg_with_options(name, bytes, opts);
         }
         // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
         // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
@@ -1232,14 +1332,8 @@ fn import_stages(
         Route::Xcf => xcf::import(name, bytes, ctl),
         Route::GzippedXcf => xcf::import(name, &xcf::gunzip(bytes)?, ctl),
         Route::Pdn => pdn::import(name, bytes, ctl),
-        Route::Raw => {
-            if opts.keep_raw {
-                raw::import_raw_demosaic_keeping(name, bytes, opts.demosaic)
-            } else {
-                raw::import_raw_demosaic(name, bytes, opts.demosaic)
-            }
-        }
-        Route::Svg => svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth),
+        Route::Raw => raw::import_raw_matching(name, bytes, opts.demosaic, opts.keep_raw, opts.camera_matching.as_deref()),
+        Route::Svg => svg::import_svg_with_options(name, bytes, opts),
         // A `.tx` texture opens as its first MIP level, read-only.
         Route::Flat if is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),
         Route::Flat => flat::import_flat_with_options(name, bytes, opts, ctl),
@@ -1251,7 +1345,7 @@ fn import_stages(
 pub fn import_smart_object_source(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
     match try_import_smart_object_svg(name, bytes, max_decoded_pixels)? {
         Some(imported) => Ok(imported),
-        None => import(name, bytes),
+        None => import_contents(name, bytes, &photocraft_raster::Interrupt::NONE),
     }
 }
 
@@ -1313,7 +1407,8 @@ pub fn is_svg_input(name: &str, bytes: &[u8]) -> bool {
     matches!(photocraft_formats::detect(name, bytes), Some(photocraft_formats::Format::Svg | photocraft_formats::Format::Svgz))
 }
 
-fn extension(name_or_ext: &str) -> String {
+/// The format [`export`] reads in a file name, path or bare extension, in lower case.
+pub fn extension(name_or_ext: &str) -> String {
     name_or_ext.rsplit(['.', '/', '\\']).next().unwrap_or(name_or_ext).to_ascii_lowercase()
 }
 
@@ -1416,7 +1511,10 @@ fn checked_stages(
     let mut renderer = renderer;
     // `as_deref_mut` would tie the trait object's lifetime to this function's; the closure shortens it.
     #[allow(clippy::option_as_ref_deref)]
-    let r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
+    let mut r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
+    if opts.document_save && doc.content_credentials && extension(name_or_ext) != photocraft_format::EXTENSION {
+        r.warnings.push(CONTENT_CREDENTIALS_NOT_ATTACHED.to_string());
+    }
     if let Err(e) = photocraft_raster::spill::check_since(scratch_generation)
         .map_err(IoError::Unsupported)
         .and_then(|()| doc.scratch_health().map_err(IoError::Unsupported))
@@ -1433,6 +1531,12 @@ fn checked_stages(
     ctl.check().map_err(|_| IoError::Cancelled)?;
     Ok(r)
 }
+
+/// The warning of a document save ([`ExportOptions::document_save`]) whose document has Content Credentials on
+/// (#16838): PhotoCraft cannot write the C2PA manifest yet (#1050), so the file is written without them and the save
+/// says so. A `.pcraft` file keeps the document's flag itself and gets no warning; exports get none either.
+pub const CONTENT_CREDENTIALS_NOT_ATTACHED: &str =
+    "Content Credentials could not be attached: PhotoCraft cannot write them yet, so the file was saved without them.";
 
 /// Run `f` with an interrupt whose progress `0..=1` fills `lo..=hi` of `ctl`'s (same cancellation).
 pub(crate) fn with_span<R>(ctl: &photocraft_raster::Interrupt, lo: f32, hi: f32, f: impl FnOnce(&photocraft_raster::Interrupt) -> R) -> R {
@@ -1490,7 +1594,28 @@ fn export_stages_with_renderer(
     }
     if ext == "pdf" {
         let xmp = if opts.xmp == XmpEmbed::All { doc.metadata.xmp.as_deref() } else { None };
-        let mut res = pdf::export_with_icc(doc, opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?;
+        let mut res = match &opts.pdf.x {
+            Some(x) => {
+                let mut res = pdf::pdfx::export(doc, x, ctl)?;
+                if !doc.notes.is_empty() {
+                    res.warnings.push("notes were not written: a PDF/X file keeps no notes".into());
+                }
+                res
+            }
+            None => {
+                // Notes carry text, author names and dates: a save that leaves metadata out has none.
+                let without_notes = (opts.xmp != XmpEmbed::All && !doc.notes.is_empty()).then(|| {
+                    let mut copy = doc.clone();
+                    copy.notes.clear();
+                    copy
+                });
+                let mut res = pdf::export_with_icc(without_notes.as_ref().unwrap_or(doc), opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?;
+                if without_notes.is_some() {
+                    res.warnings.push("notes were not written: document metadata was left out".into());
+                }
+                res
+            }
+        };
         if let Some(r) = renderer {
             res.warnings.push("PDF export uses CPU compositor; GPU rendering applies to flat formats".into());
             res.warnings.extend(r.drain_diagnostics());
@@ -1498,16 +1623,35 @@ fn export_stages_with_renderer(
         return Ok(res.into());
     }
     if ext == photocraft_format::EXTENSION {
-        let doc = named_for_file(doc, name_or_ext);
-        let thumbnail = Some(photocraft_compose::thumbnail(doc.as_ref(), 256));
+        let source = named_for_file(doc, name_or_ext);
+        // Saved without its profile (Save As › ICC Profile unticked): the file holds none, like the other formats.
+        // The previews are then tagged with the profile an untagged document's composite gets, so their pixels are
+        // converted to it from the profile the file leaves out: a viewer shows the colours the document has.
+        // They are still rendered from the document with its profile, which the compositor reads its pixels through
+        // (a CMYK document's inks, a gray document's patterns).
+        let mut doc = std::borrow::Cow::Borrowed(source.as_ref());
+        let mut retag = None;
+        if !opts.encode.embed_icc && doc.icc_profile.is_some() {
+            let from = psd_thumbnail::composite_profile(source.as_ref());
+            doc.to_mut().icc_profile = None;
+            retag = Some(PreviewRetag::new(&from, &pcraft_full_composite_icc(doc.as_ref())));
+        }
+        let retagged = |mut image: photocraft_raster::Rgba8Image| {
+            if let Some(retag) = &retag {
+                retag.convert(&mut image);
+            }
+            image
+        };
+        let thumbnail = Some(retagged(photocraft_compose::thumbnail(source.as_ref(), 256)));
         ctl.check().map_err(|_| IoError::Cancelled)?;
         ctl.progress(PCRAFT_THUMBNAIL_DONE);
-        let composite = Some(photocraft_compose::thumbnail(doc.as_ref(), 1024));
+        let composite = Some(retagged(photocraft_compose::thumbnail(source.as_ref(), 1024)));
         ctl.check().map_err(|_| IoError::Cancelled)?;
         ctl.progress(PCRAFT_PREVIEWS_DONE);
         let mut full_composite = None;
         if opts.pcraft_full_composite {
-            full_composite = with_span(ctl, PCRAFT_PREVIEWS_DONE, PCRAFT_FULL_COMPOSITE_DONE, |ctl| pcraft_full_composite_with(doc.as_ref(), ctl))?;
+            full_composite =
+                with_span(ctl, PCRAFT_PREVIEWS_DONE, PCRAFT_FULL_COMPOSITE_DONE, |ctl| pcraft_full_composite_with(source.as_ref(), ctl))?.map(retagged);
             ctl.check().map_err(|_| IoError::Cancelled)?;
             ctl.progress(PCRAFT_FULL_COMPOSITE_DONE);
         }
@@ -1518,12 +1662,15 @@ fn export_stages_with_renderer(
             Some(cache) => cache.encode(doc.as_ref(), &previews)?,
             None => photocraft_format::save_to_bytes(doc.as_ref(), &previews)?,
         };
-        return Ok(ExportResult { bytes, warnings: Vec::new() }.into());
+        let warnings = retag.and_then(PreviewRetag::warning).into_iter().collect();
+        return Ok(ExportResult { bytes, warnings }.into());
     }
     if ext == "psd" || ext == "psb" {
         let o = PsdExportOptions {
             force_psb: opts.force_psb || ext == "psb",
             maximize_compatibility: opts.psd_maximize_compatibility,
+            uncompressed_channels: opts.psd_disable_compression,
+            merged_compression: if opts.psd_disable_compression { craft_psd::Compression::Raw } else { PsdExportOptions::default().merged_compression },
             document_path: opts.document_path.clone(),
             read_linked_files: opts.read_linked_files,
             stage_on_scratch_from: Some(psd_export::STAGE_DOCUMENTS_FROM),
@@ -1552,6 +1699,9 @@ fn export_stages_with_renderer(
         }
         // Never write a header the reader would refuse (e.g. a zero-sized canvas).
         file.header.validate()?;
+        if let Some(warning) = psd_reopen_memory_warning(&file) {
+            warnings.push(warning);
+        }
         if let Some(r) = renderer {
             warnings.push("PSD/PSB layered export uses CPU compositor; GPU rendering applies to flat formats".into());
             warnings.extend(r.drain_diagnostics());
@@ -1573,6 +1723,76 @@ fn export_stages_with_renderer(
         return Ok(res.into());
     }
     flat::export_flat_with_renderer(doc, format, opts, ctl, renderer).map(EncodedExport::from)
+}
+
+/// The colour conversion of a `.pcraft` file's previews when the file is saved without the document's profile
+/// (#26063): from the profile the document's composite is in to the one the previews are tagged with.
+struct PreviewRetag {
+    /// `None` when both profiles hold the same colours: the pixels stay as they are.
+    transform: Option<craft_cms::Transform>,
+    /// Why the pixels could not be converted, if they could not.
+    refused: std::cell::RefCell<Option<String>>,
+}
+
+impl PreviewRetag {
+    fn new(from: &craft_cms::Profile, tagged: &[u8]) -> Self {
+        let transform = craft_cms::Profile::parse(tagged).map_err(|e| e.to_string()).and_then(|to| {
+            if from.same_colors(&to) {
+                return Ok(None);
+            }
+            craft_cms::Transform::new(from, &to, craft_cms::Intent::RelativeColorimetric, true).map(Some).map_err(|e| e.to_string())
+        });
+        match transform {
+            Ok(transform) => Self { transform, refused: None.into() },
+            Err(e) => Self { transform: None, refused: Some(e).into() },
+        }
+    }
+
+    /// Converts `image`'s straight-alpha pixels in place, a block at a time so a full-size composite is not held twice.
+    fn convert(&self, image: &mut photocraft_raster::Rgba8Image) {
+        const BLOCK: usize = 4 << 16;
+        let Some(transform) = &self.transform else { return };
+        let mut source = Vec::with_capacity(BLOCK.min(image.pixels.len()));
+        for block in image.pixels.chunks_mut(BLOCK) {
+            source.clear();
+            source.extend_from_slice(block);
+            if let Err(e) = transform.convert_u8(&source, 4, block, 4, true) {
+                *self.refused.borrow_mut() = Some(e.to_string());
+                return;
+            }
+        }
+    }
+
+    /// The save's warning when the previews kept the document's colour values under the other profile's tag.
+    fn warning(self) -> Option<String> {
+        self.refused
+            .into_inner()
+            .map(|e| format!("the file's previews could not be converted for a save without the profile, so their colours are approximate: {e}"))
+    }
+}
+
+/// Warns when the saved PSD/PSB's preflight pixel memory estimate exceeds PhotoCraft's import
+/// admission budget on this machine (#11697), so a caller is told before a later reopen asks for
+/// high-memory approval or refuses the file.
+fn psd_reopen_memory_warning(file: &craft_psd::PsdFile) -> Option<String> {
+    let kind = if file.written_version().is_psb() { "PSB" } else { "PSD" };
+    let Ok(est) = psd_budget::estimate_reopen(file) else {
+        return Some(format!("reopening this {kind} may exceed PhotoCraft's pixel memory limit"));
+    };
+    let budget = memory::resolve_budget_with_scratch(memory::MemorySnapshot::current(), None, est.tile_bytes.min(est.total_bytes));
+    match budget.decide(est.total_bytes) {
+        memory::BudgetDecision::Automatic => None,
+        memory::BudgetDecision::RequiresApproval => Some(format!(
+            "reopening this {kind} needs an estimated {} of pixel memory, over PhotoCraft's {} automatic limit (reopening will require high-memory approval)",
+            memory::size_text(est.total_bytes),
+            memory::size_text(budget.soft_limit),
+        )),
+        memory::BudgetDecision::Refused => Some(format!(
+            "reopening this {kind} needs an estimated {} of pixel memory, over PhotoCraft's {} import limit on this machine",
+            memory::size_text(est.total_bytes),
+            memory::size_text(budget.hard_limit),
+        )),
+    }
 }
 
 /// The flattened document at its canvas size, in 8-bit RGBA like a `.pcraft` file's two previews,
@@ -1731,6 +1951,12 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
     let cmyk = photocraft_compose::cmyk_space(&doc);
     Ok(photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || photocraft_compose::surface_to_buffer(s, doc.bounds()).into_px()))
 }
+
+#[cfg(test)]
+mod character_styles_empty_round_trip_tests;
+
+#[cfg(test)]
+mod paragraph_styles_character_attributes_round_trip_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2069,4 +2295,66 @@ mod tests {
         pdf.save_to(&mut bytes).expect("writing the .ai fixture");
         bytes
     }
+
+    /// Saving a PSD/PSB whose reopening estimate crosses the automatic or hard import memory
+    /// limit warns the caller instead of silently writing a file PhotoCraft cannot immediately
+    /// reopen (#11697).
+    #[cfg(not(any(target_arch = "wasm32", target_pointer_width = "32")))]
+    #[test]
+    fn psd_export_warns_when_reopening_exceeds_import_memory_limits() {
+        let gb = 1u64 << 30;
+        let doc = photocraft_doc::Document::with_background(
+            "topper",
+            photocraft_geom::Size::new(16, 16),
+            photocraft_color::ColorMode::Rgb,
+            photocraft_color::SampleType::U8,
+            photocraft_color::Color::WHITE,
+        );
+        let opts = super::ExportOptions::default();
+        // 8 GiB available RAM -> soft_limit = 4 GiB, hard_limit = 6 GiB (with mock snapshot, scratch credit is 0).
+        let ram_8g = super::memory::MemorySnapshot { available_ram: Some(8 * gb), swap_free: None, commit_headroom: None };
+
+        super::memory::with_mock_memory(ram_8g, || {
+            let ok = super::export(&doc, "topper.psd", &opts).expect("small PSD exports");
+            assert!(!ok.warnings.iter().any(|w| w.contains("pixel memory")), "automatic reopen stays quiet: {:?}", ok.warnings);
+            assert!(super::import("topper.psd", &ok.bytes).is_ok(), "automatic reopen succeeds");
+
+            super::psd_budget::with_test_estimate_charge(5 * gb, || {
+                let approval = super::export(&doc, "topper.psd", &opts).expect("PSD export still succeeds in approval band");
+                assert!(
+                    approval.warnings.iter().any(|w| w.contains("pixel memory") && w.contains("approval")),
+                    "must warn that reopening requires high-memory approval: {:?}",
+                    approval.warnings
+                );
+                assert!(matches!(super::import("topper.psd", &approval.bytes), Err(super::IoError::PsdApprovalRequired { .. })));
+            });
+
+            super::psd_budget::with_test_estimate_charge(7 * gb, || {
+                let refused = super::export(&doc, "topper.psd", &opts).expect("PSD export still succeeds above hard limit");
+                assert!(
+                    refused.warnings.iter().any(|w| w.contains("pixel memory") && w.contains("import limit")),
+                    "must warn that reopening exceeds the import limit: {:?}",
+                    refused.warnings
+                );
+                assert!(matches!(super::import("topper.psd", &refused.bytes), Err(super::IoError::PsdImportBudget { .. })));
+            });
+        });
+
+        // Non-staged export keeps channel bytes in memory (`stored: None`), whereas reopening from
+        // a file source assigns `stored: Some(..)` and adds encoded band-input bytes to workspace.
+        // `estimate_reopen` must match the source-based reopen estimate so the warning fires
+        // whenever source-based reopen crosses the automatic limit.
+        let psd_file = super::psd_export::document_to_psd(&doc).expect("PSD export model");
+        assert!(psd_file.layers().iter().all(|l| l.channels.iter().all(|c| c.stored.is_none())), "small export stays non-staged");
+        let est_in_memory = super::psd_budget::estimate(&psd_file).expect("in-memory estimate");
+        let est_reopen = super::psd_budget::estimate_reopen(&psd_file).expect("reopen estimate");
+        let bytes = psd_file.to_bytes().expect("serialize PSD");
+        let reopened = craft_psd::PsdFile::from_source(craft_psd::Source::new(bytes)).expect("source-based parse");
+        let est_source = super::psd_budget::estimate(&reopened).expect("source-based estimate");
+        assert_eq!(est_reopen, est_source, "estimate_reopen must match source-based reopen preflight");
+        assert!(est_reopen.total_bytes > est_in_memory.total_bytes, "reopen estimate includes encoded band-input buffers");
+    }
 }
+
+#[cfg(test)]
+mod paragraph_styles_basic_round_trip_tests;
