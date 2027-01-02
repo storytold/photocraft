@@ -1,6 +1,6 @@
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Vec2};
+use craft::behavior::{EditEvent, GestureId, Mixed};
 use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
 use craft::imaging::ui::transform_preview::PreviewTextures;
 
@@ -1250,12 +1250,12 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
             let now = app.nudge_bundle.now;
             let bar_click = params.get(TASK_BAR_CLICK).and_then(serde_json::Value::as_bool) == Some(true);
             if let Some(t) = app.ui.transform.as_mut() {
-                let preset = on_screen(preset, t.session.state());
                 // Task bar clicks in a row are one undo step (#19622); menu presets stay one each.
-                if bar_click {
-                    t.session.apply_grouped_preset(preset);
-                } else {
-                    t.session.apply(TransformEdit::Preset(preset), now);
+                match on_screen_edit(preset, t.session.state()) {
+                    TransformEdit::Preset(preset) if bar_click => t.session.apply_grouped_preset(preset),
+                    edit => {
+                        t.session.apply(edit, now);
+                    }
                 }
             }
             Some(Ok(json!({"transform": app.ui.transform})))
@@ -1267,10 +1267,30 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
 /// a row, with no other edit of the box between them, undo as one step (#19622).
 pub(crate) const TASK_BAR_CLICK: &str = "_taskBar";
 
+/// The edit that puts `preset` on the open box: [`on_screen`]'s preset, or, for a flip of a box with square corners at
+/// any angle between quarter turns, the box mirrored across the document's upright (Flip Horizontal) or level axis
+/// through the reference point. The session's own flip runs along the box's sides, which keeps such a box's lean, while
+/// the same command without a box mirrors the layer across the document's axis. A turned smart object's box opens turned.
+pub(super) fn on_screen_edit(preset: TransformPreset, b: &BoxState) -> TransformEdit<SessionWarp> {
+    let angle = b.angle().rem_euclid(90.0);
+    let between_quarter_turns = angle.min(90.0 - angle) > 1e-6;
+    let mirror = |p: Point| match preset {
+        TransformPreset::FlipHorizontal => Point::new(2.0 * b.pivot.x - p.x, p.y),
+        _ => Point::new(p.x, 2.0 * b.pivot.y - p.y),
+    };
+    if matches!(preset, TransformPreset::FlipHorizontal | TransformPreset::FlipVertical) && between_quarter_turns && b.is_square_cornered() {
+        let mut after = *b;
+        after.quad = b.quad.map(mirror);
+        // A gesture that ends as it begins: one undo step, as a preset is.
+        return TransformEdit::Box(EditEvent::commit(GestureId::new(0), Mixed::Same(*b), after));
+    }
+    TransformEdit::Preset(on_screen(preset, b))
+}
+
 /// A flip mirrors the box as it lies on screen (#19621). With the box's top and bottom edges
 /// upright and both side edges level (a quarter turn either way), Flip Vertical mirrors along the
-/// box's own X axis and Flip Horizontal along its Y; other angles, and a skewed or distorted box
-/// with any edge off that shape (#20787), flip along the box's own axes as before.
+/// box's own X axis and Flip Horizontal along its Y; a skewed or distorted box with any edge off that
+/// shape (#20787) flips along the box's own axes, and so do other angles here ([`on_screen_edit`]).
 pub(crate) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
     let q = &b.quad;
     // The edge's angle off the horizontal, folded into 0..=90 degrees; `None` for a collapsed edge.

@@ -84,6 +84,41 @@ fn flip_vertical_after_a_clockwise_turn_reads_as_the_opposite_turn() {
     assert!(w > 0.0 && h < 0.0 && near(angle, 0.0), "W {w}, H {h}, angle {angle}");
 }
 
+/// A flip in the turned box of a smart object placed at an angle does to the layer what the same command does without a
+/// box: it mirrors it across the document's axis, so its lean changes side. One Undo takes the flip back.
+#[test]
+fn a_flip_in_a_freely_turned_box_matches_the_flip_without_a_box() {
+    let turned = || {
+        let mut app = document();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run("edit.transform", json!({"rotate": 30})).unwrap();
+        app
+    };
+    let placed = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+            photocraft_doc::LayerContent::Smart(smart) => smart.transform.m,
+            _ => panic!("not a smart object"),
+        }
+    };
+    let close = |a: [f64; 6], b: [f64; 6]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+    for flip in ["edit.transform.flipHorizontal", "edit.transform.flipVertical"] {
+        let (mut boxed, mut plain) = (turned(), turned());
+        menu(&mut boxed, "edit.freeTransform");
+        let opened = top_left(&boxed);
+        menu(&mut boxed, flip);
+        let flipped = top_left(&boxed);
+        menu(&mut boxed, "edit.undo");
+        assert_eq!(top_left(&boxed), opened, "{flip}: one Undo takes it back");
+        menu(&mut boxed, "edit.redo");
+        assert_eq!(top_left(&boxed), flipped, "{flip}: and Redo repeats it");
+        crate::transform_tool::commit(&mut boxed);
+        menu(&mut plain, flip);
+        let (boxed, plain) = (placed(&boxed), placed(&plain));
+        assert!(close(boxed, plain), "{flip}: {boxed:?} with a box, {plain:?} without");
+    }
+}
+
 /// On an unrotated box the flips keep mirroring along the box's own axes.
 #[test]
 fn a_flip_on_an_unrotated_box_is_unchanged() {
