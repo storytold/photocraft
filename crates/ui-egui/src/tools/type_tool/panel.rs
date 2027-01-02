@@ -90,10 +90,14 @@ pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool)
     }
 }
 
-/// Properties panel sections for a type layer: Character, Paragraph and Type Options (#155).
+/// Properties panel sections for a type layer: Character, Paragraph, Dynamic Text, Bullets and Numbering (#31511) and Type
+/// Options (#155).
 pub fn type_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     type_sections(app, ui, true, true, false);
     super::dynamic_text::section(app, ui);
+    if target_text(app).is_some() {
+        page_section(ui, "lists", tl!("Bullets and Numbering"), |ui| list_buttons(app, ui));
+    }
     type_options(app, ui);
 }
 
@@ -275,6 +279,7 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
         crate::tools::option_cells::range_alert(app, ui, &alert);
     }
     if standalone_panel {
+        Text::new(tl!("Bullets and Numbering")).role(TypeRole::BodyStrong).show(ui);
         list_buttons(app, ui);
     }
 }
@@ -337,13 +342,13 @@ fn set_list<T: Clone + PartialEq + std::fmt::Debug + 'static>(
     picked.inner.and_then(|events| events.committed().copied()).filter(|name| current != Some(*name))
 }
 
-/// The Paragraph panel's list buttons under a heading at the panel's foot (#26175): Bulleted list and Numbered list,
-/// one pressed when every targeted paragraph has that kind of list ([`values::paragraph_panel_list`]). A click on the
+/// The list buttons at the foot of the Paragraph panel (#26175) and on a type layer's Properties page (#31511), each under
+/// its own heading: Bulleted list and Numbered list, one pressed when every targeted paragraph has that kind of list
+/// ([`values::paragraph_panel_list`]). A click on the
 /// pressed one ends the list, on the other one makes every targeted paragraph that kind of list, replacing the other
 /// kind, as in the reference application. Without a type target it sets the list of new type.
 fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let shown = values::paragraph_panel_list(app);
-    Text::new(tl!("Bullets and Numbering")).role(TypeRole::BodyStrong).show(ui);
     let buttons =
         [(values::ListKind::Bulleted, tl!("Bulleted list"), "list", "bullet"), (values::ListKind::Numbered, tl!("Numbered list"), "list_numbered", "numbered")];
     let mut picked = None;
