@@ -459,7 +459,8 @@ fn a_pixel_layer_keeps_its_transform_section() {
     assert_eq!((shown(&h, "Width"), shown(&h, "Height"), shown(&h, "X position"), shown(&h, "Y position")), (100.0, 60.0, 10.0, 20.0));
     // An angle to turn the layer by, not one of its own (#31695).
     assert_eq!(shown(&h, "Angle"), 0.0);
-    assert!(!has_button(&h, "Flip Horizontal") && !has_button(&h, "Flip Vertical"), "no flip buttons");
+    // It has the flip buttons too (#31696).
+    assert!(has_button(&h, "Flip Horizontal") && has_button(&h, "Flip Vertical"));
 }
 
 /// The exact numbers behind the rounded pixel fields: the row reads W 223.61, H 1 and 26.57°,

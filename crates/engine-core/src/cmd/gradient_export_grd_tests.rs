@@ -496,3 +496,23 @@ fn moving_a_legacy_gradient_cannot_create_an_ambiguous_top_level_row() {
     session.execute("gradient.presets.edit", json!({"action": "move", "preset": "Unique", "group": "Metals", "to": "Fresh"})).unwrap();
     assert!(session.presets().gradients.iter().any(|group| group.name == "Fresh" && group.items.first().is_some_and(|item| item.name == "Unique")));
 }
+
+#[test]
+fn a_group_and_name_path_exports_and_edits_the_top_level_preset_of_that_group_only() {
+    let mut session = crate::session();
+    session.presets_mut().gradients =
+        vec![Group::new("First", vec![plain("Shared", &[])]), Group::new("Second", vec![plain("Shared", &[]), plain("Other", &[])])];
+    session.presets_mut().gradients[1].items[0].opacity = vec![(0.0, 0.5), (1.0, 1.0)];
+    let path = json!(["Second", "Shared"]);
+    let exported = decode(&session.execute(EXPORT_GRD, json!({"presets": [path]})).unwrap());
+    assert_eq!(names(&exported), ["Shared"]);
+    assert_eq!(exported.folders, [vec!["Second"]], "the copy of the second group");
+    let unknown = session.execute(EXPORT_GRD, json!({"presets": [["Third", "Shared"]]}));
+    assert!(unknown.is_err(), "no such group");
+    session.execute("gradient.presets.select", json!({"preset": "Shared", "presetPath": path, "applyToLayer": false})).unwrap();
+    assert_eq!(session.presets().gradient.opacity, session.presets().gradients[1].items[0].opacity, "the tool takes the second group's copy");
+    session.execute("gradient.presets.edit", json!({"action": "delete", "preset": "Shared", "presetPath": path})).unwrap();
+    let groups = &session.presets().gradients;
+    assert_eq!(groups[0].items.len(), 1, "the first group keeps its preset");
+    assert_eq!(groups[1].items.len(), 1);
+}

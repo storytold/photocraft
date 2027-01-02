@@ -459,6 +459,93 @@ fn hsv_hue(c: [f32; 3], mx: f32, mn: f32) -> f32 {
     h * 60.0
 }
 
+#[inline]
+fn lerp_stop(w0: &(f32, [f32; 3]), w1: &(f32, [f32; 3]), t: f32) -> [f32; 3] {
+    let k = if w1.0 > w0.0 { (t - w0.0) / (w1.0 - w0.0) } else { 0.0 };
+    std::array::from_fn(|i| w0.1[i] + (w1.1[i] - w0.1[i]) * k)
+}
+
+/// Pre-classified gradient stop table for fast repeated per-pixel evaluation without linear scans.
+///
+/// Uniformly spaced `0..=1` ramps (such as 256-stop Duotone display maps) use O(1) indexed lookup;
+/// general non-decreasing stop lists use O(log N) binary search; unsorted stops fall back to the
+/// original linear scan so output is bit-for-bit identical in every case.
+pub(super) enum PreparedGradient<'a> {
+    Empty,
+    Single([f32; 3]),
+    Uniform { stops: &'a [(f32, [f32; 3])], scale: f32 },
+    Sorted(&'a [(f32, [f32; 3])]),
+    Unsorted(&'a [(f32, [f32; 3])]),
+}
+
+impl<'a> PreparedGradient<'a> {
+    pub(super) fn new(stops: &'a [(f32, [f32; 3])]) -> Self {
+        match stops {
+            [] => Self::Empty,
+            [s] => Self::Single(s.1),
+            _ => {
+                let n = stops.len();
+                let scale = (n - 1) as f32;
+                let strictly_increasing = stops.windows(2).all(|w| w[0].0 < w[1].0);
+                if strictly_increasing && stops.iter().enumerate().all(|(i, &(p, _))| p == i as f32 / scale) {
+                    Self::Uniform { stops, scale }
+                } else if stops.windows(2).all(|w| w[0].0 <= w[1].0) {
+                    Self::Sorted(stops)
+                } else {
+                    Self::Unsorted(stops)
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn sample(&self, t: f32) -> [f32; 3] {
+        match self {
+            Self::Empty => [t; 3],
+            Self::Single(c) => *c,
+            Self::Uniform { stops, scale } => {
+                let last = stops.len() - 1;
+                if t.is_nan() || t > stops[last].0 {
+                    return stops[last].1;
+                }
+                if t <= stops[0].0 {
+                    return stops[0].1;
+                }
+                let max_seg = last - 1;
+                let mut i = ((t * *scale) as usize).min(max_seg);
+                while i > 0 && t <= stops[i].0 {
+                    i -= 1;
+                }
+                while i < max_seg && t > stops[i + 1].0 {
+                    i += 1;
+                }
+                lerp_stop(&stops[i], &stops[i + 1], t)
+            }
+            Self::Sorted(stops) => {
+                let last = stops.len() - 1;
+                if t.is_nan() || t > stops[last].0 {
+                    return stops[last].1;
+                }
+                if t <= stops[0].0 {
+                    return stops[0].1;
+                }
+                let j = stops.partition_point(|s| s.0 < t);
+                let i = j.saturating_sub(1).min(last - 1);
+                lerp_stop(&stops[i], &stops[i + 1], t)
+            }
+            Self::Unsorted(stops) => gradient(stops, t),
+        }
+    }
+
+    #[inline]
+    pub(super) fn sample3(&self, ts: [f32; 3]) -> [[f32; 3]; 3] {
+        match self {
+            Self::Unsorted(stops) => gradient3(stops, ts),
+            _ => ts.map(|t| self.sample(t)),
+        }
+    }
+}
+
 pub(super) fn gradient(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
     match stops {
         [] => [t; 3],
@@ -469,8 +556,7 @@ pub(super) fn gradient(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
             }
             for w in stops.windows(2) {
                 if t <= w[1].0 {
-                    let k = if w[1].0 > w[0].0 { (t - w[0].0) / (w[1].0 - w[0].0) } else { 0.0 };
-                    return std::array::from_fn(|i| w[0].1[i] + (w[1].1[i] - w[0].1[i]) * k);
+                    return lerp_stop(&w[0], &w[1], t);
                 }
             }
             stops[stops.len() - 1].1
@@ -492,8 +578,7 @@ pub(super) fn gradient3(stops: &[(f32, [f32; 3])], ts: [f32; 3]) -> [[f32; 3]; 3
                 }
                 for (o, &t) in out.iter_mut().zip(&ts) {
                     if o.is_none() && t <= w[1].0 {
-                        let k = if w[1].0 > w[0].0 { (t - w[0].0) / (w[1].0 - w[0].0) } else { 0.0 };
-                        *o = Some(std::array::from_fn(|i| w[0].1[i] + (w[1].1[i] - w[0].1[i]) * k));
+                        *o = Some(lerp_stop(&w[0], &w[1], t));
                     }
                 }
             }

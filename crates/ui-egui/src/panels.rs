@@ -21,6 +21,8 @@ pub(crate) mod adjustment_bottom_row;
 #[cfg(test)]
 mod adjustment_bottom_row_tests;
 #[cfg(test)]
+mod adjustments_panel_alt_click_tests;
+#[cfg(test)]
 mod adjustments_panel_disabled_tests;
 pub mod apply_color;
 pub mod apply_data_set_ui;
@@ -90,6 +92,13 @@ mod layers_pixels_after_mask_tests;
 #[cfg(test)]
 mod layers_row_click_channel_tests;
 pub(crate) mod layers_tree;
+#[cfg(test)]
+mod libraries_add_menu_tests;
+#[cfg(test)]
+mod libraries_apply_tests;
+pub(crate) mod libraries_panel;
+#[cfg(test)]
+mod libraries_panel_tests;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
 #[cfg(test)]
@@ -267,6 +276,10 @@ mod adjustment_row_glyph_tests;
 mod layers_footer_new_layer_tests;
 #[cfg(test)]
 mod layers_footer_refused_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_ellipsis_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_order_tests;
 
 #[cfg(test)]
 mod blend_group_glyph_tests;
@@ -296,6 +309,7 @@ mod swatch_type_tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         let mut h = Harness::builder()
             .with_context(app.ctx().clone())
@@ -344,6 +358,10 @@ mod history_buttons_disabled_tests;
 
 #[cfg(test)]
 mod histogram_compact_source_tests;
+#[cfg(test)]
+mod histogram_float_levels_tests;
+#[cfg(test)]
+mod histogram_lab_channels_tests;
 #[cfg(test)]
 mod histogram_readout_clear_tests;
 #[cfg(test)]

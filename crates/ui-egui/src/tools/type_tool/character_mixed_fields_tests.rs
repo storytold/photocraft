@@ -168,6 +168,7 @@ mod pending_style_preview {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         // A size stepped at the bare caret is pending for the letters typed next.
         assert!(crate::type_tool::step_bare_caret_size(&mut app, "type.increaseSize"));
@@ -189,6 +190,7 @@ mod pending_style_preview {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         let inherited = character_values(&app).size;
         assert!(crate::type_tool::step_bare_caret_size(&mut app, "type.increaseSize"));

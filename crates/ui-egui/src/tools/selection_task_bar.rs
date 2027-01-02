@@ -101,7 +101,7 @@ fn masks_background(app: &PhotocraftApp) -> bool {
 }
 
 /// The cache key of document `doc`'s selection bounds, the one the selection outline uses.
-fn bounds_key(doc: u64) -> u64 {
+pub(crate) fn bounds_key(doc: u64) -> u64 {
     u64::MAX - doc
 }
 

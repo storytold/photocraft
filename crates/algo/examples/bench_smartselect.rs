@@ -94,6 +94,6 @@ fn main() {
 
     // Focus area.
     let t = Instant::now();
-    let _ = focus::focus_area(&sampler, canvas, 0.5, 0.0);
+    let _ = focus::focus_area(&sampler, canvas, 3.5, 0.01, false);
     println!("focus area: {:.2?}", t.elapsed());
 }

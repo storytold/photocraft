@@ -12,6 +12,19 @@ pub struct CurvePoint {
 
 /// Whether `points` is the straight 0→0, 1→1 line (or too short to be a curve).
 pub fn is_identity_curve(points: &[CurvePoint]) -> bool {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return true;
+    };
+    if points.len() < 2 {
+        return true;
+    }
+    first.input == 0.0 && last.input == 1.0 && points.iter().all(|p| p.input == p.output) && points.windows(2).all(|w| w[0].input < w[1].input)
+}
+
+/// Whether `points` is just the two end points 0→0 and 1→1 (or too short to be a curve). Unlike
+/// [`is_identity_curve`], a diagonal curve with intermediate anchors is not one: code that drops a
+/// curve record as "default" uses this so the user's anchors are kept.
+pub fn is_endpoint_line(points: &[CurvePoint]) -> bool {
     match points {
         [a, b] => a.input == 0.0 && a.output == 0.0 && b.input == 1.0 && b.output == 1.0,
         p => p.len() < 2,
@@ -616,5 +629,31 @@ mod tests {
         assert_eq!(lut3d_len(33), Some(33 * 33 * 33 * 3));
         assert_eq!(lut3d_len(1 << 22), None, "(2²²)³ overflows a 64-bit length");
         assert_eq!(lut3d_len(u32::MAX), None);
+    }
+
+    #[test]
+    fn is_identity_curve_recognizes_diagonal_intermediate_points() {
+        let pt = |x: f32, y: f32| CurvePoint { input: x, output: y };
+        assert!(is_identity_curve(&[]));
+        assert!(is_identity_curve(&[pt(0.5, 0.5)]));
+        assert!(is_identity_curve(&[pt(0.0, 0.0), pt(1.0, 1.0)]));
+        assert!(is_identity_curve(&[pt(0.0, 0.0), pt(128.0 / 255.0, 128.0 / 255.0), pt(1.0, 1.0)]));
+        assert!(is_identity_curve(&[pt(0.0, 0.0), pt(0.25, 0.25), pt(0.75, 0.75), pt(1.0, 1.0)]));
+
+        assert!(!is_identity_curve(&[pt(0.0, 0.0), pt(0.5, 0.6), pt(1.0, 1.0)]));
+        assert!(!is_identity_curve(&[pt(0.25, 0.25), pt(0.75, 0.75)]));
+        assert!(!is_identity_curve(&[pt(1.0, 1.0), pt(0.0, 0.0)]));
+        assert!(!is_identity_curve(&[pt(0.0, 0.0), pt(0.5, 0.5), pt(0.5, 0.5), pt(1.0, 1.0)]));
+        assert!(!is_identity_curve(&[pt(0.0, 0.0), pt(f32::NAN, f32::NAN), pt(1.0, 1.0)]));
+    }
+
+    #[test]
+    fn is_endpoint_line_keeps_intermediate_anchors() {
+        let pt = |x: f32, y: f32| CurvePoint { input: x, output: y };
+        assert!(is_endpoint_line(&[]));
+        assert!(is_endpoint_line(&[pt(0.5, 0.5)]));
+        assert!(is_endpoint_line(&[pt(0.0, 0.0), pt(1.0, 1.0)]));
+        assert!(!is_endpoint_line(&[pt(0.0, 0.0), pt(0.5, 0.5), pt(1.0, 1.0)]));
+        assert!(!is_endpoint_line(&[pt(0.0, 0.1), pt(1.0, 1.0)]));
     }
 }

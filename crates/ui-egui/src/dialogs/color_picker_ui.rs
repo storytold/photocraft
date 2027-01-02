@@ -19,11 +19,17 @@ use craft::ui::runtime::requests::ColorRequest;
 use photocraft_doc::{DocId, Document, LayerId, SampleType};
 use photocraft_engine::RoleModel;
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::preset_store::{Asset, PresetStoreExt as _};
+use photocraft_engine::presets::swatches::{SwatchColor, SwatchConv};
 use serde_json::{Value, json};
 use std::hash::Hash;
 
 use crate::PhotocraftApp;
-use crate::dialogs::{channel_options_ui, params};
+use crate::dialogs::{
+    channel_options_ui,
+    filter_dialog::rows::{INDEXED_COLOR, MATTE, MATTE_COLOR},
+    params,
+};
 use crate::shape_fill_ui::{GradientStopTarget, ShapeTarget};
 
 /// RGB precision of the target captured when a picker opens.
@@ -124,6 +130,8 @@ pub(crate) enum PickTarget {
         parent: DialogId,
         key: String,
         domain: PickerDomain,
+        /// The previous Matte when choosing Custom… opened the picker, possibly absent from the fields.
+        matte_before: Option<Option<FieldValue>>,
     },
     /// The Crop shield's custom colour.
     CropShield,
@@ -140,6 +148,11 @@ pub(crate) enum PickTarget {
     NoteColor,
     /// The pasteboard's custom colour.
     Pasteboard,
+    /// The colour `item` of `library` in the Libraries panel (#31325): OK changes it there and makes it the foreground colour.
+    LibraryColor {
+        library: String,
+        item: String,
+    },
     /// The Remove tool's overlay colour (#12549).
     RemoveOverlayColor,
     /// The Path Options gear's colour (the Pen's, Path Selection's, Direct Selection's and Ellipse's): the line the path overlay draws (#25230).
@@ -189,6 +202,7 @@ impl PickTarget {
             PickTarget::FrameStroke { .. } => "frameStroke".into(),
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
+            PickTarget::LibraryColor { .. } => "libraryColor".into(),
             PickTarget::RemoveOverlayColor => "removeOverlayColor".into(),
             PickTarget::PathOptionsColor => "pathOptionsColor".into(),
             PickTarget::Inapplicable => "inapplicable".into(),
@@ -204,6 +218,7 @@ enum Identity<'a> {
     Request(DialogId, &'a str),
     Window(PickWindow, &'a str),
     Command(&'a str, Option<u64>),
+    LibraryColor(&'a str, &'a str),
     Shape(bool, Option<u64>),
     ShapeGradientStop(u64, u64, bool, usize),
     SolidFill(u64, u64),
@@ -222,6 +237,7 @@ impl PickTarget {
             PickTarget::FrameToolStroke => Identity::Plain("frameToolStroke"),
             PickTarget::NoteColor => Identity::Plain("noteColor"),
             PickTarget::Pasteboard => Identity::Plain("pasteboard"),
+            PickTarget::LibraryColor { library, item } => Identity::LibraryColor(library, item),
             PickTarget::RemoveOverlayColor => Identity::Plain("removeOverlayColor"),
             PickTarget::PathOptionsColor => Identity::Plain("pathOptionsColor"),
             PickTarget::Inapplicable => Identity::Plain("inapplicable"),
@@ -497,6 +513,18 @@ pub(crate) fn open_foreground_at(app: &mut PhotocraftApp, rgb: [f32; 3]) -> Dial
     launch(app, domain.configure(dialog), None, PickTarget::Foreground)
 }
 
+/// Opens the foreground colour's picker on the colour `item` of `library`, without making it the foreground yet.
+pub(crate) fn open_library_color(app: &mut PhotocraftApp, library: String, item: String, color: &SwatchColor) -> DialogId {
+    let rgb = SwatchConv::new(&app.session).rgb(color);
+    let mut dialog = ColorPickerDialog::foreground(Srgba::from_rgb_array(rgb)).remember_placement(TOOL_COLOR_PLACEMENT);
+    match color {
+        SwatchColor::Cmyk(inks) => dialog = dialog.kept(inks_model(*inks)),
+        SwatchColor::Lab(lab) => dialog = dialog.kept(ModelValues::new("lab", lab)),
+        _ => {}
+    }
+    launch(app, dialog, None, PickTarget::LibraryColor { library, item })
+}
+
 /// Opens the picker on `rgb` titled `label` for `target`, with `kept` inks as the model values it shows.
 pub(crate) fn open_for(app: &mut PhotocraftApp, label: &str, color: Srgba, kept: Option<ModelValues>, target: PickTarget) -> DialogId {
     let mut dialog = ColorPickerDialog::new(target.key(), label.to_owned(), color);
@@ -582,13 +610,18 @@ fn channel_color_name(app: &PhotocraftApp, parent: &str) -> Option<&'static str>
 }
 
 /// Opens the colour child of `parent`'s `request`; its OK waits for [`answer_for`].
-pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, request: ColorRequest) -> DialogId {
+pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, mut request: ColorRequest) -> DialogId {
     let parent_dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent);
+    let matte_before = parent_dialog.filter(|dialog| dialog.key() == Some(INDEXED_COLOR) && request.key == MATTE).map(|dialog| {
+        request.key = MATTE_COLOR.to_owned();
+        request.title = Some(tl!("Matte Color").into());
+        dialog.fields().get(MATTE).cloned()
+    });
     let domain = match parent_dialog.and_then(StackDialog::key) {
         Some(command @ ("edit.fill" | "edit.stroke")) if request.key == "color" => PickerDomain::for_form(&params::captured(app, command)),
         _ => PickerDomain::Legacy,
     };
-    let target = PickTarget::Request { parent, key: request.key.clone(), domain };
+    let target = PickTarget::Request { parent, key: request.key.clone(), domain, matte_before };
     let inks = request.color.and_then(|color| request_inks(parent_dialog?.fields(), &request.key, color));
     let name = if request.key == "color" { parent_dialog.and_then(StackDialog::key).and_then(|key| channel_color_name(app, key)) } else { None };
     let request = match name {
@@ -600,6 +633,16 @@ pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, reques
         dialog = dialog.kept(inks_model(inks));
     }
     launch(app, dialog, Some(parent), target)
+}
+
+/// Whether `parent`'s Matte Color picker, opened by choosing Custom…, is open while the Matte is still the one it was
+/// chosen over (a later Matte from automation is not overridden, as in [`commit`]).
+pub(crate) fn matte_pending(app: &PhotocraftApp, parent: DialogId) -> bool {
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent) else { return false };
+    find(app, |target| {
+        matches!(target, PickTarget::Request { parent: p, matte_before: Some(before), .. } if *p == parent && before.as_ref() == dialog.fields().get(MATTE))
+    })
+    .is_some()
 }
 
 /// The confirmed colour of the child opened for `parent`, once, with the request's key. The first answer
@@ -761,6 +804,15 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
 }
 
 fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, profile: Option<CmykConverter>) -> Result<Value, String> {
+    let r = store_tool_color(app, which, picked, profile)?;
+    if which == "foreground" {
+        crate::apply_color::foreground_changed(app, None);
+    }
+    Ok(r)
+}
+
+/// Makes `picked` the foreground or background colour and recolours nothing with it.
+fn store_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, profile: Option<CmykConverter>) -> Result<Value, String> {
     let mut params = json!({ which: picked.color.to_rgb_array() });
     if app.session.active().is_some_and(|state| PickerDomain::for_document(&state.doc) == PickerDomain::Float32) {
         params["exactRgb"] = Value::Bool(true);
@@ -782,9 +834,6 @@ fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, pr
     let r = app.run("tools.setColors", params)?;
     if let Some(entered_through) = profile.filter(|_| inks_of(picked).is_some()) {
         remember_ink_converter(app, &target, entered_through);
-    }
-    if which == "foreground" {
-        crate::apply_color::foreground_changed(app, None);
     }
     Ok(r)
 }
@@ -813,11 +862,30 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             let shown = crate::color_picker_preview::shown_for(app, &target, picked);
             let mut p = if params.is_object() { params.clone() } else { json!({}) };
             p["color"] = domain.color_value(picked.color);
-            let r = app.run(command, p)?;
+            // Only the Properties panel opens a picker for an artboard's background: its OK follows the panel's rule.
+            let r = match command.as_str() {
+                "layer.artboard.set" => crate::artboard_ui::set_from_properties(app, p)?,
+                _ => app.run(command, p)?,
+            };
             // The canvas already shows this edit (the live preview): refresh only what it changed.
             if let Some((doc, key)) = shown {
                 crate::canvas::shown_as_document(app, doc, |k| k == key);
             }
+            Ok(r)
+        }
+        PickTarget::LibraryColor { library, item } => {
+            let rgb = picked.color.to_rgb_array();
+            let typed = crate::swatches_ui::typed_model(picked);
+            // A colour that was not changed stays in the model it has, which can be one the picker keeps no values of.
+            let stored = app.session.libraries().ok().and_then(|libraries| libraries.asset(library, item).ok());
+            let unchanged = |asset: Asset| matches!(asset, Asset::Color { color } if hex(SwatchConv::new(&app.session).rgb(&color)) == rgb_hex(picked.color));
+            if typed.is_some() || !stored.is_some_and(unchanged) {
+                let color = typed.unwrap_or_else(|| json!({ "model": "rgb", "values": rgb.map(|v| v * 255.0) }));
+                // First, as this can fail: the foreground is not another colour than the library's then.
+                app.run("library.setColor", json!({ "library": library, "item": item, "color": color }))?;
+            }
+            let r = store_tool_color(app, "foreground", picked, profile)?;
+            crate::type_tool::forget_new_type_color(app);
             Ok(r)
         }
         PickTarget::Shape(t) => crate::shape_fill_ui::confirm(app, t, picked),
@@ -825,8 +893,12 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         PickTarget::SolidFill { document, layer, domain } => crate::solid_fill_ui::confirm(app, *document, *layer, *domain, picked),
         PickTarget::NewSolidFill { document, domain } => crate::solid_fill_ui::confirm_new(app, *document, *domain, picked),
         PickTarget::FillBehind { document, layer, domain } => crate::solid_fill_ui::confirm_fill_behind(app, *document, *layer, *domain, picked),
-        PickTarget::Request { parent, key, domain } => {
+        PickTarget::Request { parent, key, domain, matte_before } => {
             if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(*parent) {
+                // Commit Custom… and its colour in the same history step. Keep any later Matte choice from automation.
+                if matte_before.as_ref().is_some_and(|before| before.as_ref() == dialog.fields().get(MATTE)) {
+                    dialog.set_field(MATTE, FieldValue::from("custom"));
+                }
                 // The colour goes in with its inks at once, so an OK of the parent right after this one (an agent's next
                 // request, before a dialog pass has taken the answer) fills with it; a row with opacity keeps its own.
                 let [r, g, b] = picked.color.to_rgb_array();
