@@ -11,7 +11,8 @@ On Unix, a token file must be readable only by its owner (for example, `chmod 60
 
 Each UTF-8 JSONL line is an object with a nonempty `command`, optional object
 `params` (defaults to `{}`), and optional `saveAs`. Other fields, blank lines,
-empty files and duplicate capture names are errors. For example:
+empty files and duplicate capture names are errors. A UTF-8 byte order mark at the
+start of the file is ignored. For example:
 
 ```jsonl
 {"command":"file.new","params":{"width":64,"height":64}}
