@@ -252,6 +252,8 @@ pub struct SaveJob {
     /// A Close requested while this save was running, with the active document and tool it found. Only a successful
     /// write resumes it.
     close_when_saved: Option<crate::discard_ui::CloseOrigin>,
+    /// How many of the result's last warnings are the caller's notes ([`start_save_typed`]), not the worker's.
+    notes: usize,
 }
 
 /// The shell's job bookkeeping.
@@ -837,7 +839,24 @@ pub fn start_save(
     save: SaveFileFn,
     automation: bool,
 ) -> Result<Option<(String, Vec<String>)>, String> {
-    start_save_typed(app, path, location, settings, copy, automation, move |doc, path, settings, ctl| {
+    start_save_typed(app, path, location, settings, copy, Told { automation, notes: Vec::new() }, move |doc, path, settings, ctl| {
+        save(doc, path, settings, ctl).map_err(photocraft_engine::EngineError::Other)
+    })
+    .map_err(|error| error.to_string())
+}
+
+/// [`start_save`] of a File › Save As or a script's Save As to `path`, which tells `notes` besides the worker's
+/// warnings: the job's result carries them, so a caller that waits for it gets them too, and the warnings
+/// this returns never include them.
+pub(crate) fn start_save_noted(
+    app: &mut PhotocraftApp,
+    path: String,
+    settings: ExportSettings,
+    copy: bool,
+    save: SaveFileFn,
+    notes: Vec<String>,
+) -> Result<Option<(String, Vec<String>)>, String> {
+    start_save_typed(app, path, None, settings, copy, Told { automation: false, notes }, move |doc, path, settings, ctl| {
         save(doc, path, settings, ctl).map_err(photocraft_engine::EngineError::Other)
     })
     .map_err(|error| error.to_string())
@@ -850,8 +869,9 @@ pub(crate) fn start_automation_save(
     settings: ExportSettings,
     copy: bool,
     save: crate::AutomationSaveFn,
+    notes: Vec<String>,
 ) -> photocraft_engine::Result<Option<(String, Vec<String>)>> {
-    start_save_typed(app, path, location, settings, copy, true, move |doc, path, settings, ctl| save(doc, path, settings, ctl))
+    start_save_typed(app, path, location, settings, copy, Told { automation: true, notes }, move |doc, path, settings, ctl| save(doc, path, settings, ctl))
 }
 
 /// The file a save to `path` writes, for [`save_running_to`]: an automation save's `location`, since its request
@@ -883,13 +903,19 @@ pub(crate) fn save_running_to(app: &PhotocraftApp, path: &str, location: Option<
     app.jobs.saves.iter().any(same).then(|| crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]))
 }
 
+/// Who a save is for, and what its caller tells about it besides the worker's warnings.
+struct Told {
+    automation: bool,
+    notes: Vec<String>,
+}
+
 fn start_save_typed(
     app: &mut PhotocraftApp,
     path: String,
     location: Option<String>,
     settings: ExportSettings,
     copy: bool,
-    automation: bool,
+    Told { automation, notes }: Told,
     save: impl FnOnce(&photocraft_engine::doc::Document, &str, &ExportSettings, &SaveCtl) -> photocraft_engine::Result<Vec<String>> + Send + 'static,
 ) -> photocraft_engine::Result<Option<(String, Vec<String>)>> {
     use photocraft_engine::EngineError;
@@ -918,6 +944,7 @@ fn start_save_typed(
     // Judged from the snapshot the worker writes: the live document may change while it runs.
     let merged_image = PhotocraftApp::written_merged_image(&settings, &snapshot);
     let state = Arc::new(SaveState::default());
+    let notes_told = notes.len();
     let worker = Arc::clone(&state);
     #[cfg(not(target_arch = "wasm32"))]
     let file = location.clone().unwrap_or_else(|| path.clone());
@@ -937,11 +964,16 @@ fn start_save_typed(
             drop(done);
             Ok(written)
         },
-        move |_, warnings: Vec<String>| Ok(json!({"path": result_path, "warnings": warnings})),
+        move |_, warnings: Vec<String>| {
+            // The notes close the warnings: what ends the job tells the caller who waits for it, and leaves them
+            // out of what it records ([`warnings_of`]).
+            let all = [warnings.as_slice(), notes.as_slice()].concat();
+            Ok(json!({"path": result_path, "warnings": all}))
+        },
     );
     match started? {
         Started::Done(v) => {
-            let warnings = warnings_of(&v);
+            let warnings = warnings_of(&v, notes_told);
             app.note_merged_image(doc, &path, location.as_deref(), merged_image, copy, automation);
             if automation {
                 app.saved_automation(doc, revision, &path, location.as_deref(), &warnings, copy);
@@ -968,6 +1000,7 @@ fn start_save_typed(
                 ended: false,
                 foreground,
                 close_when_saved: None,
+                notes: notes_told,
             });
             // Control and MCP requests wait on it, as for other jobs.
             app.jobs.last_started = Some(job);
@@ -979,8 +1012,12 @@ fn start_save_typed(
     }
 }
 
-fn warnings_of(v: &Value) -> Vec<String> {
-    v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+/// The worker's warnings in a save job's result, without the caller's notes that close them.
+fn warnings_of(v: &Value, notes: usize) -> Vec<String> {
+    let mut warnings: Vec<String> =
+        v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    warnings.truncate(warnings.len().saturating_sub(notes));
+    warnings
 }
 
 /// Hold a tab's Close until its in-flight save succeeds. `origin` is what the request found; a Close already held keeps
@@ -1001,13 +1038,13 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
             app.note_merged_image(save.doc, &save.path, save.location.as_deref(), save.merged_image, save.copy, save.automation);
             if save.automation {
                 // The control session's write root stores the bytes, as for an inline automation save.
-                app.saved_automation(save.doc, save.revision, &save.path, save.location.as_deref(), &warnings_of(&v), save.copy);
+                app.saved_automation(save.doc, save.revision, &save.path, save.location.as_deref(), &warnings_of(&v, save.notes), save.copy);
             } else {
                 // A writer that can't confirm the bytes were stored leaves the document unsaved,
                 // as an inline save does (#4962).
                 let previous = app.session.documents().iter().find(|st| st.doc.id == save.doc).map_or(save.revision, |st| st.saved_revision);
                 let revision = crate::services::saved_revision_after_write(!app.services.write_unconfirmed, save.revision, previous);
-                app.saved(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
+                app.saved(save.doc, revision, &save.path, &warnings_of(&v, save.notes), save.copy);
             }
             #[cfg(not(target_arch = "wasm32"))]
             app.doc_watch.wrote(None);

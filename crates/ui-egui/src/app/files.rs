@@ -825,19 +825,15 @@ impl PhotocraftApp {
         }
         // An untitled document has no file to keep.
         let note = copy_note(self.session.active().is_some_and(|st| st.path.is_some()));
-        match self.write_document(path.clone(), &settings, copy || protected)? {
+        let notes: Vec<String> =
+            if protected { vec![photocraft_engine::file_cmds::pdf_security::NOT_RECORDED.to_string(), note.to_string()] } else { Vec::new() };
+        match self.write_document_noted(path.clone(), &settings, copy || protected, notes.clone())? {
             Some((path, mut warnings)) => {
-                if protected {
-                    warnings.push(photocraft_engine::file_cmds::pdf_security::NOT_RECORDED.to_string());
-                    warnings.push(note.to_string());
-                }
+                warnings.extend(notes);
                 Ok(serde_json::json!({"path": path, "warnings": warnings, "copy": copy || protected}))
             }
             None => {
-                let warnings = if protected { vec![photocraft_engine::file_cmds::pdf_security::NOT_RECORDED, note] } else { Vec::new() };
-                Ok(
-                    serde_json::json!({"path": path, "warnings": warnings, "copy": copy || protected, "pending": true, "job": self.jobs.last_started.map(|j| j.0)}),
-                )
+                Ok(serde_json::json!({"path": path, "warnings": notes, "copy": copy || protected, "pending": true, "job": self.jobs.last_started.map(|j| j.0)}))
             }
         }
     }
@@ -865,6 +861,18 @@ impl PhotocraftApp {
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        self.write_document_noted(path, settings, copy, Vec::new())
+    }
+
+    /// [`Self::write_document`] whose background job also tells `notes` in its result, for a caller that waits for
+    /// it. The warnings returned never include them.
+    pub(crate) fn write_document_noted(
+        &mut self,
+        path: String,
+        settings: &ExportSettings,
+        copy: bool,
+        notes: Vec<String>,
+    ) -> Result<Option<(String, Vec<String>)>, String> {
         // The file holds the committed text and its name, not the layer's provisional "Layer N"
         // (#12047).
         crate::type_tool::commit_before_reading(self);
@@ -883,7 +891,7 @@ impl PhotocraftApp {
             && let Some(save) = self.services.save_file.clone()
         {
             // `start_save` checks the memory itself: other callers reach it directly.
-            return jobs_ui::start_save(self, path, None, settings.clone(), copy, save, false);
+            return jobs_ui::start_save_noted(self, path, settings.clone(), copy, save, notes);
         }
         if let Some(message) = jobs_ui::save_running_to(self, &path, None, false) {
             return Err(message);
@@ -1378,7 +1386,7 @@ impl PhotocraftApp {
         if self.background_jobs
             && let Some(save) = self.services.automation_save.clone()
         {
-            return match jobs_ui::start_automation_save(self, target.clone(), location, settings, copy, save)? {
+            return match jobs_ui::start_automation_save(self, target.clone(), location, settings, copy, save, notes.clone())? {
                 Some((path, warnings)) => Ok(reply(&path, &warnings)),
                 None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": notes})),
             };
