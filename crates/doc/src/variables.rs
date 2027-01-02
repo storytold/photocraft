@@ -95,7 +95,8 @@ pub enum PixelAlign {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct DataSet {
     pub name: String,
-    /// Variable name → value. A variable with no entry keeps the document's current value.
+    /// Variable name → value. A variable with no entry keeps the document's current value. When a variable
+    /// has more than one entry, the first one is its value; the later ones are kept but never used.
     #[serde(default)]
     pub values: Vec<DataValue>,
 }

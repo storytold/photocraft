@@ -43,9 +43,40 @@ pub fn specs() -> Vec<CommandSpec> {
                         Some(Color::rgba(c[0], c[1], c[2], c[3]))
                     }
                 };
+                // Resolve the tag before building the Background so its fill can use the same profile.
+                let spec = p.get("profile").and_then(Value::as_str).unwrap_or("working");
+                let profile = match spec {
+                    "working" | "none" => None,
+                    // Before the new document is tagged, "document" resolves to the mode's built-in default.
+                    "document" => Some(crate::color_cmds::working_profile(mode)),
+                    _ => {
+                        s.color().await_working(Some(spec), mode);
+                        let prof = s.color().resolve(spec, None, Some(mode))?;
+                        if prof.color_space != crate::color_cmds::mode_space(mode) {
+                            return Err(EngineError::BadParams {
+                                cmd: "file.new".into(),
+                                msg: format!("profile `{}` is {:?}; the document is {:?}", prof.description, prof.color_space, mode),
+                            });
+                        }
+                        Some(prof)
+                    }
+                };
                 let mut doc = if p.get("artboard").and_then(Value::as_bool).unwrap_or(false) {
                     crate::artboard_cmds::new_artboard_document(name, Size::new(w, h), mode, depth, background)
-                } else if let Some(c) = background {
+                } else if let Some(mut c) = background {
+                    // Only managed 8-bit gray backgrounds use the profile conversion (#28328).
+                    // Black and white (at any alpha) already have their final levels and need no working files.
+                    if mode == ColorMode::Grayscale && depth == SampleType::U8 && spec != "none" && !matches!(c.to_rgb(), [0.0, 0.0, 0.0] | [1.0, 1.0, 1.0]) {
+                        let rgb = crate::color_cmds::export_working_profile(s, ColorMode::Rgb)?;
+                        let gray = match &profile {
+                            Some(profile) => profile.clone(),
+                            None => crate::color_cmds::export_working_profile(s, mode)?,
+                        };
+                        let [r, g, b] = c.to_rgb();
+                        let [r, g, b, a] = crate::color_cmds::swatch_to_gray_in_session(s, &rgb, &gray, [r, g, b, c.alpha])
+                            .ok_or_else(|| EngineError::Other("Cannot convert the background colour to the gray profile".into()))?;
+                        c = Color::rgba(r, g, b, a);
+                    }
                     Document::with_background(name, Size::new(w, h), mode, depth, c)
                 } else {
                     let mut d = Document::new(name, Size::new(w, h), mode, depth);
@@ -54,18 +85,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 doc.resolution_dpi = res;
                 doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
-                // Photoshop's New Document › Color Profile: tag the document with another profile
-                // than the working space (#321). Checked before the document opens.
-                if let Some(spec) = p.get("profile").and_then(Value::as_str).filter(|spec| !matches!(*spec, "working" | "none")) {
-                    s.color().await_working(Some(spec), doc.mode);
-                    let prof = s.color().resolve(spec, Some(&doc), None)?;
-                    if prof.color_space != crate::color_cmds::mode_space(doc.mode) {
-                        return Err(EngineError::BadParams {
-                            cmd: "file.new".into(),
-                            msg: format!("profile `{}` is {:?}; the document is {:?}", prof.description, prof.color_space, doc.mode),
-                        });
-                    }
-                    doc.icc_profile = Some(prof.to_bytes());
+                if let Some(profile) = profile {
+                    doc.icc_profile = Some(profile.to_bytes());
                 }
                 doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
                 doc.content_credentials = crate::file_cmds::new_document_credentials(s);

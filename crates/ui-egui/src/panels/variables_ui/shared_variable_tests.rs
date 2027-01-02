@@ -20,10 +20,11 @@ fn page(defs: Vec<VarDef>) -> H {
     let ctx = egui::Context::default();
     PhotocraftApp::setup_context(&ctx, Default::default());
     let layers = [(1, "Photo".to_owned(), false), (2, "Badge".to_owned(), false), (3, "Inner".to_owned(), false)];
+    let mut table = ValueTable::default();
     let mut h = Harness::builder()
         .with_context(ctx)
         .with_size(egui::vec2(1600.0, 600.0))
-        .build_ui_state(move |ui, state| define_page(ui, &layers, state), VariablesState { defs, ..Default::default() });
+        .build_ui_state(move |ui, state| define_page(ui, &layers, state, &mut table), VariablesState { defs, ..Default::default() });
     h.run_steps(3);
     h
 }
@@ -261,9 +262,9 @@ fn a_value_of_another_kind_under_the_name_is_not_the_variables_value() {
     let defs = vec![def("A", 1, "textReplacement"), def("A", 2, "textReplacement")];
 
     // A set with only the obsolete cell gets the variable's own beside it.
-    let mut state = VariablesState { defs: defs.clone(), data_sets: vec![set("One", &[("A", false)])], ..Default::default() };
-    state.fill_values();
-    let kinds: Vec<&str> = state.data_sets[0].values.iter().map(|v| v.kind.as_str()).collect();
+    let mut one = set("One", &[("A", false)]);
+    one.fill_values(&defs);
+    let kinds: Vec<&str> = one.values.iter().map(|v| v.kind.as_str()).collect();
     assert_eq!(kinds, ["visibility", "text"]);
 
     // The Data Sets table shows and edits the cell the engine reads, whichever comes first.
