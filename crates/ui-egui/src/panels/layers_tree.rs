@@ -747,7 +747,9 @@ impl LayerTree for PhotoLayers {
                         row
                     })
                     .collect();
-                Some(SubRows::new(header, items))
+                let mut filters = SubRows::new(header, items);
+                filters.reorderable = true;
+                Some(filters)
             }
             _ => None,
         }
