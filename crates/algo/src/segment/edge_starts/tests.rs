@@ -58,7 +58,7 @@ fn every_small_constraint_mask_matches_the_previous_graph() {
 
 #[test]
 fn sparse_graph_keeps_exact_masks_and_avoids_irrelevant_weights() {
-    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     let (w, h) = (101usize, 93usize);
     let img = RgbImage::from_fn(w, h, |x, y| [((x * 13 + y * 7) % 257) as f32 / 256.0; 3]);
     let cost: Vec<_> = (0..w * h).map(|i| (i % 11) as f32 * 0.01).collect();
@@ -74,18 +74,19 @@ fn sparse_graph_keeps_exact_masks_and_avoids_irrelevant_weights() {
                 }
             })
             .collect();
-        let before = Cell::new(0);
-        let after = Cell::new(0);
+        let before = AtomicUsize::new(0);
+        let after = AtomicUsize::new(0);
         let old = grid_cut_weighted::<false>(&img, &cost, &cost, &fixed, |d| {
-            before.set(before.get() + 1);
+            before.fetch_add(1, Relaxed);
             0.3 * (-2.0 * d).exp()
         });
         let new = grid_cut_weighted::<true>(&img, &cost, &cost, &fixed, |d| {
-            after.set(after.get() + 1);
+            after.fetch_add(1, Relaxed);
             0.3 * (-2.0 * d).exp()
         });
         assert_eq!(new, old, "kind={kind}");
-        assert!(after.get() * 5 < before.get(), "kind={kind} counts {} -> {}", before.get(), after.get());
+        let (before, after) = (before.into_inner(), after.into_inner());
+        assert!(after * 5 < before, "kind={kind} counts {before} -> {after}");
     }
 }
 

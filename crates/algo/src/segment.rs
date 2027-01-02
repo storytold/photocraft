@@ -298,7 +298,7 @@ pub fn grid_cut(img: &RgbImage, cost_fg: &[f32], cost_bg: &[f32], fixed: &[u8], 
 
 /// [`grid_cut`] with any edge weight: separating neighbours costs `weight(‖z_p−z_q‖²) / dist(p,q)`.
 /// Only links touching a free pixel need a weight; fixed/fixed links cannot change the cut.
-pub fn grid_cut_with(img: &RgbImage, cost_fg: &[f32], cost_bg: &[f32], fixed: &[u8], weight: impl Fn(f32) -> f32) -> Vec<bool> {
+pub fn grid_cut_with(img: &RgbImage, cost_fg: &[f32], cost_bg: &[f32], fixed: &[u8], weight: impl Fn(f32) -> f32 + Sync) -> Vec<bool> {
     grid_cut_weighted::<true>(img, cost_fg, cost_bg, fixed, weight)
 }
 
@@ -309,7 +309,7 @@ pub fn grid_cut_cancellable(
     cost_fg: &[f32],
     cost_bg: &[f32],
     fixed: &[u8],
-    weight: impl Fn(f32) -> f32,
+    weight: impl Fn(f32) -> f32 + Sync,
     cancel: &dyn Fn() -> bool,
 ) -> Option<Vec<bool>> {
     grid_cut_impl::<true>(img, cost_fg, cost_bg, fixed, weight, cancel, false)
@@ -323,16 +323,17 @@ pub fn grid_cut_bk_cancellable(
     cost_fg: &[f32],
     cost_bg: &[f32],
     fixed: &[u8],
-    weight: impl Fn(f32) -> f32,
+    weight: impl Fn(f32) -> f32 + Sync,
     cancel: &dyn Fn() -> bool,
 ) -> Option<Vec<bool>> {
     grid_cut_impl::<true>(img, cost_fg, cost_bg, fixed, weight, cancel, true)
 }
 
 mod edge_starts;
+mod grid_flow;
 
 // The const parameter also runs the previous full scan in before/after workflow tests.
-fn grid_cut_weighted<const OPTIMIZED: bool>(img: &RgbImage, cost_fg: &[f32], cost_bg: &[f32], fixed: &[u8], weight: impl Fn(f32) -> f32) -> Vec<bool> {
+fn grid_cut_weighted<const OPTIMIZED: bool>(img: &RgbImage, cost_fg: &[f32], cost_bg: &[f32], fixed: &[u8], weight: impl Fn(f32) -> f32 + Sync) -> Vec<bool> {
     grid_cut_impl::<OPTIMIZED>(img, cost_fg, cost_bg, fixed, weight, &|| false, false).unwrap_or_default()
 }
 
@@ -341,7 +342,7 @@ fn grid_cut_impl<const OPTIMIZED: bool>(
     cost_fg: &[f32],
     cost_bg: &[f32],
     fixed: &[u8],
-    weight: impl Fn(f32) -> f32,
+    weight: impl Fn(f32) -> f32 + Sync,
     cancel: &dyn Fn() -> bool,
     bk: bool,
 ) -> Option<Vec<bool>> {
@@ -365,6 +366,17 @@ fn grid_cut_impl<const OPTIMIZED: bool>(
     }
     if cancel() {
         return None;
+    }
+    // A small or thin band is quicker as a graph of its free pixels. The grid has a label for each
+    // pixel only, where `fixed` may be longer.
+    if OPTIMIZED
+        && !bk
+        && fixed.len() == n
+        && count >= 4096
+        && count as usize >= n / 8
+        && let Some(labels) = grid_flow::cut(img, cost_fg, cost_bg, fixed, &weight, cancel)?
+    {
+        return Some(labels);
     }
     let mut g = Graph::with_capacity(count as usize, count as usize * 4);
     for i in 0..n {

@@ -1614,6 +1614,7 @@ mod morphology;
 mod wand_antialias_tests;
 
 pub use distance::edt;
+pub(crate) use distance::edt_bounded;
 pub use inverse::inverse_surface;
 pub(crate) use lasso::clip_segment;
 use lasso::{FillRule, direction, filled_spans};
