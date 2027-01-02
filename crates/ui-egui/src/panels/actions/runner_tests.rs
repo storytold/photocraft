@@ -513,6 +513,22 @@ fn played_view_steps_act_on_the_document_the_steps_before_them_opened() {
     assert_eq!(commands(&app, around), ["actions.play"], "the view steps are not recorded a second time");
 }
 
+/// A played step that targets the layer mask of a gradient fill layer, after the Gradient tool's preview click asked for
+/// the layer's own page, shows the mask's Density and Feather again, as the same command run from the app does.
+#[test]
+fn a_played_channel_target_of_a_gradient_fill_layers_mask_leaves_the_layer_page_the_preview_click_asked_for() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
+    app.run("layer.newFillLayer.gradient", json!({})).unwrap();
+    let layer = app.session.active().and_then(|st| st.active_layer).unwrap();
+    app.ui.properties_layer = Some(layer.0);
+    assert!(app.ui.mask_target, "the new fill layer's mask is targeted");
+    add_action(&mut app, new_action("Mask", vec![("channel.target.layerMask".to_owned(), json!({}))]));
+    let r = app.run("actions.play", json!({"action": "Mask"})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!(app.ui.properties_layer, None, "Properties is no longer asked to show the layer's own page");
+}
+
 #[test]
 fn view_menu_commands_record_append_and_replay_after_resize() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

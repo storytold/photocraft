@@ -814,6 +814,7 @@ impl ActionRunner for ShellRunner<'_> {
                 }
                 if r.is_ok() {
                     app.after_clipboard_purge(id);
+                    app.show_gradient_fill_mask_page_of_channel_target(id);
                 }
                 if id == "tools.swapColors" && r.is_ok() {
                     crate::tool_memory::colors_swapped(app);

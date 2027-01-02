@@ -869,6 +869,20 @@ impl PhotocraftApp {
         }
     }
 
+    /// [`Self::show_gradient_fill_mask_page`] for the command `id` that a played action's step ran without the app's
+    /// command route: after a `channel.target` step that targets a mask of the active gradient fill layer, Properties
+    /// shows the mask.
+    pub(crate) fn show_gradient_fill_mask_page_of_channel_target(&mut self, id: &str) {
+        use photocraft_engine::channel_cmds::ChannelTarget;
+        let Some(st) = self.session.active().filter(|_| id.starts_with("channel.target")) else { return };
+        if !matches!(st.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask) {
+            return;
+        }
+        if st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::gradient_ui::fill_of(l).is_some()) {
+            self.ui.properties_layer = None;
+        }
+    }
+
     /// Updates secondary UI state following command execution.
     fn sync_command_side_effects(
         &mut self,
