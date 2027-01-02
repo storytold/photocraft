@@ -252,6 +252,177 @@ fn escape_closes_the_canvas_popup_and_opening_it_paints_nothing() {
     assert_eq!(h.state().session.active().unwrap().history.past_len(), history, "no stroke and no edit");
 }
 
+const TIP_WIDGET: &str = "Tip angle and roundness";
+
+/// Drags the popup's tip widget from its arrow (angle 0 points right) to the upper left: 135 degrees.
+fn turn_tip_widget(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    let c = h.get_by_label(TIP_WIDGET).rect().center();
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let (from, to) = (c + vec2(28.0, 0.0), c + vec2(-20.0, -20.0));
+    for event in [Event::PointerMoved(from), button(from, true), Event::PointerMoved(c + vec2(10.0, -25.0)), Event::PointerMoved(to), button(to, false)] {
+        h.event(event);
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+/// Drags the popup's top roundness dot (at angle 0 the dots sit on the vertical axis, 85 % of the widget's radius from
+/// its centre) to `along` of that radius from the centre: the roundness then is about `along`.
+fn drag_roundness_dot(h: &mut Harness<'static, Box<PhotocraftApp>>, along: f32) {
+    let widget = h.get_by_label(TIP_WIDGET).rect();
+    let c = widget.center();
+    let radius = widget.height() * 0.5 * 0.85;
+    let (from, to) = (c - vec2(0.0, radius), c - vec2(0.0, radius * along));
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for event in [
+        Event::PointerMoved(from),
+        button(from, true),
+        Event::PointerMoved(c - vec2(0.0, radius * (1.0 + along) * 0.5)),
+        Event::PointerMoved(to),
+        button(to, false),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
+/// #29149: one tip widget, after Spacing and before Angle. The popups that were not measured and the full picker keep
+/// it in the head, beside Size and Hardness.
+#[test]
+fn the_tip_widget_sits_between_spacing_and_angle() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let h = opened(Tool::ColorReplacement, how);
+        let widget = h.get_by_label(TIP_WIDGET).rect();
+        assert!(top(&h, "Spacing") < widget.min.y, "{how:?}: below Spacing");
+        assert!(widget.max.y <= top(&h, "Angle"), "{how:?}: above Angle");
+        for tool in [Tool::BackgroundEraser, Tool::QuickSelection, Tool::Healing, Tool::SpotHealing] {
+            let h = opened(tool, how);
+            assert!(h.get_by_label(TIP_WIDGET).rect().min.y < top(&h, "Spacing"), "{how:?} {tool:?}: in the head");
+        }
+        let h = opened(Tool::Brush, how);
+        assert!(h.get_by_label(TIP_WIDGET).rect().min.y < top(&h, "Hardness"), "{how:?}: in the full picker's head");
+    }
+}
+
+#[test]
+fn dragging_the_tip_widget_turns_the_brush_in_one_command() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let mut h = opened(Tool::ColorReplacement, how);
+        let journal = h.state().session.journal.len();
+        turn_tip_widget(&mut h);
+        assert_eq!(h.state().session.tools.brush.angle, 135.0, "{how:?}");
+        assert_eq!(number(&h, "Angle"), 135.0, "{how:?}: the field follows");
+        let commands: Vec<_> = h.state().session.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(commands, ["tools.setBrush"], "{how:?}: one command for the drag");
+    }
+}
+
+/// A drag on a roundness dot of the moved widget sets the brush's roundness and the Roundness field, leaves the angle,
+/// is one command, and Escape takes the roundness back to the value the popup opened with.
+#[test]
+fn dragging_a_roundness_dot_of_the_tip_widget_sets_the_roundness_and_escape_takes_it_back() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let mut h = opened(Tool::ColorReplacement, how);
+        let journal = h.state().session.journal.len();
+        drag_roundness_dot(&mut h, 0.4);
+        let brush = &h.state().session.tools.brush;
+        assert!((brush.roundness - 0.4).abs() < 0.08, "{how:?}: the roundness follows the dot: {}", brush.roundness);
+        assert_eq!(brush.angle, 0.0, "{how:?}: the angle stays");
+        assert!((number(&h, "Roundness") - f64::from(brush.roundness) * 100.0).abs() < 1.0, "{how:?}: the field follows");
+        let commands: Vec<_> = h.state().session.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(commands, ["tools.setBrush"], "{how:?}: one command for the drag");
+
+        let journal = h.state().session.journal.len();
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label(TIP_WIDGET).is_none(), "{how:?}: Escape closes the popup");
+        let brush = &h.state().session.tools.brush;
+        assert_eq!((brush.angle, brush.roundness), (0.0, 1.0), "{how:?}: as it opened");
+        assert_eq!(h.state().session.journal.len(), journal + 1, "{how:?}: one command");
+    }
+}
+
+/// Escape takes back what the tip widget set, with the size, in one command; a typed angle stays, as before.
+#[test]
+fn escape_takes_back_the_tip_widgets_angle_but_not_a_typed_one() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let mut h = opened(Tool::ColorReplacement, how);
+        type_into(&mut h, "Size", "60");
+        turn_tip_widget(&mut h);
+        let journal = h.state().session.journal.len();
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label(TIP_WIDGET).is_none(), "{how:?}: Escape closes the popup");
+        let brush = &h.state().session.tools.brush;
+        assert_eq!((brush.size, brush.angle, brush.roundness), (13.0, 0.0, 1.0), "{how:?}: as it opened");
+        assert_eq!(h.state().session.journal.len(), journal + 1, "{how:?}: one command");
+        // The next opening starts from the brush as it is then.
+        open(&mut h, how);
+        type_into(&mut h, "Angle", "35");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().session.tools.brush.angle, 35.0, "{how:?}: a typed angle stays");
+        open(&mut h, how);
+        turn_tip_widget(&mut h);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().session.tools.brush.angle, 35.0, "{how:?}: back to the angle of this opening");
+    }
+}
+
+/// A roundness typed before the tip widget turned the angle is not the widget's: Escape keeps it.
+#[test]
+fn escape_keeps_a_typed_roundness_when_the_tip_widget_only_turned_the_angle() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let mut h = opened(Tool::ColorReplacement, how);
+        type_into(&mut h, "Roundness", "40");
+        turn_tip_widget(&mut h);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        let brush = &h.state().session.tools.brush;
+        assert_eq!(brush.angle, 0.0, "{how:?}: the widget's angle is taken back");
+        assert!((brush.roundness - 0.4).abs() < 1e-4, "{how:?}: the typed roundness stays");
+    }
+}
+
+/// The popup opens with the focus on the tip widget, not in the Size field, so one Escape closes it.
+#[test]
+fn one_escape_closes_the_untouched_popup() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let mut h = opened(Tool::ColorReplacement, how);
+        assert!(h.get_by_label(TIP_WIDGET).is_focused(), "{how:?}: the tip widget has the focus");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label(TIP_WIDGET).is_none(), "{how:?}: closed");
+    }
+}
+
+/// The names of the controls that `presses` Tabs reach from the opening focus.
+fn tab_stops(h: &mut Harness<'static, Box<PhotocraftApp>>, presses: usize) -> Vec<String> {
+    let mut stops = Vec::new();
+    for _ in 0..presses {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        let focused = h.root().children_recursive().find(|node| node.is_focused()).expect("a control has the focus");
+        stops.push(focused.accesskit_node().label().unwrap_or_default());
+    }
+    stops
+}
+
+/// Tab goes from the tip widget to Size and on through the rows, as in the popup that has the widget in its head.
+#[test]
+fn tab_goes_through_the_popup_as_with_the_tip_widget_in_the_head() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let stops = tab_stops(&mut opened(Tool::ColorReplacement, how), 12);
+        assert_eq!(stops[0], "Size", "{how:?}: the first Tab");
+        for name in ["Angle", "Roundness", "Tolerance:", TIP_WIDGET] {
+            assert!(stops.iter().any(|stop| stop == name), "{how:?}: Tab reaches {name} in {stops:?}");
+        }
+        assert_eq!(stops, tab_stops(&mut opened(Tool::BackgroundEraser, how), 12), "{how:?}");
+    }
+}
+
 #[test]
 fn the_brush_tool_keeps_its_preset_picker() {
     for how in [Opened::Canvas, Opened::Field] {

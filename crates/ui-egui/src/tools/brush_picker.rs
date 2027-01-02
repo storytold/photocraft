@@ -81,6 +81,14 @@ impl<'a> PickerInput<'a> {
         self
     }
 
+    /// The input of `tool`'s compact form: the head has no tip widget where the form's rows draw it (#29149).
+    fn for_compact(mut self, tool: Option<Tool>) -> Self {
+        if tool.is_some_and(tip_widget_in_rows) {
+            self.values.tip = None;
+        }
+        self
+    }
+
     /// Every row's key, in list order, in the scope of `ui`.
     fn keys(&self, ui: &egui::Ui) -> Vec<BrushKey> {
         self.source.rows(ui.ctx(), &Env::of(ui)).iter().map(|r| r.key.clone()).collect()
@@ -213,16 +221,28 @@ struct CompactRows {
     tolerance: Option<String>,
     key: Option<String>,
     out_of_range: Option<RangeAlert>,
+    /// What the rows' own tip widget set in this pass.
+    tip_set: crate::bg_eraser_popup::TipSet,
+}
+
+/// Whether `tool`'s compact rows draw the tip widget, between Spacing and Angle, instead of the picker's head: the
+/// Color Replacement tool's do (#29149). The other compact popups were not measured.
+fn tip_widget_in_rows(tool: Tool) -> bool {
+    tool == Tool::ColorReplacement
 }
 
 impl CompactRows {
     fn new(tool: Tool, brush: &BrushSettings, tolerance: Option<&String>) -> Self {
-        Self { tool, before: brush.clone(), brush: brush.clone(), tolerance: tolerance.cloned(), key: None, out_of_range: None }
+        Self { tool, before: brush.clone(), brush: brush.clone(), tolerance: tolerance.cloned(), key: None, out_of_range: None, tip_set: Default::default() }
     }
 
     /// Draws the tool's rows.
     fn show(&mut self, ui: &mut egui::Ui) {
         match (self.tool, &mut self.tolerance) {
+            (tool, Some(tolerance)) if tip_widget_in_rows(tool) => {
+                let out = crate::bg_eraser_popup::color_replacement_rows(ui, &mut self.brush, tolerance);
+                (self.key, self.out_of_range, self.tip_set) = (out.key, out.out_of_range, out.tip_set);
+            }
             (_, Some(tolerance)) => {
                 let out = crate::bg_eraser_popup::rows(ui, &mut self.brush, tolerance);
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
@@ -255,6 +275,52 @@ impl CompactRows {
         if let Some(alert) = &self.out_of_range {
             crate::tools::option_cells::range_alert(app, ui, alert);
         }
+    }
+}
+
+/// The angle and roundness a compact form with its own tip widget opened with, and what the widget last set.
+#[derive(Clone, Copy, Default)]
+struct TipOpened {
+    opened: (f32, f32),
+    set: (f32, f32),
+}
+
+/// Where the popup at the canvas point and the options bar's popup keep their [`TipOpened`].
+const CANVAS_TIP: &str = "photocraft.brush_picker.canvas_tip";
+const FIELD_TIP: &str = "photocraft.brush_picker.field_tip";
+
+/// Escape for a tip widget the rows draw, as the picker does for the one in its head, which it does not see here: what
+/// the widget set goes back to the value the popup opened with, and a value changed elsewhere since stays. Keeps the
+/// opening values under `slot` while the popup is `open` and adds them to `out.reverted` when Escape closed it.
+fn revert_tip_on_escape(
+    ui: &egui::Ui,
+    slot: &'static str,
+    rows: Option<&CompactRows>,
+    open: bool,
+    values: BrushPickerValues,
+    out: &mut BrushPresetPickerOutput<BrushKey>,
+) {
+    let id = egui::Id::unique(slot);
+    let held = ui.ctx().data_mut(|data| data.remove_temp::<TipOpened>(id));
+    let Some(rows) = rows.filter(|rows| tip_widget_in_rows(rows.tool) && (open || held.is_some())) else { return };
+    let tip = |brush: &BrushSettings| (brush.angle, brush.roundness);
+    let now = tip(&rows.brush);
+    let mut held = held.unwrap_or(TipOpened { opened: tip(&rows.before), set: tip(&rows.before) });
+    // Only the components the widget changed: a value typed before the edit is not the widget's.
+    if rows.tip_set.angle {
+        held.set.0 = now.0;
+    }
+    if rows.tip_set.roundness {
+        held.set.1 = now.1;
+    }
+    if open {
+        ui.ctx().data_mut(|data| data.insert_temp(id, held));
+        return;
+    }
+    let back = |now: f32, set: f32, opened: f32| if now == set { opened } else { now };
+    let to = (back(now.0, held.set.0, held.opened.0), back(now.1, held.set.1, held.opened.1));
+    if to != now && craft::ui::runtime::keys::escape_mods(ui.ctx()).is_some() {
+        out.reverted = Some(out.reverted.unwrap_or(values).with_tip(TipAngle::new(f64::from(to.0), f64::from(to.1))));
     }
 }
 
@@ -529,9 +595,11 @@ struct CanvasEvent {
 fn canvas_view(props: &mut CanvasProps<'_>, ui: &mut egui::Ui) {
     let mut open = true;
     let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
-    let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
+    let mut input =
+        PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts).for_compact(props.compact.map(|(tool, ..)| tool));
     let picker = input.picker(bind_tracked!(props.state)).open_at(egui::pos2(props.at[0], props.at[1]), Bind::bound(&mut open));
-    let out = with_rows(picker, compact.as_mut()).show(ui);
+    let mut out = with_rows(picker, compact.as_mut()).show(ui);
+    revert_tip_on_escape(ui, CANVAS_TIP, compact.as_ref(), open, input.values, &mut out);
     let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
     // The popover writes its binding when it closes. Its output reports it closed in a run that shows no layer (the
     // view's measuring run) too, so that is no close.
@@ -603,7 +671,8 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
 /// The picker field's view.
 fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let mut compact = props.compact.map(|(tool, brush, tolerance)| CompactRows::new(tool, brush, tolerance));
-    let mut input = PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts);
+    let mut input =
+        PickerInput::new(props.presets, props.tip, props.face, props.current.clone(), props.state.parts).for_compact(props.compact.map(|(tool, ..)| tool));
     if props.size_and_hardness {
         input = input.size_and_hardness();
     }
@@ -612,11 +681,14 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     // The full picker opens about 280 x 360, centred under the chip, until the user resizes it (#25074); the compact forms keep
     // their own size.
     let picker = if props.size_and_hardness || props.compact.is_some() { picker } else { picker.centered_size(CHIP_POPUP_SIZE) };
-    let out = with_rows(picker, compact.as_mut()).show(ui);
+    let mut out = with_rows(picker, compact.as_mut()).show(ui);
     // The closed chip's tooltip, for every tool that shows the chip (#25080). Only in the real run: a tooltip is an
     // effect, and a sizing or measuring run of the bar that runs this view afresh (a tool change gives it new props)
     // would open the tooltip's stage a second time in the pass (#32853).
     let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
+    if !measuring {
+        revert_tip_on_escape(ui, FIELD_TIP, compact.as_ref(), out.open, input.values, &mut out);
+    }
     if !out.open && !measuring {
         let mut face = out.response.clone();
         // The picker already owns a tooltip stage for its response id. Use a separate stage, but
@@ -640,6 +712,8 @@ pub(crate) fn opened_at(app: &PhotocraftApp) -> Option<egui::Pos2> {
 /// baseline for Escape.
 pub(crate) fn open(app: &mut PhotocraftApp, at: [f32; 2]) {
     app.ui.brush_picker = Some(at);
+    // A tool switch can close the popup without a last pass of its view.
+    app.ctx().data_mut(|data| data.remove_temp::<TipOpened>(egui::Id::unique(CANVAS_TIP)));
 }
 
 /// Scrolls the open picker to the current preset: one the user just made in the New Brush dialog (#28239).
