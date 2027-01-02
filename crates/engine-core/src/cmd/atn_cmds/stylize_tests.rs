@@ -391,7 +391,8 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
             let unseeded = imported.actions().list.actions()[0].steps.clone();
-            // Tiles and Wind draw a new pattern on every run without a seed (#32167, #32459): both sides get one here.
+            // Tiles, Wind and Mezzotint draw a new pattern on every run without a seed (#32167, #32459, #30872): both sides
+            // get one here.
             let steps: Vec<_> = unseeded.iter().cloned().map(with_a_seed).collect();
             for (index, step) in steps.iter().enumerate() {
                 imported.actions_mut().list.replace_step(0, index, step.clone()).unwrap();
@@ -447,6 +448,7 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
                 imported.execute("edit.redo", json!({})).unwrap();
             }
             assert_eq!(imported.active().unwrap().doc.as_ref(), after_doc.as_ref(), "{depth}/{mode} redo");
+            // An actions file has no place for the seed.
             for (index, step) in unseeded.into_iter().enumerate() {
                 imported.actions_mut().list.replace_step(0, index, step).unwrap();
             }

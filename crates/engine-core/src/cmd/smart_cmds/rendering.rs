@@ -654,8 +654,8 @@ impl<'a> WarningRenderSources<'a> {
                 && crate::color_cmds::document_profile(doc).to_bytes().as_ref() == craft_cms::Builtin::Srgb.profile().to_bytes().as_ref()
         });
         record(|statistics| statistics.svg_decodes = statistics.svg_decodes.saturating_add(1));
-        let (buf, warnings) = photocraft_io::svg::rasterize_bounded_with_warnings(bytes, scale as f32, 24_000_000)
-            .map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
+        let (buf, warnings) =
+            photocraft_io::svg::rasterize_bounded_with_warnings(bytes, scale as f32, 24_000_000).map_err(|e| other(format!("{}{e}", super::UNREADABLE_SVG)))?;
         // Charge owned native tiles, entry and warning storage, not borrowed encoded bytes.
         // This is a soft memo budget: oversize entries retain the existing uncached path.
         let cost = usize::try_from(photocraft_raster::tile_storage_bytes(buf.rect, &doc.pixel_format()))
