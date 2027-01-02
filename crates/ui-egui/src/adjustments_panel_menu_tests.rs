@@ -88,15 +88,32 @@ fn a_fired_entry_runs_the_command_and_other_commands_are_not_its_own() {
     assert!(!adjustments_menu_ui::run_fired(&mut app, &ctx, &CommandRef::new("history.stepBackward")));
 }
 
+/// A control request handled by `control::handle`: the reply's result.
+fn control(app: &mut PhotocraftApp, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new(method, params);
+    let crate::control::Reply::Done(result) = crate::control::handle(app, &ctx, &request) else { panic!("{method} did not finish") };
+    result
+}
+
 #[test]
 fn a_row_runs_through_ui_menu_invoke_with_the_params_ui_inspect_lists_for_it() {
     let mut app = app(true);
-    let ctx = app.ctx().clone();
     let listed = adjustments_menu_ui::command_states(&app).into_iter().find(|(c, _)| c.id.ends_with(".invert")).unwrap().0;
     assert_eq!(listed.params, json!({"from": "adjustmentsPanel"}), "the row advertises the marker");
     let before = app.session.active().unwrap().doc.layers.len();
-    crate::menus::invoke(&mut app, &ctx, listed.id.as_str(), listed.params.clone()).expect("the advertised params run the row");
+    let result = control(&mut app, "ui.menu.invoke", json!({"id": listed.id.as_str(), "params": listed.params}));
+    assert_eq!(result["ok"], true, "the advertised params run the row: {result}");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), before + 1, "the layer is made at once, as the row does");
+}
+
+#[test]
+fn a_marked_row_the_menu_greys_is_refused_through_ui_menu_invoke() {
+    let mut app = app(false);
+    let id = "layer.newAdjustmentLayer.invert";
+    assert!(!crate::menus::is_enabled(&app, id), "the row is greyed with no document");
+    let result = control(&mut app, "ui.menu.invoke", json!({"id": id, "params": {"from": "adjustmentsPanel"}}));
+    assert_ne!(result["ok"], true, "{result}");
 }
 
 fn click(h: &mut H, at: Pos2) {

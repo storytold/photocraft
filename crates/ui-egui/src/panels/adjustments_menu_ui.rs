@@ -5,7 +5,8 @@
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
-use photocraft_engine::Result as EngineResult;
+use photocraft_engine::error::AutomationErrorCode;
+use photocraft_engine::{EngineError, Result as EngineResult};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -76,7 +77,15 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
 }
 
 /// `ui.menu.invoke` of a row with the params `ui.inspect` lists for it (`{"from": ...}` alone): the marker is the panel's,
-/// not the engine's, so the command runs as the row does, a layer at once, with no params. `None` for any other call.
+/// not the engine's, so the command runs with no params, a layer at once, as the panel's button runs it (`menus::invoke`
+/// adds its usual marks around the call), and a row the menu greys is refused as it is there. `None` for any other call.
 pub(crate) fn run_marked(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
-    (*params == json!({ "from": FROM }) && items().flatten().any(|(_, row)| row == id)).then(|| app.run_typed(id, json!({})))
+    if *params != json!({ "from": FROM }) || !items().flatten().any(|(_, row)| row == id) {
+        return None;
+    }
+    if !crate::menus::is_enabled(app, id) {
+        let message = crate::shortcut_dispatch::disabled_reason(app, id);
+        return Some(Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message }));
+    }
+    Some(app.run_typed(id, json!({})))
 }
