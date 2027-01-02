@@ -1129,3 +1129,55 @@ fn embed_all_linked_reports_copies_with_an_unreadable_psd_warp() {
     assert_one_warp_line_per_copy(&out, &folds);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// #34284: converting a moved text layer to a smart object shifts the text into the contents'
+/// local canvas. Its preserved `TySh` must shift by the same offset, or saving and reopening the
+/// PSD restores the parent-canvas position and the first edit lays the text out off the contents'
+/// canvas so it vanishes.
+#[test]
+fn edited_text_in_reopened_smart_object_stays_visible() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+    s.execute("type.create", json!({"text": "AAAA", "size": 60, "color": "#ff0000"})).unwrap();
+    s.execute("layer.translate", json!({"dx": 200, "dy": 250})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let (_, before_smart) = smart(&s.active().unwrap().doc);
+    let before_bounds = before_smart.cache.as_ref().unwrap().content_bounds();
+    assert!(!before_bounds.is_empty(), "smart object has rendered text before save");
+
+    let psd = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let reopened = photocraft_io::import("a.psd", &psd).unwrap().document;
+
+    let mut s2 = Session::new();
+    s2.add_document(reopened, None);
+    let (smart_id, _) = smart(&s2.active().unwrap().doc);
+    s2.execute("layer.select", json!({"layer": smart_id})).unwrap();
+    s2.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    let contents_bounds = s2.active().unwrap().doc.bounds();
+    s2.execute("type.edit", json!({"text": "BBBB"})).unwrap();
+    let edited_text_bounds = s2
+        .active()
+        .unwrap()
+        .doc
+        .walk()
+        .into_iter()
+        .find_map(|(_, _, l)| match &l.content {
+            LayerContent::Text(t) => t.cache.as_ref().map(|c| c.content_bounds()),
+            _ => None,
+        })
+        .expect("edited text layer cache");
+    assert!(
+        !edited_text_bounds.intersect(&contents_bounds).is_empty(),
+        "edited text ({edited_text_bounds:?}) must lie inside the smart object canvas ({contents_bounds:?})"
+    );
+    s2.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    s2.execute("file.close", json!({})).unwrap();
+
+    let (_, after_smart) = smart(&s2.active().unwrap().doc);
+    let after_bounds = after_smart.cache.as_ref().unwrap().content_bounds();
+    assert!(!after_bounds.is_empty(), "smart object must keep rendered text after edit and saveContents");
+    assert!(
+        !after_bounds.intersect(&before_bounds).is_empty(),
+        "edited smart object text ({after_bounds:?}) should remain where the original text was ({before_bounds:?})"
+    );
+}

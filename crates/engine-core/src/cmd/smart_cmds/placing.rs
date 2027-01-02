@@ -336,6 +336,9 @@ pub(super) fn shift_layer(l: &mut Layer, dx: i32, dy: i32) {
         LayerContent::Raster(s) => *s = mv(s),
         LayerContent::Text(t) => {
             t.transform = a.mul(&t.transform);
+            // Keep the preserved `TySh` in step with `t.transform` so saving the
+            // embedded/unpacked document to PSD does not reopen at the pre-shift position (#34284).
+            t.psd_raw = t.psd_raw.as_deref().and_then(|r| photocraft_text::psd::translate_tysh(r, f64::from(dx), f64::from(dy))).map(Arc::new);
             if let Some(c) = &mut t.cache {
                 *c = mv(c);
             }
