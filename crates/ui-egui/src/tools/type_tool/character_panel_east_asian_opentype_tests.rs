@@ -127,6 +127,7 @@ fn the_eight_buttons_show_and_switch_their_features() {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         h.run_steps(4);
         assert_eq!(pressed(&h, label), Some(Toggled::False), "{label} at a caret");

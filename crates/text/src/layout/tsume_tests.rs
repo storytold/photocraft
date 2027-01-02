@@ -18,7 +18,7 @@ fn ink(layout: &TextLayout, i: usize) -> (f32, f32) {
     let font = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index).unwrap();
     let coords: Vec<_> = face.coords.iter().map(|&c| skrifa::instance::NormalizedCoord::from_bits(c)).collect();
     let upem = f32::from(font.metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::new(&coords)).units_per_em);
-    let [left, _, right, _] = crate::optical::ink_bounds(&font, &coords, glyph.id).unwrap().map(|v| v * face.size_px / upem);
+    let [left, _, right, _] = crate::optical::ink_bounds(&font, &coords, glyph.id, 0.0).unwrap().map(|v| v * face.size_px / upem);
     (glyph.x + left, glyph.x + right)
 }
 
@@ -175,4 +175,58 @@ fn tsume_tightens_a_column_along_its_length_only() {
     assert!(step(&full) > 0.0 && step(&full) < step(&none), "{} is less than {}", step(&full), step(&none));
     assert!(full.glyphs[0].y < none.glyphs[0].y, "the ink starts where the column does");
     assert!((none.glyphs[0].x - full.glyphs[0].x).abs() < 0.05, "{} moved to {}", none.glyphs[0].x, full.glyphs[0].x);
+}
+
+/// Tsume takes only the blank beside the ink as it is drawn, slanted by faux italic or by the renderer for a family
+/// without an italic: at 100 % a side with blank left has none, and a side the slant reaches past keeps its overhang.
+#[test]
+fn tsume_leaves_a_slanted_character_its_ink() {
+    let mut e = TextEngine::new();
+    // The blank before and after the drawn ink of `text` along the line, and its advance.
+    let mut blank = |text: &str, orientation, style: &CharStyle, tsume| {
+        let mut l = TextLayer { orientation, ..layer(text, tsume) };
+        l.runs[0].style = CharStyle { tsume, ..style.clone() };
+        let layout = e.layout(&l, 72.0);
+        let ink = crate::render::ink_bounds(&layout).unwrap().map(|v| v as f32);
+        let (start, end) = if orientation == Orientation::Vertical { (ink[1], ink[3]) } else { (ink[0], ink[2]) };
+        let cell = &layout.clusters[0];
+        (start - cell.x, cell.x + cell.advance - end, cell.advance)
+    };
+    let plain = CharStyle { rotate_roman: true, ..layer("H", 0.0).runs[0].style.clone() };
+    let faux = CharStyle { faux_italic: true, ..plain.clone() };
+    let styles = [
+        faux.clone(),
+        CharStyle { italic: true, ..plain.clone() },
+        CharStyle { italic: true, ..faux.clone() },
+        CharStyle { horizontal_scale: 2.0, ..faux.clone() },
+        CharStyle { vertical_scale: 2.0, ..faux.clone() },
+    ];
+    for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+        for style in &styles {
+            // The slant fills part of the blank after a full stop, all of it after an H, and reaches out before a p.
+            for text in [".", "H", "p"] {
+                let (none, full) = (blank(text, orientation, style, 0.0), blank(text, orientation, style, 1.0));
+                let about = format!("{text} {orientation:?} {style:?}: {none:?} became {full:?}");
+                assert!((full.0 - none.0.min(0.0)).abs() < 0.05, "before {about}");
+                assert!((full.1 - none.1.min(0.0)).abs() < 0.05, "after {about}");
+            }
+        }
+        let overhang = blank("H", orientation, &faux, 0.0).1;
+        assert!(overhang < 0.0, "the slant fills the blank after an H: {overhang}");
+    }
+
+    // Upright in a column the slant goes across it and changes nothing.
+    let [straight, slanted] = [&plain, &faux].map(|style| {
+        let style = CharStyle { rotate_roman: false, ..style.clone() };
+        blank("H", Orientation::Vertical, &style, 0.0).2 - blank("H", Orientation::Vertical, &style, 1.0).2
+    });
+    assert!(straight > 0.0 && (straight - slanted).abs() < 0.05, "{slanted} is {straight}");
+
+    // The same character straight and slanted in one word.
+    let part = |style: &CharStyle| TextRun { len: 1, style: CharStyle { tsume: 1.0, ..style.clone() } };
+    let alone = [&plain, &faux].map(|style| blank(".", Orientation::Horizontal, style, 1.0).2);
+    let both = e.layout(&TextLayer { runs: vec![part(&plain), part(&faux)], ..layer("..", 1.0) }, 72.0);
+    for (cluster, alone) in both.clusters.iter().zip(alone) {
+        assert!((cluster.advance - alone).abs() < 0.05, "{} is {alone}", cluster.advance);
+    }
 }

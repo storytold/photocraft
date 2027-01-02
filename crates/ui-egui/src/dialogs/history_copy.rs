@@ -45,9 +45,8 @@ pub(super) fn document(captured: &Value) -> Option<DocId> {
     captured.get("document")?.as_u64().map(DocId)
 }
 
-/// Opens the picker, or says why it cannot open now: the picker is for the editor, so it stays shut for injected input,
-/// a script or an Action playing back, a pending authorization, another dialog, a pending operation and a recording.
-pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, Label> {
+/// Both the immediate copy and the picker require input from the person at the editor.
+pub(crate) fn open(app: &mut PhotocraftApp) -> Result<(), Label> {
     if app.automation_input || app.programmatic_playback || app.session.authorize.is_some() {
         return Err(tl!("Open the history copy in the editor.").into());
     }
@@ -57,9 +56,54 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, Label> {
     if !app.framework.dialogs.is_empty() {
         return Err(tl!("Close the open dialog before opening a history copy.").into());
     }
-    if app.session.recording.target.is_some() {
-        return Err(tl!("Stop recording the action before opening a history copy.").into());
+    let recording = app.session.recording.target.is_some();
+    // Alt-click keeps access to every retained row, including later undone states. Recording keeps the portable
+    // current-state command instead, with no document-local row or name.
+    if !recording && app.ctx().input(|i| i.modifiers.alt) {
+        return open_picker(app).map(|_| ());
     }
+    let none = || Label::from(tl!("There is no history state to copy."));
+    let st = app.session.active().ok_or_else(none)?;
+    let floating = photocraft_engine::float_cmds::floating(st).is_some();
+    let name = selected_name(app);
+    let held = crate::type_tool::typing_mask_rows(app, st);
+    // A recorded click that needs no settling and no name goes through dispatch, which records `{}`.
+    let outcome = if held > 0 || floating || (recording && name.is_some()) {
+        // Keep an unfinished edit in the source. The panel excludes the Type Mask's working rows. The name reaches the
+        // copy before its first snapshot is made from it, which dispatch with `{}` could not do while recording.
+        let row = st.history.past_len().checked_sub(held).ok_or_else(none)?;
+        let outcome = copy_without_settling(app, row, name.as_deref());
+        if recording && outcome.is_ok() {
+            // Not dispatched, so not journaled: record the same step dispatch would, with no row or name.
+            app.session.journal.push(("history.newDocument".into(), json!({})));
+        }
+        outcome
+    } else {
+        app.run("history.newDocument", name.map_or_else(|| json!({}), |name| json!({"name": name})))
+    };
+    finish(app, outcome);
+    Ok(())
+}
+
+/// The latest name of the snapshot the History panel has selected. Selecting a snapshot already restored its contents,
+/// and it may have been renamed since. A floating move adds no history state and so keeps the snapshot selected, but its
+/// pixels are no longer the snapshot's: then the copy takes the row's name and there is none here.
+fn selected_name(app: &PhotocraftApp) -> Option<String> {
+    let st = app.session.active()?;
+    if photocraft_engine::float_cmds::floating(st).is_some() {
+        return None;
+    }
+    let id = crate::panels::history::selected_snapshot(app)?;
+    st.snapshots().iter().find(|snap| snap.id == id).map(|snap| snap.name.clone())
+}
+
+fn copy_without_settling(app: &mut PhotocraftApp, row: usize, name: Option<&str>) -> Result<Value, String> {
+    app.ensure_command_allowed("history.newDocument")
+        .and_then(|()| photocraft_engine::history_cmds::copy_row(&mut app.session, row, name))
+        .map_err(|e| e.to_string())
+}
+
+fn open_picker(app: &mut PhotocraftApp) -> Result<DialogId, Label> {
     let none = || Label::from(tl!("There is no history state to copy."));
     let st = app.session.active().ok_or_else(none)?;
     let history = &st.history;
@@ -134,12 +178,21 @@ pub(super) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
             app.run("history.newDocument", json!({}))
         } else {
             // Settling would change the source history and could discard the chosen redo row.
-            photocraft_engine::history_cmds::copy_row(&mut app.session, row, None).map_err(|e| e.to_string())
+            copy_without_settling(app, row, None)
         }
     });
+    finish(app, outcome);
+}
+
+fn finish(app: &mut PhotocraftApp, outcome: Result<Value, String>) {
     if outcome.is_ok() {
         if let Some(copy) = app.session.active_mut() {
             copy.saved_revision = 0;
+        }
+        // The copy without settling skips the dispatch that clears an earlier error, as `report_command_result` does.
+        if app.ui.status_error {
+            app.ui.status.clear();
+            app.ui.status_error = false;
         }
         app.sync_views();
     }
@@ -162,10 +215,16 @@ mod tests {
         app
     }
 
+    fn alt_click(app: &mut PhotocraftApp) {
+        app.ctx().input_mut(|i| i.modifiers.alt = true);
+        crate::panels::history::apply(app, HistoryEvent::NewDocument);
+        app.ctx().input_mut(|i| i.modifiers.alt = false);
+    }
+
     fn choose_redo(app: &mut PhotocraftApp) -> DialogId {
         let history = &app.session.active().unwrap().history;
         let row = history.row_id(history.past_len() + 1).unwrap();
-        crate::panels::history::apply(app, HistoryEvent::NewDocument);
+        alt_click(app);
         let id = app.framework.dialogs.stack().top().unwrap();
         crate::new_layer_ui::testing::set(app, id, STATE, json!(row.to_string())).unwrap();
         id
@@ -251,7 +310,7 @@ mod tests {
         assert_eq!(original_pixels, [[1.0, 0.0, 0.0, 1.0], [0.0; 4]]);
 
         let open_current = |app: &mut PhotocraftApp| {
-            crate::panels::history::apply(app, HistoryEvent::NewDocument);
+            alt_click(app);
             app.framework.dialogs.stack().top().unwrap()
         };
         let assert_pending = |app: &PhotocraftApp| {
@@ -318,7 +377,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         use std::{cell::Cell, rc::Rc};
         let mut app = app();
-        crate::panels::history::apply(&mut app, HistoryEvent::NewDocument);
+        alt_click(&mut app);
         let injected = Rc::new(Cell::new(false));
         let flag = injected.clone();
         let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
@@ -357,7 +416,7 @@ mod tests {
     fn the_button_says_why_the_picker_stays_shut() {
         let mut app = app();
         app.automation_input = true;
-        crate::panels::history::apply(&mut app, HistoryEvent::NewDocument);
+        alt_click(&mut app);
         app.automation_input = false;
         assert!(app.framework.dialogs.is_empty());
         assert!(app.ui.status_error && !app.ui.status.is_empty());

@@ -220,8 +220,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && params.as_object().is_some_and(|fields| fields.len() == 1 && fields.get("ui").is_some_and(Value::is_object))
         && app.framework.dialogs.open_dialogs().last().is_some_and(|dialog| dialog.key.as_deref() == Some(id))
         && !crate::crop_ui::blocks(app, id);
-    if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
-        if crate::retouch_ui::wait::blocks(app, id) {
+    // Deleting the selected snapshot moves the document as a click on the snapshot above does, so it is gated as one
+    // (#30344); the command itself still runs as `id`.
+    let gate_id = crate::panels::history::waits_as(app, id, &params);
+    if !continuation && !crate::menus::allows(app, &CommandRef::new(gate_id)) {
+        if crate::retouch_ui::wait::blocks(app, gate_id) {
             return control_error(EngineError::Automation {
                 code: AutomationErrorCode::CommandDisabled,
                 message: crate::retouch_ui::wait::ANSWER_FIRST.into(),
@@ -2002,7 +2005,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
     };
     match opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
         let name = app.open_name(&name);
-        let warnings = app.open_automation_bytes_typed(&name, &bytes, approved)?;
+        let (warnings, profile) = app.open_automation_bytes_typed(&name, &bytes, approved)?;
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
@@ -2043,7 +2046,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
                 app.doc_watch.opened_by_automation(doc, path, recent.as_deref(), &own, &bytes, version);
             }
         }
-        Ok(json!({"path": path, "name": name, "warnings": warnings}))
+        Ok(json!({"path": path, "name": name, "warnings": warnings, "profile": profile}))
     }) {
         Ok(result) => ok(result),
         Err(error) => control_error(error),
@@ -2066,7 +2069,9 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
     }
     let open = app.services.automation_open_pcraft.as_mut()?;
     match open(path) {
-        Ok(Some((name, doc))) => {
+        Ok(Some((name, mut doc))) => {
+            let mut warnings = Vec::new();
+            let profile = app.automation_open_policy(&mut doc, &mut warnings);
             app.session.add_document(doc, None);
             // Recent files, but no save-back target: the capability writer
             // replaces files, never directories.
@@ -2076,7 +2081,8 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
             app.sync_views();
             app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
             app.ui.status_error = false;
-            Some(ok(json!({"path": path, "name": name, "warnings": []})))
+            crate::notices::io_warnings(app, &crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]), &warnings);
+            Some(ok(json!({"path": path, "name": name, "warnings": warnings, "profile": profile})))
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
         Err(error) => Some(control_error(error)),

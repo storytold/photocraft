@@ -41,7 +41,11 @@ pub fn register(install: &mut Install) {
     hooks.check_params.push(crate::type_styles_cmds::check_params);
     // A Trap that would be cancelled is refused before a floating selection drops.
     hooks.admit.push(crate::trap_cmds::admit);
+    // A `selected` that names no comp is refused before a floating selection drops.
+    hooks.check_params.push(crate::comps_cmds::check_params);
     hooks.recorded_steps.push(("layerComp.apply", |s, _, p, _| Some(crate::comps_cmds::recorded_apply(s, p.clone()))));
+    hooks.recorded_steps.push(("layerComp.next", |s, _, p, _| Some(crate::comps_cmds::recorded_step(s, p))));
+    hooks.recorded_steps.push(("layerComp.previous", |s, _, p, _| Some(crate::comps_cmds::recorded_step(s, p))));
     hooks.recorded_steps.push(("file.export.layerCompsToFiles", |_, _, p, _| crate::comps_cmds::recorded_export(p)));
 }
 

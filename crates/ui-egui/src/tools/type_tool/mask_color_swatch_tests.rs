@@ -154,6 +154,7 @@ fn every_other_case_keeps_the_wells_colour_and_its_picker() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let mut h = bar(app);
     assert_eq!(well_value(&h).as_deref(), Some("#ff0000"), "the Type edit shows the layer's colour");

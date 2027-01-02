@@ -557,7 +557,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let st = app.session.documents().get(host.idx)?;
     let doc = &st.doc;
     let primary = app.session.active_index() == Some(host.idx);
-    let content = ui.max_rect();
+    // A guide let go over the status bar is let go off the canvas, though the view goes on under the bar.
+    let content = super::document_display::above_status(ui, ui.max_rect());
     let prefs = app.session.prefs();
     let g = &prefs.guides_grid_and_slices;
     let ppi = prefs.units_and_rulers.point_size.per_inch();
@@ -632,8 +633,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         guides = guides.selected_guides(std::slice::from_ref(key));
     }
     let output = guides.show_at(ui, content);
+    // The rulers place a new guide anywhere in the view, so one let go below the canvas is dropped here.
+    let below = ruler.is_some() && ui.input(|input| input.pointer.latest_pos()).is_some_and(|at| at.y > content.bottom());
     // A preview's guides are not the document's: nothing they report is an edit.
-    if primary && !previewing {
+    if primary && !previewing && !below {
         let ctx = ui.ctx().clone();
         run_guides(app, &ctx, &shown, &output);
     }
