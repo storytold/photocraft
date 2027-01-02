@@ -7,12 +7,17 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// An app with `doc` open (or none): a white 800 x 500 document with an empty layer on top.
+/// A white document with an empty layer on top.
+fn add_document(app: &mut PhotocraftApp) {
+    app.run("file.new", json!({"width": 300, "height": 200, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Empty"})).unwrap();
+}
+
+/// An app with [`add_document`]'s document open, or none.
 pub(super) fn app(doc: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     if doc {
-        app.run("file.new", json!({"width": 800, "height": 500, "background": "white"})).unwrap();
-        app.run("layer.new.layer", json!({"name": "Empty"})).unwrap();
+        add_document(&mut app);
     }
     app.sync_views();
     app
@@ -34,8 +39,10 @@ fn history(app: &PhotocraftApp) -> Vec<String> {
 }
 
 #[test]
-fn check_spelling_without_type_layers_is_enabled_and_opens_nothing() {
-    let mut app = app(true);
+fn check_spelling_needs_a_document_and_opens_nothing_without_type_layers() {
+    let mut app = app(false);
+    assert!(!enabled(&app), "greyed without a document");
+    add_document(&mut app);
     let before = history(&app);
     assert!(enabled(&app), "Check Spelling... is enabled without type layers");
     choose(&mut app).unwrap();
@@ -43,11 +50,6 @@ fn check_spelling_without_type_layers_is_enabled_and_opens_nothing() {
     assert!(app.framework.dialogs.is_empty(), "no dialog at all");
     assert!(app.ui.status.is_empty() && !app.ui.status_error, "no message: {:?}", app.ui.status);
     assert_eq!(history(&app), before, "no history state");
-}
-
-#[test]
-fn check_spelling_is_greyed_without_a_document() {
-    assert!(!enabled(&app(false)));
 }
 
 /// Lock All on the only type layer: the locked layer prompt (#14175) comes before the dialog, and Skip ends with

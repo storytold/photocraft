@@ -11,12 +11,17 @@ use super::*;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// A document with one type layer holding `text`, under the dialog host.
-fn harness(text: &str) -> H {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+/// A new document with one type layer holding `text`.
+fn document(app: &mut PhotocraftApp, text: &str) {
     app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
     app.run("type.create", json!({"x": 10, "y": 60, "text": text})).unwrap();
     app.sync_views();
+}
+
+/// The dialog host over [`document`].
+fn harness(text: &str) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    document(&mut app, text);
     let ctx = app.ctx().clone();
     let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1000.0, 700.0)).build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
@@ -50,7 +55,7 @@ fn layer_text(h: &H) -> String {
 }
 
 #[test]
-fn the_end_shows_the_alert_and_its_ok_closes_both_keeping_the_changes() {
+fn the_end_of_a_run_shows_the_alert_and_its_ok_ends_the_run() {
     let mut h = harness("Teh cat");
     open(&mut h);
     assert!(dialog_open(&h) && !complete_shown(&h));
@@ -63,22 +68,18 @@ fn the_end_shows_the_alert_and_its_ok_closes_both_keeping_the_changes() {
     assert!(h.state().ui.type_panels.spell.is_none());
     assert!(h.state().framework.dialogs.get::<StandardPrompt>().is_none());
     assert_eq!(layer_text(&h), "The cat");
-}
 
-#[test]
-fn with_nothing_to_correct_only_the_alert_shows() {
-    let mut h = harness("hello world");
+    // With nothing to correct only the alert shows.
+    document(h.state_mut(), "hello world");
     open(&mut h);
     assert!(!dialog_open(&h), "no dialog");
     assert!(complete_shown(&h));
     click(&mut h, "OK");
     assert!(h.state().ui.type_panels.spell.is_none());
     assert!(h.state().framework.dialogs.get::<StandardPrompt>().is_none());
-}
 
-#[test]
-fn an_action_paused_at_check_spelling_goes_on_after_ok() {
-    let mut h = harness("Teh cat");
+    // An action paused at Check Spelling goes on after OK.
+    document(h.state_mut(), "Teh cat");
     let mut a = Action::new(
         "Spell",
         vec![ActionStep::new("edit.checkSpelling", json!({"allLayers": true})), ActionStep::new("layer.renameLayer", json!({"name": "Tail"}))],

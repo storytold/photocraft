@@ -26,11 +26,16 @@ fn harness(text: &str) -> (H, u64) {
     let layer = h.state_mut().run("type.create", json!({"x": 10, "y": 60, "text": text})).unwrap()["layer"].as_u64().unwrap();
     h.state_mut().run("select.all", json!({})).unwrap();
     h.run_steps(3);
+    choose(&mut h);
+    (h, layer)
+}
+
+/// Opens the dialog through the menu.
+fn choose(h: &mut H) {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.checkSpelling", json!({})).unwrap();
     h.run_steps(4);
-    assert!(open(&h), "Check Spelling is open");
-    (h, layer)
+    assert!(open(h), "Check Spelling is open");
 }
 
 fn open(h: &H) -> bool {
@@ -42,31 +47,27 @@ fn selected(h: &H) -> bool {
 }
 
 #[test]
-fn escape_runs_done_and_keeps_the_changes_made() {
+fn enter_and_escape_run_done_without_changing_the_word_or_reaching_the_window() {
     let (mut h, layer) = harness("Teh cat. Wrold");
-    // Change the first word the way the Change button does, and refresh the list.
-    let item = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap().items()[0].clone();
-    change(h.state_mut(), &item, "The");
-    let items = relist(h.state_mut());
-    h.state_mut().framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap().set_items(items);
-    h.run_steps(2);
-    assert!(text_of(h.state(), layer).starts_with("The cat"), "the change was made");
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    assert!(!open(&h), "Escape closed Check Spelling");
-    assert!(text_of(h.state(), layer).starts_with("The cat"), "and the change stays: {}", text_of(h.state(), layer));
-    assert!(selected(&h), "Escape went to the dialog, not to the window (which deselects)");
-}
-
-#[test]
-fn enter_in_change_to_runs_done_and_does_not_change_the_word() {
-    let (mut h, layer) = harness("Teh cat");
     let before = text_of(h.state(), layer);
     h.get_by_role_and_label(Role::TextInput, "Change To:").click();
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert!(!open(&h), "Enter closed Check Spelling");
-    assert_eq!(text_of(h.state(), layer), before, "the current word was not changed");
+    assert_eq!(text_of(h.state(), layer), before, "Enter is Done, not Change");
     assert!(selected(&h), "the selection under the dialog stays");
+
+    choose(&mut h);
+    // Change the first word the way the Change button does, and refresh the list.
+    let item = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap().items()[0].clone();
+    change(h.state_mut(), &item, "The");
+    let items = relist(h.state_mut());
+    h.state_mut().framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap().set_items(items);
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!open(&h), "Escape closed Check Spelling");
+    assert!(text_of(h.state(), layer).starts_with("The cat"), "the change stays: {}", text_of(h.state(), layer));
+    assert!(selected(&h), "Escape went to the dialog, not to the window (which deselects)");
 }
