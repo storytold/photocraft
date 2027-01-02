@@ -729,9 +729,12 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         None => {}
     }
     // ⌥-click turns the guide at its own number (a vertical guide at x 800 becomes a horizontal one at y 800, wherever
-    // along it the click lands), with the same History operation as a drag; the turned guide stays selected. With ⌘ held
+    // along it the click lands), with the same History operation as a drag; the turned guide stays selected. ⇧⌥ without ⌘
+    // turns nothing, so that its double-click can edit the guide. With ⌘ held
     // too, as measured for the Move tool, no guide is selected afterwards (#29718).
-    if let Some((key, mods, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, mods, _)| Some((key, mods, passed(key)?.position))) {
+    if let Some((key, mods, position)) =
+        output.clicked.filter(|(_, mods, _)| mods.alt && (mods.cmd || !mods.shift)).and_then(|(key, mods, _)| Some((key, mods, passed(key)?.position)))
+    {
         let deselect = mods.cmd && !mods.shift && app.ui.tool == Tool::Move;
         let (vertical, index) = guide_select::unkey(key);
         let params = json!({"orientation": orientation(vertical), "index": index, "toOrientation": orientation(!vertical), "position": position});
@@ -747,10 +750,21 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
             Err(e) => app.ui.status = e,
         }
     }
-    if output.double_clicked.is_some_and(|key| passed(key).is_some())
-        && let Err(e) = crate::menus::invoke(app, ctx, "edit.preferences.guidesGridAndSlices", json!({}))
-    {
-        app.ui.status = e;
+    // A double-click opens the guide preferences; with ⇧⌥ it edits the double-clicked guide instead.
+    if let Some(guide) = output.double_clicked.and_then(passed) {
+        // Held or latched in Window › Modifier Keys. The framework gives each press a pass of its own, so these are
+        // the keys of the second press even if one is let go right after it.
+        let mods = craft::ui::runtime::pointer::mods(ctx);
+        let edit = mods.shift && mods.alt;
+        let opened = if edit {
+            select_position(app, is_vertical(guide.along), guide.position);
+            crate::new_guide_ui::open_edit(app).map(drop)
+        } else {
+            crate::menus::invoke(app, ctx, "edit.preferences.guidesGridAndSlices", json!({})).map(drop)
+        };
+        if let Err(e) = opened {
+            app.ui.status = e;
+        }
     }
 }
 
