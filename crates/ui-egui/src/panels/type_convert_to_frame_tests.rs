@@ -17,22 +17,24 @@ fn the_first_quick_action_opens_convert_to_frame_for_both_kinds_of_type() {
         .with_size(egui::vec2(1000.0, 800.0))
         .with_step_dt(1.0 / 60.0)
         .build_app(|ui, app| crate::dialogs::run(app, ui), app);
-    for paragraph in [false, true] {
+    for (paragraph, name) in [(false, "Headline"), (true, "Body")] {
         if paragraph {
             h.state_mut().run("type.convertToParagraphText", json!({})).unwrap();
+            h.state_mut().run("layer.setProps", json!({"name": name})).unwrap();
         }
         h.run_steps(4);
         let st = h.state().session.active().unwrap();
         let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
         let actions = super::visible_quick_actions(h.state(), &layer.content);
         assert_eq!(actions[0], ("Convert to Frame", "layer.frame.convert"));
+        assert_eq!(actions.iter().any(|(_, id)| *id == "type.convertToPointText"), paragraph, "the kind of type");
         let id = layer.id;
         let before = st.history.past_len();
         let ctx = h.ctx.clone();
         crate::menus::invoke(h.state_mut(), &ctx, actions[0].1, json!({})).unwrap();
         h.run_steps(4);
         h.get_by_role_and_label(Role::Dialog, "Add Frame to Layer");
-        assert_eq!(fields(h.state(), top(h.state())).text("name"), Some("Headline"));
+        assert_eq!(fields(h.state(), top(h.state())).text("name"), Some(name));
         h.key_press(Key::Escape);
         h.run_steps(4);
         assert!(h.query_by_role(Role::Dialog).is_none());

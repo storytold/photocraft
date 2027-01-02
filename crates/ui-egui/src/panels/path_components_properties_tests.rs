@@ -121,7 +121,7 @@ fn a_selected_component_shows_its_box_and_the_fields_move_or_scale_only_it_in_on
     type_into(&mut h, "Width", "0");
     let xs: Vec<f64> = saved(&h).subpaths[0].knots.iter().map(|k| k.anchor.x).collect();
     let span = xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
-    assert!(span >= 1.0, "a typed 0 keeps the square a width: {span}");
+    assert!((1.0..100.0).contains(&span), "a typed 0 narrows the square and keeps it a width: {span}");
     assert!(field(&h, "Width") >= 1.0, "the field shows the kept width");
 }
 

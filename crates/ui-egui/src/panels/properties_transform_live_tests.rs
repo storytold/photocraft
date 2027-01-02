@@ -75,11 +75,12 @@ fn open(h: &mut H) {
     assert!(h.state().ui.transform.is_some(), "Free Transform is open");
 }
 
-/// Properties' W, H, X and Y (the options bar's fields of the same names stand at the window's top).
+/// Properties' W, H, X and Y. In the whole window the options bar's fields of the same names stand at its top.
 fn values(h: &H) -> [f64; 4] {
+    let bar = if h.query_all_by_role_and_label(Role::SpinButton, "Width").any(|node| node.rect().min.x > 600.0) { 100.0 } else { 0.0 };
     ["Width", "Height", "X position", "Y position"].map(|label| {
         h.query_all_by_role_and_label(Role::SpinButton, label)
-            .find(|node| node.rect().min.y > 100.0)
+            .find(|node| node.rect().min.y > bar)
             .unwrap_or_else(|| panic!("Properties shows no {label} field"))
             .accesskit_node()
             .numeric_value()
@@ -248,16 +249,17 @@ fn selected_pixels_and_a_live_shape_keep_the_layers_committed_values() {
         pixels(app, [100, 350, 100, 100]);
         app.run("select.rect", json!({"x": 120, "y": 370, "width": 50, "height": 50})).unwrap();
     });
-    for before in [[100.0, 100.0, 100.0, 350.0], [200.0, 150.0, 300.0, 350.0]] {
+    for (shape, before) in [(false, [100.0, 100.0, 100.0, 350.0]), (true, [200.0, 150.0, 300.0, 350.0])] {
+        if shape {
+            h.state_mut().run("select.deselect", json!({})).unwrap();
+            h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [300, 350, 200, 150], "fill": "#cc6644"})).unwrap();
+            h.run_steps(4);
+        }
         assert_eq!(values(&h), before);
         open(&mut h);
         edit(&mut h, |b| *b = b.scaled_about_pivot(2.0, 2.0));
         assert_eq!(values(&h), before);
         cancel(&mut h);
-        // The second round: a live shape, with nothing selected.
-        h.state_mut().run("select.deselect", json!({})).unwrap();
-        h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [300, 350, 200, 150], "fill": "#cc6644"})).unwrap();
-        h.run_steps(4);
     }
 }
 

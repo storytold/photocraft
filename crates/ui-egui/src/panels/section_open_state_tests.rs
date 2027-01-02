@@ -49,7 +49,7 @@ fn open(h: &H, name: &str) -> bool {
 
 fn toggle(h: &mut H, name: &str) {
     let header = h.query_all_by_role_and_label(Role::Button, name).find(|n| n.accesskit_node().data().is_expanded().is_some());
-    header.unwrap_or_else(|| panic!("no section {name}")).click();
+    header.unwrap_or_else(|| panic!("no section {name}")).click_accesskit();
     h.run_steps(3);
 }
 
@@ -58,12 +58,12 @@ fn a_section_closed_on_one_type_layer_is_closed_on_the_others() {
     let (mut h, [_, a, b]) = harness();
     let states = |h: &H| SECTIONS.map(|name| open(h, name));
     assert_eq!(states(&h), [true; 5], "all start open");
-    for (at, name) in SECTIONS.into_iter().enumerate() {
+    // Each closes on the layer shown, and the other layer shows it closed, alone with those before it.
+    for (at, (name, other)) in SECTIONS.into_iter().zip([a, b, a, b, a]).enumerate() {
         toggle(&mut h, name);
-        assert_eq!(states(&h), std::array::from_fn(|i| i > at), "{name} closes alone");
+        select(&mut h, other);
+        assert_eq!(states(&h), std::array::from_fn(|i| i > at), "{name}");
     }
-    select(&mut h, a);
-    assert_eq!(states(&h), [false; 5], "closed on the other layer too");
     for name in SECTIONS {
         toggle(&mut h, name);
     }

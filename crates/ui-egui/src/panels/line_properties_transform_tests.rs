@@ -396,8 +396,10 @@ fn the_angle_field_is_read_only_and_focusing_w_or_h_changes_nothing() {
 fn a_size_no_line_can_have_changes_nothing_and_one_under_the_arrowhead_minimum_says_why() {
     let (mut h, id) = arrow();
     let before = (live(&h, id), steps(&h));
-    for typed in ["0", "-5", "abc"] {
-        for label in ["Width", "Height"] {
+    for (typed, labels) in
+        [("0", &["Width", "Height"][..]), ("-5", &["Width", "Height"]), ("abc", &["Width", "Height"]), ("NaN", &["Width"]), ("inf", &["Width"])]
+    {
+        for &label in labels {
             type_into(&mut h, label, typed);
             assert_eq!((live(&h, id), steps(&h)), before, "{label} {typed}");
         }
@@ -417,8 +419,8 @@ fn a_size_no_line_can_have_changes_nothing_and_one_under_the_arrowhead_minimum_s
     assert_eq!(steps(&h), before.1 + 1);
 }
 
-/// Only a live line's fields show decimals and an angle: a rectangle at fractional coordinates keeps whole pixels, as
-/// does a pixel layer, which has the flip buttons too (#31696).
+/// Only a live line's fields show decimals and an angle: a rectangle at fractional coordinates keeps whole pixels. A
+/// pixel layer has the flip buttons too (#31696).
 #[test]
 fn rectangles_and_pixel_layers_keep_their_transform_section() {
     let mut app = doc();
