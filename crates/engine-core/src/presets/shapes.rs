@@ -13,7 +13,7 @@ use photocraft_geom::{Affine, Point, Rect};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Group, Named, always, bad, edit_groups, find, group_index, has_doc, req_str, str_param, unique_name};
+use super::{Group, Named, always, bad, edit_groups, find, group_index, has_doc, req_str, str_param};
 use crate::commands::CommandSpec;
 use crate::vector_cmds::path_json;
 use crate::{EngineError, Result, Session};
@@ -34,6 +34,10 @@ mod shapes_indexed_tests;
 #[cfg(test)]
 #[path = "shapes_name_length_tests.rs"]
 mod shapes_name_length_tests;
+
+#[cfg(test)]
+#[path = "shapes_nested_groups_tests.rs"]
+mod shapes_nested_groups_tests;
 
 #[cfg(test)]
 #[path = "define_custom_shape_picker_tests.rs"]
@@ -320,10 +324,106 @@ pub fn has_custom_shapes(s: &Session) -> bool {
     !s.edit_state.custom_shapes.is_empty()
 }
 
-/// Every shape a name lookup finds: the preset groups plus the Define Custom Shape results as a trailing
-/// [`CUSTOM_GROUP`] group.
+/// The preset groups and the groups inside them, each before the ones it holds (#30950).
+fn library(groups: &[Group<ShapePreset>]) -> Vec<&Group<ShapePreset>> {
+    groups.iter().flat_map(|g| std::iter::once(g).chain(library(&g.subgroups))).collect()
+}
+
+/// How many groups of [`all_groups`] are preset groups: all but the one of the defined custom shapes.
+pub fn library_groups(s: &Session) -> usize {
+    library(&s.presets().shapes).len()
+}
+
+/// The groups of [`all_groups`] that deleting the preset group at `index` removes: it and the groups inside it, which follow it.
+pub fn group_range(s: &Session, index: usize) -> std::ops::Range<usize> {
+    let held = library(&s.presets().shapes).get(index).map_or(0, |g| library(&g.subgroups).len());
+    index..index + 1 + held
+}
+
+/// Calls `f` with the list that holds the group at `index` of [`library`] and the group's place in it.
+fn at_group<R>(groups: &mut Vec<Group<ShapePreset>>, index: usize, f: impl FnOnce(&mut Vec<Group<ShapePreset>>, usize) -> R) -> Option<R> {
+    let mut first = index;
+    for i in 0..groups.len() {
+        if first == 0 {
+            return Some(f(groups, i));
+        }
+        let held = groups.get(i).map_or(0, |g| library(&g.subgroups).len());
+        if first <= held {
+            return at_group(&mut groups.get_mut(i)?.subgroups, first - 1, f);
+        }
+        first -= 1 + held;
+    }
+    None
+}
+
+/// Calls `f` with the group at `index` of [`library`].
+fn with_group<R>(groups: &mut Vec<Group<ShapePreset>>, index: usize, f: impl FnOnce(&mut Group<ShapePreset>) -> R) -> Option<R> {
+    at_group(groups, index, |list, i| list.get_mut(i).map(f)).flatten()
+}
+
+/// The groups of one level stand where they stood after the shape `removed` beside them is gone.
+fn close_gap(groups: &mut [Group<ShapePreset>], removed: usize) {
+    groups.iter_mut().filter(|g| g.before > removed).for_each(|g| g.before -= 1);
+}
+
+/// Takes the shape at `ii` out of the group at `gi` of [`library`].
+fn take_shape(groups: &mut Vec<Group<ShapePreset>>, gi: usize, ii: usize) -> Option<ShapePreset> {
+    with_group(groups, gi, |g| {
+        let taken = (ii < g.items.len()).then(|| g.items.remove(ii));
+        close_gap(&mut g.subgroups, if taken.is_some() { ii } else { usize::MAX });
+        taken
+    })
+    .flatten()
+}
+
+/// Removes the defined custom shape `i`; the top-level groups that stand between these shapes keep their place.
+pub(crate) fn remove_defined(s: &mut Session, i: usize) -> bool {
+    let found = i < s.edit_state.custom_shapes.len();
+    if found {
+        s.edit_state.custom_shapes.remove(i);
+        if s.presets().shapes.iter().any(|g| g.before > i) {
+            close_gap(&mut s.presets_mut().shapes, i);
+        }
+    }
+    found
+}
+
+/// A row of a list that shows the groups inside each other ([`tree_rows`]); the indexes are those of [`all_groups`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeRow {
+    Group(usize),
+    Shape(usize, usize),
+}
+
+/// The groups and shapes in the order a list shows them, each with its depth: a group, then what it holds one step further
+/// in, with each inner group after the shapes that stand before it. The defined custom shapes stand at the top level (#30950).
+pub fn tree_rows(s: &Session) -> Vec<(usize, TreeRow)> {
+    fn level(groups: &[Group<ShapePreset>], first: usize, (holder, shapes): (usize, usize), depth: usize, rows: &mut Vec<(usize, TreeRow)>) {
+        let mut next = first;
+        let mut order: Vec<(usize, usize, &Group<ShapePreset>)> = Vec::new();
+        for g in groups {
+            order.push((g.before.min(shapes), next, g));
+            next += 1 + library(&g.subgroups).len();
+        }
+        order.sort_by_key(|(before, ..)| *before);
+        let mut shown = 0;
+        for (before, index, g) in order {
+            rows.extend((shown..before).map(|i| (depth, TreeRow::Shape(holder, i))));
+            shown = before;
+            rows.push((depth, TreeRow::Group(index)));
+            level(&g.subgroups, index + 1, (index, g.items.len()), depth + 1, rows);
+        }
+        rows.extend((shown..shapes).map(|i| (depth, TreeRow::Shape(holder, i))));
+    }
+    let mut rows = Vec::new();
+    level(&s.presets().shapes, 0, (library_groups(s), s.edit_state.custom_shapes.len()), 0, &mut rows);
+    rows
+}
+
+/// Every shape a name lookup finds: the preset groups, with the groups inside a group after it, plus the Define Custom
+/// Shape results as a trailing [`CUSTOM_GROUP`] group.
 pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
-    let mut g = s.presets().shapes.clone();
+    let mut g: Vec<Group<ShapePreset>> = library(&s.presets().shapes).into_iter().map(|g| Group::new(&g.name, g.items.clone())).collect();
     let custom = custom_shapes(s);
     if !custom.is_empty() {
         g.push(Group::new(CUSTOM_GROUP, custom));
@@ -435,7 +535,7 @@ pub(crate) fn filter_path(s: &Session, p: &Value) -> Result<Path> {
     const CMD: &str = "filter.blur.shapeBlur";
     if let Some(value) = p.get("shapeId") {
         let id = value.as_str().filter(|id| !id.is_empty()).ok_or_else(|| bad(CMD, "shapeId must be a nonempty string"))?;
-        let mut matches = s.presets().shapes.iter().flat_map(|g| &g.items).filter(|shape| shape.id.as_deref() == Some(id));
+        let mut matches = library(&s.presets().shapes).into_iter().flat_map(|g| &g.items).filter(|shape| shape.id.as_deref() == Some(id));
         let found = matches.next().ok_or_else(|| bad(CMD, format!("no installed shape with id \"{id}\"")))?;
         // Reimporting an unchanged library adds another display name for the same asset.
         // Different geometry under one ID is ambiguous and must not pick the first match.
@@ -480,7 +580,17 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
         }
         item
     };
-    let groups: Vec<Value> = s.presets().shapes.iter().map(|g| json!({"name": g.name, "shapes": g.items.iter().map(item).collect::<Vec<_>>()})).collect();
+    fn group(g: &Group<ShapePreset>, item: &dyn Fn(&ShapePreset) -> Value) -> Value {
+        let mut entry = json!({"name": g.name, "shapes": g.items.iter().map(item).collect::<Vec<_>>()});
+        if g.before > 0 {
+            entry["before"] = json!(g.before);
+        }
+        if !g.subgroups.is_empty() {
+            entry["groups"] = g.subgroups.iter().map(|inner| group(inner, item)).collect();
+        }
+        entry
+    }
+    let groups: Vec<Value> = s.presets().shapes.iter().map(|g| group(g, &item)).collect();
     // Define Custom Shape results sit at the top level, after the last group, in the order defined (#14296).
     let custom: Vec<Value> = s.edit_state.custom_shapes.iter().map(|c| json!({"name": c.name, "subpaths": c.path.subpaths.len()})).collect();
     Ok(json!({"groups": groups, "shapes": custom}))
@@ -554,7 +664,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(id)) if !id.is_empty() => Some(id.clone()),
         _ => return Err(bad(CMD, "id must be a nonempty string")),
     };
-    if id.as_deref().is_some_and(|id| s.presets().shapes.iter().flat_map(|g| &g.items).any(|shape| shape.id.as_deref() == Some(id))) {
+    if id.as_deref().is_some_and(|id| library(&s.presets().shapes).into_iter().flat_map(|g| &g.items).any(|shape| shape.id.as_deref() == Some(id))) {
         return Err(bad(CMD, "a shape with this id is already installed"));
     }
     let path = match p.get("path") {
@@ -571,10 +681,23 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Normalise into the 100 box so thumbnails and placing don't depend on where it was drawn.
     let path = fit(&path, [0.0, 0.0, 100.0, 100.0], true);
-    let name = unique_name(&s.presets().shapes, str_param(p, "name").unwrap_or("Shape"));
-    let gi = group_index(&mut s.presets_mut().shapes, str_param(p, "group"));
-    let group = s.presets().shapes[gi].name.clone();
-    s.presets_mut().shapes[gi].items.push(ShapePreset { name: name.clone(), path, id });
+    let name = super::unique_name_by(str_param(p, "name").unwrap_or("Shape"), |n| has_shape(&s.presets().shapes, n));
+    let group = str_param(p, "group");
+    let inner = group.and_then(|n| library(&s.presets().shapes).iter().position(|g| g.name == n));
+    let groups = &mut s.presets_mut().shapes;
+    let shape = ShapePreset { name: name.clone(), path, id };
+    let add = |g: &mut Group<ShapePreset>| {
+        g.items.push(shape);
+        g.name.clone()
+    };
+    // A group inside another one is found by its name too; a new one is added at the top level.
+    let group = match inner {
+        Some(index) => with_group(groups, index, add),
+        None => {
+            let index = group_index(groups, group);
+            groups.get_mut(index).map(add)
+        }
+    };
     presets_changed(s);
     Ok(json!({"name": name, "group": group}))
 }
@@ -582,6 +705,175 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
 /// `name` cut to the length Define Custom Shape stores, never inside a character; `None` when it is short enough.
 fn cut_name(name: &str) -> Option<&str> {
     name.char_indices().nth(crate::edit_menu_cmds::MAX_SHAPE_NAME).and_then(|(end, _)| name.get(..end))
+}
+
+/// Whether a preset group, or one inside it, has a shape `name`.
+fn has_shape(groups: &[Group<ShapePreset>], name: &str) -> bool {
+    library(groups).iter().any(|g| g.items.iter().any(|i| i.name == name))
+}
+
+/// Whether a preset group, or one inside it, is named `name`.
+fn has_group(groups: &[Group<ShapePreset>], name: &str) -> bool {
+    library(groups).iter().any(|g| g.name == name)
+}
+
+/// The `incoming` groups whose name no group of the library has, at any level. A group inside one of them gets a free name when
+/// its own is taken, so that a name still means one group.
+pub(crate) fn new_groups_of(library_now: &[Group<ShapePreset>], incoming: Vec<Group<ShapePreset>>) -> Vec<Group<ShapePreset>> {
+    fn free_inner(g: &mut Group<ShapePreset>, taken: &mut std::collections::HashSet<String>) {
+        for inner in &mut g.subgroups {
+            inner.name = super::unique_group(&inner.name, |n| taken.contains(n));
+            taken.insert(inner.name.clone());
+            free_inner(inner, taken);
+        }
+    }
+    let mut taken: std::collections::HashSet<String> = library(library_now).into_iter().map(|g| g.name.clone()).collect();
+    let mut fresh: Vec<_> = incoming.into_iter().filter(|g| taken.insert(g.name.clone())).collect();
+    fresh.iter_mut().for_each(|g| free_inner(g, &mut taken));
+    fresh
+}
+
+/// `name`, or `name 1`, `name 2`… so that a command that names a group means one.
+fn free_group_name(s: &Session, name: &str) -> String {
+    super::unique_group(name, |n| has_group(&s.presets().shapes, n))
+}
+
+/// The index in [`library`] of the group the param `key` names: as given when a group has exactly that name, else trimmed, as
+/// [`group_param`] reads it.
+fn named_group(groups: &[Group<ShapePreset>], p: &Value, key: &str, cmd: &str) -> Result<usize> {
+    let name = req_str(p, key, cmd)?;
+    let given = p.get(key).and_then(Value::as_str).unwrap_or(name);
+    let at = |name: &str| library(groups).iter().position(|g| g.name == name);
+    at(given).or_else(|| at(name)).ok_or_else(|| bad(cmd, format!("no group \"{name}\"")))
+}
+
+/// The first shape `name` of the preset groups, in the group `p` names when it names one. A defined custom shape is none of
+/// them, also with a library group named like their group.
+fn library_shape(groups: &[Group<ShapePreset>], p: &Value, name: &str, cmd: &str) -> Option<(usize, usize)> {
+    let held = library(groups);
+    let only = match str_param(p, "group") {
+        Some(_) => Some(held.get(named_group(groups, p, "group", cmd).ok()?)?.name.as_str()),
+        None => None,
+    };
+    let of = |g: &Group<ShapePreset>| g.items.iter().position(|i| i.name == name);
+    held.iter().enumerate().filter(|(_, g)| only.is_none_or(|only| g.name == only)).find_map(|(gi, g)| Some((gi, of(g)?)))
+}
+
+/// Adds an empty group: in the group `parent`, or at the top level, right after the first `index` shapes there. Without
+/// `index` it is the last of `parent`, and at the top level the last group.
+fn new_group(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    let index = match p.get("index").filter(|v| !v.is_null()) {
+        Some(v) => Some(v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`index` must be a whole number from 0"))?),
+        None => None,
+    };
+    let parent = match p.get("parent").filter(|v| !v.is_null()) {
+        Some(_) => Some(named_group(&s.presets().shapes, p, "parent", cmd)?),
+        None => None,
+    };
+    let name = free_group_name(s, str_param(p, "name").unwrap_or("Group"));
+    let defined = s.edit_state.custom_shapes.len();
+    // After the last group of the top level, which can stand between the defined custom shapes.
+    let last = s.presets().shapes.iter().map(|g| g.before.min(defined)).max().unwrap_or(0);
+    let add = |list: &mut Vec<Group<ShapePreset>>, shapes: usize, last: usize| {
+        let before = index.map_or(last, |i| i.min(shapes));
+        // Right after the shape, so before the groups that stood there or stand further down.
+        let at = index.and_then(|_| list.iter().position(|g| g.before.min(shapes) >= before)).unwrap_or(list.len());
+        list.insert(at, Group { before, ..Group::new(&name, Vec::new()) });
+    };
+    let groups = &mut s.presets_mut().shapes;
+    match parent {
+        Some(parent) => drop(with_group(groups, parent, |g| add(&mut g.subgroups, g.items.len(), g.items.len()))),
+        None => add(groups, defined, last),
+    }
+    Ok(json!({"group": name}))
+}
+
+/// [`edit_groups`] for a library with groups inside groups: a name means the same shape or group as in [`all_groups`],
+/// however deep it is (#30950).
+fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Value> {
+    let stored = library_groups(s);
+    let none = |name: &str| bad(cmd, format!("no preset \"{name}\""));
+    match action {
+        "delete" => {
+            let Some(Value::Array(names)) = p.get("preset") else {
+                let (gi, ii) = named_shape(&s.presets().shapes, p, cmd).ok_or_else(|| none(preset_name(p).unwrap_or_default()))?;
+                drop(take_shape(&mut s.presets_mut().shapes, gi, ii));
+                return Ok(json!({"deleted": 1}));
+            };
+            // All or nothing: a missing name deletes none of the others.
+            let mut found = Vec::new();
+            for name in names.iter().filter_map(Value::as_str) {
+                found.push(library_shape(&s.presets().shapes, p, name, cmd).ok_or_else(|| none(name))?);
+            }
+            found.sort_unstable();
+            found.dedup();
+            for &(gi, ii) in found.iter().rev() {
+                drop(take_shape(&mut s.presets_mut().shapes, gi, ii));
+            }
+            Ok(json!({"deleted": found.len()}))
+        }
+        "rename" => {
+            let to = req_str(p, "name", cmd)?;
+            let groups = &mut s.presets_mut().shapes;
+            let (gi, ii) = named_shape(groups, p, cmd).ok_or_else(|| none(preset_name(p).unwrap_or_default()))?;
+            if library(groups).get(gi).and_then(|g| g.items.get(ii)).is_some_and(|i| i.name != to) && has_shape(groups, to) {
+                return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
+            }
+            with_group(groups, gi, |g| g.items.get_mut(ii).map(|item| item.name = to.to_string()));
+            Ok(json!({"name": to}))
+        }
+        "move" => {
+            let name = req_str(p, "preset", cmd)?;
+            let to = req_str(p, "to", cmd)?;
+            let place = p.get("position").is_some_and(|v| !v.is_null());
+            let source = if place { locate(s, p, cmd)?.filter(|(gi, _)| *gi != stored) } else { named_shape(&s.presets().shapes, p, cmd) };
+            let (gi, ii) = source.ok_or_else(|| none(name))?;
+            let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+            let groups = &mut s.presets_mut().shapes;
+            if named_group(groups, p, "to", cmd).is_err() {
+                groups.push(Group::new(to, Vec::new()));
+            }
+            let dest = named_group(groups, p, "to", cmd)?;
+            let to = library(groups).get(dest).map_or_else(|| to.to_string(), |g| g.name.clone());
+            let reply = |at: usize| if place { json!({"group": to, "position": at}) } else { json!({"group": to}) };
+            // Onto its own place: taking it out and putting it back would move a group that stands beside it.
+            let last = library(groups).get(gi).map_or(0, |g| g.items.len().saturating_sub(1));
+            if gi == dest && index.map_or(last, |i| i.min(last)) == ii {
+                return Ok(reply(ii));
+            }
+            let shape = take_shape(groups, gi, ii).ok_or_else(|| none(name))?;
+            let at = with_group(groups, dest, |g| {
+                let at = index.map_or(g.items.len(), |i| i.min(g.items.len()));
+                g.items.insert(at, shape);
+                g.subgroups.iter_mut().filter(|inner| inner.before > at).for_each(|inner| inner.before += 1);
+                at
+            });
+            Ok(reply(at.unwrap_or(0)))
+        }
+        "renameGroup" => {
+            let groups = &mut s.presets_mut().shapes;
+            let at = named_group(groups, p, "group", cmd)?;
+            let to = req_str(p, "name", cmd)?;
+            if library(groups).get(at).is_some_and(|g| g.name != to) && has_group(groups, to) {
+                return Err(bad(cmd, format!("a group named \"{to}\" already exists")));
+            }
+            with_group(groups, at, |g| g.name = to.to_string());
+            Ok(json!({"group": to}))
+        }
+        "deleteGroup" => {
+            let groups = &mut s.presets_mut().shapes;
+            let at = named_group(groups, p, "group", cmd)?;
+            let deleted = at_group(groups, at, |list, i| list.remove(i).item_count());
+            Ok(json!({"group": req_str(p, "group", cmd)?, "deleted": deleted}))
+        }
+        _ => edit_groups(&mut s.presets_mut().shapes, action, p, cmd),
+    }
+}
+
+/// [`library_shape`] of the param `preset`: as given first, then trimmed, as [`locate`] reads it.
+fn named_shape(groups: &[Group<ShapePreset>], p: &Value, cmd: &str) -> Option<(usize, usize)> {
+    let name = preset_name(p)?;
+    library_shape(groups, p, name, cmd).or_else(|| library_shape(groups, p, name.trim(), cmd))
 }
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
@@ -598,13 +890,15 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     // `all_groups`, and may share a name, so a `position` picks one of them (#14291); a name alone is the first. A
     // `position` picks a preset of a group the same way: a preset can share its name with a custom shape, or with a
     // preset of another group (`shape.presets.reset` with `append`).
-    let stored = s.presets().shapes.len();
+    let stored = library_groups(s);
+    // Without a group inside another one every edit but newGroup is the preset panels' shared one.
+    let nested = stored != s.presets().shapes.len();
     // A list of names to delete from a padded `group` a library group has exactly: each name must be in that group
     // (all or nothing), or the presets' edit would trim the group and delete from the other one.
     if action == "delete"
         && p.get("position").is_none()
         && let Some(Value::Array(names)) = p.get("preset")
-        && p.get("group").and_then(Value::as_str).is_some_and(|g| g != g.trim() && s.presets().shapes.iter().any(|x| x.name == g))
+        && p.get("group").and_then(Value::as_str).is_some_and(|g| g != g.trim() && has_group(&s.presets().shapes, g))
     {
         let mut found = Vec::new();
         for name in names.iter().filter_map(Value::as_str) {
@@ -617,11 +911,9 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         found.dedup();
         for &(gi, i) in found.iter().rev() {
             if gi == stored {
-                if i < s.edit_state.custom_shapes.len() {
-                    s.edit_state.custom_shapes.remove(i);
-                }
-            } else if let Some(g) = s.presets_mut().shapes.get_mut(gi).filter(|g| i < g.items.len()) {
-                g.items.remove(i);
+                remove_defined(s, i);
+            } else {
+                drop(take_shape(&mut s.presets_mut().shapes, gi, i));
             }
         }
         presets_changed(s);
@@ -634,11 +926,11 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         // A padded `group` a library group has exactly (` Set ` next to `Set`) is handled here too: the presets'
         // edit would trim it and reach the other group.
         "rename" | "delete" => {
-            let exact = p.get("group").and_then(Value::as_str).is_some_and(|g| g != g.trim() && s.presets().shapes.iter().any(|x| x.name == g));
+            let exact = p.get("group").and_then(Value::as_str).is_some_and(|g| g != g.trim() && has_group(&s.presets().shapes, g));
             // A padded group must have the shape: its error is not swallowed, or the presets' edit would trim the
             // group and change the shape of that name in the other group.
             let found = if exact { locate(s, p, CMD)? } else { locate(s, p, CMD).ok().flatten() };
-            found.filter(|(gi, _)| *gi == stored || exact)
+            found.filter(|(gi, _)| *gi == stored || exact || nested)
         }
         _ => None,
     };
@@ -652,29 +944,27 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         ("rename", Some((gi, i))) => {
             let to = req_str(p, "name", CMD)?.to_string();
             let groups = &mut s.presets_mut().shapes;
-            let name = groups.get(gi).and_then(|g| g.items.get(i)).map(|item| item.name.clone()).ok_or_else(|| bad(CMD, format!("no shape {i}")))?;
+            let name = library(groups).get(gi).and_then(|g| g.items.get(i)).map(|item| item.name.clone()).ok_or_else(|| bad(CMD, format!("no shape {i}")))?;
             // Preset names stay unique, as a rename by name keeps them.
-            if name != to && find(groups, &to, None).is_some() {
+            if name != to && has_shape(groups, &to) {
                 return Err(bad(CMD, format!("a preset named \"{to}\" already exists")));
             }
-            if let Some(item) = groups.get_mut(gi).and_then(|g| g.items.get_mut(i)) {
-                item.name = to.clone();
-            }
+            with_group(groups, gi, |g| g.items.get_mut(i).map(|item| item.name.clone_from(&to)));
             json!({"name": to})
         }
         ("delete", Some((gi, i))) if gi == stored => {
-            if i >= s.edit_state.custom_shapes.len() {
+            if !remove_defined(s, i) {
                 return Err(bad(CMD, format!("no custom shape {i}")));
             }
-            s.edit_state.custom_shapes.remove(i);
             json!({"deleted": 1})
         }
         ("delete", Some((gi, i))) => {
-            let group = s.presets_mut().shapes.get_mut(gi).filter(|g| i < g.items.len()).ok_or_else(|| bad(CMD, format!("no shape {i}")))?;
-            group.items.remove(i);
+            take_shape(&mut s.presets_mut().shapes, gi, i).ok_or_else(|| bad(CMD, format!("no shape {i}")))?;
             json!({"deleted": 1})
         }
         ("rename" | "delete", _) if p.get("position").is_some() => return Err(bad(CMD, "`position` picks a shape to rename or delete")),
+        ("newGroup", _) => new_group(s, p, CMD)?,
+        (a, _) if nested => edit_nested(s, a, p, CMD)?,
         (a, _) => edit_groups(&mut s.presets_mut().shapes, a, p, CMD)?,
     };
     presets_changed(s);
@@ -685,7 +975,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
     let mut b = builtin();
     if p.get("append").and_then(Value::as_bool).unwrap_or(false) {
         for g in &mut b {
-            g.name = super::gradients::unique_group(&s.presets().shapes, &g.name);
+            g.name = free_group_name(s, &g.name);
         }
         s.presets_mut().shapes.extend(b);
     } else {
@@ -697,7 +987,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `shape.presets.edit`'s params: the preset panels' group edits, plus `position` for custom shapes, which may share a
 /// name (#14291).
-const EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move; a name is the first shape of that name),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"position":n? (rename/delete: the shape at this index of `group`, as shape.presets.list lists it; a defined custom shape is in group "Custom Shapes" at its index in the list's top-level `shapes`, and a library group of that name counts on after them; `preset`, when given, must be its name),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"index":n? (move)}"##;
+const EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move; a name is the first shape of that name),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup; a group inside another one is named like any other),"parent":name? (newGroup: the group that gets it; default: the top level),"position":n? (rename/delete: the shape at this index of `group`, as shape.presets.list lists it; a defined custom shape is in group "Custom Shapes" at its index in the list's top-level `shapes`, and a library group of that name counts on after them; `preset`, when given, must be its name),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"index":n? (move; newGroup: right after the first n shapes of `parent`, or of the list's top-level `shapes`; default: the end of `parent`, or after the last top-level group)}"##;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -707,7 +997,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Shape Presets",
             menu: &[],
             shortcut: None,
-            params: "{} → {groups:[{name,shapes:[{name,id?,subpaths}]}],shapes:[{name,subpaths}]}",
+            params: "{} → {groups:[{name,shapes:[{name,id?,subpaths}],groups?:[… the groups inside it],before?:n (stands after the first n shapes of its level, default 0)}],shapes:[{name,subpaths}]}",
             enabled: always,
             run: list,
             journal: false,

@@ -1,5 +1,6 @@
 //! #14296: the Shape picker lists Define Custom Shape results at the top level, after the last group, and a library
-//! group that only shares their old group's name keeps its folder.
+//! group that only shares their old group's name keeps its folder. #30950: a group inside another one stands one step
+//! further in, after the shape it was added after.
 
 use photocraft_doc::{Path, Subpath};
 use photocraft_engine::presets::shapes::{CUSTOM_GROUP, ShapePreset};
@@ -24,10 +25,26 @@ fn session() -> photocraft_engine::Session {
     s
 }
 
+/// The picker's rows: how far in, whether it is a group, and the name.
+fn rows(s: &photocraft_engine::Session) -> Vec<(usize, bool, String)> {
+    shape_picker_data(s).into_iter().map(|row| (row.depth, row.swatch.is_none(), row.name)).collect()
+}
+
 #[test]
 fn a_library_group_named_like_the_defined_shapes_keeps_its_folder() {
-    let (groups, top) = shape_picker_data(&session());
-    let library = groups.iter().find(|(name, _)| name == CUSTOM_GROUP).expect("the imported group is listed");
-    assert_eq!(library.1.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Imported"], "its own shapes only");
-    assert_eq!(top.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Defined"], "the defined shape alone at the top level");
+    let rows = rows(&session());
+    let library = rows.iter().position(|row| *row == (0, true, CUSTOM_GROUP.into())).expect("the imported group is listed");
+    assert_eq!(rows[library + 1..], [(1, false, "Imported".to_string()), (0, false, "Defined".to_string())], "the defined shape stands at the top level");
+}
+
+#[test]
+fn a_nested_group_stands_further_in_between_the_shapes_of_its_group() {
+    let mut s = session();
+    let square = s.presets().shapes.last().unwrap().items[0].clone();
+    s.presets_mut().shapes = vec![Group::new("Outer", ["One", "Two"].map(|name| ShapePreset { name: name.into(), ..square.clone() }).into())];
+    s.execute("shape.presets.edit", json!({"action": "newGroup", "parent": "Outer", "index": 1, "name": "Inner"})).unwrap();
+    s.execute("shape.presets.edit", json!({"action": "move", "preset": "Two", "to": "Inner"})).unwrap();
+    s.execute("shape.presets.new", json!({"name": "Three", "group": "Outer", "path": "M 0 0 L 9 0 L 9 9 Z"})).unwrap();
+    let want = [(0, true, "Outer"), (1, false, "One"), (1, true, "Inner"), (2, false, "Two"), (1, false, "Three"), (0, false, "Defined")];
+    assert_eq!(rows(&s), want.map(|(depth, group, name)| (depth, group, name.to_string())));
 }
