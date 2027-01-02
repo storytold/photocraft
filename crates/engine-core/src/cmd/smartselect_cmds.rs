@@ -3,6 +3,20 @@
 //! `photocraft_algo::matting`; these commands pick the pixels to analyse (active layer or
 //! composite), run them, and store the result as the selection (or a mask / new layer).
 
+// VEXEL: native neural subject detection.
+#[path = "neural_select.rs"]
+pub(crate) mod neural_select;
+
+/// Returns the current neural object-selection progress, if inference is running.
+pub fn neural_select_progress() -> Option<(f32, &'static str)> {
+    neural_select::progress().map(|p| (p.fraction, p.label))
+}
+
+/// Starts loading the neural selection models in the background.
+pub fn warm_up_neural_select() {
+    neural_select::warm_up();
+}
+
 use std::borrow::Cow;
 
 use photocraft_algo::matting::{self, RefineParams};
