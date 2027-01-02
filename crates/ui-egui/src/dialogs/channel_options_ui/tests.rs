@@ -176,11 +176,11 @@ fn new_spot_channel_dialog_creates_the_ink_from_the_selection_and_remembers_it()
     let (inside, outside) = (ch.surface.rgba(4, 4)[0], ch.surface.rgba(14, 14)[0]);
     assert!(inside > 0.99 && outside < 0.01, "{inside} {outside}");
 
-    // The next one gets a fresh name and the last ink.
+    // The next one opens with the last name, ink and solidity (#32126: it used to get a fresh automatic name).
     let id = open_new_spot(&mut app).unwrap();
     crate::dialogs::testing::show(&mut app);
     let f = values(&app, id);
-    assert_eq!(f.text("name"), Some("Spot Color 1"));
+    assert_eq!(f.text("name"), Some("PMS 300"));
     assert_eq!(hex(f.color("color").unwrap()), "#0050ff");
 }
 

@@ -216,7 +216,7 @@ fn the_opening_name_is_selected_so_typing_replaces_it() {
 }
 
 #[test]
-fn new_spot_channel_keeps_the_last_ink_but_not_its_name() {
+fn new_spot_channel_keeps_the_last_ink_and_a_custom_name() {
     let mut h = harness(&[]);
     let id = open_new_spot(h.state_mut()).unwrap();
     h.run_steps(4);
@@ -228,7 +228,8 @@ fn new_spot_channel_keeps_the_last_ink_but_not_its_name() {
     press_ok(&mut h);
     open_new_spot(h.state_mut()).unwrap();
     h.run_steps(4);
-    assert_eq!(drawn(&h), shows(Some("Spot Color 1"), None, "Solidity", 60.0));
+    // #32126: a custom name is kept with the ink (an automatic one is not: see spot_channel_memory_tests).
+    assert_eq!(drawn(&h), shows(Some("PMS 300"), None, "Solidity", 60.0));
     assert_eq!(swatch(&mut h), [0.0, 0.0, 1.0]);
 }
 
