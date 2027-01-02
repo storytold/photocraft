@@ -1107,15 +1107,13 @@ fn warp(
     // An ordinary axis-aligned scale has hard, opaque edges at its rounded corner extents rather
     // than soft fractional edge coverage, measured for reductions and enlargements at every depth
     // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
-    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box
-    // too thin to round to a pixel (not measured) stays on the soft path rather than going hard,
-    // except in an 8-bit reduction, which goes hard and ends up empty. A reduced box keeps its
-    // faint pixels; a mixed scale (one axis enlarged) is sampled as before this change and can
-    // still lose them when no destination pixel centre falls in its thin footprint.
+    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box that
+    // rounds to no pixel (a line scaled under about half a pixel wide, not measured) stays on the
+    // soft path at every depth, so it keeps faint pixels instead of ending up empty (#34372).
+    // Nearest picks single source pixels and can still lose it.
     let reduced_8_bit = fmt.sample == photocraft_color::SampleType::U8 && sx <= 1.0 && sy <= 1.0;
-    // A box that rounds to no pixel (a line scaled under about half a pixel wide, #34372) keeps
-    // the soft path so its faint pixels survive instead of returning an empty surface.
-    let rounded_fits = rounded_bounds(&given).is_some_and(|b| !b.is_empty());
+    let rounded = rounded_bounds(&given);
+    let rounded_fits = rounded.is_some_and(|b| !b.is_empty());
     let hard_edged = match mode {
         WarpMode::SmartCache => reduced_8_bit && rounded_fits,
         _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && rounded_fits,
@@ -1221,6 +1219,9 @@ fn warp(
     let fwd_w = [(sx0, sy0), (sx1, sy0), (sx1, sy1), (sx0, sy1)].map(|(x, y)| h.0[6] * x + h.0[7] * y + h.0[8]);
     let side = [1.0, -1.0].into_iter().find(|&s| fwd_w.iter().all(|&c| s * c > 0.0));
     let w_lo = 1.0 / fwd_w.iter().fold(0.0f64, |m, c| m.max(c.abs()));
+    // A box that rounds to no pixel may hold no pixel centre: the sampler below then reaches as far
+    // as its coverage does (#34372).
+    let thin = side.is_some() && crop_method.is_none() && rounded.is_some_and(|b| b.is_empty());
     // A source straddling the horizon draws only its front side: the inverse w at a pixel has the
     // sign of the forward w at the source point it samples, and the other side would show as a
     // mirrored copy wrapped round infinity (#4863).
@@ -1342,6 +1343,13 @@ fn warp(
         let extent = |e: f64| if e.is_finite() && e > 1e-12 { e } else { 1.0 };
         let foot_u = extent((dx.0 - o.0).abs() + (dy.0 - o.0).abs());
         let foot_v = extent((dx.1 - o.1).abs() + (dy.1 - o.1).abs());
+        // How far outside the source, in source pixels, a destination centre is still sampled: half
+        // a pixel. A thin box reaches half a destination footprint, where coverage ends, short of it
+        // by a hair so that a rounding error leaves no colour under a zero alpha.
+        let reach = |foot: f64| if thin { (foot / 2.0 - 1e-6).max(0.5) } else { 0.5 };
+        let (reach_u, reach_v) = (reach(foot_u), reach(foot_v));
+        let lo = (src_rect.x0 as f64 - 0.5 - reach_u, src_rect.y0 as f64 - 0.5 - reach_v);
+        let hi = (src_rect.x1 as f64 - 0.5 + reach_u, src_rect.y1 as f64 - 0.5 + reach_v);
         let w = t.width() as usize;
         let len = w.checked_mul(t.height() as usize).and_then(|v| v.checked_mul(n)).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
         let bytes = len.checked_mul(std::mem::size_of::<f32>()).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
@@ -1362,7 +1370,7 @@ fn warp(
                 let crop = if crop_bilinear { crop_bilinear_plan(&inv, x, y, src_rect)? } else { None };
                 let overlaps = match crop_keys {
                     Some(keys) => crop_keys_overlap(keys, [u, v], [sx, sy], src_rect),
-                    None => !(u < src_rect.x0 as f64 - 1.0 || v < src_rect.y0 as f64 - 1.0 || u > src_rect.x1 as f64 || v > src_rect.y1 as f64),
+                    None => !(u < lo.0 || v < lo.1 || u > hi.0 || v > hi.1),
                 };
                 if crop.is_none() && !overlaps {
                     continue;

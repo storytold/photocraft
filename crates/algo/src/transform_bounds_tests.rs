@@ -263,20 +263,35 @@ fn a_fractional_move_with_a_rounding_error_in_its_scale_is_drawn_as_a_move() {
     }
 }
 
-/// #34372: a 1 px wide line layer scaled to 40 % width, anchored at its left edge, keeps a faint
-/// column instead of vanishing when its rounded bounds would be empty.
+/// #34372: a 1 px wide line scaled under half a pixel wide keeps a faint line instead of
+/// vanishing, also when no pixel centre falls in it. Upright or turned a quarter, anchored at
+/// either edge, on every sampling path.
 #[test]
 fn a_line_scaled_to_under_half_a_pixel_keeps_a_faint_column() {
     let line = Rect::new(101, 75, 102, 225);
     let mut src = Surface::new(PixelFormat::RGBA8);
     src.fill_rect(line, &[0.5, 0.5, 0.5, 1.0]);
-    // Scale x by 0.4 anchored at the line's left edge x=101.
-    let h = Homography([0.4, 0.0, 101.0 * (1.0 - 0.4), 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-    for interp in [Interp::Bilinear, Interp::Bicubic] {
-        let warped = warp_surface(&src, line, &h, interp).unwrap();
-        let b = warped.content_bounds();
-        assert!(!b.is_empty(), "{interp:?}: the scaled line keeps its pixels: {b:?}");
-        let alpha = (b.x0..b.x1).map(|x| warped.sample_channel(x, 150, 3)).fold(0.0f32, f32::max);
-        assert!(alpha > 0.0, "{interp:?}: a faint column remains: {b:?} alpha {alpha}");
+    let quarter = Homography([0.0, -1.0, 300.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    for (k, anchor) in [(0.4, 101.0), (0.3, 101.0), (0.3, 102.0), (0.1, 101.0), (0.02, 101.0)] {
+        let scaled = Homography([k, 0.0, anchor * (1.0 - k), 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        for (turned, h) in [(false, scaled), (true, quarter.mul(&scaled))] {
+            for interp in [Interp::Bilinear, Interp::Bicubic, Interp::BicubicSmoother, Interp::BicubicSharper, Interp::BicubicAutomatic] {
+                let warps =
+                    [warp_surface(&src, line, &h, interp), warp_surface_in_canvas(&src, line, &h, interp, line), warp_smart_cache(&src, line, &h, interp)];
+                for (path, warped) in warps.into_iter().enumerate() {
+                    let what = format!("{interp:?} {k} about {anchor}, turned {turned}, path {path}");
+                    let warped = warped.unwrap();
+                    let b = warped.content_bounds();
+                    assert!(!b.is_empty(), "{what}: the scaled line keeps its pixels");
+                    // The line stays on the pixels it touches, and faint: it is not stretched.
+                    let (x, y) = h.apply(anchor, 150.0);
+                    let across = if turned { (b.y0, b.y1, y) } else { (b.x0, b.x1, x) };
+                    assert!(f64::from(across.0) >= across.2 - 2.0 && f64::from(across.1) <= across.2 + 2.0, "{what}: {b:?}");
+                    let alpha =
+                        (b.y0..b.y1).flat_map(|y| (b.x0..b.x1).map(move |x| (x, y))).map(|(x, y)| warped.sample_channel(x, y, 3)).fold(0.0f32, f32::max);
+                    assert!(alpha > 0.0 && alpha < 1.0, "{what}: a faint line remains: {b:?} alpha {alpha}");
+                }
+            }
+        }
     }
 }
