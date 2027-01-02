@@ -91,7 +91,7 @@ pub(crate) use customize_toolbar::CustomizeToolbarDialog;
 pub(crate) use customize_toolbar::{live_show as customize_toolbar_live_show, open as open_customize_toolbar, take as take_customize_toolbar};
 // The Hover layer bounds rows (#18994) are driven from their own test module.
 #[cfg(test)]
-pub(crate) use custom_rows::{HOVER_WIDTH_PRESETS, hover_color_entries};
+pub(crate) use custom_rows::hover_color_entries;
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
 pub(crate) use dialogs::{check_values, feed, large_tabs, overlay_preview, overlay_preview_key, take as take_window, transparency_grid_preview};
 #[cfg(test)]

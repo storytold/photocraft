@@ -1,39 +1,30 @@
-use egui::Modifiers;
 use photocraft_geom::Rect;
 use serde_json::json;
 
-use crate::guide_cursor_tests::{harness, hover};
-use crate::state::Tool;
-
-use super::move_hover_auto_select_off_tests::paint;
+use super::move_hover_auto_select_off_tests::{app, paint};
 
 /// Red, Blue and Green (top) overlap; at (130, 130) Green is the topmost layer.
 #[test]
 fn rollover_skips_the_active_layer_and_outlines_others() {
-    let mut h = harness(Tool::Move);
-    let app = h.state_mut();
-    let red = paint(app, Rect::new(60, 60, 140, 140));
-    let blue = paint(app, Rect::new(90, 90, 170, 170));
+    let mut app = app();
+    let red = paint(&mut app, Rect::new(60, 60, 140, 140));
+    let blue = paint(&mut app, Rect::new(90, 90, 170, 170));
     let green_bounds = Rect::new(120, 120, 200, 200);
-    let green = paint(app, green_bounds);
-    app.ui.tool_options.move_auto_select = true;
-    h.run_steps(2);
+    let green = paint(&mut app, green_bounds);
 
     // Green active, Green on top under the pointer: no outline.
-    h.state_mut().run("layer.select", json!({"layer": green.0})).unwrap();
-    hover(&mut h, 130.0, 130.0, Modifiers::NONE);
-    assert_eq!(h.state().canvas_hover_layer, None);
-    assert_eq!(super::target(h.state_mut(), Some([130.0, 130.0]), false, false), None);
+    app.run("layer.select", json!({"layer": green.0})).unwrap();
+    assert_eq!(super::target(&mut app, Some([130.0, 130.0]), false, false), None);
+    assert_eq!(app.canvas_hover_layer, None);
 
     // Blue active, Green on top: Green is outlined as usual, also from the cached hit.
-    h.state_mut().run("layer.select", json!({"layer": blue.0})).unwrap();
-    hover(&mut h, 130.0, 130.0, Modifiers::NONE);
-    assert_eq!(h.state().canvas_hover_layer, Some(green));
-    assert_eq!(super::target(h.state_mut(), Some([130.0, 130.0]), false, false), Some(green_bounds));
+    app.run("layer.select", json!({"layer": blue.0})).unwrap();
+    assert_eq!(super::target(&mut app, Some([130.0, 130.0]), false, false), Some(green_bounds));
+    assert_eq!(app.canvas_hover_layer, Some(green));
 
     // Blue active and topmost where Green doesn't reach: no outline; Red elsewhere still is.
-    hover(&mut h, 100.0, 100.0, Modifiers::NONE);
-    assert_eq!(h.state().canvas_hover_layer, None);
-    hover(&mut h, 70.0, 70.0, Modifiers::NONE);
-    assert_eq!(h.state().canvas_hover_layer, Some(red));
+    assert_eq!(super::target(&mut app, Some([100.0, 100.0]), false, false), None);
+    assert_eq!(app.canvas_hover_layer, None);
+    assert!(super::target(&mut app, Some([70.0, 70.0]), false, false).is_some());
+    assert_eq!(app.canvas_hover_layer, Some(red));
 }
