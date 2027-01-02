@@ -3244,8 +3244,8 @@ pub(crate) fn answer_shapes_delete(app: &mut PhotocraftApp, ctx: &egui::Context,
 /// Deletes every shape and group in `keys` from the Shapes panel via `shape.presets.edit`,
 /// removing individual shapes in reverse group-name position order first (so duplicate-named
 /// shapes never shift each other's positions) and skipping shapes inside a deleted group,
-/// then removing groups in reverse index order (a group whose name has spaces around it is left, as the command reads
-/// group names trimmed). Keeps `custom_shape` and any surviving selection items pointing at their shapes.
+/// then removing groups in reverse index order (a group whose name has spaces around it is left and reported in the status
+/// line, as the command reads group names trimmed). Keeps `custom_shape` and any surviving selection items pointing at their shapes.
 /// Returns `true` when at least one item or group was deleted and none failed or were skipped.
 fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey]) -> bool {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
@@ -3292,11 +3292,13 @@ fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey
         }
     }
 
+    let mut skipped: Vec<String> = Vec::new();
     for gi in group_indices {
         let Some(group_name) = app.session.presets().shapes.get(gi).map(|g| g.name.clone()) else { continue };
         // The command reads the group's name trimmed, so for a name with spaces around it, it would delete the group of
-        // the trimmed name, if there is one. Such a group is left alone.
+        // the trimmed name, if there is one. Such a group is left alone and reported below.
         if group_name.trim() != group_name {
+            skipped.push(group_name);
             continue;
         }
         let now_groups = photocraft_engine::presets::shapes::all_groups(&app.session);
@@ -3311,6 +3313,13 @@ fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey
     }
 
     rekey_shapes_selection(app, ctx, snap, None);
+    if !skipped.is_empty() {
+        let names = skipped.iter().map(|name| format!("“{name}”")).collect::<Vec<_>>().join(", ");
+        crate::dialogs::alerts::report_error(
+            app,
+            crate::i18n::fmt(tl!("The group could not be deleted because its name has spaces around it: {groups}"), &[("groups", names.as_str())]),
+        );
+    }
     deleted > 0 && deleted == attempted
 }
 

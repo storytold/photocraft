@@ -371,6 +371,24 @@ fn dragging_one_of_several_selected_shapes_moves_nothing() {
 }
 
 #[test]
+fn a_confirmed_delete_of_a_group_with_spaces_around_its_name_reports_that_it_stays() {
+    let mut h = harness(|app| {
+        // `shape.presets.new` trims a name, so a padded group comes from a saved or imported library.
+        let mut padded = app.session.presets().shapes.iter().find(|g| g.name == "Arrows").unwrap().clone();
+        padded.name = " Pad ".into();
+        app.session.presets_mut().shapes.push(padded);
+    });
+    click_group(&mut h, " Pad ", Modifiers::NONE);
+    h.key_press(Key::Delete);
+    h.run_steps(4);
+    confirm_delete(&mut h);
+
+    assert!(group_names(&h).contains(&" Pad ".to_string()), "the padded group is left in place");
+    assert!(h.state().ui.status_error, "the skipped group is reported");
+    assert!(h.state().ui.status.contains("Pad"), "the report names the group: {}", h.state().ui.status);
+}
+
+#[test]
 fn stale_delete_confirmation_is_rejected_when_custom_shapes_change() {
     let mut h = harness(add_three_duplicate_custom_shapes);
     let dups: Vec<Pos2> = h.query_all_by_label("Dup").map(|n| n.rect().center()).collect();
