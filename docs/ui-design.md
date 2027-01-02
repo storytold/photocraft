@@ -60,7 +60,7 @@ by itself yet; those rows are items of #20806.
 | After a section header | 8 | `space.gap.item` | `Section::header_gap` | `Section` defaults to `Gap::Tight` (2) |
 | After a section's last row | 12 | `space.gap.section` | `Section` | no setting yet |
 | Dialog body pad | 16 | `space.pad.dialog` | `DialogFrame` (`Pad::Dialog`) | as the rule |
-| OK and Cancel the same width | widest label, at least 84 | `size.dialog.button` | `FooterBar` | each button is at least 84 wide, not equal (#20855) |
+| OK and Cancel the same width | widest label, at least 84 | `size.dialog.button` | `FooterBar` | as the rule. Side buttons that a short window shows in a row keep their own widths |
 
 - **Panels use the inspector scheme, dialogs the form scheme.** A dock panel's body runs under
   `LabelScheme::Inspector` (the `Inspector` pattern sets it, `FieldGroup::labels` sets it for a group): labels
