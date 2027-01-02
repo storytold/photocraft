@@ -452,7 +452,7 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
 /// Photoshop applies only the rename when a Set mixes it with opacity or blend mode (#8304):
 /// write each layer property separately, renaming last so named references still resolve. A
 /// `.atn` reference is also one target, so a `layer.setProps` step that named `layers` exports
-/// as one Set per layer, each referenced by Photoshop's layer id: an edit that accepted the
+/// as one Set per layer, each referenced by its id or name: an edit that accepted the
 /// list must not replay on the active layer alone (#7246). The list is split into one-target
 /// params before the step maps, so the keyed check that refuses the keys the `.atn` adapters
 /// cannot write (#7196) sees a mapped one. A step unable to represent the whole list exactly
@@ -482,18 +482,20 @@ fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
     item_property_split(item)
 }
 
-/// One Set per layer of an explicit `layers` list, by Photoshop's ever-present layer id.
+/// Export an explicit list of numeric ids or unique layer names, preserving the order.
+/// Mixed lists and name occurrences cannot be emitted as a list of unique named Sets.
 fn layer_set_items(ids: &[Value], params: &Value, set: &str) -> Option<Vec<AtnItem>> {
     if ids.is_empty() || (params.get("name").is_some() && ids.len() > 1) {
         return None;
     }
+    if !ids.iter().all(Value::is_string) && !ids.iter().all(|v| v.as_u64().is_some_and(|id| id <= u64::from(u32::MAX))) {
+        return None;
+    }
+    let mut p = params.clone();
+    p.as_object_mut()?.remove("layers");
     let mut items = Vec::new();
-    for v in ids {
-        let layer = v.as_u64().filter(|n| *n <= u32::MAX as u64)?;
-        let mut p = params.clone();
-        let obj = p.as_object_mut()?;
-        obj.remove("layers");
-        obj.insert("layer".into(), Value::Number(serde_json::Number::from(layer)));
+    for layer in ids {
+        p.as_object_mut()?.insert("layer".into(), layer.clone());
         items.extend(item_property_split(export_item("layer.setProps", &p, set)?)?);
     }
     Some(items)

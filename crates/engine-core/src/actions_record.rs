@@ -209,6 +209,9 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if id == "image.calculations" {
         portable_calculations_sources(s, before, doc, &mut params);
     }
+    if id == "layer.setProps" && s.recording.target.is_some() {
+        portable_prop_layers(doc, &before.selected, &mut params);
+    }
     if id == "layer.renameLayer" {
         portable_rename_layers(doc, &before.selected, &mut params);
     }
@@ -278,7 +281,28 @@ fn portable_rename_layers(doc: &Document, selected: &[LayerId], params: &mut Val
         return;
     }
 
-    let names = crate::layer_multi_cmds::rename_name_index(doc);
+    *layers = named_layers(doc, list);
+}
+
+/// A property change can name a list independent of the current selection. Record these
+/// targets before a rename or a change to the Background alters their names (#11153).
+fn portable_prop_layers(doc: &Document, selected: &[LayerId], params: &mut Value) {
+    let Some(list) = params.get("layers").and_then(Value::as_array) else { return };
+    let ids = list.iter().filter_map(|value| value.as_u64().map(LayerId)).collect::<std::collections::HashSet<_>>();
+    if ids.len() == selected.len() && selected.iter().all(|id| ids.contains(id)) && list.iter().all(Value::is_u64) {
+        return;
+    }
+    let names = named_layers(doc, list);
+    if let Some(fields) = params.as_object_mut() {
+        // A visibility gesture's active layer is irrelevant when the step names an explicit list.
+        fields.remove("_actionLayer");
+        fields.remove("layer");
+        fields.insert("layers".into(), names);
+    }
+}
+
+fn named_layers(doc: &Document, list: &[Value]) -> Value {
+    let names = crate::layer_multi_cmds::layer_name_index(doc);
     let portable = list
         .iter()
         .map(|value| {
@@ -291,7 +315,7 @@ fn portable_rename_layers(doc: &Document, selected: &[LayerId], params: &mut Val
             matching.iter().position(|&found| found == id).map_or_else(|| value.clone(), |occurrence| json!({"name": layer.name, "occurrence": occurrence}))
         })
         .collect();
-    *layers = Value::Array(portable);
+    Value::Array(portable)
 }
 
 /// The boards an Artboard edit lists become their names, so the step finds them on another document. A name
