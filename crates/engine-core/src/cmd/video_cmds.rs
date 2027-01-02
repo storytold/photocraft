@@ -51,7 +51,14 @@ fn check_gif_budget(w: u64, h: u64, frames: u64) -> std::result::Result<(), Stri
 /// frame after the end.
 pub fn sync(doc: &mut Document) {
     let timeline = doc.timeline.clone();
-    sync_layers(&mut doc.layers, timeline.as_ref());
+    // The tone is read from the tag only when a layer's footage is shown demultiplied.
+    let tone = if any_premultiplied(&doc.layers) { footage_tone(doc) } else { Tone::default() };
+    sync_layers(&mut doc.layers, timeline.as_ref(), &tone);
+}
+
+/// Whether any video layer of the tree reads its footage as `Premultiplied`.
+fn any_premultiplied(layers: &[Layer]) -> bool {
+    layers.iter().any(|l| l.video.as_ref().is_some_and(|v| v.alpha == VideoAlpha::Premultiplied) || l.children().is_some_and(any_premultiplied))
 }
 
 /// A blank video layer has no footage, so hiding its altered video leaves nothing to show (#30675).
@@ -60,14 +67,137 @@ fn hides_everything(v: &VideoData) -> bool {
     !v.show_altered && v.original_frames.is_none() && v.source == photocraft_doc::VideoSource::Blank
 }
 
+/// The tone curve a 32-bit document's colour channels are encoded through to compare them with a Premultiplied matte.
+/// It is the curve the depth change used when it decoded the channels to linear light (and encodes them again when it
+/// narrows), so the demultiplied picture looks the same at every depth. The default is the document's default transfer
+/// (sRGB, or gamma 1.732 for a gray mode), which an untagged document and an sRGB one use. Only 32-bit frames read it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tone {
+    curve: Option<std::sync::Arc<craft_cms::Curve>>,
+    /// Tells the tones apart in a cache key; 0 for the default.
+    id: u64,
+}
+
+/// A curve as the demultiplication applies it.
+enum Encoding<'a> {
+    Transfer(photocraft_compose::adjust::Transfer),
+    Curve(&'a craft_cms::Curve),
+}
+
+impl Encoding<'_> {
+    fn encode(&self, linear: f32) -> f32 {
+        match self {
+            Encoding::Transfer(t) => t.encode(linear),
+            Encoding::Curve(c) => c.eval_inverse(linear.max(0.0)),
+        }
+    }
+
+    fn decode(&self, encoded: f32) -> f32 {
+        match self {
+            Encoding::Transfer(t) => t.decode(encoded),
+            Encoding::Curve(c) => c.eval(encoded.max(0.0)),
+        }
+    }
+}
+
+/// The tone of a document of `mode` tagged `icc` (for Grayscale, the gray the channels were in before they were widened).
+/// `integer` says the tag is an 8 or 16 bit document's, whose colours become the linear variant of the profile when it
+/// widens (`image_cmds::plan_depth_crossing`); a 32-bit document's tag is that linear variant already. Only profiles a
+/// depth change decodes through a curve the document keeps the colours of have their own tone: the others take the
+/// default, as the depth change does for an untagged document or one converted to linear sRGB.
+fn tone_of(mode: ColorMode, icc: Option<&[u8]>, integer: bool) -> Tone {
+    use craft_cms::{Builtin, ColorSpace, Curve, Profile};
+    use std::hash::{Hash, Hasher};
+    type Key = (bool, bool, u64);
+    thread_local! {
+        static TONES: std::cell::RefCell<Vec<(Key, Tone)>> = std::cell::RefCell::default();
+    }
+    const KEPT: usize = 8;
+    let gray = match mode {
+        ColorMode::Rgb => false,
+        ColorMode::Grayscale => true,
+        _ => return Tone::default(),
+    };
+    let Some(icc) = icc else { return Tone::default() };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    icc.hash(&mut hasher);
+    let key: Key = (gray, integer && !gray, hasher.finish());
+    if let Some(tone) = TONES.with_borrow(|tones| tones.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone())) {
+        return tone;
+    }
+    let curve: Option<Curve> = if gray {
+        Profile::parse(icc)
+            .ok()
+            .filter(|p| p.color_space == ColorSpace::Gray && !p.same_colors(Builtin::DotGain20Compat.profile()))
+            .and_then(|p| p.gray_trc)
+            .filter(|c| !c.is_identity())
+    } else {
+        let linear = if integer {
+            Profile::parse(icc).ok().filter(|p| p.color_space == ColorSpace::Rgb && p.is_matrix_shaper()).map(|mut p| {
+                p.trc = Some([Curve::Identity, Curve::Identity, Curve::Identity]);
+                p.to_bytes()
+            })
+        } else {
+            Some(std::sync::Arc::new(icc.to_vec()))
+        };
+        linear.and_then(|bytes| crate::image_cmds::encoded_colour_profile(Some(bytes.as_slice()))).filter(|p| !p.same_colors(Builtin::Srgb.profile())).and_then(
+            |p| match p.trc {
+                Some([r, g, b]) if r == g && g == b => Some(r),
+                _ => None,
+            },
+        )
+    };
+    let tone = match curve {
+        Some(curve) => {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            format!("{curve:?}").hash(&mut hasher);
+            Tone { id: hasher.finish() | 1, curve: Some(std::sync::Arc::new(curve)) }
+        }
+        None => Tone::default(),
+    };
+    TONES.with_borrow_mut(|tones| {
+        if tones.len() >= KEPT {
+            tones.remove(0);
+        }
+        tones.push((key, tone.clone()));
+    });
+    tone
+}
+
+/// The tone of `doc`'s 32-bit frames; the default for any other depth, which reads none.
+pub(crate) fn footage_tone(doc: &Document) -> Tone {
+    if doc.depth != photocraft_color::SampleType::F32 {
+        return Tone::default();
+    }
+    match doc.mode {
+        ColorMode::Grayscale => {
+            let own = doc.gray_before_linear.as_ref().filter(|record| Some(&record.linear) == doc.icc_profile.as_ref()).map(|record| record.own.as_slice());
+            tone_of(doc.mode, own, false)
+        }
+        mode => tone_of(mode, doc.icc_profile.as_deref().map(Vec::as_slice), false),
+    }
+}
+
+/// The tone of `doc`'s 32-bit frames once a colour conversion has tagged it `icc` in `mode`: the conversion ends the
+/// record of the gray a widened Grayscale document came from, so only an RGB tag has a tone of its own.
+pub(crate) fn tone_after_conversion(doc: &Document, mode: ColorMode, icc: &[u8]) -> Tone {
+    if doc.depth == photocraft_color::SampleType::F32 && mode == ColorMode::Rgb { tone_of(mode, Some(icc), false) } else { Tone::default() }
+}
+
+/// The tone `doc`'s frames take when its depth changes to 32 bits: that of the document it becomes, read before the
+/// change retags it. A document that is 32-bit already keeps its own.
+pub(crate) fn tone_for_depth_change(doc: &Document) -> Tone {
+    if doc.depth == photocraft_color::SampleType::F32 { footage_tone(doc) } else { tone_of(doc.mode, doc.icc_profile.as_deref().map(Vec::as_slice), true) }
+}
+
 /// Apply alpha interpretation to a raw footage frame: `Premultiplied` removes `matte` from
 /// semi-transparent pixels (`(c - matte * (1 - a)) / a`, clamped to `0..=1`); `Straight` and
 /// `Ignore` return the raw footage unchanged (COW clone). Every depth is demultiplied, so a depth change keeps the
 /// picture: the matte is an sRGB colour, so it is compared with the colour channels as they are encoded. A 32-bit
-/// document holds linear light, which is encoded with the document's default transfer for the demultiplication and
+/// document holds linear light, which is encoded through the document's `tone` for the demultiplication and
 /// decoded again. RGB and gray-like modes use their own channels, with the matte converted to the mode (`from_rgba`);
 /// CMYK and Lab go through RGB. Multichannel has no colour to matte, so it keeps its frame as it is.
-fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matte: [u8; 3]) -> Surface {
+fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matte: [u8; 3], tone: &Tone) -> Surface {
     use photocraft_compose::adjust::Transfer;
     if alpha != photocraft_doc::video::VideoAlpha::Premultiplied {
         return raw.clone();
@@ -83,7 +213,8 @@ fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matt
     }
     let matte_rgb = [f32::from(matte[0]) / 255.0, f32::from(matte[1]) / 255.0, f32::from(matte[2]) / 255.0];
     let matte_ch = photocraft_raster::from_rgba(&fmt, [matte_rgb[0], matte_rgb[1], matte_rgb[2], 1.0]);
-    let tone = (fmt.sample == photocraft_color::SampleType::F32).then(|| Transfer::for_document(fmt.mode, photocraft_color::SampleType::U8));
+    let tone = (fmt.sample == photocraft_color::SampleType::F32)
+        .then(|| tone.curve.as_deref().map_or_else(|| Encoding::Transfer(Transfer::for_document(fmt.mode, photocraft_color::SampleType::U8)), Encoding::Curve));
     let mut out = raw.clone();
     let mut buf = Vec::new();
     for (coord, _) in raw.tiles() {
@@ -103,9 +234,9 @@ fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matt
                     photocraft_raster::from_rgba_into(&fmt, [rgb[0], rgb[1], rgb[2], a], px);
                 } else {
                     for (c, &m) in px[..color].iter_mut().zip(&matte_ch) {
-                        let encoded = tone.map_or(*c, |t| t.encode(*c));
+                        let encoded = tone.as_ref().map_or(*c, |t| t.encode(*c));
                         let plain = ((encoded - m * inv_a) / a).clamp(0.0, 1.0);
-                        *c = tone.map_or(plain, |t| t.decode(plain));
+                        *c = tone.as_ref().map_or(plain, |t| t.decode(plain));
                     }
                 }
                 changed = true;
@@ -119,13 +250,13 @@ fn interpret_frame(raw: &Surface, alpha: photocraft_doc::video::VideoAlpha, matt
 }
 
 /// The raw footage frame as shown with its alpha interpretation. `sync_layers` runs on every playhead move,
-/// so the demultiplied frames of `Premultiplied` footage are kept per raw frame generation and matte:
+/// so the demultiplied frames of `Premultiplied` footage are kept per raw frame generation, matte and tone:
 /// stepping back to a frame shows the same surface instead of demultiplying it again. Nothing is kept
 /// while a tile is unreadable or when a read failed or recovered meanwhile, as the pixels may be placeholders.
-fn interpreted_for_display(raw: &Surface, alpha: VideoAlpha, matte: [u8; 3]) -> Surface {
+fn interpreted_for_display(raw: &Surface, alpha: VideoAlpha, matte: [u8; 3], tone: &Tone) -> Surface {
     use photocraft_raster::spill;
     const KEPT: usize = 8;
-    type Shown = (u64, [u8; 3], Surface);
+    type Shown = (u64, [u8; 3], u64, Surface);
     thread_local! {
         static SHOWN: std::cell::RefCell<std::collections::VecDeque<Shown>> = std::cell::RefCell::default();
     }
@@ -134,24 +265,25 @@ fn interpreted_for_display(raw: &Surface, alpha: VideoAlpha, matte: [u8; 3]) -> 
     }
     let generation = raw.generation();
     if !spill::any_failed()
-        && let Some(kept) = SHOWN.with_borrow(|shown| shown.iter().find(|(g, m, _)| *g == generation && *m == matte).map(|(_, _, s)| s.clone()))
+        && let Some(kept) =
+            SHOWN.with_borrow(|shown| shown.iter().find(|(g, m, t, _)| *g == generation && *m == matte && *t == tone.id).map(|(.., s)| s.clone()))
     {
         return kept;
     }
     let reads = spill::read_error_generation();
-    let out = interpret_frame(raw, alpha, matte);
+    let out = interpret_frame(raw, alpha, matte, tone);
     if !spill::any_failed() && spill::check_since(reads).is_ok() {
         SHOWN.with_borrow_mut(|shown| {
             if shown.len() >= KEPT {
                 shown.pop_front();
             }
-            shown.push_back((generation, matte, out.clone()));
+            shown.push_back((generation, matte, tone.id, out.clone()));
         });
     }
     out
 }
 
-fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
+fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>, tone: &Tone) {
     for l in layers.iter_mut() {
         let frame = l.video.as_ref().and_then(|v| {
             if hides_everything(v) {
@@ -164,7 +296,7 @@ fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
                 || blank_of(last.format()),
                 |at| {
                     let surface = visible.get(at).unwrap_or(last);
-                    if showing_original { interpreted_for_display(surface, v.alpha, v.matte) } else { surface.clone() }
+                    if showing_original { interpreted_for_display(surface, v.alpha, v.matte, tone) } else { surface.clone() }
                 },
             ))
         });
@@ -174,7 +306,7 @@ fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
             *s = f;
         }
         if let Some(ch) = l.children_mut() {
-            sync_layers(ch, timeline);
+            sync_layers(ch, timeline, tone);
         }
     }
 }
@@ -289,11 +421,14 @@ fn one_stack(s: &Session) -> std::result::Result<Stack<'_>, String> {
     // judged as the drop leaves it (see `Stack::dropped`). A piece back where it was cut or a mask's leaves the frame as
     // it is, as does a drop while the original is shown.
     let floating = shown.and_then(|_| crate::float_cmds::floating(st)).filter(|f| f.layer == layer.id && f.offset != (0, 0) && !f.parts.is_mask());
-    Ok(Stack { video, shown, floating, started: at.is_some(), at: at.unwrap_or(0).min(video.frames.len().saturating_sub(1)) })
+    let tone = if video.alpha == VideoAlpha::Premultiplied { footage_tone(&st.doc) } else { Tone::default() };
+    Ok(Stack { video, tone, shown, floating, started: at.is_some(), at: at.unwrap_or(0).min(video.frames.len().saturating_sub(1)) })
 }
 
 struct Stack<'a> {
     video: &'a VideoData,
+    /// The tone the layer's 32-bit footage is demultiplied through.
+    tone: Tone,
     /// The frame at the playhead as the layer shows it; `None` while it shows the original footage.
     shown: Option<&'a Surface>,
     /// The piece floating over the frame shown that would change it as it drops.
@@ -323,7 +458,7 @@ impl Stack<'_> {
         let at = if i == self.at { dropped.as_ref().or(self.shown) } else { None };
         let Some(frame) = at.or_else(|| self.video.frames.get(i)) else { return false };
         match &self.video.original_frames {
-            Some(footage) => footage.get(i).map_or_else(|| !is_blank(frame), |original| painted_frame(self.video, i, frame, original)),
+            Some(footage) => footage.get(i).map_or_else(|| !is_blank(frame), |original| painted_frame(self.video, i, frame, original, &self.tone)),
             // A file layer saved before footage frames were stored: nothing says what its frames were.
             None => self.is_footage() || !is_blank(frame),
         }
@@ -338,22 +473,22 @@ fn is_blank(frame: &Surface) -> bool {
 
 /// Whether the frame shows different pixels from the interpreted footage. Key the comparison on the
 /// raw original so a menu check can reuse the answer before demultiplying any pixels.
-fn differs_from_footage(frame: &Surface, original: &Surface, alpha: VideoAlpha, matte: [u8; 3]) -> bool {
+fn differs_from_footage(frame: &Surface, original: &Surface, alpha: VideoAlpha, matte: [u8; 3], tone: &Tone) -> bool {
     let frame_gen = frame.generation();
     let original_gen = original.generation();
-    let matte = (alpha == VideoAlpha::Premultiplied).then_some(matte);
+    let matte = (alpha == VideoAlpha::Premultiplied).then_some((matte, tone.id));
     if matte.is_none() && frame_gen == original_gen {
         return false;
     }
     kept_answer((frame_gen, original_gen, matte), || match matte {
-        Some(matte) => !frame.same_pixels(&interpret_frame(original, alpha, matte)),
+        Some((matte, _)) => !frame.same_pixels(&interpret_frame(original, alpha, matte, tone)),
         None => !frame.same_pixels(original),
     })
 }
 
 /// Whether frame `i` of `v` is painted: Interpret Footage marked it painted, or it differs from the interpreted footage.
-fn painted_frame(v: &VideoData, i: usize, frame: &Surface, original: &Surface) -> bool {
-    v.marked_painted(i) || differs_from_footage(frame, original, v.alpha, v.matte)
+fn painted_frame(v: &VideoData, i: usize, frame: &Surface, original: &Surface, tone: &Tone) -> bool {
+    v.marked_painted(i) || differs_from_footage(frame, original, v.alpha, v.matte, tone)
 }
 
 /// Apply `f` to every stored frame of a video layer, the painted ones and the original footage. A change of pixels that
@@ -362,13 +497,14 @@ fn painted_frame(v: &VideoData, i: usize, frame: &Surface, original: &Surface) -
 /// its changed original again, as it does when the interpretation changes. Painted frames keep what `f` made of them.
 /// `content` is the generation of the layer's displayed surface, a copy of the frame at the playhead: the result is that
 /// frame as it is now when it was one of those, so the layer's content can follow it and `store` does not bring the
-/// separately changed pixels back.
-pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, f: &mut dyn FnMut(&mut Surface, bool)) -> Option<Surface> {
+/// separately changed pixels back. `tone` is the one the document's 32-bit frames are demultiplied through once the
+/// change is made: the frames are judged and rebuilt with it, as the checks that follow judge them.
+pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, tone: &Tone, f: &mut dyn FnMut(&mut Surface, bool)) -> Option<Surface> {
     let Some(originals) = &v.original_frames else {
         v.frames.iter_mut().for_each(|frame| f(frame, false));
         return None;
     };
-    let painted: Vec<bool> = v.frames.iter().zip(originals).enumerate().map(|(i, (frame, original))| painted_frame(v, i, frame, original)).collect();
+    let painted: Vec<bool> = v.frames.iter().zip(originals).enumerate().map(|(i, (frame, original))| painted_frame(v, i, frame, original, tone)).collect();
     let before: Vec<u64> = originals.iter().map(Surface::generation).collect();
     for (i, &kept) in painted.iter().enumerate() {
         v.mark_painted(i, kept);
@@ -382,7 +518,7 @@ pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, f: &mut dyn 
     let mut follows = None;
     for (i, ((frame, original), &kept)) in v.frames.iter_mut().zip(originals).zip(&painted).enumerate() {
         if !kept && before.get(i).is_some_and(|&generation| generation != original.generation()) {
-            *frame = interpret_frame(original, alpha, matte);
+            *frame = interpret_frame(original, alpha, matte, tone);
             if shown == Some(i) {
                 follows = Some(frame.clone());
             }
@@ -391,9 +527,9 @@ pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, f: &mut dyn 
     follows
 }
 
-/// The frame and original generations (0 for no original), and the matte only for Premultiplied.
+/// The frame and original generations (0 for no original), and the matte and tone only for Premultiplied.
 /// Straight and Ignore compare against the same raw pixels.
-type PixelCheck = (u64, u64, Option<[u8; 3]>);
+type PixelCheck = (u64, u64, Option<([u8; 3], u64)>);
 
 /// Keep answers to frequent menu checks. An edit of the whole stack can make separate copies of
 /// frames that used to share tiles. Unreadable tiles read as zeros until they recover.
@@ -675,9 +811,10 @@ fn delete_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let (fmt, tone) = (doc.pixel_format(), footage_tone(doc));
     edit_frame(s, "Restore Frame", move |v, cur| {
-        let restored = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).map(|raw| interpret_frame(raw, v.alpha, v.matte));
+        let restored = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).map(|raw| interpret_frame(raw, v.alpha, v.matte, &tone));
         if let Some(f) = v.frames.get_mut(cur) {
             *f = restored.unwrap_or_else(|| blank_of(fmt));
         }
@@ -687,11 +824,17 @@ fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn restore_all(s: &mut Session, _p: &Value) -> Result<Value> {
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let (fmt, tone) = (doc.pixel_format(), footage_tone(doc));
     edit_video(s, "Restore All Frames", move |v| {
         let (alpha, matte) = (v.alpha, v.matte);
         for (i, f) in v.frames.iter_mut().enumerate() {
-            *f = v.original_frames.as_ref().and_then(|frames| frames.get(i)).map(|raw| interpret_frame(raw, alpha, matte)).unwrap_or_else(|| blank_of(fmt));
+            *f = v
+                .original_frames
+                .as_ref()
+                .and_then(|frames| frames.get(i))
+                .map(|raw| interpret_frame(raw, alpha, matte, &tone))
+                .unwrap_or_else(|| blank_of(fmt));
         }
         v.painted.clear();
         Ok(())
@@ -1178,6 +1321,7 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let fps = crate::timeline_cmds::fps_param(INTERPRET_FOOTAGE, p)?;
     let alpha = interpret_alpha_param(p)?;
     let matte = interpret_matte_param(p)?;
+    let tone = footage_tone(&s.active().ok_or(EngineError::NoDocument)?.doc);
     edit_video(s, "Interpret Footage", move |v| {
         if let Some(f) = fps {
             v.fps = f;
@@ -1191,10 +1335,10 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
                 // Painted frames are marked, so they stay painted when a later interpretation of the footage happens to
                 // match their pixels; the others follow the new interpretation.
                 let painted: Vec<bool> =
-                    v.frames.iter().zip(originals).enumerate().map(|(i, (frame, original))| painted_frame(v, i, frame, original)).collect();
+                    v.frames.iter().zip(originals).enumerate().map(|(i, (frame, original))| painted_frame(v, i, frame, original, &tone)).collect();
                 for ((frame, original), &kept) in v.frames.iter_mut().zip(originals).zip(&painted) {
                     if !kept {
-                        *frame = interpret_frame(original, new_alpha, new_matte);
+                        *frame = interpret_frame(original, new_alpha, new_matte, &tone);
                     }
                 }
                 for (i, kept) in painted.into_iter().enumerate() {
@@ -1216,7 +1360,7 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// its edits. Alpha in the reloaded source enables alpha interpretation and preserves the current
 /// alpha setting and matte. A file that no longer reaches the frame is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    let (src, fmt) = {
+    let (src, fmt, tone) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let id = st.active_layer.ok_or(EngineError::NoDocument)?;
         let v = st
@@ -1225,7 +1369,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
             .and_then(|l| l.video.as_ref())
             .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
         shown_frame(v, v.frame_at(st.doc.timeline.as_ref()))?;
-        (v.source.clone(), st.doc.pixel_format())
+        (v.source.clone(), st.doc.pixel_format(), footage_tone(&st.doc))
     };
     let photocraft_doc::VideoSource::File { path } = src else {
         return Err(EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "this layer has no file source to reload".into() });
@@ -1255,13 +1399,13 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         // interpreted footage. Restore Frame and Show Altered Video off then show the new file frame.
         let unpainted = !legacy
             && !marked
-            && original.get(at).is_none_or(|footage| v.frames.get(at).is_some_and(|frame| !differs_from_footage(frame, footage, alpha, matte)));
+            && original.get(at).is_none_or(|footage| v.frames.get(at).is_some_and(|frame| !differs_from_footage(frame, footage, alpha, matte, &tone)));
         if let Some(footage) = original.get_mut(at) {
             *footage = fresh.clone();
         }
         if unpainted {
             if let Some(shown) = v.frames.get_mut(at) {
-                *shown = interpret_frame(&fresh, alpha, matte);
+                *shown = interpret_frame(&fresh, alpha, matte, &tone);
             }
         } else {
             v.mark_painted(at, true);

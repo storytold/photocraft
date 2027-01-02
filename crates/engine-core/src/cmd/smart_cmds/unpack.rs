@@ -49,7 +49,7 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
         }
     }
     if src.depth != doc.depth {
-        crate::image_cmds::convert_layers_depth(&mut src.layers, doc.depth);
+        crate::image_cmds::convert_layers_depth(&mut src.layers, &crate::video_cmds::footage_tone(doc), doc.depth);
     }
     // Type sizes are points at the contents' resolution: rewrite them for the document's, keeping
     // their pixels, as a copy between documents does, so the type keeps its size when laid out again.

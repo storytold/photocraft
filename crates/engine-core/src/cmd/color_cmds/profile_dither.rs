@@ -183,7 +183,7 @@ fn convert_with_fallback(doc: &mut Document, untagged: &Profile, dst: &Profile, 
     }
     let mut bytes = SCRATCH_BYTES;
     let mut admission = Ok(());
-    crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |s, _| {
+    crate::image_cmds::for_each_surface(&mut doc.layers, &crate::video_cmds::Tone::default(), false, &mut |s, _| {
         if admission.is_err() {
             return;
         }
@@ -204,7 +204,7 @@ fn convert_with_fallback(doc: &mut Document, untagged: &Profile, dst: &Profile, 
         return Err(bad("dither output exceeds the raster allocation budget; use a smaller canvas or disable dithering"));
     }
     let mut result = Ok(());
-    crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |s, _| {
+    crate::image_cmds::for_each_surface(&mut doc.layers, &crate::video_cmds::Tone::default(), false, &mut |s, _| {
         if result.is_err() {
             return;
         }

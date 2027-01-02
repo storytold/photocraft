@@ -360,7 +360,7 @@ fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> 
         crate::color_cmds::convert_document_landing(copies, &color.untagged, &color.dest, color.dest_gray.as_deref(), color.intent, color.bpc)?;
     }
     if copies.depth != dest.depth {
-        crate::image_cmds::for_each_surface(&mut copies.layers, true, &mut |surf, _| {
+        crate::image_cmds::for_each_surface(&mut copies.layers, &crate::video_cmds::footage_tone(dest), true, &mut |surf, _| {
             let f = surf.format().with_sample(dest.depth);
             *surf = surf.convert(f);
         });

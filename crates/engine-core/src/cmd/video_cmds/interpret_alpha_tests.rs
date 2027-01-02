@@ -134,12 +134,12 @@ fn painted_comparison_uses_the_current_alpha_mode_and_matte() {
     let fmt = Document::pixel_format_for(ColorMode::Rgb, photocraft_color::SampleType::U8);
     let mut raw = Surface::new(fmt);
     raw.fill_rect(Rect::new(0, 0, 2, 1), &[0.4, 0.0, 0.0, 0.5]);
-    let frame = interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]);
+    let frame = interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3], &Tone::default());
 
-    assert!(!differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [0; 3]));
-    assert!(differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [255; 3]));
-    assert!(differs_from_footage(&frame, &raw, VideoAlpha::Straight, [0; 3]));
-    assert!(!differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [0; 3]));
+    assert!(!differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [0; 3], &Tone::default()));
+    assert!(differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [255; 3], &Tone::default()));
+    assert!(differs_from_footage(&frame, &raw, VideoAlpha::Straight, [0; 3], &Tone::default()));
+    assert!(!differs_from_footage(&frame, &raw, VideoAlpha::Premultiplied, [0; 3], &Tone::default()));
 }
 
 /// A document whose Background is hidden flattens with transparency, so its footage has alpha.
@@ -170,22 +170,22 @@ fn shown_original_reuses_the_demultiplied_frame_per_raw_generation_and_matte() {
     let mut raw = Surface::new(fmt);
     raw.fill_rect(Rect::new(0, 0, 2, 1), &[0.4, 0.0, 0.0, 0.5]);
 
-    let first = interpreted_for_display(&raw, VideoAlpha::Premultiplied, [0; 3]);
-    assert!(first.same_pixels(&interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3])));
-    let again = interpreted_for_display(&raw, VideoAlpha::Premultiplied, [0; 3]);
+    let first = interpreted_for_display(&raw, VideoAlpha::Premultiplied, [0; 3], &Tone::default());
+    assert!(first.same_pixels(&interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3], &Tone::default())));
+    let again = interpreted_for_display(&raw, VideoAlpha::Premultiplied, [0; 3], &Tone::default());
     assert_eq!(again.generation(), first.generation(), "the same raw frame and matte reuse the kept surface");
 
-    let white = interpreted_for_display(&raw, VideoAlpha::Premultiplied, [255; 3]);
+    let white = interpreted_for_display(&raw, VideoAlpha::Premultiplied, [255; 3], &Tone::default());
     assert_ne!(white.generation(), first.generation());
     assert!(!white.same_pixels(&first));
 
     let mut edited = raw.clone();
     edited.fill_rect(Rect::new(0, 0, 2, 1), &[0.8, 0.0, 0.0, 0.5]);
-    let after_edit = interpreted_for_display(&edited, VideoAlpha::Premultiplied, [0; 3]);
-    assert!(after_edit.same_pixels(&interpret_frame(&edited, VideoAlpha::Premultiplied, [0; 3])));
+    let after_edit = interpreted_for_display(&edited, VideoAlpha::Premultiplied, [0; 3], &Tone::default());
+    assert!(after_edit.same_pixels(&interpret_frame(&edited, VideoAlpha::Premultiplied, [0; 3], &Tone::default())));
     assert!(!after_edit.same_pixels(&first), "a changed raw frame is demultiplied again");
 
-    let straight = interpreted_for_display(&raw, VideoAlpha::Straight, [0; 3]);
+    let straight = interpreted_for_display(&raw, VideoAlpha::Straight, [0; 3], &Tone::default());
     assert!(straight.same_pixels(&raw));
 }
 
@@ -413,7 +413,7 @@ fn unpainted_frames_stay_unpainted_through_depth_conversions() {
         assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"), "{command}: no frame counts as painted");
         let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
         for (frame, original) in v.frames.iter().zip(v.original_frames.as_ref().unwrap()) {
-            assert!(frame.same_pixels(&interpret_frame(original, v.alpha, v.matte)), "{command}: the frame is its footage as interpreted");
+            assert!(frame.same_pixels(&interpret_frame(original, v.alpha, v.matte, &Tone::default())), "{command}: the frame is its footage as interpreted");
         }
     }
 
@@ -491,10 +491,10 @@ fn only_rgb_8_bit_footage_is_demultiplied() {
     let mut raw = Surface::new(fmt);
     let px = photocraft_raster::from_rgba(&fmt, [0.4, 0.0, 0.0, 0.5]);
     raw.fill_rect(Rect::new(0, 0, 2, 1), &px);
-    assert!(interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]).same_pixels(&raw), "{fmt:?}");
+    assert!(interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3], &Tone::default()).same_pixels(&raw), "{fmt:?}");
     let mut raw = Surface::new(photocraft_color::PixelFormat::RGBA8);
     raw.fill_rect(Rect::new(0, 0, 2, 1), &[0.4, 0.0, 0.0, 0.5]);
-    assert!(!interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]).same_pixels(&raw));
+    assert!(!interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3], &Tone::default()).same_pixels(&raw));
 }
 
 /// Premultiplied footage is demultiplied in every depth and mode, and only when asked for.
@@ -510,8 +510,8 @@ fn footage_is_demultiplied_at_every_depth_and_mode() {
         let mut raw = Surface::new(fmt);
         let px = photocraft_raster::from_rgba(&fmt, [0.4, 0.4, 0.4, 0.5]);
         raw.fill_rect(Rect::new(0, 0, 2, 1), &px);
-        assert!(interpret_frame(&raw, VideoAlpha::Straight, [0; 3]).same_pixels(&raw), "{fmt:?}: straight keeps the footage");
-        let shown = interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3]);
+        assert!(interpret_frame(&raw, VideoAlpha::Straight, [0; 3], &Tone::default()).same_pixels(&raw), "{fmt:?}: straight keeps the footage");
+        let shown = interpret_frame(&raw, VideoAlpha::Premultiplied, [0; 3], &Tone::default());
         assert!(!shown.same_pixels(&raw), "{fmt:?}: premultiplied changes the picture");
         // A black matte doubles the premultiplied level at half alpha: 0.4 / 0.5 = 0.8. A 32-bit document holds
         // linear light, so that level is the encoded one.
@@ -551,6 +551,36 @@ fn a_depth_change_keeps_the_premultiplied_picture() {
         assert!((shown(&s) - before).abs() < 1.0 / 255.0, "{command}: the picture stays, got {} against {before}", shown(&s));
         assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"), "{command}: no frame counts as painted");
         assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().alpha, VideoAlpha::Premultiplied);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tagged document's 32-bit frames are demultiplied in the encoding its depth change uses, not the default one, so
+/// widening keeps the picture in the document's own curve: ProPhoto (gamma 1.8) and Gray Gamma 2.2, not sRGB or gamma 1.732.
+#[test]
+fn a_depth_change_keeps_the_premultiplied_picture_of_a_tagged_document() {
+    let dir = tmpdir("tagged-picture");
+    write_half_rgba_png(&format!("{dir}/frame_001.png"), 4, 2, [100, 100, 100, 128]);
+    write_half_rgba_png(&format!("{dir}/frame_002.png"), 4, 2, [100, 100, 100, 128]);
+    for (mode, profile, gamma) in [("rgb", "prophoto-compat", 1.8f32), ("gray", "gray-gamma-2.2", 2.2)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 2, "mode": mode, "profile": profile})).unwrap();
+        let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.clone()})).unwrap()["layer"].as_u64().unwrap());
+        s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#000000"})).unwrap();
+        let shown = |s: &Session| s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(0, 0)[0];
+        let before = shown(&s);
+        assert!(before > 0.5, "{mode}: the demultiplied colour is bright, got {before}");
+        for command in ["image.mode.bits32", "image.mode.bits16"] {
+            s.execute(command, json!({})).unwrap();
+            let now = shown(&s);
+            // 32-bit samples are linear light; the picture is what they encode to through the document's curve.
+            let picture = if command == "image.mode.bits32" { now.powf(1.0 / gamma) } else { now };
+            if command == "image.mode.bits32" {
+                assert!((picture - before).abs() < 2.0 / 255.0, "{mode} {command}: the picture stays, got {picture} against {before}");
+            }
+            assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"), "{mode} {command}: no frame counts as painted");
+            assert!(!s.is_enabled("layer.videoLayers.restoreFrame"), "{mode} {command}: the shown frame does not count as painted");
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
