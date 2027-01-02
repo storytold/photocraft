@@ -2312,7 +2312,10 @@ fn open_as(
     }
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
+    let indexed = IndexedOpening::for_dialog(app, command);
+    let params = grey_exact(params, indexed.as_ref());
     let captured = match (command, layer) {
+        (INDEXED_COLOR, _) => indexed.as_ref().map_or(Value::Null, IndexedOpening::captured),
         (MATCH_COLOR, _) => json!(app.session.active().map(|st| (st.doc.id, st.active_layer))),
         // The Depth Map Source lists this document's alpha channels by index.
         (rows::LENS_BLUR, _) => json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) }),
@@ -2417,6 +2420,7 @@ fn open_as(
     if command == MATCH_COLOR {
         reconcile_match_color(app);
     }
+    IndexedOpening::show(indexed, app, id);
     Ok(id)
 }
 
@@ -2431,6 +2435,86 @@ fn trim_based_on(app: &PhotocraftApp, command: &str, p: Param) -> Param {
 /// Whether the active document's Trim refuses Transparent pixels: a visible Background ([`photocraft_engine::image_cmds::trim_transparent_refused`]).
 fn trim_transparent_refused(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| photocraft_engine::image_cmds::trim_transparent_refused(&st.doc))
+}
+
+const INDEXED_COLOR: &str = "image.mode.indexedColor";
+const EXACT: &str = "exact";
+/// The values the Indexed Color dialog opened on instead of the remembered ones, in its captured state.
+const AUTOMATIC_VALUES: &str = "automaticValues";
+
+/// How the Indexed Color dialog opens on the active image (#29024): on Exact with the image's number of colours when it
+/// has at most 256, else with Exact greyed. An image with transparency was not measured: it opens as remembered, with
+/// Exact greyed only where its opaque pixels alone have more than 256 colours.
+struct IndexedOpening {
+    exact_greyed: bool,
+    /// The values that replace the remembered ones.
+    values: Vec<(&'static str, FieldValue)>,
+}
+
+impl IndexedOpening {
+    /// `None` for another command, and for the editor of a recorded step, which shows the step and not the image.
+    fn for_dialog(app: &PhotocraftApp, command: &str) -> Option<Self> {
+        if command != INDEXED_COLOR || crate::bitmap_dialog::is_opening_recorded_step(app.ctx()) {
+            return None;
+        }
+        Self::of(app)
+    }
+
+    fn of(app: &PhotocraftApp) -> Option<Self> {
+        use photocraft_algo::quantize::Forced;
+        let colors = photocraft_engine::mode_cmds::image_colors(&app.session)?;
+        if !colors.fit_exact() {
+            let on_exact = saved_field(app.ctx(), INDEXED_COLOR, "palette") == Some(FieldValue::Text(EXACT.into()));
+            let values = if on_exact { vec![("palette", "selective".into())] } else { Vec::new() };
+            return Some(Self { exact_greyed: true, values });
+        }
+        let mut values = vec![("palette", EXACT.into()), ("colors", FieldValue::Int(colors.count().max(2) as i64))];
+        let forced = match saved_field(app.ctx(), INDEXED_COLOR, "forced") {
+            Some(FieldValue::Text(forced)) if forced == "none" => Forced::None,
+            Some(FieldValue::Text(forced)) if forced == "primaries" => Forced::Primaries,
+            Some(FieldValue::Text(forced)) if forced == "web" => Forced::Web,
+            _ => Forced::BlackWhite,
+        };
+        // Exact refuses an image whose colours and forced colours are more than 256 together.
+        if !colors.fit_exact_with(forced) {
+            values.push(("forced", "none".into()));
+        }
+        Some(Self { exact_greyed: false, values })
+    }
+
+    /// [`Self::values`] for the dialog's captured state.
+    fn captured(&self) -> Value {
+        json!({ AUTOMATIC_VALUES: self.values.iter().map(|(key, value)| ((*key).to_owned(), json!(value))).collect::<serde_json::Map<_, _>>() })
+    }
+
+    /// Sets the values of `opening` in the open dialog `id`: its opening laid the remembered ones over the given fields.
+    fn show(opening: Option<Self>, app: &mut PhotocraftApp, id: DialogId) {
+        let Some(opening) = opening else { return };
+        let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+        for (key, value) in opening.values {
+            dialog.set_field(key, value);
+        }
+    }
+}
+
+/// The Indexed Color dialog's rows, with Exact greyed where `opening` says so.
+fn grey_exact(params: Vec<Param>, opening: Option<&IndexedOpening>) -> Vec<Param> {
+    if !opening.is_some_and(|opening| opening.exact_greyed) {
+        return params;
+    }
+    let why = tl!("The image has more than 256 colors");
+    params.into_iter().map(|p| if p.key == "palette" { p.disabled_option(EXACT, why) } else { p }).collect()
+}
+
+/// What the Indexed Color dialog remembered for the values it opened on instead: those `result` left as they were set, an
+/// automatic Exact or the palette in place of a greyed one, do not replace it, whatever else was changed.
+fn held_by_automatic_values(ctx: &egui::Context, command: &str, captured: &Value, result: &ParamResult) -> Vec<(String, Option<FieldValue>)> {
+    if command != INDEXED_COLOR {
+        return Vec::new();
+    }
+    let set = captured.get(AUTOMATIC_VALUES).and_then(Value::as_object).into_iter().flatten();
+    let unchanged = set.filter(|(key, value)| result.fields.get(key).is_some_and(|kept| json!(kept) == **value));
+    unchanged.map(|(key, _)| (key.clone(), saved_field(ctx, command, key))).collect()
 }
 
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
@@ -3626,6 +3710,7 @@ pub(super) fn finish(
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
     // So do the settings of the filters of [`SEED_NOT_REMEMBERED`] (#32465, #29822, #31661, #32176, #30880).
     let held_settings = held_settings(app, ctx, &cmd);
+    let held_by_automatic = held_by_automatic_values(ctx, &cmd, captured, result);
     app.session.begin_dialog_run(&cmd);
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     app.session.end_dialog_run();
@@ -3719,6 +3804,7 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
+        restore_fields(ctx, &cmd, held_by_automatic);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);
@@ -3732,9 +3818,7 @@ pub(super) fn finish(
         if let Ok(reply) = &outcome
             && crate::jobs_ui::pending_job(reply).is_some()
         {
-            for (field, before) in held_settings {
-                restore_field(ctx, &cmd, &field, before);
-            }
+            restore_fields(ctx, &cmd, held_settings);
         }
         if cmd == DIFFUSE
             && let Ok(reply) = &outcome
@@ -3808,6 +3892,13 @@ pub(crate) fn batch_output_completed(reply: &Value) -> bool {
 /// Updates just the interactive Output Folder, leaving other form options alone.
 pub(crate) fn restore_batch_output(ctx: &egui::Context, before: Option<FieldValue>) {
     restore_field(ctx, BATCH_COMMAND, "output", before);
+}
+
+/// Puts back what `command`'s dialog remembered for each field of `held`.
+fn restore_fields(ctx: &egui::Context, command: &str, held: Vec<(String, Option<FieldValue>)>) {
+    for (field, before) in held {
+        restore_field(ctx, command, &field, before);
+    }
 }
 
 /// Puts back what `command`'s dialog remembered for `field`, leaving its other values alone.

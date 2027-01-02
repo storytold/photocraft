@@ -169,6 +169,38 @@ fn forced_colors(f: Forced) -> Vec<Rgb8> {
     }
 }
 
+/// The colours of an image's fully opaque pixels, counted part by part up to one more than Exact holds. [`build_palette`]
+/// also counts pixels that are at least half opaque, so an image with transparency can have more.
+#[derive(Default)]
+pub struct ImageColors(std::collections::HashSet<Rgb8>);
+
+impl ImageColors {
+    /// Adds the colours of the opaque pixels of `px` and tells whether Exact can still hold them all.
+    pub fn add(&mut self, px: &[[f32; 4]]) -> bool {
+        let mut last = None;
+        for color in px.iter().filter(|p| p[3] >= 1.0).map(rgb8) {
+            if last.replace(color) != Some(color) && self.0.insert(color) && !self.fit_exact() {
+                break;
+            }
+        }
+        self.fit_exact()
+    }
+
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the image has at most 256 colours.
+    pub fn fit_exact(&self) -> bool {
+        self.count() <= 256
+    }
+
+    /// Whether Exact also has room for the `forced` colours.
+    pub fn fit_exact_with(&self, forced: Forced) -> bool {
+        self.count() + forced_colors(forced).iter().filter(|c| !self.0.contains(*c)).count() <= 256
+    }
+}
+
 /// Lists the forced Primaries or Web entries at the head of a computed palette from white down to black, red changing
 /// slowest and blue fastest, and renumbers `indices` to match. Call it after [`quantize`]: a pixel halfway between two
 /// entries takes the one listed first, so sorting before the match would change pixels. Other palettes keep their order.

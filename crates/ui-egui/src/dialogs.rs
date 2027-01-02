@@ -1489,6 +1489,8 @@ pub(crate) mod image_processor_ui;
 #[cfg(test)]
 mod image_size_resolution_unit_tests;
 #[cfg(test)]
+mod indexed_color_exact_auto_tests;
+#[cfg(test)]
 mod indexed_color_lists_tests;
 #[cfg(test)]
 mod indexed_color_matte_picker_tests;
