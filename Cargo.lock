@@ -7451,6 +7451,7 @@ dependencies = [
  "thiserror 2.0.21",
  "ttf-parser",
  "web-time",
+ "weezl",
  "winapi-util",
  "zune-core",
  "zune-jpegxl",
