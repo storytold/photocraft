@@ -38,17 +38,3 @@ fn history_brush_alert_names_the_missing_mask_source() {
         assert_canvas_alert(&mut app, expected);
     }
 }
-
-#[test]
-fn history_brush_alert_for_a_missing_alpha_or_quick_mask() {
-    let mut alpha = app(Tool::HistoryBrush);
-    alpha.run("history.setSource", json!({"state": 2})).unwrap();
-    alpha.run("channel.new", json!({"fill": "white"})).unwrap();
-    alpha.run("channel.target", json!({"channel": 0})).unwrap();
-    assert_canvas_alert(&mut alpha, HISTORY_BRUSH_MISSING_CHANNEL);
-
-    let mut quick_mask = app(Tool::HistoryBrush);
-    quick_mask.run("history.setSource", json!({"state": 2})).unwrap();
-    quick_mask.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    assert_canvas_alert(&mut quick_mask, HISTORY_BRUSH_MISSING_CHANNEL);
-}

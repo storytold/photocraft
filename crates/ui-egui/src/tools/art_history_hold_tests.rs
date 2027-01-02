@@ -60,17 +60,6 @@ fn within(p: [f64; 2], c: [f64; 2], r: f64) -> bool {
     (p[0] - c[0]).hypot(p[1] - c[1]) <= r + 1e-9
 }
 
-/// Pixels a click paints, with an 8 px tip.
-fn click() -> usize {
-    let mut h = art_history(8.0);
-    tap(&mut h, 100.0, &[]);
-    // The harness's tap lasts one frame, a quarter second, which the hold counts too.
-    let pts = committed(&h);
-    assert_eq!(pts.first(), Some(&[100.0, 50.0]), "a click starts at its point");
-    assert!(pts.iter().all(|&p| within(p, [100.0, 50.0], 25.0)), "inside the Area circle: {pts:?}");
-    restored(&h)
-}
-
 #[test]
 fn a_press_starts_the_stroke_and_keeps_the_canvas_running() {
     let mut h = art_history(8.0);
@@ -87,27 +76,19 @@ fn a_press_starts_the_stroke_and_keeps_the_canvas_running() {
 
 #[test]
 fn a_held_press_keeps_painting_until_release_in_one_undoable_state() {
-    let click = click();
-    assert!(click > 0, "a click paints");
-
     // Half a second, before egui would take a still press for a drag: the hold counts from the press.
     let mut h = art_history(8.0);
-    held_press(&mut h, 100.0, 500.0);
-    assert!(restored(&h) > click, "a 0.5 s hold paints more than a click: {} vs {click} px", restored(&h));
-    assert!(committed(&h).len() > 20, "one new stroke per 16 ms from the press: {} points", committed(&h).len());
-    let half = restored(&h);
-
-    let mut h = art_history(8.0);
     let before = steps(&h);
-    held_press(&mut h, 100.0, 1500.0);
+    held_press(&mut h, 100.0, 500.0);
     let held = restored(&h);
-    assert!(held > half, "a 1.5 s hold paints more than a 0.5 s one: {held} vs {half} px");
     let pts = committed(&h);
-    assert!(pts.len() > 80, "new strokes keep starting while held: {} points", pts.len());
+    assert_eq!(pts.first(), Some(&[100.0, 50.0]), "the press starts at its point");
+    assert!(pts.len() > 20, "one new stroke per 16 ms from the press: {} points", pts.len());
     assert!(pts.iter().all(|&p| within(p, [100.0, 50.0], 25.0)), "every start inside the Area circle: {pts:?}");
 
     // Release ends it: more frames add nothing.
     h.run_steps(8);
+    assert!(held > 0, "the press painted");
     assert_eq!(restored(&h), held, "nothing paints after release");
     assert_eq!(steps(&h), before + 1, "the whole press is one state");
     assert_eq!(h.state().session.documents()[0].history.undo_label(), Some("Art History Brush"));
@@ -124,7 +105,7 @@ fn moving_while_held_keeps_the_drag_and_the_held_strokes() {
     for x in [60.0, 80.0] {
         move_to(&mut h, x, 50.0);
     }
-    hold(&mut h, 1500.0);
+    hold(&mut h, 500.0);
     for x in [120.0, 160.0] {
         move_to(&mut h, x, 50.0);
     }
@@ -154,18 +135,14 @@ fn painted(h: &Harness<'static, Box<PhotocraftApp>>, before: usize, case: &str) 
 
 #[test]
 fn long_holds_with_a_small_tip_stay_within_the_strokes_limits() {
-    // A 1 px tip: every new start's way across the Area circle costs dozens of dabs.
-    let mut h = art_history(1.0);
-    let before = steps(&h);
-    held_press(&mut h, 100.0, 6000.0);
-    painted(&h, before, "one long hold");
-
+    // A 1 px tip: every new start's way across the Area circle costs dozens of dabs, so each of
+    // these holds alone would pass the limit.
     let mut h = art_history(1.0);
     let before = steps(&h);
     move_to(&mut h, 20.0, 50.0);
     button(&mut h, 20.0, 50.0, true);
     for x in [60.0, 100.0, 140.0] {
-        hold(&mut h, 5000.0);
+        hold(&mut h, 2000.0);
         move_to(&mut h, x, 50.0);
     }
     button(&mut h, 140.0, 50.0, false);

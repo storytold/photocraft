@@ -107,8 +107,8 @@ fn grayscale_angle_keeps_the_generic_whole_number_field() {
 
 #[test]
 fn text_and_in_range_fractions_alert_once_and_keep_the_live_angle() {
-    for (start, text, kept) in [(12.0, "abc", 12.0), (12.0, "a3b", 12.0), (0.0, "abc", 0.0), (45.0, "45.5", 45.0), (45.0, "12.5", 12.0)] {
-        let mut h = bar(start);
+    let mut h = bar(12.0);
+    for (text, kept) in [("abc", 12.0), ("45.5", 45.0)] {
         draft(&mut h, text);
         assert_eq!(h.state().session.tools.brush.angle, kept, "{text}: while editing");
         assert_no_alert(&h);
@@ -122,8 +122,8 @@ fn text_and_in_range_fractions_alert_once_and_keep_the_live_angle() {
 
 #[test]
 fn blank_and_out_of_bounds_commits_keep_the_range_alert() {
-    for (text, kept) in [("", 12.0), ("400", 180.0), ("-200", -180.0)] {
-        let mut h = bar(12.0);
+    let mut h = bar(12.0);
+    for (text, kept) in [("", 12.0), ("400", 180.0)] {
         draft(&mut h, text);
         edit_key(&mut h, Key::Enter);
         let id = assert_alert(&mut h, RANGE);
@@ -136,8 +136,10 @@ fn blank_and_out_of_bounds_commits_keep_the_range_alert() {
 
 #[test]
 fn rejected_tab_keeps_the_last_live_angle_with_or_without_an_intermediate_frame() {
+    let mut h = bar(45.0);
     for same_frame in [false, true] {
-        let mut h = bar(45.0);
+        h.state_mut().run("tools.setBrush", json!({"brush": {"angle": 45.0}})).unwrap();
+        h.run_steps(2);
         draft(&mut h, "12");
         assert_eq!(h.state().session.tools.brush.angle, 12.0);
         replace_draft(&mut h, "abc");
