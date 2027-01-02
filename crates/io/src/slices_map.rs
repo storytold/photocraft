@@ -104,13 +104,12 @@ pub fn export_resource(doc: &Document, layer_ids: &HashMap<LayerId, u32>) -> (Op
             r
         })
         .collect();
-    let taken: Vec<Rect> = doc.slices.list.iter().map(|s| s.rect).collect();
     let mut used: std::collections::HashSet<u32> = doc.slices.list.iter().map(|s| s.id).collect();
     // Keep the usual above-max numbering when possible; if stored ids include u32::MAX, use the
     // first available id instead of wrapping or colliding with a reserved one.
     let mut next_id = doc.slices.next_id().or(Some(1));
     let mut omitted_auto_slices = false;
-    for r in slices::auto_slices(doc.bounds(), &taken) {
+    for r in slices::auto_slices_for(doc.bounds(), &doc.slices.list) {
         let Some(mut id) = next_id else {
             omitted_auto_slices = true;
             break;
@@ -197,5 +196,19 @@ mod tests {
         assert!(ids.contains(&u32::MAX));
         assert!(ids.contains(&1));
         assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len());
+    }
+
+    #[test]
+    fn exported_auto_slices_match_resolve_layout() {
+        let mut d = Document::new("layout.psd", Size::new(67, 49), ColorMode::Rgb, SampleType::U8);
+        d.slices.list.push(Slice { id: 1, rect: Rect::new(11, 12, 26, 23), ..Default::default() });
+        let (resource, warning) = export_resource(&d, &HashMap::new());
+        assert!(warning.is_none());
+        let decoded = SlicesResource::from_bytes(&resource.flatten().unwrap()).unwrap();
+        let mut exported: Vec<Rect> = decoded.slices.iter().filter(|s| s.origin == 0).map(|s| Rect::new(s.rect[0], s.rect[1], s.rect[2], s.rect[3])).collect();
+        exported.sort_by_key(|r| (r.y0, r.x0, r.y1, r.x1));
+        let mut resolved: Vec<Rect> = slices::resolve(&d).into_iter().filter(|s| s.origin == SliceOrigin::Auto).map(|s| s.rect).collect();
+        resolved.sort_by_key(|r| (r.y0, r.x0, r.y1, r.x1));
+        assert_eq!(exported, resolved);
     }
 }
