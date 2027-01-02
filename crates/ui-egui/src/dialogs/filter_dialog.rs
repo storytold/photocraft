@@ -2411,9 +2411,7 @@ fn open_as(
     if command == MATCH_COLOR {
         reconcile_match_color(app);
     }
-    if let Some(opening) = indexed {
-        opening.show(app, id);
-    }
+    IndexedOpening::show(indexed, app, id);
     Ok(id)
 }
 
@@ -2484,10 +2482,11 @@ impl IndexedOpening {
         }
     }
 
-    /// Sets the values in the open dialog `id`: its opening laid the remembered ones over the given fields.
-    fn show(self, app: &mut PhotocraftApp, id: DialogId) {
+    /// Sets the values of `opening` in the open dialog `id`: its opening laid the remembered ones over the given fields.
+    fn show(opening: Option<Self>, app: &mut PhotocraftApp, id: DialogId) {
+        let Some(opening) = opening else { return };
         let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
-        for (key, value) in self.values {
+        for (key, value) in opening.values {
             dialog.set_field(key, value);
         }
     }
