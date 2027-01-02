@@ -157,7 +157,7 @@ only 62×62 samples and executes all three commands without full-canvas mask all
 The optional CI benchmark also runs:
 
 ```sh
-cargo test --release -p photocraft-engine --lib sparse_modify_release_comparison -- --ignored --nocapture
+cargo test --release -p photocraft-engine-core --lib sparse_modify_release_comparison -- --ignored --nocapture
 ```
 
 This isolates command-window savings: both paths use the optimized algorithm kernels,

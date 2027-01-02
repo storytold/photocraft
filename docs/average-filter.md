@@ -43,7 +43,7 @@ CMYK and Lab measurements are 8-bit, without transparency or a selection.
 Run the focused regressions with:
 
 ```sh
-cargo test -p photocraft-engine --lib average_preserves
+cargo test -p photocraft-engine-core --lib average_preserves
 ```
 
 ## Smart filters
