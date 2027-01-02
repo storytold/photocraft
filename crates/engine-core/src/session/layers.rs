@@ -114,6 +114,7 @@ impl Session {
             }
             let before = std::mem::replace(st.doc_mut(), doc);
             st.revision += 1;
+            st.quiet_revision += 1;
             st.record_unknown_damage();
             if clean {
                 st.saved_revision = st.revision;
