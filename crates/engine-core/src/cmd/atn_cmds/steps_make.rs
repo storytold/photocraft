@@ -628,12 +628,12 @@ fn type_shape_descriptor() -> Descriptor {
     desc("null").with("null", class_ref("contentLayer")).with("Usng", target_ref("textLayer"))
 }
 
-/// Make events another module maps: a type path, an artboard, a layer style or a frame,
+/// Make events another module maps: a work path, an artboard, a layer style or a frame,
 /// tried in that order.
 fn delegated_make_from(d: &Descriptor) -> Option<Mapped> {
     let class = get_ref(d, "null").and_then(ref_class);
     match class.as_deref() {
-        Some("Path") => return Some(super::steps_type_path::from(d)),
+        Some("Path") => return Some(super::steps_work_path::from(d).unwrap_or_else(|| super::steps_type_path::from(d))),
         // Layer › New › Artboard and Artboard from Layers (#10723).
         Some("artboardSection") => return Some(super::steps_artboard_section::from(d)),
         _ => {}
@@ -661,6 +661,9 @@ pub(super) fn make_from(d: &Descriptor) -> Mapped {
         return mapped;
     }
     if let Some(mapped) = mask_from_descriptor(d) {
+        return mapped;
+    }
+    if let Some(mapped) = super::steps_channels::spot_make_from(d) {
         return mapped;
     }
     if let Some(mapped) = new_document_from_descriptor(d) {
@@ -826,6 +829,9 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
     if id == "image.calculations" {
         return super::steps_calculations::to_descriptor(p);
     }
+    if id == super::steps_work_path::COMMAND {
+        return super::steps_work_path::to(p);
+    }
     if id == super::steps_type_path::COMMAND {
         return super::steps_type_path::to(p);
     }
@@ -890,6 +896,10 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             d
         }
         "layer.newFillLayer.solidColor" => {
+            // The descriptor cannot store the layer properties. An explicit false also affects placement.
+            if ["name", "labelColor", "mode", "opacity", "clipped"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null())) {
+                return None;
+            }
             let mut t = desc("solidColorLayer");
             // The descriptor's colour is opaque RGB: a colour with alpha, or one it can't parse,
             // would replay as the default black (#7507).
@@ -977,6 +987,7 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             n = n.with("Fl  ", enm("Fl  ", fill)).with("Dpth", long(jnum(p, "depth").unwrap_or(8.0)));
             desc("null").with("Nw  ", D::Descriptor(n))
         }
+        "channel.newSpot" => return super::steps_channels::spot_make_to(p),
         _ => return adjustment_layer_to(id, p),
     })
 }
@@ -1298,7 +1309,7 @@ fn is_fsel(r: &[ReferenceItem]) -> bool {
 
 /// A channel or channel name text that saves back unchanged: valid UTF-16 with at most the one
 /// terminating NUL, and none inside. A name read lossily could stand for a different channel.
-fn strict_name(t: &UnicodeString) -> Option<String> {
+pub(super) fn strict_name(t: &UnicodeString) -> Option<String> {
     let content = t.0.strip_suffix(&[0]).unwrap_or(&t.0);
     if content.contains(&0) {
         return None;
@@ -1447,13 +1458,21 @@ pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descript
     })
 }
 
+fn channel_set_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
+    match target(r) {
+        Target::Property(p) if p == "fsel" => selection_from(d),
+        Target::Ordinal(o) if o == "Trgt" => super::steps_channels::spot_set_from(d, r),
+        Target::Name(_) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
+        _ => Mapped::Unsupported { harmless: false },
+    }
+}
+
 pub(super) fn set_from(d: &Descriptor) -> Mapped {
     let Some(r) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
     let unsupported = Mapped::Unsupported { harmless: false };
     match (ref_class(r).as_deref(), target(r)) {
         (Some("Path"), Target::Property(p)) if p == "WrPt" => super::steps_path::from(d),
-        (Some("Chnl"), Target::Property(p)) if p == "fsel" => selection_from(d),
-        (Some("Chnl"), Target::Name(_)) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
+        (Some("Chnl"), _) => channel_set_from(d, r),
         // Quick Mask mode on (`set` of the document's quick-mask property); `clearEvent` turns it off.
         (Some("Prpr"), Target::Property(p)) if p == "QucM" => step("select.editInQuickMaskMode", json!({"on": true})),
         // Image › Analysis › Set Measurement Scale › Custom (#10723).
@@ -1565,6 +1584,7 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
     let sel = |t: D| desc("null").with("null", fsel.clone()).with("T   ", t);
     Some(match id {
         "path.set" => return super::steps_path::to(p),
+        "channel.options" => return super::steps_channels::spot_set_to(p),
         super::steps_measurement::SET_SCALE => return super::steps_measurement::to(p),
         super::steps_layer_style::REPLACE => return super::steps_layer_style::effects_set_to(p),
         "select.all" => sel(enm("Ordn", "Al  ")),
