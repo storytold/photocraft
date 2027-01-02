@@ -146,6 +146,13 @@ impl Headless {
         drained
     }
 
+    /// Queue `diagnostics` again, ahead of what is pending, for the next
+    /// [`Headless::drain_diagnostics`].
+    pub(crate) fn requeue_diagnostics(&mut self, mut diagnostics: Vec<String>) {
+        diagnostics.append(&mut self.pending_diagnostics);
+        self.pending_diagnostics = diagnostics;
+    }
+
     #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     /// Enable the native GPU renderer backend with lazy device initialization.
     pub fn enable_gpu(&mut self) {

@@ -248,6 +248,10 @@ fn a_panicking_renderer_diagnostic_drain_still_writes_the_reply() {
     // The session keeps serving afterwards.
     let r = respond(&h, r#"{"id":8,"method":"doc.new","params":{"width":8,"height":8}}"#);
     assert_eq!(r["ok"], true, "{r}");
+    // Nor a batch its step results: it drains what a failed step left before the next step runs.
+    let r = respond(&h, r#"{"id":9,"method":"batch","params":{"stopOnError":false,"steps":[{"command":"no.such.command"},{"method":"session.list"}]}}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["result"]["results"].as_array().map(Vec::len), Some(2), "{r}");
 }
 
 #[test]

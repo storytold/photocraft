@@ -282,3 +282,89 @@ fn scaled_preview_fallback_warning_is_drained_and_the_rpc_reply_carries_it() {
     let reply = plain.handle("doc.render", serde_json::json!({"maxSide": 16})).expect("doc.render");
     assert!(reply.get("warnings").is_none(), "{reply}");
 }
+
+#[test]
+fn a_batch_render_step_does_not_report_the_warnings_a_failed_step_left() {
+    let dir = std::env::temp_dir().join(format!("photocraft-batch-warnings-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("root");
+    fs::create_dir_all(&root).unwrap();
+
+    let workspace = AuthorizedWorkspace::new(Some(&root), Some(&root)).expect("authorized workspace");
+    let mut h = Headless::with_workspace(workspace);
+    let mut doc = Document::with_background("test", Size::new(32, 24), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut top = doc.layers[0].clone();
+    top.name = "top".into();
+    doc.layers.push(top);
+    h.session.open_document(doc, None);
+
+    // Outside the authorized root: the export succeeds, then its write is refused, and the
+    // export's warnings are kept for the caller.
+    let outside = dir.join("outside.png");
+    let steps = serde_json::json!([
+        {"method": "doc.save", "params": {"path": outside.to_str().unwrap()}},
+        {"method": "doc.render", "params": {"maxSide": 0}},
+    ]);
+    let reply = h.handle("batch", serde_json::json!({"steps": steps, "stopOnError": false})).expect("batch");
+    assert_eq!(reply["results"][0]["ok"], false, "a write outside the workspace must fail: {reply}");
+    let render = &reply["results"][1];
+    assert_eq!(render["ok"], true, "{render}");
+    assert!(render["result"].get("warnings").is_none(), "the preview has no warning of its own: {}", render["result"]["warnings"]);
+
+    // They are still the caller's to report with the batch, once.
+    let diagnostics = h.drain_diagnostics();
+    assert!(diagnostics.iter().any(|d| d.contains("flattened")), "the refused save's warnings must stay for the caller: {diagnostics:?}");
+    assert!(h.drain_diagnostics().is_empty(), "the warnings must drain exactly once");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Renders on the CPU and panics when a document is closed, as a broken renderer might.
+struct PanickingForgetRenderer;
+
+impl BandRenderer for PanickingForgetRenderer {
+    fn render_bands(
+        &mut self,
+        doc: &Document,
+        rect: Rect,
+        band_rows: i32,
+        ctl: &photocraft_raster::Interrupt<'_>,
+        sink: &mut dyn FnMut(RenderBand) -> Result<(), IoError>,
+    ) -> Result<(), RenderError> {
+        let mut cpu = CpuRenderer;
+        cpu.render_bands(doc, rect, band_rows, ctl, sink)
+    }
+
+    fn forget_document(&mut self, _doc: DocId) {
+        panic!("forgetting a document blew up");
+    }
+}
+
+#[test]
+fn a_panicking_batch_step_keeps_the_warnings_a_failed_step_left() {
+    let dir = std::env::temp_dir().join(format!("photocraft-batch-panic-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("root");
+    fs::create_dir_all(&root).unwrap();
+
+    let workspace = AuthorizedWorkspace::new(Some(&root), Some(&root)).expect("authorized workspace");
+    let mut h = Headless::with_workspace(workspace);
+    let mut doc = Document::with_background("test", Size::new(32, 24), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut top = doc.layers[0].clone();
+    top.name = "top".into();
+    doc.layers.push(top);
+    h.session.open_document(doc, None);
+    h.set_renderer(Some(Box::new(PanickingForgetRenderer)));
+
+    // The save is refused after its export, then closing the document panics in the renderer.
+    let outside = dir.join("outside.png");
+    let steps = serde_json::json!([
+        {"method": "doc.save", "params": {"path": outside.to_str().unwrap()}},
+        {"method": "doc.close", "params": {}},
+    ]);
+    let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.handle("batch", serde_json::json!({"steps": steps, "stopOnError": false}))));
+    assert!(batch.is_err(), "the close must panic through the batch");
+    // The caller's guard still finds the refused save's warnings to report with the error.
+    let diagnostics = h.drain_diagnostics();
+    assert!(diagnostics.iter().any(|d| d.contains("flattened")), "the refused save's warnings went with the panic: {diagnostics:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
