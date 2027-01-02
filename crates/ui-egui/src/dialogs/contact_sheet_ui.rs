@@ -104,17 +104,27 @@ fn build_for(saved: &Value, open: &[sources::OpenDocument]) -> Vec<Param> {
 
 /// The `ParamFamily::check` of the dialog: OK without a folder shows [`NO_FOLDER_ALERT`] over the dialog, which stays
 /// open with its values. A folder that holds no images or is gone still reaches the command and gets its error. With
-/// Use: Files an empty list is asked for the same way ([`sources::NO_FILES_ALERT`]); Use: Open Documents needs nothing.
+/// Use: Files an empty list is asked for the same way ([`sources::NO_FILES_ALERT`]), and so is a listed document that
+/// was closed since it was added; Use: Open Documents needs a document still open.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    let message = match result.fields.text(sources::USE) {
-        Some("openDocuments") => return Ok(()),
-        Some("files") if !sources::listed(&result.fields).is_empty() => return Ok(()),
-        Some("files") => tl!(sources::NO_FILES_ALERT),
+    let message: String = match result.fields.text(sources::USE) {
+        Some("openDocuments") if !app.session.documents().is_empty() => return Ok(()),
+        Some("openDocuments") => tl!("Open a document first").to_owned(),
+        Some("files") => {
+            let list = sources::listed(&result.fields);
+            if list.is_empty() {
+                tl!(sources::NO_FILES_ALERT).to_owned()
+            } else if let Some(name) = sources::closed(app, &list).first() {
+                crate::i18n::fmt(tl!("“{name}” is closed. Remove it from the list."), &[("name", name)])
+            } else {
+                return Ok(());
+            }
+        }
         _ if result.fields.text("input").is_some_and(|dir| !dir.is_empty()) => return Ok(()),
-        _ => tl!(NO_FOLDER_ALERT),
+        _ => tl!(NO_FOLDER_ALERT).to_owned(),
     };
     // Repeated confirms (automation) keep one alert.
-    crate::dialogs::alerts::alert(app, message);
+    crate::dialogs::alerts::alert(app, message.clone());
     Err(Label::from(message))
 }
 

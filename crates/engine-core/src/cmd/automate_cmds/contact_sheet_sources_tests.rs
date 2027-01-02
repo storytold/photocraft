@@ -87,6 +87,17 @@ fn an_open_document_is_captioned_by_its_name() {
     assert_eq!(captions, ["Untitled-7"]);
 }
 
+/// The thumbnail layer of an open document is named as the document is, also when the name has a dot.
+#[test]
+fn an_open_documents_layer_keeps_its_whole_name() {
+    let mut s = crate::session();
+    open(&mut s, "photo v1.2", "#808080");
+    let r = s.execute(CMD, params(json!({"useOpenDocuments": true, "caption": false, "flatten": false}))).unwrap();
+    assert_eq!(r["images"].as_u64(), Some(1), "{r}");
+    let names: Vec<&str> = s.documents()[1].doc.layers.iter().map(|l| l.name.as_str()).collect();
+    assert!(names.contains(&"photo v1.2"), "{names:?}");
+}
+
 #[test]
 fn files_and_document_references_mix_in_one_list() {
     let dir = tmp("sources-mix");
@@ -112,6 +123,54 @@ fn files_and_document_references_mix_in_one_list() {
     assert_eq!(r["images"].as_u64(), Some(n as u64 + 1), "{r}");
     assert_eq!(rgb(&s, n, 50, 50), [255, 0, 0], "the open documents come first");
     assert_eq!(rgb(&s, n, n * 100 + 50, 50), [20, 20, 20], "then the file");
+}
+
+/// A reduced open document looks like its reduced composite: a white document under two black layers whose masks
+/// cover complementary stripes is solid black, and stays so. Resampling the two masks apart would leave each
+/// half covered and show the white through.
+#[test]
+fn an_open_document_is_reduced_as_its_composite() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 200, "background": "#ffffff", "name": "stripes"})).unwrap();
+    for parity in [0, 1] {
+        s.edit("Striped Layer", |doc, active| {
+            let mut surf = photocraft_doc::Surface::new(doc.pixel_format());
+            surf.fill_rect(doc.bounds(), &[0.0, 0.0, 0.0, 1.0]);
+            let mut layer = Layer::new("black", LayerContent::Raster(surf));
+            let mut mask = photocraft_doc::LayerMask::hide_all();
+            mask.surface = photocraft_doc::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            for x in (parity..200).step_by(2) {
+                mask.surface.fill_rect(photocraft_geom::Rect::new(x, 0, x + 1, 200), &[1.0]);
+            }
+            layer.mask = Some(mask);
+            *active = Some(layer.id);
+            doc.layers.push(layer);
+            Ok(())
+        })
+        .unwrap();
+    }
+    assert_eq!(rgb(&s, 0, 100, 100), [0, 0, 0], "the source's composite is black");
+    let r = s.execute(CMD, params(json!({"useOpenDocuments": true}))).unwrap();
+    assert_eq!(r["images"].as_u64(), Some(1), "{r}");
+    let px = rgb(&s, 1, 50, 50);
+    assert!(px.iter().all(|v| *v <= 2), "the thumbnail is black, not grey: {px:?}");
+}
+
+/// With Group Images by Folder each folder starts a sheet: the open documents are not mixed into the first folder's.
+#[test]
+fn with_group_by_folder_the_open_documents_start_their_own_sheet() {
+    let dir = tmp("sources-group");
+    images(&dir, 1, 40, 40);
+    std::fs::create_dir_all(format!("{dir}/sub")).unwrap();
+    images(&format!("{dir}/sub"), 1, 40, 40);
+    let mut s = crate::session();
+    open(&mut s, "red", "#ff0000");
+    let r = s.execute(CMD, params(json!({"input": dir, "groupByFolder": true, "useOpenDocuments": true}))).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert_eq!((r["pages"].as_u64(), r["images"].as_u64()), (Some(3), Some(3)), "the documents, the folder and its subfolder: {r}");
+    assert_eq!(rgb(&s, 1, 50, 50), [255, 0, 0], "the first sheet holds the open document");
+    assert_eq!(rgb(&s, 1, 150, 50), [255, 255, 255], "and none of the folder's images");
+    assert_eq!(rgb(&s, 2, 50, 50), [20, 20, 20], "the next sheet is the top folder's image");
 }
 
 #[test]

@@ -152,6 +152,13 @@ pub(crate) fn count_row(open: usize) -> Param {
     .full_width()
 }
 
+/// The listed documents that are no longer open, by the name their row shows.
+pub(crate) fn closed(app: &PhotocraftApp, list: &[Source]) -> Vec<String> {
+    let open = open_documents(app);
+    let gone = |source: &&Source| matches!(source, Source::Document { id, .. } if !open.iter().any(|(open_id, _)| open_id == id));
+    list.iter().filter(gone).map(|source| source.shown(&open)).collect()
+}
+
 /// The listed sources, in list order.
 pub(crate) fn listed(fields: &DialogFields) -> Vec<Source> {
     fields.list(FILES).map(|list| list.iter().filter_map(Source::of_field).collect()).unwrap_or_default()

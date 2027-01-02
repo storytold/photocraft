@@ -316,6 +316,28 @@ fn ok_with_files_and_an_empty_list_asks_for_files() {
     });
 }
 
+/// A document closed after it was listed (or after Open Documents was chosen) is asked about at OK, where the dialog
+/// still stands, and not found missing by the command once the dialog is gone.
+#[test]
+fn ok_after_a_listed_document_was_closed_keeps_the_dialog_open() {
+    en(|| {
+        let (mut h, id, _) = files_dialog(2, []);
+        press(&mut h, "Add Open Files");
+        h.state_mut().run("file.close", json!({"save": false})).unwrap();
+        assert!(ok(&mut h, id).is_err(), "OK is held");
+        assert_eq!(alerts(&h), ["“Draft 2” is closed. Remove it from the list."]);
+        assert!(is_open(&h, id), "the dialog stays");
+        assert_eq!(h.state().session.documents().len(), 1, "no sheet was made");
+
+        // Open Documents with every document closed.
+        set(&mut h, id, USE, json!("openDocuments"));
+        h.state_mut().run("file.close", json!({"save": false})).unwrap();
+        assert!(ok(&mut h, id).is_err(), "OK is held");
+        assert!(alerts(&h).contains(&"Open a document first".to_owned()), "{:?}", alerts(&h));
+        assert!(is_open(&h, id) && h.state().session.documents().is_empty());
+    });
+}
+
 /// Use: Folder sends what the dialog sent before the Use list: the folder and its two flags, and none of the new keys.
 #[test]
 fn folder_mode_sends_the_folder_as_before() {

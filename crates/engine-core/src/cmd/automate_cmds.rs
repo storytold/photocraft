@@ -1197,12 +1197,14 @@ fn contact_sheet_sources(s: &Session, p: &Value, cmd: &str) -> Result<Vec<Vec<Sh
         _ => return Err(bad(cmd, "missing \"input\" (a folder or an array of files and open documents), or \"useOpenDocuments\": true")),
     };
     if open {
-        let documents = s.documents().iter().map(|d| SheetSource::open(&d.doc));
-        match groups.first_mut() {
-            Some(first) => {
-                first.splice(0..0, documents);
-            }
-            None => groups.push(documents.collect()),
+        let documents: Vec<SheetSource> = s.documents().iter().map(|d| SheetSource::open(&d.doc)).collect();
+        if groups.len() > 1 {
+            // One group per folder, each with its own sheet: the documents are a group of their own, before the folders.
+            groups.insert(0, documents);
+        } else if let Some(first) = groups.first_mut() {
+            first.splice(0..0, documents);
+        } else {
+            groups.push(documents);
         }
     }
     Ok(groups)
@@ -1262,11 +1264,22 @@ impl SheetSource {
         matches!(self, SheetSource::File(_))
     }
 
-    /// The image: the file read and imported, or the copy of the open document.
+    /// The image: the file read and imported, or the open document as one layer holding what it shows. Image Size
+    /// resamples layers and masks apart, so a reduced layered document would not look like its reduced composite where
+    /// masks meet; the alpha of the composite is kept (#13686).
     fn read(&self) -> Result<photocraft_doc::Document> {
         match self {
             SheetSource::File(path) => read_file(path).and_then(|bytes| import(&file_name(path), &bytes)),
-            SheetSource::Open { doc, .. } => Ok((**doc).clone()),
+            SheetSource::Open { doc, .. } => {
+                let mut flat = (**doc).clone();
+                let fmt = flat.pixel_format();
+                crate::allocation::check_layer(flat.bounds(), fmt.bytes_per_pixel() as u64, "Contact Sheet II")?;
+                let mut layer = Layer::raster("Flattened", fmt);
+                *crate::pixels_mut(&mut layer)? = photocraft_compose::flatten_to_surface(&flat, fmt, None);
+                crate::cmd::slice_cmds::keep_layer_slices(&mut flat);
+                flat.layers = vec![layer].into();
+                Ok(flat)
+            }
         }
     }
 }
@@ -1416,7 +1429,8 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
             let x0 = f64::from(c) * cell_w + ix;
             let y0 = f64::from(r) * cell_h + iy;
-            let label = stem(&source.caption());
+            // A file's layer is named after the file without its extension; a document's name is no file name.
+            let label = if source.is_file() { stem(&source.caption()) } else { source.caption() };
             let caption_layout = if caption {
                 let baseline = y0 + box_h + caption_px * 0.72;
                 let filename = source.caption();
@@ -1611,7 +1625,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[path|{"document":index}|{"documentId":id}…]? (an array is one list in its order: files by path and open documents by tab position from 0 or by id, unsaved ones too),"useOpenDocuments":bool=false (every open document as it is now, in tab order, before input's entries; input may then be left out),"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption; an open document's name),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images, captionWarnings?: [{file, reason: "captionDoesNotFitRow"}]}"##,
+            r##"{"input":folder|[path|{"document":index}|{"documentId":id}…]? (an array is one list in its order: files by path and open documents by tab position from 0 or by id, unsaved ones too),"useOpenDocuments":bool=false (every open document as it is now, in tab order, before input's entries; input may then be left out),"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption; an open document's name),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet, and the open documents of useOpenDocuments start the first one)} → {documents, pages, images, captionWarnings?: [{file, reason: "captionDoesNotFitRow"}]}"##,
             native,
             contact_sheet
         ),
