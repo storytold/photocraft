@@ -891,6 +891,10 @@ pub struct Tools {
     pub show_tooltips: bool,
     /// Move tool with Auto-Select: outline the layer a click would pick under the pointer.
     pub show_highlight_on_rollover: bool,
+    /// A double-click closes the outline of the Polygonal Lasso, of the Lasso's straight segments and of the Magnetic
+    /// Lasso, and so does a click on the point placed last (#36331). Off: those clicks add points, however fast and
+    /// close together, and the outline closes on Enter or a click on its first point.
+    pub double_click_closes_lasso_outlines: bool,
     /// Whether the user has answered the first-use question for pixel masks.
     #[serde(default)]
     pub layer_mask_double_click_answered: bool,
@@ -928,6 +932,7 @@ impl Default for Tools {
             show_reference_point: false,
             show_tool_groups_on_hover_in_toolbar: true,
             show_highlight_on_rollover: true,
+            double_click_closes_lasso_outlines: true,
             overscroll: true,
             double_click_layer_mask_launches_select_and_mask: true,
             layer_mask_double_click_answered: false,

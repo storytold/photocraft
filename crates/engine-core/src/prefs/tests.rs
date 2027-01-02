@@ -1206,6 +1206,22 @@ fn shift_key_tool_switch_is_on_by_default_and_a_stored_false_is_kept() {
     assert!(!stored.use_shift_key_for_tool_switch);
 }
 
+/// #36331: a settings file written before "Double-click closes lasso outlines" existed loads with it on, which is how the
+/// lassos behaved then; a saved off comes back off.
+#[test]
+fn old_settings_files_keep_the_double_click_that_closes_lasso_outlines() {
+    for old in [json!({"tools": {"showTooltips": false}}), json!({"version": 1, "tools": {"showTooltips": false}})] {
+        let mut s = crate::session();
+        s.load_prefs_json(&old.to_string()).unwrap();
+        assert!(s.prefs().tools.double_click_closes_lasso_outlines, "{old}");
+    }
+    let mut s = crate::session();
+    s.edit_prefs(|p| p.tools.double_click_closes_lasso_outlines = false);
+    let mut restored = crate::session();
+    restored.load_prefs_json(&s.prefs_to_json()).unwrap();
+    assert!(!restored.prefs().tools.double_click_closes_lasso_outlines);
+}
+
 /// #5647: a settings file from before version 2 stored the switch off only because that was the
 /// old default, so it loads with the new default (on); one saved since keeps an explicit off.
 #[test]

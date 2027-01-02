@@ -91,7 +91,7 @@ fn the_options_box_holds_the_reference_rows_in_two_columns_and_the_other_rows_fo
     let more = h.get_by_role_and_label(Role::Group, "More Options");
     assert!(more.rect().top() >= values.bottom(), "PhotoCraft's own rows come after the reference rows");
     let own: Vec<String> = boxes_in(&more).into_iter().map(|(name, _)| name).collect();
-    for name in ["Show highlight on rollover", "Use tablet pressure", "Bundle Arrow-Key Nudges"] {
+    for name in ["Show highlight on rollover", "Double-click closes lasso outlines", "Use tablet pressure", "Bundle Arrow-Key Nudges"] {
         assert!(own.contains(&name.to_string()), "{name} is in PhotoCraft's group: {own:?}");
     }
 }
