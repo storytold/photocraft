@@ -231,14 +231,29 @@ impl DeviceHealth {
         self.0.device_lost.load(Ordering::Acquire)
     }
 
-    /// Non-blocking poll that runs even after a fault was recorded, so a device that is lost
+    /// Non-blocking check that runs even after a fault was recorded, so a device that is lost
     /// later (a driver reset while the app sat idle or the PC slept) is noticed before the next
     /// frame is drawn with it. Skipped once [`device_lost`](Self::device_lost).
+    ///
+    /// On DirectX 12 a poll alone never notices: it reads only the fence, which a removed device
+    /// answers with "everything finished". So there the driver is asked too (#15447).
     pub fn probe(&self, device: &wgpu::Device) {
         if self.device_lost() {
             return;
         }
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| device.poll(wgpu::PollType::Poll))).is_err() {
+        self.probe_with(device.adapter_info().backend, || drop(device.poll(wgpu::PollType::Poll)), || touch_driver(device));
+    }
+
+    /// [`probe`](Self::probe) with its two questions passed in, for the tests. Each reports a loss
+    /// through the device-lost callback or by panicking.
+    fn probe_with(&self, backend: wgpu::Backend, poll: impl FnOnce(), ask_driver: impl FnOnce()) {
+        let work = || {
+            poll();
+            if backend == wgpu::Backend::Dx12 && !self.device_lost() {
+                ask_driver();
+            }
+        };
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
             self.lost_by_poll();
         }
     }
@@ -379,6 +394,20 @@ impl DeviceHealth {
     }
 }
 
+/// The smallest wgpu call that reaches the driver and reports a removed device through the
+/// device-lost callback: create a 4-byte buffer and drop it (microseconds). An out-of-memory error
+/// here says nothing about the app's own work, so it is not recorded.
+fn touch_driver(device: &wgpu::Device) {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    drop(device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("pc_device_probe"),
+        size: wgpu::COPY_BUFFER_ALIGNMENT,
+        usage: wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    }));
+    drop(scope.pop());
+}
+
 /// What one bounded poll reported.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -482,6 +511,28 @@ mod tests {
         h.mark(Fault::Lost("simulated".into()));
         h.note_panic(&"boom".to_string(), None);
         assert!(h.fault().is_some_and(|f| f.is_lost()));
+    }
+
+    /// #15447: a removed DirectX 12 device still polls as "everything finished", so the probe asks the driver as well.
+    /// Without that the window's renderer wrote to the device next and wgpu panicked, closing the app before unsaved
+    /// work was saved for recovery. Other backends are only polled, as before.
+    #[test]
+    fn a_probe_asks_the_directx_12_driver_when_the_poll_reports_nothing() {
+        let removed = |h: &DeviceHealth| h.0.device_lost.store(true, Ordering::Release);
+        let h = DeviceHealth::new();
+        h.probe_with(wgpu::Backend::Dx12, || (), || removed(&h));
+        assert!(h.device_lost(), "the driver's answer is the loss");
+        let h = DeviceHealth::new();
+        h.probe_with(wgpu::Backend::Dx12, || (), || ());
+        assert!(!h.device_lost() && h.is_ok(), "a working device stays healthy");
+        let h = DeviceHealth::new();
+        h.probe_with(wgpu::Backend::Dx12, || removed(&h), || panic!("asked about a device already known to be lost"));
+        assert!(h.device_lost() && h.is_ok(), "no second question, so no panic was recorded");
+        for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Metal, wgpu::Backend::Gl, wgpu::Backend::BrowserWebGpu] {
+            let h = DeviceHealth::new();
+            h.probe_with(backend, || (), || panic!("asked on {backend:?}"));
+            assert!(!h.device_lost() && h.is_ok(), "{backend:?} is only polled");
+        }
     }
 
     /// The kept text is one line, with the cause that follows "Caused by" and within the cap.
