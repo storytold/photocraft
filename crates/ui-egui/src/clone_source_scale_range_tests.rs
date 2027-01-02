@@ -155,6 +155,32 @@ fn a_linked_ratio_that_cannot_fit_the_range_still_takes_an_edit() {
     }
 }
 
+/// #29177: a linked pair can hold two values, from a command that gives both or from an earlier version. A value typed in
+/// either field goes to both, also one that the ratio would carry out of the range.
+#[test]
+fn a_value_typed_into_a_linked_unequal_pair_goes_to_both_fields() {
+    for (name, typed, both) in [("H", "60", 60.0), ("W", "60", 60.0), ("H", "70", 70.0), ("W", "400", 400.0)] {
+        let mut h = panel(true);
+        h.state_mut().run("cloneSource.set", json!({"width": 70, "height": 120})).unwrap();
+        h.run_steps(4);
+        assert_eq!(stored(&h), [70.0, 120.0]);
+        // One character at a time, as a keyboard sends them: the field applies each before the Enter.
+        field(&h, name).click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        for c in typed.chars() {
+            h.event(egui::Event::Text(c.into()));
+            h.run_steps(2);
+        }
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(stored(&h), [both, both], "{typed} in {name}");
+        assert!(h.state().session.presets().clone.active().linked, "{typed} in {name}: the link stays on");
+        h.get_by_label("Maintain aspect ratio");
+    }
+}
+
 /// The link of such a ratio can be turned on, whether the slot was stored with it on (and it shows off) or off: the values
 /// come into the range with it.
 #[test]
