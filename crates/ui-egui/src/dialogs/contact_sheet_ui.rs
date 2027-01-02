@@ -108,8 +108,12 @@ fn build_for(saved: &Value, open: &[sources::OpenDocument]) -> Vec<Param> {
 /// was closed since it was added; Use: Open Documents needs a document still open.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let message: String = match result.fields.text(sources::USE) {
-        Some("openDocuments") if !app.session.documents().is_empty() => return Ok(()),
-        Some("openDocuments") => tl!("Open a document first").to_owned(),
+        Some("openDocuments") if app.session.documents().is_empty() => tl!("Open a document first").to_owned(),
+        // The count the dialog shows is the one from its opening: the sheet would place another number of documents.
+        Some("openDocuments") if sources::counted(&result.fields).is_some_and(|shown| shown != app.session.documents().len()) => {
+            tl!("The open documents changed since this dialog opened. Close it and open it again.").to_owned()
+        }
+        Some("openDocuments") => return Ok(()),
         Some("files") => {
             let list = sources::listed(&result.fields);
             if list.is_empty() {

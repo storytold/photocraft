@@ -173,6 +173,20 @@ fn with_group_by_folder_the_open_documents_start_their_own_sheet() {
     assert_eq!(rgb(&s, 2, 50, 50), [20, 20, 20], "the next sheet is the top folder's image");
 }
 
+/// The same when only one folder has images: the documents are still a sheet of their own.
+#[test]
+fn with_group_by_folder_and_one_image_folder_the_open_documents_still_start_their_own_sheet() {
+    let dir = tmp("sources-group-one");
+    images(&dir, 1, 40, 40);
+    let mut s = crate::session();
+    open(&mut s, "red", "#ff0000");
+    let r = s.execute(CMD, params(json!({"input": dir, "groupByFolder": true, "useOpenDocuments": true}))).unwrap();
+    assert_eq!((r["pages"].as_u64(), r["images"].as_u64()), (Some(2), Some(2)), "{r}");
+    assert_eq!(rgb(&s, 1, 50, 50), [255, 0, 0], "the first sheet holds the open document");
+    assert_eq!(rgb(&s, 1, 150, 50), [255, 255, 255], "and not the folder's image");
+    assert_eq!(rgb(&s, 2, 50, 50), [20, 20, 20], "the next sheet is the folder's image");
+}
+
 #[test]
 fn an_unknown_document_reference_is_an_error() {
     let mut s = crate::session();

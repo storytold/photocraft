@@ -1198,7 +1198,9 @@ fn contact_sheet_sources(s: &Session, p: &Value, cmd: &str) -> Result<Vec<Vec<Sh
     };
     if open {
         let documents: Vec<SheetSource> = s.documents().iter().map(|d| SheetSource::open(&d.doc)).collect();
-        if groups.len() > 1 {
+        // A folder input grouped by folder is several lists even when only one folder has images.
+        let by_folders = by_folder && subfolders && matches!(p.get("input").or_else(|| p.get("files")), Some(Value::String(_)));
+        if groups.len() > 1 || (by_folders && !groups.is_empty()) {
             // One group per folder, each with its own sheet: the documents are a group of their own, before the folders.
             groups.insert(0, documents);
         } else if let Some(first) = groups.first_mut() {

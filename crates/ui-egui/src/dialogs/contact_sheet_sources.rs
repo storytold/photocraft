@@ -148,8 +148,14 @@ pub(crate) fn count_row(open: usize) -> Param {
             })
             .output
     })
+    .opens_with(FieldValue::Number(open as f64))
     .visible_when(USE, "openDocuments")
     .full_width()
+}
+
+/// The number of open documents the count row showed when the dialog opened.
+pub(crate) fn counted(fields: &DialogFields) -> Option<usize> {
+    fields.int(COUNT).and_then(|n| usize::try_from(n).ok())
 }
 
 /// The listed documents that are no longer open, by the name their row shows.
@@ -239,6 +245,21 @@ enum Pressed {
 
 fn draw(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext, open: &[OpenDocument]) -> egui::Response {
     let mut list = listed(fields);
+    // A document set by automation without a name takes the one it has now, so the alert for it, once it is closed,
+    // names it as its row does.
+    let mut named = false;
+    for source in &mut list {
+        if let Source::Document { id, name } = source
+            && name.is_empty()
+            && let Some((_, open_name)) = open.iter().find(|(open_id, _)| open_id == id)
+        {
+            *name = open_name.clone();
+            named = true;
+        }
+    }
+    if named {
+        fields.set(FILES, as_value(&list));
+    }
     let names: Vec<String> = list.iter().map(|source| source.shown(open)).collect();
     let was = selected(fields, list.len());
     let mut selection = was.map_or_else(Selection::default, Selection::single);

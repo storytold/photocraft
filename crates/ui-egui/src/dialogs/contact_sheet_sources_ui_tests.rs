@@ -338,6 +338,34 @@ fn ok_after_a_listed_document_was_closed_keeps_the_dialog_open() {
     });
 }
 
+/// The count of Use: Open Documents is the one from the opening: OK with another number of documents open is held,
+/// with a message, instead of placing documents the label does not count.
+#[test]
+fn ok_with_open_documents_after_the_count_changed_keeps_the_dialog_open() {
+    en(|| {
+        let (mut h, id, _) = files_dialog(2, []);
+        set(&mut h, id, USE, json!("openDocuments"));
+        h.state_mut().run("file.close", json!({"save": false})).unwrap();
+        assert!(ok(&mut h, id).is_err(), "OK is held");
+        assert_eq!(alerts(&h), ["The open documents changed since this dialog opened. Close it and open it again."]);
+        assert!(is_open(&h, id) && h.state().session.documents().len() == 1, "the dialog stays and no sheet was made");
+    });
+}
+
+/// A document listed by automation without a name is closed by its row's name, as the row shows it.
+#[test]
+fn a_closed_document_listed_without_a_name_is_named_as_its_row_names_it() {
+    en(|| {
+        let (mut h, id, _) = files_dialog(2, []);
+        let document = h.state().session.documents()[1].doc.id.0.to_string();
+        set(&mut h, id, FILES, json!([{"documentId": document}]));
+        h.run_steps(3);
+        h.state_mut().run("file.close", json!({"save": false})).unwrap();
+        assert!(ok(&mut h, id).is_err(), "OK is held");
+        assert_eq!(alerts(&h), ["“Draft 2” is closed. Remove it from the list."]);
+    });
+}
+
 /// Use: Folder sends what the dialog sent before the Use list: the folder and its two flags, and none of the new keys.
 #[test]
 fn folder_mode_sends_the_folder_as_before() {
