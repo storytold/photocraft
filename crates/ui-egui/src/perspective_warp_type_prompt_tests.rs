@@ -88,15 +88,15 @@ fn text_without_pixels_stays_text_and_a_direct_call_refuses() {
     assert_eq!((active_content(&app), past(&app)), ("Type", before));
     assert!(app.ui.status_error && app.distort.perspective.is_none());
 
-    let planes = json!({"planes": [{"quad": [[0, 0], [10, 0], [10, 10], [0, 10]]}]});
-    for params in [json!({}), planes] {
-        let mut app = app_with(Kind::Type);
-        let before = past(&app);
-        let reply = control(&mut app, "engine.execute", json!({"command": PERSPECTIVE, "params": params}));
-        assert_eq!(reply["ok"], false, "{reply}");
-        assert_eq!((active_content(&app), past(&app)), ("Type", before));
-        assert!(prompt(&app).is_none());
-    }
+    // Valid, non-degenerate, non-identity planes, so the call passes the parameter checks and is refused only because
+    // the layer is type.
+    let params = json!({"planes": [{"src": [[0, 0], [10, 0], [10, 10], [0, 10]], "dst": [[0, 0], [12, 0], [10, 10], [0, 10]]}]});
+    let mut app = app_with(Kind::Type);
+    let before = past(&app);
+    let reply = control(&mut app, "engine.execute", json!({"command": PERSPECTIVE, "params": params}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!((active_content(&app), past(&app)), ("Type", before));
+    assert!(prompt(&app).is_none());
 }
 
 /// Another type layer, or another document whose active type layer has the same id, active when OK comes: nothing is
