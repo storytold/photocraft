@@ -83,6 +83,11 @@ pub struct TextEdit {
     /// the rule #12073 measured and what every other start keeps.
     #[serde(default)]
     pub mask_start_mode: Option<MaskSelectionMode>,
+    /// The mask was started with the Vertical Type Mask tool (#29460): its commit's History state is
+    /// named after that tool. Kept on the edit, not read back from the History states, which a
+    /// small History States limit drops as the session's character toggles record.
+    #[serde(default)]
+    pub vertical_mask: bool,
 }
 
 /// Temporary Type-tool transform. The document is unchanged until it commits; this is view state.

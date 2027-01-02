@@ -40,7 +40,9 @@ pub use color::{
     hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
     selective_color_weights, vibrance_lin, vibrance_px,
 };
-use color::{gradient, gradient_dither, gradient_dither_amp, gradient3};
+use color::{PreparedGradient, gradient_dither, gradient_dither_amp};
+#[cfg(test)]
+use color::{gradient, gradient3};
 pub use grain::{GrainParams, grain_px};
 #[cfg(test)]
 use tone::LUT_SIZE;
@@ -347,8 +349,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
         Adjustment::GradientMap { stops, reverse, dither, .. } => {
             let (w, x0, y0) = (buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);
             let gray_lightness = mode == ColorMode::Grayscale && depth != Some(SampleType::F32);
+            let map = PreparedGradient::new(stops);
             let mapped = |t: f32| {
-                let o = gradient(stops, t);
+                let o = map.sample(t);
                 if gray_lightness { gray_from_srgb_lightness(o) } else { o }
             };
             for (i, p) in buf.px.iter_mut().enumerate() {
@@ -373,8 +376,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                         let (a, _b) = gradient_dither(px, py);
                         let eps = 1.0 / 255.0;
                         let (t_lo, t_hi) = ((t - eps).max(0.0), (t + eps).min(1.0));
-                        // One walk of the stops gives the colour and both slope samples.
-                        let [c_lo, o, c_hi] = gradient3(stops, [t_lo, t, t_hi]);
+                        let [c_lo, o, c_hi] = map.sample3([t_lo, t, t_hi]);
                         let span = (t_hi - t_lo).max(1e-6);
                         let slope = (0..3).fold(0.0f32, |m, ch| m.max((c_hi[ch] - c_lo[ch]).abs() / span));
                         (o, a * gradient_dither_amp(slope) / 255.0)
@@ -627,6 +629,8 @@ mod brightness_contrast_layer_legacy_pivot_tests;
 #[cfg(test)]
 mod curves_channel_composite_tests;
 #[cfg(test)]
+mod curves_cmyk_composite_tests;
+#[cfg(test)]
 mod gradient_map_dither_tests;
 #[cfg(test)]
 mod gradient_map_grayscale_tests;
@@ -634,6 +638,8 @@ mod gradient_map_grayscale_tests;
 mod levels_cmyk_composite_tests;
 #[cfg(test)]
 mod levels_degenerate_input_tests;
+#[cfg(test)]
+mod posterize_32_levels_tests;
 #[cfg(test)]
 mod threshold_luminance_ties_tests;
 #[cfg(test)]

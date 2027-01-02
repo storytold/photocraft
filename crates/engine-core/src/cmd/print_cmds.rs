@@ -1312,10 +1312,14 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = d.doc.clone();
     let doc_id = doc.id;
+    // The opening of the printed document: its id can be given to another document once it is closed, which a
+    // print still running does not lock against.
+    let serial = s.document_serial(doc_id);
     let label_text = label_text(d, p);
     let mut worker_params = p.clone();
     let mut remembered = remembered.clone();
     let command = cmd.to_string();
+    let fired = command.clone();
     let spooler = s.print_spooler().cloned();
     if send && !dry {
         // Session::execute remains synchronous; the desktop's Session::start snapshots here
@@ -1346,15 +1350,19 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 remember_print(s, &remembered);
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
-                let viewed = s.active().map(|st| st.doc.id);
-                if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
+                let viewed = s.active().map(|st| (st.doc.id, s.document_serial(st.doc.id)));
+                let opening = |s: &Session, (id, serial)| s.documents().iter().position(|st| st.doc.id == id && s.document_serial(id) == serial);
+                // The printed document itself, not a copy that was opened under its id after it closed.
+                if let Some(index) = opening(s, (doc_id, serial)) {
                     let used = s.use_order();
                     s.set_active(index);
-                    crate::automate_cmds::fire_event(s, "print");
-                    if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
+                    crate::automate_cmds::fire_command_event(s, "print", &fired);
+                    if let Some(index) = viewed.and_then(|viewed| opening(s, viewed)) {
                         s.set_active(index);
                     }
                     s.restore_use_order(used);
+                } else {
+                    crate::automate_cmds::skip_command_event(s);
                 }
                 Ok(result)
             },
@@ -1362,7 +1370,7 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
     remember_print(s, &remembered);
-    crate::automate_cmds::fire_event(s, "print");
+    crate::automate_cmds::fire_command_event(s, "print", cmd);
     Ok(result)
 }
 
@@ -2204,6 +2212,9 @@ impl Links<'_> {
                 layer.name = format!("{new}{rest}");
             }
         }
+        // Preserve the names chosen above through the temporary relink, just
+        // as for a file URL in the top-level document.
+        let names: Vec<_> = relinks.iter().map(|(id, _, _)| inner.layer(*id).map(|l| l.name.clone())).collect();
         let mut t = Session::new();
         t.add_document(inner, None);
         // Relinked to the copies where they are now (relinking reads them), then pointed at where they will be: the
@@ -2217,11 +2228,14 @@ impl Links<'_> {
             t.active().and_then(|d| {
                 // Only the native format is decoded here, and it keeps the links.
                 let mut doc = (*d.doc).clone();
-                for (id, path, _) in &relinks {
+                for ((id, path, _), chosen) in relinks.iter().zip(names) {
                     if let Some(layer) = doc.layer_mut(*id)
                         && let LayerContent::Smart(so) = &mut layer.content
                     {
                         so.source = SmartSource::Linked { path: path.clone() };
+                        if let Some(name) = chosen {
+                            layer.name = name;
+                        }
                     }
                 }
                 crate::file_cmds::encode(&doc, name, None).ok()
@@ -2364,7 +2378,9 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         }
         gate.is_some_and(|gate| gate(cmd, &req).is_err() || gate("layer.smartObjects.updateModifiedContent", &json!({"path": link})).is_err())
     };
-    let packaged = build_package(doc, document.as_deref(), &name, &ext, &folder, &build, &refused);
+    // A PSD or PSB package follows Preferences › File Handling › Disable Compression of PSD and PSB Files (#25917).
+    let save = crate::file_cmds::SaveOpts { psd_disable_compression: s.prefs().file_handling.disable_psd_compression, ..Default::default() };
+    let packaged = build_package(doc, document.as_deref(), &PackageFile { name: &name, ext: &ext, save }, &folder, &build, &refused);
     let result = packaged.and_then(|r| install_package(&build, &folder, existed).map(|()| r));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&build);
@@ -2372,9 +2388,24 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     result
 }
 
+/// The packaged document's file: its base name, its format and how it is saved.
+struct PackageFile<'a> {
+    name: &'a str,
+    ext: &'a str,
+    save: crate::file_cmds::SaveOpts,
+}
+
 /// Writes the package of `doc` into `build`, linked to the paths it will have once `build` is
 /// moved to `folder`.
-fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &str, folder: &str, build: &str, refused: &dyn Fn(&str) -> bool) -> Result<Value> {
+fn build_package(
+    mut doc: Document,
+    document: Option<&str>,
+    package_file: &PackageFile,
+    folder: &str,
+    build: &str,
+    refused: &dyn Fn(&str) -> bool,
+) -> Result<Value> {
+    let &PackageFile { name, ext, ref save } = package_file;
     let links_dir = join(folder, "Links");
     let build_links = join(build, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
@@ -2463,6 +2494,9 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
             layer.name = format!("{new}{rest}");
         }
     }
+    // The package policy above already chose the names. Relinking the temporary
+    // copies can change them again, e.g. when a file URL becomes a disk path.
+    let names: Vec<_> = relinks.iter().filter_map(|(id, _)| doc.layer(*id).map(|l| (*id, l.name.clone()))).collect();
     let mut t = Session::new();
     t.add_document(doc, None);
     // Relinked to the copies where they are now (relinking reads them), then pointed at where
@@ -2472,6 +2506,11 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         t.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": built}))?;
     }
     let mut pdoc = (*t.active().ok_or(EngineError::NoDocument)?.doc).clone();
+    for (id, name) in names {
+        if let Some(layer) = pdoc.layer_mut(id) {
+            layer.name = name;
+        }
+    }
     // Only the native format keeps the links; PSD and PSB embed the files, which are read while
     // the document is written, so there they stay at the copies that exist now.
     for (id, path) in relinks.iter().filter(|_| ext == "pcraft") {
@@ -2483,7 +2522,7 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
     }
     let file = format!("{}.{ext}", crate::file_cmds::sanitize(name));
     let mut warnings = embedded_warnings;
-    warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?);
+    warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), save.clone())?);
     let out = join(folder, &file);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }

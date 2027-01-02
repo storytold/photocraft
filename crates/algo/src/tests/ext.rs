@@ -107,7 +107,12 @@ fn new_filters() -> Vec<FilterParams> {
         FilterParams::IrisBlur { pins: vec![IrisPin { blur: 6.0, ..IrisPin::default() }] },
         FilterParams::FieldBlur { pins: vec![FieldPin { x: 0.2, y: 0.2, blur: 0.0 }, FieldPin { x: 0.8, y: 0.8, blur: 6.0 }] },
         FilterParams::SpinBlur { pins: vec![SpinPin { blur_angle: 30.0, ..SpinPin::default() }] },
-        FilterParams::PathBlur { paths: vec![BlurPath { points: vec![[0.1, 0.2], [0.9, 0.8]], speed: 8.0, taper: 30.0 }], centered: true },
+        FilterParams::PathBlur {
+            paths: vec![BlurPath { points: vec![[0.1, 0.2], [0.9, 0.8]], speed: 8.0, taper: 30.0 }],
+            centered: true,
+            strobe_strength: 0,
+            strobe_flashes: 4,
+        },
         FilterParams::Custom {
             kernel: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 5.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             scale: 1.0,
@@ -172,19 +177,34 @@ fn new_filters_agree_across_bit_depths() {
                 | FilterParams::Wind { .. }
         ) || matches!(p, FilterParams::Extrude { level_based: true, .. })
     };
-    for p in new_filters() {
+    // Each case names the first depth compared. In 8-bit RGB, Reduce Noise squares the unfiltered share of the colour
+    // (#30179), so all three depths meet at Reduce Color Noise 100; at the list's own setting 16 and 32 bits still do.
+    let cases = new_filters().into_iter().flat_map(|p| match p {
+        FilterParams::ReduceNoise { strength, preserve_details, sharpen_details, remove_jpeg_artifact, .. } => {
+            let full = FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise: 100.0, sharpen_details, remove_jpeg_artifact };
+            vec![(full, 0), (p, 1)]
+        }
+        _ => vec![(p, 0)],
+    });
+    for (p, first) in cases {
+        let mut params_u8 = p.clone();
+        if let FilterParams::LensBlur { noise, distribution, .. } = &mut params_u8 {
+            // 8-bit RGB applies noise at full strength. Match the effective amount used at 16 and 32 bits.
+            *noise = crate::lens_blur_noise_tests::legacy_equivalent(*distribution, *noise);
+        }
         let outs: Vec<Vec<f32>> = [SampleType::U8, SampleType::U16, SampleType::F32]
             .iter()
             .map(|&st| {
                 let s = pattern(st, R);
+                let params = if st == SampleType::U8 { &params_u8 } else { &p };
                 // Clamp float results the way integer storage does, so HDR overshoot does not count.
-                run(&s, &p).read_region(R).into_iter().map(|v| v.clamp(0.0, 1.0)).collect()
+                run(&s, params).read_region(R).into_iter().map(|v| v.clamp(0.0, 1.0)).collect()
             })
             .collect();
         // De-Interlace reads four rows at 8 and 16 bits and keeps the average of two rows at 32 bits (#27976).
         let depths = if matches!(p, FilterParams::DeInterlace { interpolate: true, .. }) { 2 } else { 3 };
-        for k in 1..depths {
-            let (mx, mn) = (max_diff(&outs[0], &outs[k]), mean_diff(&outs[0], &outs[k]));
+        for k in first + 1..depths {
+            let (mx, mn) = (max_diff(&outs[first], &outs[k]), mean_diff(&outs[first], &outs[k]));
             if thresholdy(&p) {
                 assert!(mn < 0.06, "{}: mean depth difference {mn}", p.label());
             } else {
@@ -269,7 +289,7 @@ fn identities_at_zero_strength() {
         FilterParams::IrisBlur { pins: vec![IrisPin { blur: 0.0, ..IrisPin::default() }] },
         FilterParams::FieldBlur { pins: vec![FieldPin { blur: 0.0, ..FieldPin::default() }] },
         FilterParams::SpinBlur { pins: vec![SpinPin { blur_angle: 0.0, ..SpinPin::default() }] },
-        FilterParams::PathBlur { paths: vec![BlurPath { speed: 0.0, ..BlurPath::default() }], centered: true },
+        FilterParams::PathBlur { paths: vec![BlurPath { speed: 0.0, ..BlurPath::default() }], centered: true, strobe_strength: 0, strobe_flashes: 4 },
     ];
     for p in cases {
         let out = run(&s, &p);
@@ -656,10 +676,9 @@ fn shaped_blurs_spread_a_point_into_the_shape() {
             depth_map: None,
         },
     );
-    // A triangle iris pointing up: the bokeh reaches farther below the point than above it... and specular boost brightens.
     let sum: f32 = lb.read_region(R).as_chunks::<4>().0.iter().map(|p| p[0]).sum();
     assert!(sum > 1.5, "highlight bloomed: {sum}");
-    assert!(lb.pixel(20, 15 + 5)[0] != lb.pixel(20, 15 - 5)[0], "triangular, not circular");
+    assert!(lb.pixel(20 - 5, 15)[0] > lb.pixel(20 + 5, 15)[0], "the triangular highlight extends farther left");
 }
 
 #[test]
@@ -713,7 +732,15 @@ fn gallery_blurs_follow_their_geometry() {
             stripes.write_pixel(x, y, &[v, v, v, 1.0]);
         }
     }
-    let pb = run(&stripes, &FilterParams::PathBlur { paths: vec![BlurPath { points: vec![[0.0, 0.5], [1.0, 0.5]], speed: 6.0, taper: 0.0 }], centered: true });
+    let pb = run(
+        &stripes,
+        &FilterParams::PathBlur {
+            paths: vec![BlurPath { points: vec![[0.0, 0.5], [1.0, 0.5]], speed: 6.0, taper: 0.0 }],
+            centered: true,
+            strobe_strength: 0,
+            strobe_flashes: 4,
+        },
+    );
     assert!((pb.pixel(20, 10)[0] - 1.0).abs() < 1e-5 && pb.pixel(20, 11)[0] < 1e-5);
 }
 

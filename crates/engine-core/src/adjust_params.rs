@@ -315,6 +315,70 @@ pub fn from_command_params(kind: &str, p: &Value, base: Option<&Adjustment>, mod
     from_params(kind, &Value::Object(obj), base, mode)
 }
 
+/// Lab has no composite channel (#25633): refuse a non-identity `points` (or `gray` alias) curve
+/// on whole-image Lab Curves commands unless `lightness` carries the same curve (the engine's own
+/// `to_params` and Curves editors mirror `lightness` into `points`).
+pub(crate) fn check_lab_curves_composite(cmd: &str, p: &Value, mode: ColorMode) -> Result<()> {
+    if mode != ColorMode::Lab {
+        return Ok(());
+    }
+    let Some((key, composite_val)) =
+        p.get("points").filter(|v| !v.is_null()).map(|v| ("points", v)).or_else(|| p.get("gray").filter(|v| !v.is_null()).map(|v| ("gray", v)))
+    else {
+        return Ok(());
+    };
+    let serialized = p.get(SERIALIZED_CURVES).and_then(Value::as_bool) == Some(true);
+    let pencil = match p.get("pencil").filter(|v| !v.is_null()) {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(cmd, "`pencil` must be true or false")),
+    };
+    let parse = |key: &str, v: &Value| -> Result<Vec<CurvePoint>> {
+        if !serialized && v.as_array().and_then(|a| a.first()).is_some_and(Value::is_array) {
+            let pts = parse_curve(cmd, key, v, CurveSource::Params)?;
+            Ok(if pencil { points_to_map(&pts) } else { pts })
+        } else {
+            parse_curve_in(cmd, key, v, pencil)
+        }
+    };
+    let composite = parse(key, composite_val)?;
+    let identity = if pencil { is_identity_map(&composite) } else { photocraft_doc::adjust::is_identity_curve(&composite) };
+    if identity {
+        return Ok(());
+    }
+    if let Some(lightness_val) = p.get("lightness").filter(|v| !v.is_null())
+        && parse("lightness", lightness_val)? == composite
+    {
+        return Ok(());
+    }
+    Err(bad(cmd, format!("Lab Curves has no composite channel; use `lightness`, `a` or `b` instead of `{key}`")))
+}
+
+/// Pre-drop refusal for Lab composite `points` on `layer.newAdjustmentLayer.curves` and
+/// `image.adjustments.curves` (#25633): rejects non-identity composite `points` before dispatch
+/// commits a floating selection, while respecting gray targets (mask, alpha, Quick Mask) and
+/// explicit color-channel subsets on `image.adjustments.curves`.
+pub(crate) fn lab_curves_composite_refusal(s: &crate::Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "layer.newAdjustmentLayer.curves" | "image.adjustments.curves") || !crate::float_cmds::drops_for(s, id) {
+        return Ok(());
+    }
+    let Some(mode) = s.active().map(|st| st.doc.mode).filter(|&mode| mode == ColorMode::Lab) else {
+        return Ok(());
+    };
+    // A Curves `eyedropper` resolves in the document's mode (or Grayscale on a mask, alpha channel or Quick Mask of
+    // `image.adjustments.curves`), and Curves refuses Lab pickers, so refuse it here before a floating selection drops.
+    if p.get("eyedropper").is_some() {
+        if id == "image.adjustments.curves" && crate::channel_cmds::gray_target(p).is_some() {
+            return Ok(());
+        }
+        return check_eyedropper("curves eyedropper", CurvesEyedropper::Black, [0.0; 3], mode, false);
+    }
+    if id == "image.adjustments.curves" && (crate::channel_cmds::gray_target(p).is_some() || crate::color_channels::target(s, p)?.is_some()) {
+        return Ok(());
+    }
+    check_lab_curves_composite(id, p, mode)
+}
+
 /// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
 /// older method (#18837), whatever the params say, and its Black & White weights stay in
 /// -200..300 (a layer keeps them as given, #25567).
@@ -409,7 +473,7 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             }
         }
         "hueSaturation" => hue_saturation(&r, base)?,
-        "levels" => levels(&r, base, mode)?,
+        "levels" => levels(&r, base, mode, read_levels_channel)?,
         "curves" => curves(&r, base, mode)?,
         "colorBalance" => {
             let (mut tones, preserve) = match base {
@@ -527,24 +591,36 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
     })
 }
 
+/// Serialize the channel records in the Levels parameter shape, scaling their endpoints to levels.
+pub(crate) fn levels_records(
+    master: &LevelsChannel,
+    per_channel: &[LevelsChannel; 3],
+    space: ToneSpace,
+    black: &LevelsChannel,
+    level: impl Fn(f32) -> Value,
+) -> Value {
+    let record = |c: &LevelsChannel| levels_record(c, &level);
+    let mut params = record(if space == ToneSpace::Lab { &per_channel[0] } else { master });
+    for (key, channel) in channel_keys(space).iter().zip(per_channel.iter().chain(std::iter::once(black))) {
+        params[*key] = record(channel);
+    }
+    params
+}
+
+/// One channel's five settings in the Levels parameter shape, its endpoints scaled by `level`.
+pub(crate) fn levels_record(c: &LevelsChannel, level: &impl Fn(f32) -> Value) -> Value {
+    json!({
+        "inBlack": level(c.in_black), "gamma": c.gamma, "inWhite": level(c.in_white),
+        "outBlack": level(c.out_black), "outWhite": level(c.out_white)
+    })
+}
+
 /// Serialize editable tone records without the persistence serializer's display rounding.
 /// Opening a recorded Action must not quantize accepted Levels values or point coordinates
 /// before the user edits them. Pencil maps are already quantized by the checked parser.
 pub fn to_dialog_params(adj: &Adjustment) -> Value {
     match adj {
-        Adjustment::Levels { master, per_channel, space, black } => {
-            let record = |c: &LevelsChannel| {
-                json!({
-                    "inBlack": c.in_black * 255.0, "gamma": c.gamma, "inWhite": c.in_white * 255.0,
-                    "outBlack": c.out_black * 255.0, "outWhite": c.out_white * 255.0
-                })
-            };
-            let mut params = record(if *space == ToneSpace::Lab { &per_channel[0] } else { master });
-            for (key, channel) in channel_keys(*space).iter().zip(per_channel.iter().chain(std::iter::once(black))) {
-                params[*key] = record(channel);
-            }
-            params
-        }
+        Adjustment::Levels { master, per_channel, space, black } => levels_records(master, per_channel, *space, black, |v| json!(v * 255.0)),
         Adjustment::Curves { master, per_channel, space, black, pencil: false } => {
             let record = |c: &[CurvePoint]| json!(c.iter().map(|p| [p.input * 255.0, p.output * 255.0]).collect::<Vec<_>>());
             let mut params = json!({"points":record(if *space == ToneSpace::Lab { &per_channel[0] } else { master })});
@@ -1011,7 +1087,67 @@ fn space_of(r: &Reader<'_>, base: Option<ToneSpace>, mode: ColorMode) -> ToneSpa
 /// 0..1, so the point is not pulled onto the range; this only bounds it.
 const LEVELS_THRESHOLD_REACH: f32 = 255.0;
 
-fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
+/// Presets restore stored records. The same channel layout and partial-record defaults apply. A Lab layer has no
+/// composite in the parameter shape, yet a PSD can store a master record there: `lab_master` is that record (a
+/// Lab preset's own `master` field) and is read only for a Lab target.
+pub(crate) fn levels_from_preset(p: &Value, target: ToneSpace, mode: ColorMode, lab_master: Option<&Value>) -> Result<Adjustment> {
+    let cmd = "levels preset file";
+    let neutral = Adjustment::Levels { master: LevelsChannel::default(), per_channel: Default::default(), space: target, black: LevelsChannel::default() };
+    let mut adj = levels(&Reader { cmd, p }, Some(&neutral), mode, read_stored_levels_channel)?;
+    if let (Adjustment::Levels { master, space: ToneSpace::Lab, .. }, Some(record)) = (&mut adj, lab_master) {
+        *master = read_stored_levels_channel(&Reader { cmd, p: record }, &LevelsChannel::default())?;
+    }
+    Ok(adj)
+}
+
+fn read_stored_levels_channel(o: &Reader<'_>, c: &LevelsChannel) -> Result<LevelsChannel> {
+    let read = |key, default, scale, range: std::ops::RangeInclusive<f32>| {
+        let Some(value) = o.get(key) else { return Ok(default) };
+        let value = value.as_f64().ok_or_else(|| bad(o.cmd, format!("`{key}` must be a number")))?;
+        let stored = (value / scale) as f32;
+        if !range.contains(&stored) {
+            return Err(bad(o.cmd, format!("`{key}` is outside the stored Levels range")));
+        }
+        Ok(stored)
+    };
+    // PSD records store unsigned 16-bit values. Scripted thresholds can also have negative inputs.
+    let endpoint_max = f32::from(u16::MAX) / 255.0;
+    let input_min = -LEVELS_THRESHOLD_REACH / 255.0;
+    Ok(LevelsChannel {
+        in_black: read("inBlack", c.in_black, 255.0, input_min..=endpoint_max)?,
+        in_white: read("inWhite", c.in_white, 255.0, input_min..=endpoint_max)?,
+        gamma: read("gamma", c.gamma, 1.0, 0.0..=f32::from(u16::MAX) / 100.0)?,
+        out_black: read("outBlack", c.out_black, 255.0, 0.0..=endpoint_max)?,
+        out_white: read("outWhite", c.out_white, 255.0, 0.0..=endpoint_max)?,
+    })
+}
+
+fn read_levels_channel(o: &Reader<'_>, c: &LevelsChannel) -> Result<LevelsChannel> {
+    // Input black at or above input white, which only scripts and actions can pass (the
+    // dialog keeps white two levels above black), is Photoshop's threshold at the input white
+    // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
+    // it, white above), and kept as one by a partial edit that names neither point. A stored
+    // crossing record that is not named keeps the dialog's rule below.
+    let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
+    let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
+    let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
+    let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
+        let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
+        (at, at)
+    } else {
+        let in_black = raw_black.clamp(0.0, 253.0);
+        (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
+    };
+    Ok(LevelsChannel {
+        in_black: in_black / 255.0,
+        in_white: in_white / 255.0,
+        gamma: o.num("gamma", c.gamma, 0.01, 9.99)?,
+        out_black: o.num("outBlack", c.out_black * 255.0, 0.0, 255.0)? / 255.0,
+        out_white: o.num("outWhite", c.out_white * 255.0, 0.0, 255.0)? / 255.0,
+    })
+}
+
+fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode, read: fn(&Reader<'_>, &LevelsChannel) -> Result<LevelsChannel>) -> Result<Adjustment> {
     let (mut master, mut chans, base_space) = match base {
         Some(Adjustment::Levels { master, per_channel, space, black }) => {
             (master.clone(), [per_channel[0].clone(), per_channel[1].clone(), per_channel[2].clone(), black.clone()], Some(*space))
@@ -1022,30 +1158,6 @@ fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
     if base_space.is_some_and(|b| b != space) {
         chans = Default::default();
     }
-    let read = |o: &Reader<'_>, c: &LevelsChannel| -> Result<LevelsChannel> {
-        // Input black at or above input white, which only scripts and actions can pass (the
-        // dialog keeps white two levels above black), is Photoshop's threshold at the input white
-        // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
-        // it, white above), and kept as one by a partial edit that names neither point. A stored
-        // crossing record that is not named keeps the dialog's rule below.
-        let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
-        let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
-        let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
-        let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
-            let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
-            (at, at)
-        } else {
-            let in_black = raw_black.clamp(0.0, 253.0);
-            (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
-        };
-        Ok(LevelsChannel {
-            in_black: in_black / 255.0,
-            in_white: in_white / 255.0,
-            gamma: o.num("gamma", c.gamma, 0.01, 9.99)?,
-            out_black: o.num("outBlack", c.out_black * 255.0, 0.0, 255.0)? / 255.0,
-            out_white: o.num("outWhite", c.out_white * 255.0, 0.0, 255.0)? / 255.0,
-        })
-    };
     if space == ToneSpace::Lab {
         // Top-level keys (and "gray") address lightness: Lab has no composite.
         chans[0] = read(r, &chans[0])?;
@@ -1161,10 +1273,11 @@ pub fn smooth_curve_map(outputs: &mut [f32]) {
     }
 }
 
-/// Whether a pencil-mode curve maps every level to itself.
+/// Whether a pencil-mode curve maps every level to itself (within floating-point error, without
+/// treating intentional fractional-level edits as identity).
 fn is_identity_map(c: &[CurvePoint]) -> bool {
     let last = (CURVE_MAP_LEN - 1) as f32;
-    curve_map_outputs(c).iter().enumerate().all(|(k, o)| (o - k as f32 / last).abs() < 0.5 / 255.0)
+    curve_map_outputs(c).iter().enumerate().all(|(k, o)| (o - k as f32 / last).abs() < 1e-5)
 }
 
 /// Fixed-target Curves eyedroppers. The UI keeps the sampled operation provisional; this helper
@@ -2080,7 +2193,7 @@ fn curves(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
         }
     }
     let [c0, c1, c2, black] = chans;
-    let identity = if pencil { is_identity_map(&black) } else { photocraft_doc::adjust::is_identity_curve(&black) };
+    let identity = if pencil { is_identity_map(&black) } else { photocraft_doc::adjust::is_endpoint_line(&black) };
     let black = if space == ToneSpace::Cmyk && !identity { black } else { Vec::new() };
     Ok(Adjustment::Curves { master, per_channel: [c0, c1, c2], space, black, pencil })
 }

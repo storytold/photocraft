@@ -22,7 +22,7 @@ fn setup(area: Rect, white: Rect, points: [[f32; 2]; 2], speed: f32, taper: f32,
     let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
     layer.fill_rect(area, &[0.0, 0.0, 0.0, 1.0]);
     layer.fill_rect(white, &[1.0; 4]);
-    (layer, FilterParams::PathBlur { paths: vec![BlurPath { points: points.to_vec(), speed, taper }], centered })
+    (layer, FilterParams::PathBlur { paths: vec![BlurPath { points: points.to_vec(), speed, taper }], centered, strobe_strength: 0, strobe_flashes: 4 })
 }
 
 fn pixel(x: i32, y: i32) -> Rect {
@@ -119,5 +119,5 @@ fn long_uncentered_streaks_are_not_cut_at_tile_borders() {
 fn deserializing_without_centered_defaults_to_true() {
     let json = serde_json::json!({"filter": "pathBlur", "paths": []});
     let parsed: FilterParams = serde_json::from_value(json).expect("deserializes without centered");
-    assert_eq!(parsed, FilterParams::PathBlur { paths: Vec::new(), centered: true });
+    assert_eq!(parsed, FilterParams::PathBlur { paths: Vec::new(), centered: true, strobe_strength: 0, strobe_flashes: 4 });
 }

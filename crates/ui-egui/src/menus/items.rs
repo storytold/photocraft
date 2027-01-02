@@ -191,6 +191,21 @@ fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
     }
 }
 
+fn name_smart_filter_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)));
+    let Some(photocraft_doc::LayerContent::Smart(smart)) = layer.map(|l| &l.content) else { return };
+    if !smart.filters_enabled
+        && let Some(item) = find(rows, "layer.smartFilter.disableSmartFilters")
+    {
+        item.label = tl_en!("Enable Smart Filters").into();
+    }
+    if smart.filter_mask.as_ref().is_some_and(|mask| !mask.enabled)
+        && let Some(item) = find(rows, "layer.smartFilter.disableFilterMask")
+    {
+        item.label = tl_en!("Enable Filter Mask").into();
+    }
+}
+
 /// Layer › Video Layers › Hide Altered Video reads Show Altered Video while the active video layer hides its altered
 /// frames (#30676).
 fn name_altered_video_row(app: &PhotocraftApp, rows: &mut [Row]) {
@@ -396,7 +411,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     crate::plugin_ui::rows(app, &mut rows);
     name_layer_mask_rows(app, &mut rows);
     name_vector_mask_rows(app, &mut rows);
+    name_smart_filter_rows(app, &mut rows);
     name_altered_video_row(app, &mut rows);
+    name_layer_selection_rows(app, &mut rows);
     // Layer › Merge Layers reads Merge Group with just a group selected, as in Photoshop (#3832).
     if let Some(st) = app.session.active()
         && st.selected_layers().len() <= 1
@@ -521,6 +538,49 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     }
     rows
 }
+
+/// The more specific Merge Group and Merge Clipping Mask names follow this pass.
+fn name_layer_selection_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let Some(st) = app.session.active() else { return };
+    let selected = st.selected_layers();
+    let mut name = |id: &str, label: &str| {
+        if let Some(item) = find(rows, id) {
+            item.label = label.into();
+        }
+    };
+    // The command falls back to the active layer's slice when another selected layer can't take one.
+    if selected.len() > 1
+        && selected.iter().all(|id| st.doc.layer(*id).is_some_and(|layer| !layer.is_group()))
+        && photocraft_engine::slice_cmds::layer_based_bounds(&app.session, &json!({})).is_ok_and(|bounds| bounds.len() > 1)
+    {
+        name("layer.newLayerBasedSlice", "New Layer Based Slices");
+    }
+    let [id] = selected else { return };
+    let Some(layer) = st.doc.layer(*id) else { return };
+    if let photocraft_doc::LayerContent::Group(group) = &layer.content {
+        // A frame is stored as a group but is not one, so it keeps the layer names.
+        if layer.visible && layer.frame.is_none() {
+            if group.artboard.is_some() {
+                name("layer.renameLayer", "Rename Artboard…");
+                name("layer.ungroupLayers", "Ungroup Artboards");
+                name("layer.hideLayers", "Hide Artboard");
+            } else {
+                name("layer.renameLayer", "Rename Group…");
+                name("layer.hideLayers", "Hide Group");
+            }
+        }
+    } else if !layer.visible {
+        name("layer.hideLayers", "Show Layers");
+    } else if let Some(item) = find(rows, "layer.mergeLayers")
+        && item.enabled
+    {
+        item.label = "Merge Down".into();
+    }
+}
+
+#[cfg(test)]
+#[path = "layer_menu_label_tests.rs"]
+mod layer_menu_label_tests;
 
 /// Layer › Delete's first entry names what it deletes: Group for one plain group, Layer for one other layer, and Layers
 /// for several or none (#30493). An artboard and no open document were not measured and keep Layer.
@@ -1068,3 +1128,6 @@ pub(crate) fn quick_export_format_name(browser: bool, format: photocraft_engine:
 #[cfg(test)]
 #[path = "filter_mask_entry_tests.rs"]
 mod filter_mask_entry_tests;
+#[cfg(test)]
+#[path = "smart_filter_labels_tests.rs"]
+mod smart_filter_labels_tests;

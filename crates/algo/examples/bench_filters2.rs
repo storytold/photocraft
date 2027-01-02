@@ -67,7 +67,7 @@ fn main() {
         FilterParams::IrisBlur { pins: vec![IrisPin::default()] },
         FilterParams::FieldBlur { pins: vec![FieldPin { x: 0.2, y: 0.2, blur: 0.0 }, FieldPin { x: 0.8, y: 0.8, blur: 30.0 }] },
         FilterParams::SpinBlur { pins: vec![SpinPin::default()] },
-        FilterParams::PathBlur { paths: vec![BlurPath::default()], centered: true },
+        FilterParams::PathBlur { paths: vec![BlurPath::default()], centered: true, strobe_strength: 0, strobe_flashes: 4 },
         FilterParams::Crystallize { cell_size: 10.0, seed: 0 },
         FilterParams::ColorHalftone { max_radius: 8.0, angles: [108.0, 162.0, 90.0, 45.0] },
         FilterParams::LightingEffects {
