@@ -230,12 +230,12 @@ fn dab_radius(size: f32, style: Style) -> Option<f32> {
 
 /// Walk `points` and emit posed dabs. `seed` is typically [`RNG_SEED`] XOR the history index.
 pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
-    place_dabs_from_points(points.iter().map(|&[x, y]| [x, y, 1.0]), size, area, style, seed, PressureFor::default())
+    place_dabs_from_points(points.iter().map(|&[x, y]| [x, y, 1.0]), size, area, style, seed, PressureFor::default(), None)
 }
 
 /// Walk `[x, y, pressure]` events. Each event supplies one opacity multiplier for every dab it emits.
 pub fn place_dabs_with_pressure(points: &[[f32; 3]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
-    place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true })
+    place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true }, None)
 }
 
 /// What an event's pressure scales in the dabs it emits.
@@ -251,7 +251,33 @@ pub struct PressureFor {
 /// Walk `[x, y, pressure]` events. Each event's pressure scales what `scales` names in every dab
 /// it emits; spacing and scatter stay those of the full tip.
 pub fn place_dabs_with_pressure_for(points: &[[f32; 3]], size: f32, area: f32, style: Style, seed: u32, scales: PressureFor) -> Result<Vec<Dab>, StampError> {
-    place_dabs_from_points(points.iter().copied(), size, area, style, seed, scales)
+    place_dabs_from_points(points.iter().copied(), size, area, style, seed, scales, None)
+}
+
+/// The distance to the next dab of a tapered path at `pressure`: `spacing` scaled by it, at least
+/// 1 px (or `spacing`, when that is shorter).
+fn tapered_spacing(spacing: f32, pressure: f32) -> f32 {
+    (spacing * pressure.clamp(0.0, 1.0)).max(spacing.min(1.0))
+}
+
+/// Estimate how far, from 0 to 1, to widen a tapered path's spacing for the dab budget.
+/// Placement can emit extra dabs when a shorter step consumes distance carried from a longer one.
+fn taper_relief(points: &[[f32; 3]], spacing: f32) -> f32 {
+    let (mut full, mut tapered) = (0.0f64, 0.0f64);
+    for (a, b) in points.iter().zip(points.iter().skip(1)) {
+        let len = f64::from((b[0] - a[0]).hypot(b[1] - a[1]));
+        full += len / f64::from(spacing);
+        tapered += len / f64::from(tapered_spacing(spacing, b[2]));
+    }
+    // A few dabs are spare: the first one, and what rounding adds.
+    let room = (MAX_DABS - 8) as f64;
+    if tapered <= room {
+        0.0
+    } else if full >= room {
+        1.0
+    } else {
+        ((tapered - room) / (tapered - full)) as f32
+    }
 }
 
 fn place_dabs_from_points(
@@ -261,6 +287,9 @@ fn place_dabs_from_points(
     style: Style,
     seed: u32,
     scales: PressureFor,
+    // `Some(relief)`: each dab's pressure also scales its distance from the one before it (see
+    // [`taper_relief`]) and its scatter.
+    taper: Option<f32>,
 ) -> Result<Vec<Dab>, StampError> {
     let mut points = points.peekable();
     let first = points.next().ok_or(StampError::Empty)?;
@@ -276,8 +305,9 @@ fn place_dabs_from_points(
         let u = signed01(seed, i, 1);
         let v = signed01(seed, i, 2);
         let w = signed01(seed, i, 3);
-        let dx = scatter * size * u;
-        let dy = scatter * size * v;
+        let reach = if taper.is_some() { pressure.clamp(0.0, 1.0) } else { 1.0 };
+        let dx = scatter * size * u * reach;
+        let dy = scatter * size * v * reach;
         let (cx, cy) = (x + dx, y + dy);
         if !(cx.is_finite() && cy.is_finite()) {
             return Err(StampError::TooLarge);
@@ -334,9 +364,17 @@ fn place_dabs_from_points(
         tx = dx;
         ty = dy;
         let mut consumed = 0.0f32;
-        while carry + (len - consumed) >= spacing {
-            let need = spacing - carry;
-            if !need.is_finite() || need < 0.0 {
+        let step = match taper {
+            Some(relief) if relief < 1.0 => {
+                let near = tapered_spacing(spacing, b[2]);
+                near + (spacing - near) * relief
+            }
+            _ => spacing,
+        };
+        while carry + (len - consumed) >= step {
+            // A tapered step can be shorter than what was carried: the dab is then due at once.
+            let need = (step - carry).max(0.0);
+            if !need.is_finite() {
                 return Err(StampError::Empty);
             }
             consumed += need;
@@ -613,9 +651,54 @@ pub fn generate_strokes(
     scales: PressureFor,
     light: impl Fn(f32, f32) -> Option<f32>,
 ) -> Result<Generated, StampError> {
+    generate(points, tip, area, style, seed, (scales, false), light)
+}
+
+/// [`generate_strokes`] for a path tapered by size pressure (#29342): where the pressure shrinks
+/// the strokes, they also start closer together along the path and scatter less, so the narrow
+/// parts stay as dense as the full ones. The burst's Area circle is no wider than the tip and
+/// shrinks with the first point's pressure; on a flat source the burst's strokes run along the
+/// path. Placement widens the spacing as needed for the [`MAX_DABS`] limit and retries up to the
+/// full spacing if pressure changes emit more dabs than estimated. Without `scales.size` this is
+/// [`generate_strokes`].
+pub fn generate_tapered_strokes(
+    points: &[[f32; 3]],
+    tip: Tip,
+    area: f32,
+    style: Style,
+    seed: u32,
+    scales: PressureFor,
+    light: impl Fn(f32, f32) -> Option<f32>,
+) -> Result<Generated, StampError> {
+    generate(points, tip, area, style, seed, (scales, true), light)
+}
+
+fn generate(
+    points: &[[f32; 3]],
+    tip: Tip,
+    area: f32,
+    style: Style,
+    seed: u32,
+    (scales, taper): (PressureFor, bool),
+    light: impl Fn(f32, f32) -> Option<f32>,
+) -> Result<Generated, StampError> {
     let size = tip.size;
+    let relief = (taper && scales.size).then(|| taper_relief(points, spacing_px(size, area, style).unwrap_or(1.0)));
     // Posed with the raw pressure as opacity: [`Tracer::trace`] applies `scales` itself.
-    let anchors = place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true })?;
+    let place = |relief| place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true }, relief);
+    let mut anchors = place(relief);
+    if let Some(relief) = relief
+        && relief < 1.0
+        && matches!(anchors, Err(StampError::TooLarge))
+    {
+        // Retry with wider spacing, retaining the taper in size and scatter even at full spacing.
+        let wider = relief.midpoint(1.0);
+        anchors = place(Some(wider));
+        if wider < 1.0 && matches!(anchors, Err(StampError::TooLarge)) {
+            anchors = place(Some(1.0));
+        }
+    }
+    let anchors = anchors?;
     let first = *points.first().ok_or(StampError::Empty)?;
     // The burst's heading: the side every stroke of the click runs to along the level lines.
     let heading_angle = std::f32::consts::PI * signed01(seed, 0, 7);
@@ -636,6 +719,12 @@ pub fn generate_strokes(
         out: Generated::default(),
     };
     let r = area.max(0.0) / 2.0;
+    // A tapered path's burst reaches no farther than the tip is wide, shrunk by its pressure: a
+    // large Area against the tip would make the narrowed end the widest part.
+    let r = if relief.is_some() { r.min(size / 2.0) * first[2].clamp(0.0, 1.0) } else { r };
+    // A tapered path's burst runs along the path on a flat source: strokes going their own ways
+    // would reach wider than the narrowed end.
+    let along = relief.and_then(|_| anchors.first()).map(|a| [a.theta.cos(), a.theta.sin()]);
     const GOLDEN: f32 = 2.399_963_2;
     for i in 0..n {
         let idx = u32::try_from(i).unwrap_or(u32::MAX);
@@ -643,9 +732,9 @@ pub fn generate_strokes(
         let d = r * (i as f32 / n as f32).sqrt();
         let a = i as f32 * GOLDEN + heading_angle + 0.3 * signed01(seed, idx, 5);
         let start = [first[0] + d * a.cos(), first[1] + d * a.sin()];
-        // On a flat source each stroke takes its own way.
+        // On a flat source each stroke takes its own way, a tapered path's the path's (`along`).
         let w = std::f32::consts::PI * signed01(seed, idx, 6);
-        tracer.trace(idx, start, heading, [w.cos(), w.sin()], first[2])?;
+        tracer.trace(idx, start, heading, along.unwrap_or([w.cos(), w.sin()]), first[2])?;
     }
     // The path's later stroke points: one stroke each, the first is the burst's.
     for (j, anchor) in anchors.iter().enumerate().skip(1) {

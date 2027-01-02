@@ -814,6 +814,18 @@ fn stroke_path_reopens_with_the_simulate_pressure_that_was_applied() {
     assert_eq!(pressure_on_open(&mut app), Some(true), "a failed confirmation remembers nothing");
 }
 
+/// A recorded Art History Brush stroke keeps the tip's footprint, so a replay under another live tip paints the same area.
+#[test]
+fn stroke_path_records_the_art_history_tip() {
+    let mut app = stroke_app();
+    app.ui.brush_tool = Tool::ArtHistoryBrush;
+    app.run("tools.setBrush", json!({"brush": {"roundness": 0.25, "angle": 40.0, "flipX": true}})).unwrap();
+    pen_dialogs::stroke(&mut app, json!({"name": "work", "tool": "artHistoryBrush"})).unwrap();
+    let (_, recorded) = app.session.journal.iter().rev().find(|(id, _)| id == "path.stroke").expect("the stroke is recorded");
+    let tip = &recorded["brush"];
+    assert_eq!((tip["roundness"].as_f64(), tip["angle"].as_f64(), tip["flipX"].as_bool()), (Some(0.25), Some(40.0), Some(true)), "{recorded}");
+}
+
 #[test]
 fn pen_shape_menu_enables_shape_ops_and_style_copy_only_when_applicable() {
     let mut app = app();

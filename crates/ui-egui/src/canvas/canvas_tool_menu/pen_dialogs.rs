@@ -28,7 +28,7 @@ const COMMANDS: [&str; 8] =
 
 /// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
 /// whose brush it paints with.
-const STROKE_TOOLS: [(&str, &str, Tool); 18] = [
+const STROKE_TOOLS: [(&str, &str, Tool); 19] = [
     ("pencil", "Pencil", Tool::Pencil),
     ("brush", "Brush", Tool::Brush),
     ("eraser", "Eraser", Tool::Eraser),
@@ -39,6 +39,7 @@ const STROKE_TOOLS: [(&str, &str, Tool); 18] = [
     ("healingBrush", "Healing Brush", Tool::Healing),
     ("spotHealingBrush", "Spot Healing Brush", Tool::SpotHealing),
     ("historyBrush", "History Brush", Tool::HistoryBrush),
+    ("artHistoryBrush", "Art History Brush", Tool::ArtHistoryBrush),
     ("smudge", "Smudge", Tool::Smudge),
     ("blur", "Blur", Tool::Blur),
     ("sharpen", "Sharpen", Tool::Sharpen),
@@ -517,6 +518,29 @@ pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), S
         fields.entry("enhanceEdge").or_insert_with(|| json!(o.enhance_edge));
     }
     let live = std::mem::replace(&mut *app.session.tools.brush, brush);
+    if tool == Tool::ArtHistoryBrush
+        && let Some(fields) = params.as_object_mut()
+        && let Some(extra) = crate::retouch_ui::art_history_params(app).as_object()
+    {
+        for (k, v) in extra {
+            fields.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        // The command reads these off the live brush, which is put back below: recorded, the step
+        // replays with the tip it was painted with.
+        let brush = &app.session.tools.brush;
+        fields.entry("size").or_insert_with(|| json!(brush.size));
+        fields.entry("hardness").or_insert_with(|| json!(brush.hardness * 100.0));
+        // The footprint comes from the tip too: its picture, Roundness, Angle and flips. Only these go in the
+        // command's brush, which the command lays over the live brush it replays with.
+        if let Some(tip) = photocraft_engine::brush_cmds::recorded_settings(brush).as_object() {
+            let tip: serde_json::Map<String, Value> = tip
+                .iter()
+                .filter(|(k, _)| ["tip", "tipName", "roundness", "angle", "flipX", "flipY", "spacingEnabled"].contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            fields.entry("brush").or_insert(Value::Object(tip));
+        }
+    }
     let result = app.run("path.stroke", params);
     *app.session.tools.brush = live;
     result.map(drop)
