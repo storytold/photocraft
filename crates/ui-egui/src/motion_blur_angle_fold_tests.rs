@@ -80,7 +80,7 @@ fn the_next_opening_and_last_filter_have_the_kept_angle() {
     }
     app.run(COMMAND, json!({"angle": 135, "distance": 4})).unwrap();
     let (_, params) = photocraft_engine::filters::last_filter(&app.session).unwrap();
-    assert_eq!(params["angle"], json!(135), "a script's angle stays");
+    assert_eq!(params["angle"].as_f64(), Some(90.0), "a script's angle takes the nearest limit, not the dialog's fold");
 }
 
 #[test]

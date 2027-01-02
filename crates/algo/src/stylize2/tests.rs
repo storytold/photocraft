@@ -3,6 +3,20 @@ use crate::{FilterParams, apply_tiled};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
 
+#[test]
+fn blast_keeps_a_uniform_dark_row_at_the_coordinate_limits() {
+    for (x, from_right) in [(i32::MAX - 50, true), (i32::MIN + 45, false), (i32::MAX - 45, true)] {
+        let bounds = Rect::new(x, 0, x + 1, 32);
+        let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: false };
+        let mut src = Image::new(bounds.inflate(50), 1);
+        src.data.fill(-1.0);
+        for seed in 0..4 {
+            assert_eq!(wind(&src, bounds, &ctx, WindMethod::Blast, from_right, seed), src.crop(bounds), "x={x}");
+            assert_eq!(wind_direct(&src, bounds, &ctx, WindMethod::Blast, from_right, seed), src.crop(bounds), "direct x={x}");
+        }
+    }
+}
+
 fn image(rect: Rect, n: usize, kind: usize) -> Image {
     let mut img = Image::new(rect, n);
     let mut s = 0x2545_f491u32;
@@ -169,6 +183,23 @@ fn block_bounds_cover_float_rounding_and_ties() {
 }
 
 #[test]
+fn over_cap_size_two_tile_matches_pixel_search() {
+    let bounds = Rect::new(0, 0, 3400, 3400);
+    let out = Rect::new(0, 0, 4, 4);
+    let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: false };
+    let spec = ExtrudeSpec { kind: ExtrudeType::Blocks, size: 2.0, depth: 255.0, level_based: false, solid_front: false, mask_incomplete: false, seed: 42 };
+    let (x0, y0) = extrude_grid_origin(bounds, 2);
+    let reach = extrude_reach(spec.depth);
+    let (cx0, cx1) = extrude_cell_span(out.x0 as f32 + 0.5, (out.x1 - 1) as f32 + 0.5, 1700.0, x0, 2, reach);
+    let (cy0, cy1) = extrude_cell_span(out.y0 as f32 + 0.5, (out.y1 - 1) as f32 + 0.5, 1700.0, y0, 2, reach);
+    let cells = i64::from(cx1.min((bounds.x1 - 1 - x0) / 2) - cx0.max(0) + 1) * i64::from(cy1.min((bounds.y1 - 1 - y0) / 2) - cy0.max(0) + 1);
+    assert!(cells > 262_144, "expected over-cap cell span, got {cells}");
+    let src = image(Rect::new(0, 0, (cx1 + 1) * 2, (cy1 + 1) * 2), 1, 0);
+    let optimized = extrude::blocks(&src, out, &ctx, &spec).expect("over-cap tile stays on raster path");
+    assert_eq!(bits(optimized), bits(extrude_direct(&src, out, &ctx, &spec)));
+}
+
+#[test]
 fn optional_scratch_rejects_large_and_unsupported_geometry() {
     let bounds = Rect::new(0, 0, 1, 1);
     let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };
@@ -209,7 +240,7 @@ fn storage_selection_and_tile_sizes_match_original_kernels() {
             for p in cases {
                 let halo = match p {
                     FilterParams::Extrude { .. } => 70,
-                    _ => 40,
+                    _ => 50, // Blast can read a source 50 pixels upwind (#32457).
                 };
                 let src = Image::read_clamped(&s, area.inflate(halo), bounds);
                 let mut raw = match p {

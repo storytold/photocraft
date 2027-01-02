@@ -3,16 +3,17 @@ use super::FileDialogFn;
 use super::{Document, OsEvent, Value, dds_options_ui, jobs_ui, jpeg_options_ui, monitor_status, targa_options_ui, tiff_options_ui};
 
 /// The error a save gets while another save waits on its format prompt.
-pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or PDF options before starting another save";
+pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or PDF options or the Save As ICC Profile question before starting another save";
 
 /// The format answers a save takes instead of asking: PDF spot plates (`"pdfSpotPlates"`),
 /// the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
 /// `"tiffLayers"`), the PDF standard, output condition and bleed (`"pdfStandard"`,
-/// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
-/// asks in Save As and takes the default in automation saves, which never prompt (Maximize
-/// Compatibility: Preferences › File Handling decides).
+/// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`), PSD/PSB Maximize Compatibility (`"maximizeCompatibility"`),
+/// and the Save As ICC Profile option (`"embedProfile"` on `file.saveAs` and `file.save`).
+/// With `None`, Save As asks. Automation uses the defaults. A plain Save keeps the PSD compatibility setting
+/// from the file. Other saves use the File Handling preference. The default embeds the ICC profile.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FormatChoices {
     pub tga_bits: Option<photocraft_io::TgaBits>,
@@ -21,6 +22,9 @@ pub struct FormatChoices {
     pub tiff: Option<tiff_options_ui::TiffChoice>,
     pub maximize_compatibility: Option<bool>,
     pub pdf_spot_plates: Option<bool>,
+    /// Save As › ICC Profile: `Some(false)` writes the file without the document's profile; the
+    /// open document keeps it (#26063).
+    pub embed_profile: Option<bool>,
     /// Resolved against the document saved by [`PhotocraftApp::with_pdf_choice`], not by [`Self::apply`].
     pub pdf: Option<photocraft_engine::file_cmds::PdfParams>,
 }
@@ -36,6 +40,7 @@ impl FormatChoices {
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
+            embed_profile: embed_profile_param(params, cmd)?,
         })
     }
 
@@ -50,6 +55,7 @@ impl FormatChoices {
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
+            embed_profile: embed_profile_param(params, cmd)?,
         })
     }
 
@@ -60,6 +66,7 @@ impl FormatChoices {
             dds: self.dds.unwrap_or(settings.dds),
             psd_maximize_compatibility: self.maximize_compatibility.unwrap_or(settings.psd_maximize_compatibility),
             pdf_spot_plates: self.pdf_spot_plates.unwrap_or(settings.pdf_spot_plates),
+            embed_icc: self.embed_profile.unwrap_or(settings.embed_icc),
             ..settings
         };
         let settings = match self.tiff {
@@ -92,10 +99,49 @@ impl FormatChoices {
         if let Some(spot_plates) = self.pdf_spot_plates {
             step["pdfSpotPlates"] = spot_plates.into();
         }
+        if let Some(embed) = self.embed_profile {
+            step["embedProfile"] = embed.into();
+        }
         if let Some(pdf) = &self.pdf {
             pdf.record(step);
         }
     }
+}
+
+/// `"embedProfile"` of a `file.saveAs` call: Save As › ICC Profile (#26063). A `file.save` takes
+/// it too: File › Save that asked for a file name shows the same box, and its recorded step keeps
+/// the answer. A Save that writes a file straight back (flat or layered) asks nothing and drops the
+/// key (`menus::invoke`); Save a Copy and the automation saves keep embedding the profile, so other
+/// commands ignore the key. Only a missing key means the default (embedded): an explicit `null`,
+/// like any other value that is not a bool, is an error.
+fn embed_profile_param(params: &Value, cmd: &str) -> Result<Option<bool>, String> {
+    if cmd != "file.saveAs" && cmd != "file.save" {
+        return Ok(None);
+    }
+    match params.get("embedProfile") {
+        None => Ok(None),
+        Some(Value::Bool(embed)) => Ok(Some(*embed)),
+        Some(other) => Err(format!("{cmd}: `embedProfile` must be true or false, got {other}")),
+    }
+}
+
+/// Refuses a PDF/X save that would write the document's profile although Save As's ICC Profile box is off
+/// (`embed_profile` is `Some(false)`, #26063): a PDF/X-3 or PDF/X-4 that keeps the document's colour tags it with
+/// that profile, and the standard has no untagged form of such colour. Colour converted to the output condition,
+/// and CMYK or gray numbers kept as the output condition's, carry no document profile and are written.
+pub(crate) fn check_pdf_x_profile(embed_profile: Option<bool>, settings: &ExportSettings, mode: photocraft_doc::ColorMode) -> Result<(), String> {
+    use photocraft_doc::ColorMode;
+    let Some(x) = settings.pdf.x.as_ref().filter(|_| embed_profile == Some(false)) else { return Ok(()) };
+    let keeps_numbers = matches!(mode, ColorMode::Cmyk | ColorMode::Grayscale) && x.source.is_none();
+    if keeps_numbers || x.convert || !x.standard.keeps_icc_colour() {
+        return Ok(());
+    }
+    Err(crate::i18n::fmt(
+        tl!(
+            "ICC Profile is off for this save, and a {standard} file that keeps the document's color embeds its profile. Convert the color to the destination, or save with ICC Profile on."
+        ),
+        &[("standard", x.standard.name())],
+    ))
 }
 
 /// `"maximizeCompatibility"` in command or control call `cmd`'s params, read as the engine reads it.
@@ -159,6 +205,9 @@ pub struct ExportSettings {
     /// PSD/PSB: write the real merged image (Preferences › File Handling › Maximize PSD and PSB
     /// File Compatibility; see [`PhotocraftApp::save_settings`]).
     pub psd_maximize_compatibility: bool,
+    /// PSD/PSB: write the channels uncompressed (Preferences › File Handling › Disable Compression
+    /// of PSD and PSB Files; see [`PhotocraftApp::save_settings`]).
+    pub psd_disable_compression: bool,
     /// PDF: include spot channels as overprinting Separation plates.
     pub pdf_spot_plates: bool,
     /// PDF: the PDF/X standard with its output condition and bleed; a plain PDF without one.
@@ -209,6 +258,7 @@ impl Default for ExportSettings {
             dds: photocraft_io::DdsOptions::default(),
             image_previews: true,
             psd_maximize_compatibility: true,
+            psd_disable_compression: false,
             pdf_spot_plates: true,
             pdf: photocraft_io::PdfOptions::default(),
             pcraft_full_composite: false,
@@ -253,6 +303,7 @@ impl ExportSettings {
         opts.encode.dds = self.dds;
         opts.image_previews = self.image_previews;
         opts.psd_maximize_compatibility = self.psd_maximize_compatibility;
+        opts.psd_disable_compression = self.psd_disable_compression;
         opts.pdf_spot_plates = self.pdf_spot_plates;
         opts.pdf = self.pdf.clone();
         opts.pcraft_full_composite = self.pcraft_full_composite;
@@ -704,10 +755,16 @@ pub struct Services {
     /// an automation-driven [`PhotocraftApp::run`] runs, so a local play of a recorded `file.*` step still works.
     pub automation_authorize: Option<AutomationAuthorizeFn>,
     /// The control server agents reach the open window through while the person lets them in
-    /// (Preferences › Integrations, or `--control` for the whole run). `None` on the web and in
-    /// tests that don't set it.
+    /// (Preferences › Integrations, or `--control` for the whole run). `None` on the web, in
+    /// nightly builds, in tests that don't set it, and in a desktop window whose launch couldn't
+    /// start a control server that only environment variables asked for (#35237).
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_link: Option<craft::automation::agents::AgentLink>,
+    /// Why [`Self::agent_link`] is `None` when the person can do something about it, in English
+    /// (translated when shown): [`CONTROL_SERVER_FAILED`]. The Agents page and Window › Agent show
+    /// it. `None` otherwise, and with a link.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_link_problem: Option<&'static str>,
     /// The ArtCraft Launcher's agents switch behind the suite's `AI-MCP` flag, watched on its own
     /// thread. `None` is no flag and no launcher (the web, tests that don't set it).
     #[cfg(not(target_arch = "wasm32"))]
@@ -842,7 +899,25 @@ pub struct Services {
     pub at_exit: Option<AtExitFn>,
 }
 
+/// The [`Services::agent_link_problem`] of a launch that couldn't start the control server only
+/// environment variables asked for (#35237); the startup notice says it too.
+#[cfg(not(target_arch = "wasm32"))]
+pub const CONTROL_SERVER_FAILED: &str = tl_en!(
+    "The control server that the environment variables asked for couldn't start. Agents can connect again once you fix or remove those variables and restart PhotoCraft."
+);
+
 impl Services {
+    /// The agent link's status. Without a link, its problem is [`Self::agent_link_problem`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn agent_link_status(&self) -> craft::automation::agents::AgentLinkStatus {
+        if let Some(link) = &self.agent_link {
+            return link.status().clone();
+        }
+        let mut status = craft::automation::agents::AgentLinkStatus::default();
+        status.problem = self.agent_link_problem.map(|why| craft::automation::agents::LinkProblem::App(tl!(why).to_owned()));
+        status
+    }
+
     /// Install the automation services (see [`AutomationServices`]).
     pub fn set_automation(&mut self, a: AutomationServices) {
         self.automation_generation = self.automation_generation.wrapping_add(1);

@@ -512,6 +512,26 @@ fn tilt_direction_and_rotation_drive_angle() {
     assert!((dabs_of(&b, &[StrokePoint::without_pressure(0.0, 0.0)])[0].radius - 10.0).abs() < 1e-3);
 }
 
+/// #35266: Smoothing repeats the press point before the brush moves on. The first dab waits for the direction instead
+/// of being laid unturned across the stroke; a click has none and keeps the tip's own angle.
+#[test]
+fn the_first_dab_of_a_smoothed_stroke_follows_its_direction() {
+    let at = |y: f64, time: f64| StrokePoint { time, ..StrokePoint::new(0.0, y, 1.0) };
+    for control in [Control::Direction, Control::InitialDirection] {
+        let b = BrushSettings {
+            shape_dynamics: ShapeDynamics { enabled: true, angle: Dynamic::controlled(control), ..Default::default() },
+            smoothing: Smoothing { enabled: true, amount: 0.1, ..Default::default() },
+            ..brush()
+        };
+        // Held for a moment, then down the screen.
+        let d = dabs_of(&b, &[at(0.0, 0.0), at(0.0, 30.0), at(10.0, 60.0), at(30.0, 90.0), at(60.0, 120.0)]);
+        assert!(d.len() > 1 && d[0].center.y == 0.0, "the stroke starts at the press");
+        assert!(d.iter().all(|x| (x.angle.to_degrees() + 90.0).abs() < 1e-3), "{control:?}: {:?}", d.iter().map(|x| x.angle.to_degrees()).collect::<Vec<_>>());
+        let click = dabs_of(&b, &[at(0.0, 0.0), at(0.0, 30.0)]);
+        assert_eq!((click.len(), click[0].angle), (1, 0.0));
+    }
+}
+
 #[test]
 fn jitter_is_deterministic_per_seed() {
     let b = BrushSettings {
@@ -1971,6 +1991,11 @@ fn dab_rect_of_a_far_or_non_finite_centre_does_not_overflow() {
     let huge = Dab::round(Point::new(5.0, 5.0), f32::INFINITY, 1.0);
     let r = crate::retouch::dab_rect(&huge);
     assert!(r.x0 <= r.x1 && r.y0 <= r.y1, "{r:?}");
+    // A sampled tip's row ends at `i32::MAX`, short of the pixels its loop works out together.
+    let tip = GrayTile::from_fn(1, 1, |_, _| 0.5);
+    let sampled = BrushContext::new(&BrushSettings { tip: TipShape::Sampled(tip).into(), ..brush() });
+    let far = sampled.footprint(&Dab::round(Point::new(f64::from(i32::MAX - 1), 0.5), 2.0, 1.0), 0);
+    assert_eq!(far.rect.x1, i32::MAX);
 }
 
 /// Alpha down from a horizontal line at `y = 100.5` on an f32 surface, one value per pixel row.

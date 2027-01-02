@@ -10,6 +10,9 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 #[cfg(test)]
+#[path = "file_new_last_settings_tests.rs"]
+mod file_new_last_settings_tests;
+#[cfg(test)]
 #[path = "shortcut_modifier_order_tests.rs"]
 mod shortcut_modifier_order_tests;
 
@@ -532,12 +535,13 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
     // ⌘D, except with the tools that keep the selection (`keeps_selection` below).
     // The key is never taken from a state that handles Esc itself: a gesture on the canvas (a
     // marquee being drawn, a Direct Selection drag on an anchor, whose release is still to come,
-    // #13072), inline type, the Search panel's field, the canvas menu, the brush picker, Rotate View, any dialog
+    // #13072), inline type, the Search panel's field (drawn in the main window, so its focus holds Esc there only,
+    // not in a document's own OS window), the canvas menu, the brush picker, Rotate View, any dialog
     // and any open popup (flyouts and menus included).
     let esc_taken = crate::canvas::tools::in_gesture(app)
         || crate::direct_select::editing(app)
         || app.ui.text_edit.is_some()
-        || app.ui.palette.focused
+        || (app.ui.palette.focused && ctx.viewport_id() == egui::ViewportId::ROOT)
         || app.ui.canvas_tool_menu.is_some()
         || app.ui.brush_picker.is_some()
         || app.ui.tool == Tool::RotateView
@@ -558,6 +562,12 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
     // binds, and the Screen Mode check follows it.
     if !esc_taken && app.ui.view.screen_mode == craft::ui::shell::ScreenMode::FullScreen && crate::window_keys::take_escape(ctx) {
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
+        return;
+    }
+    // An action paused at its Crop step cancels on an Esc the overlay did not take, as in the first pass after the
+    // pause, before the Crop tool has a frame to take it.
+    if !esc_taken && crate::crop_ui::paused_at_crop(app) && crate::window_keys::take_escape(ctx) {
+        crate::crop_ui::discard(app);
         return;
     }
     // The Brush, the Pencil, the Selection Brush, the Move, the Content-Aware Move, the Dodge and the Blur tool, the

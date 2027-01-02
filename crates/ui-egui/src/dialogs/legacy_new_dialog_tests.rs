@@ -200,6 +200,22 @@ fn the_default_size_is_metric_and_an_edit_makes_it_custom() {
     assert_eq!(shown["documentType"], "custom");
 }
 
+/// The classic dialog shows the same English metric names as Print and Info (#31078).
+#[test]
+fn the_classic_dialog_names_the_metric_units_as_print_and_info_do() {
+    let mut h = harness(true);
+    let id = open(&mut h);
+    set(&mut h, id, "heightUnit", json!("centimetres"));
+    set(&mut h, id, "resolutionUnit", json!("pixelsPerCentimetre"));
+    for (label, expected) in [("Width Unit", "Centimeters"), ("Height Unit", "Centimeters"), ("Resolution Unit", "Pixels/Centimeter")] {
+        let shown = h.get_by_role_and_label(Role::ComboBox, label).accesskit_node().value();
+        assert_eq!(shown.as_deref(), Some(expected), "{label}");
+    }
+    set(&mut h, id, "heightUnit", json!("millimetres"));
+    let shown = h.get_by_role_and_label(Role::ComboBox, "Height Unit").accesskit_node().value();
+    assert_eq!(shown.as_deref(), Some("Millimeters"));
+}
+
 #[test]
 fn a_length_keeps_its_size_through_a_lower_resolution() {
     let mut h = harness(true);

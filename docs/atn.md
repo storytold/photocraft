@@ -146,10 +146,10 @@ row; the action still adds only one Undo entry.
 | `Invr` | invert | Invert | `image.adjustments.invert` |
 | `CpTL` | copyToLayer | Layer Via Copy | `layer.new.layerViaCopy` |
 | `CtTL` | cutToLayer | Layer Via Cut | `layer.new.layerViaCut` |
+| `Bokh` | (code only) | Lens Blur | `filter.blur.lensBlur` |
 | `LnsF` | lensFlare | Lens Flare | `filter.render.lensFlare` |
 | `Lvls` | levels | Levels | `image.adjustments.levels`, `image.autoTone`, `image.autoContrast` |
-| `Mk  ` | make | Make | `image.calculations`, `layer.layerStyle.createLayer`, `layer.new.layer`, `layer.new.group`, `layer.groupLayers`, `layer.new.frameFromLayers` (Layer › New › Frame from Layers), `layer.duplicate`, `layer.new.layerViaCopy`, `layer.new.layerViaCut`, `layer.newFillLayer.solidColor`, `layer.newFillLayer.pattern`, `layer.newFillLayer.gradient`, `layer.newAdjustmentLayer.levels`, `layer.newAdjustmentLayer.curves`, `layer.newAdjustmentLayer.hueSaturation`, `layer.newAdjustmentLayer.brightnessContrast`, `layer.newAdjustmentLayer.threshold`, `layer.newAdjustmentLayer.posterize`, `layer.newAdjustmentLayer.invert`, `layer.newAdjustmentLayer.colorBalance`, `layer.newAdjustmentLayer.vibrance`, `layer.newAdjustmentLayer.exposure`, `layer.newAdjustmentLayer.photoFilter`, `layer.newAdjustmentLayer.blackWhite`, `layer.newAdjustmentLayer.channelMixer`, `layer.newAdjustmentLayer.selectiveColor`, `layer.newAdjustmentLayer.gradientMap`, `layer.layerMask.revealAll`, `layer.layerMask.hideAll`, `layer.layerMask.revealSelection`, `layer.layerMask.hideSelection`, `file.new`, `file.newFromClipboard`, `history.newSnapshot`, `type.convertToShape`, `type.createWorkPath` |
-| `Mk  ` | make | Make | `image.calculations`, `layer.layerStyle.createLayer`, `layer.new.layer`, `layer.new.group`, `layer.groupLayers`, `layer.duplicate`, `layer.new.layerViaCopy`, `layer.new.layerViaCut`, `layer.newFillLayer.solidColor`, `layer.newFillLayer.pattern`, `layer.newFillLayer.gradient`, `layer.newAdjustmentLayer.levels`, `layer.newAdjustmentLayer.curves`, `layer.newAdjustmentLayer.hueSaturation`, `layer.newAdjustmentLayer.brightnessContrast`, `layer.newAdjustmentLayer.threshold`, `layer.newAdjustmentLayer.posterize`, `layer.newAdjustmentLayer.invert`, `layer.newAdjustmentLayer.colorBalance`, `layer.newAdjustmentLayer.vibrance`, `layer.newAdjustmentLayer.exposure`, `layer.newAdjustmentLayer.photoFilter`, `layer.newAdjustmentLayer.blackWhite`, `layer.newAdjustmentLayer.channelMixer`, `layer.newAdjustmentLayer.selectiveColor`, `layer.newAdjustmentLayer.gradientMap`, `layer.layerMask.revealAll`, `layer.layerMask.hideAll`, `layer.layerMask.revealSelection`, `layer.layerMask.hideSelection`, `file.new`, `file.newFromClipboard`, `history.newSnapshot`, `type.convertToShape`, `type.createWorkPath`, `layer.new.artboard` (Layer › New › Artboard), `layer.new.artboardFromLayers` (Layer › New › Artboard from Layers) |
+| `Mk  ` | make | Make | `image.calculations`, `layer.layerStyle.createLayer`, `layer.new.layer`, `layer.new.group`, `layer.groupLayers`, `layer.new.frameFromLayers` (Layer › New › Frame from Layers), `layer.duplicate`, `layer.new.layerViaCopy`, `layer.new.layerViaCut`, `layer.newFillLayer.solidColor`, `layer.newFillLayer.pattern`, `layer.newFillLayer.gradient`, `layer.newAdjustmentLayer.levels`, `layer.newAdjustmentLayer.curves`, `layer.newAdjustmentLayer.hueSaturation`, `layer.newAdjustmentLayer.brightnessContrast`, `layer.newAdjustmentLayer.threshold`, `layer.newAdjustmentLayer.posterize`, `layer.newAdjustmentLayer.invert`, `layer.newAdjustmentLayer.colorBalance`, `layer.newAdjustmentLayer.vibrance`, `layer.newAdjustmentLayer.exposure`, `layer.newAdjustmentLayer.photoFilter`, `layer.newAdjustmentLayer.blackWhite`, `layer.newAdjustmentLayer.channelMixer`, `layer.newAdjustmentLayer.selectiveColor`, `layer.newAdjustmentLayer.gradientMap`, `layer.layerMask.revealAll`, `layer.layerMask.hideAll`, `layer.layerMask.revealSelection`, `layer.layerMask.hideSelection`, `file.new`, `file.newFromClipboard`, `history.newSnapshot`, `type.convertToShape`, `type.createWorkPath`, `select.toWorkPath`, `layer.new.artboard` (Layer › New › Artboard), `layer.new.artboardFromLayers` (Layer › New › Artboard from Layers), `channel.newSpot` (New Spot Channel) |
 | (string ID only) | animationFramesFromLayers | Make Frames from Layers |  |
 | (string ID only) | matchColor | Match Color | `image.adjustments.matchColor` |
 | `Mxm ` | maximum | Maximum | `filter.other.maximum` |
@@ -175,6 +175,7 @@ row; the action still adds only one Undo entry.
 | `Prge` | purge | Purge | `edit.purge.all`, `edit.purge.clipboard`, `edit.purge.histories`, `edit.purge.undo` |
 | `RdlB` | radialBlur | Radial Blur | `filter.blur.radialBlur` |
 | (string ID only) | rasterizeLayer | Rasterize | `layer.rasterize.layer` |
+| (string ID only) | denoise | Reduce Noise (composite settings only) | `filter.noise.reduceNoise` |
 | `Ungr` | ungroup | Release Clipping Mask | `layer.releaseClippingMask` |
 | (string ID only) | removeBackground | Remove Background | `layer.removeBackground` |
 | `RmvB` | removeBlackMatte | Remove Black Matte | `layer.matting.removeBlackMatte` |
@@ -192,7 +193,7 @@ row; the action still adds only one Undo entry.
 | (string ID only) | smartBrushWorkspace | Select and Mask | `select.refineEdge` |
 | (string ID only) | autoCutout | Select Subject | `select.subject` |
 | `SlcC` | selectiveColor | Selective Color | `image.adjustments.selectiveColor` |
-| `setd` | set | Set | `select.all`, `select.deselect`, `select.reselect`, `select.loadSelection`, `select.rect`, `select.lasso`, `select.editInQuickMaskMode`, `tools.setColors`, `layer.setProps`, `layer.renameLayer`, `layer.setLabelColor`, `layer.setAdjustment`, `layer.fill.pattern.set`, `gradient.fill.set`, `layer.new.layerFromBackground`, `layer.layerStyle.blendingOptions`, `layer.layerStyle.replace` (a Set of the layer's effects), `layer.smartFilter.blendingOptions`, `image.analysis.setMeasurementScale` (Set Measurement Scale › Custom) |
+| `setd` | set | Set | `select.all`, `select.deselect`, `select.reselect`, `select.loadSelection`, `select.rect`, `select.lasso`, `select.editInQuickMaskMode`, `tools.setColors`, `layer.setProps`, `layer.renameLayer`, `layer.setLabelColor`, `layer.setAdjustment`, `layer.fill.pattern.set`, `gradient.fill.set`, `layer.new.layerFromBackground`, `layer.layerStyle.blendingOptions`, `layer.layerStyle.replace` (a Set of the layer's effects), `layer.smartFilter.blendingOptions`, `image.analysis.setMeasurementScale` (Set Measurement Scale › Custom), `channel.options` (Spot Channel Options) |
 | (string ID only) | adaptCorrect | Shadows/Highlights | `image.adjustments.shadowsHighlights` |
 | `Shrp` | sharpen | Sharpen | `filter.sharpen.sharpen` |
 | `ShrE` | sharpenEdges | Sharpen Edges | `filter.sharpen.sharpenEdges` |
@@ -236,6 +237,13 @@ row; the action still adds only one Undo entry.
 | (string ID only) | insertBlankFrame | Insert Blank Frame | `layer.videoLayers.insertBlankFrame` |
 | (string ID only) | duplicateFrame | Duplicate Frame | `layer.videoLayers.duplicateFrame` |
 | (string ID only) | deleteFrame | Delete Frame | `layer.videoLayers.deleteFrame` |
+| (string ID only) | restoreFrame | Restore Frame | `layer.videoLayers.restoreFrame` |
+| (string ID only) | restoreAllFrames | Restore All Frames | `layer.videoLayers.restoreAllFrames` |
+| (string ID only) | reloadFrame | Reload Frame | `layer.videoLayers.reloadFrame` |
+| (string ID only) | showAlteredVideo | Show Altered Video | `layer.videoLayers.showAlteredVideo {"show":true}` |
+| (string ID only) | hideAlteredVideo | Hide Altered Video | `layer.videoLayers.showAlteredVideo {"show":false}` |
+| (string ID only) | addVideoLayer | New Video Layer from File (`Pth ` path) | `layer.videoLayers.newVideoLayerFromFile {"path":"..."}` |
+| (string ID only) | replaceFootage | Replace Footage (`Pth ` path) | `layer.videoLayers.replaceFootage {"path":"..."}` |
 | (string ID only) | isolateLayers | Isolate Layers | `select.isolateLayers` |
 | (string ID only) | textLoadDefaultTypeStyles | Load Default Type Styles | `type.loadDefaultTypeStyles` |
 | (string ID only) | textSaveDefaultTypeStyles | Save Default Type Styles | `type.saveDefaultTypeStyles` |
@@ -312,10 +320,27 @@ imported None step had an empty descriptor or no descriptor. Unknown classes,
 extra settings and unrecognized descriptor forms stay as kept steps. Native
 steps with explicit layer targets cannot be exported to these forms.
 
-Insert Blank Frame, Duplicate Frame and Delete Frame use the active video layer
-and current playhead. They take no settings. Extra keys or unrecognized
-descriptor metadata stay as kept steps. Save retains whether the recorded item
-had an empty descriptor or no descriptor.
+Insert Blank Frame, Duplicate Frame, Delete Frame and Restore Frame use the active
+video layer and the frame at the current playhead. Restore All Frames restores every
+altered frame of the active video layer. Reload Frame plays the same command as the
+menu item: it re-reads the frame at the playhead from the active video layer's file, and
+the frame shown follows the file unless it was painted on. The other frames keep their
+footage and edits. They
+take no settings. Extra keys or unrecognized descriptor metadata stay as kept steps.
+Save retains whether the recorded item had an empty descriptor or no descriptor.
+
+Show Altered Video and Hide Altered Video take no settings either and play as
+`layer.videoLayers.showAlteredVideo` with `show` true or false, which sets the
+state instead of toggling it. The menu item's toggle (no `show`) depends on the
+layer it plays on, so such a step refuses export.
+
+New Video Layer from File (`addVideoLayer`) and Replace Footage (`replaceFootage`)
+hold the video file in `null`, which plays as the commands' `path`. Only the
+`Pth ` text form that saves back unchanged maps. Alias bytes, another class and extra keys (such as a frame rate)
+stay as kept steps, and a native step with a frame rate refuses export. File
+access happens at playback; a missing or unreadable file reports the native
+command's error. Interpret Footage stays a kept step: its alpha interpretation and
+colour-conversion settings have no native options yet.
 
 Convert Type to Shape retains Make's `contentLayer` class reference and `Usng`
 target `textLayer` reference; it does not export a separate `convertToShape`
@@ -525,6 +550,23 @@ its kind with none, or more than 256 effects stays a kept step (effects the read
 as one marked not present, do not count), because the replayed step would draw the effects
 differently. Steps the app itself records for the
 dialog (with Blending Options) are not saved by this mapping.
+
+### Make Work Path from a selection
+
+Make (`Mk  ` / `make`) maps to `select.toWorkPath` when `null` names the `Path`
+class and `From` refers to the current selection (`Chnl.fsel`). The optional
+`Tlrn` value uses pixels (`#Pxl`). Playback defaults to 2 pixels when the key is
+absent and limits supplied values to 0.5–10 pixels. Saving an unchanged step
+preserves the original descriptor, including key order, names, omitted tolerance
+and values outside that range. A step imported with the string event `make` or
+a localised panel name also keeps that event and name. Other units, plain
+numbers, unknown keys and repeated keys leave the step unsupported and preserve
+it for export.
+
+A step made in PhotoCraft with `select.toWorkPath` saves as Make when its
+`tolerance` is absent, `null` (the default) or a number a double holds exactly.
+Any other parameters, such as an integer above 2^53 that a double rounds or an
+extra key, save as PhotoCraft's own command event with the parameters unchanged.
 
 ### Type Create Work Path recordings
 
@@ -2554,7 +2596,19 @@ These events only have a string ID (no 4-character code). Steps recorded in newe
 - Event: `` / `focusMask`
 - PhotoCraft command: `select.focusArea`
 
-No parameters: the step carries an empty descriptor.
+| Key | String ID | Type | Unit | Default | Allowed |
+|---|---|---|---|---|---|
+| `` | focusMaskUseAutoInFocusRadius | boolean |  | true |  |
+| `` | focusMaskUseAutoImageNoiseLevel | boolean |  | true |  |
+| `` | focusMaskBinarySegLambda | double |  | 500 |  |
+| `` | focusMaskUseSoftMask | boolean |  | false |  |
+| `` | focusMaskUseAutoBinarySegSigma | boolean |  | true |  |
+| `` | focusMaskPowerLaw | double |  | 1 |  |
+| `` | focusMaskOutput | enumerated |  | selectionOutput.selectionOutputToSelection |  |
+
+An empty descriptor and the 7-key default descriptor both map to `select.focusArea {}`. The two numeric keys must be doubles (`500` and `1`); an integer-typed value stays unsupported, because the step saves doubles. Keys and the output enumeration value (`selectionOutputToSelection`) compare exactly, with no trailing spaces; import accepts any enumeration type for `focusMaskOutput` until the recorded type name is measured. Saving writes the 7 default keys (with `selectionOutput.selectionOutputToSelection`) for `select.focusArea` with no settings or a `mode` of `replace` or `new`.
+
+The in-focus range, image noise level, soften edge and output settings (`focusMaskInFocusRadius`, `focusMaskImageNoiseLevel`, `focusMaskUseSoftMask = true`, non-selection `focusMaskOutput`) stay unsupported until #27010, #27011 and #27014 land. Non-default values of `focusMaskBinarySegLambda`, `focusMaskUseAutoBinarySegSigma` and `focusMaskPowerLaw` (which have no dialog field), partial key sets and unknown or duplicate keys stay unsupported because they are unmeasured.
 
 #### Remove Background (quick action)
 

@@ -148,7 +148,8 @@ fn run_steps(s: &mut Session, steps: &[(String, Value)]) -> Vec<Value> {
             results.push(json!({"command": id, "error": format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")}));
             break;
         }
-        match s.execute(id, params.clone()) {
+        // A script's command is a new one, also when an action step runs the script (#31164).
+        match s.with_stored_values(false, |s| s.execute(id, params.clone())) {
             Ok(r) => {
                 // Direct Batch calls report file errors successfully to scripts, but running out of
                 // script steps, a cancel or a failed error log stops it. Called actions still fail it.
@@ -1111,7 +1112,7 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
                     s.recording.script_steps += 1;
                 }
                 let params = crate::actions_cmds::playback_params(s, id, params)?;
-                let response = s.execute(id, params)?;
+                let response = s.with_stored_values(true, |s| s.execute(id, params))?;
                 // A nested batch, droplet or played action that hit the nesting or shared playback
                 // limit fails this input too, instead of letting it pass as processed - Batch's own
                 // step-loop promotion, mirrored so the stop reaches the outermost answer.
@@ -1223,6 +1224,8 @@ fn contact_sheet_sources(p: &Value, cmd: &str) -> Result<Vec<Vec<String>>> {
     }
 }
 
+/// Contact Sheet II's command.
+pub const CONTACT_SHEET: &str = "file.automate.contactSheetII";
 /// Contact Sheet II's page width and height in pixels, as the reference holds them (#13691).
 pub const CONTACT_SHEET_SIZE_PX: std::ops::RangeInclusive<f64> = 100.0..=29_000.0;
 /// Contact Sheet II's resolution in pixels/inch (#13691).
@@ -1241,10 +1244,8 @@ type SheetSpace = (std::sync::Arc<craft_cms::Profile>, photocraft_color::PixelFo
 /// change them while it is made).
 fn contact_sheet_new(s: &mut Session, page: usize, size: [u32; 2], mode: &str, depth: i64, res: f64) -> Result<SheetSpace> {
     let name = format!("ContactSheet-{page:03}");
-    s.execute("file.new", json!({"width": size[0], "height": size[1], "mode": mode, "depth": depth, "background": "white", "name": name}))?;
-    if let Some(st) = s.active_mut() {
-        std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;
-    }
+    // The resolution goes to `file.new`, so the sheet's Recent card shows it too.
+    s.execute("file.new", json!({"width": size[0], "height": size[1], "mode": mode, "depth": depth, "background": "white", "name": name, "resolution": res}))?;
     let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let fmt = sheet.pixel_format();
     // Thumbnails go into the profile the sheet is read in (#13703).
@@ -1270,12 +1271,89 @@ fn contact_sheet_finish(s: &mut Session, flatten: bool) -> Result<()> {
     Ok(())
 }
 
+/// Whether Contact Sheet II runs as a job that a cancel stops. A script bound to New Document sees each sheet as it is made,
+/// and an action that makes one history state joins the steps of its documents: those sheets are made in the session itself.
+pub fn contact_sheet_stoppable(s: &Session) -> bool {
+    !event_has_scripts(s, "newDocument") && s.action_history.is_none()
+}
+
+/// Contact Sheet II as a background job (#30910): the sheets are made in a session of the worker's own, set up as `s` is,
+/// and become `s`'s documents when the run ends, also one that failed or was cancelled on the way.
 fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "file.automate.contactSheetII";
+    let cmd = CONTACT_SHEET;
     let groups = contact_sheet_sources(p, cmd)?;
     if groups.iter().all(Vec::is_empty) {
         return Err(bad(cmd, "no images to place"));
     }
+    if !contact_sheet_stoppable(s) {
+        return contact_sheet_run(s, p, &groups, &crate::jobs::JobCtx::default());
+    }
+    let p = p.clone();
+    let (prefs, color, tools, authorize) = (s.prefs.clone(), s.color().settings.clone(), s.tools.clone(), s.authorize);
+    let work = move |ctx: &crate::jobs::JobCtx| {
+        let mut sheets = Session::new();
+        sheets.prefs = prefs;
+        sheets.color_mut().settings = color;
+        sheets.tools = tools;
+        sheets.authorize = authorize;
+        sheets.file_menu.firing = true;
+        // The sheets are all it reads and makes, so unreadable pixels of another open document are no matter.
+        ctx.checks_items();
+        let reply = contact_sheet_run(&mut sheets, &p, &groups, ctx);
+        let made: Vec<crate::DocState> = std::mem::take(&mut sheets.docs).into_iter().map(craft_tracked::Tracked::into_inner).collect();
+        made.iter().try_for_each(|sheet| sheet.doc.scratch_health()).map_err(EngineError::Other)?;
+        Ok((made, reply, ctx.clone()))
+    };
+    crate::jobs::run_apart(s, "Contact Sheet II", work, |s, (made, reply, ctx)| {
+        let documents: Vec<usize> = made.into_iter().map(|sheet| contact_sheet_add(s, sheet)).collect();
+        let mut reply = reply?;
+        // Also one that came while the last sheet was being made.
+        if ctx.cancelled() {
+            reply["cancelled"] = json!(true);
+        }
+        // A cancel can leave the last sheet without an image: it was made by this run and counts as unsaved like the others.
+        if reply.get("cancelled").is_some() {
+            for index in &documents {
+                if let Some(st) = s.docs.get_mut(*index) {
+                    st.saved_revision = 0;
+                }
+            }
+        }
+        reply["documents"] = json!(documents);
+        Ok(reply)
+    })
+}
+
+/// Adds a sheet another session made, with its history; returns its index.
+fn contact_sheet_add(s: &mut Session, mut sheet: crate::DocState) -> usize {
+    let index = s.add_unsaved_document(photocraft_doc::Document::clone(&sheet.doc));
+    if let Some(added) = s.active_mut() {
+        // A document opened meanwhile can have the sheet's number: the sheet takes another one, and its history with it.
+        let id = added.doc.id;
+        if sheet.doc.id != id {
+            std::sync::Arc::make_mut(sheet.doc_mut()).id = id;
+            sheet.history.renumber_document(id);
+            for snapshot in sheet.snapshots_mut() {
+                std::sync::Arc::make_mut(&mut snapshot.doc).id = id;
+            }
+        }
+        *added = sheet;
+    }
+    index
+}
+
+/// Whether to stop before image `next` (from 0) of `total`: the run was cancelled. Else reports the image as the progress.
+fn contact_sheet_stops(ctx: &crate::jobs::JobCtx, next: usize, total: usize) -> bool {
+    let stops = ctx.cancelled();
+    if !stops {
+        ctx.progress(next as f32 / total as f32, &format!("{} / {total}", next + 1));
+    }
+    stops
+}
+
+/// Makes the sheets for `groups` in `s`. A cancel of `ctx` stops before the next image; the sheets made so far stay.
+fn contact_sheet_run(s: &mut Session, p: &Value, groups: &[Vec<String>], ctx: &crate::jobs::JobCtx) -> Result<Value> {
+    let cmd = CONTACT_SHEET;
     let unit = p.get("units").and_then(Value::as_str).unwrap_or("inches");
     // The reference's ranges (#13691): a number past one, zero and negative ones included, takes the closest end; a
     // missing or non-finite one the default.
@@ -1336,7 +1414,12 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     // continues on the next one; with `groupByFolder` each folder also starts one.
     let mut open: Option<SheetSpace> = None;
     let mut on_sheet = 0usize;
-    for group in &groups {
+    let total = groups.iter().map(Vec::len).sum();
+    let mut next = 0usize;
+    'sheets: for group in groups {
+        if ctx.cancelled() {
+            break;
+        }
         if open.take().is_some() {
             contact_sheet_finish(s, flatten)?;
         }
@@ -1347,6 +1430,10 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             on_sheet = 0;
         }
         for path in group {
+            if contact_sheet_stops(ctx, next, total) {
+                break 'sheets;
+            }
+            next += 1;
             let source = read_file(path).and_then(|bytes| import(&file_name(path), &bytes));
             let src = match source {
                 Ok(src) => src,
@@ -1532,7 +1619,8 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     if open.take().is_some() {
         contact_sheet_finish(s, flatten)?;
     }
-    if docs.is_empty() {
+    let cancelled = ctx.cancelled();
+    if docs.is_empty() && !cancelled {
         // Only unreadable files still give one white sheet.
         contact_sheet_new(s, 1, [pw, ph], &mode, depth, res)?;
         docs.push(s.active_index().ok_or(EngineError::NoDocument)?);
@@ -1541,6 +1629,9 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let mut reply = json!({"documents": docs, "pages": docs.len(), "images": placed, "errors": errors, "width": pw, "height": ph});
     if !caption_warnings.is_empty() {
         reply["captionWarnings"] = json!(caption_warnings);
+    }
+    if cancelled {
+        reply["cancelled"] = json!(true);
     }
     Ok(reply)
 }
@@ -1557,7 +1648,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images, captionWarnings?: [{file, reason: "captionDoesNotFitRow"}]}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face),"fontSize":4..72 pt=12,"flatten":bool=true,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images, errors: [{file, error}], captionWarnings?: [{file, reason: "captionDoesNotFitRow"}], cancelled?: true (stopped before the next image: images is how many were placed, and the sheets made so far stay open)}"##,
             native,
             contact_sheet
         ),
@@ -1657,6 +1748,10 @@ mod contact_sheet_ranges_tests;
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_failed_file_cell_tests.rs"]
 mod contact_sheet_failed_file_cell_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_cancel_tests.rs"]
+mod contact_sheet_cancel_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_caption_font_tests.rs"]

@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::tests::{BLUR, active_content, answer, app_with, click, menu, past, prompt};
+use super::tests::{BLUR, active_content, answer, app_with, choose, click, menu, past, prompt};
 use super::*;
 
 fn step_name(app: &PhotocraftApp) -> Option<String> {
@@ -17,7 +17,7 @@ fn active_layer_content(app: &PhotocraftApp) -> photocraft_doc::LayerContent {
 }
 
 /// A `kind` layer whose prompt is raised by a press of `tool`, or by Gaussian Blur from the menu
-/// when `tool` is `None`, and answered with OK. Returns the app and the history length before.
+/// when `tool` is `None`, and answered with Rasterize. Returns the app and the history length before.
 fn answered(kind: Kind, tool: Option<Tool>) -> (Box<PhotocraftApp>, usize) {
     let mut app = app_with(kind);
     let before = past(&app);
@@ -31,6 +31,9 @@ fn answered(kind: Kind, tool: Option<Tool>) -> (Box<PhotocraftApp>, usize) {
         }
     }
     let id = prompt(&app).unwrap_or_else(|| panic!("{kind:?}/{tool:?}: the prompt opens"));
+    if tool.is_none() {
+        choose(&mut app, id, "proceed").unwrap();
+    }
     answer(&mut app, id);
     assert!(prompt(&app).is_none(), "{kind:?}/{tool:?}: OK closes the prompt");
     (app, before)

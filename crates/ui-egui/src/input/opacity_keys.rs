@@ -155,7 +155,11 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
         }
         (Target::MagicEraserOpacity, _) if percent >= 1.0 => app.ui.tool_options.magic_eraser_opacity = percent,
         // The field starts at 1%; ⇧ digits and 00 were not measured and change nothing.
-        (Target::Exposure, false) if percent >= 1.0 => app.ui.tool_options.exposure = percent,
+        // Dodge and Burn each keep their own Exposure (#33244).
+        (Target::Exposure, false) if percent >= 1.0 => {
+            let o = &mut app.ui.tool_options;
+            if tool == Tool::Burn { o.burn.exposure = percent } else { o.dodge.exposure = percent }
+        }
         (Target::Layer, _) => {
             let Some(st) = app.session.active() else { return };
             // The locked Background has no opacity or fill. Batch the other layers into one undo step.
@@ -220,7 +224,7 @@ mod tests {
         let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
         let b = &app.session.tools.brush;
         let o = &app.ui.tool_options;
-        [b.opacity, b.flow, l.opacity, l.fill_opacity, o.fill_opacity / 100.0, o.bg_tolerance / 100.0, o.exposure / 100.0]
+        [b.opacity, b.flow, l.opacity, l.fill_opacity, o.fill_opacity / 100.0, o.bg_tolerance / 100.0, o.tone(app.ui.tool).exposure / 100.0]
     }
 
     fn assert_snap(got: [f32; 7], base: [f32; 7], changes: &[(usize, f32)], what: &str) {
