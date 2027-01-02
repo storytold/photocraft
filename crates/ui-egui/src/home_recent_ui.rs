@@ -522,6 +522,12 @@ pub(crate) fn recent_files(app: &PhotocraftApp, cap: usize) -> Vec<RecentFile> {
             if let Some(size) = cache.size(p) {
                 file = file.size(size);
             }
+            // A blank thumbnail can also mean a pending check or an unsupported preview. Only a
+            // completed, failed stat tells us the path itself was unavailable (#12779).
+            #[cfg(not(target_arch = "wasm32"))]
+            if cache.stamps.get(p).and_then(|s| s.disk.as_ref()).is_some_and(|d| d.seen.is_none()) {
+                file = file.note(tl!("File unavailable"));
+            }
             file
         })
         .collect()
@@ -1014,6 +1020,40 @@ mod tests {
         while lock(&app.thumbnail_cache).stamps[path].pending {
             std::thread::yield_now();
         }
+    }
+
+    /// #12779: distinguish a moved file from a picture that is still loading or cannot be decoded.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn recent_cards_mark_unavailable_files_until_they_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let moved = dir.path().join("moved.png");
+        let photo = dir.path().join("photo.png");
+        std::fs::write(&photo, flat_png([20, 60, 100, 255])).unwrap();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = true;
+        app.push_recent(photo.to_str().unwrap());
+        app.push_recent(moved.to_str().unwrap());
+        lock(&app.thumbnail_cache).recheck = std::time::Duration::MAX;
+        assert!(recent_files(&app, 2).iter().all(|f| f.note.is_none()), "neither path has been checked yet");
+
+        let (mut frames, jobs) = manual_recent_thumbnails(&app);
+        wait_for_stat(&app, moved.to_str().unwrap());
+        wait_for_stat(&app, photo.to_str().unwrap());
+        let files = recent_files(&app, 2);
+        assert!(files[0].note.is_some() && files[1].note.is_none());
+        recent_thumbnail_pass(&app, &mut frames, &ThumbKey::Recent(moved.clone()));
+        assert_eq!(jobs.waiting(), 0, "no decoder for the missing file");
+        let key = ThumbKey::Recent(photo);
+        recent_thumbnail_pass(&app, &mut frames, &key);
+        assert!(jobs.run_next());
+        let state = recent_thumbnail_pass(&app, &mut frames, &key);
+        assert_recent_picture(&mut frames, state, [20, 60, 100, 255]);
+
+        std::fs::write(&moved, b"not a PNG").unwrap();
+        lock(&app.thumbnail_cache).recheck = std::time::Duration::ZERO;
+        wait_for_stat(&app, moved.to_str().unwrap());
+        assert!(recent_files(&app, 2)[0].note.is_none(), "a file without a preview is still present");
     }
 
     /// #14027: a stat can take 20 s on a network share that is off, so Home goes on without its result.
