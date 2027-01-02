@@ -119,8 +119,8 @@ fn every_spelling_of_png_takes_the_choice() {
 #[test]
 fn formats_without_the_option_keep_their_transparency() {
     let s = half_red(8, false);
-    let img = render(&s, json!({"format": "tif", "alpha": "premultipliedColor", "matte": "#00ff00"}));
-    assert!(img.layout().channels() == 4, "TIFF keeps today's transparency: {:?}", img.layout());
+    let img = render(&s, json!({"format": "webp", "alpha": "none"}));
+    assert_eq!(img.layout().channels(), 4, "WebP keeps today's transparency: {:?}", img.layout());
     assert_eq!(px(&img, 3, 1)[3], 0);
 }
 
