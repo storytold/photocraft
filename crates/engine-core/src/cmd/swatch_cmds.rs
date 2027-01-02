@@ -729,6 +729,8 @@ struct SwatchApply {
 /// mask or channel targeted (not measured either).
 /// Bad params are errors even then.
 fn resolve_apply(s: &Session, p: &Value) -> Result<std::result::Result<SwatchApply, &'static str>> {
+    // A `group` that is not a name is a bad param, not an absent one.
+    name_param(p, "group", APPLY)?;
     let (gi, ii) = locate(s, p, APPLY)?;
     let st = s.active().ok_or(crate::EngineError::NoDocument)?;
     let doc = &st.doc;

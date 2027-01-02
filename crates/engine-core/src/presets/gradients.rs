@@ -1735,6 +1735,16 @@ pub(crate) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Opt
         photocraft_compose::masks::combined_mask(layer, canvas)
             .map_or_else(|| layer.mask.as_ref().is_none_or(|mask| mask.value(x, y) > 0.0), |mask| mask.sample_channel(x, y, 0) > 0.0)
     };
+    // Whether `layer` is clipped to a base that has no alpha at the point, so that it shows nothing there.
+    let clipped_out = |layer: &Layer| {
+        if layer.clipped
+            && let Some((siblings, index, _)) = photocraft_compose::siblings_of(doc, layer.id)
+            && let Some(base) = siblings[..index].iter().rev().find(|sibling| !sibling.clipped)
+        {
+            return rendered_alpha(base) <= 0.0;
+        }
+        false
+    };
     doc.walk().into_iter().rev().find_map(|(path, _, layer)| {
         if !(1..=path.len())
             .all(|depth| doc.layer_at(&path[..depth]).is_some_and(|ancestor| ancestor.visible && ancestor.opacity > 0.0 && mask_covers(ancestor)))
@@ -1773,11 +1783,8 @@ pub(crate) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Opt
         if !hit {
             return None;
         }
-        if layer.clipped
-            && let Some((siblings, index, _)) = photocraft_compose::siblings_of(doc, layer.id)
-            && let Some(base) = siblings[..index].iter().rev().find(|sibling| !sibling.clipped)
-            && rendered_alpha(base) <= 0.0
-        {
+        // A clipped group shows its contents only where its base has alpha, so a layer inside one is hidden elsewhere.
+        if clipped_out(layer) || (1..path.len()).any(|depth| doc.layer_at(&path[..depth]).is_some_and(clipped_out)) {
             return None;
         }
         Some(layer.id)

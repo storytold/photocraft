@@ -373,3 +373,62 @@ fn a_new_fill_in_a_bitmap_document_is_refused_before_the_hook_is_asked() {
     assert!(s.execute("swatches.apply", json!({"swatch": "RGB Red", "at": [5, 5]})).is_err());
     assert_eq!((ASKED.load(std::sync::atomic::Ordering::SeqCst), past(&s)), (0, steps));
 }
+
+/// `group` is a name: another kind of value is an error, not an omitted group.
+#[test]
+fn a_group_that_is_not_a_name_is_an_error() {
+    let mut s = session();
+    let steps = past(&s);
+    for group in [json!(42), json!(true), json!(["Default"]), json!("")] {
+        assert!(s.execute("swatches.apply", json!({"swatch": "RGB Red", "group": group, "at": [5, 5]})).is_err(), "{group}");
+    }
+    assert_eq!(past(&s), steps);
+    assert!(s.execute("swatches.apply", json!({"swatch": "RGB Red", "group": null, "at": [5, 5]})).is_ok(), "null is an omitted group");
+}
+
+/// A layer inside a clipped group shows only where the group's base has alpha: a drop where it does not colour the
+/// layer that shows there.
+#[test]
+fn a_layer_in_a_clipped_group_is_hit_only_where_its_base_shows() {
+    let mut s = session();
+    let background = active(&s);
+    let base = corner(&mut s);
+    let shape = made(&s.execute("shape.create", json!({"kind": "rect", "rect": [5, 80, 30, 30], "fill": "#00ff00"})).unwrap());
+    s.execute("layer.groupLayers", json!({"layer": shape.0, "name": "G"})).unwrap();
+    let group = active(&s);
+    assert_ne!(group, shape);
+    s.edit("clip", |doc, _| {
+        doc.layer_mut(group).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(order(&s), [background, base, group]);
+    // Where the base has pixels, the shape shows.
+    assert_eq!(drop_red(&mut s, json!({"at": [10, 100]}), "Set Shape Layer Fill"), shape);
+    // Where it has none, the group shows nothing, and the Background is what is seen.
+    let fill = drop_red(&mut s, json!({"at": [30, 85]}), "New Color Fill Layer");
+    assert!(solid(layer(&s, fill)).is_some());
+    assert_ne!(fill, shape);
+}
+
+/// A drop of the colour its layer already has edits nothing, but sets the foreground colour and the active layer, so a
+/// recorded action keeps that step: replayed with another foreground, it sets the colour again.
+#[test]
+fn a_same_colour_drop_is_recorded_and_replays() {
+    let mut s = session();
+    let shape = made(&s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000", "name": "Box"})).unwrap());
+    let pixels = corner(&mut s);
+    s.execute("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    s.execute("actions.record", json!({"name": "Same"})).unwrap();
+    let (steps, journaled) = (past(&s), s.journal.len());
+    s.execute("swatches.apply", json!({"swatch": "RGB Red", "layer": shape.0})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(past(&s), steps, "no History state");
+    assert_eq!(s.journal.len(), journaled + 1, "the step is journaled");
+    assert_eq!(s.execute("actions.get", json!({"action": "Same"})).unwrap()["steps"], json!([["swatches.apply", {"swatch": "RGB Red", "layer": "Box"}]]));
+    s.execute("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
+    let reply = s.execute("actions.play", json!({"action": "Same"})).unwrap();
+    assert!(reply.get("failed").is_none(), "{reply}");
+    assert_eq!((active(&s), s.tools.foreground), (shape, [1.0, 0.0, 0.0, 1.0]));
+}
