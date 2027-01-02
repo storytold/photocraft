@@ -938,6 +938,8 @@ count.deleteGroup
 count.setGroup
 measurementLog.list
 measurementLog.delete
+measurementLog.removeColumns
+measurementLog.restoreColumns
 measurementLog.export
 notes.add
 notes.set

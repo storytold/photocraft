@@ -71,8 +71,17 @@ mod scale_submenu_tests;
 mod log_delete_confirm_tests;
 
 #[cfg(test)]
+mod log_sort_tests;
+
+#[cfg(test)]
+mod log_column_delete_tests;
+
+#[cfg(test)]
 #[path = "../count_readout_tests.rs"]
 mod count_readout_tests;
+
+#[cfg(test)]
+mod log_panel_menu_tests;
 
 #[cfg(test)]
 #[path = "../note_show_on_new_tests.rs"]
@@ -478,6 +487,7 @@ pub(crate) fn ask_delete_measurements(app: &mut PhotocraftApp, rows: Vec<u64>) {
     if log_delete_skipped(app) {
         if let Err(e) = delete_measurements(app, rows) {
             app.ui.status = e;
+            app.ui.status_error = true;
         }
         return;
     }
@@ -502,6 +512,7 @@ pub(crate) fn delete_measurements_answer(app: &mut PhotocraftApp, _ctx: &egui::C
     }
     if let Err(e) = delete_measurements(app, rows) {
         app.ui.status = e;
+        app.ui.status_error = true;
     }
     if answer.skip {
         app.session.edit_prefs(|prefs| {
@@ -531,6 +542,20 @@ pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
 /// Export the Measurement Log (or the given rows) as tab-delimited text through the save picker, with the histogram files in
 /// a folder `<export name> Data` beside it (#30804).
 pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Result<Value, String> {
+    // Said here in the interface language, with the entry that brings a column back.
+    let chosen: Vec<analysis_cmds::LogRow> = match &rows {
+        Some(ids) => {
+            // Once, not a scan of the ids for each row: with no row selected the panel passes every row.
+            let wanted: std::collections::HashSet<u64> = ids.iter().copied().collect();
+            app.session.analysis.log.iter().filter(|r| wanted.contains(&r.id)).cloned().collect()
+        }
+        None => app.session.analysis.log.clone(),
+    };
+    let analysis = &app.session.analysis;
+    let removed = analysis_cmds::removed_columns(app.session.prefs());
+    if !chosen.is_empty() && analysis_cmds::shown_log_columns(&chosen, &analysis.data_points, &removed).is_empty() {
+        return Err(tl!("Every column is deleted: choose Restore Deleted Columns in the Measurement Log's panel menu first.").to_owned());
+    }
     let decimal = if crate::i18n::decimal_separator() == Some(',') { "," } else { "." };
     let mut p = json!({"format": "text", "decimal": decimal});
     if let Some(rows) = rows {

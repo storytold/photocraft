@@ -705,6 +705,9 @@ fn keeps_floating(id: &str) -> bool {
             | "type.paragraphStyle.load"
             // Opens the frames as a new document and leaves the open one as it was, a floating piece included (#26742).
             | "file.import.videoFramesToLayers"
+            // They change only which columns the Measurement Log shows, a preference: no pixels, no History step (#30801).
+            | "measurementLog.removeColumns"
+            | "measurementLog.restoreColumns"
     ) || ["view.", "window.", "help.", "prefs.", "library."].iter().any(|p| id.starts_with(p))
 }
 

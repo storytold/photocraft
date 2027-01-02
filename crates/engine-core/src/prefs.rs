@@ -2658,6 +2658,15 @@ impl Default for CountGroupDefaults {
     }
 }
 
+/// The Measurement Log: the columns the user deleted from it (`COLUMNS` keys), kept across restarts so every frontend
+/// shows and exports the same columns (#30801).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MeasurementLogPrefs {
+    /// The deleted columns, in the log's column order.
+    pub removed_columns: Vec<String>,
+}
+
 /// Layer Mask Display Options (double-click the layer mask's row in the Channels panel, or Mask
 /// Options… on its Layers thumbnail): the colour and opacity of the layer mask rubylith (`\`,
 /// ⇧⌥-click the thumbnail), as last confirmed in any document. Each document keeps its own
@@ -2896,6 +2905,8 @@ pub struct Preferences {
     /// Layer › Layer Style › Global Light… default for new documents.
     #[serde(default, deserialize_with = "global_light")]
     pub global_light: photocraft_doc::GlobalLight,
+    /// The Measurement Log's deleted columns.
+    pub measurement_log: MeasurementLogPrefs,
 }
 
 fn global_light<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<photocraft_doc::GlobalLight, D::Error> {
