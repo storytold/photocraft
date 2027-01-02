@@ -1375,17 +1375,22 @@ fn legacy_video_without_has_alpha_derives_alpha_from_footage() {
         z.finish().unwrap()
     };
 
-    for (label, alpha, source, expect_has_alpha) in [
-        ("transparent footage", 0.5, VideoSource::File { path: "/tmp/alpha.png".into() }, true),
-        ("opaque footage", 1.0, VideoSource::File { path: "/tmp/opaque.png".into() }, false),
-        ("blank video layer", 0.0, VideoSource::Blank, false),
+    let full = Rect::new(0, 0, 4, 2);
+    let partial = Rect::new(0, 0, 2, 2);
+    for (label, fill, alpha, source, expect_has_alpha) in [
+        ("transparent footage", Some(full), 0.5, VideoSource::File { path: "/tmp/alpha.png".into() }, true),
+        ("opaque footage", Some(full), 1.0, VideoSource::File { path: "/tmp/opaque.png".into() }, false),
+        ("opaque footage smaller than canvas", Some(partial), 1.0, VideoSource::File { path: "/tmp/small_opaque.png".into() }, false),
+        ("semi-transparent footage smaller than canvas", Some(partial), 0.5, VideoSource::File { path: "/tmp/small_alpha.png".into() }, true),
+        ("fully clear footage", None, 0.0, VideoSource::File { path: "/tmp/clear.png".into() }, true),
+        ("blank video layer", None, 0.0, VideoSource::Blank, false),
     ] {
         let mut doc = Document::new("LegacyVid", photocraft_geom::Size { width: 4, height: 2 }, ColorMode::Rgb, SampleType::U8);
         doc.timeline = Some(Timeline::new(1, 24.0));
         let fmt = doc.pixel_format();
         let mut frame = photocraft_raster::Surface::new(fmt);
-        if alpha > 0.0 {
-            frame.fill_rect(Rect::new(0, 0, 4, 2), &photocraft_raster::from_rgba(&fmt, [0.4, 0.0, 0.0, alpha]));
+        if let Some(rect) = fill {
+            frame.fill_rect(rect, &photocraft_raster::from_rgba(&fmt, [0.4, 0.0, 0.0, alpha]));
         }
         let mut vd = VideoData::new(vec![frame.clone()], 24.0);
         if !matches!(source, VideoSource::Blank) {

@@ -467,8 +467,31 @@ impl Loader<'_> {
         // Bundles saved before `has_alpha` existed omit it: derive from stored footage on open
         // so the Interpret Footage alpha controls stay available for older documents with alpha.
         let has_alpha = m.has_alpha.unwrap_or_else(|| {
-            !matches!(m.source, photocraft_doc::VideoSource::Blank)
-                && original_frames.as_deref().unwrap_or(&frames).iter().any(|frame| surface_has_transparency(frame, canvas))
+            if matches!(m.source, photocraft_doc::VideoSource::Blank) {
+                return false;
+            }
+            let source_frames = original_frames.as_deref().unwrap_or(&frames);
+            let mut bounds = photocraft_geom::Rect::EMPTY;
+            let mut uniform = true;
+            for frame in source_frames {
+                let frame_bounds = frame.content_bounds().intersect(&canvas);
+                if frame_bounds.is_empty() {
+                    uniform = false;
+                    continue;
+                }
+                if surface_has_transparency(frame, frame_bounds) {
+                    return true;
+                }
+                if !bounds.is_empty() && frame_bounds != bounds {
+                    uniform = false;
+                }
+                bounds = bounds.union(&frame_bounds);
+            }
+            if uniform {
+                return false;
+            }
+            let scan = if bounds.is_empty() { canvas } else { bounds };
+            source_frames.iter().any(|frame| surface_has_transparency(frame, scan))
         });
         Ok(photocraft_doc::VideoData {
             frames,
