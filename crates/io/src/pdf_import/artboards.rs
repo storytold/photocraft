@@ -1,6 +1,6 @@
 //! A PDF opened without Import PDF answers (`photocraft-cli convert`, a plain `import`, the
 //! importer when no options are given): craft-pdf (a Rust PDF reader and renderer built on
-//! Hayro) rasterizes the selected pages, and each page becomes one artboard.
+//! Hayro) rasterizes the selected pages into artboards unless a saved flat PDF reopens directly.
 //!
 //! Raster pages only: editable text and vector import would need craft-pdf's `interpret`
 //! device and is not part of this importer. The renderer's hard output bounds (8192 px per
@@ -32,7 +32,7 @@ pub fn import(_name: &str, _bytes: &[u8], _opts: &ImportOptions, _ctl: &Interrup
     Err(IoError::Unsupported("PDF import needs the desktop build".into()))
 }
 
-/// Renders the selected PDF pages and opens each as one artboard.
+/// Reopens eligible PhotoCraft flat PDFs directly or renders the selected pages as artboards.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
     import_pages(name, bytes, opts, ctl, true)
@@ -78,6 +78,15 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
     };
     let page_count = last - first + 1;
     let count = page_count.min(MAX_PAGES);
+    let budget = if opts.flat_max_pixel_bytes > 0 { opts.flat_max_pixel_bytes } else { DEFAULT_MAX_PIXEL_BYTES };
+    if opts.pdf_own_flat
+        && !opts.pdf_editable
+        && opts.pdf_pages.is_none()
+        && let Some(flat) = super::own_flat::inspect(&pdf, ctl)
+        && let Some(result) = super::own_flat::decode(super::file_name_of(name), flat, budget, ctl)?
+    {
+        return Ok(result);
+    }
 
     // Page sizes in points first: the effective DPI must fit the renderer's bounds without
     // changing any page's physical size.
@@ -115,7 +124,6 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
     // 256-row bands, so it adds only a constant-sized buffer rather than a second full page.
     let max_page = sizes.iter().map(|&(w, h)| u64::from(page_pixels(w, dpi)) * u64::from(page_pixels(h, dpi))).max().unwrap_or(0);
     let estimate = retained.saturating_add(max_page.saturating_mul(4));
-    let budget = if opts.flat_max_pixel_bytes > 0 { opts.flat_max_pixel_bytes } else { DEFAULT_MAX_PIXEL_BYTES };
     if estimate > budget {
         return Err(IoError::Unsupported(format!(
             "PDF import needs about {} MB of pixel memory; the limit is {} MB (lower the import DPI)",
@@ -226,7 +234,7 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
         warnings.push("PDF text uses fonts embedded in the PDF; it may change font when edited or reopened".into());
     }
 
-    Ok(ImportResult { warnings, document: doc, source_read_only: false, preview_only: false })
+    Ok(ImportResult { warnings, document: doc, source_read_only: true, preview_only: false })
 }
 
 /// One premultiplied RGBA8 pixel from craft-pdf as straight-alpha floats in 0..=1. A fully clear

@@ -2,7 +2,8 @@
 //! into a transparent `Layer 1` at the chosen resolution, colour mode and depth, cropped to one of
 //! the page's boxes or to the bounding box of its marks. Pages are read, interpreted and rasterised
 //! by `craft-pdf` (its vendored Hayro; pure Rust, on the CPU), as the artboard import
-//! ([`import`], without Import PDF answers) renders them.
+//! ([`import`], without Import PDF answers) renders them. Eligible flat PDFs saved by PhotoCraft
+//! reopen directly with their original pixels, colour mode, profile and resolution.
 //!
 //! What Photoshop 25.4 does was measured on synthetic PDFs (page boxes, rotation, the bounding box
 //! of fills, strokes, text and images, device colour spaces, optional content, annotations) and
@@ -322,14 +323,14 @@ impl std::fmt::Debug for PdfSnapshot {
     }
 }
 
-/// Share the verified buffer with Import PDF unless this is a plain scan, which opens directly.
+/// Share the verified buffer with Import PDF unless the file reopens directly as an image.
 pub fn dialog_snapshot(bytes: &Arc<Vec<u8>>, ctl: &Interrupt) -> Result<Option<PdfSnapshot>, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let info = match craft_pdf::open(Arc::clone(bytes), None).map_err(|e| load_error(e, None)) {
         Ok(pdf) => {
-            let scan = is_scan(&pdf, ctl);
+            let direct = direct_image(&pdf, ctl);
             ctl.check().map_err(|_| IoError::Cancelled)?;
-            if scan {
+            if direct {
                 return Ok(None);
             }
             Some(PdfInfo { pages: pdf.pages().iter().map(page_info).collect() })
@@ -342,11 +343,29 @@ pub fn dialog_snapshot(bytes: &Arc<Vec<u8>>, ctl: &Interrupt) -> Result<Option<P
 
 /// Would `bytes` open as a plain image, without losing a page rotation or crop?
 pub fn opens_as_image(bytes: &[u8], password: Option<&str>, ctl: &Interrupt) -> bool {
-    !ctl.cancelled() && load(bytes, password).is_ok_and(|pdf| is_scan(&pdf, ctl))
+    !ctl.cancelled() && load(bytes, password).is_ok_and(|pdf| direct_image(&pdf, ctl))
+}
+
+fn direct_image(pdf: &Pdf, ctl: &Interrupt) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if own_flat::inspect(pdf, ctl).is_some() {
+        return true;
+    }
+    is_scan(pdf, ctl)
+}
+
+/// A marked file goes through the native flat reader or page rendering, never the generic
+/// scan decoder: the latter discards profiles and converts CMYK to RGB.
+pub(super) fn opens_as_scan(bytes: &[u8], ctl: &Interrupt) -> bool {
+    !ctl.cancelled() && load(bytes, None).is_ok_and(|pdf| is_scan(&pdf, ctl))
 }
 
 fn is_scan(pdf: &Pdf, ctl: &Interrupt) -> bool {
     if pdf.pages().len() != 1 {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if own_flat::marked(pdf) {
         return false;
     }
     let Some(page) = pdf.pages().first() else { return false };
@@ -2291,9 +2310,14 @@ fn image_document(name: &str, placed: &Placed) -> Option<Document> {
 }
 
 mod artboards;
+#[cfg(not(target_arch = "wasm32"))]
+mod own_flat;
 pub use artboards::import;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use artboards::import_transparent;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "pdf_own_file_tests.rs"]
+mod own_file_tests;
 #[cfg(test)]
 mod tests;

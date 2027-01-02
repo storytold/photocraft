@@ -588,19 +588,50 @@ fn average_samples(src: &Image, out: Rect, ctx: &Ctx, (edge, area): (Edge, Rect)
 }
 
 /// Sample offsets of a motion blur of `distance` at `angle`, relative to the pixel centre.
+///
+/// A fractional distance keeps the samples evenly spread and centred on the pixel. An integer
+/// distance uses whole-pixel steps along a direction with x >= 0 (or y >= 0 when |sin| > |cos|), at
+/// offsets `-floor(d/2) ..= +ceil(d/2)` steps. An odd integer distance is therefore off-centre by
+/// half a pixel along the line at every angle, not only the axis angles: the extra sample lies on
+/// the +x side (or the +y, downward side when |sin| > |cos|). Because the direction is picked per
+/// quadrant, the extra sample changes sides at 45° and 225° (the streak moves about one pixel along
+/// the line there); the -45°/135° diagonal stays continuous. Even integer distances stay centred.
 fn motion_offsets(angle: f32, distance: f32) -> Vec<(f32, f32)> {
     let d = distance.abs();
-    let (s, c) = angle.to_radians().sin_cos();
     let steps = d.ceil() as i32;
-    (0..=steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32 - 0.5;
-            (c * d * t, -s * d * t)
-        })
-        .collect()
+    if steps == 0 {
+        return vec![(0.0, 0.0)];
+    }
+    let (s, c) = angle.to_radians().sin_cos();
+    if d.fract() == 0.0 {
+        let (ux, uy) = if c.abs() >= s.abs() {
+            if c < 0.0 { (-c, s) } else { (c, -s) }
+        } else if -s < 0.0 {
+            (-c, s)
+        } else {
+            (c, -s)
+        };
+        let step = d / steps as f32;
+        let half = steps / 2;
+        (0..=steps)
+            .map(|i| {
+                let offset = (i - half) as f32 * step;
+                (ux * offset, uy * offset)
+            })
+            .collect()
+    } else {
+        (0..=steps)
+            .map(|i| {
+                let t = i as f32 / steps as f32 - 0.5;
+                (c * d * t, -s * d * t)
+            })
+            .collect()
+    }
 }
 
-/// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the
+/// Motion blur: the mean of bilinear samples along a line through the pixel. The line is centred on
+/// the pixel for even or fractional distances; for an odd integer distance it extends one more pixel
+/// on one side (`-floor(d/2) ..= +ceil(d/2)` along the direction; see `motion_offsets`). The offsets are the
 /// same for every pixel, so their bilinear taps are merged once into a fixed kernel, which is
 /// applied tap by tap to whole rows of a premultiplied window (the same premultiplied mean the
 /// per-sample loop takes, summed in another order).
@@ -666,17 +697,45 @@ pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f3
     res
 }
 
-fn radial_intervals(path_length: f32, quality: RadialQuality) -> usize {
-    let max = match quality {
-        RadialQuality::Draft => 64,
-        RadialQuality::Good => 256,
-        RadialQuality::Best => 4096,
-    };
+/// Stratified sample counts for Draft and Good Radial Blur (#30125).
+pub(crate) const RADIAL_DRAFT_SAMPLES: usize = 4;
+pub(crate) const RADIAL_GOOD_SAMPLES: usize = 16;
+/// Sub-bins per stratum for precomputed radial tables (power of 2).
+pub(crate) const RADIAL_STRATUM_BINS: usize = 256;
 
-    if path_length.is_nan() {
-        return 1;
+/// Deterministic sub-bin index in `0..RADIAL_STRATUM_BINS` for global pixel centre `(x, y)` and
+/// stratum `k`. Uses global coordinates so tiling never changes the output, and does not depend
+/// on the channel so every channel of a pixel samples the same positions.
+#[inline]
+pub(crate) fn radial_jitter_bin(x: f32, y: f32, k: usize) -> usize {
+    let mut h = u64::from(x.to_bits()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ u64::from(y.to_bits()).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        ^ (k as u64).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    (h as usize) & (RADIAL_STRATUM_BINS - 1)
+}
+
+/// Normalised path position in `(0, 1)` for stratum `k` and sub-bin `bin` of `samples` strata.
+#[inline]
+pub(crate) fn radial_stratified_u(k: usize, bin: usize, samples: usize) -> f32 {
+    ((k * RADIAL_STRATUM_BINS + bin) as f32 + 0.5) / (samples * RADIAL_STRATUM_BINS) as f32
+}
+
+fn radial_intervals(path_length: f32, quality: RadialQuality) -> usize {
+    match quality {
+        RadialQuality::Draft => RADIAL_DRAFT_SAMPLES,
+        RadialQuality::Good => RADIAL_GOOD_SAMPLES,
+        RadialQuality::Best => {
+            if path_length.is_nan() {
+                return 1;
+            }
+            path_length.ceil().clamp(1.0, 4096.0) as usize
+        }
     }
-    path_length.ceil().clamp(1.0, max as f32) as usize
 }
 
 // Fit to the measured Zoom streaks (#30121): sample up to amount/500 of the radius
@@ -711,24 +770,49 @@ pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: Rad
     // (#10542).
     average_samples(src, out, ctx, (Edge::Repeat, ctx.bounds), |x, y, pts| {
         let (dx, dy) = (x - cx, y - cy);
-        let r = (dx * dx + dy * dy).sqrt();
-        match method {
-            RadialMethod::Spin => {
-                // Arc of `amount` degrees centred on the pixel.
-                let arc = amount.to_radians();
-                let n = radial_intervals(arc * r, quality);
-                for i in 0..=n {
-                    let t = (i as f32 / n as f32 - 0.5) * arc;
-                    let (s, c) = t.sin_cos();
-                    pts.push((cx + dx * c - dy * s, cy + dx * s + dy * c));
+        match quality {
+            RadialQuality::Best => {
+                let r = (dx * dx + dy * dy).sqrt();
+                match method {
+                    RadialMethod::Spin => {
+                        // Arc of `amount` degrees centred on the pixel.
+                        let arc = amount.to_radians();
+                        let n = radial_intervals(arc * r, quality);
+                        for i in 0..=n {
+                            let t = (i as f32 / n as f32 - 0.5) * arc;
+                            let (s, c) = t.sin_cos();
+                            pts.push((cx + dx * c - dy * s, cy + dx * s + dy * c));
+                        }
+                    }
+                    RadialMethod::Zoom => {
+                        let span = zoom_span(amount);
+                        let n = radial_intervals(span * r, quality);
+                        for i in 0..=n {
+                            let k = zoom_scale(span, i, n);
+                            pts.push((zoom_coord(cx, dx, k), zoom_coord(cy, dy, k)));
+                        }
+                    }
                 }
             }
-            RadialMethod::Zoom => {
-                let span = zoom_span(amount);
-                let n = radial_intervals(span * r, quality);
-                for i in 0..=n {
-                    let k = zoom_scale(span, i, n);
-                    pts.push((zoom_coord(cx, dx, k), zoom_coord(cy, dy, k)));
+            RadialQuality::Draft | RadialQuality::Good => {
+                let samples = radial_intervals(0.0, quality);
+                match method {
+                    RadialMethod::Spin => {
+                        let arc = amount.to_radians();
+                        for k in 0..samples {
+                            let u = radial_stratified_u(k, radial_jitter_bin(x, y, k), samples);
+                            let (s, c) = ((u - 0.5) * arc).sin_cos();
+                            pts.push((cx + dx * c - dy * s, cy + dx * s + dy * c));
+                        }
+                    }
+                    RadialMethod::Zoom => {
+                        let span = zoom_span(amount);
+                        for k in 0..samples {
+                            let u = radial_stratified_u(k, radial_jitter_bin(x, y, k), samples);
+                            let scale = 1.0 + (u - 0.5) * span;
+                            pts.push((zoom_coord(cx, dx, scale), zoom_coord(cy, dy, scale)));
+                        }
+                    }
                 }
             }
         }

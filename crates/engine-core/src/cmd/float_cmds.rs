@@ -665,7 +665,8 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
     Ok(json!({"dropped": true, "offset": [dx, dy]}))
 }
 
-/// Commands that leave a floating piece floating: its own, and ones that don't touch documents.
+/// Commands that leave a floating piece floating: its own, and ones that don't touch documents, such as the libraries', which
+/// add no History step (#31322). `library.applyItem` drops the piece itself when it is about to change the document (#31325).
 fn keeps_floating(id: &str) -> bool {
     matches!(
         id,
@@ -684,6 +685,8 @@ fn keeps_floating(id: &str) -> bool {
             | "document.move"
             // Content Credentials change a setting of the document, no pixels, and add no History step (#27779).
             | crate::file_cmds::SET_CONTENT_CREDENTIALS
+            // Auto-size Canvas / Shrinkwrap change per-document options without touching pixels or History (#30865).
+            | crate::artboard_cmds::AUTO_SIZE_CANVAS_COMMAND
             // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
             | "shadowsHighlights.presets.save"
             | "shadowsHighlights.presets.load"
@@ -702,7 +705,7 @@ fn keeps_floating(id: &str) -> bool {
             | "type.paragraphStyle.load"
             // Opens the frames as a new document and leaves the open one as it was, a floating piece included (#26742).
             | "file.import.videoFramesToLayers"
-    ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
+    ) || ["view.", "window.", "help.", "prefs.", "library."].iter().any(|p| id.starts_with(p))
 }
 
 /// Commands that step the history over a floating piece instead of dropping it: Undo, Redo and
@@ -784,8 +787,17 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     if crate::smart_cmds::clear_does_nothing(s, id, params) {
         return Ok(None);
     }
+    // The next gradient preset on a layer it does not change leaves the piece floating too; a pixel lock refuses first.
+    // A call that does change it takes the step planned here, after the drop (which is a History state of its own).
+    if id == crate::presets::gradients::NEXT_PRESET {
+        let drops = drops_for(s, id);
+        if !crate::presets::gradients::plan_next_preset_before_drop(s, params, drops)? && drops {
+            return Ok(None);
+        }
+    }
     if drops_for(s, id) {
-        s.admit(id, spec, params)?;
+        let run_params = s.admit(id, spec, params)?;
+        crate::type_dynamic_cmds::check_release(s, id, &run_params)?;
     }
     before_command(s, id)
 }

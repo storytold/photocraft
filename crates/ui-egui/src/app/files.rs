@@ -491,22 +491,32 @@ impl PhotocraftApp {
         let doc = st.doc.id;
         let title = (!plain_save).then(|| tl!("Save As").to_string());
         self.pick_save_as(&suggested, !(plain_save || from_save), title, move |app, path| {
-            app.with_document(doc, |app| {
-                let own = app.session.active().and_then(|st| st.path.clone());
-                // Confirming the document's own file: ask first if another app changed it (#6596).
-                if plain_save
-                    && own.as_deref() == Some(path.as_str())
-                    && let Some(r) = crate::disk_change_prompt::intercept(app, doc, &path, true, choices.clone())
-                {
-                    return r;
-                }
-                let from = app.session.journal.len();
-                let r = app.save_picked(path.clone(), choices)?;
-                if plain_save && own.as_deref() == Some(path.as_str()) {
-                    app.journal_as_plain_save(&path, from);
-                }
-                Ok(r)
-            })
+            // The dialog's ICC Profile box, for a document with a profile (#26063).
+            if let Some(r) = crate::save_as_icc_ui::intercept(app, doc, &path, choices.clone(), plain_save) {
+                return r;
+            }
+            app.save_dialog_picked(doc, path, choices, plain_save)
+        })
+    }
+
+    /// The save dialog answered `path` for document `doc` (see [`Self::save_dialog_flow`]), with
+    /// its ICC Profile choice in `choices`.
+    pub(crate) fn save_dialog_picked(&mut self, doc: DocId, path: String, choices: FormatChoices, plain_save: bool) -> Result<Value, String> {
+        self.with_document(doc, |app| {
+            let own = app.session.active().and_then(|st| st.path.clone());
+            // Confirming the document's own file: ask first if another app changed it (#6596).
+            if plain_save
+                && own.as_deref() == Some(path.as_str())
+                && let Some(r) = crate::disk_change_prompt::intercept(app, doc, &path, true, choices.clone())
+            {
+                return r;
+            }
+            let from = app.session.journal.len();
+            let r = app.save_picked(path.clone(), choices)?;
+            if plain_save && own.as_deref() == Some(path.as_str()) {
+                app.journal_as_plain_save(&path, from);
+            }
+            Ok(r)
         })
     }
 
@@ -514,8 +524,9 @@ impl PhotocraftApp {
     /// unless `choices` name one. A path a script names is never asked about.
     pub(crate) fn save_picked(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
         if choices.pdf.is_none() && pdf_options_ui::is_pdf_path(&path) {
-            let waiting = pdf_options_ui::Parked { spot_plates: choices.pdf_spot_plates, copy_of: None };
+            let waiting = pdf_options_ui::Parked { spot_plates: choices.pdf_spot_plates, copy_of: None, without_profile: choices.embed_profile == Some(false) };
             pdf_options_ui::park(self, path.clone(), "file.saveAs", waiting)?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         self.save_to(path, choices)
@@ -538,6 +549,7 @@ impl PhotocraftApp {
             && let Some(request) = resolve(self.session.color(), pdf).map_err(|e| e.to_string())?
         {
             settings.pdf = request.options_for(doc).map_err(|e| e.to_string())?;
+            crate::services::check_pdf_x_profile(choices.embed_profile, &settings, doc.mode)?;
         }
         Ok(settings)
     }
@@ -556,16 +568,19 @@ impl PhotocraftApp {
         if choices.tga_bits.is_none() && targa_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             targa_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         if choices.dds.is_none() && dds_options_ui::wants_prompt(&path) {
             let copy = self.saves_copy(&path, None)?;
             dds_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         if choices.jpeg.is_none() && jpeg_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             jpeg_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         // A TIFF asks for TIFF Options (compression, pyramid, transparency, layers); the save
@@ -573,6 +588,7 @@ impl PhotocraftApp {
         if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             tiff_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
@@ -613,22 +629,26 @@ impl PhotocraftApp {
         if choices.tga_bits.is_none() && targa_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             targa_options_ui::park(self, path.clone(), copy, "file.save")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         if choices.dds.is_none() && dds_options_ui::wants_prompt(&path) {
             let copy = self.saves_copy(&path, None)?;
             dds_options_ui::park(self, path.clone(), copy, "file.save")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         if choices.jpeg.is_none() && jpeg_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             jpeg_options_ui::park(self, path.clone(), copy, "file.save")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         // A TIFF asks TIFF Options over its own file too, as Save As does.
         if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             tiff_options_ui::park(self, path.clone(), copy, "file.save")?;
+            self.park_embed_profile(choices.embed_profile);
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         self.save_in_place(path, choices)
@@ -736,6 +756,7 @@ impl PhotocraftApp {
                         | "tiffCompression"
                         | "tiffTransparency"
                         | "tiffPyramid"
+                        | "embedProfile"
                         | "pdfStandard"
                         | "pdfOutputProfile"
                         | "pdfBleedMm"
@@ -1319,9 +1340,18 @@ impl PhotocraftApp {
         own == path && self.services.file_stamp.as_ref().is_some_and(|stamp| stamp(path) != Some(*then))
     }
 
-    /// TIFF, Targa, DDS or JPEG Options is waiting on an answer before a save is written.
+    /// TIFF, Targa, DDS, JPEG or PDF Options, or Save As's ICC Profile question, is waiting on an
+    /// answer before a save is written.
     pub(crate) fn save_options_open(&self) -> bool {
-        self.parked_save.is_some()
+        self.parked_save.is_some() || crate::save_as_icc_ui::pending(self)
+    }
+
+    /// Carries Save As's ICC Profile answer to the save just parked behind a format prompt, so
+    /// the answered save writes and records it (#26063).
+    fn park_embed_profile(&mut self, embed: Option<bool>) {
+        if let Some(parked) = self.parked_save.as_mut() {
+            parked.embed_profile = embed;
+        }
     }
 
     /// Writes a save that waited on a format prompt (Targa, DDS, JPEG or TIFF Options) once answered:

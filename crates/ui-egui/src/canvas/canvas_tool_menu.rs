@@ -3813,6 +3813,9 @@ mod path_selection_nothing_selected_tests;
 mod make_selection_dialog_tests;
 
 #[cfg(test)]
+mod fill_path_fields_tests;
+
+#[cfg(test)]
 mod last_filter_row_tests;
 
 #[cfg(test)]

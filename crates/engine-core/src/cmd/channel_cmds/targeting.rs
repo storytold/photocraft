@@ -816,9 +816,10 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
 /// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
 /// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
 /// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Pointillize #31670; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
-/// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235; Tiles #32178; Diffuse and Fibers #29491 #29863).
+/// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235; Tiles #32178; Diffuse and Fibers #29491 #29863;
+/// Mezzotint #30882).
 /// For membership including tone filters, use [`is_ink_filter`].
-pub const INK_FILTERS: [&str; 32] = [
+pub const INK_FILTERS: [&str; 33] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -836,6 +837,7 @@ pub const INK_FILTERS: [&str; 32] = [
     "filter.other.offset",
     "filter.pixelate.facet",
     "filter.pixelate.fragment",
+    "filter.pixelate.mezzotint",
     "filter.pixelate.mosaic",
     "filter.pixelate.pointillize",
     "filter.render.clouds",
@@ -1267,7 +1269,7 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// The channel shortcuts' modifier as the platform writes it, for error messages (`⌘4`, `Ctrl+4`).
 pub(super) const SLOT_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
-/// Number of component shortcuts before the alpha shortcuts, matching the channel rows in Indexed mode.
+/// Number of component shortcuts before the alpha shortcuts, 0 for the modes with one colour row.
 pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     let count = color_names(display_mode(doc)).len();
     if count > 1 { count } else { 0 }
@@ -1278,13 +1280,20 @@ pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
     doc.mode == ColorMode::Multichannel
 }
 
+/// Whether `doc`'s one colour row, Gray or Index, takes ⌘3, as measured (#27556). Duotone and Bitmap, which also show
+/// one row, weren't measured and keep ⌘2 for it.
+pub fn numbers_single_row_from_3(doc: &Document) -> bool {
+    matches!(doc.mode, ColorMode::Grayscale | ColorMode::Indexed)
+}
+
 /// Whether `doc` is a Multichannel document with a single channel, an ink or an alpha channel.
 fn is_lone_channel(doc: &Document) -> bool {
     doc.mode == ColorMode::Multichannel && doc.channels.len() == 1
 }
 
 /// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
-/// the default keys ⌘2, ⌘3… number them. `None` past the last channel.
+/// the default keys ⌘2, ⌘3… number them. In Grayscale and Indexed both 2 and 3 are the one channel, which has the
+/// composite target. `None` past the last channel.
 pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
     if uses_multichannel_shortcuts(doc) {
         if slot == 2 {
@@ -1298,6 +1307,12 @@ pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> 
         // The Quick Mask row uses the composite target while the mask is active.
         return (index == doc.channels.len() && doc.quick_mask.is_some()).then_some(ChannelTarget::Composite);
     }
+    if numbers_single_row_from_3(doc) {
+        return match slot.checked_sub(4) {
+            Some(index) => (index < doc.channels.len()).then_some(ChannelTarget::Alpha(index)),
+            None => (slot >= 2).then_some(ChannelTarget::Composite),
+        };
+    }
     let shown_colors = shortcut_color_count(doc);
     match slot.checked_sub(3) {
         _ if slot == 2 => Some(ChannelTarget::Composite),
@@ -1307,10 +1322,62 @@ pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> 
     }
 }
 
+/// The slot of the first alpha channel in Grayscale and Indexed, kept in an action's channel-slot steps: 4, or 3 for a
+/// step recorded before the one channel took slot 3 (#27556).
+const ALPHA_FROM: &str = "_alphaFrom";
+
+fn is_slot_command(id: &str) -> bool {
+    id.starts_with("channel.target.slot") || id.starts_with("channel.load.slot")
+}
+
+fn set_alpha_from(id: &str, p: &mut Value, slot: usize) {
+    if !is_slot_command(id) {
+        return;
+    }
+    if p.is_null() {
+        *p = json!({});
+    }
+    if let Some(object) = p.as_object_mut() {
+        object.entry(ALPHA_FROM).or_insert(json!(slot));
+    }
+}
+
+/// Marks a new action step of a channel-slot command as numbered the way [`slot_target`] numbers now.
+pub(crate) fn note_slot_numbering(id: &str, p: &mut Value) {
+    set_alpha_from(id, p, 4);
+}
+
+/// Gives a stored channel-slot step without the mark the numbering it was recorded with.
+pub(crate) fn supply_slot_numbering(id: &str, p: &mut Value) {
+    set_alpha_from(id, p, 3);
+}
+
+/// Carries the numbering mark of a stored channel-slot step `from` over to the settings `to` that replace them (Record
+/// Again), so the new step is numbered as the one it replaces. Settings that carry a mark keep theirs; a step with no
+/// mark stays unmarked and plays with the older numbering.
+pub(crate) fn keep_slot_numbering(id: &str, from: &Value, to: &mut Value) {
+    if !is_slot_command(id) {
+        return;
+    }
+    let Some(mark) = from.get(ALPHA_FROM) else { return };
+    if let Some(object) = to.as_object_mut() {
+        object.entry(ALPHA_FROM).or_insert_with(|| mark.clone());
+    }
+}
+
+/// [`slot_target`] for a command with `p`: an older action step still reaches the alpha channel it was recorded for.
+pub(super) fn played_slot_target(doc: &Document, slot: usize, p: &Value) -> Option<ChannelTarget> {
+    let older = p.get(ALPHA_FROM).and_then(Value::as_u64) == Some(3) && numbers_single_row_from_3(doc);
+    match slot.checked_sub(3) {
+        Some(index) if older => (index < doc.channels.len()).then_some(ChannelTarget::Alpha(index)),
+        _ => slot_target(doc, slot),
+    }
+}
+
 /// ⌘2 composite, ⌘3… colour channels then alpha channels (Photoshop CC defaults).
-pub(super) fn target_slot(s: &mut Session, slot: usize) -> Result<Value> {
+pub(super) fn target_slot(s: &mut Session, slot: usize, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let Some(t) = slot_target(doc, slot) else {
+    let Some(t) = played_slot_target(doc, slot, p) else {
         return Err(EngineError::Other(format!("no channel for {SLOT_KEY}{slot}")));
     };
     target(s, t);
