@@ -374,6 +374,16 @@ fn a_press_that_lands_on_a_grip_in_its_own_frame_selects_no_column() {
     assert_eq!(h.state().ui.analysis.log_selected.items, rows);
 }
 
+/// The table puts the resize grip at a column's end edge: its right edge, or its left edge when the layout runs
+/// right-to-left. A press just inside the other edge is ordinary header.
+#[test]
+fn the_grip_strip_is_at_the_columns_end_edge_in_either_direction() {
+    let span = egui::Rangef::new(100.0, 180.0);
+    let (ltr, rtl) = (log_panel::grip_strip(span, 6.0, false), log_panel::grip_strip(span, 6.0, true));
+    assert!(ltr.contains(&179.0) && !ltr.contains(&101.0), "{ltr:?}");
+    assert!(rtl.contains(&101.0) && !rtl.contains(&179.0), "{rtl:?}");
+}
+
 /// A row selection leaves no column range to start from: a Shift-click on a header then selects that column alone.
 #[test]
 fn a_shift_click_after_a_row_selection_selects_only_that_column() {

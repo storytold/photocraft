@@ -706,6 +706,12 @@ fn column_at(spans: &[(&'static str, egui::Rangef)], x: f32, clamp: bool) -> Opt
     }
 }
 
+/// Where the table puts a column's resize grip along `span`: a strip of width `grip` at the column's end edge, which
+/// is its left edge when the layout runs right-to-left.
+pub(super) fn grip_strip(span: egui::Rangef, grip: f32, rtl: bool) -> std::ops::RangeInclusive<f32> {
+    if rtl { span.min..=span.min + grip } else { span.max - grip..=span.max }
+}
+
 /// The columns from `from` to `to`, both included, in display order.
 fn column_range(order: &[&'static str], from: &str, to: &str) -> Vec<&'static str> {
     let (Some(a), Some(b)) = (order.iter().position(|k| *k == from), order.iter().position(|k| *k == to)) else { return Vec::new() };
@@ -767,8 +773,9 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         // resize cursor (this pass's own is only decided when it ends), or, when the pointer came onto it in the
         // press's own frame and no pass saw it there, the strip at a column's end edge that the table gives the grip.
         let grip = craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.handle.sm;
+        let rtl = crate::direction::is_rtl();
         let on_grip = craft::ui::runtime::cursor::current(&ctx) == Some(Cursor::System(CursorIcon::ResizeHorizontal))
-            || pointer.press_origin().is_some_and(|at| spans.iter().any(|(_, span)| (span.max - grip..=span.max).contains(&at.x)));
+            || pointer.press_origin().is_some_and(|at| spans.iter().any(|(_, span)| grip_strip(*span, grip, rtl).contains(&at.x)));
         let press = on_header(pointer.press_origin()).filter(|_| !on_grip);
         view.drag_from = press.and_then(|at| column_at(&spans, at.x, false));
         view.before_drag = view.drag_from.map(|_| (view.columns.clone(), view.anchor, view.clicked, app.ui.analysis.log_selected.clone()));
