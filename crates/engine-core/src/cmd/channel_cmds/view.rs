@@ -737,7 +737,7 @@ pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: Option<Chan
             return;
         }
         // The steps it joined kept no view: undo leaves their row for the one before it.
-        let Some(earlier) = st.history.past_len().checked_sub(1).and_then(|row| st.history.row_id(row)) else { return };
+        let Some(earlier) = st.history.previous_id() else { return };
         from = earlier;
     }
     let history = &st.history;

@@ -557,7 +557,7 @@ fn landing_canvas(dest: &Document, patterns: Vec<Pattern>) -> Document {
 /// whose rewritten size differs from it shows a local override), and a style `dest` lacks comes
 /// along (already scaled by [`crate::canvas_geom::retarget_type_resolution`]) under a fresh id.
 /// Afterwards `copies.text_styles` holds just the styles to add; [`land_text_styles`] adds them.
-fn adopt_text_styles(copies: &mut Document, dest: &TextStyles) -> Result<()> {
+pub(crate) fn adopt_text_styles(copies: &mut Document, dest: &TextStyles) -> Result<()> {
     let src = std::mem::take(&mut copies.text_styles);
     let mut used = (BTreeSet::new(), BTreeSet::new());
     crate::image_cmds::for_each_layer(&mut copies.layers, &mut |l| {
@@ -1316,10 +1316,12 @@ fn land_copies(
             (true, true) => crate::artboard_cmds::fit_canvas_for_duplicated_boards(doc),
             (true, false) => crate::artboard_cmds::fit_canvas(doc),
         };
-        // The canvas stops at its largest size: refuse rather than land an artboard beside it, out of sight.
+        // The canvas stops at its largest size: when Auto-size Canvas is on, refuse rather than land
+        // an artboard beside it, out of sight. When Auto-size Canvas is off, the canvas is meant to
+        // stay unchanged and the copied artboard may land outside it (#30865).
         let canvas = doc.bounds();
         let shows = |id: &LayerId| doc.layer(*id).and_then(Layer::artboard).is_none_or(|b| canvas.contains_rect(&b.rect));
-        if beside.is_some() && !new.iter().all(shows) {
+        if doc.artboard_auto_size_canvas && beside.is_some() && !new.iter().all(shows) {
             return Err(bad("the destination's canvas can't grow enough to hold the copied artboards"));
         }
         Ok((new, grown))

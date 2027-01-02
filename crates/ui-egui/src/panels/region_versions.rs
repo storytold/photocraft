@@ -367,6 +367,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "adjustments" => version(app, refusals(app)),
         // Its rows are the installed plug-ins, which grey with their command.
         super::plugins_panel::PANEL => version(app, (photocraft_plugins::registry::revision(), refusals(app))),
+        // A type style's size shows in the type unit, which a document's resolution can change.
+        super::libraries_panel::PANEL => version(app, super::libraries_panel::panel_key(app)),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
             app,
