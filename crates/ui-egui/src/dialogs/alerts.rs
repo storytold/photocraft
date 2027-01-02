@@ -167,6 +167,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(warp_grid_prompt::PREF)
     } else if prompt.tag_as::<assign_profile_layers_alert::AssignProfileAsk>().is_some() {
         Some(assign_profile_layers_alert::PREF)
+    } else if prompt.tag_as::<super::canvas_clip_warning::CanvasClipAsk>().is_some() {
+        Some(super::canvas_clip_warning::PREF)
     } else if prompt.tag_as::<convert_layers_filters_prompt::ConvertLayersFilters>().is_some() {
         Some(convert_layers_filters_prompt::PREF)
     } else if prompt.tag_as::<super::convert_smart_filters_info::ConvertInfo>().is_some() {

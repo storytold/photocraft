@@ -20,6 +20,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.menuConfirmation",
     "path.deleteAnchor.liveShape",
     "edit.assignProfile.layers",
+    "properties.canvasSize.clipping",
     "edit.freeTransform.videoLayer",
     "edit.freeTransform.smartFilters",
     "edit.transform.warpGrid.discard",
