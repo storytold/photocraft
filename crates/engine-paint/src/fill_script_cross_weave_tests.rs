@@ -176,8 +176,9 @@ fn a_blend_mode_applies_and_the_holes_keep_the_paint() {
     let mut s = session();
     s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     s.execute("edit.fill", weave(json!({"mode": "multiply"}))).unwrap();
-    assert_eq!(rgb8(pixel(&s, 2, 2)), RED, "the hole leaves the red paint");
-    let blue_or_green = (0..600).step_by(5).any(|x| rgb8(pixel(&s, x, 10)) == [0, 0, 0]);
+    let hole = pixel(&s, 2, 2);
+    assert!(rgb8(hole) == RED && hole[3] > 0.99, "the hole leaves the red paint: {hole:?}");
+    let blue_or_green = (0..600).step_by(5).map(|x| pixel(&s, x, 10)).any(|p| rgb8(p) == [0, 0, 0] && p[3] > 0.99);
     assert!(blue_or_green, "multiplying red by blue or green gives black");
 }
 

@@ -167,6 +167,7 @@ fn bad_values_are_errors_and_out_of_range_ones_are_clamped() {
     let mut s = session();
     let p = json!({"spacing": -1e12, "patternRotateAngle": 45, "colorRandomness": 1e9, "brightnessRandomness": -1e9, "seed": u64::MAX});
     s.execute("edit.fill", brick(p)).unwrap();
+    assert!(pixel(&s, 5, 3)[3] > 0.99);
 }
 
 #[test]
