@@ -570,6 +570,8 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         Some(LayerPart::VectorMask) => {
             app.ui.selected_path = Some("layer".into());
             app.ui.selected_path_saved = false;
+            // As the layer mask's thumbnail does, it switches Properties to the mask (#3369).
+            app.ui.properties_layer = None;
             actions.push(("ui.vectorMaskTarget".into(), json!(true)));
         }
         Some(LayerPart::LayerMask) => {
@@ -781,6 +783,29 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
     }
 }
 
+/// Where the Alt state of the press that opened the footer's fill menu is kept.
+fn fill_menu_alt() -> egui::Id {
+    egui::Id::unique("photocraft-fill-menu-alt")
+}
+
+/// Keeps Alt as it was when a popup of the window last opened, for the fill menu's Solid Color… (#26628). The footer
+/// event carries no modifiers and the menu opens on the button's press, so Alt is noted in every pass that starts with
+/// no popup open: the opening press is such a pass, and the passes with the menu open leave the value alone. A popup
+/// that opens while another is still open (the fill button pressed with the style menu open) is seen one pass late.
+pub(super) fn note_menu_opening_alt(ctx: &egui::Context) {
+    let seen_id = egui::Id::unique("photocraft-fill-menu-popups-seen");
+    let open: Vec<egui::Id> = craft::ui::runtime::overlay::open_popups(ctx).into_iter().map(|(id, ..)| id).collect();
+    let seen = ctx.data(|data| data.get_temp::<Vec<egui::Id>>(seen_id)).unwrap_or_default();
+    let beside_another = !seen.is_empty() && open.iter().any(|id| !seen.contains(id));
+    let alt = ctx.input(|i| i.modifiers.alt);
+    ctx.data_mut(|data| {
+        if open.is_empty() || beside_another {
+            data.insert_temp(fill_menu_alt(), alt);
+        }
+        data.insert_temp(seen_id, open);
+    });
+}
+
 /// A pick in the footer.
 fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, action: LayersFooterAction, actions: &mut Vec<Action>) {
     let Some(st) = app.session.active() else { return };
@@ -846,7 +871,11 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
                 None => actions.push((cmd.into(), json!({}))),
             }
         }
-        LayersFooterAction::Adjustment(id) => actions.push((id, json!({}))),
+        LayersFooterAction::Adjustment(id) => {
+            let ask = app.ctx().data(|data| data.get_temp::<bool>(fill_menu_alt())).unwrap_or(false);
+            let params = if id == "layer.newFillLayer.solidColor" && !ask { json!({crate::solid_fill_ui::NEW_LAYER_STEP: false}) } else { json!({}) };
+            actions.push((id, params));
+        }
         LayersFooterAction::Style(kind) => match app.session.disabled_reason("layer.layerStyle.blendingOptions") {
             // The entries look enabled for any non-Background layer, so a refusal (a job running
             // on the document) is reported instead of dropping the pick.
@@ -1177,7 +1206,14 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             || id == "layer.newFillLayer.solidColor"
             || id == photocraft_engine::pattern_fill_cmds::CREATE
         {
-            let params = if p.is_null() { json!({}) } else { p };
+            // A direct action without a footer menu still takes its own modifiers.
+            let params = if p.is_null() && id == "layer.newFillLayer.solidColor" && !ctx.input(|i| i.modifiers.alt) {
+                json!({crate::solid_fill_ui::NEW_LAYER_STEP: false})
+            } else if p.is_null() {
+                json!({})
+            } else {
+                p
+            };
             if let Err(e) = crate::menus::invoke::invoke_from_layers_panel(app, ctx, &id, params) {
                 app.ui.status = e;
                 app.ui.status_error = true;

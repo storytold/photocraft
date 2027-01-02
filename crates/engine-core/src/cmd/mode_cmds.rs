@@ -98,10 +98,18 @@ fn turn_sits_flush(doc: &Document) -> bool {
     doc.mode != ColorMode::Indexed && !doc.has_artboards()
 }
 
+/// Where a turned image sits on the new canvas: `flush`, see [`rotation_affine`], and `shift`, its pixels moved after.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seat {
+    pub flush: bool,
+    pub shift: [f64; 2],
+}
+
 /// The map that turns the `old` canvas by `deg` (clockwise on screen, y down: x' = c·x − s·y,
 /// y' = s·x + c·y) about its centre onto the `new` canvas. The centre lands on the middle of the
-/// `new` canvas, or, when `flush`, on the middle of the unrounded turned box (see [`turn_sits_flush`]).
-fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool) -> Affine {
+/// `new` canvas, or, when `flush`, on the middle of the unrounded turned box (see [`turn_sits_flush`]). `shift` moves
+/// the turned image by that many pixels afterwards (zero for every turn but a turned photo copy's).
+fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool, shift: [f64; 2]) -> Affine {
     let (sn, cs) = deg.to_radians().sin_cos();
     let (ow, oh) = (f64::from(old.width), f64::from(old.height));
     let (cx, cy) = (ow / 2.0, oh / 2.0);
@@ -110,7 +118,7 @@ fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool) -> Affine {
     } else {
         (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0)
     };
-    Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] }
+    Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy) + shift[0], ny - (sn * cx + cs * cy) + shift[1]] }
 }
 
 pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
@@ -136,6 +144,12 @@ pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
 /// `keep_guides` turns the guides with the canvas (#14508, measured for Image Rotation > Arbitrary)
 /// instead of dropping them, as the turned Crop and the Straighten still do (not measured there).
 pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: bool, keep_guides: bool) -> Result<Value> {
+    rotate_arbitrary_shifted(s, p, image_rotation, keep_guides, [0.0; 2])
+}
+
+/// [`rotate_arbitrary_with`], with the turned image moved by `shift` pixels (right, down) within the new canvas, in the
+/// same resampling: a turned photo copy's crop lands on its exact, unrounded position (#29935).
+pub(crate) fn rotate_arbitrary_shifted(s: &mut Session, p: &Value, image_rotation: bool, keep_guides: bool, shift: [f64; 2]) -> Result<Value> {
     const CMD: &str = "image.rotation.arbitrary";
     // At full precision: an f32 angle can grow the canvas 1 px past what `rotated_size` gives callers.
     let angle = p.get("angle").and_then(Value::as_f64).unwrap_or(0.0);
@@ -186,26 +200,27 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let old = d.size;
         let flush = image_rotation && turn_sits_flush(d);
-        let a = rotation_affine(old, rotated_size(old, deg), deg, flush);
+        let a = rotation_affine(old, rotated_size(old, deg), deg, flush, shift);
         s.set_canvas_map(a, Affine::translate(0.5, 0.5).then(&a).then(&Affine::translate(-0.5, -0.5)));
     }
     let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
     let flush = image_rotation && s.active().is_some_and(|d| turn_sits_flush(&d.doc));
-    s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation, keep_guides });
-    let edit =
-        move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| turn_document(doc, deg, flush, interp, bg, image_rotation, keep_guides);
+    s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation, keep_guides, shift });
+    let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
+        turn_document(doc, deg, Seat { flush, shift }, interp, bg, image_rotation, keep_guides)
+    };
     crate::jobs::edit_job(s, "Rotate Canvas", edit, |size| json!({"width": size.width, "height": size.height}))
 }
 
 /// Turns the whole document by `deg` degrees clockwise onto a canvas that holds it, the Background over `bg`: the body of
-/// [`rotate_arbitrary_with`], which says what `image_rotation` and `keep_guides` decide. `flush`: see [`rotation_affine`].
+/// [`rotate_arbitrary_with`], which says what `image_rotation` and `keep_guides` decide. `seat`: see [`Seat`].
 /// Returns the new size.
-pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: Interp, bg: [f32; 4], image_rotation: bool, keep_guides: bool) -> Result<Size> {
+pub(crate) fn turn_document(doc: &mut Document, deg: f64, seat: Seat, interp: Interp, bg: [f32; 4], image_rotation: bool, keep_guides: bool) -> Result<Size> {
     let old = doc.size;
     let new = rotated_size(old, deg);
     let (sn, cs) = deg.to_radians().sin_cos();
     let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-    let a = rotation_affine(old, new, deg, flush);
+    let a = rotation_affine(old, new, deg, seat.flush, seat.shift);
     let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
     doc.size = new;
     super::image_cmds::clear_psd_rects(&mut doc.layers);
@@ -428,35 +443,37 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 
 // ---------- flatten helpers ----------
 
-/// The flattened image as straight RGBA (hard-edged over white when `opaque`), or `cmd`'s refusal of a
+/// The flattened image as straight RGBA, or `cmd`'s refusal of a
 /// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
-/// whose four floats a pixel are past the working-memory budget.
-fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
-    check_composite(doc, cmd)?;
-    let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
-    // In place: a second copy beside the flatten would double the budget charged.
-    // No blending: from half alpha up a pixel keeps its full colour, below it is white (#29061).
-    if opaque {
-        for p in &mut px {
-            if p[3] < 0.5 {
-                p[..3].fill(1.0);
-            }
-            p[3] = 1.0;
+/// whose four floats a pixel are past the working-memory budget. `marks`: the palette asks which pixels are selected.
+fn composite(doc: &Document, cmd: &str, marks: bool) -> Result<Vec<[f32; 4]>> {
+    check_composite(doc, cmd, marks)?;
+    Ok(crate::image_cmds::flatten_whole(doc, cmd)?.into_px())
+}
+
+/// Puts `px` hard-edged over white, in place: a second copy beside the flatten would double the budget charged.
+/// No blending: from half alpha up a pixel keeps its full colour, below it is white (#29061).
+fn over_white(px: &mut [[f32; 4]]) {
+    for p in px {
+        if p[3] < 0.5 {
+            p[..3].fill(1.0);
         }
+        p[3] = 1.0;
     }
-    Ok(px)
 }
 
 const CMD_INDEXED: &str = "image.mode.indexedColor";
 
 /// Whether [`composite`] can flatten `doc` within the compositor's limit and the working-memory budget.
-fn check_composite(doc: &Document, cmd: &str) -> Result<()> {
+fn check_composite(doc: &Document, cmd: &str, marks: bool) -> Result<()> {
     crate::file_cmds::check_flattenable(doc, cmd)?;
     // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
     // as floats, up to four, reserved at once) while it is still held, and the palette index of
-    // each pixel; beside them the 8-bit surface they are written to, charged by its whole tiles.
+    // each pixel, with `marks` and a selection also its mark ([`favoured_pixels`]); beside them the 8-bit surface they are written
+    // to, charged by its whole tiles.
     let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
-    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")
+    let bytes = 1 + u64::from(marks && doc.selection.is_some());
+    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + bytes, surface, "Indexed Color")
 }
 
 /// How Indexed Color reads a Grayscale `doc` in Color Settings' default working gray: the RGB working profile, and the
@@ -498,7 +515,7 @@ pub fn image_colors(s: &Session) -> Option<quantize::ImageColors> {
     let st = s.active()?;
     let dropped = crate::float_cmds::dropped(st, (0, 0));
     let doc = dropped.as_ref().unwrap_or(&st.doc);
-    check_composite(doc, CMD_INDEXED).ok()?;
+    check_composite(doc, CMD_INDEXED, false).ok()?;
     let (default_gray, options) = indexed_gray_settings(s);
     let gray = gray_to_working_rgb(doc, default_gray, options).ok()?;
     let mut colors = quantize::ImageColors::default();
@@ -664,6 +681,22 @@ fn white_first(colors: &mut [[u8; 3]], indices: &mut [u8]) {
     }
 }
 
+/// Marks the pixels of the flattened image `px` that the palette favours (#29054): fully selected and not clear. Empty without
+/// a selection, and when it holds the whole picture, which favours no colour. Partly selected pixels and clear ones were not
+/// measured and count as without a selection.
+fn favoured_pixels(doc: &Document, px: &[[f32; 4]]) -> Result<Vec<bool>> {
+    let Some(selection) = &doc.selection else { return Ok(Vec::new()) };
+    let bounds = doc.bounds();
+    let mut marks = crate::allocation::capacity(px.len(), "Indexed Color")?;
+    let mut whole = true;
+    for (y, row) in (bounds.y0..bounds.y1).zip(px.chunks_exact((bounds.width() as usize).max(1))) {
+        let levels = selection.read_region(photocraft_geom::Rect::new(bounds.x0, y, bounds.x1, y + 1));
+        whole &= levels.iter().all(|level| *level >= 1.0);
+        marks.extend(row.iter().zip(levels).map(|(pixel, level)| level >= 1.0 && pixel[3] >= 0.5));
+    }
+    Ok(if whole { Vec::new() } else { marks })
+}
+
 fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = PaletteKind::from_id(str_or(p, "palette", "selective"))
         .ok_or_else(|| bad(CMD_INDEXED, "palette: exact|systemMac|systemWindows|web|uniform|perceptual|selective|adaptive"))?;
@@ -688,7 +721,12 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
         let mut matte = matte;
-        let mut px = composite(doc, !transparency && matte.is_none(), CMD_INDEXED)?;
+        let favours = matches!(kind, PaletteKind::Adaptive | PaletteKind::Perceptual | PaletteKind::Selective);
+        let mut px = composite(doc, CMD_INDEXED, favours)?;
+        let favoured = if favours { favoured_pixels(doc, &px)? } else { Vec::new() };
+        if !transparency && matte.is_none() {
+            over_white(&mut px);
+        }
         // The composite repeats the stored gray sample. Convert it to the RGB space
         // used by Indexed Color before building the palette or blending a matte.
         if let Some((destination, transform)) = gray_to_working_rgb(doc, default_gray, options)? {
@@ -724,8 +762,9 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
                 pixel[3] = 1.0;
             }
         }
-        let mut pal =
-            quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD_INDEXED, e))?;
+        let room = if has_clear { colors.saturating_sub(1).max(2) } else { colors };
+        let mut pal = quantize::build_palette_favouring(&px, &favoured, kind, room, forced).map_err(|e| bad(CMD_INDEXED, e))?;
+        drop(favoured);
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD_INDEXED, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
@@ -1410,3 +1449,7 @@ mod gray_to_indexed_brightness_tests;
 #[cfg(test)]
 #[path = "mode_indexed_index_layer_palettes_tests.rs"]
 mod mode_indexed_index_layer_palettes_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_selection_weight_tests.rs"]
+mod mode_indexed_selection_weight_tests;
