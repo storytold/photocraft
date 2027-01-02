@@ -1,5 +1,5 @@
 //! #27421: the Adjustments panel has a panel menu that lists the adjustments in the Layer menu's four groups, without
-//! "…" and without shortcuts, greyed like their commands, followed by the dock's rows.
+//! "…" and without shortcuts, greyed like their commands, followed by only the dock's Close and Close Tab Group.
 
 use craft::ui::runtime::commands::CommandRef;
 use egui::accesskit::Role;

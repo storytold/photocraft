@@ -1,6 +1,7 @@
 //! The Adjustments panel's own panel menu (#27421): the adjustments in the Layer menu's four groups and order, then the
-//! dock's rows. An entry shows the translated name without the "…" and no shortcut, runs the command the panel's button
-//! runs (a layer at once, as the panel does), and is greyed when that command is.
+//! dock's Close and Close Tab Group (the registry entry's `closing_rows_only`, as the Character panel's menu ends, #20414).
+//! An entry shows the translated name without the "…" and no shortcut, runs the command the panel's button runs (a layer
+//! at once, as the panel does), and is greyed when that command is.
 
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
