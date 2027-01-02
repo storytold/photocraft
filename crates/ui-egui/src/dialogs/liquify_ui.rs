@@ -1199,7 +1199,7 @@ fn commit(app: &mut PhotocraftApp, done: &LiquifyDone) -> Result<Option<JobId>, 
         return app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": index, "params": params})).map(|r| crate::jobs_ui::pending_job(&r));
     }
     if strokes.is_empty() {
-        return Ok(None);
+        return Err(tl!("Drag on the image before applying Liquify.").to_string());
     }
     let p = crate::distort_ui::with_filter_target(json!({"strokes": strokes, "meshSize": cell, "layer": layer.0}), &target);
     app.run("filter.liquify", p).map(|r| crate::jobs_ui::pending_job(&r))
