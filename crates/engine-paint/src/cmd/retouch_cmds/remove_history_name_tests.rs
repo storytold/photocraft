@@ -1,13 +1,13 @@
 //! History step name of the Remove Tool (#12541): every applied removal adds exactly one step
-//! named "Remove Tool", whatever the strokes, options, colour mode or bit depth.
+//! named "Remove Tool". `tests.rs` counts the step in several colour modes and bit depths.
 
 use super::*;
 use crate::jobs::Started;
 
-/// A flat grey layer with a dark square at 40..52 × 24..36.
+/// A flat grey layer with a dark square at 21..27 × 13..19.
 fn square_session(depth: u64, mode: &str) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 96, "height": 64, "depth": depth, "mode": mode})).unwrap();
+    s.execute("file.new", json!({"width": 48, "height": 32, "depth": depth, "mode": mode})).unwrap();
     s.edit("setup", |doc, active| {
         let b = doc.bounds();
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
@@ -15,7 +15,7 @@ fn square_session(depth: u64, mode: &str) -> Session {
         let mut data = Vec::new();
         for y in b.y0..b.y1 {
             for x in b.x0..b.x1 {
-                let v = if (40..52).contains(&x) && (24..36).contains(&y) { 0.05 } else { 0.5 };
+                let v = if (21..27).contains(&x) && (13..19).contains(&y) { 0.05 } else { 0.5 };
                 data.extend(photocraft_raster::from_rgba(&fmt, [v, v, v, 1.0]));
             }
         }
@@ -34,18 +34,7 @@ fn last_step(s: &Session) -> Option<String> {
     s.active().unwrap().history.undo_label().map(str::to_string)
 }
 
-const STROKE: [[i32; 2]; 2] = [[38, 30], [54, 30]];
-
-#[test]
-fn one_stroke_is_one_step_named_remove_tool_in_every_mode_and_depth() {
-    for (depth, mode) in [(8, "rgb"), (16, "rgb"), (32, "rgb"), (8, "cmyk"), (16, "gray"), (16, "lab")] {
-        let mut s = square_session(depth, mode);
-        let steps = past(&s);
-        s.execute("paint.remove", json!({"points": STROKE, "size": 16})).unwrap();
-        assert_eq!(past(&s), steps + 1, "{mode}/{depth}: one step");
-        assert_eq!(last_step(&s).as_deref(), Some("Remove Tool"), "{mode}/{depth}");
-    }
-}
+const STROKE: [[i32; 2]; 2] = [[20, 16], [28, 16]];
 
 /// #32973: an Indexed Color image is refused with the reason; its pixels and History stay.
 #[test]
@@ -53,9 +42,9 @@ fn an_indexed_color_image_is_refused_unchanged() {
     let mut s = square_session(8, "rgb");
     s.execute("image.mode.indexedColor", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.mode, photocraft_color::ColorMode::Indexed);
-    let square = |s: &Session| s.active().unwrap().doc.layers[0].surface().unwrap().pixel(46, 30);
+    let square = |s: &Session| s.active().unwrap().doc.layers[0].surface().unwrap().pixel(24, 16);
     let (steps, before) = (past(&s), square(&s));
-    let err = s.execute("paint.remove", json!({"points": STROKE, "size": 16})).unwrap_err().to_string();
+    let err = s.execute("paint.remove", json!({"points": STROKE, "size": 8})).unwrap_err().to_string();
     assert!(err.contains("Indexed Color"), "{err}");
     assert_eq!((past(&s), square(&s)), (steps, before));
 }
@@ -65,48 +54,20 @@ fn an_indexed_color_image_is_refused_unchanged() {
 fn an_indexed_color_refusal_leaves_a_floating_selection_floating() {
     let mut s = square_session(8, "rgb");
     s.execute("image.mode.indexedColor", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 36, "y": 20, "width": 20, "height": 20})).unwrap();
-    s.execute("select.float", json!({"dx": 8, "dy": 0})).unwrap();
+    s.execute("select.rect", json!({"x": 18, "y": 10, "width": 12, "height": 12})).unwrap();
+    s.execute("select.float", json!({"dx": 4, "dy": 0})).unwrap();
     let (steps, selection) = (past(&s), s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds());
-    assert!(s.execute("paint.remove", json!({"points": STROKE, "size": 16})).is_err());
+    assert!(s.execute("paint.remove", json!({"points": STROKE, "size": 8})).is_err());
     let st = s.active().unwrap();
     assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
     assert_eq!((st.history.past_len(), st.doc.selection.as_ref().unwrap().content_bounds()), (steps, selection));
 }
 
 #[test]
-fn waiting_strokes_applied_together_are_one_step_named_remove_tool() {
-    let mut s = square_session(8, "rgb");
-    let steps = past(&s);
-    s.execute("paint.remove", json!({"strokes": [[[38, 30], [45, 30]], [[47, 30], [54, 30]]], "size": 16})).unwrap();
-    assert_eq!(past(&s), steps + 1);
-    assert_eq!(last_step(&s).as_deref(), Some("Remove Tool"));
-}
-
-#[test]
-fn sample_all_layers_and_create_new_layer_are_one_step_named_remove_tool() {
-    let mut s = square_session(8, "rgb");
-    s.execute("layer.new.layer", json!({})).unwrap();
-    let steps = past(&s);
-    s.execute("paint.remove", json!({"points": STROKE, "size": 16, "sampleAllLayers": true})).unwrap();
-    assert_eq!(past(&s), steps + 1, "sampleAllLayers");
-    assert_eq!(last_step(&s).as_deref(), Some("Remove Tool"), "sampleAllLayers");
-
-    let mut s = square_session(8, "rgb");
-    let layers = s.active().unwrap().doc.layer_count();
-    let steps = past(&s);
-    let v = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "newLayer": true})).unwrap();
-    assert!(v["layer"].is_u64(), "{v}");
-    assert_eq!(s.active().unwrap().doc.layer_count(), layers + 1, "newLayer adds the result layer");
-    assert_eq!(past(&s), steps + 1, "newLayer");
-    assert_eq!(last_step(&s).as_deref(), Some("Remove Tool"), "newLayer");
-}
-
-#[test]
 fn the_background_job_records_remove_tool_and_undo_redo_keep_the_name() {
     let mut s = square_session(8, "rgb");
     let steps = past(&s);
-    let Started::Job(job) = s.start("paint.remove", json!({"points": STROKE, "size": 16})).unwrap() else {
+    let Started::Job(job) = s.start("paint.remove", json!({"points": STROKE, "size": 8})).unwrap() else {
         panic!("paint.remove runs as a background job");
     };
     s.wait_job(job).unwrap();

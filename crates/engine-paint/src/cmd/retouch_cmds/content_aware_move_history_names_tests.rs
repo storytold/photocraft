@@ -1,6 +1,5 @@
-//! History step names of the Content-Aware Move Tool (#12184): "Content-Aware Move Tool" for the
-//! lasso it draws with, "Content-Aware Move Selection" for a move and an extend; the plain Lasso
-//! tool keeps "Lasso".
+//! History step name of the lasso the Content-Aware Move Tool draws with (#12184); the plain Lasso
+//! tool keeps "Lasso". The move's own step name is checked in `content_aware_move_refusal_tests`.
 
 use super::*;
 
@@ -37,16 +36,4 @@ fn a_hostile_history_name_is_refused_without_a_step() {
         assert!(s.execute("select.lasso", json!({"points": TRIANGLE, "historyName": name})).is_err(), "{name}");
     }
     assert_eq!(s.active().unwrap().history.past_len(), steps);
-}
-
-#[test]
-fn a_move_and_an_extend_are_one_step_named_content_aware_move_selection() {
-    for (mode, scale) in [("move", 100), ("extend", 100), ("move", 150), ("extend", 150)] {
-        let mut s = session();
-        s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
-        let steps = s.active().unwrap().history.past_len();
-        s.execute("paint.contentAwareMove", json!({"offset": [60, 0], "mode": mode, "scaleX": scale, "scaleY": scale})).unwrap();
-        assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{mode} {scale}: one step");
-        assert_eq!(last_step(&s).as_deref(), Some("Content-Aware Move Selection"), "{mode} {scale}");
-    }
 }

@@ -91,12 +91,15 @@ fn a_pose_stretched_stroke_too_large_for_the_commit_is_refused_live() {
 /// not count against the limit.
 #[test]
 fn a_color_replacement_stroke_is_measured_by_the_dabs_it_paints() {
-    let mut s = session(2000);
+    let mut s = session(500);
     s.execute("tools.setBrush", json!({"spacing": 1.0})).unwrap();
-    // The fourth 2000 px step lands exactly on the end; tilt 45 doubles the height.
-    let (dx, dy) = (4800.0, 6400.0);
+    // The 22nd 500 px step lands exactly on the end; tilt 45 doubles the height.
+    let (dx, dy) = (6600.0, 8800.0);
     let p = json!({"points": [[0, 0, 1.0, 45.0, 0]]});
     let live = live(&s, "paint.colorReplacement", &p);
     let end = StrokePoint { tilt_x: 45.0, ..StrokePoint::new(dx, dy, 1.0) };
     assert!(live.admit_extent(&[end]).is_ok());
+    // Two steps further the painted dabs alone are past the limit.
+    let further = StrokePoint { tilt_x: 45.0, ..StrokePoint::new(7200.0, 9600.0, 1.0) };
+    assert!(live.admit_extent(&[further]).is_err());
 }

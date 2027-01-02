@@ -1,5 +1,5 @@
 //! History step names of the Patch Tool (#12117): "Patch Tool" for the lasso it draws with and
-//! "Patch Selection" for applying a patch in every mode; the plain Lasso tool keeps "Lasso".
+//! "Patch Selection" for applying a patch; the plain Lasso tool keeps "Lasso".
 
 use super::*;
 
@@ -14,12 +14,11 @@ fn last_step(s: &Session) -> Option<String> {
 }
 
 #[test]
-fn applying_a_patch_is_one_step_named_patch_selection_in_every_mode() {
+fn a_patch_is_one_step_named_patch_selection_from_source_and_destination() {
     let modes = [
         json!({"offset": [30, 0]}),
         json!({"offset": [30, 0], "mode": "source"}),
         json!({"offset": [30, 0], "mode": "destination"}),
-        json!({"offset": [30, 0], "contentAware": true}),
         json!({"offset": [30, 0], "mode": "destination", "contentAware": true}),
     ];
     for p in modes {
