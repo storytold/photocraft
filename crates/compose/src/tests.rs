@@ -4578,6 +4578,70 @@ fn lab_flatten_keeps_the_stored_values() {
     }
 }
 
+// Shape, type and fill layers carry their stored Lab values through flattening too, so channel
+// views of a Lab document with such a layer still show its own L, a and b (#13373).
+#[test]
+fn lab_flatten_keeps_the_stored_values_of_shape_and_fill_layers() {
+    let lab = [0.6, 218.0 / 255.0, 38.0 / 255.0];
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = lab_stack([1.0, 0.5, 0.5], depth, vec![]);
+        let fmt = doc.pixel_format();
+        let mut shape = Layer::new("shape", LayerContent::Shape(photocraft_doc::vector::ShapeLayer::default()));
+        let mut cache = Surface::new(fmt);
+        cache.fill_rect(Rect::new(0, 0, 2, 4), &[lab[0], lab[1], lab[2], 1.0][..fmt.channels()]);
+        if let LayerContent::Shape(s) = &mut shape.content {
+            s.cache = Some(cache);
+        }
+        doc.layers.push(shape);
+        let stack = native_lab::LabStack::new(&doc);
+        assert!(stack.is_some(), "{depth:?}: a shape layer stays on the stored values");
+        let s = flatten_to_surface(&doc, fmt, None);
+        let (inside, outside) = (s.pixel(0, 1), s.pixel(3, 1));
+        assert!(inside.iter().zip(lab).all(|(g, w)| (g - w).abs() < 1e-3), "{depth:?}: {inside:?}");
+        assert!(outside[0] > 0.99, "{depth:?}: {outside:?}");
+
+        // A solid colour fill given in Lab keeps its values.
+        let solid = Color { mode: ColorMode::Lab, c: [lab[0], lab[1], lab[2], 0.0], alpha: 1.0 };
+        let mut fill_doc = lab_stack([1.0, 0.5, 0.5], depth, vec![]);
+        fill_doc.layers.push(Layer::new("fill", LayerContent::Fill(photocraft_doc::Fill::Solid(solid))));
+        let s = flatten_to_surface(&fill_doc, fmt, None);
+        let got = s.pixel(1, 1);
+        assert!(got.iter().zip(lab).all(|(g, w)| (g - w).abs() < 1e-3), "{depth:?}: {got:?}");
+    }
+}
+
+// Type edges on the stored values mix in the text blending gamma, as the RGB compositor mixes
+// them: half-covered black type over white is lighter than the plain half of Lightness, and
+// matches the RGB compositor's result for neutral colours (the setting is the default one; no
+// test here changes it).
+#[test]
+fn lab_type_edges_mix_in_the_text_gamma() {
+    assert!(psblend::text_gamma() > 1.0);
+    let mut doc = lab_stack([1.0, 0.5, 0.5], SampleType::U8, vec![]);
+    let fmt = doc.pixel_format();
+    let mut text = Layer::new("type", LayerContent::Text(photocraft_doc::TextLayer::default()));
+    let mut cache = Surface::new(fmt);
+    cache.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.5, 0.5, 0.5][..fmt.channels()]);
+    if let LayerContent::Text(t) = &mut text.content {
+        t.cache = Some(cache);
+    }
+    doc.layers.push(text);
+    assert!(native_lab::LabStack::new(&doc).is_some());
+    let lightness = flatten_to_surface(&doc, fmt, None).pixel(1, 1)[0];
+    let mut shape_doc = doc.clone();
+    shape_doc.layers.pop();
+    let mut plain = Layer::new("shape", LayerContent::Shape(photocraft_doc::vector::ShapeLayer::default()));
+    let mut cache = Surface::new(fmt);
+    cache.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.5, 0.5, 0.5][..fmt.channels()]);
+    if let LayerContent::Shape(s) = &mut plain.content {
+        s.cache = Some(cache);
+    }
+    shape_doc.layers.push(plain);
+    let linear = flatten_to_surface(&shape_doc, fmt, None).pixel(1, 1)[0];
+    assert!((linear - 0.5).abs() < 0.01, "plain mix: {linear}");
+    assert!(lightness > linear + 0.05, "type edge {lightness} against the plain mix {linear}");
+}
+
 // Anything the stored values can't carry exactly keeps the RGB compositor.
 #[test]
 fn lab_stacks_with_other_layers_keep_the_rgb_compositor() {
