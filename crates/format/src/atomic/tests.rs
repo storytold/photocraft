@@ -435,6 +435,26 @@ fn cross_device_rename_errors_clearly_and_never_writes_in_place() {
 }
 
 #[test]
+fn denied_new_png_reports_the_folder_instead_of_an_existing_file_lock() {
+    let d = TempDir::new("new-png");
+    let path = d.0.join("art.png");
+    let fs = Faulty { fail_rename: Some(io::ErrorKind::PermissionDenied), ..Default::default() };
+    let err = atomic_write_with(&fs, NO_RETRY, &path, b"new").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    let msg = err.to_string();
+    assert!(msg.contains("art.png") && msg.contains("folder") && !msg.contains("locked"), "{msg}");
+    assert_eq!(msg.contains("Controlled folder access"), cfg!(windows), "{msg}");
+    assert!(!path.exists());
+    assert_no_temp(&d.0);
+
+    std::fs::write(&path, ORIGINAL).unwrap();
+    let err = atomic_write_with(&fs, NO_RETRY, &path, b"replacement").unwrap_err();
+    assert!(err.to_string().contains("locked"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+    assert_no_temp(&d.0);
+}
+
+#[test]
 fn locked_target_rename_is_retried() {
     let d = TempDir::new("locked");
     let p = d.0.join("doc.psd");
