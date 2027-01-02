@@ -866,7 +866,10 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
     let g = |key: &str| lookup(d, base, key);
     let num = |key: &str| g(key).and_then(E::as_f64);
     // An f32 that a huge finite f64 overflowed to infinity is dropped too.
-    let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
+    // PSD stores scaled values cut to 5 decimals; round back to 1/10000 pt so 11 pt at
+    // 300 ppi reads as 11 again and exact override comparisons hold (#34439). Unscaled
+    // keys have no scaling drift and must keep their stored precision.
+    let numk = |key: &str, k: f32| num(key).map(|v| stored_value(v, k)).filter(|v| v.is_finite());
     let flag = |key: &str| g(key).and_then(E::as_bool);
     let mut s = CharStyle::default();
     if let Some(ps) = g("Font").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i)).filter(|ps| !ps.is_empty()) {
@@ -945,7 +948,7 @@ fn hyphenation_zone(v: &E) -> Option<f32> {
 pub(crate) fn para_style(base: &[Option<&E>], d: &E, sets: &LineSets, k: f32) -> ParagraphStyle {
     let (kinsoku, mojikumi) = sets.of(|key| lookup(d, base, key));
     let num = |key: &str| lookup(d, base, key).and_then(E::as_f64);
-    let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
+    let numk = |key: &str, k: f32| num(key).map(|v| stored_value(v, k)).filter(|v| v.is_finite());
     let count = |key: &str| lookup(d, base, key).and_then(hyphen_count);
     let default = ParagraphStyle::default();
     let mut style = ParagraphStyle {
@@ -982,6 +985,23 @@ pub(crate) fn para_style(base: &[Option<&E>], d: &E, sets: &LineSets, k: f32) ->
 }
 
 // ---------- writing ----------
+
+/// Reads a stored PSD number at scale `k`. Only scaled values (`k != 1.0`) are rounded;
+/// unscaled ratios and 72 ppi values keep their stored precision.
+fn stored_value(v: f64, k: f32) -> f32 {
+    if k == 1.0 { v as f32 } else { round_stored(v * f64::from(k)) }
+}
+
+/// Rounds a value read from a PSD's 5-decimal scaled storage back to 1/10000 pt, so a
+/// size or distance written as 11 pt at 300 ppi reads back as 11 rather than 10.999999.
+/// The intermediate arithmetic stays in f64 so values with four decimals do not drift.
+fn round_stored(v: f64) -> f32 {
+    if v.is_finite() { round_stored_pt(v) as f32 } else { v as f32 }
+}
+
+pub(crate) fn round_stored_pt(v: f64) -> f64 {
+    if v.is_finite() { (v * 10_000.0).round() / 10_000.0 } else { v }
+}
 
 pub(super) fn real(v: f32) -> E {
     E::Real(f64::from(v))

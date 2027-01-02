@@ -168,7 +168,7 @@ fn check_artboard_drop(browser: bool) {
         h.step();
         let ctx = h.ctx.clone();
         let (places, destination) = h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_owned()]);
-        assert_eq!(places, [true]);
+        assert_eq!(places, [crate::file_open::CanvasDropFate::Place]);
         assert!(matches!(destination, Some(crate::file_open::CanvasDropTarget::Artboard(id)) if id == target));
         let doc = h.state().session.active().unwrap().doc.id;
         h.state_mut().run("layer.select", json!({"layer": other.0})).unwrap();

@@ -45,7 +45,7 @@ pub use import::{
     OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, apply_txt2, apply_txt2_frame, apply_txt2_path, parse_txt2, refine_legacy_point_origin,
     resolve_unstored_composers, restore_dynamic_text, text_layer_from_tysh,
 };
-pub(crate) use import::{arr_f, char_style, para_style, postscript_for, utf16_to_byte_lengths};
+pub(crate) use import::{arr_f, char_style, para_style, postscript_for, round_stored_pt, utf16_to_byte_lengths};
 pub(crate) use line_sets::LineSets;
 
 /// Parsed `TySh` contents.
@@ -235,6 +235,23 @@ mod nonfinite_tests {
         assert!(!para_style(&[], &parse(b"<< /Justification 0 >>").unwrap(), &LineSets::default(), 1.0).every_line_composer);
         // The sheet's value is the base for a run without its own.
         assert!(para_style(&[Some(&on)], &parse(b"<< /Justification 0 >>").unwrap(), &LineSets::default(), 1.0).every_line_composer);
+    }
+
+    #[test]
+    fn only_scaled_stored_values_are_rounded() {
+        let d = parse(b"<< /FontSize 45.83333 /HorizontalScale 0.33333 /VerticalScale 1.23456 /AutoLeading 1.23456 /SpaceAfter 27.08333 >>").unwrap();
+        let s = char_style(&[], &d, &[], 0.24);
+        assert_eq!(s.size_pt, 11.0);
+        assert_eq!(s.horizontal_scale, 0.33333_f32);
+        assert_eq!(s.vertical_scale, 1.23456_f32);
+        let p = para_style(&[], &d, &LineSets::default(), 0.24);
+        assert_eq!(p.space_after_pt, 6.5);
+        assert_eq!(p.auto_leading, 1.23456_f32);
+        // At 72 ppi (k = 1) four-decimal values are not rounded at all.
+        let d = parse(b"<< /FontSize 512.0004 /HorizontalScale 512.0004 >>").unwrap();
+        let s = char_style(&[], &d, &[], 1.0);
+        assert_eq!(s.size_pt, 512.0004_f32);
+        assert_eq!(s.horizontal_scale, 512.0004_f32);
     }
 
     /// #9470: `BaselineDirection` sets vertical type's roman text upright (1, what Photoshop's

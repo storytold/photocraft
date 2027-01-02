@@ -91,6 +91,35 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option
     (request, shown)
 }
 
+/// `params` of the Flame dialog `dialog` with the seed its recorded step keeps when the Arrangement row can't show it,
+/// as OK runs them: the preview draws the picture OK applies.
+fn with_recorded_flame_seed(app: &PhotocraftApp, dialog: craft::ui::dialog::DialogId, command: &str, mut params: serde_json::Value) -> serde_json::Value {
+    if command == crate::filter_dialog::FLAME
+        && let Some(hidden) = crate::actions::runner::recorded_hidden_values(app, dialog)
+    {
+        crate::filter_dialog::add_hidden_values(&mut params, &hidden);
+    }
+    params
+}
+
+// The channel view names only the first ink when all are targeted. A filter that runs on
+// every ink needs a composite preview, including when there is only one ink.
+fn preview_target(
+    app: &PhotocraftApp,
+    st: &photocraft_engine::DocState,
+    cmd: &str,
+    params: &mut serde_json::Value,
+) -> photocraft_engine::channel_cmds::ChannelTarget {
+    use photocraft_engine::channel_cmds::{ChannelTarget, is_ink_filter};
+    if !st.channel_view.all_inks || !is_ink_filter(cmd) {
+        return st.channel_view.target;
+    }
+    if st.doc.is_multichannel_inks_only() && params.get("target").is_none_or(serde_json::Value::is_null) {
+        app.session.supply_ink_filter_colours(cmd, params);
+    }
+    ChannelTarget::Composite
+}
+
 /// What [`ensure_filter_preview`] gives the canvas: the preview texture to draw, or `None` for the document itself.
 type ShownPreview = Option<(u32, u64, [u32; 2])>;
 
@@ -126,7 +155,8 @@ fn preview_request(app: &PhotocraftApp) -> Option<(craft::ui::dialog::DialogId, 
         // (unchanged) post-OK document: the values run as their New Document result (#14530).
         crate::dialogs::calculations_ui::preview_request(app, &fields)?
     } else {
-        (key.clone(), app.with_mask_target(&key, crate::filter_dialog::params_of(&fields)))
+        let params = app.with_mask_target(&key, crate::filter_dialog::params_of(&fields));
+        (key.clone(), with_recorded_flame_seed(app, id, &key, params))
     };
     Some((id, cmd, params))
 }
@@ -180,12 +210,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     };
     let mut params = with_round_corner_layers(app, idx, &cmd, params);
     photocraft_engine::filters_ext::supply_tiles_ink_colours(&app.session, &cmd, &mut params);
-    // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
-    // a layer with pixels (#27246). The one ink of a document without another channel is that target.
-    let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
-    let every_ink = st.channel_view.all_inks
-        && photocraft_engine::channel_cmds::is_ink_filter(&cmd)
-        && (!only_ink || photocraft_engine::channel_cmds::ink_tone_filter(&cmd));
+    let target = preview_target(app, st, &cmd, &mut params);
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -193,7 +218,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         dialog: id,
         open: app.framework.dialogs.open_serial(id).unwrap_or(0),
         active: st.active_layer,
-        target: if every_ink { photocraft_engine::channel_cmds::ChannelTarget::Composite } else { st.channel_view.target },
+        target,
         command: cmd,
         params,
         k,

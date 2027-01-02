@@ -31,8 +31,8 @@ pub use document::{document_to_psd, document_to_psd_with, psd_always_has_merged_
 use document::{document_to_psd_nested, mask_parameters};
 pub(crate) use estimate::{fit_psd_size, psd_version, sign_global_blocks};
 pub(crate) use resources::{
-    global_block, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name, pascal_names_resource,
-    path_resources, unicode_names_resource,
+    clipping_path_resource, global_block, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name,
+    pascal_names_resource, path_resources, unicode_names_resource,
 };
 use smart::{
     LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, legacy_effects_current, masked, size_from_layer, smart_keys, upsert,

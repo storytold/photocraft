@@ -189,6 +189,11 @@ fn color_space_params_reach_the_model() {
     // CMYK curves: ink channels; Lab: lightness without a composite.
     let a = from_params("curves", &json!({"black": [[0, 0], [255, 200]]}), None, ColorMode::Rgb).unwrap();
     assert!(matches!(&a, Adjustment::Curves { space: ToneSpace::Cmyk, black, .. } if black.len() == 2));
+    // A diagonal Black curve with an intermediate anchor keeps the anchor; only the bare end-point line is dropped.
+    let a = from_params("curves", &json!({"black": [[0, 0], [128, 128], [255, 255]], "cyan": [[0, 0], [255, 200]]}), None, ColorMode::Cmyk).unwrap();
+    assert!(matches!(&a, Adjustment::Curves { space: ToneSpace::Cmyk, black, .. } if black.len() == 3));
+    let a = from_params("curves", &json!({"black": [[0, 0], [255, 255]], "cyan": [[0, 0], [255, 200]]}), None, ColorMode::Cmyk).unwrap();
+    assert!(matches!(&a, Adjustment::Curves { space: ToneSpace::Cmyk, black, .. } if black.is_empty()));
     let a = from_params("curves", &json!({"points": [[0, 40], [255, 255]]}), None, ColorMode::Lab).unwrap();
     assert!(matches!(&a, Adjustment::Curves { space: ToneSpace::Lab, per_channel, .. } if per_channel[0][0].output > 0.1));
     let a = from_params("levels", &json!({"inBlack": 20}), None, ColorMode::Cmyk).unwrap();
