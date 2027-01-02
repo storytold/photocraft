@@ -17,7 +17,7 @@
 //!    (`UiState::gradient_opacity_stops`, kept across tools and layers; no history step). The selected stop goes to
 //!    the other kind's stop at the same location, or none;
 //! 7. Properties (`window.panel.properties`, shown);
-//! 8. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
+//! 8. the ⋯ menu (the bar's: Hide bar, Reset bar position, Pin bar position).
 //!
 //! Shown while the active layer is a gradient fill layer that is on the canvas (shown through its groups), not Lock
 //! All, with its content targeted (not its mask, a channel or the Quick Mask), whatever the tool, while Window ›
@@ -498,7 +498,12 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, reverse: bool
                 // A legacy gradient's row key names its subgroup (#23542).
                 let preset = crate::panels::preset_browser::gradient_of_key(&app.session.presets().gradients, &name);
                 let Some(preset) = preset else { continue };
-                stops::fill_params(&stops::of_preset(preset, fg, bg))
+                // The engine notes the preset the stops came from, as for a click in the Gradients panel, so the next
+                // preset step starts from it (#32956).
+                let mut params = stops::fill_params(&stops::of_preset(preset, fg, bg));
+                params["preset"] = json!(preset.name);
+                params["presetPath"] = crate::panels::preset_browser::gradient_path(&name);
+                params
             }
             Change::StopColor(i) => {
                 crate::gradient_ui::edit_canvas_stop_color(app, t.layer, i);

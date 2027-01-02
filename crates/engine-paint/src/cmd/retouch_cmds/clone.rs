@@ -37,7 +37,9 @@ pub(super) fn clone_sample(
         let src = rect.translate(off.0, off.1);
         // `translate` saturates at the i32 edges, so a far source (issue #1111) yields a window
         // smaller than `rect`; relabelling that as `rect` would index past the sampled pixels.
-        if src.width() != rect.width() || src.height() != rect.height() {
+        // The offset itself saturates there too, and then says nothing about the real source.
+        let saturated = [off.0, off.1].iter().any(|v| matches!(*v, i32::MIN | i32::MAX));
+        if saturated || src.width() != rect.width() || src.height() != rect.height() {
             return Err(bad(cmd, format!("source offset [{}, {}] is too far: the sample window leaves the coordinate range", off.0, off.1)));
         }
         let mut r = read(src)?;
@@ -399,18 +401,9 @@ pub struct LiveRetouch {
     /// Whether this Erase to History stroke lays timed airbrush dabs at rest.
     timed_history_eraser: bool,
     point_bounds: PointBounds,
-    /// When the History Brush paints as Threshold (#17837) in an Indexed Color or Bitmap
-    /// document: always (Flow 100 %), or only while the stroke is a single click (lower Flow).
-    threshold: Threshold,
-}
-
-/// Which strokes of a live History Brush paint as Threshold, as `heal::history_brush` commits them.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Threshold {
-    Never,
-    /// A single click; a drag keeps the blended restore.
-    Click,
-    Always,
+    /// Whether the History Brush paints as Threshold (#17837) in an Indexed Color or Bitmap
+    /// document, as `heal::history_brush` commits it.
+    threshold: bool,
 }
 
 impl LiveRetouch {
@@ -474,19 +467,11 @@ impl LiveRetouch {
         let pre_surf = surf.clone();
         let gradient_damage =
             if matches!(&paint, LivePaint::History(_)) && super::targets_pixels(p) { crate::brush_cmds::live_damage::Tracker::new(&pre, id) } else { None };
-        let threshold = if cmd != "paint.historyBrush" || !super::heal::threshold_eligible(s, p, mode) {
-            Threshold::Never
-        } else if stroke.brush.flow >= 1.0 {
-            Threshold::Always
-        } else {
-            Threshold::Click
-        };
+        let threshold = cmd == "paint.historyBrush" && super::heal::threshold_eligible(s, p, mode, &stroke.brush);
         // Use the same coverage policy as the command's replay path.
         let renderer = match cmd {
+            "paint.historyBrush" if threshold => photocraft_paint::StrokeRenderer::for_history_brush(&super::heal::threshold_brush(&stroke.brush)),
             "paint.historyBrush" if flag(p, "eraseToHistory", false) => history_eraser_renderer(&stroke, p, surf.format()),
-            "paint.historyBrush" if threshold == Threshold::Always => {
-                photocraft_paint::StrokeRenderer::for_history_brush(&super::heal::threshold_brush(&stroke.brush, false))
-            }
             "paint.historyBrush" => photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush),
             _ => photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0),
         };
@@ -609,7 +594,8 @@ impl LiveRetouch {
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
     /// Airbrush; an Erase to History Airbrush stroke uses the times only while the pointer is
-    /// still): the commands take no tilt.
+    /// still): the commands take no tilt. The History Brush also reads whether the pressure was
+    /// supplied (`pressure_present`), so give each point as the committing command gets it.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let raw_damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -635,9 +621,11 @@ impl LiveRetouch {
                 if timed {
                     point.time = q.time;
                 }
-                // A timed Erase to History commit parses the points' pressure-presence marker
-                // (`parse_brush`), so the live points keep it too and the commit takes these pixels.
-                if self.timed_history_eraser {
+                // The History Brush's command parses the points' pressure-presence marker
+                // (`parse_brush`), so the live points keep it too: Brush Pose pressure then
+                // sizes the preview's dabs as it sizes the committed ones, and a timed Erase to
+                // History commit takes these pixels.
+                if self.timed_history_eraser || self.cmd == "paint.historyBrush" {
                     point.pressure_present = q.pressure_present;
                 }
                 point
@@ -669,7 +657,7 @@ impl LiveRetouch {
         }
         let r = self.renderer.take_dirty_rect();
         let cov = self.renderer.coverage_in(r);
-        let hard = self.threshold == Threshold::Always;
+        let hard = self.threshold;
         dmg = dmg.union(&self.composite(r, &cov, hard)?);
         if let Some(mut tail) = self.renderer.tail_preview() {
             if self.timed_history_eraser && tail.budget_exhausted() {
@@ -678,18 +666,6 @@ impl LiveRetouch {
             let r = tail.take_dirty_rect();
             let cov = tail.coverage_in(r);
             self.tail = self.composite(r, &cov, hard)?;
-            dmg = dmg.union(&self.tail);
-        }
-        if self.threshold == Threshold::Click && self.points.len() == 1 {
-            // Released now, the click commits as a full-Flow hard dab (#17837): show that over
-            // everything the low-Flow renderer drew. It is the tail, so the next point puts the
-            // blended drag back.
-            let mut click = photocraft_paint::StrokeRenderer::for_history_brush(&super::heal::threshold_brush(&self.brush, true));
-            click.push(&self.points);
-            click.finish();
-            let r = click.bounds().union(&self.renderer.bounds()).union(&self.tail);
-            let cov = click.coverage_in(r);
-            self.tail = self.composite(r, &cov, true)?;
             dmg = dmg.union(&self.tail);
         }
         Ok(dmg)
@@ -754,7 +730,7 @@ impl LiveRetouch {
             apply_clone_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
         } else if history && !behind {
             // As the commit paints it (`heal::history_brush`): the source state replaces the pixels,
-            // scattered whole in Dissolve mode for Indexed Color and Bitmap documents.
+            // scattered whole where `history_brush_scatters` says so.
             if super::heal::history_brush_scatters(self.mode, &self.params, self.pre.mode) {
                 let mix =
                     photocraft_paint::retouch::CoverageMix { rect: r, cov, opacity: self.opacity, selection: self.sel.as_ref(), lock_transparency: self.lock };

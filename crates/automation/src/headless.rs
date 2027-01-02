@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use photocraft_engine::color_cmds::ColorExt as _;
 use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome, Started};
 use photocraft_engine::{Session, command_specs, file_cmds};
 use photocraft_format::PcraftWriter;
@@ -12,6 +13,8 @@ use serde_json::{Value, json};
 
 use crate::workspace::{ExportSequence, authorize_engine_command, authorize_engine_step};
 use crate::{AuthorizedWorkspace, AutomationError, files};
+
+const RENDER_VIDEO: &str = "file.export.renderVideo";
 
 fn untrusted(filesystem: Filesystem) -> Headless {
     let mut session = Session::new();
@@ -167,7 +170,7 @@ impl Headless {
         }
     }
 
-    fn doc_index(&self, index: Option<usize>) -> Result<usize, AutomationError> {
+    pub(crate) fn doc_index(&self, index: Option<usize>) -> Result<usize, AutomationError> {
         use photocraft_engine::error::AutomationErrorCode;
         let missing = |message| AutomationError::Engine(photocraft_engine::EngineError::Automation { code: AutomationErrorCode::NoDocument, message });
         match index {
@@ -183,12 +186,17 @@ impl Headless {
     fn on_doc<T>(&mut self, index: Option<usize>, body: impl FnOnce(&mut Self) -> Result<T, AutomationError>) -> Result<T, AutomationError> {
         let i = self.doc_index(index)?;
         let previously_active = self.session.active_index();
+        // A call on another document is a visit, not a use of it.
+        let used = (previously_active != Some(i)).then(|| self.session.use_order());
         if previously_active != Some(i) && !self.session.set_active(i) {
             return Err(AutomationError::BadRequest(format!("no document at index {i}")));
         }
         let result = body(self);
         if let Some(active) = previously_active.filter(|&active| self.session.active_index() != Some(active)) {
             self.session.set_active(active);
+        }
+        if let Some(used) = used {
+            self.session.restore_use_order(used);
         }
         result
     }
@@ -229,19 +237,33 @@ impl Headless {
                 "alreadyOpen": true,
             }));
         }
-        let (mut o, save_path) = match &self.filesystem {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
+        let raw_defaults = &self.session.prefs().raw_defaults;
+        let keep_raw_source = raw_defaults.may_apply_opening_preset();
+        let mut opts = opts.clone();
+        if opts.camera_matching.is_none() {
+            opts.camera_matching = raw_defaults.camera_matching();
+        }
+        let (mut o, save_path, raw_source, document_fonts) = match &self.filesystem {
             Filesystem::Denied => {
                 return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
             }
-            Filesystem::TrustedLocal => (files::open_with_options(path, opts)?, Some(requested.to_string())),
+            Filesystem::TrustedLocal => {
+                let fonts = photocraft_engine::document_fonts::activate(path);
+                let (opened, source) = files::open_with_raw_source(path, &opts, keep_raw_source)?;
+                (opened, Some(requested.to_string()), source, fonts)
+            }
             Filesystem::Workspace(workspace) => {
                 let (bytes, save_path) = workspace.read_with_save_path(requested)?;
-                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
-                (files::open_bytes_with_options(name, &bytes, opts)?, save_path)
+                let fonts = workspace.activate_document_fonts(requested);
+                (files::open_bytes_with_options(name, &bytes, &opts)?, save_path, keep_raw_source.then_some(bytes), fonts)
             }
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
         file_cmds::raw_defaults(&self.session, &o.warnings, &mut o.document);
+        // A missing preset still needs a diagnostic when there was no reason to retain the source.
+        let bytes = raw_source.as_deref().unwrap_or_default();
+        file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut o.document, &mut o.warnings)?;
         let path = match file_cmds::template_name(&self.session, requested) {
             Some(untitled) => {
                 o.document.name = untitled;
@@ -258,6 +280,7 @@ impl Headless {
             self.sources.insert(d.doc.id.0, source);
         }
         let mut warnings = o.warnings;
+        warnings.extend(document_fonts.warnings);
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&d.doc));
         Ok(json!({
             "index": index,
@@ -266,6 +289,7 @@ impl Headless {
             "height": d.doc.size.height,
             "layers": d.doc.layer_count(),
             "warnings": warnings,
+            "documentFonts": document_fonts.families,
         }))
     }
 
@@ -294,6 +318,50 @@ impl Headless {
             return workspace.replaces_file(requested, source);
         }
         self.saved_source_of(requested).is_some_and(|target| target == source)
+    }
+
+    /// `requested` was just written from document `saver`, a copy or not, and is the file `written`. Any other open
+    /// document that was that file loses its path and reads as unsaved, as in the desktop app, so its next save
+    /// without a path is refused instead of writing over the new file (#27260). Returns a warning naming each one.
+    fn detach_others_from_file(&mut self, requested: &str, written: Option<&Path>, saver: u64) -> Vec<String> {
+        let on_disk = |path: &str| match &self.filesystem {
+            Filesystem::Denied => None,
+            Filesystem::TrustedLocal => Some(PathBuf::from(path)),
+            Filesystem::Workspace(workspace) => workspace.write_location(path),
+        };
+        let target = on_disk(requested);
+        let others: Vec<_> = self
+            .session
+            .documents()
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| {
+                d.doc.id.0 != saver
+                    && ((written.is_some() && self.sources.get(&d.doc.id.0).map(PathBuf::as_path) == written)
+                        // The path as well: `file.open` records no source, and a link the write replaced names the new
+                        // file, not the one the document was read from.
+                        || d.path.as_deref().and_then(on_disk).zip(target.as_ref()).is_some_and(|(path, target)| file_cmds::same_file(path, target)))
+            })
+            .map(|(index, d)| (index, d.doc.id))
+            .collect();
+        let mut warnings = Vec::new();
+        for (index, id) in others {
+            // A source that was not replaced (the file behind a replaced link) stays: a lossy export must not overwrite it.
+            if self.sources.get(&id.0).map(PathBuf::as_path) == written {
+                self.sources.remove(&id.0);
+            }
+            // Not through `on_doc`: switching documents would end the saver's Find and Replace round.
+            if let Some(d) = self.session.document_mut(id) {
+                d.path = None;
+                // No revision ever equals this, so the document reads as unsaved until it is saved again.
+                d.saved_revision = u64::MAX;
+                warnings.push(format!(
+                    "document {index} ('{}') no longer has a file and is marked unsaved: this save replaced it; pass `path` to save that document",
+                    d.doc.name
+                ));
+            }
+        }
+        warnings
     }
 
     /// The index of the open document read from `source`, if one is open.
@@ -374,12 +442,15 @@ impl Headless {
             let report = file_cmds::export_layers_report_with(&this.session, params, |name, bytes| {
                 outputs.write(name, bytes).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
             });
-            let (written, skipped) = match report {
-                Ok(report) => (Ok(report.files), report.skipped),
-                Err(error) => (Err(error), Vec::new()),
+            let (written, skipped, warnings) = match report {
+                Ok(report) => (Ok(report.files), report.skipped, report.warnings),
+                Err(error) => (Err(error), Vec::new(), Vec::new()),
             };
             let mut result = exported(dir, written, &mut outputs)?;
             result["skipped"] = json!(skipped);
+            if !warnings.is_empty() {
+                result["warnings"] = json!(warnings);
+            }
             Ok(result)
         })
     }
@@ -443,6 +514,28 @@ impl Headless {
             this.sync_jobs();
             Ok(photocraft_engine::import_data_sets_text(&mut this.session, &text, params)?)
         })
+    }
+
+    /// The PDF/X options `params` ask for the document at `index`. A profile named by its file is
+    /// read with this session's read authority, as an opened image is: its bytes go into the PDF.
+    pub(crate) fn pdf_options(&self, index: Option<usize>, params: &file_cmds::PdfParams) -> Result<photocraft_io::PdfOptions, AutomationError> {
+        let bad = |e: String| AutomationError::BadRequest(e);
+        let file = params.profile.as_deref().filter(|spec| file_cmds::names_a_profile_file(spec));
+        let request = match (file, &self.filesystem) {
+            (Some(spec), Filesystem::Workspace(workspace)) => {
+                let icc = workspace.read(spec)?;
+                let named = file_cmds::PdfParams { profile: None, ..params.clone() };
+                let request = file_cmds::PdfRequest::resolve_automated(self.session.color(), &named).map_err(|e| bad(e.to_string()))?;
+                request.map(|request| request.with_output(&icc)).transpose().map_err(|e| bad(e.to_string()))?
+            }
+            (Some(_), Filesystem::Denied) => {
+                return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
+            }
+            (_, Filesystem::TrustedLocal) => file_cmds::PdfRequest::resolve(self.session.color(), params).map_err(|e| bad(e.to_string()))?,
+            (None, _) => file_cmds::PdfRequest::resolve_automated(self.session.color(), params).map_err(|e| bad(e.to_string()))?,
+        };
+        let doc = &self.session.documents()[self.doc_index(index)?].doc;
+        Ok(request.map(|request| request.options_for(doc)).transpose().map_err(|e| bad(e.to_string()))?.unwrap_or_default())
     }
 
     /// Save (`.pcraft` or any export format by extension). With no path,
@@ -519,19 +612,16 @@ impl Headless {
                     // Keep the export diagnostics for the caller, as the local save path does:
                     // they are reported with the write error and by the next drain, even when the
                     // renderer's `push_diagnostic` is the default no-op.
-                    self.pending_diagnostics.extend(warnings);
+                    self.pending_diagnostics.extend(files::kept_after_failed_write(warnings));
                     return Err(error);
                 }
                 warnings
             }
         };
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&doc));
-        // Copy or not, another document that was read from the file just replaced no longer is
-        // that file: opening it reads what was written.
+        // Copy or not, another document that was that file no longer is: opening it reads what was written.
         let written = self.saved_source_of(target_text);
-        if let Some(written) = &written {
-            self.sources.retain(|id, other| *id == doc.id.0 || other != written);
-        }
+        warnings.extend(self.detach_others_from_file(target_text, written.as_deref(), doc.id.0));
         // A layered document save (PSD, PSB, OpenRaster or .pcraft) that holds the whole document is a
         // full write, not a flattened copy: record the current revision as saved so the session
         // stops reporting `dirty`, and make the file the document's path. A flat export (PNG,
@@ -555,6 +645,21 @@ impl Headless {
                 photocraft_engine::history_options_cmds::snapshot_on_save(&mut this.session);
                 Ok(())
             })?;
+        } else {
+            // A copy over the document's own file (a flat export, or a file that drops part of the document) leaves the
+            // document as unsaved as it was, but Revert goes back to the canvas that was written.
+            let own = stored_path.as_deref() == Some(target_text)
+                || (matches!(&self.filesystem, Filesystem::TrustedLocal) && stored_path.as_deref().is_some_and(|own| file_cmds::same_file(target_text, own)))
+                || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source));
+            if own {
+                let written = doc.canvas_state;
+                self.on_doc(Some(i), |this| {
+                    if let Some(state) = this.session.active_mut() {
+                        state.own_file_rewritten(written);
+                    }
+                    Ok(())
+                })?;
+            }
         }
         Ok(json!({ "path": target.to_string_lossy(), "warnings": warnings }))
     }
@@ -710,7 +815,7 @@ impl Headless {
     fn admit(&mut self, id: &str, params: Value) -> Result<Admitted, AutomationError> {
         let params = if params.is_null() { json!({}) } else { params };
         if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
-            if id == "file.export.renderVideo" {
+            if id == RENDER_VIDEO {
                 return self.render_video(params, |_, _| true).map(Admitted::Done);
             }
             photocraft_engine::registry::spec(id)?;
@@ -747,6 +852,11 @@ impl Headless {
         let Filesystem::Workspace(workspace) = &self.filesystem else {
             return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into()));
         };
+        // As a trusted session: a command listed as disabled doesn't run (#26991). This is the
+        // reason `command.list` reports: the precondition and a job still running on the document.
+        if let Some(why) = self.session.disabled_reason_with(RENDER_VIDEO, &params) {
+            return Err(photocraft_engine::EngineError::Disabled(RENDER_VIDEO.into(), why).into());
+        }
         let dir = params.get("dir").and_then(Value::as_str).ok_or_else(|| AutomationError::BadRequest("renderVideo needs `dir`".into()))?;
         let mut outputs = workspace.export_sequence(dir)?;
         let result = photocraft_engine::render_video_with(

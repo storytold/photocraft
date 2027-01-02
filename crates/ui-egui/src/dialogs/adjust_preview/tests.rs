@@ -182,6 +182,16 @@ const GRAY_COLOUR: [&str; 7] = ["vibrance", "colorBalance", "blackWhite", "photo
 /// preview to compare.
 pub(crate) const GRAY_REFUSED: [&str; 1] = ["hueSaturation"];
 
+/// Whether the command itself refuses `kind` in such a document: [`GRAY_REFUSED`], and Threshold (#26665) and
+/// Posterize (#25893) at 32 bits. Vibrance accepts only the 8- and 16-bit RGB cases here (#26732).
+fn command_refuses(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
+    let float = depth == SampleType::F32;
+    if kind == "vibrance" {
+        return mode != ColorMode::Rgb || float;
+    }
+    (mode == ColorMode::Grayscale && !float && GRAY_REFUSED.contains(&kind)) || (matches!(kind, "threshold" | "posterize") && float)
+}
+
 #[test]
 fn preview_composite_matches_the_destructive_command() {
     let tol = 1.0 / 255.0 + 1e-4;
@@ -195,7 +205,7 @@ fn preview_composite_matches_the_destructive_command() {
                     for params in [sample(kind), json!({})] {
                         let what = format!("{kind} {mode:?} {depth:?} selection {selection} {params}");
                         let want = destructive(&doc, target, kind, &params);
-                        if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
+                        if command_refuses(kind, mode, depth) {
                             assert!(want.is_none(), "{what}: the command should refuse it");
                             continue;
                         }
@@ -238,7 +248,7 @@ fn a_clipped_target_previews_like_the_destructive_command() {
                     for params in [sample(kind), json!({})] {
                         let what = format!("{kind} {mode:?} {depth:?} selection {selection} {params}");
                         let want = destructive(&doc, target, kind, &params);
-                        if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
+                        if command_refuses(kind, mode, depth) {
                             assert!(want.is_none(), "{what}: the command should refuse it");
                             continue;
                         }
@@ -551,6 +561,90 @@ fn dialog_previews_through_the_layer() {
     }
 }
 
+/// On the desktop OK's command is a background job: the canvas keeps the preview, not the picture without the
+/// adjustment, until the job lands, and shows the document again when it is cancelled.
+#[test]
+fn the_preview_stays_while_the_confirmed_command_runs() {
+    use egui_kittest::Harness;
+    for cancel in [false, true] {
+        let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+        let mut app = app_with(doc, target);
+        app.background_jobs = true;
+        let mut harness =
+            Harness::builder().with_size(egui::vec2(1200.0, 900.0)).with_context(app.ctx().clone()).build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+        let id = crate::adjust_dialog::open(harness.state_mut(), "image.adjustments.levels").unwrap();
+        harness.run_steps(2);
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        edit(app, id, &json!({"gamma": 1.6}));
+        let (_, drawn) = display_doc(app, 0).unwrap();
+        // An edit the canvas has not drawn yet when OK runs.
+        edit(app, id, &json!({"gamma": 2.0}));
+        crate::dialogs::confirm(app, &ctx, id).unwrap();
+        // Jobs land in `jobs_ui::tick`, which this harness does not run.
+        let job = app.session.active_job().expect("OK runs a background job").id;
+        let (_, previewed) = display_doc(app, 0).expect("the preview stands in for the result");
+        assert_ne!(previewed, drawn, "it shows what OK runs");
+        // Another document drawn while the job runs leaves it alone.
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        assert!(display_doc(app, 1).is_none());
+        app.session.set_active(0);
+        assert_eq!(display_doc(app, 0).map(|(_, key)| key), Some(previewed), "it is back with its document");
+        if cancel {
+            assert!(app.session.cancel_job(job));
+        }
+        let started = std::time::Instant::now();
+        while app.adjust_preview.as_ref().is_some_and(|p| p.committing.is_some()) {
+            assert!(started.elapsed().as_secs() < 60, "the job ends");
+            crate::jobs_ui::tick(app, &ctx);
+        }
+        assert!(app.session.job(job).is_none());
+        assert_eq!(shown_key(app), None, "the document shows again");
+        assert!(display_doc(app, 0).is_none());
+    }
+}
+
+/// A CPU preview the canvas stopped showing when Preview was unticked does not come back while OK's job runs.
+#[test]
+fn ok_with_preview_unticked_holds_no_old_cpu_preview() {
+    let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+    let mut app = app_with(doc, target);
+    app.ui.mask_target = true;
+    let ctx = app.ctx().clone();
+    let id = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
+    edit(&mut app, id, &json!({"outWhite": 120}));
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).expect("a mask target previews on the CPU");
+    set_preview(&mut app, id, false);
+    assert!(crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).is_none());
+    app.background_jobs = true;
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(app.session.active_job().is_some(), "OK runs a background job");
+    assert!(crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the document shows, not the old preview");
+}
+
+/// The CPU preview held for a cancelled job is gone when the job ends, so a job started right after it, before the canvas
+/// draws again, does not bring it back.
+#[test]
+fn a_cancelled_adjustment_leaves_no_cpu_preview_for_the_next_job() {
+    let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+    let mut app = app_with(doc, target);
+    app.ui.mask_target = true;
+    let ctx = app.ctx().clone();
+    let id = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
+    edit(&mut app, id, &json!({"outWhite": 120}));
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx).expect("a mask target previews on the CPU");
+    app.background_jobs = true;
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let job = app.session.active_job().expect("OK runs a background job").id;
+    assert!(crate::canvas::committed_filter_preview(&mut app, 0).is_some_and(|shown| shown.is_some()), "the preview stands in for the job");
+    assert!(app.session.cancel_job(job));
+    // Cancelling frees the document at once; the end is reported on the next tick. Another job starts before it.
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    assert!(app.session.active_job().is_some(), "the next command runs as a background job");
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert!(app.filter_preview.is_none(), "the cancelled job's preview is dropped when its end is reported, whatever job runs by then");
+}
+
 /// A clipped target still previews through the layer: the session keys, damage region and
 /// settings swap work on its isolating group, and closing the dialog drops the preview.
 #[test]
@@ -599,6 +693,42 @@ fn ineligible_dialogs_keep_the_proxy_preview() {
     }
     crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
     assert!(!on_layer(&mut app, 0));
+}
+
+/// An adjustment layer scales legacy contrast around another level than the command (#25569), so
+/// such settings leave the layer path, and come back to it without a contrast.
+#[test]
+fn legacy_contrast_previews_through_the_command() {
+    let tol = 1.0 / 255.0 + 1e-4;
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale] {
+        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            let (doc, target) = document(mode, depth, true);
+            for (brightness, contrast) in [(40, 0), (0, 100), (0, 30), (20, -50)] {
+                let params = json!({"brightness": brightness, "contrast": contrast, "legacy": true});
+                let what = format!("{mode:?} {depth:?} {params}");
+                let layer = preview_document(&doc, target, "brightnessContrast", &params);
+                assert_eq!(layer.is_ok(), contrast == 0 || depth == SampleType::F32, "{what}");
+                if let Ok(layer) = layer {
+                    let want = destructive(&doc, target, "brightnessContrast", &params).expect("the command runs");
+                    assert!(max_diff(&layer, &want) <= tol, "{what}");
+                }
+            }
+        }
+    }
+    let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+    let mut app = app_with(doc, target);
+    app.render_path.assume_gpu = true;
+    let id = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
+    let doc = app.session.active().unwrap().doc.id.0;
+    edit(&mut app, id, &json!({"legacy": true, "brightness": 20, "contrast": 0}));
+    assert!(on_layer(&mut app, 0));
+    assert_eq!(app.render_path.current(doc), None);
+    edit(&mut app, id, &json!({"contrast": 100}));
+    assert!(!on_layer(&mut app, 0) && display_doc(&mut app, 0).is_none());
+    assert!(matches!(app.render_path.current(doc), Some(crate::render_path::CpuReason::AdjustPreview(_))), "the CPU preview says why (#7487)");
+    edit(&mut app, id, &json!({"contrast": 0}));
+    assert!(on_layer(&mut app, 0));
+    assert_eq!(app.render_path.current(doc), None);
 }
 
 /// The proxy preview of an ineligible target records why it doesn't preview through the layer

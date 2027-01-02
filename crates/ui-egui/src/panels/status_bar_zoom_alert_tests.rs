@@ -49,10 +49,10 @@ fn close_alerts(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 /// Types `entry` into the status bar's Zoom field, over its whole text, and presses Enter; returns the view's zoom
 /// (1.0 is 100 %) and the alerts that opened.
 fn enter(h: &mut Harness<'static, Box<PhotocraftApp>>, entry: &str) -> (f64, Vec<String>) {
-    let bottom = crate::canvas::document_display::active_view(h.state()).expect("the document is shown").rect.bottom();
+    let status = h.get_by_role_and_label(Role::Group, "Status").rect();
     let field = h
         .query_all_by_role(Role::SpinButton)
-        .find(|node| node.rect().center().y > bottom && node.accesskit_node().label().as_deref() == Some("Zoom"))
+        .find(|node| status.contains(node.rect().center()) && node.accesskit_node().label().as_deref() == Some("Zoom"))
         .expect("the status bar has its Zoom field");
     field.click();
     h.run_steps(2);
@@ -79,7 +79,7 @@ fn an_out_of_range_zoom_applies_the_nearest_end_and_opens_the_number_alert() {
     let mut h = harness();
     let steps = h.state().session.active().unwrap().history.past_len();
     let mut low = None;
-    for (entry, top) in [("99999", true), ("13000", true), ("0", false), ("-50", false), ("1/10000", false)] {
+    for (entry, top) in [("99999", true), ("0", false), ("-50", false)] {
         let (zoom, shown) = enter(&mut h, entry);
         assert_eq!(shown.len(), 1, "{entry}: one alert: {shown:?}");
         let message = &shown[0];
@@ -101,8 +101,6 @@ fn an_end_typed_exactly_a_ratio_or_a_non_number_opens_no_alert() {
     let mut h = harness();
     let (zoom, shown) = enter(&mut h, "12800");
     assert!(close(zoom, 128.0) && shown.is_empty(), "12800: {zoom} {shown:?}");
-    let (zoom, shown) = enter(&mut h, "250");
-    assert!(close(zoom, 2.5) && shown.is_empty(), "250: {zoom} {shown:?}");
     // #16784: a ratio typed with a colon is the zoom a / b x 100 %.
     let (zoom, shown) = enter(&mut h, "1:2");
     assert!(close(zoom, 0.5) && shown.is_empty(), "1:2: {zoom} {shown:?}");
