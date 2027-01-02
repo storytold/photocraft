@@ -1319,6 +1319,7 @@ pub(crate) mod auto_color_options;
 pub(crate) mod bitmap_dialog;
 pub(crate) mod bitmap_to_gray_dialog;
 pub mod blend_options;
+pub mod blur_paths;
 pub mod blur_pins;
 pub mod brush_preset_dialog;
 #[cfg(test)]

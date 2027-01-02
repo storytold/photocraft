@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-31 · **Change:** minor (G7: Path Blur's paths are drawn and edited on the image, #1759; previously: G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -95,8 +95,9 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   first for large ones, then the exact result), as are Transform On Drop and Content-Aware Scale
   through the transform box (TOOL-214-7).
   Blur Gallery: Field, Iris, Tilt-Shift and Spin Blur are edited on the image with Photoshop's pins
-  and handles (2026-10-11, #3373); Tilt-Shift has one band (the engine takes one), and Path Blur
-  (#1759) is still a parameter dialog.
+  and handles (2026-10-11, #3373); Tilt-Shift has one band (the engine takes one), and Path Blur's
+  paths are drawn, bent and removed on the image, each with its own Speed and Taper (2026-12-31, #1759);
+  the paths are joined by straight lines, and Speed is still a length in pixels per path (#31523, #31516).
 - **Evidence:** scorecard rows above, all partial or missing.
 - **Impact:** these are the tools retouchers and compositors use daily; a slider dialog is not a
   substitute.
@@ -517,6 +518,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-31 | minor | G7: Path Blur's paths are drawn, bent and removed on the image, with a Speed and a Taper per path (#1759); curved paths (#31523) and Speed as one percentage (#31516) remain; no estimate changed |
 | 2026-12-22 | minor | G8: Dynamic Text in the Block layout, with its toggle in the type task bar and the Type options bar (TYPE-218-11, partial: Circle, Arch and Bow are not drawn yet, #6653); no estimate changed |
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
 | 2026-11-09 | minor | G1: baseline JPEGs open a band of rows at a time into the layer, up to 65,535 px a side (was 2^30 px) on 64-bit Linux where free memory is known, refused when memory is short; elsewhere the 2^30 px cap and the byte budget hold; the #12473 map (48,000 × 34,200 px) opens in 3.5 s at a 7.9 GB peak; no estimate changed |

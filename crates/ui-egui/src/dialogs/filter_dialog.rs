@@ -2591,6 +2591,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("shape", rows::LIBRARY_SHAPE);
     }
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
+    crate::blur_paths::seed_saved(&mut opening, command, recorded);
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
@@ -4078,6 +4079,7 @@ fn scale_preview_params(command: &str, params: &mut Value, k: u32) {
     // Blur Gallery pins carry their blur in document pixels too.
     if command.starts_with("filter.blurGallery.") {
         crate::blur_pins::scale_for_proxy(params, k);
+        crate::blur_paths::scale_for_proxy(params, k);
     }
 }
 
