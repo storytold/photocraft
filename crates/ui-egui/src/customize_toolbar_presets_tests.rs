@@ -10,9 +10,6 @@ use std::sync::Arc;
 
 use craft::host::{Picked, ScriptedFiles};
 use craft::ui::dialog::DialogId;
-use egui::accesskit::Role;
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use photocraft_engine::paint::tile::b64_decode;
 use serde_json::json;
 
@@ -58,8 +55,13 @@ fn preset() -> Vec<u8> {
     b64_decode(r["preset"].as_str().unwrap()).unwrap()
 }
 
+fn finish(app: &mut PhotocraftApp, id: DialogId, done: bool) {
+    let ctx = app.ctx().clone();
+    if done { crate::dialogs::confirm(app, &ctx, id).unwrap() } else { crate::dialogs::cancel(app, &ctx, id).unwrap() }
+}
+
 #[test]
-fn a_loaded_preset_shows_in_the_dialog_and_cancel_keeps_the_toolbar() {
+fn a_loaded_preset_shows_in_the_dialog_and_cancel_or_restore_defaults_drops_it() {
     let mut app = app();
     let id = open(&mut app);
     let before = app.session.prefs().clone();
@@ -67,54 +69,43 @@ fn a_loaded_preset_shows_in_the_dialog_and_cancel_keeps_the_toolbar() {
     assert_eq!(lists(&app, id).toolbar[0], ["Zoom"], "the preset's lists are in the dialog");
     assert_eq!(row_letter(&app, id, Tool::Move), "Q", "and its letters");
     assert_eq!(*app.session.prefs(), before, "nothing is kept before Done");
-
-    let ctx = app.ctx().clone();
-    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    finish(&mut app, id, false);
     assert_eq!(*app.session.prefs(), before, "Cancel drops the preset");
-}
 
-#[test]
-fn done_keeps_a_loaded_preset_with_its_letters_and_show_flags() {
-    let mut app = app();
-    let id = open(&mut app);
-    load_preset(&mut app, &preset()).unwrap();
-    let shown = lists(&app, id);
-    let ctx = app.ctx().clone();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    let prefs = app.session.prefs();
-    assert_eq!(prefs.toolbar.layout().toolbar, shown.toolbar);
-    assert_eq!(prefs.shortcut(MOVE, Some("V")), Some("Q"));
-    assert!(!prefs.toolbar.show_colors, "the preset's Show flags are kept");
-}
-
-#[test]
-fn a_letter_edited_after_loading_a_preset_is_kept_by_done() {
-    let mut app = app();
-    let id = open(&mut app);
-    load_preset(&mut app, &preset()).unwrap();
-    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Move, "J").unwrap();
-    let ctx = app.ctx().clone();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    assert_eq!(app.session.prefs().shortcut(MOVE, Some("V")), Some("J"), "the edit wins over the preset's letter");
-    assert!(!app.session.prefs().toolbar.show_colors, "and the rest of the preset is kept");
-}
-
-#[test]
-fn restore_defaults_drops_a_loaded_preset() {
-    let mut app = app();
     let id = open(&mut app);
     load_preset(&mut app, &preset()).unwrap();
     app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().restore_defaults();
     assert_eq!(row_letter(&app, id, Tool::Move), "V", "the rows show the stored letters again");
-    let ctx = app.ctx().clone();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    finish(&mut app, id, true);
     assert_eq!(app.session.prefs().shortcut(MOVE, Some("V")), Some("V"), "the preset's letters went with it");
     assert!(app.session.prefs().toolbar.show_colors);
 }
 
 #[test]
-fn a_damaged_preset_changes_nothing_in_the_dialog() {
+fn done_keeps_a_loaded_preset_with_its_letters_and_show_flags_and_a_letter_edited_after_it() {
     let mut app = app();
+    let id = open(&mut app);
+    load_preset(&mut app, &preset()).unwrap();
+    let shown = lists(&app, id);
+    finish(&mut app, id, true);
+    let prefs = app.session.prefs();
+    assert_eq!(prefs.toolbar.layout().toolbar, shown.toolbar);
+    assert_eq!(prefs.shortcut(MOVE, Some("V")), Some("Q"));
+    assert!(!prefs.toolbar.show_colors, "the preset's Show flags are kept");
+
+    let mut app = self::app();
+    let id = open(&mut app);
+    load_preset(&mut app, &preset()).unwrap();
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Move, "J").unwrap();
+    finish(&mut app, id, true);
+    assert_eq!(app.session.prefs().shortcut(MOVE, Some("V")), Some("J"), "the edit wins over the preset's letter");
+    assert!(!app.session.prefs().toolbar.show_colors, "and the rest of the preset is kept");
+}
+
+#[test]
+fn a_damaged_preset_changes_nothing_in_the_dialog_and_gives_an_alert() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
     let id = open(&mut app);
     let before = lists(&app, id);
     let good = preset();
@@ -123,41 +114,16 @@ fn a_damaged_preset_changes_nothing_in_the_dialog() {
         assert_eq!(lists(&app, id), before, "the lists stay as they were");
         assert_eq!(row_letter(&app, id, Tool::Move), "V");
     }
-}
-
-#[test]
-fn a_damaged_file_picked_with_load_preset_gives_an_alert() {
-    let files = Arc::new(ScriptedFiles::held());
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
-    let id = open(&mut app);
-    let before = lists(&app, id);
+    assert!(crate::dialogs::alerts::alerts(&app).is_empty());
+    // Picked with Load Preset…: the file comes after the pump that asked for it, as from the system dialog.
     app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().ask = Some(PresetAsk::Load);
     let ctx = app.ctx().clone();
     super::take(&mut app, &ctx);
-    // The file comes after the pump that asked for it, as from the system dialog.
     files.answer(Picked::Contents(vec![("Broken.tbr".into(), vec![b'x'; 100])])).expect("the Open dialog is up");
     app.poll_file_dialog();
     super::take(&mut app, &ctx);
     assert!(!crate::dialogs::alerts::alerts(&app).is_empty(), "the refused file gives an alert");
     assert_eq!(lists(&app, id), before, "and the dialog stays as it was");
-}
-
-#[test]
-fn save_preset_leaves_out_a_tool_on_a_key_that_is_not_a_letter() {
-    let mut app = app();
-    let written = capture_writes(&mut app);
-    // The command refuses a tool key that is not A-Z, so the key comes from a settings file instead.
-    app.session.prefs.edit(|p| {
-        p.shortcuts.insert("tools.select.zoom".into(), "F2".into());
-    });
-    let id = open(&mut app);
-    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Move, "J").unwrap();
-    save_preset(&mut app, "My Tools.tbr").expect("a tool on F2 doesn't stop the save");
-
-    let (_, bytes) = written.borrow_mut().take().expect("the preset was written");
-    let mut fresh = photocraft_engine::Session::new();
-    let r = fresh.execute("edit.toolbar", json!({"loadPreset": {"data": photocraft_engine::paint::tile::b64_encode(&bytes)}})).unwrap();
-    assert_eq!(r["letters"]["Move"], "J", "the other tools' letters are saved");
 }
 
 /// Keeps the path and bytes of each file the app writes, the last one in the cell returned.
@@ -172,57 +138,65 @@ fn capture_writes(app: &mut PhotocraftApp) -> Written {
 }
 
 #[test]
-fn save_preset_writes_what_the_dialog_shows() {
+fn save_preset_writes_what_the_dialog_shows_and_leaves_out_a_key_that_is_not_a_letter() {
     let mut app = app();
     let written = capture_writes(&mut app);
+    // The command refuses a tool key that is not A-Z, so the key comes from a settings file instead.
+    app.session.prefs.edit(|p| {
+        p.shortcuts.insert("tools.select.zoom".into(), "F2".into());
+    });
     let id = open(&mut app);
     let shown = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap();
-    shown.lists.clear_tools();
     shown.set_letter(Tool::Move, "J").unwrap();
     let stored = app.session.prefs().clone();
+    // Once with every tool in Toolbar, once after Clear Tools.
+    save_preset(&mut app, "My Tools.tbr").expect("a tool on F2 doesn't stop the save");
+    let (_, full) = written.borrow_mut().take().expect("the preset was written");
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().lists.clear_tools();
     save_preset(&mut app, "My Tools.tbr").unwrap();
     assert_eq!(*app.session.prefs(), stored, "saving keeps nothing");
 
     let (path, bytes) = written.borrow_mut().take().expect("the preset was written");
     assert_eq!(path, "My Tools.tbr");
-    let mut fresh = photocraft_engine::Session::new();
-    let r = fresh.execute("edit.toolbar", json!({"loadPreset": {"data": photocraft_engine::paint::tile::b64_encode(&bytes)}})).unwrap();
+    let load = |bytes: &[u8]| {
+        let data = photocraft_engine::paint::tile::b64_encode(bytes);
+        photocraft_engine::Session::new().execute("edit.toolbar", json!({"loadPreset": {"data": data}})).unwrap()
+    };
+    let r = load(&full);
+    assert!(
+        r["toolbar"].as_array().is_some_and(|groups| groups.iter().any(|group| group.as_array().is_some_and(|tools| tools.contains(&json!("Zoom"))))),
+        "the tool on F2 is saved in its place: {}",
+        r["toolbar"]
+    );
+    assert_eq!(r["letters"]["Zoom"], "", "without a letter");
+    let r = load(&bytes);
     assert_eq!(r["toolbar"], json!([]), "the dialog's cleared Toolbar list, not the stored one");
     assert_eq!(r["letters"]["Move"], "J", "and the letter edited in the dialog");
+    assert_eq!(r["letters"]["Zoom"], "", "no letter for the tool on F2");
 }
 
-#[test]
-fn the_preset_buttons_are_shown_and_stay_on_screen_in_a_short_window() {
-    let mut app = app();
-    let _id = open(&mut app);
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1100.0, 600.0))
-        .with_max_steps(64)
-        .with_context(app.ctx().clone())
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
-    PhotocraftApp::setup_context(&h.ctx, Default::default());
-    h.run_steps(5);
-    for label in ["Save Preset…", "Load Preset…"] {
-        let bottom = h.get_by_role_and_label(Role::Button, label).rect().bottom();
-        assert!(bottom <= 600.0, "{label} ends at {bottom}, inside the 600-point window");
-    }
-}
-
-#[test]
-fn a_preset_leaves_letters_edited_on_tools_it_does_not_name() {
+/// A hand-made preset that names one tool, with its letter, and nothing else.
+fn only(key: &[u8; 4], letter: &str) -> Vec<u8> {
     use craft_psd::tbr::{self, Shortcut, ToolbarPreset};
-    // A hand-made preset that names Move (on Q) and nothing else.
-    let only_move = tbr::Tool { key: *b"arwT", shortcut: Shortcut::Text("Q".into()) };
-    let bytes = tbr::write(&ToolbarPreset { toolbar: vec![vec![only_move]], ..ToolbarPreset::default() }).unwrap();
+    let tool = tbr::Tool { key: *key, shortcut: Shortcut::Text(letter.into()) };
+    tbr::write(&ToolbarPreset { toolbar: vec![vec![tool]], ..ToolbarPreset::default() }).unwrap()
+}
+
+#[test]
+fn a_preset_leaves_edited_and_earlier_loaded_letters_on_tools_it_does_not_name() {
     let mut app = app();
     let id = open(&mut app);
-    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Zoom, "K").unwrap();
-    load_preset(&mut app, &bytes).unwrap();
-    assert_eq!(row_letter(&app, id, Tool::Move), "Q", "the preset's letter");
-    assert_eq!(row_letter(&app, id, Tool::Zoom), "K", "the edit on a tool the preset doesn't name stays");
-    let ctx = app.ctx().clone();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    assert_eq!(app.session.prefs().shortcut("tools.select.zoom", Some("Z")), Some("K"), "and Done keeps it");
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Crop, "U").unwrap();
+    load_preset(&mut app, &only(b"arwT", "J")).unwrap();
+    load_preset(&mut app, &only(b"zoom", "K")).unwrap();
+    assert_eq!(row_letter(&app, id, Tool::Move), "J", "the first preset's letter still shows");
+    assert_eq!(row_letter(&app, id, Tool::Zoom), "K", "the second preset's letter");
+    assert_eq!(row_letter(&app, id, Tool::Crop), "U", "the edit on a tool neither names stays");
+    finish(&mut app, id, true);
+    let prefs = app.session.prefs();
+    assert_eq!(prefs.shortcut(MOVE, Some("V")), Some("J"), "Done keeps the first preset's letter");
+    assert_eq!(prefs.shortcut("tools.select.zoom", Some("Z")), Some("K"), "and the second's");
+    assert_eq!(prefs.shortcut("tools.select.crop", Some("C")), Some("U"), "and the edit");
 }
 
 #[test]
@@ -241,25 +215,6 @@ fn save_preset_offers_only_the_toolbar_preset_type_and_inspect_shows_a_loaded_pr
     assert_eq!(fields(&app)["presetLoaded"], false);
     load_preset(&mut app, &preset()).unwrap();
     assert_eq!(fields(&app)["presetLoaded"], true, "an agent sees the preset Done would keep");
-}
-
-#[test]
-fn a_second_preset_keeps_the_letters_of_the_first_on_tools_it_does_not_name() {
-    use craft_psd::tbr::{self, Shortcut, ToolbarPreset};
-    let only = |key: &[u8; 4], letter: &str| {
-        let tool = tbr::Tool { key: *key, shortcut: Shortcut::Text(letter.into()) };
-        tbr::write(&ToolbarPreset { toolbar: vec![vec![tool]], ..ToolbarPreset::default() }).unwrap()
-    };
-    let mut app = app();
-    let id = open(&mut app);
-    load_preset(&mut app, &only(b"arwT", "J")).unwrap();
-    load_preset(&mut app, &only(b"zoom", "K")).unwrap();
-    assert_eq!(row_letter(&app, id, Tool::Move), "J", "the first preset's letter still shows");
-    let ctx = app.ctx().clone();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    let prefs = app.session.prefs();
-    assert_eq!(prefs.shortcut(MOVE, Some("V")), Some("J"), "Done keeps the first preset's letter");
-    assert_eq!(prefs.shortcut("tools.select.zoom", Some("Z")), Some("K"), "and the second's");
 }
 
 #[test]

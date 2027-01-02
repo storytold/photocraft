@@ -41,28 +41,20 @@ fn on_disk(files: &Arc<MemoryFiles>) -> [Value; 2] {
 }
 
 #[test]
-fn done_writes_the_toolbar_and_letters_to_the_settings_file_at_once() {
+fn done_writes_the_toolbar_and_letters_to_the_settings_file_at_once_and_cancel_writes_nothing() {
     let files = Arc::new(MemoryFiles::default());
     let before = on_disk(&files);
     let mut app = launch(&files);
+    let ctx = app.ctx().clone();
     let id = open(&mut app);
     change(&mut app, id);
-    let ctx = app.ctx().clone();
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    assert_eq!(on_disk(&files), before, "Cancel wrote nothing");
+    let id = open(&mut app);
+    change(&mut app, id);
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let written = on_disk(&files);
     assert_ne!(written, before, "the file changed with no debounce wait");
     assert_eq!(written[0], app.run("prefs.get", json!({"path": "toolbar"})).unwrap());
     assert_eq!(written[1], json!("U"));
-}
-
-#[test]
-fn cancel_writes_nothing() {
-    let files = Arc::new(MemoryFiles::default());
-    let before = on_disk(&files);
-    let mut app = launch(&files);
-    let id = open(&mut app);
-    change(&mut app, id);
-    let ctx = app.ctx().clone();
-    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
-    assert_eq!(on_disk(&files), before);
 }

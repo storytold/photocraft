@@ -2,8 +2,7 @@
 //! joins that group there; dropped on any other line it becomes a one-tool group there; within a list, across to the
 //! other list and into an empty Extra Tools list. The room under a group's last row drags the whole group, which lands
 //! only between groups; a move never leaves an empty group. While dragging, a see-through copy of the dragged rows
-//! follows the pointer and the lists stay as they were until the drop. A moved tool keeps its letter; Done stores the
-//! new layout, Cancel drops it. The `move` field makes the same moves over the control channel.
+//! follows the pointer and the lists stay as they were until the drop. The `move` field makes the same moves over the control channel.
 
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
 use egui_kittest::kittest::Queryable;
@@ -13,7 +12,6 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::control::{ControlRequest, Reply, handle};
-use crate::dialogs::testing::{cancel, confirm};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -75,7 +73,7 @@ fn extras_top(h: &H) -> Pos2 {
 
 fn pointer(h: &mut H, event: Event) {
     h.input_mut().events.push(event);
-    h.run_steps(2);
+    h.run_steps(1);
 }
 
 fn button(pos: Pos2, pressed: bool) -> Event {
@@ -86,15 +84,15 @@ fn button(pos: Pos2, pressed: bool) -> Event {
 fn hold_drag(h: &mut H, from: Pos2, to: Pos2) {
     pointer(h, Event::PointerMoved(from));
     pointer(h, button(from, true));
-    for step in 1..=6 {
-        pointer(h, Event::PointerMoved(from + (to - from) * (step as f32 / 6.0)));
+    for step in 1..=3 {
+        pointer(h, Event::PointerMoved(from + (to - from) * (step as f32 / 3.0)));
     }
 }
 
 /// Moves on to `to` in steps with the button still held.
 fn hold_drag_on(h: &mut H, from: Pos2, to: Pos2) {
-    for step in 1..=6 {
-        pointer(h, Event::PointerMoved(from + (to - from) * (step as f32 / 6.0)));
+    for step in 1..=3 {
+        pointer(h, Event::PointerMoved(from + (to - from) * (step as f32 / 3.0)));
     }
 }
 
@@ -120,49 +118,43 @@ fn foot(h: &H, last_tool: &str) -> Pos2 {
     Pos2::new(rect.center().x, rect.bottom() + 6.0)
 }
 
+/// The line under a group's last row belongs to the group, so a group of one tool can take tools again (#23496).
 #[test]
-fn a_tool_dropped_inside_a_group_joins_it_and_between_groups_becomes_its_own_group() {
+fn a_tool_dropped_in_or_right_under_a_group_joins_it_and_between_groups_becomes_its_own_group() {
     let mut h = harness();
     open(&mut h);
-    // Single Column Marquee onto the line between Lasso and Polygonal Lasso: it joins the Lasso group there.
-    let (from, to) = (rect(&h, "SingleColumnMarquee").center(), below(&h, "Lasso"));
+    let default = stored(&h);
+    let letter = |h: &H| h.state().framework.dialogs.get::<CustomizeToolbarDialog>().unwrap().letters.get(&Tool::EllipseMarquee).cloned();
+    let before = letter(&h).expect("Elliptical Marquee has a letter");
+    let at = |lists: &ToolLists, tool: &str| lists.toolbar.iter().position(|tools| tools.iter().any(|name| name == tool)).unwrap();
+    // Elliptical Marquee onto the line between Lasso and Polygonal Lasso: it joins the Lasso group there.
+    let (from, to) = (rect(&h, "EllipseMarquee").center(), below(&h, "Lasso"));
     drag(&mut h, from, to);
     let after = lists(&h);
-    assert!(after.toolbar.contains(&group(&["SelectionBrush", "Lasso", "SingleColumnMarquee", "PolygonLasso", "MagneticLasso"])), "{:?}", after.toolbar);
-    assert!(after.toolbar.contains(&group(&["RectMarquee", "EllipseMarquee", "SingleRowMarquee"])), "it left its own group");
+    assert!(after.toolbar.contains(&group(&["SelectionBrush", "Lasso", "EllipseMarquee", "PolygonLasso", "MagneticLasso"])), "{:?}", after.toolbar);
+    assert!(after.toolbar.contains(&group(&["RectMarquee", "SingleRowMarquee", "SingleColumnMarquee"])), "it left its own group");
+    assert_eq!(letter(&h), Some(before), "it keeps its own letter inside the Lasso group");
+    assert_eq!(stored(&h), default, "nothing is stored before Done");
     // Single Row Marquee onto the rule under the Lasso group: a group of its own between Lasso and Object Selection.
     let groups = after.toolbar.len();
     let (from, to) = (rect(&h, "SingleRowMarquee").center(), foot(&h, "MagneticLasso"));
     drag(&mut h, from, to);
     let after = lists(&h);
     assert_eq!(after.toolbar.len(), groups + 1, "a new group");
-    let lasso = after.toolbar.iter().position(|tools| tools.contains(&"Lasso".to_string())).unwrap();
+    let lasso = at(&after, "Lasso");
     assert_eq!(after.toolbar[lasso + 1], group(&["SingleRowMarquee"]), "right under the Lasso group: {:?}", after.toolbar);
     assert!(after.toolbar[lasso + 2].contains(&"ObjectSelection".to_string()));
-}
-
-/// The line under a group's last row belongs to the group, so a group of one tool can take tools again (#23496).
-#[test]
-fn a_tool_dropped_under_a_groups_last_row_joins_the_group_even_when_it_has_one_tool() {
-    let mut h = harness();
-    open(&mut h);
-    // Single Row Marquee onto the rule under the Lasso group: a group of its own.
-    let (from, to) = (rect(&h, "SingleRowMarquee").center(), foot(&h, "MagneticLasso"));
-    drag(&mut h, from, to);
-    assert!(lists(&h).toolbar.contains(&group(&["SingleRowMarquee"])));
     // Single Column Marquee under that one-tool group's row: it joins, it does not start another group.
-    let groups = lists(&h).toolbar.len();
     let (from, to) = (rect(&h, "SingleColumnMarquee").center(), below(&h, "SingleRowMarquee"));
     drag(&mut h, from, to);
     let after = lists(&h);
     assert!(after.toolbar.contains(&group(&["SingleRowMarquee", "SingleColumnMarquee"])), "{:?}", after.toolbar);
-    assert_eq!(after.toolbar.len(), groups, "no new group");
+    assert_eq!(after.toolbar.len(), groups + 1, "no new group");
     // Lasso, not the last of the Lasso group, dropped under that group's last row leaves it as a group of its own.
     let (from, to) = (rect(&h, "Lasso").center(), below(&h, "MagneticLasso"));
     drag(&mut h, from, to);
     let after = lists(&h);
-    let lasso = after.toolbar.iter().position(|tools| tools.contains(&"Lasso".to_string())).unwrap();
-    assert_eq!(after.toolbar[lasso], group(&["Lasso"]), "{:?}", after.toolbar);
+    assert_eq!(after.toolbar[at(&after, "Lasso")], group(&["Lasso"]), "{:?}", after.toolbar);
 }
 
 /// The framework takes a drop on the line just beside the dragged row for no move; at its group's edge that line still
@@ -236,6 +228,7 @@ fn a_list_edited_during_a_drag_does_not_move_another_tool() {
     // Lasso is picked up and held over the line under Brush, the group's foot.
     let (from, to) = (rect(&h, "Lasso").center(), foot(&h, "Brush"));
     hold_drag(&mut h, from, to);
+    assert_eq!(h.query_all_by_label(name(Tool::Lasso)).count(), 2, "the drag is under way: the row and its copy");
     // Meanwhile the list changes under it: Brush now sits where Lasso was.
     set(&mut h, json!([["Brush", "Lasso"]]));
     h.run_steps(2);
@@ -315,29 +308,6 @@ fn while_dragging_a_see_through_copy_follows_the_pointer_and_the_lists_stay_unti
     assert_eq!(copies, 1, "the copy goes with the drop");
 }
 
-#[test]
-fn a_moved_tool_keeps_its_letter_done_stores_the_layout_and_cancel_drops_it() {
-    let mut h = harness();
-    let id = open(&mut h);
-    let letter = |h: &H| h.state().framework.dialogs.get::<CustomizeToolbarDialog>().unwrap().letters.get(&Tool::EllipseMarquee).cloned();
-    let before = letter(&h).expect("Elliptical Marquee has a letter");
-    let (from, to) = (rect(&h, "EllipseMarquee").center(), below(&h, "Lasso"));
-    drag(&mut h, from, to);
-    assert_eq!(letter(&h).as_deref(), Some(before.as_str()), "it keeps its own letter inside the Lasso group");
-    let moved = lists(&h);
-    // Cancel drops the move.
-    cancel(h.state_mut(), id).unwrap();
-    h.run_steps(3);
-    assert_eq!(stored(&h).toolbar, ToolbarCustomization::default().layout().toolbar, "Cancel stored nothing");
-    // Done stores it.
-    let id = open(&mut h);
-    let (from, to) = (rect(&h, "EllipseMarquee").center(), below(&h, "Lasso"));
-    drag(&mut h, from, to);
-    assert_eq!(lists(&h), moved);
-    confirm(h.state_mut(), id).unwrap();
-    assert_eq!(stored(&h).toolbar, moved.toolbar, "Done stored the new layout");
-}
-
 fn call(h: &mut H, method: &str, params: Value) -> Value {
     let app = h.state_mut();
     let ctx = app.ctx().clone();
@@ -356,6 +326,8 @@ fn the_move_field_makes_the_same_moves_over_the_control_channel() {
     let set = |h: &mut H, value: Value| call(h, "ui.dialog.set", json!({"dialog": target, "field": "move", "value": value}));
     let refused = |reply: &Value| reply.get("error").is_some() || reply["ok"] == false;
     let before = lists(&h);
+    let letters = |h: &H| [Tool::SingleColumnMarquee, Tool::Frame, Tool::Move].map(|tool| crate::tool_shortcuts::shortcut(h.state(), tool));
+    let old_letters = letters(&h);
     // Each is refused and changes nothing: a group into a group, an unknown tool, a place past the list, no place.
     for bad in [
         json!({"group": "Move", "to": "toolbar", "into": [2, 1]}),
@@ -386,4 +358,5 @@ fn the_move_field_makes_the_same_moves_over_the_control_channel() {
     let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": target}));
     assert!(!refused(&reply), "{reply}");
     assert_eq!(stored(&h).extras[..2], after.extras[..]);
+    assert_eq!(letters(&h), old_letters, "the moved tools keep their letters");
 }

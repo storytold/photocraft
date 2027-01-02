@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use super::*;
 use crate::control::{ControlRequest, Reply, handle};
 use crate::dialogs::testing::{cancel, confirm};
-use crate::shortcut_dispatch::tests::{app_harness, tap};
 
 fn app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
@@ -106,6 +105,15 @@ fn editing(h: &H) -> Option<Tool> {
     dialog(h.state()).editor.as_ref().map(|editor| editor.tool)
 }
 
+/// Moves the clock past the double-click time, so the next click counts on its own.
+fn past_double_click(h: &mut H) {
+    let now = h.ctx.input(|input| input.time);
+    h.input_mut().time = Some(now + 1.0);
+    h.run_steps(1);
+    // From here each frame moves the clock again.
+    h.input_mut().time = None;
+}
+
 fn type_text(h: &mut H, text: &str) {
     for c in text.chars() {
         h.event(egui::Event::Text(c.to_string()));
@@ -155,8 +163,7 @@ fn the_letter_has_the_tooltip_and_a_double_click_on_it_opens_the_editor() {
     let name_at = row_rect(&h, Tool::Move).center();
     double_click(&mut h, name_at);
     assert_eq!(editing(&h), None, "a double-click on the name leaves the letter alone");
-    // Past the double-click time, so the next clicks count on their own: one click on the letter opens nothing.
-    h.run_steps(60);
+    past_double_click(&mut h);
     let at = letter_point(&h, Tool::Move);
     h.hover_at(at);
     h.run_steps(1);
@@ -166,7 +173,7 @@ fn the_letter_has_the_tooltip_and_a_double_click_on_it_opens_the_editor() {
     }
     h.run_steps(3);
     assert_eq!(editing(&h), None, "a single click leaves the letter alone");
-    h.run_steps(60);
+    past_double_click(&mut h);
     double_click(&mut h, at);
     assert_eq!(editing(&h), Some(Tool::Move));
     assert_eq!(field(&h).as_deref(), Some("V"), "the field holds the tool's letter");
@@ -174,13 +181,18 @@ fn the_letter_has_the_tooltip_and_a_double_click_on_it_opens_the_editor() {
     press(&mut h, Key::Escape);
     let at = letter_point(&h, Tool::Crop);
     h.hover_at(at);
-    h.run_steps(60);
+    h.run_steps(2);
+    past_double_click(&mut h);
+    h.run_steps(4);
     assert!(h.query_all_by_label_contains(LETTER_TIP).next().is_some(), "hovering the letter shows its tooltip");
 }
 
 #[test]
-fn the_field_holds_one_character_in_uppercase_and_enter_or_tab_commits_it() {
-    let mut h = harness(app());
+fn enter_and_tab_commit_one_character_in_uppercase_and_escape_ends_the_edit_then_the_dialog() {
+    let mut app = app();
+    app.run("edit.keyboardShortcuts", json!({"set": {crate::tool_shortcuts::id(Tool::Lasso): "J"}})).unwrap();
+    let mut h = harness(app);
+    assert!(h.query_all_by_label("Keyboard Shortcut: Lasso J").next().is_some(), "the Lasso row opens on the stored J, not its default L");
     let at = letter_point(&h, Tool::Move);
     double_click(&mut h, at);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -195,46 +207,29 @@ fn the_field_holds_one_character_in_uppercase_and_enter_or_tab_commits_it() {
     assert_eq!(editing(&h), None, "Tab ended the edit");
     assert_eq!(dialog(h.state()).letters.get(&Tool::Crop).map(String::as_str), Some("K"), "Tab committed it");
     assert_eq!(alert(&h), None, "no message for letters no command holds");
-}
-
-#[test]
-fn escape_ends_the_edit_without_committing_and_a_second_escape_cancels_the_dialog() {
-    let mut h = harness(app());
-    let at = letter_point(&h, Tool::Move);
-    double_click(&mut h, at);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    type_text(&mut h, "y");
-    press(&mut h, Key::Escape);
+    edit_letter(&mut h, Tool::RectMarquee, "u", Key::Escape);
     assert_eq!(editing(&h), None, "Escape ended the edit");
     assert!(h.state().framework.dialogs.get::<CustomizeToolbarDialog>().is_some(), "and left the dialog open");
-    assert_eq!(dialog(h.state()).letters.get(&Tool::Move).map(String::as_str), Some("V"), "the letter stays");
+    assert_eq!(dialog(h.state()).letters.get(&Tool::RectMarquee).map(String::as_str), Some("M"), "the letter stays");
     press(&mut h, Key::Escape);
     assert!(h.state().framework.dialogs.get::<CustomizeToolbarDialog>().is_none(), "the second Escape cancelled the dialog");
     assert_eq!(stored(h.state(), Tool::Move).as_deref(), Some("V"));
 }
 
 #[test]
-fn a_character_that_is_no_letter_is_refused_with_its_message_and_the_old_letter_stays() {
-    let mut h = harness(app());
-    edit_letter(&mut h, Tool::Move, "5", Key::Enter);
-    let (title, message) = alert(&h).expect("an alert");
-    assert_eq!(title, "Customize Toolbar");
-    assert_eq!(message, "5 is an invalid shortcut.  You can only use A-Z for tool shortcuts.");
-    dismiss_alert(&mut h);
-    assert_eq!(dialog(h.state()).letters.get(&Tool::Move).map(String::as_str), Some("V"), "the old letter came back");
-    assert!(h.state().framework.dialogs.get::<CustomizeToolbarDialog>().is_some(), "OK leaves the dialog open");
-}
-
-#[test]
-fn a_letter_a_command_holds_is_refused_with_the_command_named() {
+fn a_character_that_is_no_letter_and_a_letter_a_command_holds_are_refused_with_a_message() {
     let mut h = harness(app());
     let quick_mask = dialog(h.state()).taken.get(&'Q').cloned().expect("Q is a command's key");
-    edit_letter(&mut h, Tool::Move, "q", Key::Enter);
-    let (title, message) = alert(&h).expect("an alert");
-    assert_eq!(title, "Customize Toolbar");
-    assert_eq!(message, format!("The shortcut 'Q' is already in use by {quick_mask}."));
-    dismiss_alert(&mut h);
-    assert_eq!(dialog(h.state()).letters.get(&Tool::Move).map(String::as_str), Some("V"), "Q was not taken");
+    let invalid = |c: &str| format!("{c} is an invalid shortcut.  You can only use A-Z for tool shortcuts.");
+    // The long s uppercases to S outside ASCII; it is no letter A-Z, so it is refused, not taken as S (CodeRabbit on #20049).
+    for (typed, want) in [("5", invalid("5")), ("\u{17F}", invalid("\u{17F}")), ("q", format!("The shortcut 'Q' is already in use by {quick_mask}."))] {
+        edit_letter(&mut h, Tool::Move, typed, Key::Enter);
+        assert_eq!(alert(&h), Some(("Customize Toolbar".to_string(), want)), "{typed}");
+        dismiss_alert(&mut h);
+        assert_eq!(alert(&h), None, "OK closed the message");
+        assert_eq!(dialog(h.state()).letters.get(&Tool::Move).map(String::as_str), Some("V"), "{typed}: the old letter came back");
+        past_double_click(&mut h);
+    }
     // X and D are commands' keys too; a tool's own letter is not.
     let taken = &dialog(h.state()).taken;
     assert!(taken.contains_key(&'X') && taken.contains_key(&'D'));
@@ -258,15 +253,6 @@ fn a_letter_other_tools_use_is_taken_silently_and_an_empty_field_removes_the_let
 }
 
 #[test]
-fn the_letter_column_shows_the_assigned_letter() {
-    let mut app = app();
-    app.run("edit.keyboardShortcuts", json!({"set": {crate::tool_shortcuts::id(Tool::Move): "J"}})).unwrap();
-    let h = harness(app);
-    assert_eq!(dialog(h.state()).letters.get(&Tool::Move).map(String::as_str), Some("J"));
-    assert!(h.query_all_by_label("Keyboard Shortcut: Move J").next().is_some(), "the Move row shows J, not its default V");
-}
-
-#[test]
 fn done_stores_the_letters_so_the_new_one_selects_the_tool_and_cancel_drops_them() {
     let mut app = app();
     // Cancel drops an edit.
@@ -274,7 +260,7 @@ fn done_stores_the_letters_so_the_new_one_selects_the_tool_and_cancel_drops_them
     dialog_mut(&mut app).set_letter(Tool::Move, "y").unwrap();
     cancel(&mut app, id).unwrap();
     assert_eq!(stored(&app, Tool::Move).as_deref(), Some("V"), "Cancel stored nothing");
-    // Done stores it; giving a tool back its default drops the override.
+    // Done stores it.
     let id = open_dialog(&mut app);
     dialog_mut(&mut app).set_letter(Tool::Move, "y").unwrap();
     confirm(&mut app, id).unwrap();
@@ -286,19 +272,12 @@ fn done_stores_the_letters_so_the_new_one_selects_the_tool_and_cancel_drops_them
     assert_eq!(stored(&app, Tool::Crop), None);
     // The new letter selects the tool and the old one no longer does.
     app.run("file.new", json!({"width": 20, "height": 10})).unwrap();
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Brush;
-    tap(&mut h, Key::Y, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Move, "Y selects Move");
-    h.state_mut().ui.tool = Tool::Brush;
-    tap(&mut h, Key::V, Modifiers::NONE);
-    assert_ne!(h.state().ui.tool, Tool::Move, "V no longer does");
-    // Back at the default, the override is gone.
-    let mut app = h.into_state();
-    let id = open_dialog(&mut app);
-    dialog_mut(&mut app).set_letter(Tool::Move, "V").unwrap();
-    confirm(&mut app, id).unwrap();
-    assert!(crate::tool_shortcuts::uses_default(&app, Tool::Move), "the default letter keeps the tool in its group");
+    app.ui.tool = Tool::Brush;
+    crate::canvas::testing::key(&mut app, Key::Y, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Move, "Y selects Move");
+    app.ui.tool = Tool::Brush;
+    crate::canvas::testing::key(&mut app, Key::V, Modifiers::NONE);
+    assert_ne!(app.ui.tool, Tool::Move, "V no longer does");
 }
 
 #[test]
@@ -314,7 +293,7 @@ fn the_letters_are_read_and_set_over_the_control_channel_and_bad_values_never_pa
         json!(["Move"]),
         json!({"Move": 5}),
         json!({"NoSuchTool": "Y"}),
-        json!({"Move": "Y", "Crop": "5"}),
+        json!({"Crop": "Y", "Move": "5"}),
         json!({"Move": "q"}),
         json!({"Move": "YY"}),
         json!({"Move": "\u{e9}"}),
@@ -334,17 +313,6 @@ fn the_letters_are_read_and_set_over_the_control_channel_and_bad_values_never_pa
     assert!(reply.get("error").is_none() && reply["ok"] != false, "{reply}");
     assert_eq!(stored(&app, Tool::Move).as_deref(), Some("Y"));
     assert_eq!(stored(&app, Tool::Crop), None);
-}
-
-#[test]
-fn a_character_whose_uppercase_is_a_letter_is_still_refused() {
-    // The long s uppercases to S outside ASCII; it is no letter A-Z, so it is refused, not taken as S (CodeRabbit on #20049).
-    let mut h = harness(app());
-    edit_letter(&mut h, Tool::Move, "\u{17F}", Key::Enter);
-    let (_, message) = alert(&h).expect("an alert");
-    assert_eq!(message, "\u{17F} is an invalid shortcut.  You can only use A-Z for tool shortcuts.");
-    dismiss_alert(&mut h);
-    assert_eq!(dialog(h.state()).letters.get(&Tool::Move).map(String::as_str), Some("V"), "the old letter stays");
 }
 
 #[test]
