@@ -684,6 +684,8 @@ mod unsharp_mask_script_values_tests;
 mod smart_blur_quality_default_tests;
 
 #[cfg(test)]
+mod guide_layout_tiny_gutter_tests;
+#[cfg(test)]
 mod guides_from_hidden_layer_tests;
 #[cfg(test)]
 mod high_pass_lab16_channel_target_tests;
