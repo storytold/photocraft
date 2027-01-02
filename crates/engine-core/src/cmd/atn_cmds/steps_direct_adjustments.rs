@@ -10,7 +10,7 @@ use super::{D, Descriptor, Value, json};
 pub(super) const GRADIENT_ORIGIN: &str = "__atnGrMp";
 
 /// Refuse extra native settings instead of exporting an incomplete edit.
-fn only_params(p: &Value, allowed: &[&str]) -> bool {
+pub(super) fn only_params(p: &Value, allowed: &[&str]) -> bool {
     p.as_object().is_some_and(|p| p.keys().all(|k| allowed.contains(&k.as_str())))
 }
 
@@ -105,18 +105,18 @@ pub(super) fn gradient_to(_: &str, p: &Value) -> Option<Descriptor> {
 }
 
 /// Retain source precision while requiring coordinates to stay finite in native f32.
-fn lab_bound(p: &Value) -> Option<[f64; 3]> {
+pub(super) fn lab_bound(p: &Value) -> Option<[f64; 3]> {
     let values = triple(p)?;
     values.iter().all(|v| v.is_finite() && (*v as f32).is_finite()).then_some(values)
 }
 
 /// Reject extra, duplicate or reordered keys that the strict writer cannot retain.
-fn ordered(d: &Descriptor, keys: &[&str]) -> bool {
+pub(super) fn ordered(d: &Descriptor, keys: &[&str]) -> bool {
     d.items.len() == keys.len() && d.items.iter().zip(keys).all(|((key, _), expected)| key.is(expected))
 }
 
 /// Read the measured Lab encoding directly, without RGB clipping or type coercion.
-fn lab_from(v: &D) -> Option<[f64; 3]> {
+pub(super) fn lab_from(v: &D) -> Option<[f64; 3]> {
     let D::Descriptor(d) = v else { return None };
     if !d.class_id.is("LbCl") || !d.name.0.is_empty() || !ordered(d, &["Lmnc", "A   ", "B   "]) {
         return None;
@@ -130,6 +130,10 @@ fn lab_from(v: &D) -> Option<[f64; 3]> {
         })
         .collect::<Option<Vec<_>>>()?;
     lab_bound(&json!(values))
+}
+
+pub(super) fn lab_to(v: [f64; 3]) -> D {
+    D::Descriptor(desc("LbCl").with("Lmnc", D::Double(v[0])).with("A   ", D::Double(v[1])).with("B   ", D::Double(v[2])))
 }
 
 /// RplC records the sampled D50 box directly. RGB conversion would lose both the
@@ -165,7 +169,6 @@ pub(super) fn replace_to(_: &str, p: &Value) -> Option<Descriptor> {
     if lo.iter().zip(hi).any(|(lo, hi)| *lo > hi) {
         return None;
     }
-    let lab = |v: [f64; 3]| D::Descriptor(desc("LbCl").with("Lmnc", D::Double(v[0])).with("A   ", D::Double(v[1])).with("B   ", D::Double(v[2])));
     let field = |key, default: f64, lo, hi| {
         let n = match p.get(key) {
             None => default,
@@ -177,8 +180,8 @@ pub(super) fn replace_to(_: &str, p: &Value) -> Option<Descriptor> {
     Some(
         desc("null")
             .with("Fzns", field("fuzziness", 40.0, 0.0, 200.0)?)
-            .with("Mnm ", lab(lo))
-            .with("Mxm ", lab(hi))
+            .with("Mnm ", lab_to(lo))
+            .with("Mxm ", lab_to(hi))
             .with("H   ", field("hue", 0.0, -180.0, 180.0)?)
             .with("Strt", field("saturation", 0.0, -100.0, 100.0)?)
             .with("Lght", field("lightness", 0.0, -100.0, 100.0)?)

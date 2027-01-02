@@ -16,7 +16,12 @@ fn sent(app: &PhotocraftApp, id: DialogId) -> (Option<f64>, Option<String>) {
 
 /// Opens the editor of the recorded step `stored` as a playing action does, and confirms it.
 fn confirm_step(app: &mut PhotocraftApp, stored: &Value) {
-    let editor = open_recorded_editor(app, COMMAND, stored).unwrap();
+    confirm_step_of(app, COMMAND, stored);
+}
+
+/// [`confirm_step`] for a step of `command`.
+fn confirm_step_of(app: &mut PhotocraftApp, command: &str, stored: &Value) {
+    let editor = open_recorded_editor(app, command, stored).unwrap();
     let token = app.paused_playbacks.pause("Blur".into(), 1, app.session.authorize);
     app.paused_playbacks.paused.get_mut(&token).expect("the paused playback").dialog = Some(editor);
     crate::dialogs::testing::show(app);
@@ -49,4 +54,20 @@ fn confirming_a_recorded_shape_blur_step_is_the_last_ok() {
     // A library shape has no entry in the menu dialog, so only its radius is kept.
     confirm_step(&mut app, &json!({"radius": 8, "shapeId": "test-wedge", "shapeName": "Wedge"}));
     assert_eq!(menu_dialog(&mut app), (Some(8.0), Some("circle".into())), "a library shape");
+}
+
+/// #30691: Lens Blur's step editor also opens on the step's own values, and keeps the document it opened on.
+#[test]
+fn confirming_a_recorded_lens_blur_step_is_the_last_ok() {
+    const LENS_BLUR: &str = crate::filter_dialog::rows::LENS_BLUR;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 16, "height": 16, "background": "#808080"})).unwrap();
+    app.session.actions_mut().list.push(Action::new("Blur", vec![ActionStep::new(LENS_BLUR, json!({"radius": 4}))])).unwrap();
+
+    confirm_step_of(&mut app, LENS_BLUR, &json!({"radius": 4}));
+    let id = crate::filter_dialog::open(&mut app, LENS_BLUR).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let dialog = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).expect("the dialog is open");
+    assert_eq!(dialog.fields().number("radius"), Some(4.0));
 }

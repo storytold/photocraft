@@ -315,6 +315,70 @@ pub fn from_command_params(kind: &str, p: &Value, base: Option<&Adjustment>, mod
     from_params(kind, &Value::Object(obj), base, mode)
 }
 
+/// Lab has no composite channel (#25633): refuse a non-identity `points` (or `gray` alias) curve
+/// on whole-image Lab Curves commands unless `lightness` carries the same curve (the engine's own
+/// `to_params` and Curves editors mirror `lightness` into `points`).
+pub(crate) fn check_lab_curves_composite(cmd: &str, p: &Value, mode: ColorMode) -> Result<()> {
+    if mode != ColorMode::Lab {
+        return Ok(());
+    }
+    let Some((key, composite_val)) =
+        p.get("points").filter(|v| !v.is_null()).map(|v| ("points", v)).or_else(|| p.get("gray").filter(|v| !v.is_null()).map(|v| ("gray", v)))
+    else {
+        return Ok(());
+    };
+    let serialized = p.get(SERIALIZED_CURVES).and_then(Value::as_bool) == Some(true);
+    let pencil = match p.get("pencil").filter(|v| !v.is_null()) {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(cmd, "`pencil` must be true or false")),
+    };
+    let parse = |key: &str, v: &Value| -> Result<Vec<CurvePoint>> {
+        if !serialized && v.as_array().and_then(|a| a.first()).is_some_and(Value::is_array) {
+            let pts = parse_curve(cmd, key, v, CurveSource::Params)?;
+            Ok(if pencil { points_to_map(&pts) } else { pts })
+        } else {
+            parse_curve_in(cmd, key, v, pencil)
+        }
+    };
+    let composite = parse(key, composite_val)?;
+    let identity = if pencil { is_identity_map(&composite) } else { photocraft_doc::adjust::is_identity_curve(&composite) };
+    if identity {
+        return Ok(());
+    }
+    if let Some(lightness_val) = p.get("lightness").filter(|v| !v.is_null())
+        && parse("lightness", lightness_val)? == composite
+    {
+        return Ok(());
+    }
+    Err(bad(cmd, format!("Lab Curves has no composite channel; use `lightness`, `a` or `b` instead of `{key}`")))
+}
+
+/// Pre-drop refusal for Lab composite `points` on `layer.newAdjustmentLayer.curves` and
+/// `image.adjustments.curves` (#25633): rejects non-identity composite `points` before dispatch
+/// commits a floating selection, while respecting gray targets (mask, alpha, Quick Mask) and
+/// explicit color-channel subsets on `image.adjustments.curves`.
+pub(crate) fn lab_curves_composite_refusal(s: &crate::Session, id: &str, p: &Value) -> Result<()> {
+    if !matches!(id, "layer.newAdjustmentLayer.curves" | "image.adjustments.curves") || !crate::float_cmds::drops_for(s, id) {
+        return Ok(());
+    }
+    let Some(mode) = s.active().map(|st| st.doc.mode).filter(|&mode| mode == ColorMode::Lab) else {
+        return Ok(());
+    };
+    // A Curves `eyedropper` resolves in the document's mode (or Grayscale on a mask, alpha channel or Quick Mask of
+    // `image.adjustments.curves`), and Curves refuses Lab pickers, so refuse it here before a floating selection drops.
+    if p.get("eyedropper").is_some() {
+        if id == "image.adjustments.curves" && crate::channel_cmds::gray_target(p).is_some() {
+            return Ok(());
+        }
+        return check_eyedropper("curves eyedropper", CurvesEyedropper::Black, [0.0; 3], mode, false);
+    }
+    if id == "image.adjustments.curves" && (crate::channel_cmds::gray_target(p).is_some() || crate::color_channels::target(s, p)?.is_some()) {
+        return Ok(());
+    }
+    check_lab_curves_composite(id, p, mode)
+}
+
 /// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
 /// older method (#18837), whatever the params say, and its Black & White weights stay in
 /// -200..300 (a layer keeps them as given, #25567).
@@ -1209,10 +1273,11 @@ pub fn smooth_curve_map(outputs: &mut [f32]) {
     }
 }
 
-/// Whether a pencil-mode curve maps every level to itself.
+/// Whether a pencil-mode curve maps every level to itself (within floating-point error, without
+/// treating intentional fractional-level edits as identity).
 fn is_identity_map(c: &[CurvePoint]) -> bool {
     let last = (CURVE_MAP_LEN - 1) as f32;
-    curve_map_outputs(c).iter().enumerate().all(|(k, o)| (o - k as f32 / last).abs() < 0.5 / 255.0)
+    curve_map_outputs(c).iter().enumerate().all(|(k, o)| (o - k as f32 / last).abs() < 1e-5)
 }
 
 /// Fixed-target Curves eyedroppers. The UI keeps the sampled operation provisional; this helper
@@ -2128,7 +2193,7 @@ fn curves(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
         }
     }
     let [c0, c1, c2, black] = chans;
-    let identity = if pencil { is_identity_map(&black) } else { photocraft_doc::adjust::is_identity_curve(&black) };
+    let identity = if pencil { is_identity_map(&black) } else { photocraft_doc::adjust::is_endpoint_line(&black) };
     let black = if space == ToneSpace::Cmyk && !identity { black } else { Vec::new() };
     Ok(Adjustment::Curves { master, per_channel: [c0, c1, c2], space, black, pencil })
 }
