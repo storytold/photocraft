@@ -97,6 +97,7 @@ fn shared_filter_mask_cache_keeps_each_layers_switches_in_both_orders() {
                             perspective: None,
                             size: (2.0, 2.0),
                             dpi: 72.0,
+                            page: None,
                             warp: None,
                             filter_fx: Some(fx),
                         };
@@ -224,6 +225,7 @@ fn psd_smart_filter_cache_rebuilds_for_a_changed_sampler_when_source_exists() {
         perspective: None,
         size: (8.0, 8.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: Some(fx.clone()),
     };
@@ -417,6 +419,7 @@ fn duplicated_imported_layer_keeps_source_but_gets_its_own_placement() {
         perspective: None,
         size: (2.0, 2.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -464,6 +467,7 @@ fn missing_source_identifiers_do_not_join_imported_contents() {
         perspective: None,
         size: (2.0, 2.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -517,8 +521,17 @@ fn plld_only_layers_without_their_file_or_with_a_broken_record() {
     let (mut file, _) = round_trip(&fixture(), "psd");
     file.global_blocks.retain(|b| !matches!(&b.key, b"lnk2" | b"lnk3" | b"lnkD"));
     let rotated = Affine { m: [0.0, 1.0, -1.0, 0.0, 6.0, 1.0] };
-    let spec =
-        smart_map::PlacedSpec { idnt: "missing", placed: "", transform: rotated, perspective: None, size: (3.0, 2.0), dpi: 72.0, warp: None, filter_fx: None };
+    let spec = smart_map::PlacedSpec {
+        idnt: "missing",
+        placed: "",
+        transform: rotated,
+        perspective: None,
+        size: (3.0, 2.0),
+        dpi: 72.0,
+        page: None,
+        warp: None,
+        filter_fx: None,
+    };
     let mut record = file.layers()[0].clone();
     record.blocks.retain(|b| !matches!(&b.key, b"SoLd" | b"SoLE" | b"PlLd"));
     let mut broken = record.clone();
@@ -552,6 +565,7 @@ fn plld_only_layers_keep_their_warp() {
         perspective: None,
         size: (2.0, 2.0),
         dpi: 72.0,
+        page: None,
         warp,
         filter_fx: None,
     };
@@ -590,6 +604,7 @@ fn sole_wins_over_plld() {
         perspective: None,
         size: (2.0, 2.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -625,8 +640,17 @@ fn plld_only_spilled_custom_warp_places_like_sold_and_round_trips_verbatim() {
     mesh.points[15] = [3.0, 2.5];
     let warp = Warp::custom(mesh, bounds);
     let t = Affine { m: [1.5, 0.0, 0.0, 1.5, 4.0, 1.0] };
-    let spec =
-        smart_map::PlacedSpec { idnt: &id, placed: "p", transform: t, perspective: None, size: (2.0, 2.0), dpi: 72.0, warp: Some(&warp), filter_fx: None };
+    let spec = smart_map::PlacedSpec {
+        idnt: &id,
+        placed: "p",
+        transform: t,
+        perspective: None,
+        size: (2.0, 2.0),
+        dpi: 72.0,
+        page: None,
+        warp: Some(&warp),
+        filter_fx: None,
+    };
     record.blocks.retain(|b| !matches!(&b.key, b"SoLd" | b"SoLE" | b"PlLd"));
     let (mut with_sold, mut cs2) = (record.clone(), record);
     with_sold.blocks.push(TaggedBlock::new(*b"SoLd", smart_map::sold_bytes(None, &spec, &mut Vec::new())));

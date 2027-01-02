@@ -744,6 +744,7 @@ fn white_filter_mask_keeps_unfiltered_budget_for_the_next_placed_item() {
             perspective: None,
             size: (f64::from(bounds.width()), f64::from(bounds.height())),
             dpi: 72.0,
+            page: None,
             warp: None,
             filter_fx: Some(fx),
         };

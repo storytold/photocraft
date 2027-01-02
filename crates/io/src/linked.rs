@@ -369,17 +369,29 @@ fn jpeg_size(bytes: &[u8]) -> Option<(f64, f64)> {
     }
 }
 
-/// Size and resolution of a smart-object source file (PSD/PSB header, `.pcraft`, or any image).
+/// Size and resolution of a smart-object source file (PSD/PSB header, `.pcraft`, or any image),
+/// reading only 1-based `pdf_page` (at `pdf_dpi` when set) on a PDF smart object.
 /// Other formats are decoded in full, which `ctl` can cancel (its progress is left alone: this is
 /// a step of a larger operation).
-pub(crate) fn source_geometry(name: &str, bytes: &[u8], ctl: &photocraft_raster::Interrupt) -> Result<((f64, f64), f64), String> {
+pub(crate) fn source_geometry_for_page(
+    name: &str,
+    bytes: &[u8],
+    pdf_page: Option<u32>,
+    pdf_dpi: Option<f32>,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<((f64, f64), f64), String> {
     if crate::is_psd(bytes) {
         let rd = |at: usize| bytes.get(at..at + 4).map(|b| f64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])));
         let (h, w) = rd(14).zip(rd(18)).ok_or("truncated PSD header")?;
         return Ok(((w, h), 72.0));
     }
     let cancel = || ctl.cancelled();
-    let doc = crate::import_contents(name, bytes, &photocraft_raster::Interrupt::cancel_only(&cancel)).map_err(|e| e.to_string())?.document;
+    let mut opts = crate::ImportOptions { svg_unit_pixels: true, pdf_pages: pdf_page.map(|p| (p, p)), ..Default::default() };
+    if let Some(dpi) = pdf_dpi.filter(|d| d.is_finite() && *d > 0.0) {
+        opts.pdf_dpi = dpi;
+    }
+    let doc =
+        crate::import_with_options_and_interrupt(name, bytes, &opts, &photocraft_raster::Interrupt::cancel_only(&cancel)).map_err(|e| e.to_string())?.document;
     Ok(((f64::from(doc.size.width), f64::from(doc.size.height)), f64::from(doc.resolution_dpi)))
 }
 

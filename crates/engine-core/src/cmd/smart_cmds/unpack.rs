@@ -29,7 +29,7 @@ use crate::{EngineError, Result, Session};
 fn source(s: &Session, doc: &Document, sm: &SmartObject) -> Result<(Document, Vec<String>)> {
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.convertToLayers", &doc.metadata, &sm.source)?
         .ok_or_else(|| other("the smart object's contents are unavailable (missing linked file?)"))?;
-    decode_source_with_warnings(&name, &bytes)
+    decode_source_with_warnings(&name, &bytes, sm.pdf_page, sm.pdf_dpi)
 }
 
 /// The decoded contents `src` as layers in `doc`'s colour model, profile and depth, still in

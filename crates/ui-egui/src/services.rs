@@ -537,6 +537,8 @@ pub struct ExternalVectorSource {
     pub extension: String,
     /// The placed object's source-pixel frame, which a converted preview is fitted to.
     pub size: Option<(f64, f64)>,
+    /// 1-based selected PDF page when placed from a multi-page PDF.
+    pub pdf_page: Option<u32>,
 }
 
 pub type OpenExternalSvgFn = Box<dyn FnMut(ExternalSvgEditor, ExternalVectorSource) -> Result<Box<dyn ExternalSvgSession>, String>>;

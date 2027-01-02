@@ -14,6 +14,9 @@ pub struct PlacedSpec<'a> {
     pub size: (f64, f64),
     /// Source resolution.
     pub dpi: f64,
+    /// Selected 1-based page and total page count (`PgNm` / `totalPages` in `SoLd`, page pair in
+    /// `PlLd`); `None` writes `(1, 1)` for whole-file placements.
+    pub page: Option<(u32, u32)>,
     pub warp: Option<&'a Warp>,
     /// `filterFX`, when the smart object has filters.
     pub filter_fx: Option<Descriptor>,
@@ -182,11 +185,16 @@ pub fn sold_bytes(template: Option<&Descriptor>, s: &PlacedSpec<'_>, warnings: &
     let stored = sold_warp(s.warp, warnings);
     let warp = warp_desc(stored, s.size, warnings);
     let split = stored.zip(split_mesh(stored));
+    let (page_num, total_pages) = s.page.map_or((1i32, 1i32), |(p, t)| (p.min(i32::MAX as u32) as i32, t.max(p).min(i32::MAX as u32) as i32));
     let d = match template {
         Some(t) => {
             let mut d = t.clone();
             if text_of(t, "placed").as_deref() != Some(s.placed) {
                 set(&mut d, "placed", Value::Text(UnicodeString::new_nul(s.placed)));
+            }
+            if s.page.is_some() || stored_pdf_page(t).is_some() {
+                set(&mut d, "PgNm", Value::Integer(page_num));
+                set(&mut d, "totalPages", Value::Integer(total_pages));
             }
             if quad_moved(t, s, stored) {
                 set(&mut d, "Trnf", quad(s, stored));
@@ -217,8 +225,8 @@ pub fn sold_bytes(template: Option<&Descriptor>, s: &PlacedSpec<'_>, warnings: &
             let mut d = Descriptor::new("null")
                 .with("Idnt", Value::Text(UnicodeString::new_nul(s.idnt)))
                 .with("placed", Value::Text(UnicodeString::new_nul(s.placed)))
-                .with("PgNm", Value::Integer(1))
-                .with("totalPages", Value::Integer(1))
+                .with("PgNm", Value::Integer(page_num))
+                .with("totalPages", Value::Integer(total_pages))
                 .with("Crop", Value::Integer(1))
                 .with("frameStep", ratio(0, 600))
                 .with("duration", ratio(0, 600))
@@ -278,7 +286,8 @@ pub fn plld_bytes(s: &PlacedSpec<'_>, warnings: &mut Vec<String>) -> Vec<u8> {
     let n = id.len().min(255);
     out.push(n as u8);
     out.extend_from_slice(&id[..n]);
-    for v in [1i32, 1, 16, 2] {
+    let (page_num, total_pages) = s.page.map_or((1i32, 1i32), |(p, t)| (p.min(i32::MAX as u32) as i32, t.max(p).min(i32::MAX as u32) as i32));
+    for v in [page_num, total_pages, 16, 2] {
         out.extend_from_slice(&v.to_be_bytes());
     }
     if let Value::List(q) = quad(s, warp) {
@@ -298,4 +307,33 @@ pub fn plld_bytes(s: &PlacedSpec<'_>, warnings: &mut Vec<String>) -> Vec<u8> {
 pub fn stored_size(d: &Descriptor) -> Option<(f64, f64)> {
     let sz = get_desc(d, "Sz  ")?;
     Some((num(sz.get("Wdth"))?, num(sz.get("Hght"))?)).filter(|(w, h)| *w > 0.0 && *h > 0.0)
+}
+
+/// The 1-based selected PDF page a `soLD` descriptor stores (`PgNm` / `totalPages`), when the
+/// placed document has more than one page (`totalPages > 1` and `1 <= PgNm <= totalPages`).
+/// Whole-file placements and single-page sources write `PgNm=1, totalPages=1` and return `None`.
+pub fn stored_pdf_page(d: &Descriptor) -> Option<u32> {
+    let pg = match d.get("PgNm")? {
+        Value::Integer(v) => u32::try_from(*v).ok()?,
+        _ => return None,
+    };
+    let total = match d.get("totalPages")? {
+        Value::Integer(v) => u32::try_from(*v).ok()?,
+        _ => return None,
+    };
+    (pg >= 1 && total > 1 && pg <= total).then_some(pg)
+}
+
+/// The total page count a `soLD` descriptor stores (`totalPages`), when positive.
+pub fn stored_total_pages(d: &Descriptor) -> Option<u32> {
+    match d.get("totalPages")? {
+        Value::Integer(v) => u32::try_from(*v).ok().filter(|&n| n >= 1),
+        _ => None,
+    }
+}
+
+/// The source resolution (DPI) a `soLD` descriptor stores (`Rslt`), when finite and positive.
+pub fn stored_dpi(d: &Descriptor) -> Option<f32> {
+    let dpi = num(d.get("Rslt"))? as f32;
+    (dpi.is_finite() && dpi > 0.0).then_some(dpi)
 }

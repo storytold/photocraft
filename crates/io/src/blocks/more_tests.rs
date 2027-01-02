@@ -31,7 +31,8 @@ fn smart_transform_from_sold() {
 fn plld_id_and_corners() {
     use crate::smart_map::{PlacedSpec, plld_bytes};
     let t = Affine { m: [1.5, 0.25, -0.5, 2.0, 10.0, 20.0] };
-    let spec = PlacedSpec { idnt: "uuid-cs2", placed: "", transform: t, perspective: None, size: (40.0, 30.0), dpi: 72.0, warp: None, filter_fx: None };
+    let spec =
+        PlacedSpec { idnt: "uuid-cs2", placed: "", transform: t, perspective: None, size: (40.0, 30.0), dpi: 72.0, page: None, warp: None, filter_fx: None };
     let data = plld_bytes(&spec, &mut Vec::new());
     let (id, p) = parse_plld(&data).expect("a plcL record");
     assert_eq!(id, "uuid-cs2");
@@ -66,7 +67,8 @@ fn plld_corners_frame_a_spilled_custom_warp_like_sold() {
     mesh.points[15] = [60.0, 25.0];
     let warp = Warp::custom(mesh, bounds);
     let t = Affine { m: [2.0, 0.5, -0.25, 2.0, 120.0, 210.0] };
-    let spec = PlacedSpec { idnt: "cs2", placed: "p", transform: t, perspective: None, size: (50.0, 25.0), dpi: 72.0, warp: Some(&warp), filter_fx: None };
+    let spec =
+        PlacedSpec { idnt: "cs2", placed: "p", transform: t, perspective: None, size: (50.0, 25.0), dpi: 72.0, page: None, warp: Some(&warp), filter_fx: None };
     let plld = plld_bytes(&spec, &mut Vec::new());
     let sold = sold_bytes(None, &spec, &mut Vec::new());
     let (_, p) = parse_plld(&plld).expect("a plcL record");
@@ -94,7 +96,17 @@ fn plld_corners_frame_a_spilled_custom_warp_like_sold() {
 #[test]
 fn plld_malformed_is_none() {
     use crate::smart_map::{PlacedSpec, plld_bytes};
-    let spec = PlacedSpec { idnt: "id", placed: "", transform: Affine::IDENTITY, perspective: None, size: (4.0, 4.0), dpi: 72.0, warp: None, filter_fx: None };
+    let spec = PlacedSpec {
+        idnt: "id",
+        placed: "",
+        transform: Affine::IDENTITY,
+        perspective: None,
+        size: (4.0, 4.0),
+        dpi: 72.0,
+        page: None,
+        warp: None,
+        filter_fx: None,
+    };
     let data = plld_bytes(&spec, &mut Vec::new());
     // Magic + version + Pascal "id" + 4 × u32 + 8 × f64: everything after is the warp.
     let end = 4 + 4 + 1 + 2 + 16 + 64;
@@ -133,13 +145,23 @@ fn plld_warps_round_trip() {
         [(Some(&arc), PlldWarp::Warp(arc.clone())), (Some(&custom), PlldWarp::Warp(custom.clone())), (Some(&flat), PlldWarp::None), (None, PlldWarp::None)]
     {
         let t = Affine { m: [0.5, 0.0, 0.0, 0.5, 3.0, 4.0] };
-        let spec = PlacedSpec { idnt: "w", placed: "", transform: t, perspective: None, size: (60.0, 30.0), dpi: 72.0, warp: w, filter_fx: None };
+        let spec = PlacedSpec { idnt: "w", placed: "", transform: t, perspective: None, size: (60.0, 30.0), dpi: 72.0, page: None, warp: w, filter_fx: None };
         let data = plld_bytes(&spec, &mut Vec::new());
         assert_eq!(parse_plld_warp(&data), back, "{w:?}");
         // The corners are unchanged by the warp that follows them.
         assert_eq!(parse_plld(&data).map(|(_, p)| p[..2].to_vec()), Some(vec![3.0, 4.0]));
     }
-    let spec = PlacedSpec { idnt: "id", placed: "", transform: Affine::IDENTITY, perspective: None, size: (4.0, 4.0), dpi: 72.0, warp: None, filter_fx: None };
+    let spec = PlacedSpec {
+        idnt: "id",
+        placed: "",
+        transform: Affine::IDENTITY,
+        perspective: None,
+        size: (4.0, 4.0),
+        dpi: 72.0,
+        page: None,
+        warp: None,
+        filter_fx: None,
+    };
     let end = 4 + 4 + 1 + 2 + 16 + 64;
     let data = plld_bytes(&spec, &mut Vec::new());
     assert_eq!(parse_plld_warp(&data[..end]), PlldWarp::None, "no warp stored");
@@ -153,8 +175,17 @@ fn plld_unreadable_warps() {
     use crate::smart_map::{PlacedSpec, plld_bytes};
     use photocraft_geom::warp::{Warp, WarpStyle};
     let arc = Warp::preset(WarpStyle::Arc, 40.0, [0.0, 0.0, 4.0, 4.0]);
-    let spec =
-        PlacedSpec { idnt: "id", placed: "", transform: Affine::IDENTITY, perspective: None, size: (4.0, 4.0), dpi: 72.0, warp: Some(&arc), filter_fx: None };
+    let spec = PlacedSpec {
+        idnt: "id",
+        placed: "",
+        transform: Affine::IDENTITY,
+        perspective: None,
+        size: (4.0, 4.0),
+        dpi: 72.0,
+        page: None,
+        warp: Some(&arc),
+        filter_fx: None,
+    };
     let data = plld_bytes(&spec, &mut Vec::new());
     let end = 4 + 4 + 1 + 2 + 16 + 64;
     assert!(matches!(parse_plld_warp(&data), PlldWarp::Warp(_)));

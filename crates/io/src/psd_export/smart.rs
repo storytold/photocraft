@@ -7,6 +7,8 @@ pub(super) struct Source {
     /// Pixel size of the source document.
     pub(super) size: (f64, f64),
     pub(super) dpi: f64,
+    /// Total page count of the embedded PDF when a specific page is selected.
+    pub(super) total_pages: Option<u32>,
 }
 
 pub(super) fn contents_uuid(contents_id: SmartContentsId, bytes: &[u8]) -> String {
@@ -28,6 +30,10 @@ pub(super) fn embed_source_hash(bytes: &[u8]) -> [u8; 32] {
     *blake3::hash(bytes).as_bytes()
 }
 
+pub(super) type ConvertedKey = (SmartContentsId, [u8; 32], bool, Option<u32>, Option<u32>);
+pub(super) type CompositeKey = (String, Option<u32>, Option<u32>);
+pub(super) type CachedComposite = Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)>;
+
 /// Smart-object state collected while emitting layers, written into the global blocks at the end.
 #[derive(Default)]
 pub(super) struct SmartOut {
@@ -45,7 +51,7 @@ pub(super) struct SmartOut {
     pub(super) add: Vec<crate::linked::LinkedFile>,
     /// Sources converted so far, by contents identity, bytes and whether they were read from a
     /// link (`Err` = can't be embedded).
-    pub(super) converted: std::collections::HashMap<(SmartContentsId, [u8; 32], bool), Result<Source, String>>,
+    pub(super) converted: std::collections::HashMap<ConvertedKey, Result<Source, String>>,
     /// Only immutable embedded owners are memoized for this export; pinning prevents address reuse.
     pub(super) embedded_hashes: std::collections::HashMap<usize, OwnedSourceHash>,
     /// Each placed layer has its own id, even when it duplicates an imported layer.
@@ -60,8 +66,8 @@ pub(super) struct SmartOut {
     pub(super) linked_copies: std::collections::BTreeMap<(String, SmartContentsId), photocraft_doc::PsdGlobalBlock>,
     /// Embedded documents decoded while converting them, by uuid (for the filter caches).
     pub(super) docs: std::collections::HashMap<String, Document>,
-    /// Source composites (document pixel format, source space) by uuid; `None` = unreadable.
-    pub(super) composites: std::collections::HashMap<String, Option<(std::sync::Arc<Surface>, photocraft_geom::Rect)>>,
+    /// Source composites (document pixel format, source space) by `(uuid, pdf_page)`; `None` = unreadable.
+    pub(super) composites: std::collections::HashMap<CompositeKey, CachedComposite>,
     /// Preserved `FEid` items (by placed id).
     pub(super) old_fx: Vec<craft_psd::filter_effects::FilterEffectsItem>,
     /// Placed ids whose preserved `FEid` item stays.

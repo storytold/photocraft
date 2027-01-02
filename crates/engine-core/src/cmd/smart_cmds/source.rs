@@ -5,7 +5,7 @@ use photocraft_geom::{Interpolation, TILE_SIZE};
 
 use super::{
     Arc, ColorMode, Document, Layer, LayerContent, LayerId, Metadata, Mutex, PixelFormat, Rect, Result, SampleType, Session, SmartObject, SmartSource, Surface,
-    base_name, decode_source, json, other,
+    base_name, json, other,
 };
 
 /// A linked file's bytes; `None` when it is missing or its path is not followed
@@ -117,7 +117,7 @@ pub(super) fn cache_key(bytes: &[u8], fmt: PixelFormat) -> CacheKey {
 
 /// Keep automatic recognition and caller-supplied classifications separate. The filename
 /// also selects extension-sensitive importers. Neither decision may be bypassed by a hit.
-pub(super) fn source_cache_key(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>) -> CacheKey {
+pub(super) fn source_cache_key(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>, pdf_page: Option<u32>, pdf_dpi: Option<f32>) -> CacheKey {
     let mut key = cache_key(bytes, fmt);
     let mut context = blake3::Hasher::new();
     context.update(b"source-decode-context-v1\0");
@@ -126,6 +126,24 @@ pub(super) fn source_cache_key(file_name: &str, bytes: &[u8], fmt: PixelFormat, 
         Some(false) => 1,
         Some(true) => 2,
     }]);
+    match pdf_page {
+        None => {
+            context.update(&[0]);
+        }
+        Some(page) => {
+            context.update(&[1]);
+            context.update(&page.to_le_bytes());
+        }
+    }
+    match pdf_dpi.filter(|d| d.is_finite() && *d > 0.0) {
+        None => {
+            context.update(&[0]);
+        }
+        Some(dpi) => {
+            context.update(&[1]);
+            context.update(&dpi.to_bits().to_le_bytes());
+        }
+    }
     context.update(file_name.as_bytes());
     key.2 = Some(*context.finalize().as_bytes());
     key
@@ -545,15 +563,31 @@ pub fn vector_scale(sm: &SmartObject) -> f64 {
 
 /// The composited source image of `bytes` in pixel format `fmt` (decoded once, then cached).
 pub fn source_image(file_name: &str, bytes: &[u8], fmt: PixelFormat) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, None, None)
+    source_image_inner(file_name, bytes, fmt, None, None, None, None)
 }
 
-pub(super) fn source_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: bool, destination: &Profile) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, Some(svg), Some(destination))
+pub(super) fn source_image_classified(
+    file_name: &str,
+    bytes: &[u8],
+    fmt: PixelFormat,
+    svg: bool,
+    pdf_page: Option<u32>,
+    pdf_dpi: Option<f32>,
+    destination: &Profile,
+) -> Result<SourceImage> {
+    source_image_inner(file_name, bytes, fmt, Some(svg), pdf_page, pdf_dpi, Some(destination))
 }
 
-fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>, destination: Option<&Profile>) -> Result<SourceImage> {
-    let mut key = source_cache_key(file_name, bytes, fmt, svg);
+fn source_image_inner(
+    file_name: &str,
+    bytes: &[u8],
+    fmt: PixelFormat,
+    svg: Option<bool>,
+    pdf_page: Option<u32>,
+    pdf_dpi: Option<f32>,
+    destination: Option<&Profile>,
+) -> Result<SourceImage> {
+    let mut key = source_cache_key(file_name, bytes, fmt, svg, pdf_page, pdf_dpi);
     if let Some(profile) = destination {
         key = in_profile(key, profile);
     }
@@ -562,8 +596,8 @@ fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Opti
     }
     crate::memory_gate::ensure(&format!("render the smart object \u{201c}{file_name}\u{201d}"), crate::memory_gate::smart_render_need(bytes))?;
     let doc = match svg {
-        Some(svg) => super::decode_source_classified(file_name, bytes, svg)?,
-        None => decode_source(file_name, bytes)?,
+        Some(svg) => super::decode_source_classified(file_name, bytes, svg, pdf_page, pdf_dpi)?,
+        None => super::decode_source_with_warnings(file_name, bytes, pdf_page, pdf_dpi).map(|(doc, _)| doc)?,
     };
     let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt, destination)?), bounds: doc.bounds() };
     cache_put(key, img.clone());
@@ -579,10 +613,13 @@ mod tests {
         let bytes = b"source context regression";
         let fmt = PixelFormat::RGBA8;
         let keys = [
-            source_cache_key("source.png", bytes, fmt, None),
-            source_cache_key("source.dat", bytes, fmt, None),
-            source_cache_key("source.png", bytes, fmt, Some(false)),
-            source_cache_key("source.png", bytes, fmt, Some(true)),
+            source_cache_key("source.png", bytes, fmt, None, None, None),
+            source_cache_key("source.dat", bytes, fmt, None, None, None),
+            source_cache_key("source.png", bytes, fmt, Some(false), None, None),
+            source_cache_key("source.png", bytes, fmt, Some(true), None, None),
+            source_cache_key("source.png", bytes, fmt, Some(false), Some(1), None),
+            source_cache_key("source.png", bytes, fmt, Some(false), Some(2), None),
+            source_cache_key("source.png", bytes, fmt, Some(false), Some(2), Some(72.0)),
             cache_key(bytes, fmt),
         ];
         for (i, key) in keys.iter().enumerate() {
@@ -590,8 +627,8 @@ mod tests {
                 assert_ne!(key, other);
             }
         }
-        assert_eq!(keys[0], source_cache_key("source.png", bytes, fmt, None));
-        assert_ne!(keys[0], source_cache_key("source.png", bytes, PixelFormat::RGBA32F, None));
+        assert_eq!(keys[0], source_cache_key("source.png", bytes, fmt, None, None, None));
+        assert_ne!(keys[0], source_cache_key("source.png", bytes, PixelFormat::RGBA32F, None, None, None));
     }
 
     #[test]
@@ -599,10 +636,10 @@ mod tests {
         let raster = photocraft_codecs::Image::from_u8(1, 1, photocraft_codecs::ChannelLayout::Rgb, vec![13, 47, 91]).unwrap();
         let png = photocraft_codecs::encode(&raster, photocraft_codecs::Format::Png, &Default::default()).unwrap();
         let name = "source-classification-regression.png";
-        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false, craft_cms::Builtin::Srgb.profile()).unwrap();
+        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false, None, None, craft_cms::Builtin::Srgb.profile()).unwrap();
         assert_eq!(first.bounds, Rect::new(0, 0, 1, 1));
         assert!(
-            source_image_classified(name, &png, PixelFormat::RGBA8, true, craft_cms::Builtin::Srgb.profile()).is_err(),
+            source_image_classified(name, &png, PixelFormat::RGBA8, true, None, None, craft_cms::Builtin::Srgb.profile()).is_err(),
             "a warm raster hit must not skip strict SVG decoding"
         );
         assert!(source_image(name, &png, PixelFormat::RGBA8).is_ok());

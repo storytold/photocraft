@@ -20,7 +20,12 @@ pub(super) fn prepare(editor: &Path, source: &ExternalVectorSource, stop: &Recei
     let regenerate = regenerate_ai && source.extension == "ai";
     let initial = if regenerate { run_export(editor, source, stop, "ai")? } else { source.bytes.as_ref().clone() };
     if regenerate {
-        let prepared = ExternalVectorSource { bytes: std::sync::Arc::new(initial.clone()), extension: source.extension.clone(), size: source.size };
+        let prepared = ExternalVectorSource {
+            bytes: std::sync::Arc::new(initial.clone()),
+            extension: source.extension.clone(),
+            size: source.size,
+            pdf_page: source.pdf_page,
+        };
         render_preview(editor, &prepared, stop)?;
     }
     let owned = OwnedSvg::create_format(&initial, &source.extension)?;
@@ -47,6 +52,13 @@ fn run_export(editor: &Path, source: &ExternalVectorSource, stop: &Receiver<()>,
         || (source.extension == "eps" && source.bytes.starts_with(b"%PDF-"))
     {
         return Err("The saved bytes do not match the original vector format".into());
+    }
+    // `vectorcraft-cli` `document.open` has no PDF page selector: refuse multi-page PDF page
+    // placements rather than rendering an unspecified page into the layer's preview.
+    if let Some(page) = source.pdf_page
+        && (page != 1 || photocraft_io::pdf_page_count(&source.bytes) != Some(1))
+    {
+        return Err(format!("External vector editing cannot select page {page} of a multi-page PDF; use Edit Contents in PhotoCraft instead"));
     }
     let owned = OwnedSvg::create_format(&source.bytes, format)?;
     let cli_name = if cfg!(windows) { "vectorcraft-cli.exe" } else { "vectorcraft-cli" };
@@ -282,7 +294,7 @@ printf '{"id":1,"result":{"isError":false}}\n{"id":2,"result":{"isError":false}}
         std::fs::write(&cli, FAKE_CLI).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let original = b"%PDF-1.7\noriginal AI".to_vec();
-        let source = ExternalVectorSource { bytes: std::sync::Arc::new(original.clone()), extension: "ai".into(), size: None };
+        let source = ExternalVectorSource { bytes: std::sync::Arc::new(original.clone()), extension: "ai".into(), size: None, pdf_page: None };
         let (_send, stop) = std::sync::mpsc::channel();
         let (owned, initial) = prepare(&editor, &source, &stop, false).unwrap();
         assert_eq!(initial, original);
@@ -309,6 +321,31 @@ printf '{"id":1,"result":{"isError":false}}\n{"id":2,"result":{"isError":false}}
             assert!(validate_responses(bad).is_err());
         }
     }
+
+    #[test]
+    fn render_preview_refuses_multipage_pdf_page_selection() {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        let mut object = |out: &mut Vec<u8>, n: usize, body: &str| {
+            offsets.push((n, out.len()));
+            out.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+        };
+        object(&mut out, 1, "<< /Type /Catalog /Pages 2 0 R >>");
+        object(&mut out, 2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+        object(&mut out, 3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 60] /Resources << >> >>");
+        object(&mut out, 4, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Resources << >> >>");
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+        for (_, at) in &offsets {
+            out.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
+
+        let (_send, stop) = std::sync::mpsc::channel();
+        let source = ExternalVectorSource { bytes: std::sync::Arc::new(out), extension: "pdf".into(), size: Some((80.0, 80.0)), pdf_page: Some(2) };
+        let err = render_preview(Path::new("nonexistent-editor"), &source, &stop).unwrap_err();
+        assert!(err.contains("page 2"), "unexpected error: {err}");
+    }
 }
 
 #[cfg(test)]
@@ -324,7 +361,7 @@ mod live_vectorcraft_tests {
         let editor = Path::new(&editor);
         let (_send, stop) = mpsc::channel();
         let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 8 6\n0 0 1 setrgbcolor 0 0 8 6 rectfill\nshowpage\n%%EOF\n";
-        let source = ExternalVectorSource { bytes: Arc::new(eps.to_vec()), extension: "eps".into(), size: Some((16.0, 12.0)) };
+        let source = ExternalVectorSource { bytes: Arc::new(eps.to_vec()), extension: "eps".into(), size: Some((16.0, 12.0)), pdf_page: None };
         let (owned, initial) = prepare(editor, &source, &stop, true).unwrap();
         assert_eq!(initial, *source.bytes);
         assert_eq!(owned.file.extension().unwrap(), "eps");
@@ -333,7 +370,7 @@ mod live_vectorcraft_tests {
         assert!(owned.file.exists());
         let raster = photocraft_io::svg::rasterize_bounded(&svg, 1.0, 24_000_000).unwrap();
         assert_eq!((raster.rect.width(), raster.rect.height()), (16, 12));
-        let invalid = ExternalVectorSource { bytes: Arc::new(b"%PDF-1.6\nnot a PDF".to_vec()), extension: "pdf".into(), size: None };
+        let invalid = ExternalVectorSource { bytes: Arc::new(b"%PDF-1.6\nnot a PDF".to_vec()), extension: "pdf".into(), size: None, pdf_page: None };
         assert!(prepare(editor, &invalid, &stop, true).is_err());
         let root = owned.root.clone();
         drop(owned);

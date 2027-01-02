@@ -187,6 +187,7 @@ fn add_placed_without_record(s: &mut Session, id: &str) -> LayerId {
         perspective: None,
         size: (8.0, 8.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };

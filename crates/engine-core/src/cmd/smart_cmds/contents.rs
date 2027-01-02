@@ -132,6 +132,8 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
+            sm.pdf_page = None;
+            sm.pdf_dpi = None;
             if alone {
                 sm.contents_id = SmartContentsId::fresh();
             }
@@ -702,6 +704,8 @@ pub(crate) fn replace_placed_contents(
     sm.contents_id = SmartContentsId::fresh();
     sm.source = source;
     sm.vector_preview = None;
+    sm.pdf_page = None;
+    sm.pdf_dpi = None;
     sm.transform = transform;
     sm.perspective = None;
     sm.warp = None;
@@ -720,7 +724,10 @@ pub fn contents_of(doc: &Document, id: LayerId) -> Result<(String, Arc<Vec<u8>>)
 pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.exportContents", p)?;
     let id = layer_param(s, p)?;
-    let (name, bytes) = contents_of(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let sm = smart(doc, id)?;
+    let (pdf_page, pdf_dpi) = (sm.pdf_page, sm.pdf_dpi);
+    let (name, bytes) = contents_of(doc, id)?;
     let ext = |f: &str| {
         let e = std::path::Path::new(f).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
         e.map(|e| match e.as_str() {
@@ -733,7 +740,7 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
         crate::file_cmds::write_file(path, &bytes)?;
         return Ok(json!({"path": path, "fileName": name, "bytes": bytes.len(), "converted": false}));
     }
-    let (contents, mut warnings) = decode_source_with_warnings(&name, &bytes)?;
+    let (contents, mut warnings) = decode_source_with_warnings(&name, &bytes, pdf_page, pdf_dpi)?;
     let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
         .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
     crate::file_cmds::write_file(path, &r.bytes)?;
@@ -776,10 +783,11 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
         s.set_active(index);
         return Ok(json!({"document": index, "parentLayer": id.0}));
     }
-    let source = &smart(&st.doc, id)?.source;
-    let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, source)?
+    let sm = smart(&st.doc, id)?;
+    let (pdf_page, pdf_dpi) = (sm.pdf_page, sm.pdf_dpi);
+    let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, &sm.source)?
         .ok_or_else(|| other("the smart object's contents are unavailable"))?;
-    let (mut child, warnings) = decode_source_with_warnings(&name, &bytes)?;
+    let (mut child, warnings) = decode_source_with_warnings(&name, &bytes, pdf_page, pdf_dpi)?;
     // Bundles keep their document id; each open copy needs its own.
     child.id = DocId::fresh();
     child.name = name;
@@ -937,6 +945,8 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             sm.source = SmartSource::Embedded { file_name, bytes: bytes.clone() };
             sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
+            sm.pdf_page = None;
+            sm.pdf_dpi = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             let map = if framed { None } else { crate::transform_cmds::box_map(doc, &previous, smart(doc, id)?, &fit, method) };
             let fmt = doc.pixel_format();

@@ -557,6 +557,8 @@ fn smart_object_records_smart_filter() {
                 psd_raw: None,
                 vector_preview: None,
                 svgz_as_vector: false,
+                pdf_page: None,
+                pdf_dpi: None,
                 filters_enabled: true,
                 filter_mask: None,
                 filter_mask_deleted: false,

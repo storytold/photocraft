@@ -408,6 +408,12 @@ pub enum ContentM {
         vector_preview: Option<VectorPreviewM>,
         #[serde(default, skip_serializing_if = "is_false")]
         svgz_as_vector: bool,
+        /// 1-based PDF page placed from a multi-page PDF; absent for whole-file placements.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pdf_page: Option<u32>,
+        /// Effective DPI used when importing a placed PDF page; absent for default 300 DPI.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pdf_dpi: Option<f32>,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,
         cache: Option<SurfaceM>,

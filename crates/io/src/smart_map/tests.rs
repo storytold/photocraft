@@ -8,8 +8,17 @@ fn count(hay: &[u8], needle: &[u8]) -> usize {
 /// Photoshop does; the code form is a different key to Photoshop.
 #[test]
 fn fresh_placed_warp_is_a_string_id() {
-    let spec =
-        PlacedSpec { idnt: "id", placed: "id", transform: Affine::IDENTITY, perspective: None, size: (10.0, 10.0), dpi: 72.0, warp: None, filter_fx: None };
+    let spec = PlacedSpec {
+        idnt: "id",
+        placed: "id",
+        transform: Affine::IDENTITY,
+        perspective: None,
+        size: (10.0, 10.0),
+        dpi: 72.0,
+        page: None,
+        warp: None,
+        filter_fx: None,
+    };
     let mut warnings = Vec::new();
     let sold = sold_bytes(None, &spec, &mut warnings);
     let plld = plld_bytes(&spec, &mut warnings);
@@ -1737,6 +1746,7 @@ fn placed_blocks_parse_back() {
         perspective: None,
         size: (64.0, 32.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: Some(filter_fx(&stack, "L", &mut w)),
     };
@@ -1776,6 +1786,7 @@ fn perspective_placement_round_trips_through_sold() {
         perspective: Some(h.0),
         size: (64.0, 32.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: None,
     };
@@ -1799,7 +1810,8 @@ fn perspective_placement_round_trips_through_sold() {
 fn quad_moved_detects_corner_changes() {
     let t = Affine { m: [1.0, 0.0, 0.0, 1.0, 3.0, 4.0] };
     let mut w = Vec::new();
-    let mut spec = PlacedSpec { idnt: "id", placed: "pl", transform: t, perspective: None, size: (20.0, 10.0), dpi: 72.0, warp: None, filter_fx: None };
+    let mut spec =
+        PlacedSpec { idnt: "id", placed: "pl", transform: t, perspective: None, size: (20.0, 10.0), dpi: 72.0, page: None, warp: None, filter_fx: None };
     let template = parse_sold(&sold_bytes(None, &spec, &mut w)).expect("parses").descriptor;
     assert!(!quad_moved(&template, &spec, spec.warp), "same placement");
     spec.transform = Affine { m: [1.0, 0.0, 0.0, 1.0, 3.5, 4.0] };
@@ -1814,7 +1826,8 @@ fn quad_moved_detects_corner_changes() {
 #[test]
 fn resaving_a_distant_placed_layer_preserves_a_small_rotation() {
     let at = Affine::translate(200_000.0, -200_000.0);
-    let mut spec = PlacedSpec { idnt: "id", placed: "pl", transform: at, perspective: None, size: (20.0, 10.0), dpi: 72.0, warp: None, filter_fx: None };
+    let mut spec =
+        PlacedSpec { idnt: "id", placed: "pl", transform: at, perspective: None, size: (20.0, 10.0), dpi: 72.0, page: None, warp: None, filter_fx: None };
     let mut warnings = Vec::new();
     let original = parse_sold(&sold_bytes(None, &spec, &mut warnings)).unwrap();
     spec.transform = original.transform.mul(&Affine::rotate(0.25_f64.to_radians()));
@@ -1844,6 +1857,7 @@ fn mutated_placed_data_never_panics() {
         perspective: None,
         size: (8.0, 8.0),
         dpi: 72.0,
+        page: None,
         warp: None,
         filter_fx: Some(filter_fx(&stack, "L", &mut w)),
     };
@@ -1894,6 +1908,7 @@ fn warps_are_written_and_read_back() {
             perspective: None,
             size: (60.0, 30.0),
             dpi: 72.0,
+            page: None,
             warp: w.as_ref(),
             filter_fx: None,
         };
@@ -1905,7 +1920,7 @@ fn warps_are_written_and_read_back() {
 
 /// A placed layer over a 50 × 25 source, at `transform`, with `warp`.
 fn placed<'a>(transform: Affine, warp: Option<&'a Warp>) -> PlacedSpec<'a> {
-    PlacedSpec { idnt: "i", placed: "p", transform, perspective: None, size: (50.0, 25.0), dpi: 72.0, warp, filter_fx: None }
+    PlacedSpec { idnt: "i", placed: "p", transform, perspective: None, size: (50.0, 25.0), dpi: 72.0, page: None, warp, filter_fx: None }
 }
 
 /// A 3 × 2 patch split warp over the 50 × 25 source with one interior control point pulled.
@@ -2123,7 +2138,8 @@ fn warp_control_box_quad_round_trips() {
     let mut warp = Warp::preset(WarpStyle::Custom, 0.0, [0.0, 0.0, 50.0, 25.0]);
     warp.mesh = Some(mesh);
     let transform = Affine { m: [2.0, 0.0, 0.0, 2.0, 120.0, 210.0] };
-    let spec = PlacedSpec { idnt: "i", placed: "p", transform, perspective: None, size: (50.0, 25.0), dpi: 72.0, warp: Some(&warp), filter_fx: None };
+    let spec =
+        PlacedSpec { idnt: "i", placed: "p", transform, perspective: None, size: (50.0, 25.0), dpi: 72.0, page: None, warp: Some(&warp), filter_fx: None };
     let sold = sold_bytes(None, &spec, &mut Vec::new());
     let p = parse_sold(&sold).expect("parses");
     let Some(Value::List(q)) = p.descriptor.get("Trnf") else { panic!("no Trnf") };
@@ -2142,7 +2158,8 @@ fn cylinder_warp_round_trips_through_sold() {
     let v = [100.0, 800.0, 900.0, 200.0, 0.3, 0.3, 0.5];
     let warp = Warp::cylinder(&v, [0.0, 0.0, 1000.0, 1000.0]).unwrap();
     let transform = Affine { m: [0.5, 0.0, 0.0, 0.5, 40.0, 30.0] };
-    let mut spec = PlacedSpec { idnt: "i", placed: "p", transform, perspective: None, size: (1000.0, 1000.0), dpi: 72.0, warp: Some(&warp), filter_fx: None };
+    let mut spec =
+        PlacedSpec { idnt: "i", placed: "p", transform, perspective: None, size: (1000.0, 1000.0), dpi: 72.0, page: None, warp: Some(&warp), filter_fx: None };
     let mut warnings = Vec::new();
     let sold = sold_bytes(None, &spec, &mut warnings);
     assert!(warnings.is_empty(), "{warnings:?}");

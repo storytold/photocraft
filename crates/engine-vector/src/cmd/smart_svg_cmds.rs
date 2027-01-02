@@ -171,7 +171,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     if extension != "svg" && sm.psd_raw.is_some() && frame.is_none() {
         return Err(bad(EXPORT, "the embedded vector has no supported PSD source-pixel frame"));
     }
-    let mut result = json!({"document":doc.id.0,"fingerprint":blake3::hash(bytes).to_hex().to_string(),"contentsId":sm.contents_id.0,"extension":extension,"sourceSize":frame});
+    let mut result = json!({"document":doc.id.0,"fingerprint":blake3::hash(bytes).to_hex().to_string(),"contentsId":sm.contents_id.0,"extension":extension,"sourceSize":frame,"pdfPage":sm.pdf_page});
     if extension == "svg" {
         result["svg"] = json!(std::str::from_utf8(bytes).map_err(|_| bad(EXPORT, "SVG contents must be UTF-8"))?);
     } else {
@@ -295,6 +295,19 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
             _ => false,
         } {
             return Err(bad(UPDATE_VECTOR, "saved bytes do not match the original vector format"));
+        }
+        if family == Some("pdf")
+            && let Some(required_page) = ids.iter().filter_map(|&inst| smart(doc, inst).ok().and_then(|sm| sm.pdf_page)).max()
+        {
+            match photocraft_io::pdf_page_count(&bytes) {
+                Some(total) if (required_page as usize) <= total => {}
+                Some(total) => {
+                    return Err(bad(UPDATE_VECTOR, format!("the saved PDF has {total} page(s), which does not include placed page {required_page}")));
+                }
+                None => {
+                    return Err(bad(UPDATE_VECTOR, format!("the saved PDF could not be read to verify placed page {required_page}")));
+                }
+            }
         }
         bytes
     } else {

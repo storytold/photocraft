@@ -38,9 +38,6 @@ pub(crate) struct PlaceSteps {
     /// Where the placed image lands, known once it is decoded.
     plan: Plan,
     warnings: Vec<String>,
-    /// The contents of an embedded smart object that places one page of a PDF (`page`): that
-    /// page alone, as a `.pcraft` bundle (its file name and bytes), in place of the whole file.
-    page_source: Option<(String, Arc<Vec<u8>>)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -50,6 +47,7 @@ struct Plan {
     scale: f64,
     dx: f64,
     dy: f64,
+    src_dpi: f32,
 }
 
 enum Stage {
@@ -71,7 +69,7 @@ impl PlaceSteps {
     /// `fine` cuts the work into pieces of a few milliseconds, as a session without worker
     /// threads needs; without it each stage is one unit of work.
     pub(crate) fn new(input: PlaceInput, fine: bool) -> Self {
-        Self { input, bytes: Arc::new(Vec::new()), fine, stage: Stage::Decode, plan: Plan::default(), warnings: Vec::new(), page_source: None }
+        Self { input, bytes: Arc::new(Vec::new()), fine, stage: Stage::Decode, plan: Plan::default(), warnings: Vec::new() }
     }
 
     /// An import error as the engine reports it: a cancel stays one and a refused memory budget
@@ -173,16 +171,6 @@ impl PlaceSteps {
             self.warnings.retain(|w| !(w.starts_with("PDF has ") && w.contains("; imported pages ")));
         }
         let src = imported.document;
-        // A smart object renders its contents again (after a transform, in a frame, in Edit
-        // Contents). Holding the whole PDF it would show every page there, so one placed page
-        // keeps only that page as its contents (#13136).
-        if let Some(page) = self.input.page
-            && self.input.linked.is_none()
-            && (self.input.smart || self.input.frame.is_some())
-        {
-            let contents = crate::smart_cmds::encode_source(&src)?;
-            self.page_source = Some((format!("{} Page {page}.pcraft", stem(&self.input.name)), Arc::new(contents)));
-        }
         let (w, h) = (src.size.width as f64, src.size.height as f64);
         let (cw, ch) = self.input.canvas;
         let p = &self.input.params;
@@ -221,7 +209,7 @@ impl PlaceSteps {
         // The exact offset: a placed smart object's transform keeps a half pixel (#14114); the
         // pixels round it where they move (`fitted`).
         let (dx, dy) = (center.0 - w * scale / 2.0, center.1 - h * scale / 2.0);
-        self.plan = Plan { w, h, scale, dx, dy };
+        self.plan = Plan { w, h, scale, dx, dy, src_dpi: src.resolution_dpi };
         // A frame's image renders through its smart object, which refuses a placement past the
         // memory budget; resampling it to the frame's size first would allocate that surface twice.
         if self.input.frame.is_some() {
@@ -266,7 +254,7 @@ impl PlaceSteps {
 
     /// Wraps the pixels, already in place, in the layer's content.
     fn finish(&mut self, px: Option<Surface>, ctx: &JobCtx) -> Result<Prepared> {
-        let Plan { w, h, scale, dx, dy } = self.plan;
+        let Plan { w, h, scale, dx, dy, src_dpi } = self.plan;
         let input = &self.input;
         let (cw, ch) = input.canvas;
         // Only a smart object placed outside a frame keeps the half pixel (#14114); a pixel layer
@@ -288,14 +276,15 @@ impl PlaceSteps {
         let smart = input.smart || input.frame.is_some();
         let label = place_label(input.linked.is_some(), smart);
         let content = if smart {
-            let source = match (&input.linked, &self.page_source) {
-                (Some(path), _) => SmartSource::Linked { path: path.clone() },
-                (None, Some((page_file, contents))) => SmartSource::Embedded { file_name: page_file.clone(), bytes: Arc::clone(contents) },
-                (None, None) => SmartSource::Embedded { file_name: file_name(&input.name), bytes: Arc::clone(&self.bytes) },
+            let source = match &input.linked {
+                Some(path) => SmartSource::Linked { path: path.clone() },
+                None => SmartSource::Embedded { file_name: file_name(&input.name), bytes: Arc::clone(&self.bytes) },
             };
             let mut so = SmartObject::new(source, placement, px);
             so.source_size = input.linked.as_ref().map(|_| photocraft_geom::Size::new(w as u32, h as u32));
             so.svgz_as_vector = input.linked.is_none() && self.bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(&input.name, &self.bytes);
+            so.pdf_page = input.linked.is_none().then_some(input.page).flatten();
+            so.pdf_dpi = so.pdf_page.and_then(|_| (src_dpi.is_finite() && src_dpi > 0.0).then_some(src_dpi));
             // A vector source (SVG) or a frame's image renders at its placement scale instead of
             // as a resampled raster.
             if let Some(doc) = &input.doc {

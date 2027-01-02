@@ -664,6 +664,12 @@ pub struct SmartObject {
     pub vector_preview: Option<VectorPreview>,
     /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
     pub svgz_as_vector: bool,
+    /// 1-based PDF page placed from a multi-page PDF (`file.placeEmbedded` with `page`).
+    /// When set, decoding the embedded PDF reads only this page instead of every page.
+    pub pdf_page: Option<u32>,
+    /// Effective DPI used when importing a placed PDF page (`pdf_page`), so re-renders,
+    /// Edit Contents, and PSD export keep the same source pixel dimensions as `transform`.
+    pub pdf_dpi: Option<f32>,
     pub transform: Affine,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
@@ -710,6 +716,8 @@ impl SmartObject {
             source_size: None,
             vector_preview: None,
             svgz_as_vector: false,
+            pdf_page: None,
+            pdf_dpi: None,
             transform,
             smart_filters: Vec::new(),
             cache,
