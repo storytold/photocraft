@@ -233,7 +233,7 @@ pub struct SaveParams {
     /// TIFF: keep the layers (Photoshop layer data). Off by default: a flat TIFF.
     #[serde(default, rename = "tiffLayers")]
     pub tiff_layers: bool,
-    /// TIFF: image compression, "none" (the default), "lzw" or "zip".
+    /// TIFF: image compression, "none" (the default), "lzw", "zip" or "g4".
     #[serde(default, rename = "tiffCompression")]
     pub tiff_compression: Option<String>,
     /// TIFF: Save Transparency. On keeps the transparency, ahead of any alpha or spot channels;
@@ -1509,6 +1509,9 @@ impl PhotocraftMcp {
                 opts.encode.dpx_bits = dpx_bits;
                 if let Some(c) = tiff_compression {
                     opts.encode.tiff_compression = c;
+                }
+                if matches!(p.tiff_compression.as_deref(), Some("g4" | "ccitt" | "ccitt_g4")) {
+                    opts.tiff_ccitt_g4 = true;
                 }
                 opts.encode.tiff_pyramid = p.tiff_pyramid;
                 opts.encode.dds = photocraft_io::DdsOptions { compression: dds_compression.unwrap_or_default(), mipmaps: p.dds_mipmaps };

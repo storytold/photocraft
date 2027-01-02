@@ -101,6 +101,11 @@ fn native_options(doc: &Document, opts: &ExportOptions) -> Result<SaveOptions, A
     if opts.strip_exif {
         return Err(photocraft_io::IoError::Unsupported("EXIF removal requires a flat raster output format".into()).into());
     }
+    if opts.tiff_ccitt_g4 {
+        return Err(
+            photocraft_io::IoError::Unsupported("CCITT Group 4 (G4) compression is only supported for bilevel (Bitmap mode) TIFF exports".into()).into()
+        );
+    }
     doc.scratch_health().map_err(AutomationError::Io)?;
     let generation = photocraft_raster::spill::read_error_generation();
     let mut out = previews(doc);
@@ -294,4 +299,29 @@ pub fn render_png_with_warnings(doc: &Document, max_side: u32, mut renderer: Opt
         .map_err(|e| AutomationError::Other(e.to_string()))?;
     let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| AutomationError::Other(e.to_string()))?;
     Ok((png, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_geom::Size;
+
+    #[test]
+    fn native_pcraft_save_and_save_bytes_reject_g4() {
+        let doc = Document::new("doc", Size::new(4, 4), ColorMode::Bitmap, SampleType::U8);
+        let opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
+
+        let dir = tempfile::tempdir().unwrap();
+        let out_path = dir.path().join("out.pcraft");
+        let err = save(&doc, &out_path, None, &opts, None).unwrap_err();
+        assert!(err.to_string().contains("CCITT Group 4"), "unexpected save error: {err}");
+        assert!(!out_path.exists(), "rejected .pcraft save must not create output file");
+
+        let err = save_bytes(&doc, "out.pcraft", None, &opts).unwrap_err();
+        assert!(err.to_string().contains("CCITT Group 4"), "unexpected save_bytes error: {err}");
+
+        let err = save_bytes(&doc, "out.tif", Some("pcraft"), &opts).unwrap_err();
+        assert!(err.to_string().contains("CCITT Group 4"), "unexpected format_override error: {err}");
+    }
 }

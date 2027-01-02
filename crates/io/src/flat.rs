@@ -2165,13 +2165,17 @@ pub fn export_flat_with_renderer(
     ctl: &photocraft_raster::Interrupt,
     mut renderer: Option<&mut dyn BandRenderer>,
 ) -> Result<ExportResult, IoError> {
+    if opts.tiff_ccitt_g4 && (format != Format::Tiff || doc.mode != ColorMode::Bitmap) {
+        return Err(IoError::Unsupported("CCITT Group 4 (G4) compression is only supported for bilevel (Bitmap mode) documents".into()));
+    }
     if let Some(mut r) = export_mode_specific(doc, format, opts, ctl)? {
-        // Palette PNG/BMP/GIF and Duotone exports render on their own paths before the renderer
-        // branch: say so, or `--gpu` would silently do nothing for them.
+        // Palette PNG/BMP/GIF, Duotone, and bilevel TIFF exports render on their own paths before
+        // the renderer branch: say so, or `--gpu` would silently do nothing for them.
         if let Some(renderer) = &mut renderer {
             let why = match doc.mode {
                 ColorMode::Indexed => "palette (Indexed Color) PNG/BMP/GIF export uses the CPU compositor",
                 ColorMode::Duotone => "Duotone export uses the CPU compositor",
+                ColorMode::Bitmap => "bilevel (Bitmap mode) TIFF export uses the CPU compositor",
                 _ => "this export uses the CPU compositor",
             };
             renderer.push_diagnostic(format!("custom renderer unsupported: {why}; falling back to CPU"));
@@ -3042,8 +3046,406 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
             r.warnings.push(format!("Duotone ({} inks) written as RGB", d.inks.len()));
             Ok(Some(r))
         }
+        ColorMode::Bitmap if format == Format::Tiff && (opts.tiff_ccitt_g4 || opts.encode.tiff_compression == codecs::TiffCompression::None) => {
+            export_tiff_bilevel(doc, opts, ctl)
+        }
         _ => Ok(None),
     }
+}
+
+/// Rational reduction for fractional DPI values in TIFF tags.
+fn dpi_rational(dpi: f32) -> Option<(u32, u32)> {
+    if !dpi.is_finite() || dpi <= 0.0 {
+        return None;
+    }
+    if dpi.fract() == 0.0 {
+        let rounded = f64::from(dpi).round();
+        if rounded > f64::from(u32::MAX) {
+            return None;
+        }
+        return Some(((rounded as u32).max(1), 1));
+    }
+    let denom = 10_000u64;
+    let scaled = (f64::from(dpi) * denom as f64).round();
+    if !scaled.is_finite() || scaled < 0.0 || scaled > u64::MAX as f64 {
+        return None;
+    }
+    let num = scaled as u64;
+    fn gcd(mut a: u64, mut b: u64) -> u64 {
+        while b != 0 {
+            let t = b;
+            b = a % b;
+            a = t;
+        }
+        a
+    }
+    let g = gcd(num, denom).max(1);
+    let r_num = u32::try_from(num / g).ok()?.max(1);
+    let r_den = u32::try_from(denom / g).ok()?.max(1);
+    Some((r_num, r_den))
+}
+
+/// IFD0 descriptive tags carried alongside an EXIF block (matching `craft-image-codecs`).
+const EXIF_IFD0_TAGS: [u16; 7] = [
+    craft_tiff::tags::IMAGE_DESCRIPTION,
+    craft_tiff::tags::MAKE,
+    craft_tiff::tags::MODEL,
+    craft_tiff::tags::SOFTWARE,
+    craft_tiff::tags::DATE_TIME,
+    craft_tiff::tags::ARTIST,
+    craft_tiff::tags::COPYRIGHT,
+];
+
+/// Copies entries of an EXIF or GPS child IFD into a fresh [`craft_tiff::writer::IfdBuilder`],
+/// dropping nested pointer tags whose offsets belong to the source stream.
+fn copy_exif_entries(src: &craft_tiff::Ifd) -> craft_tiff::writer::IfdBuilder {
+    let mut dst = craft_tiff::writer::IfdBuilder::new();
+    for entry in &src.entries {
+        if matches!(entry.tag, craft_tiff::tags::EXIF_IFD | craft_tiff::tags::GPS_IFD | craft_tiff::tags::INTEROP_IFD) {
+            continue;
+        }
+        dst.set(entry.tag, entry.value.clone());
+    }
+    dst
+}
+
+/// Attaches the Exif (34665) and GPS (34853) directories and IFD0 descriptive tags from a
+/// document's EXIF block onto `ifd`.
+fn attach_bilevel_exif(ifd: &mut craft_tiff::writer::IfdBuilder, exif: &[u8]) {
+    let body = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
+    let Ok(parsed) = craft_tiff::Tiff::parse(body) else { return };
+    let Some(src_ifd0) = parsed.ifds.first() else { return };
+    for &tag in &EXIF_IFD0_TAGS {
+        if let Some(val) = src_ifd0.value(tag) {
+            ifd.entries.entry(tag).or_insert_with(|| val.clone());
+        }
+    }
+    if let Some(exif_ifd) = src_ifd0.exif.as_deref() {
+        let child = copy_exif_entries(exif_ifd);
+        if !child.entries.is_empty() {
+            ifd.set_child(craft_tiff::tags::EXIF_IFD, child);
+        }
+    }
+    if let Some(gps_ifd) = src_ifd0.gps.as_deref() {
+        let child = copy_exif_entries(gps_ifd);
+        if !child.entries.is_empty() {
+            ifd.set_child(craft_tiff::tags::GPS_IFD, child);
+        }
+    }
+}
+
+/// Downsamples a packed 1-bit bilevel image (MSB-first, WhiteIsZero: bit 0 = white, bit 1 = black)
+/// to half its dimensions (rounded up) by thresholding each 2×2 block. A block becomes black when
+/// strictly more than half of its source pixels are black, matching the `v < 0.5` threshold used
+/// for full-resolution rows.
+fn downsample_bilevel_half(src: &[u8], w: u32, h: u32) -> Result<(u32, u32, Vec<u8>), IoError> {
+    let (nw, nh) = (w.div_ceil(2).max(1), h.div_ceil(2).max(1));
+    let src_row_bytes = (w as usize).div_ceil(8);
+    let dst_row_bytes = (nw as usize).div_ceil(8);
+    let dst_total = dst_row_bytes.checked_mul(nh as usize).ok_or_else(|| IoError::Unsupported("pyramid level size overflows".into()))?;
+    let mut dst = try_buffer(dst_total, 1)?;
+    dst.resize(dst_total, 0);
+
+    let is_black = |x: u32, y: u32| -> u8 {
+        let idx = (y as usize) * src_row_bytes + (x as usize) / 8;
+        let mask = 0x80u8 >> (x % 8);
+        u8::from(src.get(idx).is_some_and(|&b| (b & mask) != 0))
+    };
+
+    for y in 0..nh {
+        let sy0 = y * 2;
+        let sy1 = sy0.saturating_add(1);
+        let dst_row_off = (y as usize) * dst_row_bytes;
+        for x in 0..nw {
+            let sx0 = x * 2;
+            let sx1 = sx0.saturating_add(1);
+            let mut black = is_black(sx0, sy0);
+            let mut count = 1u8;
+            if sx1 < w {
+                black += is_black(sx1, sy0);
+                count += 1;
+            }
+            if sy1 < h {
+                black += is_black(sx0, sy1);
+                count += 1;
+                if sx1 < w {
+                    black += is_black(sx1, sy1);
+                    count += 1;
+                }
+            }
+            if black * 2 > count
+                && let Some(slot) = dst.get_mut(dst_row_off + (x as usize) / 8)
+            {
+                *slot |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    Ok((nw, nh, dst))
+}
+
+/// Encodes a packed 1-bit bilevel image (MSB-first, WhiteIsZero: bit 0 = white, bit 1 = black)
+/// using CCITT Group 4 (T.6) compression (#15995).
+fn encode_bilevel_g4(packed: &[u8], w: u32, h: u32) -> Result<Vec<u8>, IoError> {
+    // `fax` 0.2.7 performs unchecked `u16` addition (`a0 + a1`) and `i16` subtraction
+    // (`a1 as i16 - b1 as i16`) on run positions, which overflows above `i16::MAX` (32767).
+    let w_i16 = i16::try_from(w).map_err(|_| IoError::Unsupported(format!("TIFF CCITT G4 bilevel export width exceeds {} pixels", i16::MAX)))?;
+    let w_u16 = u16::try_from(w_i16).map_err(|_| IoError::Unsupported("cannot export an empty document".into()))?;
+    let row_bytes = (w as usize).div_ceil(8);
+    let mut enc = fax::encoder::Encoder::new(fax::VecWriter::new());
+    for y in 0..h as usize {
+        let row_off = y.checked_mul(row_bytes).ok_or_else(|| IoError::Unsupported("image too large".into()))?;
+        let row_end = row_off.checked_add(row_bytes).ok_or_else(|| IoError::Unsupported("image too large".into()))?;
+        let row = packed.get(row_off..row_end).ok_or_else(|| IoError::Unsupported("internal bilevel buffer size mismatch".into()))?;
+        let pels = (0..w as usize).map(|x| {
+            let is_black = row.get(x / 8).is_some_and(|&b| (b & (0x80 >> (x % 8))) != 0);
+            if is_black { fax::Color::Black } else { fax::Color::White }
+        });
+        enc.encode_line(pels, w_u16).map_err(|e| IoError::Unsupported(format!("fax encoding error: {e:?}")))?;
+    }
+    Ok(enc.finish().map_err(|e| IoError::Unsupported(format!("fax encoder finish error: {e:?}")))?.finish())
+}
+
+/// Builds a 1-bit bilevel TIFF IFD (WhiteIsZero, MSB-first), either uncompressed (`compression = 1`)
+/// or CCITT Group 4 (`compression = 4`).
+fn bilevel_ifd(w: u32, h: u32, data: Vec<u8>, compression: u16, reduced: bool) -> craft_tiff::writer::IfdBuilder {
+    let mut ifd = craft_tiff::writer::IfdBuilder::new();
+    if reduced {
+        ifd.set(craft_tiff::tags::NEW_SUBFILE_TYPE, craft_tiff::Value::Long(vec![1]));
+    }
+    ifd.set(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![w]));
+    ifd.set(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![h]));
+    ifd.set(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![1]));
+    ifd.set(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![compression]));
+    ifd.set(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![0])); // WhiteIsZero
+    ifd.set(craft_tiff::tags::FILL_ORDER, craft_tiff::Value::Short(vec![1])); // MSB-first
+    ifd.set(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]));
+    if compression == 4 {
+        // Tag 293 is T6Options (TIFF 6.0 section 11: Type = LONG, N = 1, Default = 0).
+        // Tag 292 (T4Options) applies only to Group 3 (Compression = 3) and is omitted for G4.
+        ifd.set(293, craft_tiff::Value::Long(vec![0]));
+    }
+    ifd.set_image(craft_tiff::writer::ImageData::Strips { rows_per_strip: h, strips: vec![data] });
+    ifd
+}
+
+/// Generates reduced-resolution pyramid SubIFDs (tag 330) for a 1-bit bilevel TIFF until the
+/// longer side is at most [`codecs::TIFF_PYRAMID_MIN`].
+fn bilevel_pyramid_sub_ifds(
+    full_data: &[u8],
+    w: u32,
+    h: u32,
+    g4: bool,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Vec<craft_tiff::writer::IfdBuilder>, IoError> {
+    if w.max(h) <= codecs::TIFF_PYRAMID_MIN {
+        return Ok(Vec::new());
+    }
+    let compression = if g4 { 4u16 } else { 1u16 };
+    let mut sub_ifds = Vec::new();
+    let (mut cur_w, mut cur_h, mut cur_data) = downsample_bilevel_half(full_data, w, h)?;
+    loop {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
+        let level_data = if g4 { encode_bilevel_g4(&cur_data, cur_w, cur_h)? } else { cur_data.clone() };
+        if cur_w.max(cur_h) <= codecs::TIFF_PYRAMID_MIN {
+            sub_ifds.push(bilevel_ifd(cur_w, cur_h, level_data, compression, true));
+            break;
+        }
+        let (nw, nh, next_data) = downsample_bilevel_half(&cur_data, cur_w, cur_h)?;
+        sub_ifds.push(bilevel_ifd(cur_w, cur_h, level_data, compression, true));
+        cur_w = nw;
+        cur_h = nh;
+        cur_data = next_data;
+    }
+    Ok(sub_ifds)
+}
+
+/// Bilevel (1-bit / Bitmap mode) TIFF export, either uncompressed (#15994) or with CCITT Group 4
+/// (T.6) compression (#15995).
+///
+/// Returns `Ok(None)` when `opts.tiff_ccitt_g4` is false and the document requires extra samples
+/// (named alpha/spot channels or composite transparency), allowing the caller to fall back to the
+/// general TIFF writer that preserves them.
+fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_raster::Interrupt) -> Result<Option<ExportResult>, IoError> {
+    if !opts.tiff_ccitt_g4 && (!doc.channels.is_empty() || doc.quick_mask.is_some() || opts.tiff_transparency == Some(true)) {
+        return Ok(None);
+    }
+    if opts.preserve_alpha && (!doc.channels.is_empty() || doc.quick_mask.is_some()) {
+        return Err(IoError::Unsupported(
+            "Save and Close cannot discard alpha or spot channels; save to a separate output folder or disable CCITT Group 4 compression".into(),
+        ));
+    }
+
+    let (w, h) = (doc.size.width, doc.size.height);
+    if w == 0 || h == 0 {
+        return Err(IoError::Unsupported("cannot export an empty document".into()));
+    }
+
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+
+    // Validate the `fax` 0.2.7 width limit up front before allocating or rendering.
+    let g4_w_u16 = if opts.tiff_ccitt_g4 {
+        // `fax` 0.2.7 performs unchecked `u16` addition (`a0 + a1`) and `i16` subtraction
+        // (`a1 as i16 - b1 as i16`) on run positions, which overflows above `i16::MAX` (32767).
+        let w_i16 = i16::try_from(w).map_err(|_| IoError::Unsupported(format!("TIFF CCITT G4 bilevel export width exceeds {} pixels", i16::MAX)))?;
+        Some(u16::try_from(w_i16).map_err(|_| IoError::Unsupported("cannot export an empty document".into()))?)
+    } else {
+        None
+    };
+
+    // Stream directly to the G4 encoder when no pyramid needs the packed 1-bit buffer.
+    let need_packed = !opts.tiff_ccitt_g4 || opts.encode.tiff_pyramid;
+    let mut stream_enc =
+        if opts.tiff_ccitt_g4 && !need_packed { g4_w_u16.map(|w_u16| (fax::encoder::Encoder::new(fax::VecWriter::new()), w_u16)) } else { None };
+
+    let row_bytes = (w as usize).div_ceil(8);
+    let mut packed_data = if need_packed {
+        let total_bytes = row_bytes.checked_mul(h as usize).ok_or_else(|| IoError::Unsupported("image too large".into()))?;
+        Some(try_buffer(total_bytes, 1)?)
+    } else {
+        None
+    };
+    let mut row_buf = if need_packed { vec![0u8; row_bytes] } else { Vec::new() };
+    let mut fallback_to_general = false;
+    let mut had_transparency = false;
+
+    let render_result = photocraft_compose::render_bands(doc, doc.bounds(), 0, |band| -> Result<(), IoError> {
+        ctl.check().map_err(|_| IoError::Cancelled)?;
+        let band_w = band.rect.width() as usize;
+        let band_h = band.rect.height() as usize;
+        for row_pixels in band.px.chunks_exact(band_w).take(band_h) {
+            if row_pixels.iter().any(|p| p[3] < 1.0) {
+                if !opts.tiff_ccitt_g4 && opts.tiff_transparency != Some(false) {
+                    fallback_to_general = true;
+                    return Err(IoError::Cancelled);
+                }
+                if opts.tiff_transparency == Some(true) {
+                    return Err(IoError::Unsupported(
+                        "1-bit bilevel TIFF cannot store TIFF composite transparency; disable tiffTransparency or convert the document to Grayscale or RGB"
+                            .into(),
+                    ));
+                }
+                if opts.preserve_alpha {
+                    return Err(IoError::Unsupported(
+                        "Save and Close cannot discard TIFF composite transparency; save to a separate output folder or convert the document to Grayscale or RGB"
+                            .into(),
+                    ));
+                }
+                had_transparency = true;
+            }
+            if let Some((encoder, w_u16)) = stream_enc.as_mut() {
+                let pels = row_pixels.iter().map(|p| {
+                    let v = p[0] * p[3] + (1.0 - p[3]);
+                    if v < 0.5 { fax::Color::Black } else { fax::Color::White }
+                });
+                encoder.encode_line(pels, *w_u16).map_err(|e| IoError::Unsupported(format!("fax encoding error: {e:?}")))?;
+            } else if let Some(packed) = packed_data.as_mut() {
+                row_buf.fill(0);
+                for (x, p) in row_pixels.iter().enumerate() {
+                    let v = p[0] * p[3] + (1.0 - p[3]);
+                    if v < 0.5
+                        && let Some(slot) = row_buf.get_mut(x / 8)
+                    {
+                        // Photometric 0 (WhiteIsZero): 0 is white, 1 is black
+                        *slot |= 0x80 >> (x % 8);
+                    }
+                }
+                packed.extend_from_slice(&row_buf);
+            }
+        }
+        Ok(())
+    });
+
+    match render_result {
+        Ok(()) => {}
+        Err(IoError::Cancelled) if fallback_to_general => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+
+    let (image_data, sub_ifds, compression, warning) = if let Some((encoder, _)) = stream_enc {
+        let g4_bytes = encoder.finish().map_err(|e| IoError::Unsupported(format!("fax encoder finish error: {e:?}")))?.finish();
+        (g4_bytes, Vec::new(), 4u16, "written as a bilevel TIFF with CCITT Group 4 (T.6) compression".to_string())
+    } else if let Some(packed) = packed_data {
+        let sub_ifds = if opts.encode.tiff_pyramid { bilevel_pyramid_sub_ifds(&packed, w, h, opts.tiff_ccitt_g4, ctl)? } else { Vec::new() };
+        if opts.tiff_ccitt_g4 {
+            let g4_bytes = encode_bilevel_g4(&packed, w, h)?;
+            (g4_bytes, sub_ifds, 4u16, "written as a bilevel TIFF with CCITT Group 4 (T.6) compression".to_string())
+        } else {
+            (packed, sub_ifds, 1u16, "written as a bilevel TIFF (uncompressed)".to_string())
+        }
+    } else {
+        return Err(IoError::Unsupported("internal export error".into()));
+    };
+
+    let mut warnings = vec![warning];
+    let mut ifd = bilevel_ifd(w, h, image_data, compression, false);
+    for sub in sub_ifds {
+        ifd.add_sub_ifd(sub);
+    }
+
+    let mut photoshop_resources: Option<Vec<u8>> = None;
+    crate::annotations_map::write_tiff_scale(doc, &mut photoshop_resources)?;
+    crate::annotations_map::write_tiff_counts(doc, &mut photoshop_resources, &mut warnings)?;
+    if let Some(resources) = photoshop_resources.filter(|r| !r.is_empty()) {
+        ifd.set(craft_tiff::tags::PHOTOSHOP_IMAGE_RESOURCES, craft_tiff::Value::Byte(resources));
+    }
+
+    // Image geometry, not metadata: written whenever known (matching the general TIFF writer).
+    if let Some((num, denom)) = dpi_rational(doc.resolution_dpi) {
+        ifd.set(craft_tiff::tags::X_RESOLUTION, craft_tiff::Value::Rational(vec![(num, denom)]));
+        ifd.set(craft_tiff::tags::Y_RESOLUTION, craft_tiff::Value::Rational(vec![(num, denom)]));
+        ifd.set(craft_tiff::tags::RESOLUTION_UNIT, craft_tiff::Value::Short(vec![2])); // Inch
+    }
+
+    if opts.encode.embed_metadata {
+        let ppi = Some((doc.resolution_dpi, doc.resolution_dpi)).filter(|d| d.0.is_finite() && d.0 > 0.0);
+        let xmp_to_write = match opts.xmp {
+            XmpEmbed::All => doc.metadata.xmp.as_deref().map(|x| codecs::export_xmp(x, ppi)),
+            XmpEmbed::Contact => doc.metadata.xmp.as_deref().and_then(contact_xmp).map(|x| std::borrow::Cow::Owned(codecs::export_xmp(&x, ppi).into_owned())),
+            XmpEmbed::None => None,
+        };
+        if let Some(xmp) = xmp_to_write {
+            ifd.set(craft_tiff::tags::XMP, craft_tiff::Value::Byte(xmp.as_bytes().to_vec()));
+        }
+        if !opts.strip_exif
+            && let Some(exif) = doc.metadata.exif.as_deref()
+        {
+            attach_bilevel_exif(&mut ifd, exif);
+        }
+    }
+
+    let order = if codecs::tiff_writes_little_endian() { craft_tiff::ByteOrder::Little } else { craft_tiff::ByteOrder::Big };
+    let bytes = match craft_tiff::writer::TiffWriter::new(order, opts.encode.tiff_bigtiff).write(std::slice::from_ref(&ifd)) {
+        Ok(b) => b,
+        Err(craft_tiff::TiffError::Limit(_)) if !opts.encode.tiff_bigtiff => craft_tiff::writer::TiffWriter::new(order, true)
+            .write(std::slice::from_ref(&ifd))
+            .map_err(|e| IoError::Unsupported(format!("TIFF write error: {e}")))?,
+        Err(e) => return Err(IoError::Unsupported(format!("TIFF write error: {e}"))),
+    };
+
+    if opts.tiff_layers && crate::tiff_layers::would_write_layers(doc) {
+        warnings.push("layers are not supported in 1-bit bilevel TIFF; document flattened".into());
+    } else if single_layer(doc).is_none() {
+        let count = doc.layer_count();
+        warnings.push(format!("{count} layer(s) flattened; layers, masks and blend modes are not kept"));
+    }
+    let total_channels = doc.channels.len().saturating_add(usize::from(doc.quick_mask.is_some()));
+    if total_channels > 0 {
+        warnings.push("extra channels were not written: 1-bit bilevel TIFF does not support alpha or spot channels".into());
+    }
+    if had_transparency {
+        warnings.push("transparency was flattened over white: 1-bit bilevel TIFF does not support transparency".into());
+    }
+    if opts.encode.embed_metadata {
+        if doc.icc_profile.is_some() && opts.encode.embed_icc {
+            warnings.push("ICC profile not supported; it will be dropped".into());
+        }
+        if opts.xmp == XmpEmbed::All && !doc.metadata.text.is_empty() {
+            warnings.push("text metadata not supported; it will be dropped".into());
+        }
+    }
+
+    Ok(Some(ExportResult { bytes, warnings }))
 }
 
 #[cfg(test)]
@@ -3997,6 +4399,706 @@ mod bilevel_tiff_tests {
         assert_eq!(second.document.mode, ColorMode::Bitmap);
         let first = import_tiff_page("pages.tif", &bytes, Some(0)).unwrap();
         assert_eq!(first.document.mode, ColorMode::Grayscale);
+    }
+
+    #[test]
+    fn bitmap_document_exports_as_uncompressed_1bit_tiff_and_round_trips() {
+        let imported = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        assert_eq!(imported.mode, ColorMode::Bitmap);
+
+        let res = export_flat(&imported, Format::Tiff, &ExportOptions::default()).unwrap();
+        assert!(res.warnings.iter().any(|w| w.contains("bilevel TIFF (uncompressed)")));
+
+        let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+        assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::COMPRESSION), Some(1));
+        assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::BITS_PER_SAMPLE), Some(1));
+        assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::PHOTOMETRIC), Some(0)); // WhiteIsZero
+        assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::FILL_ORDER), Some(1)); // MSB-first
+        assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::SAMPLES_PER_PIXEL), Some(1));
+
+        let reopened = import_flat("uncompressed.tif", &res.bytes).unwrap().document;
+        assert_eq!(reopened.mode, ColorMode::Bitmap);
+        assert_eq!(reopened.size, imported.size);
+        let px_orig = |x: i32, y: i32| imported.layers[0].surface().unwrap().pixel(x, y)[0];
+        let px_reop = |x: i32, y: i32| reopened.layers[0].surface().unwrap().pixel(x, y)[0];
+        for y in 0..imported.size.height as i32 {
+            for x in 0..imported.size.width as i32 {
+                assert_eq!(px_orig(x, y), px_reop(x, y), "pixel at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn bilevel_tiff_fractional_dpi_and_embed_metadata() {
+        let mut doc = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        doc.resolution_dpi = 299.5;
+        doc.metadata.xmp = Some("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>".into());
+
+        // With embed_metadata: true, fractional DPI and XMP are preserved.
+        let res = export_flat(&doc, Format::Tiff, &ExportOptions::default()).unwrap();
+        let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+        assert_eq!(parsed.ifds[0].value(craft_tiff::tags::X_RESOLUTION), Some(&craft_tiff::Value::Rational(vec![(599, 2)])));
+        assert_eq!(parsed.ifds[0].value(craft_tiff::tags::Y_RESOLUTION), Some(&craft_tiff::Value::Rational(vec![(599, 2)])));
+        assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::RESOLUTION_UNIT), Some(2));
+        assert!(parsed.ifds[0].value(craft_tiff::tags::XMP).is_some());
+        assert_eq!(dpi_rational(299.5), Some((599, 2)));
+        assert_eq!(dpi_rational(500_000.5), Some((1_000_001, 2)));
+
+        // With XmpEmbed::None, XMP is omitted while DPI remains.
+        let opts_no_xmp = ExportOptions { xmp: XmpEmbed::None, ..Default::default() };
+        let res_no_xmp = export_flat(&doc, Format::Tiff, &opts_no_xmp).unwrap();
+        let parsed_no_xmp = craft_tiff::Tiff::parse(&res_no_xmp.bytes).unwrap();
+        assert!(parsed_no_xmp.ifds[0].value(craft_tiff::tags::X_RESOLUTION).is_some());
+        assert!(parsed_no_xmp.ifds[0].value(craft_tiff::tags::XMP).is_none());
+
+        // With embed_metadata: false, XMP is omitted while resolution (image geometry) is preserved.
+        let mut opts_no_meta = ExportOptions::default();
+        opts_no_meta.encode.embed_metadata = false;
+        let res_no_meta = export_flat(&doc, Format::Tiff, &opts_no_meta).unwrap();
+        let parsed_no_meta = craft_tiff::Tiff::parse(&res_no_meta.bytes).unwrap();
+        assert_eq!(parsed_no_meta.ifds[0].value(craft_tiff::tags::X_RESOLUTION), Some(&craft_tiff::Value::Rational(vec![(599, 2)])));
+        assert_eq!(parsed_no_meta.ifds[0].value(craft_tiff::tags::Y_RESOLUTION), Some(&craft_tiff::Value::Rational(vec![(599, 2)])));
+        assert_eq!(parsed_no_meta.ifds[0].u16(craft_tiff::tags::RESOLUTION_UNIT), Some(2));
+        assert!(parsed_no_meta.ifds[0].value(craft_tiff::tags::XMP).is_none());
+    }
+
+    #[test]
+    fn bilevel_tiff_composites_transparent_pixels_over_white_when_flattening() {
+        let mut doc = Document::new("trans", Size::new(2, 1), ColorMode::Bitmap, SampleType::U8);
+        let surface = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[0, 0, 0, 0, 0, 0, 0, 255]);
+        doc.layers.push(photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface)));
+
+        let opts = ExportOptions { tiff_transparency: Some(false), ..Default::default() };
+        let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+        assert!(res.warnings.iter().any(|w| w.contains("transparency was flattened over white")), "expected transparency warning: {:?}", res.warnings);
+        let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+        assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::BITS_PER_SAMPLE), Some(1));
+
+        let reopened = import_flat("composited.tif", &res.bytes).unwrap().document;
+        assert_eq!(reopened.mode, ColorMode::Bitmap);
+        let px = reopened.layers[0].surface().unwrap();
+        assert_eq!(px.pixel(0, 0)[0], 1.0); // White
+        assert_eq!(px.pixel(1, 0)[0], 0.0); // Black
+    }
+
+    #[test]
+    fn bilevel_tiff_preserve_alpha_rules() {
+        let mut doc = Document::new("trans", Size::new(2, 1), ColorMode::Bitmap, SampleType::U8);
+        let surface = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[0, 0, 0, 0, 0, 0, 0, 255]);
+        doc.layers.push(photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface)));
+
+        let opts = ExportOptions { tiff_transparency: Some(false), preserve_alpha: true, ..Default::default() };
+        let err = export_flat(&doc, Format::Tiff, &opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)));
+
+        // Opaque Bitmap succeeds with preserve_alpha.
+        let opaque = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        let opaque_opts = ExportOptions { preserve_alpha: true, ..Default::default() };
+        assert!(export_flat(&opaque, Format::Tiff, &opaque_opts).is_ok());
+
+        // Opaque composite over transparent bottom layer succeeds with preserve_alpha.
+        let mut multi = Document::new("multi", Size::new(2, 1), ColorMode::Bitmap, SampleType::U8);
+        let bottom = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[0, 0, 0, 0, 0, 0, 0, 0]);
+        multi.layers.push(photocraft_doc::Layer::new("Bottom", photocraft_doc::LayerContent::Raster(bottom)));
+        let top = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[255, 255, 255, 255, 0, 0, 0, 255]);
+        multi.layers.push(photocraft_doc::Layer::new("Top", photocraft_doc::LayerContent::Raster(top)));
+        assert!(export_flat(&multi, Format::Tiff, &opaque_opts).is_ok());
+    }
+
+    #[test]
+    fn bilevel_tiff_falls_back_for_transparency_channels_and_compression() {
+        let mut doc = Document::new("trans", Size::new(2, 1), ColorMode::Bitmap, SampleType::U8);
+        let surface = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[0, 0, 0, 0, 0, 0, 0, 255]);
+        doc.layers.push(photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface)));
+
+        // Transparent Bitmap with None or Some(true) falls back to general TIFF writer and preserves alpha.
+        for transparency in [None, Some(true)] {
+            let opts = ExportOptions { tiff_transparency: transparency, ..Default::default() };
+            let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+            let reopened = import_flat("uncomp_alpha.tif", &res.bytes).unwrap().document;
+            let surf = reopened.layers[0].surface().unwrap();
+            let px = surf.pixel(0, 0);
+            assert!(px.len() >= 2 && *px.last().unwrap() < 0.01, "transparency={transparency:?} should preserve transparent pixel, got {px:?}");
+        }
+
+        // Opaque Bitmap with named alpha channel falls back to general TIFF writer and keeps it.
+        let mut with_channel = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        with_channel.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        let ch_res = export_flat(&with_channel, Format::Tiff, &ExportOptions::default()).unwrap();
+        let ch_reopened = import_flat("with_channel.tif", &ch_res.bytes).unwrap().document;
+        assert_eq!(ch_reopened.channels.len(), 1, "uncompressed Bitmap TIFF should preserve named alpha channel");
+
+        // LZW / Deflate compression falls back to general TIFF writer.
+        let opaque = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        for (comp, expected_code) in [(codecs::TiffCompression::Lzw, 5u16), (codecs::TiffCompression::Deflate, 8u16)] {
+            let mut opts = ExportOptions::default();
+            opts.encode.tiff_compression = comp;
+            let res = export_flat(&opaque, Format::Tiff, &opts).unwrap();
+            let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+            assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::COMPRESSION), Some(expected_code));
+        }
+    }
+
+    #[test]
+    fn bilevel_tiff_layer_warning_uses_would_write_layers() {
+        let mut bg_doc = Document::new("bg", Size::new(2, 2), ColorMode::Bitmap, SampleType::U8);
+        let mut surface = Surface::new(bg_doc.pixel_format());
+        surface.fill_rect(Rect::new(0, 0, 2, 2), &[1.0, 1.0]);
+        let mut bg_layer = photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(surface.clone()));
+        bg_layer.locks.transparency = true;
+        bg_layer.locks.position = true;
+        bg_doc.layers.push(bg_layer);
+
+        let opts = ExportOptions { tiff_layers: true, ..Default::default() };
+        let res_bg = export_flat(&bg_doc, Format::Tiff, &opts).unwrap();
+        assert!(
+            !res_bg.warnings.iter().any(|w| w.contains("layers are not supported")),
+            "plain background layer should not emit layer loss warning: {:?}",
+            res_bg.warnings
+        );
+
+        let mut single_layer_doc = Document::new("layer", Size::new(2, 2), ColorMode::Bitmap, SampleType::U8);
+        let named_layer = photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface));
+        single_layer_doc.layers.push(named_layer);
+
+        let res_single = export_flat(&single_layer_doc, Format::Tiff, &opts).unwrap();
+        assert!(
+            res_single.warnings.iter().any(|w| w.contains("layers are not supported")),
+            "single non-background layer flattened in bilevel TIFF must warn: {:?}",
+            res_single.warnings
+        );
+
+        // Two opaque layers with default tiff_layers=false still emit the general flattening warning.
+        let mut two_layers = Document::new("two", Size::new(2, 2), ColorMode::Bitmap, SampleType::U8);
+        let mut s1 = Surface::new(two_layers.pixel_format());
+        s1.fill_rect(Rect::new(0, 0, 2, 2), &[1.0, 1.0]);
+        let mut s2 = Surface::new(two_layers.pixel_format());
+        s2.fill_rect(Rect::new(0, 0, 2, 2), &[0.0, 1.0]);
+        two_layers.layers.push(photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(s1)));
+        two_layers.layers.push(photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(s2)));
+        let res_flat = export_flat(&two_layers, Format::Tiff, &ExportOptions::default()).unwrap();
+        assert!(
+            res_flat.warnings.iter().any(|w| w.contains("2 layer(s) flattened")),
+            "multi-layer bilevel TIFF with tiff_layers=false must warn about flattening: {:?}",
+            res_flat.warnings
+        );
+    }
+
+    #[test]
+    fn bilevel_tiff_preserves_measurement_scale_and_count_groups() {
+        let mut doc = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        doc.measurement.scale = photocraft_doc::MeasurementScale { pixel_length: 10.0, logical_length: 2.5, units: "mm".into() };
+        let group = photocraft_doc::CountGroup { name: "Cells".into(), points: vec![[4.0, 3.0]], ..Default::default() };
+        doc.measurement.count_groups.push(group);
+
+        let res = export_flat(&doc, Format::Tiff, &ExportOptions::default()).unwrap();
+        let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+        assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::BITS_PER_SAMPLE), Some(1));
+        assert!(parsed.ifds[0].value(craft_tiff::tags::PHOTOSHOP_IMAGE_RESOURCES).is_some());
+
+        let reopened = import_flat("analysis.tif", &res.bytes).unwrap().document;
+        assert_eq!(reopened.mode, ColorMode::Bitmap);
+        assert_eq!(reopened.measurement.scale, doc.measurement.scale);
+        assert_eq!(reopened.measurement.count_groups.len(), 1);
+        assert_eq!(reopened.measurement.count_groups[0].name, "Cells");
+        assert_eq!(reopened.measurement.count_groups[0].points, vec![[4.0, 3.0]]);
+    }
+
+    #[test]
+    fn bilevel_tiff_writes_image_pyramid_subifds_and_reopens_cleanly() {
+        let (w, h) = (160u32, 100u32);
+        let mut doc = Document::new("pyramid", Size::new(w, h), ColorMode::Bitmap, SampleType::U8);
+        let mut surface = Surface::new(doc.pixel_format());
+        // White background with a black rectangle in (20..100, 20..60).
+        surface.fill_rect(Rect::new(0, 0, w as i32, h as i32), &[1.0, 1.0]);
+        surface.fill_rect(Rect::new(20, 20, 100, 60), &[0.0, 1.0]);
+        let mut bg = photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(surface));
+        bg.locks.transparency = true;
+        bg.locks.position = true;
+        doc.layers.push(bg);
+
+        let mut opts = ExportOptions::default();
+        opts.encode.tiff_pyramid = true;
+        let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+
+        // Verify SubIFDs (tag 330) on IFD0: 160x100 -> 80x50 -> 40x25 (<= TIFF_PYRAMID_MIN=64).
+        let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+        let sub_offsets = parsed.ifds[0].u64s(craft_tiff::tags::SUB_IFDS).expect("SubIFDs (tag 330) must be written");
+        assert_eq!(sub_offsets.len(), 2);
+        assert_eq!(parsed.ifds[0].sub_ifds.len(), 2);
+        for (sub, (ew, eh)) in parsed.ifds[0].sub_ifds.iter().zip([(80u32, 50u32), (40u32, 25u32)]) {
+            assert_eq!(sub.u32(craft_tiff::tags::NEW_SUBFILE_TYPE), Some(1));
+            assert_eq!(sub.u32(craft_tiff::tags::IMAGE_WIDTH), Some(ew));
+            assert_eq!(sub.u32(craft_tiff::tags::IMAGE_LENGTH), Some(eh));
+            assert_eq!(sub.u16(craft_tiff::tags::BITS_PER_SAMPLE), Some(1));
+            assert_eq!(sub.u16(craft_tiff::tags::COMPRESSION), Some(1));
+            assert_eq!(sub.u16(craft_tiff::tags::PHOTOMETRIC), Some(0));
+            assert_eq!(sub.u16(craft_tiff::tags::SAMPLES_PER_PIXEL), Some(1));
+        }
+
+        // Verify tiff_info sees the full page + two ReducedResolution SubIFD levels.
+        let info = codecs::tiff_info(&res.bytes).unwrap();
+        let pages: Vec<_> = info.pages.iter().map(|p| (p.kind, p.width, p.height)).collect();
+        assert_eq!(
+            pages,
+            [(codecs::TiffPageKind::Page, 160, 100), (codecs::TiffPageKind::ReducedResolution, 80, 50), (codecs::TiffPageKind::ReducedResolution, 40, 25),]
+        );
+
+        // Decode both pyramid levels and verify downsampled pixels.
+        let level1 = codecs::decode_tiff_page(&res.bytes, 1, &codecs::DecodeOptions::default()).unwrap();
+        assert_eq!(level1.dimensions(), (80, 50));
+        // Inside the black box: (20..100, 20..60) -> (10..50, 10..30) at level 1.
+        assert_eq!(level1.data()[20 * 80 + 30], 0, "level 1 inside black rect should be black");
+        assert_eq!(level1.data()[5 * 80 + 5], 255, "level 1 outside black rect should be white");
+
+        let level2 = codecs::decode_tiff_page(&res.bytes, 2, &codecs::DecodeOptions::default()).unwrap();
+        assert_eq!(level2.dimensions(), (40, 25));
+        // Inside the black box: (5..25, 5..15) at level 2.
+        assert_eq!(level2.data()[10 * 40 + 15], 0, "level 2 inside black rect should be black");
+        assert_eq!(level2.data()[2 * 40 + 2], 255, "level 2 outside black rect should be white");
+
+        // Re-open full image cleanly without spurious multi-page warnings.
+        let reopened = import_flat("pyramid.tif", &res.bytes).unwrap();
+        assert!(!reopened.warnings.iter().any(|w| w.contains("page")), "unexpected warnings: {:?}", reopened.warnings);
+        assert_eq!(reopened.document.mode, ColorMode::Bitmap);
+        assert_eq!(reopened.document.size, Size::new(w, h));
+        let surf = reopened.document.layers[0].surface().unwrap();
+        assert_eq!(surf.pixel(50, 40)[0], 0.0);
+        assert_eq!(surf.pixel(5, 5)[0], 1.0);
+    }
+
+    #[test]
+    fn bilevel_tiff_small_image_with_pyramid_writes_no_subifds() {
+        let imported = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        let mut opts = ExportOptions::default();
+        opts.encode.tiff_pyramid = true;
+        let res = export_flat(&imported, Format::Tiff, &opts).unwrap();
+        let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+        assert!(parsed.ifds[0].value(craft_tiff::tags::SUB_IFDS).is_none());
+        assert!(parsed.ifds[0].sub_ifds.is_empty());
+    }
+
+    /// Builds a classic TIFF EXIF block containing IFD0 descriptive tags, an Exif IFD (34665),
+    /// and a GPS IFD (34853).
+    fn sample_exif_block() -> Vec<u8> {
+        let mut exif_ifd = craft_tiff::writer::IfdBuilder::new();
+        exif_ifd.set(craft_tiff::tags::ISO_SPEED, craft_tiff::Value::Short(vec![400]));
+        exif_ifd.set(craft_tiff::tags::DATE_TIME_ORIGINAL, craft_tiff::Value::Ascii("2026:01:15 12:34:56".into()));
+        exif_ifd.set(craft_tiff::tags::EXPOSURE_TIME, craft_tiff::Value::Rational(vec![(1, 250)]));
+
+        let mut gps_ifd = craft_tiff::writer::IfdBuilder::new();
+        gps_ifd.set(craft_tiff::tags::GPS_VERSION_ID, craft_tiff::Value::Byte(vec![2, 3, 0, 0]));
+        gps_ifd.set(craft_tiff::tags::GPS_LATITUDE_REF, craft_tiff::Value::Ascii("N".into()));
+
+        let mut ifd0 = craft_tiff::writer::IfdBuilder::new();
+        ifd0.set(craft_tiff::tags::MAKE, craft_tiff::Value::Ascii("PhotoCraft Lab".into()));
+        ifd0.set(craft_tiff::tags::MODEL, craft_tiff::Value::Ascii("Scanner 1B".into()));
+        ifd0.set_child(craft_tiff::tags::EXIF_IFD, exif_ifd);
+        ifd0.set_child(craft_tiff::tags::GPS_IFD, gps_ifd);
+
+        craft_tiff::writer::TiffWriter::new(craft_tiff::ByteOrder::Big, false).write(&[ifd0]).unwrap()
+    }
+
+    #[test]
+    fn bilevel_tiff_writes_exif_tag_34665_and_round_trips() {
+        let raw_exif = sample_exif_block();
+        let mut prefixed_exif = b"Exif\0\0".to_vec();
+        prefixed_exif.extend_from_slice(&raw_exif);
+
+        for (label, exif_bytes) in [("raw", raw_exif), ("prefixed", prefixed_exif)] {
+            let mut doc = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+            doc.metadata.exif = Some(Arc::new(exif_bytes));
+
+            let res = export_flat(&doc, Format::Tiff, &ExportOptions::default()).unwrap();
+            assert!(!res.warnings.iter().any(|w| w.contains("EXIF not supported")), "{label}: must not warn about dropping EXIF: {:?}", res.warnings);
+
+            let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+            assert!(parsed.ifds[0].value(craft_tiff::tags::EXIF_IFD).is_some(), "{label}: tag 34665 must be written");
+            assert_eq!(parsed.ifds[0].string(craft_tiff::tags::MAKE).as_deref(), Some("PhotoCraft Lab"), "{label}");
+            assert_eq!(parsed.ifds[0].string(craft_tiff::tags::MODEL).as_deref(), Some("Scanner 1B"), "{label}");
+            let exif_ifd = parsed.ifds[0].exif.as_deref().expect("Exif IFD");
+            assert_eq!(exif_ifd.u16(craft_tiff::tags::ISO_SPEED), Some(400), "{label}");
+            assert_eq!(exif_ifd.string(craft_tiff::tags::DATE_TIME_ORIGINAL).as_deref(), Some("2026:01:15 12:34:56"), "{label}");
+            assert_eq!(exif_ifd.value(craft_tiff::tags::EXPOSURE_TIME), Some(&craft_tiff::Value::Rational(vec![(1, 250)])), "{label}");
+            let gps_ifd = parsed.ifds[0].gps.as_deref().expect("GPS IFD");
+            assert_eq!(gps_ifd.string(craft_tiff::tags::GPS_LATITUDE_REF).as_deref(), Some("N"), "{label}");
+
+            // Re-open through import_flat and verify EXIF round-trips cleanly.
+            let reopened = import_flat("exif.tif", &res.bytes).unwrap().document;
+            assert_eq!(reopened.mode, ColorMode::Bitmap, "{label}");
+            let round_tripped = reopened.metadata.exif.as_deref().expect("round-tripped EXIF");
+            let rt_parsed = craft_tiff::Tiff::parse(round_tripped).unwrap();
+            assert_eq!(rt_parsed.ifds[0].string(craft_tiff::tags::MAKE).as_deref(), Some("PhotoCraft Lab"), "{label}");
+            let rt_exif = rt_parsed.ifds[0].exif.as_deref().expect("round-tripped Exif IFD");
+            assert_eq!(rt_exif.u16(craft_tiff::tags::ISO_SPEED), Some(400), "{label}");
+            assert_eq!(rt_exif.string(craft_tiff::tags::DATE_TIME_ORIGINAL).as_deref(), Some("2026:01:15 12:34:56"), "{label}");
+        }
+    }
+
+    #[test]
+    fn bilevel_tiff_strip_exif_and_embed_metadata_false_omit_exif() {
+        let mut doc = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        doc.metadata.exif = Some(Arc::new(sample_exif_block()));
+
+        let strip_opts = ExportOptions { strip_exif: true, ..Default::default() };
+        let stripped = export_flat(&doc, Format::Tiff, &strip_opts).unwrap();
+        assert!(!stripped.warnings.iter().any(|w| w.contains("EXIF")));
+        let parsed = craft_tiff::Tiff::parse(&stripped.bytes).unwrap();
+        assert!(parsed.ifds[0].value(craft_tiff::tags::EXIF_IFD).is_none());
+        assert!(parsed.ifds[0].exif.is_none());
+        assert!(import_flat("stripped.tif", &stripped.bytes).unwrap().document.metadata.exif.is_none());
+
+        let mut no_meta_opts = ExportOptions::default();
+        no_meta_opts.encode.embed_metadata = false;
+        let no_meta = export_flat(&doc, Format::Tiff, &no_meta_opts).unwrap();
+        assert!(!no_meta.warnings.iter().any(|w| w.contains("EXIF")));
+        let parsed_no_meta = craft_tiff::Tiff::parse(&no_meta.bytes).unwrap();
+        assert!(parsed_no_meta.ifds[0].value(craft_tiff::tags::EXIF_IFD).is_none());
+        assert!(import_flat("no_meta.tif", &no_meta.bytes).unwrap().document.metadata.exif.is_none());
+    }
+
+    /// #15995: CCITT Group 4 (T.6) compressed 1-bit TIFF decodes and opens in Bitmap mode.
+    #[test]
+    fn a_g4_bilevel_tiff_decodes_and_opens_in_bitmap_mode() {
+        let (w, h) = (16u32, 8u32);
+        let mut enc = fax::encoder::Encoder::new(fax::VecWriter::new());
+        for _ in 0..h {
+            let row_pels = (0..w).map(|x| if x % 2 == 0 { fax::Color::White } else { fax::Color::Black });
+            enc.encode_line(row_pels, w as u16).unwrap();
+        }
+        let g4 = enc.finish().unwrap().finish();
+
+        let mut ifd = craft_tiff::writer::IfdBuilder::new();
+        ifd.set(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![w]));
+        ifd.set(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![h]));
+        ifd.set(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![1]));
+        ifd.set(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![4])); // CCITT Group 4
+        ifd.set(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![0])); // WhiteIsZero
+        ifd.set(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]));
+        ifd.set_image(craft_tiff::writer::ImageData::Strips { rows_per_strip: h, strips: vec![g4] });
+
+        let writer = craft_tiff::writer::TiffWriter::new(craft_tiff::ByteOrder::Little, false);
+        let bytes = writer.write(&[ifd]).unwrap();
+
+        let r = import_flat("g4.tif", &bytes).unwrap();
+        assert_eq!(r.document.mode, ColorMode::Bitmap);
+        let px = |x: i32, y: i32| r.document.layers[0].surface().unwrap().pixel(x, y)[0];
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let expected = if x % 2 == 0 { 1.0 } else { 0.0 };
+                assert_eq!(px(x, y), expected, "at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn bitmap_document_exports_to_tiff_with_ccitt_g4() {
+        let imported = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        assert_eq!(imported.mode, ColorMode::Bitmap);
+
+        let opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
+        let res = export_flat(&imported, Format::Tiff, &opts).unwrap();
+        assert!(res.warnings.iter().any(|w| w.contains("CCITT Group 4")));
+
+        // Verify TIFF IFD tags
+        let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+        let comp = parsed.ifds[0].u16(craft_tiff::tags::COMPRESSION).unwrap();
+        assert_eq!(comp, 4); // CCITT Group 4
+        let bps = parsed.ifds[0].u16(craft_tiff::tags::BITS_PER_SAMPLE).unwrap();
+        assert_eq!(bps, 1);
+        let photo = parsed.ifds[0].u16(craft_tiff::tags::PHOTOMETRIC).unwrap();
+        assert_eq!(photo, 0); // WhiteIsZero
+        assert!(parsed.ifds[0].get(292).is_none(), "T4Options (292) is for Group 3 and must not be written for G4");
+        assert_eq!(parsed.ifds[0].value(293), Some(&craft_tiff::Value::Long(vec![0])), "T6Options (293) must be LONG(0) per TIFF 6.0 section 11");
+
+        // Re-open and verify bit-identical pixels
+        let reopened = import_flat("exported_g4.tif", &res.bytes).unwrap().document;
+        assert_eq!(reopened.mode, ColorMode::Bitmap);
+        assert_eq!(reopened.size, imported.size);
+        let px_orig = |x: i32, y: i32| imported.layers[0].surface().unwrap().pixel(x, y)[0];
+        let px_reop = |x: i32, y: i32| reopened.layers[0].surface().unwrap().pixel(x, y)[0];
+        for y in 0..imported.size.height as i32 {
+            for x in 0..imported.size.width as i32 {
+                assert_eq!(px_orig(x, y), px_reop(x, y), "pixel at ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn g4_compression_on_non_bitmap_document_is_refused() {
+        let gray_doc = import_flat("gray.tif", &tiff(8, 1)).unwrap().document;
+        assert_eq!(gray_doc.mode, ColorMode::Grayscale);
+        let opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
+        let err = export_flat(&gray_doc, Format::Tiff, &opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)));
+    }
+
+    #[test]
+    fn g4_compression_achieves_significant_ratio_on_large_bitmap() {
+        let (w, h) = (200u32, 200u32);
+        let mut enc = fax::encoder::Encoder::new(fax::VecWriter::new());
+        for y in 0..h {
+            let row = (0..w).map(|x| if (x + y) % 20 < 10 { fax::Color::White } else { fax::Color::Black });
+            enc.encode_line(row, w as u16).unwrap();
+        }
+        let g4 = enc.finish().unwrap().finish();
+
+        let mut ifd = craft_tiff::writer::IfdBuilder::new();
+        ifd.set(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![w]));
+        ifd.set(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![h]));
+        ifd.set(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![1]));
+        ifd.set(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![4]));
+        ifd.set(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![0]));
+        ifd.set(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]));
+        ifd.set_image(craft_tiff::writer::ImageData::Strips { rows_per_strip: h, strips: vec![g4] });
+        let bytes = craft_tiff::writer::TiffWriter::new(craft_tiff::ByteOrder::Little, false).write(&[ifd]).unwrap();
+
+        let doc = import_flat("large.tif", &bytes).unwrap().document;
+        let g4_export = export_flat(&doc, Format::Tiff, &ExportOptions { tiff_ccitt_g4: true, ..Default::default() }).unwrap();
+        let uncompressed_export = export_flat(&doc, Format::Tiff, &ExportOptions { tiff_ccitt_g4: false, ..Default::default() }).unwrap();
+
+        assert!(g4_export.bytes.len() < uncompressed_export.bytes.len() / 2);
+    }
+
+    #[test]
+    fn g4_bilevel_tiff_writes_pyramid_subifds_and_reopens_cleanly() {
+        let (w, h) = (160u32, 100u32);
+        let mut doc = Document::new("pyramid_g4", Size::new(w, h), ColorMode::Bitmap, SampleType::U8);
+        let mut surface = Surface::new(doc.pixel_format());
+        surface.fill_rect(Rect::new(0, 0, w as i32, h as i32), &[1.0, 1.0]);
+        surface.fill_rect(Rect::new(20, 20, 100, 60), &[0.0, 1.0]);
+        let mut bg = photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(surface));
+        bg.locks.transparency = true;
+        bg.locks.position = true;
+        doc.layers.push(bg);
+
+        let mut opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
+        opts.encode.tiff_pyramid = true;
+        let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+
+        let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+        assert_eq!(parsed.ifds[0].u16(craft_tiff::tags::COMPRESSION), Some(4));
+        assert_eq!(parsed.ifds[0].value(293), Some(&craft_tiff::Value::Long(vec![0])));
+        assert!(parsed.ifds[0].get(292).is_none());
+        assert_eq!(parsed.ifds[0].sub_ifds.len(), 2);
+        for (sub, (ew, eh)) in parsed.ifds[0].sub_ifds.iter().zip([(80u32, 50u32), (40u32, 25u32)]) {
+            assert_eq!(sub.u32(craft_tiff::tags::NEW_SUBFILE_TYPE), Some(1));
+            assert_eq!(sub.u32(craft_tiff::tags::IMAGE_WIDTH), Some(ew));
+            assert_eq!(sub.u32(craft_tiff::tags::IMAGE_LENGTH), Some(eh));
+            assert_eq!(sub.u16(craft_tiff::tags::COMPRESSION), Some(4));
+            assert_eq!(sub.value(293), Some(&craft_tiff::Value::Long(vec![0])));
+            assert!(sub.get(292).is_none());
+        }
+
+        let level1 = codecs::decode_tiff_page(&res.bytes, 1, &codecs::DecodeOptions::default()).unwrap();
+        assert_eq!(level1.dimensions(), (80, 50));
+        assert_eq!(level1.data()[20 * 80 + 30], 0);
+        assert_eq!(level1.data()[5 * 80 + 5], 255);
+
+        let reopened = import_flat("pyramid_g4.tif", &res.bytes).unwrap().document;
+        assert_eq!(reopened.mode, ColorMode::Bitmap);
+        assert_eq!(reopened.size, Size::new(w, h));
+        assert_eq!(reopened.layers[0].surface().unwrap().pixel(50, 40)[0], 0.0);
+        assert_eq!(reopened.layers[0].surface().unwrap().pixel(5, 5)[0], 1.0);
+    }
+
+    #[test]
+    fn g4_bilevel_tiff_composites_transparent_pixels_over_white() {
+        let mut doc = Document::new("trans", Size::new(2, 1), ColorMode::Bitmap, SampleType::U8);
+        let surface = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[0, 0, 0, 0, 0, 0, 0, 255]);
+        doc.layers.push(photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface)));
+
+        let opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
+        let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+        assert!(res.warnings.iter().any(|w| w.contains("transparency was flattened over white")), "expected transparency warning: {:?}", res.warnings);
+        let reopened = import_flat("composited.tif", &res.bytes).unwrap().document;
+        let px = reopened.layers[0].surface().unwrap();
+        assert_eq!(px.pixel(0, 0)[0], 1.0); // White
+        assert_eq!(px.pixel(1, 0)[0], 0.0); // Black
+    }
+
+    #[test]
+    fn g4_bilevel_tiff_refuses_when_preserve_alpha_on_transparent_and_allows_opaque() {
+        let mut doc = Document::new("trans", Size::new(2, 1), ColorMode::Bitmap, SampleType::U8);
+        let surface = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[0, 0, 0, 0, 0, 0, 0, 255]);
+        doc.layers.push(photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface)));
+
+        let mut opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
+        opts.preserve_alpha = true;
+        let err = export_flat(&doc, Format::Tiff, &opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)));
+
+        let imported = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        assert!(export_flat(&imported, Format::Tiff, &opts).is_ok());
+
+        let mut multi = Document::new("multi", Size::new(2, 1), ColorMode::Bitmap, SampleType::U8);
+        let bottom = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[0, 0, 0, 0, 0, 0, 0, 0]);
+        multi.layers.push(photocraft_doc::Layer::new("Bottom", photocraft_doc::LayerContent::Raster(bottom)));
+        let top = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[255, 255, 255, 255, 0, 0, 0, 255]);
+        multi.layers.push(photocraft_doc::Layer::new("Top", photocraft_doc::LayerContent::Raster(top)));
+        assert!(export_flat(&multi, Format::Tiff, &opts).is_ok());
+    }
+
+    #[test]
+    fn g4_bilevel_tiff_warns_when_dropping_extra_channels() {
+        let mut doc = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        doc.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", Surface::new(photocraft_color::PixelFormat::GRAY8)));
+
+        let opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
+        let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+        assert!(res.warnings.iter().any(|w| w.contains("extra channels were not written")));
+    }
+
+    #[test]
+    fn g4_bilevel_tiff_refuses_preserve_alpha_with_extra_channels_or_quick_mask() {
+        let opts = ExportOptions { tiff_ccitt_g4: true, preserve_alpha: true, ..Default::default() };
+
+        let mut with_alpha = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        with_alpha.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        let err = export_flat(&with_alpha, Format::Tiff, &opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)), "named alpha channel: {err}");
+
+        let mut with_quick_mask = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        with_quick_mask.quick_mask = Some(photocraft_doc::AlphaChannel::new("Quick Mask", Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        let err = export_flat(&with_quick_mask, Format::Tiff, &opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)), "quick mask: {err}");
+    }
+
+    #[test]
+    fn g4_bilevel_tiff_refuses_explicit_tiff_transparency_on_transparent_bitmap() {
+        let mut doc = Document::new("trans", Size::new(2, 1), ColorMode::Bitmap, SampleType::U8);
+        let surface = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, Rect::new(0, 0, 2, 1), &[0, 0, 0, 0, 0, 0, 0, 255]);
+        doc.layers.push(photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface)));
+
+        let g4_opts = ExportOptions { tiff_ccitt_g4: true, tiff_transparency: Some(true), ..Default::default() };
+        let err = export_flat(&doc, Format::Tiff, &g4_opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)), "g4=true: {err}");
+
+        let flat_opts = ExportOptions { tiff_ccitt_g4: true, tiff_transparency: Some(false), ..Default::default() };
+        assert!(export_flat(&doc, Format::Tiff, &flat_opts).is_ok());
+
+        // Opaque Bitmap with explicit tiff_transparency=Some(true) still succeeds.
+        let opaque = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        let opts = ExportOptions { tiff_ccitt_g4: true, tiff_transparency: Some(true), ..Default::default() };
+        assert!(export_flat(&opaque, Format::Tiff, &opts).is_ok());
+    }
+
+    #[test]
+    fn g4_bilevel_tiff_rejects_width_above_i16_max_and_encodes_at_limit() {
+        let too_wide = Document::new("too_wide", Size::new(u32::from(i16::MAX as u16) + 1, 1), ColorMode::Bitmap, SampleType::U8);
+        let opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
+        let err = export_flat(&too_wide, Format::Tiff, &opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)), "{err}");
+
+        // Right at i16::MAX (32767) with runs near the right edge succeeds without overflow.
+        let max_w = i16::MAX as u32;
+        let mut at_limit = Document::new("at_limit", Size::new(max_w, 1), ColorMode::Bitmap, SampleType::U8);
+        let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        surface.fill_rect(Rect::new(0, 0, max_w as i32, 1), &[1.0, 1.0, 1.0, 1.0]);
+        surface.fill_rect(Rect::new(max_w as i32 - 20, 0, max_w as i32 - 10, 1), &[0.0, 0.0, 0.0, 1.0]);
+        surface.fill_rect(Rect::new(max_w as i32 - 5, 0, max_w as i32, 1), &[0.0, 0.0, 0.0, 1.0]);
+        at_limit.layers.push(photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(surface)));
+        let res = export_flat(&at_limit, Format::Tiff, &opts).unwrap();
+        let reopened = import_flat("at_limit.tif", &res.bytes).unwrap().document;
+        assert_eq!(reopened.size, Size::new(max_w, 1));
+    }
+
+    #[test]
+    fn g4_compression_is_rejected_before_non_tiff_exports() {
+        let mut rgb = Document::new("rgb", Size::new(2, 2), ColorMode::Rgb, SampleType::U8);
+        let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        surface.fill_rect(Rect::new(0, 0, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+        rgb.layers.push(photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(surface)));
+
+        let bitmap = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        let opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
+
+        for doc in [&rgb, &bitmap] {
+            for name in ["out.psd", "out.psb", "out.ora", "out.pdf", "out.pcraft", "out.png"] {
+                let err = crate::export(doc, name, &opts).unwrap_err();
+                assert!(matches!(err, IoError::Unsupported(_)), "{name}: {err}");
+            }
+            let err = crate::export(doc, "out.unknownext", &opts).unwrap_err();
+            assert!(matches!(err, IoError::UnknownFormat(_)), "{err}");
+        }
+    }
+
+    #[test]
+    fn g4_bilevel_tiff_layer_warning_uses_would_write_layers() {
+        let mut bg_doc = Document::new("bg", Size::new(2, 2), ColorMode::Bitmap, SampleType::U8);
+        let mut surface = Surface::new(bg_doc.pixel_format());
+        surface.fill_rect(Rect::new(0, 0, 2, 2), &[1.0, 1.0]);
+        let mut bg_layer = photocraft_doc::Layer::new("Background", photocraft_doc::LayerContent::Raster(surface.clone()));
+        bg_layer.locks.transparency = true;
+        bg_layer.locks.position = true;
+        bg_doc.layers.push(bg_layer);
+
+        let opts = ExportOptions { tiff_ccitt_g4: true, tiff_layers: true, ..Default::default() };
+        let res_bg = export_flat(&bg_doc, Format::Tiff, &opts).unwrap();
+        assert!(
+            !res_bg.warnings.iter().any(|w| w.contains("layers are not supported")),
+            "plain background layer should not emit layer loss warning: {:?}",
+            res_bg.warnings
+        );
+
+        let mut single_layer_doc = Document::new("layer", Size::new(2, 2), ColorMode::Bitmap, SampleType::U8);
+        let named_layer = photocraft_doc::Layer::new("Layer 1", photocraft_doc::LayerContent::Raster(surface));
+        single_layer_doc.layers.push(named_layer);
+
+        let res_single = export_flat(&single_layer_doc, Format::Tiff, &opts).unwrap();
+        assert!(
+            res_single.warnings.iter().any(|w| w.contains("layers are not supported")),
+            "single non-background layer flattened in bilevel TIFF must warn: {:?}",
+            res_single.warnings
+        );
+    }
+
+    #[test]
+    fn bilevel_tiff_normalises_xmp_orientation_and_resolution() {
+        let mut doc = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        doc.resolution_dpi = 300.0;
+        doc.metadata.xmp = Some(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    tiff:Orientation="6"
+    tiff:XResolution="72/1"
+    tiff:YResolution="72/1"
+    tiff:ResolutionUnit="2">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Scan</rdf:li></rdf:Alt></dc:title>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#
+                .into(),
+        );
+
+        for tiff_ccitt_g4 in [false, true] {
+            let opts = ExportOptions { tiff_ccitt_g4, ..Default::default() };
+            let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
+            let parsed = craft_tiff::Tiff::parse(&res.bytes).unwrap();
+            let xmp_bytes = parsed.ifds[0].bytes(craft_tiff::tags::XMP).expect("XMP tag written");
+            let xmp_str = std::str::from_utf8(xmp_bytes).expect("valid UTF-8 XMP");
+            assert!(xmp_str.contains(r#"tiff:Orientation="1""#), "g4={tiff_ccitt_g4}: orientation must be normalised to 1: {xmp_str}");
+            assert!(!xmp_str.contains(r#"tiff:Orientation="6""#), "g4={tiff_ccitt_g4}: stale orientation 6 remained: {xmp_str}");
+            assert_eq!(codecs::xmp_resolution(xmp_str), Some((300.0, 300.0)), "g4={tiff_ccitt_g4}: XMP resolution must match exported DPI: {xmp_str}");
+
+            // Contact policy still keeps only contact properties and drops orientation/resolution.
+            let contact_opts = ExportOptions { tiff_ccitt_g4, xmp: XmpEmbed::Contact, ..Default::default() };
+            let res_contact = export_flat(&doc, Format::Tiff, &contact_opts).unwrap();
+            let parsed_contact = craft_tiff::Tiff::parse(&res_contact.bytes).unwrap();
+            let contact_bytes = parsed_contact.ifds[0].bytes(craft_tiff::tags::XMP).expect("contact XMP written");
+            let contact_str = std::str::from_utf8(contact_bytes).expect("valid UTF-8 contact XMP");
+            assert!(contact_str.contains("Scan"), "g4={tiff_ccitt_g4}: contact XMP must preserve title");
+            assert!(!contact_str.contains("Orientation"), "g4={tiff_ccitt_g4}: contact XMP must omit orientation");
+
+            // None policy still omits XMP.
+            let none_opts = ExportOptions { tiff_ccitt_g4, xmp: XmpEmbed::None, ..Default::default() };
+            let res_none = export_flat(&doc, Format::Tiff, &none_opts).unwrap();
+            let parsed_none = craft_tiff::Tiff::parse(&res_none.bytes).unwrap();
+            assert!(parsed_none.ifds[0].value(craft_tiff::tags::XMP).is_none(), "g4={tiff_ccitt_g4}: XmpEmbed::None must omit XMP");
+        }
     }
 }
 
