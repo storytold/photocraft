@@ -55,7 +55,7 @@ fn set_zoom(h: &mut H, zoom: f32) {
     let ctx = h.ctx.clone();
     let (request, _reply) = crate::control::ControlRequest::new("ui.set", json!({"zoom": zoom}));
     assert!(matches!(crate::control::handle(h.state_mut(), &ctx, &request), crate::control::Reply::Done(_)));
-    // A zoom eases over several passes.
+    // The control sets the zoom at once; the loop only waits until the app shows it before the bars are read.
     for _ in 0..32 {
         h.run_steps(1);
         if (h.state().current_zoom() - zoom).abs() < 0.0001 {
