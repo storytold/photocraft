@@ -3111,9 +3111,9 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                     crate::file_dialog::PickedFile::Contents(name, _) => name,
                 };
                 app.with_document(doc, |app| {
-                    let r = app.run(&cmd, json!({"path": path}));
+                    let r = app.run_typed(&cmd, json!({"path": path}));
                     footage_imported(app, &path, r.as_ref().ok(), true);
-                    r
+                    r.map_err(|e| app.footage_read_failed(&path, &e))
                 })
             }))
         }

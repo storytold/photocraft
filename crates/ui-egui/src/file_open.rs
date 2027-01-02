@@ -669,8 +669,8 @@ impl PhotocraftApp {
         }
     }
 
-    /// Show a file that Layer ▸ Video Layers ▸ New Video Layer from File… could not read in an OK
-    /// alert, and return the alert's text. An error that is not about the file is returned unchanged.
+    /// Show a file that Layer ▸ Video Layers ▸ New Video Layer from File… or Replace Footage… could not
+    /// read in an OK alert, and return the alert's text. An error that is not about the file is returned unchanged.
     pub(crate) fn footage_read_failed(&mut self, path: &str, error: &EngineError) -> String {
         let Some(reason) = footage_read_reason(path, error) else { return error.to_string() };
         let name = display_name(path);

@@ -14,37 +14,36 @@ use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
 const COMMAND: &str = "layer.videoLayers.newVideoLayerFromFile";
-const REPLACE: &str = "layer.videoLayers.replaceFootage";
 
-fn app_picking(answers: Vec<Picked>) -> Box<PhotocraftApp> {
+pub(super) fn app_picking(answers: Vec<Picked>) -> Box<PhotocraftApp> {
     let services = Services { files: Some(Arc::new(ScriptedFiles::answering(answers))), ..Default::default() };
     let mut app = PhotocraftApp::new(Session::new(), services);
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     app
 }
 
-fn picked(path: &Path) -> Picked {
+pub(super) fn picked(path: &Path) -> Picked {
     Picked::Paths(vec![path.to_path_buf()])
 }
 
-fn pick(app: &mut PhotocraftApp, id: &str) {
+pub(super) fn pick(app: &mut PhotocraftApp, id: &str) {
     let ctx = app.ctx().clone();
     super::invoke(app, &ctx, id, json!({})).unwrap();
     app.poll_file_dialog();
 }
 
-fn alerts(app: &PhotocraftApp) -> Vec<String> {
+pub(super) fn alerts(app: &PhotocraftApp) -> Vec<String> {
     let open = app.framework.dialogs.open_dialogs().into_iter();
     open.filter(|d| d.key.as_deref() == Some("alert")).map(|d| d.fields.unwrap()["message"].as_str().unwrap().to_owned()).collect()
 }
 
 /// Layers, history states and whether there is a timeline.
-fn state(app: &PhotocraftApp) -> (usize, usize, bool) {
+pub(super) fn state(app: &PhotocraftApp) -> (usize, usize, bool) {
     let d = app.session.active().unwrap();
     (d.doc.walk().len(), d.history.entries().len(), d.doc.timeline.is_some())
 }
 
-fn png() -> Vec<u8> {
+pub(super) fn png() -> Vec<u8> {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
     photocraft_io::export(&s.active().unwrap().doc, "frame.png", &Default::default()).unwrap().bytes
@@ -105,7 +104,7 @@ fn other_read_errors_keep_their_reason_without_the_path() {
 }
 
 /// Opens a Type Mask edit and deletes its placeholder.
-fn open_empty_type_mask(app: &mut PhotocraftApp) {
+pub(super) fn open_empty_type_mask(app: &mut PhotocraftApp) {
     app.sync_views();
     app.ui.tool = Tool::HorizontalTypeMask;
     tool_event(app, ToolEvent::Down { x: 2.0, y: 4.0, pressure: 1.0 }, egui::Modifiers::NONE);
@@ -118,7 +117,7 @@ fn open_empty_type_mask(app: &mut PhotocraftApp) {
 }
 
 /// The text of the open Type Mask edit.
-fn mask_text(app: &PhotocraftApp) -> Option<String> {
+pub(super) fn mask_text(app: &PhotocraftApp) -> Option<String> {
     let edit = app.ui.text_edit.as_ref().filter(|edit| edit.mask)?;
     let LayerContent::Text(text) = &app.session.active()?.doc.layer(LayerId(edit.layer))?.content else { return None };
     Some(text.text.clone())
@@ -258,20 +257,14 @@ fn a_readable_unnumbered_still_explains_the_missing_series_in_the_picker() {
 }
 
 #[test]
-fn a_readable_file_and_replace_footage_work_as_before() {
+fn a_readable_file_works_as_before() {
     let dir = tempfile::tempdir().unwrap();
-    let (good, bad) = (dir.path().join("good1.png"), dir.path().join("bad.mp4"));
+    let good = dir.path().join("good1.png");
     std::fs::write(&good, png()).unwrap();
-    std::fs::write(&bad, "ordinary text").unwrap();
-    let mut app = app_picking(vec![picked(&good), picked(&bad)]);
+    let mut app = app_picking(vec![picked(&good)]);
     let (layers, _, _) = state(&app);
     pick(&mut app, COMMAND);
     let added = state(&app);
     assert_eq!((added.0, added.2), (layers + 1, true));
     assert!(!app.ui.status_error, "{}", app.ui.status);
-
-    pick(&mut app, REPLACE);
-    assert!(alerts(&app).is_empty(), "Replace Footage keeps its status line");
-    assert_eq!(app.ui.status, format!("{}: codec: unrecognized image format", bad.display()));
-    assert_eq!(state(&app), added);
 }
