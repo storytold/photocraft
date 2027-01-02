@@ -2514,3 +2514,94 @@ fn a_late_develop_callback_cannot_edit_or_remove_a_reopened_document_with_the_sa
     assert!(Arc::ptr_eq(&app.session.documents()[0].doc, &before));
     assert!(app.raw_shelf.is_empty(), "a closed document stays closed");
 }
+
+fn finish_open_filter(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        crate::jobs_ui::tick(app, ctx);
+        if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn filter_only_open_retries_with_the_edit_recipe_before_output_sharpening() {
+    let (mut app, dng) = raw_app();
+    app.run("prefs.set", json!({"values":{"rawDefaults.sharpenFor":"screen"}})).unwrap();
+    app.open_bytes("retry.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).unwrap();
+    let settings = cr!(contrast: 20.0);
+    let original = CameraRaw::default();
+    app.background_jobs = true;
+    let reply = super::open::commit_open_raw(&mut app, &settings, &raw, None).unwrap();
+    assert_eq!(reply["filter"]["pending"], true, "{reply}");
+    assert!(reply["defaults"].as_array().unwrap().contains(&json!("sharpenFor")));
+    super::open::return_on_failure(&mut app, &reply, &original);
+    // Release the real worker lock and inject a failure at the callback boundary.
+    let job = app.raw_redevelop[0].job;
+    app.session.cancel_job(job);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut event = loop {
+        if let Some(event) = app.session.poll_jobs().into_iter().find(|event| event.id == job) {
+            break event;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    event.outcome = photocraft_engine::jobs::JobOutcome::Failed("test filter failure".into());
+    super::open::on_redevelop_event(&mut app, &event);
+    assert!(app.session.documents().is_empty());
+    assert_eq!(app.raw_shelf.len(), 1);
+    let kept = &app.raw_shelf[0].kept.as_ref().unwrap().0;
+    assert!(kept == &settings, "output sharpening leaked into the retry");
+}
+
+#[test]
+fn filter_only_open_cancel_keeps_the_open_raw_in_recent_files() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("cancelled-filter-only", None);
+    let ctx = app.ctx().clone();
+    let previous = cr!(contrast: 7.0);
+    RawDevelopWorkspace::remember_previous(&ctx, &previous);
+    app.open_file(&raw_path, &dng).unwrap();
+    take(&mut app, &ctx);
+    app.background_jobs = true;
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"set":{"contrast":20.0},"commit":true}})).unwrap().unwrap();
+    assert_eq!(reply["filter"]["pending"], true, "{reply}");
+    assert!(!app.ui.recent_files.contains(&raw_path));
+    app.session.cancel_job(app.raw_redevelop[0].job);
+    finish_open_filter(&mut app, &ctx);
+    assert!(app.raw_redevelop.is_empty() && !app.session.has_jobs());
+    assert!(app.ui.status.contains("Canceled"), "{}", app.ui.status);
+    assert_eq!(app.session.documents().len(), 1);
+    assert_eq!(app.ui.recent_files.first(), Some(&raw_path));
+    assert_eq!(std::fs::read(&raw_path).unwrap(), dng);
+    app.background_jobs = false;
+    app.open_bytes("next.dng", &dng).unwrap();
+    take(&mut app, &ctx);
+    super::sync_tests::ui(&mut app, &ctx, json!({"set": {"applyPrevious": true}})).unwrap();
+    assert_eq!(shown(&app), previous);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn filter_only_open_remembers_the_edit_without_output_sharpening() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.run("prefs.set", json!({"values": {"rawDefaults.sharpenFor": "screen"}})).unwrap();
+    app.open_bytes("first.dng", &dng).unwrap();
+    take(&mut app, &ctx);
+    app.background_jobs = true;
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20.0}, "commit": true}})).unwrap().unwrap();
+    assert_eq!(reply["filter"]["pending"], true, "{reply}");
+    assert!(reply["defaults"].as_array().unwrap().contains(&json!("sharpenFor")));
+    finish_open_filter(&mut app, &ctx);
+    assert_eq!(app.session.documents().len(), 1);
+    app.background_jobs = false;
+    app.open_bytes("next.dng", &dng).unwrap();
+    take(&mut app, &ctx);
+    super::sync_tests::ui(&mut app, &ctx, json!({"set": {"applyPrevious": true}})).unwrap();
+    assert_eq!(shown(&app), cr!(contrast:20.0));
+}

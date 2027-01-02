@@ -476,6 +476,9 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                     // Keep the pre-develop document. Retrying from the replacement would apply the edits twice.
                     pending.raw.developed.clone_from(&held.developed);
                     pending.raw.origins.clone_from(&held.origins);
+                    // The filter job can include output sharpening. Retry and Apply Previous
+                    // need the dialog settings from before that output-only step.
+                    pending.params.clone_from(params);
                 } else {
                     list_recent(app, &raw);
                 }
@@ -936,6 +939,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
                 mark_unmodified(app, index);
                 pending.succeeded(app);
+            } else if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Cancelled) && pending.back_to_filmstrip.is_some() {
+                // Stopping the filter leaves the opened document, but does not commit its recipe.
+                list_recent(app, &pending.raw);
             }
             app.sync_views();
         }
