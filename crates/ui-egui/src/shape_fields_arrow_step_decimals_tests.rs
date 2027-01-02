@@ -26,6 +26,7 @@ fn up_and_down_keep_the_values_decimals_and_stop_at_the_end_of_the_range() {
     }
 
     assert_eq!(enter(&mut h, "W", "299999.5", Key::Enter), None);
+    assert!((line_size(h.state()).0 - 299_999.5).abs() < 1e-6);
     assert_eq!(step(&mut h, "W", Modifiers::SHIFT, Key::ArrowUp), None);
     assert_eq!(enter(&mut h, "H", "1.5", Key::Enter), None);
     assert!((line_size(h.state()).1 - 1.5).abs() < 1e-6);
