@@ -2,10 +2,10 @@
 
 use craft::imaging::layer_style::{Contour as Picked, EffectKind, StyleValue};
 use photocraft_doc::{Contour, Effect, Effects};
-use photocraft_engine::layer_style::{builtin_contour, contour_param};
+use photocraft_engine::layer_style::{builtin_contour, contour_from_param, contour_param, contours_from_shc};
 use serde_json::{Value, json};
 
-use super::contour::{from_param, to_param};
+use super::contour::{contour_file, from_param, to_param};
 use super::tests::{app_with_layer, edit, first_of};
 use super::{DialogId, apply_style_preset};
 use crate::PhotocraftApp;
@@ -115,5 +115,23 @@ fn an_older_curve_goes_through_the_dialog_unchanged() {
         let old = contour_param(&saved(name));
         assert!(old.is_object(), "{name} is sent as its curve");
         assert_eq!(to_param(&from_param(&old).unwrap()), old, "{name}");
+    }
+}
+
+/// The editor's Save… of an unchanged preset holds the new point, that of a curve saved before its old one.
+#[test]
+fn a_saved_file_holds_the_curve_the_layer_draws() {
+    let level = |input: f32| (input * 255.0).round() as i32;
+    let levels = |contour: &Value| -> Vec<i32> {
+        let file = contours_from_shc(&contour_file(&from_param(contour).unwrap()).unwrap()).unwrap();
+        assert_eq!(file.len(), 1, "one curve");
+        let Some(Contour::Custom { points, .. }) = contour_from_param(&file[0]) else { panic!("a curve: {file:?}") };
+        points.iter().map(|p| level(p.input)).collect()
+    };
+    for (name, before, since) in MOVED {
+        let holds = |contour: &Value, input: f32| levels(contour).contains(&level(input));
+        let (preset, old) = (json!(name), contour_param(&saved(name)));
+        assert!(holds(&preset, since) && !holds(&preset, before), "{name}: {:?}", levels(&preset));
+        assert!(holds(&old, before) && !holds(&old, since), "{name}, saved before: {:?}", levels(&old));
     }
 }

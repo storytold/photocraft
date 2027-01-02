@@ -207,9 +207,14 @@ const SAVED_NAME: &str = "Custom";
 /// The suggested file name of the editor's Save….
 const SAVED_FILE: &str = "Untitled.shc";
 
-/// The Contour Editor's Save…: the contour as an `.shc` file.
-fn contour_file(c: &Contour) -> Result<Vec<u8>, String> {
-    let named = Contour { name: SAVED_NAME.into(), points: unmarked(c).points };
+/// The Contour Editor's Save…: the contour as an `.shc` file. An unchanged preset gives the engine's points, which the
+/// layer draws with, and not the framework's.
+pub(super) fn contour_file(c: &Contour) -> Result<Vec<u8>, String> {
+    let points = match builtin_contour(&c.name) {
+        Some(built_in) if c.is_preset() => curve_of(&built_in).points,
+        _ => unmarked(c).points,
+    };
+    let named = Contour { name: SAVED_NAME.into(), points };
     contour_to_shc(&to_doc(&named)).map_err(|e| e.to_string())
 }
 
