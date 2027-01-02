@@ -247,6 +247,21 @@ fn the_tiles_follow_the_document() {
     assert!(!greyed(&h), "back in RGB it is free again");
 }
 
+/// The reason on a greyed tile is built from translated parts: a composed English sentence matches no catalog key.
+#[test]
+fn the_reason_on_a_greyed_tile_is_translated_part_by_part() {
+    const FRENCH: &str = "\tPresets\tPréréglages\n\t{kind}: {reason}\t{kind} : {reason}\n\tBlack & White\tNoir et blanc\n\
+                          \tits {kind} settings are written for RGB documents\tses réglages {kind} sont écrits pour RGB\n\tCurves\tCourbes\n";
+    let mut h = panel_in("cmyk", crate::i18n::fixture_lang("fr", FRENCH));
+    h.get_by_role_and_label(Role::Tab, "Préréglages").click();
+    h.run_steps(4);
+    let why = h.state().session.disabled_reason("layer.newAdjustmentLayer.blackWhite").expect("CMYK refuses Black & White");
+    let gray = h.get_by_role_and_label(Role::ListItem, "Plain Gray");
+    assert_eq!(gray.accesskit_node().description(), Some(format!("Noir et blanc : {why}")), "the template and the adjustment's name are translated");
+    let curves = h.get_by_role_and_label(Role::ListItem, "Open Shadows");
+    assert_eq!(curves.accesskit_node().description().as_deref(), Some("ses réglages Courbes sont écrits pour RGB"));
+}
+
 /// The tiles and the group headers are named in the interface language, with the English name as the key; a name
 /// the catalog lacks shows in English.
 #[test]

@@ -16,8 +16,8 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, Tile, TileGrid, TileGroup};
-use photocraft_engine::cmd::adjustment_presets_cmds::{APPLY, GROUPS, PRESETS, Preset, kind_label, unavailable};
 use photocraft_color::ColorMode;
+use photocraft_engine::cmd::adjustment_presets_cmds::{APPLY, GROUPS, PRESETS, Preset, Unavailable, kind_label, unavailable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -156,7 +156,7 @@ fn pictures(ctx: &egui::Context) -> Arc<Vec<Option<egui::TextureHandle>>> {
 
 /// Why the tile of `preset` is greyed: the document does not take it, or the app greys one of its adjustments, as the
 /// single adjustments page does (an open transform box greys the Layer menu, for one).
-fn greyed_reason(app: &PhotocraftApp, preset: &Preset) -> Option<String> {
+fn greyed_reason(app: &PhotocraftApp, preset: &Preset) -> Option<Unavailable> {
     let mode = app.session.active().map_or(ColorMode::Rgb, |state| state.doc.mode);
     unavailable(&app.session, preset).or_else(|| {
         preset
@@ -164,8 +164,23 @@ fn greyed_reason(app: &PhotocraftApp, preset: &Preset) -> Option<String> {
             .iter()
             .map(|step| (step, format!("layer.newAdjustmentLayer.{}", step.kind)))
             .find(|(_, id)| !crate::menus::is_enabled(app, id))
-            .map(|(step, id)| format!("{}: {}", kind_label(step, mode), tl!(&crate::shortcut_dispatch::disabled_reason(app, &id))))
+            .map(|(step, id)| Unavailable::KindDisabled { kind: kind_label(step, mode), reason: crate::shortcut_dispatch::disabled_reason(app, &id) })
     })
+}
+
+/// The reason in the interface language: the sentence's template and its parts (the adjustment's name and the
+/// command's own reason) are translated one by one, as a composed sentence matches no catalog key.
+fn reason_text(reason: &Unavailable) -> String {
+    use crate::i18n::fmt;
+    match reason {
+        Unavailable::NoDocument => tl!("no document open").to_string(),
+        Unavailable::Bitmap => tl!("not available in Bitmap mode").to_string(),
+        Unavailable::Indexed => tl!("not available in Indexed Color mode").to_string(),
+        Unavailable::TooDeep => fmt(tl!("layers are already nested {depth} groups deep"), &[("depth", &photocraft_doc::MAX_GROUP_DEPTH.to_string())]),
+        Unavailable::KindDisabled { kind, reason } => fmt(tl!("{kind}: {reason}"), &[("kind", tl!(kind)), ("reason", tl!(reason))]),
+        Unavailable::WrittenForRgb { kind } => fmt(tl!("its {kind} settings are written for RGB documents"), &[("kind", tl!(kind))]),
+        Unavailable::LightNeedsRgb => tl!("its Light settings are written for 8 and 16-bit RGB documents").to_string(),
+    }
 }
 
 /// A preset's name as its tile, its tooltip and a screen reader give it.
@@ -177,7 +192,7 @@ fn tile_name(preset: &Preset) -> String {
 pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let pictures = pictures(&ctx);
-    let reasons: Vec<Option<String>> = PRESETS.iter().map(|preset| greyed_reason(app, preset)).collect();
+    let reasons: Vec<Option<String>> = PRESETS.iter().map(|preset| greyed_reason(app, preset).map(|reason| reason_text(&reason))).collect();
     let groups = groups(&ctx);
     let grid = TileGrid::<usize>::new(tl!("Adjustment presets"))
         .thumb_size(ThumbSize::Custom(ThumbPoints::new(TILE_SIDE)))
@@ -197,7 +212,6 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut tooltip = TooltipSpec::new(name.clone());
         let mut tile = Tile::new(name.clone());
         if let Some(reason) = reason {
-            let reason = tl!(&reason).to_string();
             tooltip = tooltip.disabled_text(crate::i18n::fmt(tl!("{name} (not available: {reason})"), &[("name", &name), ("reason", &reason)]));
             tile = tile.enabled(false).description(reason);
         }

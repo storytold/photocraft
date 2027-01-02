@@ -163,6 +163,22 @@ fn the_group_goes_above_an_open_group_not_into_it() {
 }
 
 #[test]
+fn with_several_sibling_layers_selected_the_group_goes_above_the_top_one_as_new_group_does() {
+    for lower_active in [true, false] {
+        let mut s = rgb();
+        let a = LayerId(s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap());
+        let b = LayerId(s.execute("layer.new.layer", json!({"name": "B"})).unwrap()["layer"].as_u64().unwrap());
+        let order = if lower_active { [b, a] } else { [a, b] };
+        s.execute("layer.select", json!({"layers": [order[0].0, order[1].0]})).unwrap();
+        apply(&mut s, "tone.punch").unwrap();
+        let ids: Vec<LayerId> = s.active().unwrap().doc.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids[1..3], [a, b], "the selected layers keep their order");
+        assert_eq!(ids.len(), 4);
+        assert_eq!(s.active().unwrap().doc.layers[3].name, "Tone - Punch", "the group is above the top selected layer (lower active: {lower_active})");
+    }
+}
+
+#[test]
 fn a_selection_becomes_the_groups_mask_and_only_its_area_changes() {
     let mut s = rgb();
     let red = pixel(&s, 4, 4);
@@ -413,6 +429,25 @@ fn one_level_short_of_the_depth_limit_a_preset_still_applies() {
     let mut s = nested_in(photocraft_doc::MAX_GROUP_DEPTH - 1);
     assert!(s.is_enabled(APPLY));
     assert!(listed(&mut s).iter().all(|(_, available, _)| *available));
+    apply(&mut s, "tone.punch").unwrap();
+}
+
+/// The depth of the group follows where it goes: beside a frame, not beside the frame's image.
+#[test]
+fn the_image_of_a_frame_at_the_depth_limit_counts_at_the_frame() {
+    let mut s = rgb();
+    let image = Layer::raster("Image", s.active().unwrap().doc.pixel_format());
+    let image_id = image.id;
+    let mut frame = Layer::group("Frame", vec![image]);
+    frame.frame = Some(Box::new(photocraft_doc::Frame { path: photocraft_doc::Path::default(), transform: photocraft_geom::Affine::IDENTITY, stroke: None }));
+    // The frame sits MAX_GROUP_DEPTH levels down, so its image sits one deeper.
+    let nested = (0..photocraft_doc::MAX_GROUP_DEPTH - 1).fold(frame, |l, _| Layer::group("N", vec![l]));
+    let id = s.active().unwrap().doc.id;
+    std::sync::Arc::make_mut(s.document_mut(id).unwrap().doc_mut()).layers.push(nested);
+    s.execute("layer.select", json!({"layer": image_id.0})).unwrap();
+    let path = s.active().unwrap().doc.path_of(image_id).unwrap();
+    assert_eq!(path.len(), photocraft_doc::MAX_GROUP_DEPTH + 1);
+    assert!(listed(&mut s).iter().all(|(_, available, _)| *available), "the group goes beside the frame, within the limit");
     apply(&mut s, "tone.punch").unwrap();
 }
 

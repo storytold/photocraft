@@ -10,6 +10,8 @@
 //! Levels, Curves and Channel Mixer values are per channel of the document's mode, so a recipe that sets them is
 //! written for RGB alone, and Light exists only where the document holds it.
 
+use std::fmt;
+
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Adjustment, BlendMode, Document, Layer, LayerContent, LayerId, LayerMask, Size};
 use photocraft_geom::Rect;
@@ -184,38 +186,73 @@ fn written_for_rgb(step: &Step) -> bool {
     matches!(step.kind, "levels" | "curves" | "channelMixer") && params(step).as_object().is_some_and(|values| !values.is_empty())
 }
 
+/// Why the active document does not take a preset. [`fmt::Display`] is the English sentence the commands report; the
+/// Adjustments panel builds its own from the parts, so each is translated (the kind is a name from
+/// [`kind_label`], the reason of a disabled kind is the command's own).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// No document is open.
+    NoDocument,
+    /// The document is in Bitmap mode.
+    Bitmap,
+    /// The document is in Indexed Color mode.
+    Indexed,
+    /// The group and its layers would nest deeper than [`photocraft_doc::MAX_GROUP_DEPTH`].
+    TooDeep,
+    /// The command of one of the preset's adjustments is disabled, for `reason`.
+    KindDisabled { kind: String, reason: String },
+    /// A step of `kind` sets values per channel, which are written for RGB alone.
+    WrittenForRgb { kind: String },
+    /// A Light step, in a document that does not hold Light.
+    LightNeedsRgb,
+}
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoDocument => f.write_str("no document open"),
+            Self::Bitmap => f.write_str("not available in Bitmap mode"),
+            Self::Indexed => f.write_str("not available in Indexed Color mode"),
+            Self::TooDeep => write!(f, "layers are already nested {} groups deep", photocraft_doc::MAX_GROUP_DEPTH),
+            Self::KindDisabled { kind, reason } => write!(f, "{kind}: {reason}"),
+            Self::WrittenForRgb { kind } => write!(f, "its {kind} settings are written for RGB documents"),
+            Self::LightNeedsRgb => f.write_str("its Light settings are written for 8 and 16-bit RGB documents"),
+        }
+    }
+}
+
 /// Why the active document does not take `preset`; `None` when it does.
-pub fn unavailable(s: &Session, preset: &Preset) -> Option<String> {
+pub fn unavailable(s: &Session, preset: &Preset) -> Option<Unavailable> {
     if let Err(reason) = takes_presets(s) {
         return Some(reason);
     }
-    let Some(state) = s.active() else { return Some("no document open".into()) };
+    let Some(state) = s.active() else { return Some(Unavailable::NoDocument) };
     let (mode, depth) = (state.doc.mode, state.doc.depth);
-    // The group goes beside the active layer and its layers one level deeper than that.
-    let active_depth = state.active_layer.and_then(|id| state.doc.path_of(id)).map_or(0, |path| path.len());
+    // The group goes beside the active layer (beside its frame, for the image of one) and its layers one level deeper.
+    let active_depth = state.active_layer.and_then(|id| state.doc.insertion_path(id)).map_or(0, |path| path.len());
     if active_depth > photocraft_doc::MAX_GROUP_DEPTH {
-        return Some(format!("layers are already nested {} groups deep", photocraft_doc::MAX_GROUP_DEPTH));
+        return Some(Unavailable::TooDeep);
     }
     for step in preset.steps {
         if let Some(reason) = s.disabled_reason(&layer_command(step)) {
-            return Some(format!("{}: {reason}", kind_label(step, mode)));
+            return Some(Unavailable::KindDisabled { kind: kind_label(step, mode), reason });
         }
         if written_for_rgb(step) && mode != ColorMode::Rgb {
-            return Some(format!("its {} settings are written for RGB documents", kind_label(step, mode)));
+            return Some(Unavailable::WrittenForRgb { kind: kind_label(step, mode) });
         }
         if step.kind == "light" && !Adjustment::holds_light(mode, depth) {
-            return Some("its Light settings are written for 8 and 16-bit RGB documents".into());
+            return Some(Unavailable::LightNeedsRgb);
         }
     }
     None
 }
 
 /// Whether the document takes presets at all: not Bitmap or Indexed Color, which take none.
-fn takes_presets(s: &Session) -> std::result::Result<(), String> {
-    let state = s.active().ok_or_else(|| "no document open".to_string())?;
+fn takes_presets(s: &Session) -> std::result::Result<(), Unavailable> {
+    let state = s.active().ok_or(Unavailable::NoDocument)?;
     match state.doc.mode {
-        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
-        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        ColorMode::Bitmap => Err(Unavailable::Bitmap),
+        ColorMode::Indexed => Err(Unavailable::Indexed),
         _ => Ok(()),
     }
 }
@@ -223,7 +260,7 @@ fn takes_presets(s: &Session) -> std::result::Result<(), String> {
 /// Whether Apply can run at all: the document takes presets and at least one of them is available, so the command is
 /// never reported enabled while every call is refused (the depth limit, Multichannel).
 fn apply_enabled(s: &Session) -> std::result::Result<(), String> {
-    takes_presets(s)?;
+    takes_presets(s).map_err(|reason| reason.to_string())?;
     let mut reasons = Vec::new();
     for preset in PRESETS {
         match unavailable(s, preset) {
@@ -233,7 +270,7 @@ fn apply_enabled(s: &Session) -> std::result::Result<(), String> {
     }
     // A reason every preset shares is the command's; otherwise none of them speaks for the preset a call names.
     match reasons.split_first() {
-        Some((first, rest)) if rest.iter().all(|r| r == first) => Err(first.clone()),
+        Some((first, rest)) if rest.iter().all(|r| r == first) => Err(first.to_string()),
         _ => Err("no preset is available in this document".into()),
     }
 }
@@ -261,7 +298,9 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
                     let reason = unavailable(s, preset);
                     let layers: Vec<Value> =
                         preset.steps.iter().map(|step| json!({"kind": step.kind, "params": params(step), "mode": blend_name(step.blend)})).collect();
-                    json!({"id": preset.id, "name": preset.name, "layers": layers, "available": reason.is_none(), "reason": reason})
+                    let available = reason.is_none();
+                    let reason = reason.map(|reason| reason.to_string());
+                    json!({"id": preset.id, "name": preset.name, "layers": layers, "available": available, "reason": reason})
                 })
                 .collect();
             json!({"name": group, "presets": presets})
@@ -295,7 +334,7 @@ fn admitted(s: &Session, p: &Value) -> Result<&'static Preset> {
     let id = p.get("preset").and_then(Value::as_str).ok_or_else(|| bad("give \"preset\": a preset id (see adjustment.presets.list)"))?;
     let preset = find(id).ok_or_else(|| bad(format!("no preset `{id}` (see adjustment.presets.list)")))?;
     if let Some(reason) = unavailable(s, preset) {
-        return Err(EngineError::Disabled(APPLY.into(), reason));
+        return Err(EngineError::Disabled(APPLY.into(), reason.to_string()));
     }
     Ok(preset)
 }
@@ -313,6 +352,8 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let preset = admitted(s, p)?;
     let view_before = crate::channel_cmds::view_before_step(s);
     let label = format!("Applied Preset {}", preset.title());
+    // Several selected sibling layers: the group goes above the topmost of them, as New Group places it.
+    let top = s.active().and_then(|st| crate::layer_place::selected_siblings_top(&st.doc, st.selected_layers()));
     let (group, layers) = s.edit(&label, |doc, active| {
         // The layers are named as the document's next of their kind; a recipe holds each kind once.
         let mut group = build(preset, doc.mode, doc.depth, |kind| doc.next_layer_name(kind))?;
@@ -320,11 +361,12 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         super::mask_new_layer(doc, &mut group, &Value::Null, APPLY, true)?;
         let layers: Vec<LayerId> = group.children().unwrap_or_default().iter().map(|layer| layer.id).collect();
         let background = crate::background_cmds::background_id(doc);
-        // Directly above the active layer, as a new group goes: above an open group, not into it.
+        // Directly above the anchor, as a new group goes: above an open group, not into it.
+        let anchor = top.or(*active);
         let open_group =
-            active.and_then(|a| doc.layer(a)).is_some_and(|l| l.artboard().is_none() && matches!(&l.content, LayerContent::Group(g) if g.expanded));
+            anchor.and_then(|a| doc.layer(a)).is_some_and(|l| l.artboard().is_none() && matches!(&l.content, LayerContent::Group(g) if g.expanded));
         let place = if open_group { crate::layer_place::Place::Above } else { crate::layer_place::Place::NewGroup };
-        let id = crate::layer_place::insert_new(doc, *active, group, place);
+        let id = crate::layer_place::insert_new(doc, anchor, group, place);
         crate::background_cmds::keep_background_at_bottom(background, doc)?;
         crate::cmd::layer_multi_cmds::check_group_depth(doc, "Applying the preset")?;
         *active = Some(id);
@@ -414,7 +456,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Apply Adjustment Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":text} (an id from adjustment.presets.list; adds a Pass Through group "<Group> - <Preset>" with the preset's adjustment layers above the active layer, in one history state "Applied Preset <Group> - <Preset>"; a selection becomes the group's mask and is dropped; refused when the document does not take the preset) → {group, layers}"##,
+            params: r##"{"preset":text} (an id from adjustment.presets.list; adds a Pass Through group "<Group> - <Preset>" with the preset's adjustment layers above the active layer (above the top one of several selected non-group sibling layers), in one history state "Applied Preset <Group> - <Preset>"; a selection becomes the group's mask and is dropped; refused when the document does not take the preset) → {group, layers}"##,
             enabled: apply_enabled,
             run: apply,
             journal: true,
