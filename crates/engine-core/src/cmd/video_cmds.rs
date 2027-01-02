@@ -345,6 +345,76 @@ fn interpret_kept(raw: &Surface, deinterlace: Option<photocraft_doc::video::Vide
     interpreted
 }
 
+/// Whether [`interpret_kept`] already stored `frame` as the interpreted footage of `raw`, so nothing needs working out.
+fn known_unpainted(frame: &Surface, raw: &Surface, deinterlace: Option<photocraft_doc::video::VideoDeinterlace>, bounds: photocraft_geom::Rect) -> bool {
+    let tag = deinterlace_tag(deinterlace);
+    let key = (frame.generation(), raw.generation(), tag, [bounds.x0, bounds.y0, bounds.x1, bounds.y1]);
+    tag != 0 && ANSWERS.with_borrow(|answers| answers.get(&key).copied()) == Some(false)
+}
+
+/// Run after every edit of a document, with the document as it was before it (`before`). A layer with De-Interlace on
+/// stores its unpainted frames as the interpreted footage, but an edit of the geometry (canvas size, crop, flip, turn,
+/// image size, moving the layer) changes the footage and those frames alike, and De-Interlace does not commute with
+/// it: it counts field lines from the top of the bounds, so a shift by an odd number of rows flips the field kept, and a
+/// turn or a resample mixes them. Each frame that was unpainted before the edit and whose footage the edit changed is
+/// interpreted again from that footage, so it stays unpainted and follows the setting. Painted frames keep their paint.
+pub(crate) fn refresh_interpreted_frames(before: &Document, doc: &mut Document) {
+    let (old_bounds, bounds) = (before.bounds(), doc.bounds());
+    refresh_layers(before, &mut doc.layers, old_bounds, bounds);
+}
+
+fn refresh_layers(before: &Document, layers: &mut [Layer], old_bounds: photocraft_geom::Rect, bounds: photocraft_geom::Rect) {
+    for l in layers.iter_mut() {
+        if l.video.as_ref().is_some_and(|v| v.deinterlace.is_some())
+            && let Some(old) = before.layer(l.id)
+        {
+            refresh_layer(old, l, before.timeline.as_ref(), old_bounds, bounds);
+        }
+        if let Some(ch) = l.children_mut() {
+            refresh_layers(before, ch, old_bounds, bounds);
+        }
+    }
+}
+
+fn refresh_layer(old: &Layer, l: &mut Layer, timeline: Option<&Timeline>, old_bounds: photocraft_geom::Rect, bounds: photocraft_geom::Rect) {
+    let (Some(ov), Some(v)) = (&old.video, &mut l.video) else { return };
+    let (Some(old_footage), Some(footage)) = (&ov.original_frames, &v.original_frames) else { return };
+    // Interpret Footage rewrites the frames itself when the setting changes, and a change in the frame count is not a
+    // geometry edit.
+    if v.deinterlace != ov.deinterlace || v.frames.len() != ov.frames.len() || footage.len() != old_footage.len() {
+        return;
+    }
+    let setting = v.deinterlace;
+    let at = ov.frame_at(timeline).map(|at| at.min(ov.frames.len().saturating_sub(1)));
+    for i in 0..v.frames.len() {
+        let (Some(old_raw), Some(raw)) = (old_footage.get(i), footage.get(i)) else { continue };
+        // Paint never touches the footage, so footage that is as it was needs no other look.
+        if old_raw.same_pixels(raw) {
+            continue;
+        }
+        // The frame at the playhead is shown by the layer's content, which holds paint that is not in the stack yet.
+        let shown = match &old.content {
+            LayerContent::Raster(content) if at == Some(i) && ov.show_altered => Some(content),
+            _ => None,
+        };
+        let Some(old_frame) = shown.or_else(|| ov.frames.get(i)) else { continue };
+        if pixels_differ_interpreted(old_frame, old_raw, setting, old_bounds) || known_unpainted(&v.frames[i], raw, setting, bounds) {
+            continue;
+        }
+        let fresh = interpret_kept(raw, setting, bounds);
+        if v.frames[i].same_pixels(&fresh) {
+            continue;
+        }
+        if at == Some(i)
+            && v.show_altered
+            && let LayerContent::Raster(content) = &mut l.content
+        {
+            *content = fresh.clone();
+        }
+        v.frames[i] = fresh;
+    }
+}
+
 /// The commands that read the frames' pixels to refuse, which a floating piece can change as it drops (Reload Frame
 /// may find a tile it can't read). When one is refused after the drop, `dispatch` puts the piece back.
 pub(crate) const PIXEL_CHECKED_IDS: [&str; 4] =

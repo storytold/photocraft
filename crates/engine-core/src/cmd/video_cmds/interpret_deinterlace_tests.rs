@@ -453,3 +453,40 @@ fn field_and_method_change_nothing_while_de_interlace_is_off() {
         Some(VideoDeinterlace { field: DeinterlaceField::Upper, method: DeinterlaceMethod::Interpolation })
     );
 }
+
+#[test]
+fn geometry_edits_keep_unpainted_frames_following_the_setting_and_painted_ones_painted() {
+    const RESTORE_FRAME: &str = "layer.videoLayers.restoreFrame";
+    const RESTORE_ALL: &str = "layer.videoLayers.restoreAllFrames";
+    let edits = [
+        ("image.canvasSize", json!({"width": 8, "height": 10, "anchor": "center"})),
+        ("image.imageRotation.flipCanvasVertical", json!({})),
+        ("image.imageRotation.90cw", json!({})),
+    ];
+    for (command, params) in edits {
+        let mut s = session();
+        let (_dir, id) = load_two_frame_footage(&mut s, "geometry");
+        s.execute(INTERPRET, json!({"deinterlace": true, "field": "upper", "method": "duplication"})).unwrap();
+        // Frame 0 is painted, frame 1 is not.
+        s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+        paint_pixel(&mut s, [1.0, 0.0, 0.0, 1.0]);
+        s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+
+        s.execute(command, params).unwrap();
+        s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+        s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+        assert!(!s.is_enabled(RESTORE_FRAME), "{command}: the unpainted frame stays unpainted");
+        assert!(s.is_enabled(RESTORE_ALL), "{command}: the painted frame stays painted");
+        assert!(!super::several_frames_painted(&s), "{command}: only one frame is painted");
+
+        // Turning De-Interlace off brings back the footage on the unpainted frame only.
+        s.execute(INTERPRET, json!({"deinterlace": false})).unwrap();
+        let st = s.active().unwrap();
+        let bounds = st.doc.bounds();
+        let video = st.doc.layer(id).unwrap().video.as_ref().unwrap();
+        let originals = video.original_frames.as_ref().unwrap();
+        assert_eq!(video.frames[1].read_region(bounds), originals[1].read_region(bounds), "{command}: frame 1 follows the setting");
+        assert_ne!(video.frames[0].read_region(bounds), originals[0].read_region(bounds), "{command}: frame 0 keeps its paint");
+        assert_eq!(layer_pixels(&s, id), originals[1].read_region(bounds), "{command}: the layer shows the footage");
+    }
+}
