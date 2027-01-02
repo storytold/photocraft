@@ -874,7 +874,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win, cover)
-        || apply_sketch(e, win, ctx)
+        || apply_sketch(e, win, hidden, ctx)
         || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
@@ -1380,7 +1380,7 @@ fn photocopy_tone(p: &Px) -> f32 {
 }
 
 /// Sketch filters (foreground is ink, background is paper).
-fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1595,10 +1595,28 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let shift = 0.05 + (br - 0.6) * if br < 0.6 { 1.4 } else { 1.25 };
             let slope = 0.06 + 0.45 * co / (1.0 - co).max(0.001);
             // Soften the colour transition, but draw fibres from unblurred tones.
-            let peaks: Vec<_> = win.c.iter().map(brightness).collect();
-            line_blur3(&mut win.c, w, h, (1, 0), reach / 2);
-            line_blur3(&mut win.c, w, h, (0, 1), reach / 2);
+            // Fully transparent pixels hold any colour, so they neither darken nor tint a visible
+            // pixel: they count as no tone and weigh nothing in the blur.
+            let is_hidden = |i: usize| hidden.get(i) == Some(&true);
+            let peaks: Vec<_> = win.c.iter().enumerate().map(|(i, p)| if is_hidden(i) { f32::INFINITY } else { brightness(p) }).collect();
+            if hidden.contains(&true) {
+                let mut weighted: Vec<f32> =
+                    win.c.iter().enumerate().flat_map(|(i, p)| if is_hidden(i) { [0.0; 4] } else { [p[0], p[1], p[2], 1.0] }).collect();
+                line_blur(&mut weighted, 4, w, h, (1, 0), reach / 2);
+                line_blur(&mut weighted, 4, w, h, (0, 1), reach / 2);
+                for (p, q) in win.c.iter_mut().zip(weighted.as_chunks::<4>().0) {
+                    if q[3] > 0.0 {
+                        *p = [q[0] / q[3], q[1] / q[3], q[2] / q[3]];
+                    }
+                }
+            } else {
+                line_blur3(&mut win.c, w, h, (1, 0), reach / 2);
+                line_blur3(&mut win.c, w, h, (0, 1), reach / 2);
+            }
             for i in 0..win.c.len() {
+                if is_hidden(i) {
+                    continue;
+                }
                 let (x, y) = win.xy(i);
                 // Vary how far dark pigment spreads on each row and column.
                 // The noise only changes the result near an edge.

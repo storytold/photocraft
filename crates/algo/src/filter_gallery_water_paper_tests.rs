@@ -42,6 +42,26 @@ fn flat_colours_keep_their_ratios_and_blend_only_near_the_edge() {
 }
 
 #[test]
+fn hidden_colour_does_not_darken_or_tint_visible_pixels() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    s.fill_rect(B, &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(0, 0, 64, 128), &[0.0, 0.0, 0.0, 0.0]);
+    let opaque = paper(&s, 50.0, 60.0, 80.0, 128);
+    let mut white = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    white.fill_rect(B, &[1.0, 1.0, 1.0, 1.0]);
+    white.fill_rect(Rect::new(0, 0, 64, 128), &[1.0, 1.0, 1.0, 0.0]);
+    let reference = paper(&white, 50.0, 60.0, 80.0, 128);
+    for (a, b) in opaque.as_chunks::<4>().0.iter().zip(reference.as_chunks::<4>().0) {
+        assert_eq!(a[3], b[3]);
+        if a[3] > 0.0 {
+            assert_eq!(a, b);
+        }
+    }
+    let row = &opaque.as_chunks::<4>().0[..128];
+    assert!(row[64..].iter().all(|p| p[..3].iter().all(|&v| v > 0.99)), "{:?}", &row[64..72]);
+}
+
+#[test]
 fn dark_fibres_run_different_distances_along_both_axes() {
     let mut s = gray();
     s.fill_rect(B, &[1.0]);
