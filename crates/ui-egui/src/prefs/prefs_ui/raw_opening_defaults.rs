@@ -23,17 +23,11 @@ pub(in super::super) type Cameras = BTreeMap<CameraModel, BTreeSet<String>>;
 
 /// Cameras of raws being reviewed or already open as documents. Serial numbers are display-only.
 pub(in super::super) fn cameras(app: &PhotocraftApp) -> Cameras {
-    let shown = app.raw.as_ref().and_then(|raw| raw.raw_open.as_ref()).map(|raw| raw.document);
     let is_raw_name = |name: &str| name.rsplit_once('.').is_some_and(|(_, ext)| photocraft_io::raw::EXTENSIONS.iter().any(|raw| ext.eq_ignore_ascii_case(raw)));
+    let opened = app.session.documents().iter().filter(|state| is_raw_name(state.path.as_deref().unwrap_or(&state.doc.name)));
+    let opened = opened.filter_map(|state| state.doc.metadata.exif.as_deref().map(Vec::as_slice));
     let mut cameras = Cameras::new();
-    for state in app.session.documents() {
-        if Some(state.doc.id) != shown
-            && !app.raw_shelf.iter().any(|held| held.raw.document == state.doc.id)
-            && !is_raw_name(state.path.as_deref().unwrap_or(&state.doc.name))
-        {
-            continue;
-        }
-        let Some(exif) = state.doc.metadata.exif.as_deref() else { continue };
+    for exif in opened.chain(crate::camera_raw_ui::reviewed_exif(app)) {
         let Some(model) = CameraModel::from_exif(exif) else { continue };
         let serials = cameras.entry(model).or_default();
         // EXIF BodySerialNumber and DNG CameraSerialNumber. Neither is persisted in an override.

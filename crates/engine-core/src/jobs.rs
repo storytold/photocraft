@@ -1733,7 +1733,12 @@ impl Session {
                         st.source_read_only = r.source_read_only;
                         st.opening_raw_source = raw_source.map(Arc::new);
                     }
-                    Ok(with_source_file(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts})))
+                    let mut result = json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts});
+                    if raw && confirm_damage && let Some(state) = s.documents().get(index) {
+                        result["docSerial"] = json!(s.document_serial(id));
+                        result["rawRevision"] = json!([state.revision, state.saved_revision]);
+                    }
+                    Ok(with_source_file(result))
                 }
             },
         )

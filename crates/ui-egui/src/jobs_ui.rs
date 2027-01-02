@@ -61,7 +61,7 @@ pub struct OpenTab {
 /// finish in a different order or wait for an Open SVG dialog (#3248, #8910).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OpenOrder {
-    /// The set, from [`begin_batch`] or [`begin_drop_batch`].
+    /// The set, from [`begin_batch`] or [`begin_batch_at`].
     pub batch: u64,
     /// The file's position in the set.
     pub seq: usize,
@@ -102,6 +102,25 @@ impl OpenFocus {
     }
 }
 
+/// A document in a tab: once it is closed, the same id opened again is another.
+type Tab = (DocId, Opening);
+
+/// Where files were dropped on the tab strip: the tabs that stood before and after that place.
+#[derive(Clone, Debug)]
+struct TabGap {
+    before: Vec<Tab>,
+    after: Vec<Tab>,
+}
+
+impl TabGap {
+    /// The place among the tabs `now`: after the nearest tab before it that is still open, else before the nearest one
+    /// after it.
+    fn slot(&self, now: &[Tab]) -> Option<usize> {
+        let place = |tab: &Tab| now.iter().position(|open| open == tab);
+        self.before.iter().rev().find_map(place).map(|at| at + 1).or_else(|| self.after.iter().find_map(place))
+    }
+}
+
 /// A set of files opened together: where its tabs start and which members have opened.
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBatch {
@@ -110,9 +129,8 @@ pub(crate) struct OpenBatch {
     /// started. Used only while no member is open ([`batch_slot`]); later members go next to the
     /// nearest one still open.
     base: usize,
-    /// A set dropped on the tab strip that may wait for an SVG size dialog ([`begin_drop_batch`]): the neighbours the
-    /// set goes between, kept as ids because the tabs around it can close or move meanwhile (#8910).
-    drop: Option<DropAnchor>,
+    /// The tabs a set dropped on the tab strip was dropped between; `base` counts only when all of them are closed.
+    dropped: Option<TabGap>,
     /// Every member whose document is in place. The one with the highest `seq` still open is the one the
     /// set leaves active ([`keep_last_active`]), whichever order the opens finish in (#28779).
     opened: Vec<OpenMember>,
@@ -122,15 +140,6 @@ pub(crate) struct OpenBatch {
     /// Failure messages of members that did not open, in the order they failed: shown as one
     /// grouped alert when the set is done, not one modal per file (#23908).
     failures: Vec<String>,
-}
-
-/// The tabs a set dropped on the tab strip goes between.
-#[derive(Clone, Debug)]
-struct DropAnchor {
-    /// The documents left of the drop when it landed.
-    left: Vec<DocId>,
-    /// The document right of it, if any.
-    right: Option<DocId>,
 }
 
 /// A file whose background open was refused at the job limit, waiting for a slot: started by
@@ -259,6 +268,8 @@ pub struct SaveJob {
 pub struct JobsUi {
     /// Background opens, in tab order.
     pub opens: Vec<OpenTab>,
+    /// A profile prompt discarded the tab after apply but before its UI event.
+    pub(crate) cancelled_prompt_results: std::collections::HashSet<JobId>,
     /// Supplied RAW buffers kept until their background open jobs finish (#12415).
     pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
@@ -592,30 +603,32 @@ pub(crate) fn start_open_as_smart_object(app: &mut PhotocraftApp, path: &str, or
 /// Start a set of files opened together: the `batch` of their [`OpenOrder`]s. Its tabs follow the
 /// documents and opens already there. Call [`end_batch`] once every member has been started.
 pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
-    let base = app.session.documents().len() + app.jobs.opens.len();
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
-    app.jobs.batches.push(OpenBatch { id, base, drop: None, opened: Vec::new(), raw_held: false, failures: Vec::new() });
+    let base = app.session.documents().len() + app.jobs.opens.len() + crate::camera_raw_ui::held_tab_count(app);
+    app.jobs.batches.push(OpenBatch { id, base, dropped: None, opened: Vec::new(), raw_held: false, failures: Vec::new() });
     id
 }
 
-/// Start a set dropped at the tab `slot` that may wait for one or more SVG size dialogs: its tabs go between the
-/// neighbours the drop had, however the tabs around them change meanwhile (#8910). Call [`end_batch`] once every
-/// member has been started.
-pub(crate) fn begin_drop_batch(app: &mut PhotocraftApp, slot: usize) -> u64 {
-    let docs = app.session.documents();
-    let drop = DropAnchor { left: docs.iter().take(slot).map(|d| d.doc.id).collect(), right: docs.get(slot).map(|d| d.doc.id) };
+/// [`begin_batch`] for files dropped on the tab strip at `slot`.
+pub(crate) fn begin_batch_at(app: &mut PhotocraftApp, slot: usize) -> u64 {
     let id = begin_batch(app);
-    if let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == id) {
-        batch.drop = Some(drop);
+    let mut before = tabs_without(app, None);
+    // Past the documents there are only tabs of files still opening, whose documents come later.
+    let dropped = (slot <= before.len()).then(|| {
+        let after = before.split_off(slot);
+        TabGap { before, after }
+    });
+    if let Some(batch) = app.jobs.batches.last_mut() {
+        batch.base = slot;
+        batch.dropped = dropped;
     }
     id
 }
 
-/// Forgets every set except the `keep` ones (a cancelled request ends the sets it started, but not those an Open SVG
-/// dialog still waits on), dropping their failure messages.
-pub(crate) fn keep_batches(app: &mut PhotocraftApp, keep: &[u64]) {
-    app.jobs.batches.retain(|b| keep.contains(&b.id));
+/// The tabs, in order, without the one of `document`.
+fn tabs_without(app: &PhotocraftApp, document: Option<DocId>) -> Vec<Tab> {
+    app.session.documents().iter().filter(|st| Some(st.doc.id) != document).map(|st| (st.doc.id, st.opening)).collect()
 }
 
 /// Record one member's failure message on its set, for the grouped alert at [`end_batch`].
@@ -646,10 +659,10 @@ fn waiting_batches(app: &PhotocraftApp) -> Vec<u64> {
     held.chain(queued).chain(opening).chain(crate::svg_open_ui::waiting_batches(app)).collect()
 }
 
-/// Whether a member of `batch` is a raw the open-time Camera Raw dialog still has: on its filmstrip, shown, or
-/// being developed by its Open.
+/// Whether a member of `batch` is a raw the open-time Camera Raw dialog still has: on its filmstrip, where it is no
+/// document yet, shown, or being developed by its Open.
 fn batch_in_camera_raw(app: &PhotocraftApp, batch: &OpenBatch) -> bool {
-    batch.opened.iter().any(|m| crate::camera_raw_ui::holds_open_raw(app, m.document))
+    crate::camera_raw_ui::holds_set(app, batch.id) || batch.opened.iter().any(|m| crate::camera_raw_ui::holds_open_raw(app, m.document))
 }
 
 /// Every member of the set has been started: forget it unless some are still opening, waiting on
@@ -668,6 +681,20 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
     for batch in done {
         app.show_open_failure_alerts(batch.failures);
     }
+}
+
+/// Retain sets still waiting for an SVG size dialog as well as sets held by RAW Develop.
+pub(crate) fn keep_batches(app: &mut PhotocraftApp, keep: &[u64]) {
+    let mut batches = std::mem::take(&mut app.jobs.batches);
+    batches.retain_mut(|batch| {
+        if keep.contains(&batch.id) {
+            return true;
+        }
+        batch.failures.clear();
+        batch.raw_held |= batch_in_camera_raw(app, batch);
+        batch.raw_held
+    });
+    app.jobs.batches = batches;
 }
 
 /// Camera Raw's open-time dialog is done with the raws of a set (opened, developed or cancelled): the set's last
@@ -755,12 +782,11 @@ pub(crate) fn note_open_focus(app: &mut PhotocraftApp) {
 /// whichever tabs were closed meanwhile; the set's first tab position when no member is open. The session's
 /// opening order gets the set's order too: Ctrl+Tab and the Window menu's numbers follow it (#27775).
 fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Option<usize> {
+    let tabs = tabs_without(app, Some(document));
     let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
     // The tabs as they are now, without the arriving document: closing or moving a tab since the set started has
     // moved the members with it, so the slot is read next to the nearest member still open, after one before it,
-    // else before one after it. The set's first tab position holds only while no member is open.
-    let tabs: Vec<(DocId, Opening)> = app.session.documents().iter().filter(|st| st.doc.id != document).map(|st| (st.doc.id, st.opening)).collect();
-    let at = |document: DocId| tabs.iter().position(|(id, _)| *id == document);
+    // else before one after it. The set's own place holds only while no member is open.
     let tab = |m: &OpenMember| tabs.iter().position(|(id, opening)| *id == m.document && Some(*opening) == m.opening);
     let alive = || batch.opened.iter().filter_map(|m| Some((m.seq, tab(m)?)));
     let slot = alive()
@@ -768,13 +794,8 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
         .max_by_key(|(seq, _)| *seq)
         .map(|(_, at)| at + 1)
         .or_else(|| alive().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at))
-        .unwrap_or_else(|| match &batch.drop {
-            // A set dropped on the tabs starts after the nearest neighbour left of the drop that is still open.
-            Some(drop) => drop.left.iter().rev().find_map(|id| at(*id)).map_or(0, |i| i + 1),
-            None => batch.base.min(tabs.len()),
-        });
-    // And never after the neighbour right of the drop.
-    let slot = batch.drop.as_ref().and_then(|drop| drop.right.and_then(at)).map_or(slot, |right| slot.min(right));
+        .or_else(|| batch.dropped.as_ref()?.slot(&tabs))
+        .unwrap_or_else(|| batch.base.min(tabs.len()));
     // Next to the nearest member still open: after one before it, else before one after it.
     let openings: std::collections::HashMap<DocId, Opening> = app.session.documents().iter().map(|st| (st.doc.id, st.opening)).collect();
     let places: std::collections::HashMap<Opening, usize> =
@@ -790,7 +811,8 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
 }
 
 /// A set's member `previous` was replaced by `document` (a re-developed raw): the members still
-/// opening find their place next to the new one, and it still counts for the set's active document.
+/// opening find their place next to the new one, and it still counts for the set's active document. So do files dropped
+/// beside it.
 pub(crate) fn replaced_in_batch(app: &mut PhotocraftApp, previous: DocId, document: DocId) {
     let opening = app.session.tracked(document).map(|st| st.opening);
     for member in app.jobs.batches.iter_mut().flat_map(|b| &mut b.opened) {
@@ -799,13 +821,19 @@ pub(crate) fn replaced_in_batch(app: &mut PhotocraftApp, previous: DocId, docume
             member.opening = opening;
         }
     }
+    let Some(opening) = opening else { return };
+    for tab in app.jobs.batches.iter_mut().filter_map(|b| b.dropped.as_mut()).flat_map(|d| d.before.iter_mut().chain(&mut d.after)) {
+        if tab.0 == previous {
+            *tab = (document, opening);
+        }
+    }
 }
 
-/// Where a finished open puts the tab of its `document`: an explicit slot (a file dropped on the tabs) wins;
-/// otherwise its place in a set opened together, if that set is still tracked.
+/// Where a finished open puts the tab of its `document`: its place in a set opened or dropped together, if that set is
+/// still tracked, else `slot`.
 pub(crate) fn tab_slot(app: &mut PhotocraftApp, document: DocId, slot: Option<usize>, order: Option<OpenOrder>) -> Option<usize> {
     let in_set = order.and_then(|o| batch_slot(app, document, o));
-    slot.or(in_set)
+    in_set.or(slot)
 }
 
 /// A background open's result (`{document, warnings, color}`) for `tab`, already taken out of
@@ -1331,9 +1359,67 @@ fn job_warnings(app: &mut PhotocraftApp, command: &str, result: &Value) {
     }
 }
 
+/// The discarded open owns only its handles and its unchanged raw admission.
+/// A document opened again with the same id has a different serial.
+fn discard_prompt_result(app: &mut PhotocraftApp, result: &Value) {
+    if let Some(handle) = result.get("sourceFile").and_then(Value::as_u64) {
+        let _ = app.session.take_source_file(handle);
+    }
+    if let Some(id) = result.get("pendingPreflight").and_then(Value::as_u64) {
+        let _ = app.session.cancel_pending_preflight(id);
+        return;
+    }
+    if let Some(handle) = result.get("held").and_then(Value::as_u64) {
+        if let Some((doc, _)) = app.session.take_held_open(handle)
+            && result.get("smartObject").and_then(Value::as_bool) == Some(true)
+        {
+            let _ = app.session.take_smart_origins(doc.id);
+        }
+        return;
+    }
+    let Some(id) = result.get("docId").and_then(Value::as_u64).map(DocId) else { return };
+    let Some(serial) = result.get("docSerial").and_then(Value::as_u64) else { return };
+    if app.session.document_serial(id) == Some(serial)
+        && let Some(revision) = result.get("rawRevision")
+        && let Some(index) = app.session.documents().iter().position(|st| st.doc.id == id && *revision == json!([st.revision, st.saved_revision]))
+    {
+        app.session.close(index);
+        app.sync_views();
+    }
+}
+
+/// Only the admitted opening may consume a delayed raw result. Other job types do not carry a serial.
+fn stale_open(app: &PhotocraftApp, value: &Value) -> bool {
+    let Some(serial) = value.get("docSerial") else { return false };
+    let current = value.get("docId").and_then(Value::as_u64).and_then(|id| app.session.document_serial(DocId(id)));
+    current.is_none() || serial.as_u64() != current
+}
+
+/// Resolve cancelled or retired Open targets before any job waiter sees the outcome.
+fn reconcile_open_result(app: &mut PhotocraftApp, e: &mut JobEvent) {
+    // A cancelled tab must not report success to a waiter, including Open as Smart Object.
+    if app.jobs.cancelled_prompt_results.remove(&e.id)
+        && let JobOutcome::Done(value) = &e.outcome
+    {
+        discard_prompt_result(app, value);
+        e.outcome = JobOutcome::Cancelled;
+        e.error = None;
+    } else if app.jobs.opens.iter().any(|tab| tab.job == e.id)
+        && let JobOutcome::Done(value) = &e.outcome
+        && stale_open(app, value)
+    {
+        if let Some(handle) = value.get("sourceFile").and_then(Value::as_u64) {
+            let _ = app.session.take_source_file(handle);
+        }
+        e.outcome = JobOutcome::Failed("the open job's document was closed".into());
+        e.error = None;
+    }
+}
+
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
-fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
+fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, mut e: JobEvent) {
+    reconcile_open_result(app, &mut e);
     crate::adjust_preview::job_ended(app, e.id);
     let cancelled_batch = stopped_with_report(&e);
     end_batch_folder_job(app, ctx, &e);
@@ -1636,6 +1722,9 @@ fn finish_open_bytes(
     // poll_jobs applies all ready jobs before the shell handles their events. An earlier
     // handler may have moved or closed tabs, so the apply-time index is no longer authority.
     let document = v.get("docId").and_then(Value::as_u64).map(DocId).ok_or("the open job returned no document identity")?;
+    if stale_open(app, v) {
+        return Err("the open job's document was closed".into());
+    }
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the open job's document is missing")?;
     // An earlier file is waiting on its prompt: this document waits after it, in order.
     if crate::open_prompt::waiting(app) {
@@ -1650,18 +1739,21 @@ fn finish_open_bytes(
         crate::open_prompt::arrive(app, waiting);
         return Ok(());
     }
-    if let Some(slot) = tab_slot(app, document, slot, order) {
+    // A raw RAW Develop shows first is in no tab until the dialog opens it.
+    if !crate::camera_raw_ui::wants_open_dialog(app, &warnings)
+        && let Some(slot) = tab_slot(app, document, slot, order)
+    {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
     after_open(app, document, name, path, &warnings, bytes.as_ref(), file)?;
+    crate::camera_raw_ui::keep_place(app, document, slot, order);
     keep_last_active(app, order);
     Ok(())
 }
 
 /// What every open does for its admitted document: remember where it came from, say
-/// so, show the import warnings (a raw opens in Camera Raw first, developed from `path` or
-/// `bytes`) and fire the "Open Document" script events. `file` is the file at `path` as the import read it, when it
-/// did (`None`: it read bytes, or the file changed while it was read).
+/// so, show the import warnings and fire the "Open Document" script events. A raw goes to Camera Raw
+/// first, developed from `path` or `bytes`: it is a document, with all of this, once Open opens it there.
 pub(crate) fn after_open(
     app: &mut PhotocraftApp,
     document: DocId,
@@ -1672,7 +1764,43 @@ pub(crate) fn after_open(
     file: Option<photocraft_io::FileIdentity>,
 ) -> Result<(), String> {
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the opened document is missing")?;
+    let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
+    let bytes = native_raw.as_ref().or(bytes);
+    if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
+        crate::camera_raw_ui::queue_open_dialog_with_file(app, document, name, path, bytes, file, warnings)?;
+        let opened = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
+        app.ui.status_error = false;
+        // The dialog says how the raw was developed.
+        notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
+        app.ui.status = opened;
+        return Ok(());
+    }
     app.session.set_active(index);
+    opened_document(app, document, name, path, true);
+    app.sync_views();
+    // Fonts the document's type uses that aren't installed join the import warnings (#4559).
+    let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
+    let warnings = warnings.as_slice();
+    let opened = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
+    app.ui.status = opened.clone();
+    app.ui.status_error = false;
+    notices::io_warnings(app, &opened, warnings);
+    // A raw that opened without the dialog is developed by its sidecar / Camera Raw Defaults.
+    if let Some(index) = app.session.active_index() {
+        crate::camera_raw_ui::opened_without_dialog(app, index, name, path, bytes, warnings);
+    }
+    // Script events bound to "Open Document".
+    note_open_focus(app);
+    if let Some(document) = app.session.active().map(|st| st.doc.id) {
+        crate::camera_raw_ui::document_ready(app, document);
+    }
+    app.sync_views();
+    Ok(())
+}
+
+/// Remembers where the active document `document`, opened just now as `name`, came from; `listed` puts it in Open
+/// Recent.
+pub(crate) fn opened_document(app: &mut PhotocraftApp, document: DocId, name: &str, path: Option<&str>, listed: bool) {
     // A browser or host-opened byte document has no filesystem path, but its admitted source
     // filename still guides Save/Save As. Keep this transient and out of document/history data.
     let source_filename = std::path::Path::new(name)
@@ -1687,36 +1815,11 @@ pub(crate) fn after_open(
     {
         st.source_filename = Some(source_filename);
     }
-    if let Some(p) = path {
-        app.opened_from(p);
+    match path {
+        Some(p) if listed => app.opened_from(p),
+        Some(p) => app.opened_from_listed(p, None),
+        None => {}
     }
-    app.sync_views();
-    let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
-    let bytes = native_raw.as_ref().or(bytes);
-    // Fonts the document's type uses that aren't installed join the import warnings (#4559).
-    let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
-    let warnings = warnings.as_slice();
-    let opened = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
-    app.ui.status = opened.clone();
-    app.ui.status_error = false;
-    // A raw opens in Camera Raw first; the dialog says how it was developed.
-    if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
-        crate::camera_raw_ui::queue_open_dialog_with_file(app, document, name, path, bytes, file, warnings)?;
-        notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
-    } else {
-        notices::io_warnings(app, &opened, warnings);
-        // A raw that opened without the dialog is developed by its sidecar / Camera Raw Defaults.
-        if let Some(index) = app.session.active_index() {
-            crate::camera_raw_ui::opened_without_dialog(app, index, name, path, bytes, warnings);
-        }
-    }
-    // Script events bound to "Open Document".
-    note_open_focus(app);
-    if let Some(document) = app.session.active().map(|st| st.doc.id) {
-        crate::camera_raw_ui::document_ready(app, document);
-    }
-    app.sync_views();
-    Ok(())
 }
 
 // ------------------------------------------------------------------------------------- drawing

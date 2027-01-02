@@ -341,27 +341,28 @@ fn open_session(
     if hosted_mut(app).is_some() && !showing_another {
         return Err(tl!("RAW Develop is already open").to_string());
     }
-    let st = app.session.active().ok_or("no document")?;
-    let document = st.doc.id;
-    let canvas = st.doc.bounds();
-    let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
+    // A raw being opened is not the active document: the dialog holds it.
+    let doc: &photocraft_doc::Document = match &raw {
+        Some(start) => super::open::raw_document(app, &start.raw).ok_or("the raw document was closed")?,
+        None => &app.session.active().ok_or("no document")?.doc,
+    };
+    let document = doc.id;
+    let canvas = doc.bounds();
+    let name = doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     // The engine derives the same value for the command (`lens_cmds::camera_raw_cmd`).
-    let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(&st.doc);
+    let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(doc);
     // Use the engine's filter area so spatial stages (vignette, grain, local contrast, and future
     // masks/spots/geometry) match what OK commits (#28758).
     let area = match (&coverage, &target) {
-        (Coverage::Selection, Target::NewFilter(destination)) => photocraft_engine::lens_cmds::camera_raw_filter_area(&st.doc, layer, &surf, destination),
+        (Coverage::Selection, Target::NewFilter(destination)) => photocraft_engine::lens_cmds::camera_raw_filter_area(doc, layer, &surf, destination),
         _ => canvas.union(&surf.content_bounds()),
     };
     let (area, w, h) = bounded_area(area)?;
     let (proxy, pw, ph, k) = box_proxy(&surf, area, w, h);
     let detail_coverage = match coverage {
-        Coverage::Selection => st
-            .doc
-            .selection
-            .clone()
-            .map(crate::dialogs::camera_raw_detail_ui::Coverage::Selection)
-            .unwrap_or(crate::dialogs::camera_raw_detail_ui::Coverage::None),
+        Coverage::Selection => {
+            doc.selection.clone().map(crate::dialogs::camera_raw_detail_ui::Coverage::Selection).unwrap_or(crate::dialogs::camera_raw_detail_ui::Coverage::None)
+        }
         Coverage::Mask(mask) => crate::dialogs::camera_raw_detail_ui::Coverage::Mask(mask),
         Coverage::None => crate::dialogs::camera_raw_detail_ui::Coverage::None,
     };
@@ -369,8 +370,8 @@ fn open_session(
         crate::dialogs::camera_raw_detail_ui::Coverage::None => None,
         cov => Some(box_coverage(cov, area, k)),
     };
-    let source = photocraft_engine::color_cmds::composite_profile(&st.doc);
-    let display = app.session.color().canvas_display(&st.doc).map_err(|e| e.to_string())?;
+    let source = photocraft_engine::color_cmds::composite_profile(doc);
+    let display = app.session.color().canvas_display(doc).map_err(|e| e.to_string())?;
     let lab_transform = craft::cms::cached(&source, craft::cms::Builtin::LabD50.profile(), Default::default()).map_err(|e| e.to_string())?;
     let scope_transform = craft::cms::cached(&source, craft::cms::Builtin::Srgb.profile(), Default::default()).map_err(|e| e.to_string())?;
     let float = surf.format().sample == photocraft_color::SampleType::F32;
@@ -433,6 +434,11 @@ fn open_session(
         Target::OpenRaw => RawTarget::OpenRaw,
     };
     let dyn_source: Arc<dyn RawDevelopSource> = source.clone();
+    // A raw shown in place of another keeps the tiles the dialog opened with.
+    let tiles = match &app.raw {
+        Some(open) if showing_another => open.tiles,
+        _ => app.raw_shelf.len(),
+    };
     if showing_another {
         let (_, current) = film.unwrap_or_default();
         if let Some(hosted) = hosted_mut(app) {
@@ -461,6 +467,7 @@ fn open_session(
         layer,
         target,
         raw_open,
+        tiles,
         original,
         source,
         #[cfg(test)]

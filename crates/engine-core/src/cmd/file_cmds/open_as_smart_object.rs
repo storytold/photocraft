@@ -228,7 +228,12 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
     let id = s.documents().get(index).map(|st| st.doc.id.0);
     // Admission numbers the document again, so the reply reads the name it was admitted under.
     let name = s.documents().get(index).map_or(name, |st| st.doc.name.clone());
-    Ok(json!({"document": index, "docId": id, "name": name, "layer": layer_id.0, "warnings": warnings, "color": color, "smartObject": true}))
+    let mut result = json!({"document": index, "docId": id, "name": name, "layer": layer_id.0, "warnings": warnings, "color": color, "smartObject": true});
+    if raw && let Some(state) = s.documents().get(index) {
+        result["docSerial"] = json!(s.document_serial(state.doc.id));
+        result["rawRevision"] = json!([state.revision, state.saved_revision]);
+    }
+    Ok(result)
 }
 
 /// The name of a new document made from the file `base`: numbered after the highest untitled one
@@ -239,24 +244,33 @@ fn numbered_name(s: &Session, base: &str, also_taken: impl Fn(&str) -> bool) -> 
     name_after_highest(base, untitled, |n| s.documents().iter().any(|d| d.doc.name == n) || also_taken(n))
 }
 
+/// Numbers a document Open as Smart Object built, as it is admitted. The number was free when the file was read, but
+/// documents held for their prompts, or for RAW Develop, did not count then, and one of them may have been cancelled
+/// since.
+pub fn number_smart_object(s: &Session, doc: &mut Document) {
+    if let Some(base) = doc.layers.first().map(|l| l.name.clone()) {
+        doc.name = numbered_name(s, &base, |_| false);
+    }
+}
+
+/// Names the opening snapshot and the first history state of a document Open as Smart Object built, as it is admitted.
+pub fn name_smart_object_opening(st: &mut crate::DocState) {
+    let layer_name = st.doc.layers.first().map(|l| l.name.clone());
+    if let (Some(first), Some(name)) = (st.snapshots_mut().iter_mut().find(|snap| snap.id == 0), layer_name) {
+        first.name = name;
+    }
+    st.history.set_current_label(LABEL);
+}
+
 /// Admits a document built by Open as Smart Object (one smart object layer) as an untitled
 /// document: the opening snapshot already shows the placed layer, is named after it, and the
 /// history is the single state "Open As Smart Object", as File › Open's is one state.
 pub fn admit_as_smart_object(s: &mut Session, mut doc: Document) -> usize {
-    let layer_name = doc.layers.first().map(|l| l.name.clone());
-    // The number was free when the file was read, but documents held for their prompts did not count
-    // then, and one of them may have been cancelled since: number it again now, as each document is
-    // admitted.
-    if let Some(base) = &layer_name {
-        doc.name = numbered_name(s, base, |_| false);
-    }
+    number_smart_object(s, &mut doc);
     // Untitled: no path, so Save asks where to save.
     let index = s.add_document(doc, None);
     if let Some(st) = s.active_mut() {
-        if let (Some(first), Some(name)) = (st.snapshots_mut().iter_mut().find(|snap| snap.id == 0), layer_name) {
-            first.name = name;
-        }
-        st.history.set_current_label(LABEL);
+        name_smart_object_opening(st);
         // No file holds this document yet; closing it must ask before discarding it.
         st.saved_revision = 0;
     }

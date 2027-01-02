@@ -109,7 +109,7 @@ fn an_open_where_every_selected_raw_fails_keeps_the_others_in_place() {
     assert!(refused.is_err(), "both selected raws fail: {refused:?}");
     let left: Vec<_> = app.raw_shelf.iter().map(|held| held.raw.document).collect();
     assert_eq!(left, ids, "every raw stays at its place, the one not selected too");
-    assert_eq!(app.session.documents().len(), 3, "nothing is closed");
+    assert!(app.session.documents().is_empty(), "no failed raw stays behind as a document");
     assert!(app.raw.is_some(), "the dialog stays open");
 }
 
@@ -121,6 +121,108 @@ fn open_replies_with_the_tab_the_raw_has_after_the_others_close() {
     let third = app.raw_shelf[2].raw.document;
     let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).expect("RAW Develop answers").expect("Open");
     let index = reply.pointer("/result/document").or_else(|| reply.get("document")).and_then(Value::as_u64).expect("a document index");
-    assert_eq!(app.session.documents().len(), 1, "the two raws not selected closed");
+    assert_eq!(app.session.documents().len(), 1, "only the raw selected is a document");
     assert_eq!(app.session.documents().get(index as usize).map(|st| st.doc.id), Some(third), "{reply}");
+}
+
+/// Open gives the raws their tabs in the order of the filmstrip, whichever of them is shown.
+#[test]
+fn open_adds_the_raws_in_the_order_of_the_filmstrip() {
+    let (mut app, ctx) = three_raws();
+    ui(&mut app, &ctx, json!({"set": {"show": 2}}));
+    ui(&mut app, &ctx, json!({"set": {"selectAll": true}, "commit": true}));
+    let names: Vec<&str> = app.session.documents().iter().map(|st| st.doc.name.as_str()).collect();
+    assert_eq!(names, ["one.dng", "two.dng", "three.dng"]);
+}
+
+/// A raw that opened after the dialog has no tile in it. Done, Open and Cancel leave it alone, and it gets the next
+/// dialog.
+#[test]
+fn a_raw_the_dialog_does_not_show_waits_for_the_next_one() {
+    for action in ["done", "commit", "cancel"] {
+        let (mut app, dng) = super::tests::raw_app();
+        let ctx = app.ctx().clone();
+        app.open_bytes("one.dng", &dng).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        app.open_bytes("late.dng", &dng).unwrap();
+        let late = app.raw_shelf[1].raw.document;
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {(action): true}})).unwrap().unwrap();
+        // Done is answered, and the next dialog opened, on the frames after.
+        for _ in 0..4 {
+            crate::canvas::testing::frame(&mut app);
+        }
+        assert_eq!(app.raw_shelf.iter().map(|h| h.raw.document).collect::<Vec<_>>(), [late], "{action}");
+        assert!(super::open::raw_document(&app, &app.raw_shelf[0].raw).is_some(), "{action}: its document is still held");
+        let shown = app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).map(|raw| raw.document);
+        assert_eq!(shown, Some(late), "{action}: the next dialog shows it");
+    }
+}
+
+#[test]
+fn an_edited_unselected_raw_returns_after_a_successful_subset_open() {
+    for (field, change) in [
+        ("settings", json!({"contrast": 24.0})),
+        ("method", json!({"demosaic":"bilinear"})),
+        ("rating", json!({"rating": 3})),
+        ("label", json!({"label":"approved"})),
+        ("deletion", json!({"markedForDeletion":true})),
+    ] {
+        let (mut app, ctx) = three_raws();
+        let first = app.raw_shelf[0].raw.document;
+        let third = app.raw_shelf[2].raw.document;
+        ui(&mut app, &ctx, json!({"set": change}));
+        ui(&mut app, &ctx, json!({"set":{"show":2}}));
+        assert!(app.has_unsaved_work(), "{field}");
+        ui(&mut app, &ctx, json!({"commit":true}));
+        assert_eq!(app.session.documents().len(), 1, "{field}");
+        assert_eq!(app.session.documents()[0].doc.id, third);
+        assert_eq!(app.raw_shelf.len(), 1, "{field}: only the edited companion returns");
+        assert_eq!(app.raw_shelf[0].raw.document, first);
+        assert_eq!(app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).unwrap().document, first);
+        assert!(app.has_unsaved_work(), "{field}");
+        let held = &app.raw_shelf[0].raw;
+        match field {
+            "settings" => assert_eq!(super::settings(&app).unwrap().contrast, 24.0),
+            "method" => assert_ne!(held.demosaic, held.developed_with),
+            "rating" => assert_eq!(held.marks.rating, 3),
+            "label" => assert!(held.marks.label.is_some()),
+            _ => assert!(held.trash),
+        }
+        ui(&mut app, &ctx, json!({"cancel":true}));
+        assert!(app.raw_shelf.is_empty() && app.raw.is_none());
+        assert_eq!(app.session.documents().len(), 1);
+        assert_eq!(app.session.documents()[0].doc.id, third);
+    }
+}
+
+#[test]
+fn an_oversized_edited_companion_does_not_fall_back_to_defaults() {
+    let (mut app, ctx) = three_raws();
+    let ids: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
+    let set_width = |app: &mut PhotocraftApp, width| {
+        std::sync::Arc::make_mut(app.raw_shelf[1].raw.developed.as_mut().unwrap()).size.width = width;
+    };
+    let width = app.raw_shelf[1].raw.developed.as_ref().unwrap().size.width;
+    set_width(&mut app, 2_000_000);
+    ui(&mut app, &ctx, json!({"set":{"select":[1]}}));
+    ui(&mut app, &ctx, json!({"set":{"contrast":24}}));
+    assert_eq!(kept(&app, 1).unwrap().contrast, 24.0);
+    ui(&mut app, &ctx, json!({"set":{"select":[]}}));
+    let request = json!({"ui":{"commit":true}});
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &request).unwrap();
+    for _ in 0..3 {
+        super::take(&mut app, &ctx);
+    }
+    assert!(reply.unwrap_err().contains("too large"));
+    assert!(app.session.documents().is_empty());
+    assert_eq!(app.raw_shelf.iter().map(|h| h.raw.document).collect::<Vec<_>>(), ids);
+    assert!(app.raw.is_some() && app.has_unsaved_work());
+    assert_eq!(kept(&app, 1).unwrap().contrast, 24.0);
+    // Remove the synthetic preview fault. One Open admits the shown raw and the companion returns, still edited.
+    set_width(&mut app, width);
+    ui(&mut app, &ctx, json!({"commit":true}));
+    assert_eq!(app.session.documents().len(), 1);
+    assert_eq!(app.raw_shelf.len(), 1);
+    assert_eq!(app.raw_shelf[0].raw.document, ids[1]);
+    assert_eq!(super::settings(&app).unwrap().contrast, 24.0);
 }

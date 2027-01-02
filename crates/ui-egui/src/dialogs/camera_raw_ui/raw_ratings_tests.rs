@@ -48,14 +48,29 @@ fn done_moves_a_raw_marked_for_deletion_to_the_trash_and_keeps_no_sidecar_for_it
     let ctx = app.ctx().clone();
     let moved = recording_trash(&mut app);
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
-    let docs = app.session.documents().len();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20, "markedForDeletion": true}}})).unwrap().unwrap();
     let r = done(&mut app, &ctx).unwrap();
     assert_eq!(r["trashed"], json!(["IMG_0100.cr2"]), "{r}");
     assert_eq!(moved.lock().unwrap().clone(), vec![raw_path.clone()], "the raw file goes to the trash");
     assert!(written.lock().unwrap().is_empty(), "no sidecar for a file that goes to the trash");
-    assert!(app.raw.is_none() && app.session.documents().len() < docs, "Done closes it");
+    assert!(app.raw.is_none() && app.raw_shelf.is_empty() && app.session.documents().is_empty(), "Done lets go of it");
     assert!(app.ui.status.contains("trash"), "the status says where it went: {}", app.ui.status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_marked_raw_that_can_neither_be_moved_nor_saved_comes_back() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("no-trash-no-sidecar", None);
+    let ctx = app.ctx().clone();
+    app.services.trash = Some(Box::new(|_: &str| Err("the volume has no trash".to_string())));
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("the disk is full".to_string())));
+    app.open_file(&raw_path, &dng).unwrap();
+    super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true, "contrast": 20}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    assert_eq!(app.raw_shelf.len(), 1, "the raw stays in the filmstrip");
+    super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert_eq!(shown(&app).contrast, 20.0, "with its edits");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -151,8 +166,10 @@ fn open_without_changes_keeps_a_sidecar_saved_before_a_queued_raw_is_shown() {
     let ctx = app.ctx().clone();
     app.open_bytes("IMG_0100.cr2", &dng).unwrap();
     let raw = take_queued(&mut app).unwrap();
+    let index = app.session.add_document((**raw.developed.as_ref().unwrap()).clone(), None);
+    let document = app.session.documents()[index].doc.id;
     // Queued with the sidecar's rating 2: its filmstrip tile shows that.
-    super::super::open::queue_open_dialog(&mut app, raw.document, &raw.name, Some(&raw_path), raw.bytes.as_ref(), &[]).unwrap();
+    super::super::open::queue_open_dialog(&mut app, document, &raw.name, Some(&raw_path), raw.bytes.as_ref(), &[]).unwrap();
     // Another PhotoCraft saves rating 4 before the raw is shown.
     std::fs::write(sidecar_path(&raw_path), own_sidecar(10.0, 4, None)).unwrap();
     super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();

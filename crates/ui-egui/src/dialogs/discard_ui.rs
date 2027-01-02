@@ -258,6 +258,11 @@ fn intercept_from(app: &mut PhotocraftApp, id: &str, params: &Value, origin: Clo
     if closes_the_active_view(id, params) && app.discard.is_none() && crate::canvas::document_windows::close_active_view(app) {
         return true;
     }
+    // Raws being opened in RAW Develop are unchanged documents, whatever was set there: only Done, Open or Cancel in its
+    // window settles that. Without a window to draw in, quitting goes on as for documents below.
+    if id == EXIT && !app.window_lost && crate::camera_raw_ui::holds_quit(app) {
+        return true;
+    }
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {
         // Closing a tab cancels its jobs. Even a clean document can have a save in progress.
@@ -332,7 +337,8 @@ fn ask(app: &mut PhotocraftApp, mut prompt: Prompt) {
 /// Each document is checked at its own turn, as an earlier close's script may have edited it since: one with unsaved
 /// work then stays open and is asked about before the final close (see [`advance`]). A document that is the parent, or
 /// further up the chain of contents tabs, of a Smart Object contents tab still to be asked about stays open too, as
-/// closing it would end that tab's link to it; it closes in a later pass, or with the final close.
+/// closing it would end that tab's link to it; it closes in a later pass, or with the final close. So does a raw still
+/// being developed: closing it would stop that, and lose the settings it was opened with.
 fn close_passed(app: &mut PhotocraftApp) {
     let Some(p) = app.discard.as_ref().filter(|p| !matches!(reach(&p.id), Some(Reach::Target))) else { return };
     let Some(&next) = p.docs.first() else { return };
@@ -341,7 +347,7 @@ fn close_passed(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     for doc in passed {
         let Some(p) = app.discard.as_ref() else { return };
-        if is_unsaved(app, doc) || p.held.contains(&doc) || has_contents_tab_to_ask(app, &p.docs, doc) {
+        if is_unsaved(app, doc) || p.held.contains(&doc) || has_contents_tab_to_ask(app, &p.docs, doc) || crate::camera_raw_ui::is_developing(app, doc) {
             continue;
         }
         if crate::jobs_ui::close_when_saved(app, doc, origin) {
@@ -446,10 +452,13 @@ fn show_tab(app: &mut PhotocraftApp, doc: Option<DocId>) {
 }
 
 impl PhotocraftApp {
-    /// Whether closing now would lose work: a document has unsaved changes and closing wasn't
-    /// confirmed. The web build has the browser ask before leaving the page while this holds (#1380).
+    /// Whether closing now would lose work: a document, or a raw being opened in RAW Develop, has unsaved changes and
+    /// closing wasn't confirmed. The web build has the browser ask before leaving the page while this holds (#1380).
     pub fn has_unsaved_work(&self) -> bool {
-        !self.allow_close && (self.session.documents().iter().any(|d| d.is_dirty()) || crate::transform_tool::unsaved_transform(self).is_some())
+        !self.allow_close
+            && (self.session.documents().iter().any(|d| d.is_dirty())
+                || crate::transform_tool::unsaved_transform(self).is_some()
+                || crate::camera_raw_ui::has_unsaved_changes(self))
     }
 }
 
@@ -471,6 +480,15 @@ pub fn close_decision(app: &mut PhotocraftApp) -> CloseDecision {
         return CloseDecision::Hold;
     }
     CloseDecision::Close
+}
+
+/// Takes back a quit that was let through and has not happened yet, when a raw is back in RAW Develop since with changes
+/// that quitting would lose.
+pub(crate) fn ask_again_to_quit(app: &mut PhotocraftApp) {
+    if !app.window_lost && crate::camera_raw_ui::has_unsaved_changes(app) {
+        app.allow_close = false;
+        app.jobs.close_after_saves = false;
+    }
 }
 
 /// Moves on to the next document, or runs the parked action once none are left.
@@ -524,6 +542,10 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let Some(Prompt { id, mut params, target, origin, .. }) = app.discard.take() else { return };
     if id == EXIT {
+        // A raw whose Open failed while the question was up is back in RAW Develop.
+        if !app.window_lost && crate::camera_raw_ui::holds_quit(app) {
+            return;
+        }
         app.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         return;

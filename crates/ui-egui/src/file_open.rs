@@ -610,6 +610,9 @@ impl PhotocraftApp {
         } else if let Some(o) = self.jobs.opens.iter().find(|o| o.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // A template still loading opens as another Untitled, as it does once loaded.
             self.jobs.focus = Some(o.job);
+        } else if crate::camera_raw_ui::holds_file(self, &same) {
+            // RAW Develop has it in its filmstrip, or shows it with the next frame.
+            return true;
         } else if self.held_memory_prompts.iter().any(|m| m.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // The file's high-memory prompt is already waiting: show it, don't queue a second
             // prompt and a second open for the same file. A template still opens again as
@@ -802,20 +805,17 @@ impl PhotocraftApp {
                 crate::transform_tool::commit(self);
             }
         }
-        // Away from the tab strip the files are a set opened together, like File › Open's: a
-        // file that opens sooner than one before it still gets its tab after it. On the strip
-        // each file carries its own slot instead.
-        // A waiting SVG has no tab yet, so a set dropped on the tab strip with one in it places each member as
-        // it opens, by its order in the set and the tabs still open then (#8910).
+        // The files are a set opened together, like File › Open's: a file that opens sooner than one before it still
+        // gets its tab after it. On the tab strip the set goes where it was dropped.
         let batch = match slot {
-            None => Some(crate::jobs_ui::begin_batch(self)),
-            Some(at)
-                if files.iter().any(|(_, f)| f.path.as_deref().filter(|p| p.is_absolute()).and_then(|p| p.to_str()).is_some_and(crate::svg_open_ui::asks)) =>
-            {
-                slot = None;
-                Some(crate::jobs_ui::begin_drop_batch(self, at))
+            Some(at) => {
+                // Defer placement to the batch while an SVG waits for its measurement or size dialog.
+                if files.iter().any(|(_, f)| f.path.as_deref().filter(|p| p.is_absolute()).and_then(|p| p.to_str()).is_some_and(crate::svg_open_ui::asks)) {
+                    slot = None;
+                }
+                crate::jobs_ui::begin_batch_at(self, at)
             }
-            Some(_) => None,
+            None => crate::jobs_ui::begin_batch(self),
         };
         for (seq, (name, f)) in files.into_iter().enumerate() {
             let source = f.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
@@ -840,16 +840,14 @@ impl PhotocraftApp {
                 }
                 continue;
             }
-            let order = batch.map(|batch| crate::jobs_ui::OpenOrder { batch, seq });
+            let order = Some(crate::jobs_ui::OpenOrder { batch, seq });
             match self.open_dropped_file(&f, &name, slot, order) {
                 Ok(true) => slot = slot.map(|s| s + 1),
                 Ok(false) => {}
                 Err(e) => self.open_failed(&source, &e),
             }
         }
-        if batch.is_some() {
-            crate::jobs_ui::end_batch(self);
-        }
+        crate::jobs_ui::end_batch(self);
     }
 
     /// The pointer position (where a web or window-wide drop lands), from the OS cursor service when available, falling back to egui's
@@ -987,11 +985,11 @@ impl PhotocraftApp {
         }
     }
 
-    /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
-    /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
-    /// took the slot.
-    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<DropSlot>) -> Result<bool, String> {
-        let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
+    /// Open one dropped file: its tab goes to its place (`order`) among the files dropped with it, at once or when a held
+    /// prompt or RAW Develop is answered. `slot` is the tab it was dropped at. True when it took the slot.
+    fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
+        // A raw RAW Develop shows first waits there with its slot.
+        let (docs, opens, raws) = (self.session.documents().len(), self.jobs.opens.len(), self.raw_shelf.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
         let _drop_scope = PresetDropScope::enter(true);
         // The slot travels with the open through the inline document, a background tab and a
@@ -1012,7 +1010,10 @@ impl PhotocraftApp {
         if slot.is_none() {
             return Ok(false);
         }
-        let took = self.jobs.opens.len() > opens || self.session.documents().len() > docs || self.held_opens.len() + self.held_memory_prompts.len() > held;
+        let took = self.jobs.opens.len() > opens
+            || self.session.documents().len() > docs
+            || self.raw_shelf.len() > raws
+            || self.held_opens.len() + self.held_memory_prompts.len() > held;
         Ok(took)
     }
 
