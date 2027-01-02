@@ -1282,8 +1282,7 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
         }
         form.shaped(move |dialog| {
             let dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9))));
-            // Save Pixel Aspect Ratio stands OK and Cancel beside its fields; the other forms keep them at the foot.
-            if key == CUSTOM_PAR { dialog.button_place(ButtonPlace::Side) } else { dialog }
+            if matches!(key, CUSTOM_PAR | PREVIEW32) { dialog.button_place(ButtonPlace::Side) } else { dialog }
         })
     }
 }
@@ -1326,9 +1325,13 @@ fn open_preview32(app: &mut PhotocraftApp) -> Option<Result<Value, String>> {
     let methods =
         vec![("exposureGamma".to_owned(), tl!("Exposure and Gamma").into()), ("highlightCompression".to_owned(), tl!("Highlight Compression").into())];
     let params = vec![
-        Param::new("method", tl!("Mode"), ParamKind::choice(methods, Some("exposureGamma".into()))),
-        Param::new("exposure", tl!("Exposure:"), ParamKind::range(-20.0, 20.0, 0.0, SliderScale::Linear)).enabled_when("method", "exposureGamma"),
-        Param::new("gamma", tl!("Gamma:"), ParamKind::range(0.1, 9.99, 1.0, SliderScale::Linear)).enabled_when("method", "exposureGamma"),
+        Param::new("method", tl!("Method"), ParamKind::choice(methods, Some("exposureGamma".into()))),
+        Param::new("exposure", tl!("Exposure:"), ParamKind::range(-20.0, 20.0, 0.0, SliderScale::Linear)).visible_when("method", "exposureGamma"),
+        Param::new("gamma", tl!("Gamma:"), ParamKind::range(0.1, 9.99, 1.0, SliderScale::Linear)).visible_when("method", "exposureGamma"),
+        Param::custom("noOptions", Label::Empty, |ui, _, _| ui.vertical_centered(|ui| ui.label(tl!("There are no options for this HDR Toning method"))).inner)
+            .full_width()
+            .visible_when("method", "highlightCompression")
+            .not_remembered(),
     ];
     Some(open_form(app, PREVIEW32, "32-bit Preview Options", fields, params))
 }
@@ -1983,6 +1986,10 @@ mod workspace_default_name_tests;
 #[cfg(test)]
 #[path = "workspace_replace_question_tests.rs"]
 mod workspace_replace_question_tests;
+
+#[cfg(test)]
+#[path = "preview32_layout_tests.rs"]
+mod preview32_layout_tests;
 
 #[cfg(test)]
 #[path = "show_extras_options_click_focus_tests.rs"]
