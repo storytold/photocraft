@@ -263,6 +263,9 @@ fn remove_and_restore_columns_refuse_bad_params() {
     assert_eq!(app.run("measurementLog.removeColumns", json!({"columns": ["height", "area", "area"]})).unwrap(), json!({"removed": ["area", "height"]}));
     assert_eq!(app.run("measurementLog.restoreColumns", json!({"columns": ["area"]})).unwrap(), json!({"removed": ["height"]}));
     assert_eq!(app.run("measurementLog.restoreColumns", json!({})).unwrap(), json!({"removed": []}));
+    // The param is optional: an explicit null restores every column, as leaving it out does.
+    app.run("measurementLog.removeColumns", json!({"columns": ["area", "height"]})).unwrap();
+    assert_eq!(app.run("measurementLog.restoreColumns", json!({"columns": null})).unwrap(), json!({"removed": []}));
 }
 
 /// Deleting or restoring columns changes a preference only: a floating selection stays floating and History gets no
@@ -315,6 +318,70 @@ fn resizing_a_column_selects_no_column() {
     assert_eq!(h.state().ui.analysis.log_selected.items, rows);
 }
 
+/// Drags the grip at the right edge of the `name` header by `by` points and lets go.
+fn drag_grip(h: &mut H, name: &str, by: f32) {
+    let edge = header(h, name);
+    let from = Pos2::new(edge.max.x, edge.center().y);
+    h.hover_at(from);
+    h.run_steps(2);
+    h.drag_at(from);
+    h.run_steps(2);
+    for step in 1..=3 {
+        h.hover_at(from + vec2(by * step as f32 / 3.0, 0.0));
+        h.run_steps(2);
+    }
+    h.drop_at(from + vec2(by, 0.0));
+    h.run_steps(4);
+}
+
+/// A drag on the grip of a column that is already as narrow as it gets changes no width, so the table reports no
+/// resize; it still selects no column and keeps the selected rows, even into the neighbouring header.
+#[test]
+fn a_grip_drag_on_a_column_at_its_minimum_width_selects_no_column() {
+    let mut h = panel(app());
+    let rows = h.state().ui.analysis.log_selected.items.clone();
+    assert!(!rows.is_empty());
+    drag_grip(&mut h, "Area", -600.0);
+    let narrow = header(&h, "Area").width();
+    assert!(selected_columns(&h).is_empty() && h.state().ui.analysis.log_selected.items == rows, "the shrinking drag leaves both selections");
+    drag_grip(&mut h, "Area", -narrow - 30.0);
+    assert_eq!(header(&h, "Area").width(), narrow, "already at its minimum: nothing to resize");
+    assert!(selected_columns(&h).is_empty(), "{:?}", selected_columns(&h));
+    assert_eq!(h.state().ui.analysis.log_selected.items, rows);
+}
+
+/// A row selection leaves no column range to start from: a Shift-click on a header then selects that column alone.
+#[test]
+fn a_shift_click_after_a_row_selection_selects_only_that_column() {
+    let mut h = panel(app());
+    click_header(&mut h, "Area");
+    let first = h.state().session.analysis.log[0].id;
+    h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::new(vec![first], Some(first), Some(first));
+    h.run_steps(2);
+    let at = header(&h, "Height").center();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
+    }
+    h.run_steps(4);
+    assert_eq!(selected_columns(&h), ["height"]);
+}
+
+/// With every column deleted the header row is gone, so the panel menu's Restore Deleted Columns is the way back.
+#[test]
+fn restore_deleted_columns_is_reachable_after_every_column_is_deleted() {
+    let mut h = panel(app());
+    let shown = log_panel::shown_columns(h.state());
+    h.state_mut().run("measurementLog.removeColumns", json!({"columns": shown})).unwrap();
+    h.run_steps(4);
+    assert!(headers(&h).is_empty(), "{:?}", headers(&h));
+    let menu = (crate::panels::registry::entry("measurementLog").unwrap().rows)(h.state());
+    assert!(menu.iter().any(|row| matches!(row, craft::ui::menu::PanelRow::Labelled(_, c) if c.id == "measurementLogMenu.restoreColumns")));
+    let ctx = h.ctx.clone();
+    assert!(crate::panels::registry::run_fired(h.state_mut(), &ctx, &craft::ui::runtime::commands::CommandRef::new("measurementLogMenu.restoreColumns")));
+    h.run_steps(4);
+    assert_eq!(headers(&h), ["Label", "Area", "Perimeter", "Circularity", "Height", "Length", "Angle"]);
+}
+
 /// The list leaves a deleted column's values out of the rows, and an export with every column deleted is refused
 /// instead of reporting rows written.
 #[test]
@@ -322,6 +389,10 @@ fn the_list_leaves_out_deleted_values_and_an_export_with_no_column_is_refused() 
     let mut app = app();
     app.run("measurementLog.removeColumns", json!({"columns": ["area"]})).unwrap();
     let list = app.run("measurementLog.list", json!({})).unwrap();
+    let listed: Vec<u64> = list["rows"].as_array().unwrap().iter().filter_map(|row| row["id"].as_u64()).collect();
+    let recorded: Vec<u64> = app.session.analysis.log.iter().map(|r| r.id).collect();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(listed, recorded, "every recorded row is listed");
     assert!(list["rows"].as_array().unwrap().iter().all(|row| row["values"].get("area").is_none()), "{list}");
     assert!(list["rows"].as_array().unwrap().iter().all(|row| row["values"].get("label").is_some()), "the other values stay");
     let shown: Vec<String> = list["columns"].as_array().unwrap().iter().filter_map(|c| c.as_str().map(str::to_owned)).collect();

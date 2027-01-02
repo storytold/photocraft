@@ -1,6 +1,6 @@
 //! The Measurement Log panel body.
 
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection};
+use craft::behavior::{ColumnKey, ColumnWidth, Cursor, CursorIcon, DisplayOrder, IconId, ItemSource, Selection};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
     Bind, CollectionEvent, CollectionResponse, ColumnEvent, ColumnSort, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _,
@@ -68,6 +68,8 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         own(DESELECT_ALL, tl!("Deselect All")),
         own(EXPORT_SELECTED, tl!("Export Selected…")),
         own(DELETE_SELECTED, tl!("Delete Selected")),
+        // Also in the table's header menu, but with every column deleted the header has no text and no row to right-click.
+        own(RESTORE_COLUMNS, tl!("Restore Deleted Columns")),
         PanelRow::Separator,
     ]
 }
@@ -155,12 +157,15 @@ fn actionable_rows(app: &PhotocraftApp) -> Vec<u64> {
 
 /// Runs a fired command of the menu's own; `false` for any other, the Image › Analysis entries included, which run
 /// through the normal dispatch as from the menu bar. Export Selected… and Delete Selected change nothing while no row is
-/// selected, and are greyed while the panel is not showing, where a shortcut for them says so in the status line. Delete Selected asks first, as the trash button
+/// selected. They, the other selection commands and the header menu's Sort and Delete… rows are greyed while the panel
+/// is not showing, where a shortcut for them says so in the status line. Delete Selected asks first, as the trash button
 /// does, since a delete cannot be undone ("Don't show again" on either makes both delete at once).
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let id = command.id.as_str();
     let result = match id {
-        SELECT_ALL | DESELECT_ALL | EXPORT_SELECTED | DELETE_SELECTED if !panel_showing(app) => Err(tl!("Show the Measurement Log first.").to_owned()),
+        SELECT_ALL | DESELECT_ALL | EXPORT_SELECTED | DELETE_SELECTED | SORT_ASCENDING | SORT_DESCENDING | DELETE_COLUMNS if !panel_showing(app) => {
+            Err(tl!("Show the Measurement Log first.").to_owned())
+        }
         SELECT_ALL => {
             let ids = shown_order(app);
             app.ui.analysis.log_selected = Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
@@ -717,8 +722,9 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         }
     }
     if pointer.primary_pressed() {
-        // A press on a column's resize grip (the table shows the resize cursor there) resizes, it selects nothing.
-        let on_grip = ctx.output(|o| o.cursor_icon) == egui::CursorIcon::ResizeHorizontal;
+        // A press on a column's resize grip (the table shows the resize cursor there) resizes, it selects nothing. The
+        // cursor is the one the last pass settled on: this pass's own is only decided when it ends.
+        let on_grip = craft::ui::runtime::cursor::current(&ctx) == Some(Cursor::System(CursorIcon::ResizeHorizontal));
         let press = on_header(pointer.press_origin()).filter(|_| !on_grip);
         view.drag_from = press.and_then(|at| column_at(&spans, at.x, false));
         view.before_drag = view.drag_from.map(|_| (view.columns.clone(), view.anchor, view.clicked, app.ui.analysis.log_selected.clone()));
@@ -767,8 +773,11 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
     if picked {
         app.ui.analysis.log_selected = Selection::default();
     } else if !app.ui.analysis.log_selected.items.is_empty() {
+        // No column is selected, so a later Shift-click has no range to start from.
         view.columns.clear();
         view.menu_column = None;
+        view.anchor = None;
+        view.clicked = None;
     }
     if let Some(strip) = strip {
         let tint = crate::theme::Tokens::get(&ctx).accent.gamma_multiply(0.25);

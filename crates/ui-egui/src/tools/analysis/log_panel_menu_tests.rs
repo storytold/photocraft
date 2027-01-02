@@ -2,6 +2,7 @@
 
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
+use photocraft_engine::analysis_cmds;
 use serde_json::json;
 
 use super::{DEFAULT_SCALE, MEASUREMENT_LOG, SET_SCALE};
@@ -98,6 +99,7 @@ fn the_menu_lists_the_entries_in_the_measured_order() {
             "Deselect All [measurementLogMenu.deselectAll]".to_string(),
             "Export Selected… [measurementLogMenu.exportSelected]".to_string(),
             "Delete Selected [measurementLogMenu.deleteSelected]".to_string(),
+            "Restore Deleted Columns [measurementLogMenu.restoreColumns]".to_string(),
             "---".to_string(),
         ]
     );
@@ -177,6 +179,30 @@ fn the_selection_actions_are_greyed_and_do_nothing_while_the_panel_is_closed() {
     assert!(delete_question(&app).is_none(), "nothing is asked");
     assert!(!app.dialog_open() && !app.file_dialog_open(), "no dialog and no save picker");
     assert_eq!(ids(&app), all);
+}
+
+/// The column selection outlives the panel too: the header menu's Sort and Delete… rows are greyed and do nothing while
+/// the panel is closed, even with "Don't show again" set on the question.
+#[test]
+fn the_header_commands_are_greyed_and_do_nothing_while_the_panel_is_closed() {
+    let (mut app, ctx) = app_with_ruler();
+    run_entry(&mut app, &ctx, RECORD);
+    super::log_panel::select_columns_for_test(&ctx, &["length"]);
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(super::log_panel::DELETE_COLUMNS_PREF.into(), json!({"skip": true}));
+    });
+    let header = ["measurementLogMenu.sortAscending", "measurementLogMenu.sortDescending", "measurementLogMenu.deleteColumns"];
+    assert!(header.iter().all(|id| enabled(&app, id)), "enabled while the panel shows a selected column");
+    crate::panel_docking::show_panel(&mut app, MEASUREMENT_LOG, Some(false)).unwrap();
+    assert!(header.iter().all(|id| !enabled(&app, id)), "greyed while the panel is closed");
+    for id in header {
+        app.ui.status.clear();
+        fire(&mut app, &ctx, id);
+        assert_eq!(app.ui.status, "Show the Measurement Log first.", "{id}");
+    }
+    assert!(delete_question(&app).is_none(), "nothing is asked");
+    assert!(analysis_cmds::removed_columns(app.session.prefs()).is_empty(), "no column is deleted");
+    assert_eq!(super::log_panel::selected_columns(&ctx), ["length"], "the column selection stays");
 }
 
 #[test]

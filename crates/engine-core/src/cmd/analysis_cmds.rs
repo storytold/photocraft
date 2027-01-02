@@ -1744,9 +1744,10 @@ pub fn shown_log_columns(rows: &[LogRow], points: &DataPoints, removed: &[&str])
     log_columns(rows, points).into_iter().filter(|k| !removed.contains(k)).collect()
 }
 
-/// The `columns` param of the column commands: known `COLUMNS` keys, each once.
+/// The `columns` param of the column commands: known `COLUMNS` keys, each once. An optional param that is `null` is as
+/// good as left out.
 fn columns_param(cmd: &str, p: &Value, required: bool) -> Result<Option<Vec<&'static str>>> {
-    let Some(given) = p.get("columns") else {
+    let Some(given) = p.get("columns").filter(|v| required || !v.is_null()) else {
         return if required { Err(bad(cmd, "pass `columns`: [keys]")) } else { Ok(None) };
     };
     let Some(given) = given.as_array() else { return Err(bad(cmd, "`columns` must be an array of column keys")) };
