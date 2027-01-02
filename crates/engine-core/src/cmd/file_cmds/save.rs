@@ -118,7 +118,10 @@ impl SaveOpts {
     /// image for this save instead. The `.pcraft` full-size composite comes from
     /// `pcraftFullComposite`, or without it from the File Handling preference.
     pub fn from_params(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
-        let file_handling = &s.prefs().file_handling;
+        Self::from_params_with(&s.prefs().file_handling, s.color(), p, cmd)
+    }
+
+    pub(crate) fn from_params_with(file_handling: &crate::prefs::FileHandling, color: &crate::color_cmds::ColorState, p: &Value, cmd: &str) -> Result<Self> {
         Ok(SaveOpts {
             quality: f64_param(p, "quality"),
             jpeg_format: jpeg_format_param(p, cmd)?,
@@ -142,7 +145,7 @@ impl SaveOpts {
             keep_merged_image: false,
             pcraft_full_composite: pcraft_full_composite_param(p, cmd)?.unwrap_or(file_handling.pcraft_full_composite),
             pdf: match pdf_params(p, cmd)? {
-                Some(pdf) => PdfRequest::resolve(s.color(), &pdf).map_err(|e| e.to_string()).transpose(),
+                Some(pdf) => PdfRequest::resolve(color, &pdf).map_err(|e| e.to_string()).transpose(),
                 None => None,
             },
         })

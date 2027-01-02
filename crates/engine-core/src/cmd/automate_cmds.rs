@@ -411,8 +411,9 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // `overrideSaveAs` is the form's Override Action "Save As" Commands tick, stored as the issue
     // asks. The hosted form answers the untouched box with false, so only a ticked box is stored:
-    // an off box must mean exactly today's run, which stored no such key. `run_droplet` does not
-    // act on either state (not measured for droplet runs, see #13711).
+    // an off box must mean exactly today's run, which stored no such key. For `saveAndClose`
+    // droplets, `run_droplet` passes it to ignore recorded Save destinations; folder droplets do
+    // not act on it yet (not measured for folder droplet runs, see #13711).
     if p.get("overrideSaveAs").and_then(Value::as_bool) == Some(true) {
         options.insert("overrideSaveAs".into(), json!(true));
     }
@@ -862,12 +863,16 @@ fn write_shim(_: &str) -> Result<(String, Option<String>)> {
     Err(EngineError::Other("no file system on the web".into()))
 }
 
-#[derive(Default)]
-struct DropletExportNoticeSources(bool);
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DropletBatchContext {
+    pub(crate) export_notice_sources: bool,
+    pub(crate) override_save_as: bool,
+}
 
-/// The Batch invocation made by a Folder droplet can add source paths to its export notices.
-pub(crate) fn take_droplet_export_notice_sources(s: &mut Session) -> bool {
-    s.slot_mut::<DropletExportNoticeSources>().is_ok_and(|slot| std::mem::take(&mut slot.0))
+/// The Batch invocation made by a droplet hands over whether export notices carry source paths
+/// (Folder droplets) and whether recorded Save destinations are overridden (`saveAndClose`).
+pub(crate) fn take_droplet_batch_context(s: &mut Session) -> DropletBatchContext {
+    s.slot_mut::<DropletBatchContext>().map(std::mem::take).unwrap_or_default()
 }
 
 /// Runs a droplet file on inputs (files and/or folders).
@@ -898,6 +903,11 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => false,
         Some(Value::Bool(on)) => *on,
         Some(_) => return Err(bad(cmd, format!("{path}: \"includeSubfolders\" must be true or false"))),
+    };
+    let override_save_as = match opts.get("overrideSaveAs") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(cmd, format!("{path}: \"overrideSaveAs\" must be true or false"))),
     };
     let mut output = p.get("output").or_else(|| opts.get("output")).and_then(Value::as_str).map(str::to_string);
     // Without a chosen output the results go next to the first input.
@@ -964,9 +974,10 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // Override Open is saved with the droplet: a recorded Open then reads each dropped input, and the
     // two Suppress options open the inputs as Batch does with them; Include All Subfolders was applied
     // above, where the dropped folders became files. The Errors dropdown's stopOnError goes with them,
-    // so a droplet stops or goes on as saved (#13713). The stored Override "Save As" tick is not passed
-    // on: its effect during a droplet run is not measured (#13711), so the run keeps today's Batch
-    // behaviour exactly.
+    // so a droplet stops or goes on as saved (#13713). For `saveAndClose` droplets, a stored
+    // Override "Save As" tick rides in `DropletBatchContext` so Batch ignores recorded Save
+    // destinations without refusing actions that hold no Save step; folder droplets keep today's
+    // behaviour unchanged.
     for key in ["quality", "overrideOpen", "stopOnError", "suppressOpenOptions", "suppressWarnings"] {
         if let Some(value) = opts.get(key) {
             bp[key] = value.clone();
@@ -975,9 +986,10 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(called) = v.get("calledActions") {
         bp["calledActions"] = called.clone();
     }
-    let prior = std::mem::replace(&mut s.slot_or_default_mut::<DropletExportNoticeSources>().0, destination == "folder");
+    let next_ctx = DropletBatchContext { export_notice_sources: destination == "folder", override_save_as: destination == "saveAndClose" && override_save_as };
+    let prior = std::mem::replace(s.slot_or_default_mut::<DropletBatchContext>(), next_ctx);
     let batch = s.execute("file.automate.batch", bp);
-    s.slot_or_default_mut::<DropletExportNoticeSources>().0 = prior;
+    *s.slot_or_default_mut::<DropletBatchContext>() = prior;
     let r = batch?;
     let mut result = json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]});
     for key in ["stopped", "skipped"] {
@@ -1530,7 +1542,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.createDroplet",
             "Create Droplet…",
             &["File", "Automate"],
-            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"destination":"none|folder|saveAndClose"? (#13711, stored with the droplet; an omitted destination stores no key and the droplet runs as folder, as before),"output":folder? (stored only with a folder destination),"format":"same|png|jpg|…"?,"quality":0..12?,"overrideOpen":bool?,"includeSubfolders":bool?,"suppressOpenOptions":bool?,"suppressWarnings":bool? (the Play options, saved in the droplet and used by each run),"overrideSaveAs":bool? (the form's Override Action "Save As" Commands tick, stored; a run does not act on it yet),"errors":"stop|log"? (saved with the droplet as Batch's stopOnError and errorLog: stop ends a run at the first failing file, log goes on and writes the file),"errorLog":path? (with errors "log": the log the run writes; blank or absent writes none),"shim":bool=true on Unix and Windows (macOS writes <name>.command, Linux a <name>.desktop entry that takes dropped files, Windows a <droplet file name>.lnk shortcut, all calling `photocraft-cli droplet`; a none droplet gets no shim - its headless run is refused; a choice that was given is saved with the droplet, so a later run knows to keep its errorLog off that launcher)} → {path, shim, shimWarning?} (shimWarning: a launcher not asked for by "shim" could not be written, e.g. no photocraft-cli.exe found, or a Linux launcher was written but found no photocraft-cli to call; the actions its Play Action and Conditional steps call are saved in the droplet)"##,
+            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"destination":"none|folder|saveAndClose"? (#13711, stored with the droplet; an omitted destination stores no key and the droplet runs as folder, as before),"output":folder? (stored only with a folder destination),"format":"same|png|jpg|…"?,"quality":0..12?,"overrideOpen":bool?,"includeSubfolders":bool?,"suppressOpenOptions":bool?,"suppressWarnings":bool? (the Play options, saved in the droplet and used by each run),"overrideSaveAs":bool? (the form's Override Action "Save As" Commands tick, stored; for saveAndClose droplets, ignores recorded Save destinations; folder runs do not act on it yet),"errors":"stop|log"? (saved with the droplet as Batch's stopOnError and errorLog: stop ends a run at the first failing file, log goes on and writes the file),"errorLog":path? (with errors "log": the log the run writes; blank or absent writes none),"shim":bool=true on Unix and Windows (macOS writes <name>.command, Linux a <name>.desktop entry that takes dropped files, Windows a <droplet file name>.lnk shortcut, all calling `photocraft-cli droplet`; a none droplet gets no shim - its headless run is refused; a choice that was given is saved with the droplet, so a later run knows to keep its errorLog off that launcher)} → {path, shim, shimWarning?} (shimWarning: a launcher not asked for by "shim" could not be written, e.g. no photocraft-cli.exe found, or a Linux launcher was written but found no photocraft-cli to call; the actions its Play Action and Conditional steps call are saved in the droplet)"##,
             native,
             create_droplet
         ),
