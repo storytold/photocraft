@@ -164,14 +164,7 @@ impl CameraRawGpu {
             let stages = photocraft_algo::camera_raw::per_pixel(p, inputs, w, h, float, points)?;
             let size = [u32::try_from(w).ok()?, u32::try_from(h).ok()?];
             let mut pass = pass.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match pass.develop(&self.device, &self.queue, Some(&self.health), px, key, size, &stages) {
-                Ok(out) => Some(out),
-                Err(e) => {
-                    log::warn!("{}; RAW Develop develops on the CPU", e.0);
-                    self.failed.store(true, Ordering::Relaxed);
-                    None
-                }
-            }
+            try_develop(&self.health, Some(&self.device), &self.failed, || pass.develop(&self.device, &self.queue, Some(&self.health), px, key, size, &stages))
         }
     }
 
@@ -197,6 +190,28 @@ impl CameraRawGpu {
     }
 }
 
+/// A panic caught only by the preview job would discard this slider edit and retry the same
+/// pass on the next one. Return None here so this frame can still develop on the CPU (#11660).
+#[cfg(not(target_arch = "wasm32"))]
+fn try_develop(
+    health: &DeviceHealth,
+    device: Option<&wgpu::Device>,
+    failed: &AtomicBool,
+    run: impl FnOnce() -> Result<Vec<[f32; 4]>, photocraft_gpu::Unsupported>,
+) -> Option<Vec<[f32; 4]>> {
+    // Another request may have failed while this one waited for the pass lock.
+    if failed.load(Ordering::Relaxed) {
+        return None;
+    }
+    match health.guard(device, run) {
+        Some(Ok(out)) if health.is_ok() => return Some(out),
+        Some(Err(e)) => log::warn!("{}; RAW Develop develops on the CPU", e.0),
+        _ => log::warn!("GPU unavailable during RAW Develop; developing on the CPU"),
+    }
+    failed.store(true, Ordering::Relaxed);
+    None
+}
+
 #[cfg(test)]
 mod gpu_tests {
     use super::*;
@@ -205,6 +220,49 @@ mod gpu_tests {
     use craft::ui::canvas::PixelRect;
     use photocraft_algo::camera_raw::develop;
     use serde_json::json;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn raw_slider_panic_selects_cpu_for_this_frame_and_later_requests() {
+        let health = DeviceHealth::new();
+        let failed = AtomicBool::new(false);
+        let frame = try_develop(&health, None, &failed, || panic!("GPU submission failed"));
+        assert!(frame.is_none(), "the current job must take its CPU fallback");
+        assert!(failed.load(Ordering::Relaxed));
+        assert!(health.panicked().is_some() && !health.device_lost());
+        let mut retried = false;
+        assert!(
+            try_develop(&health, None, &failed, || {
+                retried = true;
+                Ok(Vec::new())
+            })
+            .is_none()
+        );
+        assert!(!retried);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn raw_slider_discards_pixels_from_a_device_faulted_during_develop() {
+        let health = DeviceHealth::new();
+        let failed = AtomicBool::new(false);
+        let pixels = vec![[0.1, 0.2, 0.3, 1.0]];
+        assert_eq!(try_develop(&health, None, &failed, || Ok(pixels.clone())), Some(pixels.clone()));
+        let frame = try_develop(&health, None, &failed, || {
+            health.mark(photocraft_gpu::Fault::Error("submission failed".into()));
+            Ok(pixels)
+        });
+        assert!(frame.is_none() && failed.load(Ordering::Relaxed));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn raw_slider_ordinary_failure_leaves_the_canvas_usable() {
+        let health = DeviceHealth::new();
+        let failed = AtomicBool::new(false);
+        assert!(try_develop(&health, None, &failed, || Err(photocraft_gpu::Unsupported("unsupported preview".into()))).is_none());
+        assert!(health.is_ok() && failed.load(Ordering::Relaxed));
+    }
 
     /// `CameraRaw` with the named fields set (the type is `#[non_exhaustive]`, so no struct expression), or a copy of a base with them set.
     macro_rules! cr {
