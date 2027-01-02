@@ -362,6 +362,11 @@ fn gradient_make_to(p: &Value) -> Option<Descriptor> {
     if o.remove("path").is_some_and(|v| !v.is_null()) {
         return None;
     }
+    // The New Layer step's values (#26908): the Make's layer properties beside `Type` do not load
+    // back as this command (`make_from`), so a step with one is reported as unsupported.
+    if ["name", "layerColor", "mode", "opacity", "clipToPrevious"].iter().any(|k| o.get(*k).is_some_and(|v| !v.is_null())) {
+        return None;
+    }
     // Stops replace `from` and `to` when the step plays, so those two are left out beside them.
     match (o.remove("from").filter(|v| !v.is_null()), o.remove("to").filter(|v| !v.is_null())) {
         _ if o.contains_key("stops") => {}
