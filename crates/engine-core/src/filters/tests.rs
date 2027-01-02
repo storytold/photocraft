@@ -557,6 +557,7 @@ fn smart_object_records_smart_filter() {
                 psd_raw: None,
                 vector_preview: None,
                 svgz_as_vector: false,
+                from_layers: false,
                 filters_enabled: true,
                 filter_mask: None,
                 filter_mask_deleted: false,

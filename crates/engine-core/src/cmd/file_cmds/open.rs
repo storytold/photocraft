@@ -808,8 +808,8 @@ pub(crate) struct Prepared {
     pub(super) artboard: Option<LayerId>,
     /// The place was centred on the selection, which it removes in the same step.
     pub(super) deselect: bool,
-    /// The file an embedded place read, as an absolute path: Edit Contents resolves the
-    /// contents' relative links against it (#12239).
+    /// The file an embedded place read, as an absolute path. Edit Contents and contents
+    /// exports use it to resolve relative links (#12239).
     pub(super) origin: Option<String>,
 }
 

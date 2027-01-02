@@ -701,9 +701,11 @@ pub(crate) use contents::replace_placed_contents;
 pub(crate) use contents::unreadable_warp_note;
 pub use contents::{
     Fit, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
+    suggested_file_name,
 };
 use contents::{
-    convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
+    convert_to_embedded, convert_to_embedded_layers, convert_to_linked, edit_contents, export_contents, is_smart_child, path_param, replace_contents,
+    set_source, update_all,
 };
 pub use filters::filter_mask_paintable;
 #[cfg(test)]
@@ -902,18 +904,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is a smart object, else the top-most selected one)"##,
+            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone. Copies that shared its contents stay as they are. Exports `.pcraft` contents in the format named by a non-`.pcraft` extension the exporter can write (such as `.psb`, `.psd`, `.ora`, `.pdf` or a raster image format) and returns export warnings. Writes the stored bytes for `.pcraft`, extensionless or unfamiliar-extension (such as `.bak`) destinations and for contents in other formats. The default is the active layer when it is a smart object, else the top-most selected one)"##,
             |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
-            |s, p| {
-                let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
-                let p = &selected_target(s, p, is_smart);
-                // The reference names the History state "Convert Smart Object to Linked" (#26923).
-                set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
-                    let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
-                    crate::file_cmds::write_file(&path, &bytes)?;
-                    Ok(SmartSource::Linked { path })
-                })
-            }
+            |s, p| convert_to_linked(s, &selected_target(s, p, is_smart))
         ),
         // Smart filters
         spec!(
@@ -1085,3 +1078,5 @@ mod add_filter_mask_tests;
 
 #[cfg(test)]
 mod convert_to_linked_history_tests;
+#[cfg(test)]
+mod convert_to_linked_psb_tests;

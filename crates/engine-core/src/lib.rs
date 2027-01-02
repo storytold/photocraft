@@ -364,10 +364,10 @@ pub struct Session {
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// The file each embedded smart object's contents were placed from (File › Place Embedded,
-    /// Open as Smart Object), by document and contents (ids can repeat across documents): the folder Edit Contents resolves their relative
-    /// links against (#12239). Session state only. The entry also points at the embedded bytes it was
-    /// recorded for, without keeping them in memory: Edit Contents uses it only while the object
-    /// still holds those very bytes, so Replace Contents, Relink and Convert to Linked end it, and
+    /// Open as Smart Object), by document and contents (ids can repeat across documents). Edit Contents
+    /// and contents exports resolve relative links against this file (#12239). Session state only.
+    /// The entry weakly holds the embedded bytes it was recorded for and applies only while the
+    /// object still holds those bytes. Replace Contents, Relink and Convert to Linked end it, and
     /// Undo of that step (the history holds the bytes) brings it back.
     pub smart_origins: Vec<state::SmartOrigin>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds

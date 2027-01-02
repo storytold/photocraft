@@ -151,9 +151,9 @@ fn convert_to_linked_offers_only_the_embedded_extension_even_for_a_layer() {
     let (mut app, files) = app_with_smart_object("Picture");
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let request = convert_request(&mut app, &files);
-    assert_eq!(request.suggested_extension.as_deref(), Some("pcraft"));
+    assert_eq!(request.suggested_extension.as_deref(), Some("psb"));
     assert_eq!(request.filters.len(), 1);
-    assert_eq!(request.filters[0].extensions, ["pcraft"]);
+    assert_eq!(request.filters[0].extensions, ["psb"]);
 }
 
 #[test]

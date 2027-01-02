@@ -408,6 +408,8 @@ pub enum ContentM {
         vector_preview: Option<VectorPreviewM>,
         #[serde(default, skip_serializing_if = "is_false")]
         svgz_as_vector: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_layers: bool,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,
         cache: Option<SurfaceM>,
