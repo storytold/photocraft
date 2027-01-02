@@ -51,24 +51,21 @@ fn two_layers() -> (Box<PhotocraftApp>, u64, u64) {
     (app, bottom, top)
 }
 
-/// Opened with no layer active, Check All Layers goes top to bottom, and selecting a layer later
-/// does not move the start there.
 #[test]
-fn dialog_opened_without_an_active_layer_keeps_the_top_to_bottom_order() {
+fn the_start_is_the_top_without_an_opening_layer_and_the_opening_layer_when_all_layers_is_turned_on() {
     let (mut app, bottom, top) = two_layers();
+    let ctx = app.ctx().clone();
+    // Opened with no layer active, Check All Layers goes top to bottom, and selecting a layer later does not move the
+    // start there.
     app.run("select.deselectLayers", json!({})).unwrap();
     open_spelling(&mut app, true).unwrap();
     app.run("layer.select", json!({"layer": bottom})).unwrap();
     let first = relist(&mut app).first().map(|i| i.object);
     assert_eq!(first, Some(top), "the top layer comes first");
-}
+    close_spelling(&mut app, &ctx);
 
-/// Opened with Check All Layers off on the bottom layer, then turned on after the top layer became
-/// active: the check starts at the opening layer.
-#[test]
-fn turning_check_all_layers_on_starts_at_the_opening_layer() {
-    let (mut app, bottom, top) = two_layers();
-    let ctx = app.ctx().clone();
+    // Opened with Check All Layers off on the bottom layer, then turned on after the top layer became active: the
+    // check starts at the opening layer.
     app.run("layer.select", json!({"layer": bottom})).unwrap();
     open_spelling(&mut app, false).unwrap();
     app.run("layer.select", json!({"layer": top})).unwrap();

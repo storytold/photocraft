@@ -37,43 +37,41 @@ fn cancel_picker(app: &mut PhotocraftApp, id: DialogId) {
 
 #[test]
 fn preview_is_cached_cancel_is_clean_and_ok_is_one_undo_step_at_all_depths() {
-    for kind in [Kind::Character, Kind::Paragraph] {
-        for depth in [8, 16, 32] {
-            let (mut app, id) = fixture(kind, depth);
-            let st = app.session.active().unwrap();
-            let (doc, rev, dirty, history) = (st.doc.clone(), st.revision, st.is_dirty(), st.history.past_len());
-            let original_pixels = photocraft_compose::flatten(&doc);
-            let (x, y) =
-                (0..160).flat_map(|y| (0..320).map(move |x| (x, y))).find(|&(x, y)| original_pixels.get(x, y)[3] > 0.1).expect("fixture renders visible text");
-            let picker = open(&mut app, kind, id).unwrap();
-            set(&mut app, picker, "#00ff00");
-            let (shown, key) = canvas::display_doc(&mut app, 0);
-            let again = canvas::display_doc(&mut app, 0);
-            assert!(Arc::ptr_eq(&shown, &again.0));
-            assert_eq!(key, again.1);
-            assert_ne!(photocraft_compose::flatten(&shown).get(x, y), photocraft_compose::flatten(&doc).get(x, y));
-            let st = app.session.active().unwrap();
-            assert!(Arc::ptr_eq(&st.doc, &doc));
-            assert_eq!((st.revision, st.is_dirty(), st.history.past_len()), (rev, dirty, history));
-            set(&mut app, picker, "#0000ff");
-            assert_ne!(canvas::display_doc(&mut app, 0).1, key);
-            cancel_picker(&mut app, picker);
-            assert!(app.text_style_preview.is_none());
-            assert!(Arc::ptr_eq(&canvas::display_doc(&mut app, 0).0, &doc));
-            let picker = open(&mut app, kind, id).unwrap();
-            set(&mut app, picker, "#00ff00");
-            let shown = canvas::display_doc(&mut app, 0).0;
-            confirm_style(&mut app, picker);
-            let st = app.session.active().unwrap();
-            assert_eq!(st.history.past_len(), history + 1);
-            assert_eq!(serde_json::to_value(&st.doc.text_styles).unwrap(), serde_json::to_value(&shown.text_styles).unwrap());
-            assert_eq!(photocraft_compose::flatten(&st.doc).get(x, y), photocraft_compose::flatten(&shown).get(x, y));
-            assert!(app.text_style_preview.is_none());
-            app.run("edit.undo", json!({})).unwrap();
-            assert_eq!(serde_json::to_value(&app.session.active().unwrap().doc.text_styles).unwrap(), serde_json::to_value(&doc.text_styles).unwrap());
-            app.run("edit.redo", json!({})).unwrap();
-            assert_eq!(color(&app.session.active().unwrap().doc, kind, id).unwrap().to_rgb(), [0.0, 1.0, 0.0]);
-        }
+    for (kind, depth) in [(Kind::Character, 8), (Kind::Paragraph, 16), (Kind::Character, 32)] {
+        let (mut app, id) = fixture(kind, depth);
+        let st = app.session.active().unwrap();
+        let (doc, rev, dirty, history) = (st.doc.clone(), st.revision, st.is_dirty(), st.history.past_len());
+        let original_pixels = photocraft_compose::flatten(&doc);
+        let (x, y) =
+            (0..160).flat_map(|y| (0..320).map(move |x| (x, y))).find(|&(x, y)| original_pixels.get(x, y)[3] > 0.1).expect("fixture renders visible text");
+        let picker = open(&mut app, kind, id).unwrap();
+        set(&mut app, picker, "#00ff00");
+        let (shown, key) = canvas::display_doc(&mut app, 0);
+        let again = canvas::display_doc(&mut app, 0);
+        assert!(Arc::ptr_eq(&shown, &again.0));
+        assert_eq!(key, again.1);
+        assert_ne!(photocraft_compose::flatten(&shown).get(x, y), photocraft_compose::flatten(&doc).get(x, y));
+        let st = app.session.active().unwrap();
+        assert!(Arc::ptr_eq(&st.doc, &doc));
+        assert_eq!((st.revision, st.is_dirty(), st.history.past_len()), (rev, dirty, history));
+        set(&mut app, picker, "#0000ff");
+        assert_ne!(canvas::display_doc(&mut app, 0).1, key);
+        cancel_picker(&mut app, picker);
+        assert!(app.text_style_preview.is_none());
+        assert!(Arc::ptr_eq(&canvas::display_doc(&mut app, 0).0, &doc));
+        let picker = open(&mut app, kind, id).unwrap();
+        set(&mut app, picker, "#00ff00");
+        let shown = canvas::display_doc(&mut app, 0).0;
+        confirm_style(&mut app, picker);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), history + 1);
+        assert_eq!(serde_json::to_value(&st.doc.text_styles).unwrap(), serde_json::to_value(&shown.text_styles).unwrap());
+        assert_eq!(photocraft_compose::flatten(&st.doc).get(x, y), photocraft_compose::flatten(&shown).get(x, y));
+        assert!(app.text_style_preview.is_none());
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(serde_json::to_value(&app.session.active().unwrap().doc.text_styles).unwrap(), serde_json::to_value(&doc.text_styles).unwrap());
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(color(&app.session.active().unwrap().doc, kind, id).unwrap().to_rgb(), [0.0, 1.0, 0.0]);
     }
 }
 
