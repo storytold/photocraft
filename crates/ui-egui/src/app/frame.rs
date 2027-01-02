@@ -185,6 +185,9 @@ impl PhotocraftApp {
         self.note_capture_pass(&ctx);
         // A pass whose input carries an injected step acts for the automation client.
         self.automation_input = WindowHost::of(&ctx).injected_pass();
+        // Synthetic input can change the open Filter Gallery and preview it in this pass (an Undo): its preview is
+        // judged before the pass runs.
+        crate::gallery_ui::judge_injected_pass(self);
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
         let t0 = gpu_canvas::now_ms();
         self.perf.stage.ui_start(t0, frame.info().cpu_usage);

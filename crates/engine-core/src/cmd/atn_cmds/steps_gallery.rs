@@ -699,7 +699,11 @@ fn default_color(id: &str) -> Option<Descriptor> {
 pub(super) fn gallery_to(id: &str, p: &Value) -> Option<Descriptor> {
     let (code, _, keys) = GALLERY.iter().find(|(_, cmd, _)| *cmd == id)?;
     let allowed: Vec<&str> = keys.iter().map(G::param).chain(["target", RECORDED_EVENT]).collect();
-    if !pixel_target(p) || !p.as_object().is_none_or(|m| m.iter().all(|(k, v)| v.is_null() || allowed.contains(&k.as_str()))) {
+    // An empty `textureFile` names no file (a Record Again dialog stores one for the filters with a Texture list): it
+    // exports as the built-in texture. A real file has no Photoshop equivalent and refuses the step.
+    let textured = id.strip_prefix("filter.gallery.").and_then(GalleryFilter::from_key).is_some_and(crate::gallery_cmds::has_texture_file);
+    let names_no_file = |k: &str, v: &Value| textured && k == crate::gallery_cmds::TEXTURE_FILE && v.as_str() == Some("");
+    if !pixel_target(p) || !p.as_object().is_none_or(|m| m.iter().all(|(k, v)| v.is_null() || allowed.contains(&k.as_str()) || names_no_file(k, v))) {
         return None;
     }
     let mut d = desc("null").with("GEfk", enm("GEft", code));
@@ -751,6 +755,19 @@ mod tests {
             let back = gallery_to(id, &first).unwrap_or_else(|| panic!("{id} {first} does not export"));
             assert_eq!(params(gallery_from(&back)), (id.to_string(), first.clone()), "{id}");
         }
+    }
+
+    /// A step an editor stored with an empty texture file still saves; one naming a file has no Photoshop equivalent and
+    /// is refused, and so is a file on a filter with no Texture list.
+    #[test]
+    fn an_empty_texture_file_saves_and_a_named_one_does_not() {
+        for key in ["conteCrayon", "glass", "roughPastels", "texturizer", "underpainting"] {
+            let id = format!("filter.gallery.{key}");
+            assert!(gallery_to(&id, &json!({"textureFile": ""})).is_some(), "{id}: an empty file names none");
+            assert_eq!(gallery_to(&id, &json!({"textureFile": ""})), gallery_to(&id, &json!({})), "{id}: it exports as no key");
+            assert!(gallery_to(&id, &json!({"textureFile": "t.psd"})).is_none(), "{id}: a file has no equivalent");
+        }
+        assert!(gallery_to("filter.gallery.cutout", &json!({"textureFile": ""})).is_none());
     }
 
     /// Each effect's integer limits and defaults, enumeration default and Boolean default are

@@ -3305,6 +3305,13 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         let key = &result.key;
         let mut params = command_params(key, &result.fields);
         crate::menus::drop_unchanged_frame_size(key, &crate::dialogs::params::captured(app, key), &mut params);
+        // A Texture file row left empty names no file: the step stores none, as a step recorded by a run has none.
+        if key.starts_with("filter.gallery.")
+            && let Some(map) = params.as_object_mut()
+            && map.get(photocraft_engine::gallery_cmds::TEXTURE_FILE).and_then(Value::as_str) == Some("")
+        {
+            map.remove(photocraft_engine::gallery_cmds::TEXTURE_FILE);
+        }
         let params = with_exr_parts_source(app, key, params);
         let params = crate::actions::playback_params(app, key, &result.fields, params);
         let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, key, params);

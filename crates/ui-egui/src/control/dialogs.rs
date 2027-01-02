@@ -612,6 +612,11 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         return err("confirm or cancel the dialog open over it first");
     }
     let value = p.get("value").cloned().unwrap_or(Value::Null);
+    if key_of(app, id).as_deref() == Some(crate::gallery_ui::KEY)
+        && let Err(e) = crate::gallery_ui::check_texture_request(app, &json!({ field: value }))
+    {
+        return err(e);
+    }
     // An adjustment dialog's address (`target`, `layer`, `document`) is not one of its fields: it retargets the dialog.
     if matches!(field, "target" | "layer" | "document") && app.adjust_open.as_ref().is_some_and(|open| open.id == id) {
         return if crate::adjust_dialog::apply_params(app, id, &json!({ field: value })) {
@@ -897,12 +902,16 @@ fn apply_field(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field
 
 /// A `{ui:{…}}` request on the open hosted workspace `key`: the keys apply in order with `commit` and `cancel` last (a
 /// JSON object keeps no order of its own), each key is applied or refused on its own (the error names every refused key; the others stay
-/// applied), and the reply is the workspace's fields with its `describe` facts.
+/// applied), and the reply is the workspace's fields with its `describe` facts. The one exception: a Filter Gallery
+/// texture file the gates or the file refuse refuses the whole request, so no OK in it runs without the file asked for.
 pub(crate) fn workspace_ui(app: &mut PhotocraftApp, ctx: &egui::Context, key: &str, ui: &Value) -> Result<Value, String> {
     let Some(id) = host(app).open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(key)).map(|d| d.id) else {
         return Err(format!("`{key}` is not open"));
     };
     let Some(request) = ui.as_object() else { return Err("`ui` must be an object".into()) };
+    if key == crate::gallery_ui::KEY {
+        crate::gallery_ui::check_texture_request(app, ui)?;
+    }
     let mut committed = None;
     // Each key is applied or refused on its own: a refused key leaves its own value, the keys after it still apply and
     // the reply names every refusal.

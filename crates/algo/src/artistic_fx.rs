@@ -375,9 +375,34 @@ fn shade(gx: f32, gy: f32, light: (f32, f32), k: f32) -> f32 {
     d / (lz / ll)
 }
 
-/// Procedural textures (0–1 heights) at document coordinates; `s` scales them (1 = 100 %).
-fn texture(kind: &str, x: f32, y: f32, s: f32) -> f32 {
+/// Where a filter with a Texture list takes its heights: the built-in texture the list names, or a loaded file.
+#[derive(Clone, Copy)]
+enum Tex<'a> {
+    Builtin(&'static str),
+    Loaded(&'a crate::artistic::TextureHeights),
+}
+
+/// The texture of `e`: its loaded file while the engine has read one, else the list's choice.
+fn tex(e: &GalleryEffect) -> Tex<'_> {
+    match &e.loaded_texture {
+        Some(t) => Tex::Loaded(t),
+        None => Tex::Builtin(e.choice("texture")),
+    }
+}
+
+/// How much Underpainting stretches its texture across: the Canvas weave to give the streaks their length, nothing else.
+fn underpainting_stretch(kind: Tex<'_>) -> f32 {
+    if matches!(kind, Tex::Builtin("canvas")) { 0.3 } else { 1.0 }
+}
+
+/// Texture heights (0–1) at document coordinates; `s` scales them (1 = 100 %). A loaded texture is one file pixel per
+/// document pixel at 100 %.
+fn texture(kind: Tex<'_>, x: f32, y: f32, s: f32) -> f32 {
     let (x, y) = (x / s, y / s);
+    let kind = match kind {
+        Tex::Loaded(t) => return t.sample(f64::from(x), f64::from(y)),
+        Tex::Builtin(name) => name,
+    };
     match kind {
         "brick" => {
             let (bw, bh) = (24.0, 12.0);
@@ -423,12 +448,12 @@ fn weave(x: f32, y: f32, p: f32, noise: f32) -> f32 {
 }
 
 /// Texturizer core: relief-shades the window with a procedural texture.
-fn texturize(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &str, invert: bool) {
+fn texturize(win: &mut Win, kind: Tex<'_>, scaling: f32, relief: f32, light: &str, invert: bool) {
     texturize_by(win, kind, scaling, relief, light, invert, |_| 1.0);
 }
 
 /// [`texturize`] with the relief scaled per pixel by `weight` of its colour (0–1).
-fn texturize_by(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &str, invert: bool, weight: impl Fn(&Px) -> f32) {
+fn texturize_by(win: &mut Win, kind: Tex<'_>, scaling: f32, relief: f32, light: &str, invert: bool, weight: impl Fn(&Px) -> f32) {
     if relief <= 0.0 {
         return;
     }
@@ -497,7 +522,7 @@ fn texturizer_tile(kind: &str) -> &'static [f32] {
 
 /// Texturizer filter: adds the lit slope of the texture to all three channels alike, so dark and
 /// light colours get the same relief. The added amount averages zero and grows with `relief`.
-fn texturize_added(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &str, invert: bool) {
+fn texturize_added(win: &mut Win, kind: Tex<'_>, scaling: f32, relief: f32, light: &str, invert: bool) {
     /// Levels (0–1) added per unit of relief and of texture slope.
     const GAIN: f32 = 0.145;
     if relief <= 0.0 {
@@ -506,12 +531,18 @@ fn texturize_added(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: 
     let s = (scaling / 100.0).clamp(0.5, 2.0);
     let (lx, ly) = light_dir(light);
     let k = relief * GAIN * if invert { -1.0 } else { 1.0 };
-    let tile = texturizer_tile(kind);
+    let tile = match kind {
+        Tex::Builtin(name) => texturizer_tile(name),
+        Tex::Loaded(_) => &[],
+    };
     // Reduce relief on finer grains and compensate for the shallower
     // slopes of enlarged threads (#28880).
     let gain = s.min(s.sqrt());
     // Interpolate across the same boundary as between adjacent pixels.
     let height = |x: f64, y: f64| {
+        if let Tex::Loaded(t) = kind {
+            return t.sample(x, y) * gain;
+        }
         let (x, y) = (x.rem_euclid(MATERIAL_WIDTH as f64) as f32, y.rem_euclid(MATERIAL_HEIGHT as f64) as f32);
         let (u, v) = (x as usize, y as usize);
         let at = |xx: usize, yy: usize| tile[(yy % MATERIAL_HEIGHT) * MATERIAL_WIDTH + xx % MATERIAL_WIDTH];
@@ -1213,7 +1244,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 }
             }
             // Bright areas are thick chalk; in dark ones it's scraped off to show the texture.
-            texturize_by(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"), |p| 0.15 + 0.85 * (1.0 - clamp01(lum(p))));
+            texturize_by(win, tex(e), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"), |p| 0.15 + 0.85 * (1.0 - clamp01(lum(p))));
         }
         F::SmudgeStick => {
             line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") * 1.5) as usize);
@@ -1244,8 +1275,8 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             blur3(&mut stroke, w, h, (2.15 - 1.5 * size).min(spread));
             blur3(&mut wide, w, h, spread);
 
-            let kind = e.choice("texture");
-            let stretch = if kind == "canvas" { 0.3 } else { 1.0 };
+            let kind = tex(e);
+            let stretch = underpainting_stretch(kind);
             let scale = g("scaling") / 100.0;
             let (lx, ly) = light_dir(e.choice("light"));
             let relief = g("relief") * (g("textureCoverage") / 16.0).min(1.0) * if e.flag("invert") { -1.0 } else { 1.0 };
@@ -1520,10 +1551,19 @@ fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
     (amplitude, magnitude.powi(3) / 400.0)
 }
 
+/// The built-in texture Glass's numbers follow. A loaded file is none of them: it gets the reach of Blocks and Tiny Lens
+/// and the slope gain of Canvas (not measured).
+fn glass_kind(e: &GalleryEffect) -> &'static str {
+    match tex(e) {
+        Tex::Builtin(name) => name,
+        Tex::Loaded(_) => "loaded",
+    }
+}
+
 /// The furthest Glass moves a pixel along each axis.
 fn glass_limit(e: &GalleryEffect) -> f32 {
     e.get("distortion")
-        * match e.choice("texture") {
+        * match glass_kind(e) {
             "frosted" => 8.6,
             "canvas" => 3.0,
             _ => 5.4,
@@ -1533,7 +1573,7 @@ fn glass_limit(e: &GalleryEffect) -> f32 {
 /// The distance to either side that Glass takes the slope of its texture over, and the blur of the texture.
 fn glass_step_and_blur(e: &GalleryEffect) -> (usize, f32) {
     let smoothness = e.get("smoothness");
-    if e.choice("texture") == "frosted" { (1, 0.3 * smoothness.max(3.0)) } else { (2, 0.3 * (smoothness - 3.0)) }
+    if glass_kind(e) == "frosted" { (1, 0.3 * smoothness.max(3.0)) } else { (2, 0.3 * (smoothness - 3.0)) }
 }
 
 /// Bytes Glass holds beside a window of `w` x `h` pixels: the window's colours and their copy, its two texture grids (a margin
@@ -1570,7 +1610,7 @@ pub(crate) fn glass_bytes(effects: &[GalleryEffect], global: Option<(u64, u64)>,
 /// the default settings in #28702. They still scale linearly with Distortion.
 fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
     let (distortion, smoothness, scale) = (e.get("distortion"), e.get("smoothness"), (e.get("scaling") / 100.0).clamp(0.5, 2.0));
-    let kind = e.choice("texture");
+    let (kind, source) = (glass_kind(e), tex(e));
     let (step, blur) = glass_step_and_blur(e);
     let (gain, scale) = if kind == "frosted" {
         // Frost is no finer than a pixel, so below 100 % only the shift shrinks.
@@ -1601,7 +1641,7 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
             let (u, v) = (x / scale, y / scale);
             0.5 * (vnoise(u, v / 3.5, 114) + vnoise(u / 3.5, v, 115))
         } else {
-            texture(kind, x, y, scale)
+            texture(source, x, y, scale)
         }
     };
     let raw: Vec<f32> = (0..w * h).map(|i| height(place(r.x0, i % w), place(r.y0, i / w))).collect();
@@ -1769,7 +1809,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
                 let cb = clamp01((l - 0.4) * 2.0 * bl * 1.4 - sn * 0.5);
                 win.c[i] = mix(mix(mid, fg, cf), bg, cb * (1.0 - cf));
             }
-            texturize(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"));
+            texturize(win, tex(e), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"));
         }
         F::GraphicPen => {
             let r = (g("strokeLength") / 2.0) as usize;
@@ -2232,7 +2272,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                 win.c[i] = mix(col, fg, border);
             }
         }
-        F::Texturizer => texturize_added(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
+        F::Texturizer => texturize_added(win, tex(e), g("scaling"), g("relief"), e.choice("light"), e.flag("invert")),
         _ => return false,
     }
     true

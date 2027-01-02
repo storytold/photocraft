@@ -671,3 +671,174 @@ fn the_gallery_edits_an_alpha_channel_over_an_adjustment_layer() {
     assert_ne!(plane(&app), before);
     assert!(app.session.active().unwrap().doc.layers == layers, "the layers are untouched");
 }
+
+// What the preview and a smart filter edit do with a stored texture file under the automation policy (#30066).
+
+/// A PSD of 8 x 8 grey pixels in dark and light stripes, 4 px each, written to `dir/stripes.psd`.
+fn stripes(dir: &Path) -> String {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for y in 0..8 {
+            for x in 0..8 {
+                let v = if x < 4 { 0.2 } else { 0.8 };
+                surface.write_pixel(x, y, &[v, v, v, 1.0]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let bytes = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let path = dir.join("stripes.psd");
+    std::fs::write(&path, bytes).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// A gate that refuses every request naming a texture file, as a policy confining a client to its folders does.
+fn refuse_texture_files(_: &str, params: &Value) -> photocraft_engine::Result<()> {
+    if params.to_string().contains("textureFile") { Err(photocraft_engine::EngineError::Other("outside the automation folders".into())) } else { Ok(()) }
+}
+
+#[test]
+fn a_gallery_opened_by_automation_does_not_read_a_file_the_gate_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run(KEY, json!({"effects": [{"filter": "texturizer", "params": {"textureFile": stripes, "relief": 30}}]})).unwrap();
+    let full = Rect::new(0, 0, 90, 60);
+    // A client's request reopens the smart filter: its stored file is the window's, but the preview may not read it.
+    app.session.authorize = Some(refuse_texture_files);
+    open_smart_filter(&mut app, layer, 0).unwrap();
+    let g = app.gallery.as_ref().unwrap();
+    let effects = app.framework.dialogs.get_by_id::<Hosted>(g.id).unwrap().workspace().session().effects.clone();
+    assert_eq!(field_text(&effects[0].fields, TEXTURE_FILE), stripes, "the smart filter keeps its file");
+    let shown = |params: &Value| preview_pixels(&g.source.src, g.source.canvas, params, full, 1, &Interrupt::NONE).unwrap().read_region(full);
+    let mut built_in = g.source.command_params(&effects);
+    built_in["effects"][0]["params"].as_object_mut().unwrap().remove(TEXTURE_FILE);
+    let refused = shown(&g.source.preview_params(&effects));
+    assert_eq!(refused, shown(&built_in), "the preview shows the list's texture");
+    // Where no gate applies the same stack previews the file.
+    g.source.textures_refused.store(false, Ordering::Release);
+    assert_ne!(shown(&g.source.preview_params(&effects)), refused, "the user's own preview reads it");
+}
+
+#[test]
+fn the_flag_of_the_preview_follows_the_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let mut app = app();
+    app.run(KEY, json!({"effects": [{"filter": "texturizer", "params": {"textureFile": stripes}}]})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let refused = |app: &PhotocraftApp| app.gallery.as_ref().unwrap().source.textures_refused.load(Ordering::Acquire);
+    assert!(!refused(&app), "a person's own gallery previews its file");
+    app.services.automation_command = Some(Box::new(refuse_texture_files));
+    app.session.authorize = Some(refuse_texture_files);
+    judge_previews(&app);
+    assert!(refused(&app), "a stack the policy refuses is judged before its next preview");
+    app.session.authorize = None;
+    app.services.automation_command = None;
+    judge_previews(&app);
+    assert!(!refused(&app));
+}
+
+#[test]
+fn automation_opens_the_last_stack_without_a_file_the_gate_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let mut app = app();
+    app.run(KEY, json!({"effects": [{"filter": "texturizer", "params": {"textureFile": stripes, "relief": 30}}]})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    app.session.authorize = Some(refuse_texture_files);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let g = app.gallery.as_ref().unwrap();
+    let hosted = app.framework.dialogs.get_by_id::<Hosted>(g.id).unwrap();
+    let run = g.source.command_params(&hosted.workspace().session().effects);
+    assert_eq!(run["effects"][0]["params"]["relief"].as_f64(), Some(30.0), "the last stack is back: {run}");
+    assert!(run["effects"][0]["params"].get("textureFile").is_none(), "OK would not be refused for the file: {run}");
+    assert!(!app.ui.status_error, "the file was not looked at, so nothing is said about it: {}", app.ui.status);
+}
+
+#[test]
+fn an_edit_of_another_setting_is_not_refused_for_a_stored_value_it_sends_back() {
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let stack = |relief: u32| json!({"effects": [{"filter": "texturizer", "params": {"textureFile": 3, "relief": relief}, "visible": true}]});
+    app.run(KEY, json!({"effects": [{"filter": "texturizer", "params": {"relief": 20}, "visible": true}]})).unwrap();
+    // A stored record another path wrote: a value that is not a path, which the filter renders as none.
+    app.session
+        .edit("tamper", |doc, _| {
+            let photocraft_doc::LayerContent::Smart(sm) = &mut doc.layer_mut(layer).unwrap().content else { panic!("not a smart object") };
+            sm.smart_filters[0].params = stack(20);
+            Ok(())
+        })
+        .unwrap();
+    app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": 0, "params": stack(30)})).unwrap();
+    // A value the edit itself brings is still refused.
+    let edit = json!({"layer": layer.0, "index": 0, "params": {"effects": [{"filter": "texturizer", "params": {"textureFile": 4}}]}});
+    assert!(app.run("layer.smartFilter.setParams", edit).is_err_and(|e| e.contains("must be the path of a PSD file")));
+}
+
+#[test]
+fn a_stack_without_a_file_is_judged_too_so_an_undo_cannot_bring_one_back_unjudged() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    let refused = |app: &PhotocraftApp| app.gallery.as_ref().unwrap().source.textures_refused.load(Ordering::Acquire);
+    assert!(!refused(&app), "a person's own gallery previews files");
+    app.session.authorize = Some(refuse_texture_files);
+    judge_previews(&app);
+    assert!(refused(&app), "the policy refuses texture files for this dialog, whatever its stack holds now");
+    app.session.authorize = None;
+    judge_previews(&app);
+    assert!(!refused(&app));
+}
+
+#[test]
+fn a_texture_file_the_list_has_replaced_is_still_judged() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run(KEY, json!({"effects": [{"filter": "texturizer", "params": {"textureFile": stripes}}]})).unwrap();
+    open_smart_filter(&mut app, layer, 0).unwrap();
+    // Another texture is picked in the list: OK would drop the file, but the field stays for an Undo to bring back.
+    let id = app.gallery.as_ref().unwrap().id;
+    let h = app.framework.dialogs.get_mut_by_id::<Hosted>(id).unwrap();
+    let effect = h.workspace().session().effects[0].id;
+    h.workspace_mut().set_layer_fields(effect, [("texture".to_owned(), FieldValue::Text("brick".into()))]);
+    let g = app.gallery.as_ref().unwrap();
+    assert!(g.source.command_params(&app.framework.dialogs.get_by_id::<Hosted>(id).unwrap().workspace().session().effects).to_string().contains("brick"));
+    app.session.authorize = Some(refuse_texture_files);
+    judge_previews(&app);
+    assert!(app.gallery.as_ref().unwrap().source.textures_refused.load(Ordering::Acquire), "the stack OK would run names no file, yet the policy is asked");
+}
+
+#[test]
+fn synthetic_input_is_judged_at_the_start_of_its_pass_and_a_dialog_it_leaves_alone_after_it() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    app.services.automation_command = Some(Box::new(refuse_texture_files));
+    let refused = |app: &PhotocraftApp| app.gallery.as_ref().unwrap().source.textures_refused.load(Ordering::Acquire);
+    judge_previews(&app);
+    assert!(!refused(&app), "a person's gallery, no input: previews files");
+    judge_injected_pass(&app);
+    assert!(!refused(&app), "no synthetic input in this pass");
+    app.automation_input = true;
+    app.automation_pass_dialogs = Some(crate::automation_preview::snapshot(&app));
+    judge_injected_pass(&app);
+    assert!(refused(&app), "an Undo in this pass previews before the input's reach is known");
+    judge_previews(&app);
+    assert!(!refused(&app), "after the pass a dialog the input left alone is not judged");
+    app.automation_input = false;
+    app.automation_pass_dialogs = None;
+}
