@@ -2,7 +2,8 @@
 //! guides show unless Preferences › Guides, Grid & Slices › Show Inactive Artboard Guides is on. A guide that is not
 //! drawn takes no click. Guides on no board stay canvas guides across the view.
 
-use egui::Modifiers;
+use craft::behavior::Axis;
+use egui::{Color32, Modifiers};
 use photocraft_doc::LayerId;
 use serde_json::json;
 
@@ -10,6 +11,12 @@ use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::guide_select;
 use crate::state::Tool;
+
+const GUIDES: &str = "view.show.guides";
+const CANVAS: &str = "view.show.canvasGuides";
+const ARTBOARD: &str = "view.show.artboardGuides";
+/// (Canvas Guides, Artboard Guides), each step a click on one menu entry from the default.
+const KIND_STEPS: [(bool, bool); 5] = [(true, true), (true, false), (false, false), (false, true), (true, true)];
 
 /// A 450 × 200 document with the Move tool and two boards side by side: A over x 0 to 200 and B over x 250 to 450,
 /// both over y 0 to 200, with a gap between them. Returns the app and the boards' layers.
@@ -131,4 +138,90 @@ fn a_selected_guide_that_a_board_switch_hides_is_no_longer_selected() {
     assert_eq!(guide_select::selected(&app), Some((true, 0)), "a shown inactive guide stays selected");
     show_inactive(&mut app, false);
     assert_eq!(guide_select::selected(&app), None, "turning the preference off hides it and its selection");
+}
+
+/// Clicks the View › Show entry `id` unless it already is `on`.
+fn set_shown(app: &mut PhotocraftApp, id: &str, on: bool) {
+    if crate::view_cmds::checked(app, id) != Some(on) {
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(app, &ctx, id, json!({})).unwrap();
+    }
+    assert_eq!(crate::view_cmds::checked(app, id), Some(on), "{id}");
+}
+
+fn set_kinds(app: &mut PhotocraftApp, canvas: bool, artboard: bool) {
+    set_shown(app, CANVAS, canvas);
+    set_shown(app, ARTBOARD, artboard);
+}
+
+/// Whether a snapping drag has a target on the vertical line `x`.
+fn pulls(app: &PhotocraftApp, x: f64) -> bool {
+    crate::snap_ui::canvas_targets(app, 0, None).nearest(Axis::Y, x + 0.5, 1.0).is_some_and(|target| target.position == x)
+}
+
+/// #26787: with a guide of each kind on two boards, each View › Show entry decides alone whether its kind takes clicks
+/// and pulls, and Guides is checked while either shows.
+#[test]
+fn canvas_guides_and_artboard_guides_each_control_their_own_kind() {
+    let (mut app, a, b) = app();
+    guide(&mut app, true, 140.0);
+    guide(&mut app, true, 310.0);
+    // In the gap between the boards: a canvas guide.
+    guide(&mut app, true, 230.0);
+    for (canvas, artboard) in KIND_STEPS {
+        set_kinds(&mut app, canvas, artboard);
+        let state = format!("Canvas Guides {canvas}, Artboard Guides {artboard}");
+        assert_eq!(crate::view_cmds::checked(&app, GUIDES), Some(canvas || artboard), "{state}");
+        for (board, own) in [(a, 140.0), (b, 310.0)] {
+            assert_eq!(click_on(&mut app, board, own, 150.0), artboard.then_some((true, own)), "{state}: the board's guide");
+            assert_eq!(click_on(&mut app, board, 230.0, 150.0), canvas.then_some((true, 230.0)), "{state}: the canvas guide");
+            assert_eq!((pulls(&app, 230.0), pulls(&app, own)), (canvas, artboard), "{state}: what pulls");
+        }
+    }
+
+    // Extras hides both kinds without changing either entry.
+    app.ui.view.extras = false;
+    assert_eq!((click_on(&mut app, a, 140.0, 150.0), click_on(&mut app, a, 230.0, 150.0)), (None, None));
+    assert!(!pulls(&app, 140.0) && !pulls(&app, 230.0));
+}
+
+#[test]
+fn each_kind_is_painted_only_while_its_entry_is_on() {
+    let (mut app, a, _) = app();
+    app.run("view.newGuide", json!({"orientation": "vertical", "position": 140, "color": "#bc254d"})).unwrap();
+    app.run("view.newGuide", json!({"orientation": "vertical", "position": 230, "color": "#2dbc49"})).unwrap();
+    app.run("layer.select", json!({"layer": a.0})).unwrap();
+    for (canvas, artboard) in KIND_STEPS {
+        set_kinds(&mut app, canvas, artboard);
+        let shapes = super::guide_dashed_style_tests::draw(&mut app);
+        let painted = |color| super::guide_dashed_style_tests::paints(&shapes, color);
+        let seen = (painted(Color32::from_rgb(0x2d, 0xbc, 0x49)), painted(Color32::from_rgb(0xbc, 0x25, 0x4d)));
+        assert_eq!(seen, (canvas, artboard), "Canvas Guides {canvas}, Artboard Guides {artboard}");
+    }
+}
+
+#[test]
+fn the_extras_options_box_hides_artboard_guides_as_the_menu_entry_does() {
+    let (mut app, a, _) = app();
+    guide(&mut app, true, 140.0);
+    let ctx = app.ctx().clone();
+    assert_eq!(click_on(&mut app, a, 140.0, 150.0), Some((true, 140.0)));
+    crate::menus::invoke(&mut app, &ctx, "view.show.showExtrasOptions", json!({"artboard_guides": false})).unwrap();
+    assert_eq!(guide_select::selected(&app), None, "a hidden guide does not stay selected");
+    assert_eq!(click_on(&mut app, a, 140.0, 150.0), None);
+}
+
+/// The entries keep their guides while no board is active, though every guide then looks like a canvas guide.
+#[test]
+fn with_no_board_active_a_boards_guide_still_follows_artboard_guides() {
+    let (mut app, _, _) = app();
+    guide(&mut app, true, 140.0);
+    guide(&mut app, true, 230.0);
+    for (canvas, artboard) in KIND_STEPS {
+        set_kinds(&mut app, canvas, artboard);
+        for (x, shown) in [(140.0, artboard), (230.0, canvas)] {
+            app.run("select.deselectLayers", json!({})).unwrap();
+            assert_eq!(click(&mut app, x, 150.0), shown.then_some((true, x)), "Canvas Guides {canvas}, Artboard Guides {artboard}: x {x}");
+        }
+    }
 }

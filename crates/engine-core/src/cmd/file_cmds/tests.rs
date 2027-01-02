@@ -325,6 +325,25 @@ fn batch_save_and_close_keeps_tiff_layers() {
     assert_eq!(result["files"], json!([flat]));
 }
 
+/// #27779: Save and Close is a document save, so it says when a file could not keep Content Credentials, whether Batch
+/// writes the open result or the action saved and closed it. A Folder output is an export and says nothing.
+#[test]
+fn batch_save_and_close_says_when_content_credentials_were_left_out() {
+    let dir = tmp("batch-save-close-credentials");
+    let input = png(&dir, "a.png", 3, 2, "#ff0000");
+    let on = json!(["file.setContentCredentials", {"enabled": true}]);
+    let says = |params: Value| {
+        let result = crate::session().execute("file.automate.batch", params).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+        result.to_string().contains(photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED)
+    };
+    assert!(says(json!({"input": [input], "destination": "saveAndClose", "steps": [on]})), "Batch writes the open result");
+    let closed = json!([on, ["file.saveAs", {}], ["file.close", {}]]);
+    assert!(says(json!({"input": [input], "destination": "saveAndClose", "steps": closed})), "the action saved and closed it");
+    assert!(!says(json!({"input": [input], "destination": "saveAndClose", "steps": []})), "nothing was left out");
+    assert!(!says(json!({"input": [input], "output": join(&dir, "copies"), "steps": [on]})), "a Folder output is an export");
+}
+
 /// Read a small saved Batch result with the same import/compositor oracle as the existing fixtures.
 fn batch_open_pixel(path: &str) -> [f32; 4] {
     let loaded = photocraft_io::import("result.png", &std::fs::read(path).unwrap()).unwrap().document;
@@ -1540,6 +1559,33 @@ fn batch_open_source_edits_each_live_document_and_restores_the_active_one() {
     assert!(std::path::Path::new(&join(&dir, "02_SECOND.PNG")).is_file());
 }
 
+/// A PDF/X has no plate for a spot ink. An Opened Files batch and the layer export automation runs
+/// say which it left out.
+#[test]
+fn exports_of_several_files_name_the_spot_channels_a_pdf_x_leaves_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "Card", "width": 8, "height": 6})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Varnish"})).unwrap();
+    let x4 = json!({"format": "pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk"});
+    let report = export_layers_report_with(&s, &x4, |_, _| Ok(())).unwrap();
+    assert!(report.files.iter().all(|file| report.warnings.iter().any(|w| w.starts_with(file) && w.contains("Varnish"))), "{report:?}");
+    let mut layers = x4.clone();
+    layers["dir"] = json!(dir);
+    let r = s.execute("file.export.layersToFiles", layers).unwrap();
+    assert_eq!(r["warnings"].as_array().map(Vec::len), Some(report.warnings.len()), "the command says the same: {r}");
+    let mut batch = x4;
+    batch["source"] = json!("open");
+    batch["steps"] = json!([["image.imageRotation.90cw", {}]]);
+    batch["output"] = json!(dir);
+    let r = s.execute("file.automate.batch", batch).unwrap();
+    assert_eq!((&r["errors"], r["files"].as_array().map(Vec::len)), (&json!([]), Some(1)), "{r}");
+    assert_eq!(r["notices"][0]["file"], r["files"][0], "{r}");
+    assert!(r["notices"][0]["warnings"].to_string().contains("Varnish"), "{r}");
+}
+
 #[test]
 fn batch_open_source_exports_later_edits_if_saved_document_stays_active() {
     let dir = tmp("batch-open-save-point");
@@ -1592,6 +1638,48 @@ fn batch_open_source_refuses_a_result_that_replaces_another_open_file() {
         .unwrap_err();
     assert!(error.to_string().contains("replace another input"), "{error}");
     assert_eq!(std::fs::read(join(&dir, "a.png")).unwrap(), before, "nothing is written before the refusal");
+}
+
+#[test]
+fn batch_open_source_rechecks_live_document_paths_after_stop_for_errors_pause() {
+    let dir = tmp("batch-open-live-path-conflict");
+    let output = join(&dir, "out");
+    std::fs::create_dir_all(&output).unwrap();
+    let planned_b = join(&output, "B.png");
+    let sentinel = b"keep the other document's completed Save As";
+    let mut session = crate::session();
+    session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "C", "width": 8, "height": 6})).unwrap();
+    assert!(session.set_active(1));
+    let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+    assert!(session.set_active(0));
+    session.set_batch_failure_questions(true);
+
+    let started = session
+        .execute(
+            "file.automate.batch",
+            json!({
+                "source": "open", "output": output, "format": "png", "stopOnError": true,
+                "steps": [["layer.select", {"layer": b_layer}]]
+            }),
+        )
+        .unwrap();
+    assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+    assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+    std::fs::write(&planned_b, sentinel).unwrap();
+    assert_eq!(session.active_index(), Some(0), "A is the document bound to the paused action");
+    assert!(session.set_active(2));
+    session.active_mut().unwrap().path = Some(planned_b.clone());
+    assert!(session.set_active(0), "restore the paused action's document before continuing");
+
+    let resumed = session.answer_opened_batch(true).unwrap().unwrap();
+    assert_eq!(resumed["pending"], true, "B is refused at its live write boundary");
+    assert!(
+        matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { message, .. }) if message.contains("replace another open document"))
+    );
+    assert_eq!(std::fs::read(&planned_b).unwrap(), sentinel, "the other document's completed output is preserved");
 }
 
 #[test]
@@ -1649,6 +1737,56 @@ fn batch_reports_file_failures_even_if_error_log_cannot_be_written() {
     let planned = join(&dir, &format!("{}.png", doc(&session).name));
     assert_eq!(result["plannedOutputs"], json!([planned]), "{result}");
     assert!(result["errorLogError"].as_str().is_some(), "{result}");
+}
+
+#[test]
+fn opened_batch_rechecks_error_log_after_a_paused_document_save_as() {
+    for continue_next in [true, false] {
+        let dir = tmp("batch-open-live-error-log-conflict");
+        let output = join(&dir, "out");
+        std::fs::create_dir_all(&output).unwrap();
+        let log = join(&dir, "errors.txt");
+        let sentinel = b"keep the document saved while Batch was paused";
+        std::fs::write(&log, sentinel).unwrap();
+
+        let mut session = crate::session();
+        session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+        session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+        assert!(session.set_active(1));
+        let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+        assert!(session.set_active(0));
+        session.set_batch_failure_questions(true);
+
+        let started = session
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "source": "open", "output": output, "format": "png", "stopOnError": true, "errorLog": log,
+                    "steps": [["layer.select", {"layer": b_layer}]]
+                }),
+            )
+            .unwrap();
+        assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+        assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+        // A completed Save As during the prompt updates B's live document path.
+        assert!(session.set_active(1));
+        session.active_mut().unwrap().path = Some(log.clone());
+        assert!(session.set_active(0), "restore the paused action's document before answering");
+        assert_eq!(session.active_index(), Some(0));
+
+        let result = session.answer_opened_batch(continue_next).unwrap().unwrap();
+        assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+        assert!(result["errorLogError"].as_str().is_some_and(|error| error.contains("errorLog")), "{result}");
+        assert_eq!(std::fs::read(&log).unwrap(), sentinel, "the open document's completed Save As is preserved");
+        if continue_next {
+            assert_eq!(result["files"], json!([join(&output, "B.png")]), "{result}");
+            assert!(result.get("stopped").is_none(), "{result}");
+        } else {
+            assert_eq!(result["files"], json!([]), "{result}");
+            assert_eq!(result["stopped"], json!("A"), "{result}");
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1782,6 +1920,33 @@ fn a_developed_raw_opens_at_the_raw_defaults_resolution() {
     assert_eq!(doc(&s).resolution_dpi, 72.0, "not a raw");
 }
 
+/// An interactive open of a raw says which file it decoded, read from the handle it decoded: Camera Raw's filmstrip
+/// reads a thumbnail's tone curve only from that file. Opens that have no such dialog, and opens of bytes, name none.
+#[test]
+fn an_interactive_raw_open_names_the_file_it_decoded() {
+    use crate::jobs::{OpenSource, Started};
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (24, 16);
+    let dir = tmp("raw-source-file");
+    let path = join(&dir, "IMG_0004.dng");
+    let raw = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
+    std::fs::write(&path, &raw).unwrap();
+    let mut s = crate::session();
+    let Started::Done(opened) = s.start_open_for_user_with_background(&path, OpenSource::Path(path.clone()), false).unwrap() else { panic!("inline") };
+    let id = opened["sourceFile"].as_u64().expect("the open names the file it decoded");
+    assert_eq!(s.take_source_file(id), photocraft_io::FileIdentity::of_path(std::path::Path::new(&path)).ok());
+    assert_eq!(s.take_source_file(id), None, "taken once");
+    let headless = match s.start_open(&path, OpenSource::Path(path.clone())).unwrap() {
+        Started::Job(id) => s.wait_job(id).unwrap(),
+        Started::Done(v) => v,
+    };
+    assert!(headless.get("sourceFile").is_none(), "{headless}");
+    let Started::Done(from_bytes) = s.start_open_for_user_with_background("IMG_0004.dng", OpenSource::Bytes(std::sync::Arc::new(raw)), false).unwrap() else {
+        panic!("inline")
+    };
+    assert!(from_bytes.get("sourceFile").is_none(), "{from_bytes}");
+}
+
 /// The other ways a raw becomes a document of its own take Raw Defaults › Resolution too:
 /// File › Revert, Batch and Load Files into Stack (all of them opened a raw at 72 ppi).
 #[test]
@@ -1831,6 +1996,40 @@ fn revert_batch_and_stack_open_a_raw_at_the_raw_defaults_resolution() {
     assert_eq!(doc(&s).resolution_dpi, 240.0, "Load Files into Stack");
 }
 
+/// Suppressing only the profile warnings must not change how a RAW is developed: Batch keeps
+/// the factory rendering and ignores the opening preset, as it does with both options off.
+#[test]
+fn batch_with_only_profile_warnings_suppressed_ignores_the_opening_preset() {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (48, 32);
+    let dir = tmp("raw-batch-quiet-preset");
+    let path = join(&dir, "studio.dng");
+    std::fs::write(&path, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    let mut s = crate::session();
+    s.execute(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.openingDefault": "preset:Bright",
+            "rawDefaults.developPresets": [{"name": "Bright", "settings": {"exposure": 0.75}}]
+        }}),
+    )
+    .unwrap();
+    let mut sample = |name: &str, quiet: bool| {
+        let out = join(&dir, name);
+        let r = s.execute("file.automate.batch", json!({"input":[path.clone()],"output":out,"format":"psd","suppressWarnings":quiet,"steps":[]})).unwrap();
+        assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+        let bytes = std::fs::read(join(&out, "studio.psd")).unwrap();
+        let mut reader = crate::session();
+        open_bytes_as(&mut reader, "studio.psd", &bytes, None, None).unwrap();
+        let state = reader.active().unwrap();
+        let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
+        (8..32).map(|x| surface.rgba(x, 16)[0]).sum::<f32>()
+    };
+    let both_off = sample("both-off", false);
+    let profiles_only = sample("profiles-only", true);
+    assert_eq!(profiles_only, both_off);
+}
+
 #[test]
 fn revert_reloads_as_one_undoable_step() {
     let dir = tmp("revert");
@@ -1855,6 +2054,102 @@ fn revert_reloads_as_one_undoable_step() {
     // An unsaved document cannot revert.
     s.execute("file.new", json!({})).unwrap();
     assert!(s.execute("file.revert", json!({})).is_err());
+}
+
+/// Revert is a history step of its own even when a `coalesce` key matches the edit before it: Undo brings back the
+/// document as it was when Revert ran, not as it was before that edit.
+#[test]
+fn revert_with_the_key_of_the_edit_before_it_is_still_a_step_of_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let path = png(&dir, "a.png", 16, 12, "#ff0000");
+    let mut s = crate::session();
+    let bytes = std::fs::read(&path).unwrap();
+    open_bytes_as(&mut s, &path, &bytes, None, Some(path.clone())).unwrap();
+    s.execute("layer.new.layer", json!({"coalesce": "k"})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 2);
+    s.execute("file.revert", json!({"coalesce": "k"})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 1);
+    assert!(s.undo());
+    assert_eq!(doc(&s).layers.len(), 2, "Undo restores the document as it was before Revert");
+}
+
+/// Whether Revert is enabled is asked while menus draw, so it must not ask the disk: a file on a network share that is
+/// off would hold the window. A missing file is refused when Revert runs, before a floating selection drops (#30124).
+#[test]
+fn revert_of_a_missing_file_is_refused_when_it_runs() {
+    let dir = tmp("revert-missing");
+    let path = png(&dir, "a.png", 16, 12, "#ff0000");
+    let mut s = crate::session();
+    open_bytes_as(&mut s, &path, &std::fs::read(&path).unwrap(), None, Some(path.clone())).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#0000ff");
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    std::fs::remove_file(&path).unwrap();
+    assert!(s.is_enabled("file.revert"), "enabled without a look at the disk");
+    let err = s.execute("file.revert", json!({})).unwrap_err();
+    assert!(matches!(&err, crate::EngineError::Disabled(_, why) if why.contains("a.png")), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some(), "the piece still floats");
+    assert_eq!(st.history.entries().len(), steps, "no history step");
+    assert!(st.is_dirty());
+}
+
+/// A 40 × 24 JPEG stored landscape and tagged with EXIF Orientation 6 (#25913).
+pub(crate) fn landscape_jpeg_tagged_6() -> Vec<u8> {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let img = Image::from_u8(40, 24, ChannelLayout::Rgb, vec![120; 40 * 24 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: 95, ..Default::default() }).unwrap();
+    let mut seg = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&u16::try_from(seg.len() + 2).unwrap().to_be_bytes());
+    out.append(&mut seg);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+/// File › Revert and Load Files into Stack open a file as File › Open does: with Ignore Rotation Metadata on, a
+/// JPEG tagged with orientation 6 keeps its stored shape in all three (#25913).
+#[test]
+fn revert_and_stack_keep_the_stored_orientation_when_the_setting_is_on() {
+    let dir = tmp("ignore-rotation-siblings");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    open_bytes_as(&mut s, &path, &std::fs::read(&path).unwrap(), None, Some(path.clone())).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Open");
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 24), "File › Revert");
+    let stacked = super::open::import_opened(&s, "tagged.jpg", &std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!((stacked.size.width, stacked.size.height), (40, 24), "Load Files into Stack");
+    // Off, they all turn it upright, as before.
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": false})).unwrap();
+    s.execute("file.revert", json!({})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (24, 40), "File › Revert, setting off");
+}
+
+/// Batch turns its inputs upright with Ignore Rotation Metadata on, whether or not an option makes it
+/// open them with the user's preferences (#25913).
+#[test]
+fn batch_opens_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("ignore-rotation-batch");
+    let path = join(&dir, "tagged.jpg");
+    std::fs::write(&path, landscape_jpeg_tagged_6()).unwrap();
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    for (name, warnings, options) in [("plain", false, false), ("warnings", true, false), ("options", false, true)] {
+        let output = join(&dir, name);
+        let params = json!({"input": [path], "output": output, "format": "psd", "steps": [],
+            "suppressWarnings": warnings, "suppressOpenOptions": options});
+        let result = s.execute("file.automate.batch", params).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{name}: {result}");
+        let saved = photocraft_io::import("tagged.psd", &std::fs::read(join(&output, "tagged.psd")).unwrap()).unwrap().document;
+        assert!(saved.size.height > saved.size.width, "{name}: {:?}", saved.size);
+    }
 }
 
 #[test]
@@ -1899,6 +2194,22 @@ fn save_a_copy_keeps_path_and_dirty_state() {
     s.execute("file.saveACopy", json!({"path": flat, "layers": false})).unwrap();
     assert_eq!(photocraft_io::import("flat.psd", &std::fs::read(&flat).unwrap()).unwrap().document.layers.len(), 1);
     assert!(s.execute("file.saveACopy", json!({})).is_err());
+}
+
+/// #17197: a Save a Copy recorded with a `folder` and an `extension` writes the document's own
+/// name there, the way a recorded Save As does, and leaves the document's path and unsaved state.
+#[test]
+fn save_a_copy_into_a_folder_uses_the_documents_own_name() {
+    let dir = tmp("copy-folder");
+    let mut s = session(20, 10, 8);
+    let name = std::path::Path::new(&s.active().unwrap().doc.name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+    let rev = s.active().unwrap().revision;
+    s.execute("file.saveACopy", json!({"folder": dir, "extension": "png"})).unwrap();
+    let written = std::path::Path::new(&dir).join(format!("{name}.png"));
+    assert!(std::fs::metadata(&written).unwrap().len() > 0, "{written:?}");
+    assert_eq!((s.active().unwrap().path.clone(), s.active().unwrap().revision), (None, rev));
+    // A folder without an extension names no file.
+    assert!(s.execute("file.saveACopy", json!({"folder": dir})).is_err());
 }
 
 /// `file.saveACopy` takes Alpha Channels off (#19865): the copy reopens out of Quick Mask, while
@@ -2398,6 +2709,22 @@ fn rotated_jpegs_open_and_place_upright() {
     let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
     assert_eq!(r["bounds"], json!([40.0, 30.0, 60.0, 70.0]));
     assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8);
+}
+
+/// With Ignore Rotation Metadata on, a smart object's source still opens upright (#25913): its later re-decodes turn
+/// it upright, so its first contents and placed shape must agree with them.
+#[test]
+fn smart_objects_stay_upright_with_ignore_rotation_metadata_on() {
+    let dir = tmp("orientation-ignored-smart");
+    let path = rotated_jpeg(&dir);
+    let mut s = session(100, 100, 8);
+    s.execute("prefs.set", json!({"path": "fileHandling.ignoreRotationMetadata", "value": true})).unwrap();
+    let r = s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
+    let b: Vec<f64> = r["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(b[3] - b[1] > b[2] - b[0], "placed taller than wide, as upright: {b:?}");
+    assert!(composite(&s, 50, 35)[0] > 0.8 && composite(&s, 50, 65)[2] > 0.8, "red on top, blue below");
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    assert!(doc(&s).size.height > doc(&s).size.width, "Open as Smart Object: upright");
 }
 
 #[test]
@@ -3779,8 +4106,8 @@ fn guide_layouts() {
     s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 20]})).unwrap();
     s.execute("view.newGuidesFromShape", json!({})).unwrap();
     let g = &doc(&s).guides;
-    assert_eq!(g.vertical, vec![10.0, 30.0, 50.0]);
-    assert_eq!(g.horizontal, vec![10.0, 20.0, 30.0]);
+    assert_eq!(g.vertical, vec![10.0, 50.0]);
+    assert_eq!(g.horizontal, vec![10.0, 30.0]);
 }
 
 #[test]
@@ -3816,6 +4143,88 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(holds_at(&adjusted, "a.psd") && !holds_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.ora").iter().any(|l| l.contains("adjustment layers")), "{:?}", losses_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.psd").is_empty());
+}
+
+/// A document whose one layer is a smart object that embeds `contents` as a native file.
+fn smart_object_of(contents: &photocraft_doc::Document) -> photocraft_doc::Document {
+    let bytes = Arc::new(photocraft_format::save_to_bytes(contents, &Default::default()).unwrap());
+    let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes };
+    let mut d = photocraft_doc::Document::new("parent", contents.size, contents.mode, contents.depth);
+    d.layers.push(photocraft_doc::Layer::new(
+        "smart",
+        photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)),
+    ));
+    d
+}
+
+/// #16838: only .pcraft stores the Content Credentials setting, so with it on no other format holds the document.
+#[test]
+fn only_the_native_format_holds_content_credentials() {
+    let s = session(16, 16, 8);
+    let mut on = doc(&s).clone();
+    on.content_credentials = true;
+    for p in ["a.psd", "a.psb", "a.ora", "a.tif", "a.png"] {
+        assert!(!holds_at(&on, p) && losses_at(&on, p).iter().any(|l| l.contains("Content Credentials")), "{p}");
+    }
+    assert!(holds_at(&on, "a.pcraft") && losses_at(&on, "a.pcraft").is_empty());
+    assert!(holds_layers(&on, "psd"), "the layers fit, the setting doesn't");
+}
+
+/// #22746: PSD has no known block for the layer, so a save to one is a copy and the edit stays unsaved.
+#[test]
+fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
+    let mut s = session(16, 16, 8);
+    s.execute("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    let adjusted = doc(&s).clone();
+    for p in ["a.psd", "a.psb", "a.tif", "a.ora"] {
+        assert!(!holds_at(&adjusted, p) && !losses_at(&adjusted, p).is_empty(), "{p}");
+    }
+    assert!(holds_at(&adjusted, "a.pcraft"));
+
+    // A PSD holds a smart object's native contents converted, so they lose the layer too.
+    let smart = smart_object_of;
+    let inside = smart(&adjusted);
+    assert!(!holds_at(&inside, "a.psd"), "in a smart object");
+    assert!(!holds_at(&smart(&inside), "a.psd"), "in a smart object's smart object");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(holds_at(&smart(&smart(doc(&s))), "a.psd"), "without the layer");
+    // The export writes contents nested past its limit as pixels, whatever they hold.
+    let nested = |levels: usize| (0..levels).fold(doc(&s).clone(), |d, _| smart(&d));
+    assert!(holds_at(&nested(8), "a.psd"), "as deep as the export converts");
+    assert!(!holds_at(&nested(9), "a.psd"), "one deeper");
+    let mut both = nested(9);
+    both.layers.extend(adjusted.layers.iter().cloned());
+    assert_eq!(losses_at(&smart(&both), "a.psd").len(), 2, "both losses are named");
+}
+
+/// A PSD layer record holds one image, so PSD, PSB and a layered TIFF keep one frame of a video
+/// layer: a save to one is a copy and the frames stay unsaved, as with OpenRaster (#23399). The
+/// timeline alone is theirs to keep.
+#[test]
+fn only_the_native_format_holds_the_frames_of_video_layers() {
+    let mut s = session(16, 16, 8);
+    s.execute("timeline.create", json!({"duration": 4})).unwrap();
+    let timed = doc(&s).clone();
+    assert!(holds_at(&timed, "a.psd") && losses_at(&timed, "a.tif").is_empty(), "a timeline alone is kept");
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let video = doc(&s).clone();
+    for p in ["a.psd", "a.psb", "a.tif"] {
+        assert!(!holds_at(&video, p) && !losses_at(&video, p).is_empty(), "{p}");
+    }
+    assert!(holds_at(&video, "a.pcraft"));
+
+    let clips: Vec<Layer> = video.walk().into_iter().filter(|(_, _, l)| l.video.is_some()).map(|(_, _, l)| l.clone()).collect();
+    let mut grouped = timed.clone();
+    grouped.layers.push(Layer::group("group", clips));
+    assert!(!holds_at(&grouped, "a.psd"), "in a group");
+    // A PSD holds a smart object's native contents converted: they keep one frame too.
+    let inside = smart_object_of(&video);
+    assert!(!holds_at(&inside, "a.psd"), "in a smart object");
+    assert!(!holds_at(&smart_object_of(&grouped), "a.psd"), "in a group in a smart object");
+    assert!(!holds_at(&smart_object_of(&inside), "a.psd"), "in a smart object's smart object");
+
+    s.execute("layer.videoLayers.rasterize", json!({})).unwrap();
+    assert!(holds_at(doc(&s), "a.psd"), "rasterized, the layer is an image a PSD holds");
 }
 
 #[test]
@@ -4551,6 +4960,7 @@ fn approve_memory_cancels_and_removes_pending_preflight() {
             available_ram: Some(4000),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .unwrap();
     let res = s.execute("file.approveMemory", json!({"id": id, "approve": false})).unwrap();
@@ -4580,6 +4990,7 @@ fn approve_memory_refuses_when_source_changes_before_confirmation() {
             available_ram: Some(4000),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .unwrap();
 
@@ -4608,6 +5019,7 @@ fn approve_memory_refuses_when_available_ram_decreases() {
             available_ram: Some(12 * gb),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .unwrap();
 
@@ -4637,6 +5049,7 @@ fn pending_preflights_cap_fails_closed() {
                 available_ram: Some(4000),
                 confirm_damage: true,
                 smart_object: false,
+                origin: None,
             })
             .is_ok()
         );
@@ -4653,6 +5066,7 @@ fn pending_preflights_cap_fails_closed() {
             available_ram: Some(4000),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .is_err()
     );
@@ -4672,6 +5086,7 @@ fn memory_preflight(name: &str, source: crate::jobs::OpenSource) -> crate::jobs:
         available_ram: Some(4000),
         confirm_damage: true,
         smart_object: false,
+        origin: None,
     }
 }
 
@@ -5136,4 +5551,242 @@ fn file_info_preview_shows_an_author_edit_that_splits_into_the_same_names() {
     let written = write_file_info(Some(stored), &edited);
     assert!(written.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"), "{written}");
     assert_eq!(file_info_preview(Some(stored), &edited), written);
+}
+
+/// #28190: the flatten scripts bake the shown variation, so the layer stops being generative.
+#[test]
+fn flatten_scripts_leave_generative_layers_plain() {
+    for command in ["file.scripts.flattenAllLayerEffects", "file.scripts.flattenAllMasks"] {
+        let mut s = session(40, 40, 8);
+        let mut id = None;
+        s.edit("Add Layer", |doc, active| {
+            let mut l = Layer::raster("a cloud", doc.pixel_format());
+            l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 20, 20), &[1.0; 4]);
+            let shown = l.surface().unwrap().clone();
+            l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown.clone(), shown])));
+            l.effects.enabled = true;
+            l.effects.items.push(photocraft_doc::Effect::ColorOverlay {
+                common: photocraft_doc::effects::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+                color: photocraft_color::Color::rgb(0.0, 1.0, 0.0),
+            });
+            id = Some(l.id);
+            *active = Some(l.id);
+            doc.layers.push(l);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
+        s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+        let r = s.execute(command, json!({})).unwrap();
+        assert_eq!(r["flattened"], 1, "{command}");
+        assert!(doc(&s).layer(id.unwrap()).unwrap().generative.is_none(), "{command}");
+    }
+}
+
+/// `file.saveACopy` writes PDF/X-1a:2001 when its params ask: the output profile by path, the
+/// bleed as the trim box, RGB converted to device CMYK; a v4 profile and bad params are refused
+/// and write nothing.
+#[test]
+fn save_a_copy_writes_pdf_x1a_from_its_params() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut v2 = craft_cms::Builtin::CoatedCmyk.profile().to_bytes().to_vec();
+    v2[8] = 2;
+    v2[9] = 0x10;
+    let icc = join(&dir, "v2.icc");
+    std::fs::write(&icc, v2).unwrap();
+    let mut s = session(300, 150, 8);
+    s.edit("resolution", |doc, _| {
+        doc.resolution_dpi = 300.0;
+        Ok(())
+    })
+    .unwrap();
+    let out = join(&dir, "print.pdf");
+    s.execute("file.saveACopy", json!({"path": out, "pdfStandard": "x1a2001", "pdfOutputProfile": icc, "pdfBleedMm": 3})).unwrap();
+    let pdf = std::fs::read(&out).unwrap();
+    let has = |n: &str| pdf.windows(n.len()).any(|w| w == n.as_bytes());
+    assert!(pdf.starts_with(b"%PDF-1.3"));
+    assert!(has("/GTS_PDFXConformance (PDF/X-1a:2001)") && has("/S /GTS_PDFX"));
+    assert!(has("/TrimBox [8.50 8.50 63.50 27.50]"), "3 mm in from a 1 × 0.5 in page");
+    assert!(has("/ColorSpace /DeviceCMYK") && !has("/DeviceRGB"));
+
+    let plain = join(&dir, "plain.pdf");
+    s.execute("file.saveACopy", json!({"path": plain, "pdfStandard": "none"})).unwrap();
+    assert!(std::fs::read(&plain).unwrap().starts_with(b"%PDF-1.4"), "a plain PDF as before");
+
+    let refused = join(&dir, "refused.pdf");
+    for p in [
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfOutputProfile": "coated-cmyk"}),
+        json!({"path": refused, "pdfStandard": "x5"}),
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfOutputProfile": icc, "pdfSpotPlates": true}),
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfConvert": false}),
+        json!({"path": refused, "pdfConvert": true}),
+        json!({"path": refused, "pdfStandard": "x3-2002", "pdfConvert": "no"}),
+        json!({"path": refused, "pdfBleedMm": 3}),
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfBleedMm": 99}),
+        json!({"path": refused, "pdfStandard": "x1a2001", "pdfOutputProfile": 7}),
+    ] {
+        assert!(s.execute("file.saveACopy", p.clone()).is_err(), "{p}");
+    }
+    assert!(std::fs::metadata(&refused).is_err(), "nothing written");
+}
+
+/// `file.saveACopy` writes PDF/X-3:2002 and PDF/X-4 from its params: X-4 takes the built-in ICC v4
+/// CMYK and carries XMP; both keep RGB tagged with the document's profile when `pdfConvert` is
+/// false, and X-3 refuses a v4 profile it would have to embed.
+#[test]
+fn save_a_copy_writes_pdf_x3_and_x4_from_its_params() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = session(72, 36, 8);
+    let x4 = join(&dir, "x4.pdf");
+    s.execute("file.saveACopy", json!({"path": x4, "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk", "pdfConvert": false})).unwrap();
+    let own = json!({"path": join(&dir, "own.pdf"), "pdfStandard": "x4-2008", "pdfOutputProfile": "document"});
+    let e = s.execute("file.saveACopy", own).unwrap_err().to_string();
+    assert!(e.contains("needs a CMYK document"), "an RGB document has no printer profile of its own: {e}");
+    let pdf = std::fs::read(&x4).unwrap();
+    let has = |pdf: &[u8], n: &str| pdf.windows(n.len()).any(|w| w == n.as_bytes());
+    assert!(pdf.starts_with(b"%PDF-1.6"));
+    assert!(has(&pdf, "/GTS_PDFXVersion (PDF/X-4)") && has(&pdf, "<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>"));
+    assert!(has(&pdf, "/ColorSpace [/ICCBased 8 0 R]"), "RGB stays tagged");
+
+    let converted = join(&dir, "x4c.pdf");
+    s.execute("file.saveACopy", json!({"path": converted, "pdfStandard": "x4", "pdfOutputProfile": "coated-cmyk"})).unwrap();
+    // The exporter writes a PDF to a file named just `pdf` too.
+    let bare = join(&dir, "pdf");
+    s.execute("file.saveACopy", json!({"path": bare, "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk"})).unwrap();
+    assert!(String::from_utf8_lossy(&std::fs::read(&bare).unwrap()).contains("GTS_PDFX"));
+    let pdf = std::fs::read(&converted).unwrap();
+    assert!(has(&pdf, "/ColorSpace /DeviceCMYK") && !has(&pdf, "/ICCBased"), "converted by default");
+
+    let x3 = join(&dir, "x3.pdf");
+    let e = s.execute("file.saveACopy", json!({"path": x3, "pdfStandard": "x3-2002", "pdfOutputProfile": "coated-cmyk"})).unwrap_err().to_string();
+    assert!(e.contains("PDF/X-3:2002") && e.contains("version 2"), "{e}");
+    assert!(std::fs::metadata(&x3).is_err(), "nothing written");
+}
+
+/// A CMYK document keeps its numbers only when its profile is the output profile by data: one
+/// with the same name and other data is converted. A gray document goes out as the black ink,
+/// unless No Conversion keeps a gray profile it carries.
+#[test]
+fn pdf_x_keeps_numbers_only_for_the_same_profile_data() {
+    use craft_cms::{Builtin, Profile};
+    use photocraft_io::PdfXStandard;
+    let coated = Builtin::CoatedCmyk.profile().to_bytes();
+    let mut other = coated.to_vec();
+    other[64] ^= 1; // the header's rendering intent: other data, the same description
+    let other = Profile::parse(&other).unwrap();
+    let dest = Profile::parse(&coated).unwrap();
+    assert_eq!(other.description, dest.description);
+    assert!(!same_profile(&other, &dest) && same_profile(&dest, &Profile::parse(&coated).unwrap()));
+
+    let mut s = session(4, 4, 8);
+    s.execute("image.mode.cmyk", json!({"profile": "coated-cmyk"})).unwrap();
+    let mut d = doc(&s).clone();
+    let color = s.color();
+    let x = |d: &Document, dest: &Profile, convert: bool| {
+        let params = PdfParams { standard: Some(PdfXStandard::X4), profile: None, bleed_mm: 0.0, convert };
+        let request = PdfRequest::resolve(color, &params).unwrap().unwrap().with_output(&dest.to_bytes()).unwrap();
+        request.options_for(d).unwrap().x.unwrap()
+    };
+    d.icc_profile = Some(coated.clone());
+    assert!(x(&d, &dest, true).source.is_none(), "the same profile keeps the numbers");
+    assert!(x(&d, &other, true).source.is_some(), "the same name with other data is converted");
+
+    let mut g = session(4, 4, 8);
+    g.execute("image.mode.grayscale", json!({})).unwrap();
+    let mut gray = doc(&g).clone();
+    gray.icc_profile = None;
+    assert!(x(&gray, &dest, false).source.is_none(), "untagged gray is the black ink");
+    gray.icc_profile = Some(Builtin::SGray.profile().to_bytes());
+    assert!(x(&gray, &dest, true).source.is_none(), "converting keeps gray as the black ink");
+    assert!(x(&gray, &dest, false).source.is_some(), "No Conversion keeps its gray profile");
+}
+
+/// The PDF/X-4 params that convert to `profile`.
+fn x4_to(profile: Option<&str>) -> PdfParams {
+    PdfParams { standard: Some(photocraft_io::PdfXStandard::X4), profile: profile.map(str::to_owned), bleed_mm: 0.0, convert: true }
+}
+
+/// An untagged RGB document goes into a PDF/X in the working RGB the session shows it in, not in
+/// sRGB; a profile it carries comes first.
+#[test]
+fn pdf_x_reads_untagged_rgb_in_the_working_space() {
+    let mut s = session(4, 4, 8);
+    s.execute("edit.colorSettings", json!({"workingRgb": "prophoto-compat"})).unwrap();
+    let mut d = doc(&s).clone();
+    let source = |d: &Document| PdfRequest::resolve(s.color(), &x4_to(None)).unwrap().unwrap().options_for(d).unwrap().x.unwrap().source.unwrap();
+    d.icc_profile = None;
+    assert_eq!(source(&d), s.color().working(ColorMode::Rgb).to_bytes());
+    assert_ne!(source(&d), craft_cms::Builtin::Srgb.profile().to_bytes());
+    d.icc_profile = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes());
+    assert_eq!(source(&d), craft_cms::Builtin::DisplayP3.profile().to_bytes(), "the embedded profile stays in charge");
+}
+
+/// An automated save reads no working space that is a profile file, by name or by default, and is
+/// refused only when the document needs one.
+#[test]
+fn an_automated_pdf_x_reads_no_working_profile_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = |name: &str, profile: craft_cms::Builtin| {
+        let path = temp.path().join(name);
+        std::fs::write(&path, profile.profile().to_bytes().as_slice()).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let (cmyk, rgb) = (file("press.icc", craft_cms::Builtin::CoatedCmyk), file("screen.icc", craft_cms::Builtin::DisplayP3));
+    let mut s = session(4, 4, 8);
+    s.execute("edit.colorSettings", json!({"workingCmyk": cmyk, "workingRgb": rgb})).unwrap();
+    let mut tagged = doc(&s).clone();
+    tagged.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
+    let mut untagged = tagged.clone();
+    untagged.icc_profile = None;
+    let automated = |profile: Option<&str>| PdfRequest::resolve_automated(s.color(), &x4_to(profile)).map(Option::unwrap);
+
+    assert!(automated(Some("working-cmyk")).is_err(), "the working CMYK by name");
+    assert!(automated(None).unwrap().options_for(&tagged).is_err(), "the working CMYK as the default");
+    let built_in = automated(Some("coated-cmyk")).unwrap();
+    assert!(built_in.options_for(&untagged).is_err(), "the working RGB of an untagged document");
+    assert!(built_in.options_for(&tagged).is_ok(), "neither working space is needed");
+    let trusted = PdfRequest::resolve(s.color(), &x4_to(None)).unwrap().unwrap();
+    assert!(trusted.options_for(&untagged).is_ok(), "the user's own save reads both");
+}
+
+#[test]
+fn profile_files_are_told_from_profile_ids() {
+    for file in ["C:/x/ISOcoated.icc", "/usr/share/color/icc/a.icm", r"C:\Windows\a.ICC", "printer.icc", "D:x"] {
+        assert!(names_a_profile_file(file), "{file}");
+    }
+    for id in ["coated-cmyk", "working-cmyk", "document", "srgb"] {
+        assert!(!names_a_profile_file(id), "{id}");
+    }
+}
+
+/// PDF answers are resolved for a PDF target only: a PNG save with an unknown output profile
+/// writes its PNG, while the same answers on a PDF save are refused.
+#[test]
+fn pdf_answers_matter_only_for_a_pdf_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = session(8, 8, 8);
+    let png = join(&dir, "a.png");
+    s.execute("file.saveACopy", json!({"path": png, "pdfStandard": "x4-2008", "pdfOutputProfile": "no-such-profile"})).unwrap();
+    assert!(std::fs::metadata(&png).is_ok(), "the PNG is written");
+    let pdf = join(&dir, "a.pdf");
+    let e = s.execute("file.saveACopy", json!({"path": pdf, "pdfStandard": "x4-2008", "pdfOutputProfile": "no-such-profile"})).unwrap_err().to_string();
+    assert!(e.contains("pdfOutputProfile"), "{e}");
+    assert!(std::fs::metadata(&pdf).is_err(), "nothing written");
+}
+
+/// Recording a PDF choice into a step that already holds one replaces it, so the step stays
+/// valid: no output profile, bleed or conversion is left beside a plain PDF.
+#[test]
+fn recording_a_pdf_choice_replaces_the_old_one() {
+    let mut step = json!({"path": "a.pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk", "pdfBleedMm": 3.0, "pdfConvert": false});
+    PdfParams::PLAIN.record(&mut step);
+    assert_eq!(step, json!({"path": "a.pdf", "pdfStandard": "none"}));
+    assert!(pdf_params(&step, "file.saveACopy").is_ok(), "the step replays");
+    let x1a = PdfParams { standard: Some(photocraft_io::PdfXStandard::X1a2001), profile: None, bleed_mm: 0.0, convert: true };
+    let mut step = json!({"pdfStandard": "x4-2008", "pdfBleedMm": 3.0, "pdfConvert": false});
+    x1a.record(&mut step);
+    assert_eq!(step, json!({"pdfStandard": "x1a2001"}));
 }

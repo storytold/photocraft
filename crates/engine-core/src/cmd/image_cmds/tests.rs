@@ -569,7 +569,7 @@ fn crop_to_selection_and_trim() {
     s.execute("image.crop", json!({})).unwrap();
     let d = doc(&s);
     assert_eq!(d.size, Size::new(20, 10));
-    assert!(d.selection.is_none());
+    assert_eq!(d.selection.as_ref().unwrap().content_bounds(), d.bounds());
     assert_eq!(d.layers[1].surface().unwrap().content_bounds(), Rect::new(5, 3, 15, 10));
     // Trim transparent: hide the background, trim to the red square.
     let mut s = session();
@@ -1258,6 +1258,197 @@ fn thirty_two_bit_respects_non_srgb_gray_and_already_linear_profiles() {
     }
 }
 
+fn description_of(d: &photocraft_doc::Document) -> String {
+    craft_cms::Profile::parse(d.icc_profile.as_deref().expect("tagged")).unwrap().description
+}
+
+#[test]
+fn thirty_two_bit_names_the_linear_profile_like_the_reference() {
+    // #16585: sRGB, ProPhoto RGB and gray get "<Profile> (Linear RGB Profile)" / "Linear Grayscale Profile".
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "background": "white"})).unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    assert_eq!(description_of(doc(&s)), "sRGB IEC61966-2.1 (Linear RGB Profile)");
+
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    s.edit("tag", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::ProPhotoCompat.profile().to_bytes());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    assert_eq!(description_of(doc(&s)), format!("{} (Linear RGB Profile)", craft_cms::Builtin::ProPhotoCompat.description()));
+
+    let mut g = crate::session();
+    g.execute("file.new", json!({"width": 2, "height": 2, "mode": "grayscale", "background": "white"})).unwrap();
+    g.execute("image.mode.bits32", json!({})).unwrap();
+    assert_eq!(description_of(doc(&g)), "Linear Grayscale Profile");
+}
+
+#[test]
+fn narrowing_linear_prophoto_converts_to_the_working_rgb() {
+    // #16585: ProPhoto 128/64/200 goes to 32 bits and comes back as sRGB 155/52/223.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "background": "white"})).unwrap();
+    s.edit("setup", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::ProPhotoCompat.profile().to_bytes());
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 64.0 / 255.0, 200.0 / 255.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    let d = doc(&s);
+    let icc = craft_cms::Profile::parse(d.icc_profile.as_deref().unwrap()).unwrap();
+    assert!(icc.same_colors(craft_cms::Builtin::Srgb.profile()), "narrowed to {}", icc.description);
+    let px = d.layers[0].surface().unwrap().pixel(0, 0);
+    for (got, want) in px.iter().zip([155.0, 52.0, 223.0]) {
+        assert!((got * 255.0 - want).abs() <= 3.0, "{px:?}");
+    }
+}
+
+#[test]
+fn narrowing_linear_prophoto_converts_model_colours_with_the_pixels() {
+    // #16585: a solid fill keeps no pixel cache, so its colour must follow the raster into the
+    // working RGB; both carry the same ProPhoto 128/64/200 and must still agree afterwards.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "background": "white"})).unwrap();
+    let rgb = [128.0 / 255.0, 64.0 / 255.0, 200.0 / 255.0];
+    s.edit("setup", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::ProPhotoCompat.profile().to_bytes());
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[rgb[0], rgb[1], rgb[2], 1.0]);
+        let fill = Layer::new("Fill", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::rgba(rgb[0], rgb[1], rgb[2], 1.0))));
+        let mut layers = doc.layers.to_vec();
+        layers.push(fill);
+        doc.layers = layers.into();
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    let d = doc(&s);
+    let px = d.layers[0].surface().unwrap().pixel(0, 0);
+    let LayerContent::Fill(photocraft_doc::Fill::Solid(c)) = &d.layers[1].content else { panic!("fill layer") };
+    for (k, (got, raster)) in c.c.iter().zip(px.iter()).enumerate().take(3) {
+        assert!((got - raster).abs() <= 3.0 / 255.0, "channel {k}: fill {:?} vs raster {px:?}", c.c);
+    }
+}
+
+#[test]
+fn encoded_name_drops_either_linear_suffix() {
+    // #16585: documents saved before the rename carry "<Profile> (Linear)".
+    for linear in ["Wide RGB (Linear RGB Profile)", "Wide RGB (Linear)", "Wide RGB"] {
+        assert_eq!(encoded_name(linear), "Wide RGB (sRGB-encoded)", "{linear}");
+    }
+}
+
+#[test]
+fn narrowing_linear_gray_converts_model_colours_with_the_pixels() {
+    // #16585: a Dot Gain 20% document narrowed to a Gray Gamma 2.2 working gray re-encodes its
+    // pixels; an uncached solid fill with the same value must follow them.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "mode": "grayscale", "background": "white"})).unwrap();
+    s.edit("setup", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::DotGain20Compat.profile().to_bytes());
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 1.0]);
+        let fill = Layer::new("Fill", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::gray(128.0 / 255.0))));
+        let mut layers = doc.layers.to_vec();
+        layers.push(fill);
+        doc.layers = layers.into();
+        Ok(())
+    })
+    .unwrap();
+    let mut settings = crate::color_cmds::ColorExt::color(&s).settings.clone();
+    settings.working_gray = craft_cms::Builtin::GrayGamma22.id().into();
+    crate::color_cmds::ColorExt::color_mut(&mut s).settings = settings;
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    let d = doc(&s);
+    let raster = d.layers[0].surface().unwrap().pixel(0, 0)[0];
+    let LayerContent::Fill(photocraft_doc::Fill::Solid(c)) = &d.layers[1].content else { panic!("fill layer") };
+    assert!(raster * 255.0 > 140.0, "the raster is re-encoded: {raster}");
+    assert!((c.c[0] - raster).abs() <= 3.0 / 255.0, "fill {:?} vs raster {raster}", c.c);
+}
+
+#[test]
+fn narrowing_linear_gray_keeps_model_colours_of_the_documents_own_gray() {
+    // #16585: the fill is in the document's own gray, not always Dot Gain 20%. Gray Gamma 2.2
+    // document, same working gray: the raster comes back as it was, and so must the fill.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "mode": "grayscale", "background": "white"})).unwrap();
+    s.edit("setup", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::GrayGamma22.profile().to_bytes());
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 1.0]);
+        let fill = Layer::new("Fill", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::gray(128.0 / 255.0))));
+        let mut layers = doc.layers.to_vec();
+        layers.push(fill);
+        doc.layers = layers.into();
+        Ok(())
+    })
+    .unwrap();
+    let mut settings = crate::color_cmds::ColorExt::color(&s).settings.clone();
+    settings.working_gray = craft_cms::Builtin::GrayGamma22.id().into();
+    crate::color_cmds::ColorExt::color_mut(&mut s).settings = settings;
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    let d = doc(&s);
+    let raster = d.layers[0].surface().unwrap().pixel(0, 0)[0];
+    let LayerContent::Fill(photocraft_doc::Fill::Solid(c)) = &d.layers[1].content else { panic!("fill layer") };
+    assert!((raster * 255.0 - 128.0).abs() <= 1.0, "raster {raster}");
+    assert!((c.c[0] - raster).abs() <= 1.0 / 255.0, "fill {:?} vs raster {raster}", c.c);
+}
+
+#[test]
+fn narrowing_linear_gray_with_the_default_working_gray_converts_model_colours_with_the_pixels() {
+    // Default Color Settings (Dot Gain 20% working gray): the pixels go through the default
+    // transfer and the document is tagged Dot Gain 20%, so the fill must follow them.
+    for own in [craft_cms::Builtin::GrayGamma22, craft_cms::Builtin::GrayGamma18] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 2, "height": 2, "mode": "grayscale", "background": "white"})).unwrap();
+        s.edit("setup", |doc, _| {
+            doc.icc_profile = Some(own.profile().to_bytes());
+            doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 1.0]);
+            let fill = Layer::new("Fill", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::gray(128.0 / 255.0))));
+            let mut layers = doc.layers.to_vec();
+            layers.push(fill);
+            doc.layers = layers.into();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("image.mode.bits32", json!({})).unwrap();
+        s.execute("image.mode.bits8", json!({})).unwrap();
+        let d = doc(&s);
+        let raster = d.layers[0].surface().unwrap().pixel(0, 0)[0];
+        let LayerContent::Fill(photocraft_doc::Fill::Solid(c)) = &d.layers[1].content else { panic!("fill layer") };
+        assert!((raster * 255.0 - 128.0).abs() > 2.0, "the raster is re-encoded: {raster}");
+        assert!((c.c[0] - raster).abs() <= 3.0 / 255.0, "fill {:?} vs raster {raster}", c.c);
+    }
+}
+
+#[test]
+fn narrowing_linear_gray_tags_the_working_gray_and_keeps_the_value() {
+    for working in [craft_cms::Builtin::DotGain20Compat, craft_cms::Builtin::GrayGamma22] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 2, "height": 2, "mode": "grayscale", "background": "white"})).unwrap();
+        s.edit("setup", |doc, _| {
+            doc.icc_profile = Some(working.profile().to_bytes());
+            doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let mut settings = crate::color_cmds::ColorExt::color(&s).settings.clone();
+        settings.working_gray = working.id().into();
+        crate::color_cmds::ColorExt::color_mut(&mut s).settings = settings;
+        s.execute("image.mode.bits32", json!({})).unwrap();
+        s.execute("image.mode.bits8", json!({})).unwrap();
+        let d = doc(&s);
+        let icc = craft_cms::Profile::parse(d.icc_profile.as_deref().unwrap()).unwrap();
+        assert!(icc.same_colors(working.profile()), "narrowed to {}", icc.description);
+        let g = d.layers[0].surface().unwrap().pixel(0, 0)[0] * 255.0;
+        assert!((g - 128.0).abs() <= 1.0, "{working:?}: {g}");
+    }
+}
+
 #[test]
 fn grayscale_conversion_matches_photoshop() {
     // Photoshop 27.11, default Color Settings (working gray Dot Gain 20 %): Image > Mode >
@@ -1292,9 +1483,10 @@ fn mode_and_depth_conversions() {
     assert_eq!(doc(&s).layers[1].surface().unwrap().format().sample, SampleType::U16);
     assert_eq!(doc(&s).layers[1].mask.as_ref().unwrap().surface.format().sample, SampleType::U16);
     s.execute("image.mode.cmyk", json!({})).unwrap();
-    s.execute("image.mode.bits32", json!({})).unwrap();
     s.execute("image.mode.lab", json!({})).unwrap();
     s.execute("image.mode.rgb", json!({})).unwrap();
+    // CMYK and Lab have no 32 Bits/Channel (#25415): the depth changes in RGB.
+    s.execute("image.mode.bits32", json!({})).unwrap();
     s.execute("image.mode.bits8", json!({})).unwrap();
     let d = doc(&s);
     assert_eq!((d.mode, d.depth), (ColorMode::Rgb, SampleType::U8));
@@ -1398,4 +1590,108 @@ fn mode_conversions_name_history_after_menu_item() {
         s.execute(cmd, json!({})).unwrap();
         assert_eq!(s.active().unwrap().history.undo_label(), Some(label), "{cmd}");
     }
+}
+
+/// Image Size scales the whole appearance (pixels, effects, shape strokes). A feathered layer
+/// mask's soft edge must shrink with the image too.
+#[test]
+fn image_size_scales_a_layer_masks_soft_edge() {
+    // Pixels across row `y` whose red-over-white tint is partial: the width of the soft edge.
+    let soft = |s: &Session, y: i32| {
+        let d = doc(s);
+        let img = photocraft_compose::render(d, d.bounds());
+        (0..d.size.width as i32).filter(|&x| (0.05..0.95).contains(&img.get(x, y)[1])).count()
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let l = doc.layer_mut(active.unwrap()).unwrap();
+        l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 200, 100), &[1.0, 0.0, 0.0, 1.0]);
+        let mut m = photocraft_doc::LayerMask::reveal_all();
+        m.surface.fill_rect(Rect::new(0, 0, 100, 100), &[0.0]);
+        m.feather = 12.0;
+        l.mask = Some(m);
+        Ok(())
+    })
+    .unwrap();
+    let before = soft(&s, 50);
+    s.execute("image.imageSize", json!({"width": 100, "height": 50})).unwrap();
+    let after = soft(&s, 25);
+    assert!(before > 4, "the feather makes a soft edge: {before}");
+    assert!((after as f64) < before as f64 * 0.75, "half the image size, but the mask's soft edge kept its width: {before} px -> {after} px");
+}
+
+/// A pixel layer with a layer and a vector mask, a shape layer and a smart object with a filter
+/// mask, every feather set to `feather`.
+fn feathered_layers(feather: f32) -> Session {
+    let mut s = session();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [5, 5, 20, 10], "fill": "#e07020"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(20, 5, 35, 15), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.edit("feather", |doc, _| {
+        let n = doc.layers.len();
+        for l in &mut doc.layers[n - 3..] {
+            match &mut l.content {
+                LayerContent::Shape(sh) => sh.feather = feather,
+                LayerContent::Smart(so) => so.filter_mask = Some(photocraft_doc::LayerMask { feather, ..photocraft_doc::LayerMask::reveal_all() }),
+                _ => {
+                    l.mask.as_mut().unwrap().feather = feather;
+                    l.vector_mask = Some(photocraft_doc::VectorMask { feather, ..photocraft_doc::VectorMask::new(Default::default()) });
+                }
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(feathers(&s).len(), 4, "every kind of feather is present");
+    s
+}
+
+/// Layer mask, vector mask, shape and smart filter mask feathers, in that order.
+fn feathers(s: &Session) -> Vec<f32> {
+    let mut out = Vec::new();
+    for l in &doc(s).layers {
+        out.extend(l.mask.as_ref().filter(|_| !matches!(l.content, LayerContent::Smart(_) | LayerContent::Shape(_))).map(|m| m.feather));
+        out.extend(l.vector_mask.as_ref().map(|m| m.feather));
+        match &l.content {
+            LayerContent::Shape(sh) => out.push(sh.feather),
+            LayerContent::Smart(so) => out.extend(so.filter_mask.as_ref().map(|m| m.feather)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every mask feather is drawn in document pixels, so Image Size scales it with the pixels:
+/// smaller when shrinking, larger (up to the 1000 px limit) when enlarging, untouched with
+/// Resample off, and back to the original on undo.
+#[test]
+fn image_size_scales_every_mask_feather() {
+    let mut s = feathered_layers(10.0);
+    s.execute("image.imageSize", json!({"width": 20, "height": 10})).unwrap();
+    let shrunk = feathers(&s);
+    assert_eq!(shrunk, [5.0; 4], "half the size, half of every feather");
+    s.undo();
+    assert_eq!(feathers(&s), [10.0; 4], "undo restores every feather");
+
+    let mut s = feathered_layers(10.0);
+    s.execute("image.imageSize", json!({"width": 80, "height": 40})).unwrap();
+    let grown = feathers(&s);
+    assert_eq!(grown, [20.0; 4], "twice the size, twice every feather");
+
+    let mut s = feathered_layers(800.0);
+    s.execute("image.imageSize", json!({"width": 80, "height": 40})).unwrap();
+    let capped = feathers(&s);
+    assert_eq!(capped, [1000.0; 4], "feathers stop at the limit Properties allows");
+
+    let mut s = feathered_layers(10.0);
+    s.execute("image.imageSize", json!({"resolution": 144, "resample": "none"})).unwrap();
+    assert_eq!(doc(&s).size.width, 40, "Resample off keeps the pixels");
+    assert_eq!(feathers(&s), [10.0; 4], "Resample off changes no feather");
 }

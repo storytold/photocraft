@@ -110,15 +110,16 @@ pub fn parse_hex(s: &str) -> Option<[f32; 4]> {
     }
 }
 
-/// Layer › Create / Release Clipping Mask. With a `layer` param, just that layer. Otherwise, as in
-/// Photoshop, the selection (#1248): Create clips every selected layer except the lowest, which
-/// becomes the base; Release releases every selected layer. Releasing a clipped layer also
+/// Layer › Create / Release Clipping Mask. A named `layer` targets just that layer. When `layer`
+/// is missing (or null for Create), use the selection (#1248): Create clips the selected layer,
+/// or all but the lowest when several are selected. Release releases every selected layer when
+/// `layer` is missing and the active layer when `layer` is null. Releasing a clipped layer also
 /// releases the clipped layers above it in its group, as Adobe documents ("removes the selected
 /// layer and any layers above it from the clipping mask"), so none is left clipped to a layer
 /// that is no longer clipped. One history step either way.
 pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Value> {
     let label = if clip { "Create Clipping Mask" } else { "Release Clipping Mask" };
-    let ids: Vec<LayerId> = if p.get("layer").is_some() {
+    let ids: Vec<LayerId> = if p.get("layer").is_some_and(|layer| !layer.is_null() || !clip) {
         vec![layer_param(s, p)?]
     } else {
         let selected = s.active().ok_or(EngineError::NoDocument)?.selected_layers();
@@ -143,13 +144,8 @@ pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Valu
         }
         all
     };
-    // A filter layer filters the composite of its whole stack beneath it; clipped to one layer it
-    // would draw nothing yet (#11408), so it is refused rather than left without effect.
     if clip {
-        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        if let Some(l) = ids.iter().filter_map(|id| doc.layer(*id)).find(|l| matches!(l.content, photocraft_doc::LayerContent::Filter(_))) {
-            return Err(EngineError::Other(format!("filter layer \"{}\" can't be clipped to the layer below", l.name)));
-        }
+        refuse_clipping_filter_layers(s, &ids)?;
     }
     s.edit(label, |doc, _| {
         for id in &ids {
@@ -158,4 +154,14 @@ pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Valu
         Ok(())
     })?;
     Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}))
+}
+
+/// A filter layer filters the composite of its whole stack beneath it; clipped to one layer it
+/// would draw nothing yet (#11408), so clipping one is refused rather than left without effect.
+pub(super) fn refuse_clipping_filter_layers(s: &Session, ids: &[LayerId]) -> Result<()> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if let Some(l) = ids.iter().filter_map(|id| doc.layer(*id)).find(|l| matches!(l.content, photocraft_doc::LayerContent::Filter(_))) {
+        return Err(EngineError::Other(format!("filter layer \"{}\" can't be clipped to the layer below", l.name)));
+    }
+    Ok(())
 }

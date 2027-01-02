@@ -38,6 +38,8 @@
 //! - in Grayscale documents, kinds that make colour from gray (Vibrance, Color Balance, Black &
 //!   White, Photo Filter, Channel Mixer, Gradient Map, Selective Color, colorized Hue/Saturation):
 //!   the command folds each pixel back to gray, the composite would carry the colour through;
+//! - legacy Brightness/Contrast with a contrast in 8 and 16 bit: the command scales contrast around
+//!   another level than an adjustment layer does (see [`with_settings`]);
 //! - on the GPU canvas, documents the wgpu compositor doesn't cover (it would fall back to a
 //!   full CPU composite per change); on the CPU canvas, documents above the proxy size.
 
@@ -45,8 +47,10 @@ use std::sync::Arc;
 
 use craft::imaging::ui::live_preview::{LivePreview, PreviewKey, PreviewLane, PreviewSession, ProxyPlan, settings_hash};
 use craft::ui::canvas::PixelRect;
-use photocraft_color::ColorMode;
+use craft::ui::dialog::DialogId;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Adjustment, DocId, Document, Group, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_engine::jobs::JobId;
 use photocraft_geom::Rect;
 use serde_json::Value;
 
@@ -110,15 +114,23 @@ fn styled_ancestor(doc: &Document, target: LayerId) -> bool {
 fn keeps_gray(adj: &Adjustment) -> bool {
     match adj {
         Adjustment::BrightnessContrast { .. }
+        | Adjustment::Light { .. }
         | Adjustment::Levels { .. }
         | Adjustment::Curves { .. }
         | Adjustment::Exposure { .. }
         | Adjustment::Posterize { .. }
         | Adjustment::Threshold { .. }
-        | Adjustment::Invert => true,
+        | Adjustment::Invert
+        | Adjustment::ClarityDehaze { .. } => true,
         Adjustment::HueSaturation { colorize, .. } => !colorize,
         _ => false,
     }
+}
+
+/// Whether the command and an adjustment layer scale `adj`'s contrast around different levels in a
+/// document of `depth` (`photocraft_compose::adjust`: `LEGACY_PIVOT` and `LEGACY_LAYER_PIVOT`).
+fn pivots_apart(adj: &Adjustment, depth: SampleType) -> bool {
+    depth != SampleType::F32 && matches!(adj, Adjustment::BrightnessContrast { contrast, legacy: true, .. } if *contrast != 0.0)
 }
 
 /// `doc` with a placeholder temporary adjustment layer clipped to `target` (the selection as its
@@ -156,7 +168,11 @@ pub fn base_document(doc: &Document, target: LayerId) -> Result<Document, String
 /// A [`base_document`] with the dialog's settings in its preview layer (a shallow copy: pixel
 /// tiles are shared). Errors on invalid settings and on kinds the layer can't reproduce here.
 pub fn with_settings(base: &Document, kind: &str, params: &Value) -> Result<Document, String> {
-    set_adjustment(base, PREVIEW_LAYER, kind, params)
+    let out = set_adjustment(base, PREVIEW_LAYER, kind, params)?;
+    if out.layer(PREVIEW_LAYER).is_some_and(|l| matches!(&l.content, LayerContent::Adjustment(adj) if pivots_apart(adj, base.depth))) {
+        return Err("legacy contrast scales around another level on a layer".into());
+    }
+    Ok(out)
 }
 
 fn set_adjustment(base: &Document, layer: LayerId, kind: &str, params: &Value) -> Result<Document, String> {
@@ -213,6 +229,8 @@ pub struct AdjustPreview {
     settings: (String, Value),
     /// Reduced-resolution copy for zoomed-out views (see [`gpu_proxy`]).
     proxy: Option<GpuProxy>,
+    /// OK's background job, while it runs: the preview stands in for its result ([`hold_for_job`]).
+    committing: Option<JobId>,
 }
 
 /// A [`base_document`] scaled down by `k` for zoomed-out GPU previews, with its own document and
@@ -234,6 +252,11 @@ fn dialog(app: &PhotocraftApp) -> Option<(String, Value, bool)> {
     let hosted = crate::adjust_dialog::hosted(app, open.id)?;
     let params = hosted.value().params(hosted.edited());
     crate::actions::authorize_panel_preview(app, open.id, &open.command, &params).ok()?;
+    // Building the preview reads what the params name (a Color Lookup `file`): a dialog
+    // automation drove has no layer preview the policy would refuse to confirm.
+    if crate::automation_preview::refusal(app, open.id, &open.command, &params).is_some() {
+        return None;
+    }
     Some((open.kind.clone(), params, hosted.is_previewing() && !hosted.is_comparing()))
 }
 
@@ -246,7 +269,7 @@ pub(crate) fn targets_channel(app: &PhotocraftApp, idx: usize, kind: &str, param
     }
     let Some(st) = app.session.documents().get(idx) else { return false };
     st.channel_view.target != photocraft_engine::channel_cmds::ChannelTarget::Composite
-        || st.doc.quick_mask.is_some()
+        || st.channel_view.quick_mask_takes_composite(&st.doc)
         || !app.with_mask_target(&format!("image.adjustments.{kind}"), Value::Null).is_null()
 }
 
@@ -265,8 +288,13 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     }
     let Some((kind, params, preview)) = dialog(app) else {
         // Keep a closed dialog's session for the canvas's switch back (see `switch_region`) but
-        // never show it.
-        if let Some(p) = app.adjust_preview.as_mut() {
+        // never show it, except while OK's job runs: then it stays as it is, whichever document is
+        // drawn, until `job_ended` or `retain_documents`.
+        let doc = app.session.documents().get(idx)?.doc.id;
+        if app.adjust_preview.as_ref().is_some_and(|p| p.committing.is_some() && p.doc == doc) {
+            return app.adjust_preview.as_ref();
+        }
+        if let Some(p) = app.adjust_preview.as_mut().filter(|p| p.committing.is_none()) {
             (p.hash, p.layer_path, p.shown) = (0, false, None);
         }
         crate::render_path::adjust_preview_ok(app);
@@ -312,18 +340,76 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
             shown: None,
             settings: (String::new(), Value::Null),
             proxy: None,
+            committing: None,
         });
     }
     let now = now_s(app);
+    let base = app.adjust_preview.as_ref()?.base.clone();
+    let built = base.as_ref().and_then(|b| with_settings(b, &kind, &params).ok());
+    // The target can preview through the layer, but not with every setting: the reason follows them.
+    match (&base, &built) {
+        (Some(_), None) => crate::render_path::adjust_preview_cpu(app, doc_id.0, "a layer can't reproduce these settings"),
+        (Some(_), Some(_)) => crate::render_path::adjust_preview_ok(app),
+        (None, _) => {}
+    }
     let p = app.adjust_preview.as_mut()?;
-    let built = p.base.as_ref().and_then(|b| with_settings(b, &kind, &params).ok());
     let key = p.live.key(h, now);
     p.keyed = key;
     p.layer_path = built.is_some();
     p.shown = built.filter(|_| preview).map(|d| (Arc::new(d), key));
     p.hash = h;
     p.settings = (kind, params);
+    p.committing = None;
     app.adjust_preview.as_ref()
+}
+
+/// Brings the layer preview up to the open dialog's values. OK can follow an edit before the canvas draws again (a
+/// control request, a typed value confirmed in one pass), and the preview [`hold_for_job`] keeps must be what OK runs.
+pub(crate) fn refresh(app: &mut PhotocraftApp) {
+    if let Some(idx) = app.session.active_index() {
+        update(app, idx);
+    }
+}
+
+/// OK in `dialog` ran the command, with this `reply`: while it runs as a background job the preview the dialog was
+/// showing stays on screen instead of the picture without the adjustment, until [`job_ended`].
+pub(crate) fn hold_for_job(app: &mut PhotocraftApp, dialog: DialogId, reply: &Value) {
+    let Some(job) = crate::jobs_ui::pending_job(reply) else { return };
+    // The slot can still hold another document's preview for its own job.
+    let active = app.session.active().map(|st| st.doc.id);
+    let layer = app.adjust_preview.as_mut().filter(|p| Some(p.doc) == active);
+    let on_layer = layer.as_ref().is_some_and(|p| p.layer_path);
+    if let Some(p) = layer {
+        p.committing = Some(job);
+    }
+    // The CPU proxy preview of a target the layer path can't show. One left from before Preview was unticked, or
+    // before the layer path took over, is not on screen and must not come back.
+    let previewing = crate::adjust_dialog::hosted(app, dialog).is_some_and(|d| d.is_previewing() && !d.is_comparing());
+    if app.filter_preview.as_ref().is_some_and(|p| p.key.dialog == dialog) {
+        if previewing && !on_layer {
+            if let Some(p) = app.filter_preview.as_mut() {
+                p.committing = true;
+                app.adjust_cpu_job = Some((job, dialog));
+            }
+        } else {
+            app.filter_preview = None;
+        }
+    }
+}
+
+/// Background job `id` landed, failed or was cancelled: the document shows again, with no preview held for it. The CPU
+/// preview is dropped here, not left for the canvas to find that its document has no job, which another job started
+/// before the next draw would defeat.
+pub(crate) fn job_ended(app: &mut PhotocraftApp, id: JobId) {
+    if let Some(p) = app.adjust_preview.as_mut().filter(|p| p.committing == Some(id)) {
+        (p.hash, p.layer_path, p.shown, p.committing) = (0, false, None, None);
+    }
+    if let Some((_, dialog)) = app.adjust_cpu_job.filter(|(job, _)| *job == id) {
+        app.adjust_cpu_job = None;
+        if app.filter_preview.as_ref().is_some_and(|p| p.committing && p.key.dialog == dialog) {
+            app.filter_preview = None;
+        }
+    }
 }
 
 /// The document the canvas shows for document `idx` while an adjustment dialog previews through

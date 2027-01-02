@@ -23,7 +23,11 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn app(files: Option<Arc<ScriptedFiles>>) -> Box<PhotocraftApp> {
     let files = files.map(|files| -> Arc<dyn craft::host::Files> { files });
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files, ..Default::default() });
+    batch_app(crate::Services { files, ..Default::default() })
+}
+
+fn batch_app(services: crate::Services) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 2, "height": 1})).unwrap();
     app.session.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
@@ -31,7 +35,10 @@ fn app(files: Option<Arc<ScriptedFiles>>) -> Box<PhotocraftApp> {
 }
 
 fn harness(files: Option<Arc<ScriptedFiles>>) -> H {
-    let app = app(files);
+    harness_for_app(app(files))
+}
+
+fn harness_for_app(app: Box<PhotocraftApp>) -> H {
     let h = Harness::builder()
         .with_size(egui::vec2(1200.0, 900.0))
         .with_max_steps(64)
@@ -105,8 +112,9 @@ fn path_is_elided(h: &H, path: &str) -> bool {
 }
 
 #[test]
-fn errors_dropdown_defaults_to_stop_and_lists_stop_before_log_with_a_disabled_save_button() {
-    let mut h = harness(None);
+fn errors_open_on_stop_and_logging_enables_the_txt_picker_and_preserves_the_chosen_path_until_stop_is_sent() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = harness(Some(files.clone()));
     let id = open(&mut h);
     assert_eq!(params(&h, id)["stopOnError"], true);
     assert_eq!(params(&h, id)["includeNonImages"], false);
@@ -116,14 +124,8 @@ fn errors_dropdown_defaults_to_stop_and_lists_stop_before_log_with_a_disabled_sa
     h.run_steps(3);
     let choices = ["Stop for Errors", "Log Errors to File"].map(|label| h.get_by_label(label).rect());
     assert!(choices[0].top() < choices[1].top());
-}
-
-#[test]
-fn logging_enables_the_txt_picker_and_preserves_the_chosen_path_until_stop_is_sent() {
-    let files = Arc::new(ScriptedFiles::held());
-    let mut h = harness(Some(files.clone()));
-    let id = open(&mut h);
-    set(&mut h, id, super::BATCH_ERRORS, json!("log"));
+    h.get_by_label("Log Errors to File").click();
+    h.run_steps(3);
     assert!(!h.get_by_role_and_label(Role::Button, "Save As…").accesskit_node().is_disabled());
     h.get_by_role_and_label(Role::Button, "Save As…").click();
     h.run_steps(3);
@@ -220,6 +222,8 @@ fn logged_dialog_run_tries_non_images_and_ends_with_a_dismissible_summary() {
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(3);
     assert!(alerts(h.state()).is_empty());
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(output), "a completed mixed run still wrote output");
 }
 
 #[test]
@@ -324,17 +328,18 @@ fn recorded_editor(h: &mut H, values: &Value) -> DialogId {
 
 #[test]
 fn recorded_batch_logging_fields_survive_unchanged_editor_confirmation() {
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
     for policy in [
-        json!({"stopOnError":false,"includeNonImages":true,"errorLog":"recorded.txt"}),
         json!({"stopOnError":false,"includeNonImages":false,"errorLog":"recorded.txt"}),
         json!({"stopOnError":true,"includeNonImages":true,"errorLog":"recorded.txt"}),
-        json!({"stopOnError":true,"includeNonImages":false,"errorLog":"recorded.txt"}),
+        json!({"stopOnError":false,"includeNonImages":true,"errorLog":"recorded.txt"}),
+        json!({"stopOnError":true,"includeNonImages":false}),
         json!({}),
         json!({"stopOnError":null,"includeNonImages":null,"errorLog":null}),
         json!({"stopOnError":true}),
         json!({"errorLog":""}),
     ] {
-        let mut h = harness(None);
         let mut values = policy.clone();
         values["action"] = json!("Invert");
         let id = recorded_editor(&mut h, &values);
@@ -345,12 +350,12 @@ fn recorded_batch_logging_fields_survive_unchanged_editor_confirmation() {
             assert_eq!(sent.get(key), policy.get(key), "unchanged {key}: {policy}");
         }
         assert!(sent.get(super::BATCH_RECORDED_ERRORS).is_none());
-        let ctx = h.ctx.clone();
         crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
         let fresh = open(&mut h);
         assert_eq!(params(&h, fresh)["stopOnError"], true, "fresh interactive default stays Stop");
         assert_eq!(params(&h, fresh)["includeNonImages"], false);
         assert!(params(&h, fresh).get("errorLog").is_none());
+        crate::dialogs::cancel(h.state_mut(), &ctx, fresh).unwrap();
     }
 }
 
@@ -483,41 +488,59 @@ fn a_present_set_row_owns_recorded_values_and_its_edited_confirmation() {
 fn record_again_represents_an_unloaded_set_alongside_loaded_sets_until_intentionally_changed() {
     use craft::automation::ui::actions::ActionsPanelCommands;
     use craft::ui::runtime::commands::CommandRef;
-    for change in [false, true] {
-        let (_temp, input, output) = source(false);
-        let stored = json!({"input":input,"output":output,"action":"Invert","set":"Unloaded","format":"png","stopOnError":true});
-        let mut h = harness(None);
-        h.state_mut().background_jobs = false;
-        let mut grouped = Action::new("Grouped Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
-        grouped.set = Some("Loaded".into());
-        h.state_mut().session.actions_mut().list.push(grouped).unwrap();
-        h.state_mut().session.actions_mut().list.push(Action::new("Batch owner", vec![ActionStep::new(BATCH, stored.clone())])).unwrap();
-        h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(2, 0));
-        let ctx = h.ctx.clone();
+    let (_temp, input, output) = source(false);
+    let stored = json!({"input":input,"output":output,"action":"Invert","set":"Unloaded","format":"png","stopOnError":true});
+    let mut h = harness(None);
+    h.state_mut().background_jobs = false;
+    let mut grouped = Action::new("Grouped Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+    grouped.set = Some("Loaded".into());
+    h.state_mut().session.actions_mut().list.push(grouped).unwrap();
+    h.state_mut().session.actions_mut().list.push(Action::new("Batch owner", vec![ActionStep::new(BATCH, stored.clone())])).unwrap();
+    h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(2, 0));
+    let ctx = h.ctx.clone();
+    let record_again = |h: &mut H| {
         assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
         h.run_steps(4);
-        let id = h.state().framework.dialogs.stack().top().expect("the actual Record Again editor");
-        assert_eq!(params(&h, id)["set"], stored["set"], "the present row must retain the unloaded original set");
-        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "set", json!("Injected")).is_err());
-        assert_eq!(params(&h, id)["set"], stored["set"]);
-        if change {
-            set(&mut h, id, "set", json!("Loaded"));
-            set(&mut h, id, "action", json!("Grouped Invert"));
-        }
-        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
-        h.run_steps(4);
-        let step = &h.state().session.actions().list.action(2).unwrap().steps[0].params;
-        if change {
-            assert_eq!(step["set"], "Loaded");
-            assert_eq!(step["action"], "Grouped Invert");
-            assert!(std::path::Path::new(&output).join("a.png").exists());
-        } else {
-            assert!(h.state().ui.status_error);
-            assert!(h.state().ui.status.contains("no action named `Invert` in set `Unloaded`"), "{}", h.state().ui.status);
-            assert_eq!(step, &stored);
-            assert!(!std::path::Path::new(&output).join("a.png").exists());
-        }
-    }
+        h.state().framework.dialogs.stack().top().expect("the actual Record Again editor")
+    };
+    let id = record_again(&mut h);
+    assert_eq!(params(&h, id)["set"], stored["set"], "the present row must retain the unloaded original set");
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "set", json!("Injected")).is_err());
+    assert_eq!(params(&h, id)["set"], stored["set"]);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    let step = &h.state().session.actions().list.action(2).unwrap().steps[0].params;
+    assert!(h.state().ui.status_error);
+    assert!(h.state().ui.status.contains("no action named `Invert` in set `Unloaded`"), "{}", h.state().ui.status);
+    assert_eq!(step, &stored);
+    assert!(!std::path::Path::new(&output).join("a.png").exists());
+
+    let id = record_again(&mut h);
+    set(&mut h, id, "set", json!("Loaded"));
+    set(&mut h, id, "action", json!("Grouped Invert"));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.status_error, "the chosen action runs: {}", h.state().ui.status);
+    let step = &h.state().session.actions().list.action(2).unwrap().steps[0].params;
+    assert_eq!((&step["set"], &step["action"]), (&json!("Loaded"), &json!("Grouped Invert")));
+    assert!(std::path::Path::new(&output).join("a.png").exists());
+}
+
+/// Record Again on `stored`, owned by a "Batch owner" action, confirmed without any edit.
+fn record_again_unedited(stored: &Value) -> H {
+    use craft::automation::ui::actions::ActionsPanelCommands;
+    use craft::ui::runtime::commands::CommandRef;
+    let mut h = harness(None);
+    h.state_mut().background_jobs = false;
+    h.state_mut().session.actions_mut().list.push(Action::new("Batch owner", vec![ActionStep::new(BATCH, stored.clone())])).unwrap();
+    h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(1, 0));
+    let ctx = h.ctx.clone();
+    assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("the actual Record Again editor");
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    h
 }
 
 /// #20048: Record Again selects the owner step, whose action is in a set. A recorded step with no
@@ -552,4 +575,174 @@ fn record_again_of_a_step_without_a_set_sends_none_when_the_owner_is_in_a_set() 
     nulled["set"] = Value::Null;
     let id = recorded_editor(&mut h, &nulled);
     assert!(params(&h, id).get("set").is_none(), "{}", params(&h, id));
+}
+
+#[test]
+fn record_again_keeps_an_action_index_input_list_and_file_type_its_rows_cannot_hold() {
+    let (_temp, input, output) = source(false);
+    let list = std::path::Path::new(&input).join("a.png").to_string_lossy().into_owned();
+    // Action 0 is Invert; the rows offer neither an index, a list of files nor EXR.
+    let stored = json!({"input":[list],"output":output,"action":0,"format":"exr","stopOnError":true});
+    let h = record_again_unedited(&stored);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    // The re-recorded step also takes the form's other rows; these three must be as they were recorded.
+    let step = &h.state().session.actions().list.action(1).unwrap().steps[0].params;
+    for key in ["input", "format"] {
+        assert_eq!(step.get(key), stored.get(key), "stored {key}");
+    }
+    // The Action row now reads a recorded index as that action: index 0 is Invert, still the same action.
+    assert_eq!(step.get("action"), Some(&json!("Invert")), "stored action");
+    let out = std::path::Path::new(&output);
+    assert!(out.join("a.exr").exists(), "the recorded file type is written");
+    assert!(!out.join("a.png").exists());
+}
+
+#[test]
+fn record_again_keeps_an_unloaded_action_instead_of_the_selected_one() {
+    let (_temp, input, output) = source(false);
+    let stored = json!({"input":input,"output":output,"action":"Gone","format":"png","stopOnError":true});
+    let h = record_again_unedited(&stored);
+    assert!(h.state().ui.status_error);
+    assert!(h.state().ui.status.contains("Gone"), "{}", h.state().ui.status);
+    assert_eq!(h.state().session.actions().list.action(1).unwrap().steps[0].params, stored);
+    assert!(!std::path::Path::new(&output).join("a.png").exists(), "no other action runs in its place");
+}
+
+#[test]
+fn an_edited_row_sends_its_own_value_also_when_changed_back_to_its_opening_one() {
+    let mut h = harness(None);
+    let id = recorded_editor(&mut h, &json!({"input":["a.png"],"output":"out","action":"Invert","format":"exr"}));
+    assert_eq!(params(&h, id)["format"], "exr");
+    set(&mut h, id, "format", json!("png"));
+    assert_eq!(params(&h, id)["format"], "png");
+    set(&mut h, id, "format", json!("same"));
+    assert_eq!(params(&h, id)["format"], "same", "the user's final Same as Source stands");
+    assert_eq!(params(&h, id)["input"], json!(["a.png"]), "an unchanged row still keeps its recorded value");
+    set(&mut h, id, "input", json!("elsewhere"));
+    assert_eq!(params(&h, id)["input"], "elsewhere");
+}
+
+#[test]
+fn interactive_batch_remembers_folder_only_after_worker_completion() {
+    let (temp, input, _) = source(false);
+    let previous = temp.path().join("last-result");
+    let future = temp.path().join("worker-result");
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().background_jobs = false;
+    let id = open(&mut h);
+    set(&mut h, id, "input", json!(input));
+    set(&mut h, id, "output", json!(previous));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("confirm synchronous Batch");
+    h.run_steps(4);
+    assert!(previous.join("a.png").is_file(), "the baseline wrote its output");
+
+    h.state_mut().background_jobs = true;
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(previous));
+    set(&mut h, id, "input", json!(input));
+    set(&mut h, id, "output", json!(future));
+    let chosen = params(&h, id);
+    assert_eq!(chosen["input"], json!(input));
+    assert_eq!(chosen["output"], json!(future));
+    assert_eq!(chosen["action"], "Invert");
+    assert!(h.state().background_jobs);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("confirm background Batch");
+    h.run_steps(4);
+    let job = h.state().jobs.last_started.unwrap_or_else(|| {
+        panic!(
+            "no background job; status {:?}, visible dialogs {:?}, future output {}",
+            h.state().ui.status,
+            h.state().framework.dialogs.open_dialogs().into_iter().map(|d| (d.key, d.fields)).collect::<Vec<_>>(),
+            future.join("a.png").is_file()
+        )
+    });
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(previous), "pending Batch must retain the previous successful folder");
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).expect("close probe form");
+    let start = Instant::now();
+    while h.state().session.job(job).is_some() {
+        assert!(start.elapsed() < Duration::from_secs(30), "Batch job did not finish");
+        crate::jobs_ui::tick(h.state_mut(), &ctx);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(future.join("a.png").is_file(), "the worker wrote the output");
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(future), "successful worker updates the folder");
+}
+
+#[test]
+fn logged_batch_with_no_successful_input_keeps_the_previous_output_folder() {
+    let (temp, input, _) = source(false);
+    let previous = temp.path().join("last-successful");
+    let attempted = temp.path().join("all-failed");
+    let unreadable = temp.path().join("unreadable");
+    std::fs::create_dir(&unreadable).unwrap();
+    std::fs::write(unreadable.join("unreadable.png"), b"not a PNG").unwrap();
+    let log = temp.path().join("all-failed.txt");
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().background_jobs = false;
+
+    let id = open(&mut h);
+    set(&mut h, id, "input", json!(input));
+    set(&mut h, id, "output", json!(previous));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(previous.join("a.png").is_file(), "the first Batch wrote its output");
+
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(previous));
+    set(&mut h, id, "input", json!(unreadable));
+    set(&mut h, id, "output", json!(attempted));
+    set(&mut h, id, super::BATCH_ERRORS, json!("log"));
+    set(&mut h, id, "errorLog", json!(log));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(log_text(&log).contains("unreadable.png"), "the only input was logged as a failure");
+    assert!(!attempted.join("unreadable.png").exists());
+    assert_eq!(alerts(h.state())[0]["message"], BATCH_ERRORS_MESSAGE);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(3);
+
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(previous), "logging every failed input does not make the folder successful");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn successful_interactive_batch_output_folder_survives_a_settings_store_restart() {
+    use craft::settings::{Location, OpenOptions, SettingsStore};
+
+    let (temp, input, output) = source(false);
+    let config = temp.path().join("settings");
+    let reopen = || {
+        let options = OpenOptions::new(Location::Dir(config.clone())).debounce(Duration::ZERO);
+        let mut app = batch_app(crate::Services { settings: Some(SettingsStore::open_with(options)), ..Default::default() });
+        let ctx = app.ctx().clone();
+        // The desktop raw-input hook supplies the runtime host and synchronizes its saved sections.
+        app.framework_before_input(&ctx);
+        harness_for_app(app)
+    };
+
+    let mut first = reopen();
+    first.state_mut().background_jobs = false;
+    let ctx = first.ctx.clone();
+    let id = open(&mut first);
+    assert_ne!(params(&first, id)["output"], json!(output), "the new folder is not the default");
+    set(&mut first, id, "input", json!(input));
+    set(&mut first, id, "output", json!(output));
+    crate::dialogs::confirm(first.state_mut(), &ctx, id).unwrap();
+    first.run_steps(4);
+    assert!(std::path::Path::new(&output).join("a.png").is_file(), "the Batch wrote its output");
+    let id = open(&mut first);
+    assert_eq!(params(&first, id)["output"], json!(output), "the correct folder reached the running dialog");
+    crate::dialogs::cancel(first.state_mut(), &ctx, id).unwrap();
+    first.state_mut().framework_before_input(&ctx);
+    crate::tool_memory::save_on_exit(first.state_mut()).unwrap();
+    drop(first);
+
+    let mut next = reopen();
+    let id = open(&mut next);
+    assert_eq!(params(&next, id)["output"], json!(output), "a fresh app reads the last successful folder from settings");
 }

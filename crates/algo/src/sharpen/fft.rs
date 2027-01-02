@@ -82,7 +82,9 @@ pub(crate) fn apply(
     extent: Option<Rect>,
     ctl: &Interrupt,
 ) -> Option<Option<Surface>> {
-    let FilterParams::UnsharpMask { amount, radius, threshold } = *params else { return None };
+    let (FilterParams::UnsharpMask { amount, radius, threshold } | FilterParams::UnsharpMaskGaussian { amount, radius, threshold }) = *params else {
+        return None;
+    };
     // At a positive threshold, even a tiny sum-order difference can switch the
     // entire sharpen contribution. Zero/negative thresholds always keep it.
     if !(64.0..=1000.0).contains(&radius)

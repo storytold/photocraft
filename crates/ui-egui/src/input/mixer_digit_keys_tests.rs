@@ -196,6 +196,9 @@ fn other_tools_keep_their_current_digit_targets() {
             expected.2.cr_tolerance = 30.0;
         } else if tool == Tool::MagicEraser {
             expected.2.magic_eraser_opacity = 30.0;
+        } else if tool == Tool::Dodge {
+            // #33525
+            expected.2.dodge.exposure = 30.0;
         }
         press(&mut a, 3, false, 0.0);
         assert_eq!((a.session.tools.brush.clone(), layer(&a), a.ui.tool_options.clone()), expected);

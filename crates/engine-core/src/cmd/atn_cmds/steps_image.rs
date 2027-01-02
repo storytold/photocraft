@@ -102,6 +102,11 @@ pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
     if ["quad", "corners", "matrix", "rect"].iter().any(|k| given(k)) {
         return None;
     }
+    // Taking the Background along (`withBackground`, Transform Again) has no field in `Trnf`: the import would
+    // rebuild the step without it and a replay would refuse the Background or leave a linked one out.
+    if p.get("withBackground").is_some_and(|v| !v.is_null() && *v != json!(false)) {
+        return None;
+    }
     // Skew and warp still have no descriptor mapping (#7517, #7518, #7519).
     let nonzero = |k: &str| p.get(k).is_some_and(|v| !v.is_null() && v.as_f64() != Some(0.0));
     if nonzero("skewX") || nonzero("skewY") || ["warp", "style", "mesh", "grid"].iter().any(|k| given(k)) {
@@ -279,158 +284,92 @@ pub(super) fn apply_image_to(_: &str, p: &Value) -> Option<Descriptor> {
 
 pub(super) const RIPPLE_SIZE: &[(&str, &str)] = &[("Sml", "small"), ("Mdm", "medium"), ("Lrg", "large")];
 
-/// Camera Raw Filter's scalar sliders. Every one is an integer in recorded steps except `Ex12`
-/// and `ShpR` (doubles); the layout is from 62 recorded steps in 14 sets (#6745) and matches the
-/// verified PSD Smart Filter mapping (`photocraft-io`'s `camera_raw_map.rs`).
-const CAMERA_RAW: &[F] = &[
-    F("Temp", "temperature", Kind::Long),
-    F("Tint", "tint", Kind::Long),
-    F("Ex12", "exposure", Kind::Dbl),
-    F("Cr12", "contrast", Kind::Long),
-    F("Hi12", "highlights", Kind::Long),
-    F("Sh12", "shadows", Kind::Long),
-    F("Wh12", "whites", Kind::Long),
-    F("Bk12", "blacks", Kind::Long),
-    F("CrTx", "texture", Kind::Long),
-    F("Cl12", "clarity", Kind::Long),
-    F("Dhze", "dehaze", Kind::Long),
-    F("Vibr", "vibrance", Kind::Long),
-    F("Strt", "saturation", Kind::Long),
-    F("PC_H", "curveHighlights", Kind::Long),
-    F("PC_L", "curveLights", Kind::Long),
-    F("PC_D", "curveDarks", Kind::Long),
-    F("PC_S", "curveShadows", Kind::Long),
-    F("CgBl", "gradeBlending", Kind::Long),
-    F("STB ", "gradeBalance", Kind::Long),
-    F("Shrp", "sharpenAmount", Kind::Long),
-    F("ShpR", "sharpenRadius", Kind::Dbl),
-    F("ShpD", "sharpenDetail", Kind::Long),
-    F("ShpM", "sharpenMasking", Kind::Long),
-    F("LNR ", "noiseLuminance", Kind::Long),
-    F("LNRD", "noiseLuminanceDetail", Kind::Long),
-    F("CNR ", "noiseColor", Kind::Long),
-    F("CNRD", "noiseColorDetail", Kind::Long),
-    F("GRNA", "grainAmount", Kind::Long),
-    F("GRNS", "grainSize", Kind::Long),
-    F("GRNF", "grainRoughness", Kind::Long),
-    F("PCVA", "vignetteAmount", Kind::Long),
-    F("PCVM", "vignetteMidpoint", Kind::Long),
-    F("PCVR", "vignetteRoundness", Kind::Long),
-    F("PCVF", "vignetteFeather", Kind::Long),
-    F("PCVH", "vignetteHighlights", Kind::Long),
-];
-
-/// The range a Camera Raw Filter descriptor key's value can take, as `filter.cameraRaw` and the
-/// PSD Smart Filter mapping (`photocraft-io`'s `camera_raw_map.rs`) accept it.
-fn camera_raw_range(key: &str) -> std::ops::RangeInclusive<f64> {
-    match key {
-        "Ex12" => -5.0..=5.0,
-        "ShpR" => 0.5..=3.0,
-        "Shrp" => 0.0..=150.0,
-        "STSH" | "STHH" | "CgMH" | "CgGH" => 0.0..=360.0,
-        "PC_1" | "PC_2" | "PC_3" | "ShpD" | "ShpM" | "LNR " | "LNRD" | "CNR " | "CNRD" | "STSS" | "STHS" | "CgMS" | "CgGS" | "CgBl" | "GRNA" | "GRNS"
-        | "GRNF" | "PCVM" | "PCVF" | "PCVH" => 0.0..=100.0,
-        _ => -100.0..=100.0,
-    }
-}
-
 /// The hidden param an imported Camera Raw Filter step keeps its recorded descriptor in, so
 /// Save Actions writes the step back unchanged while its settings are the ones it imported with.
 const CAMERA_RAW_DESCRIPTOR: &str = "__atnDescriptor";
 
-/// The colour grading wheels' keys, the tone curve splits and the vignette style.
-const CAMERA_RAW_GRADES: &[&str] =
-    &["STSH", "STSS", "CgSL", "CgMH", "CgMS", "CgML", "STHH", "STHS", "CgHL", "CgGH", "CgGS", "CgGL", "PC_1", "PC_2", "PC_3", "PCVS"];
-
 /// A recorded Camera Raw Filter step (`Adobe Camera Raw Filter`) as `filter.cameraRaw` (#6745).
-/// Settings the command has no counterpart for refuse the step rather than replaying a different
-/// look: the Calibration panel, a white balance other than Custom, the controls the PSD mapping
-/// keeps only at their neutral values, and any key outside this table (lens, geometry, profile,
-/// masks…), as the PSD mapping's `known_key` does, and a process version the PSD mapping hasn't
-/// verified (Camera Raw renders each version differently).
+/// Reads the single shared setting table from [`photocraft_io::smart_map::camera_raw`] so PSD Smart
+/// Filters and recorded action steps stay in lockstep. Settings the command has no counterpart for
+/// refuse the step rather than replaying a different look: a white balance other than Custom, the
+/// controls the table keeps only at their neutral values, any key outside the table (lens,
+/// geometry, profile, masks…), and any process version the table hasn't verified (Camera Raw
+/// renders each version differently).
 pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
-    const CALIBRATION: &[&str] = &["RHue", "RSat", "GHue", "GSat", "BHue", "BSat", "BlkB"];
-    const NEUTRAL_ONLY: &[(&str, f64)] =
-        &[("LNRC", 0.0), ("CNRS", 50.0), ("MDis", 0.0), ("VigA", 0.0), ("VigM", 50.0), ("crfs", 100.0), ("TMMs", 0.0), ("PGTM", 0.0), ("RGBt", 0.0)];
-    const OTHER: &[&str] = &["CrVe", "PrVe", "PrVN", "WBal", "Crv ", "CrvR", "CrvG", "CrvB"];
-    let known = |k: &str| {
-        (k.len() == 4 && ["HA_", "SA_", "LA_"].iter().any(|p| k.starts_with(p)) && ["R", "O", "Y", "G", "A", "B", "P", "M"].iter().any(|c| k.ends_with(c)))
-            || CAMERA_RAW.iter().any(|F(f, ..)| *f == k)
-            || CAMERA_RAW_GRADES.contains(&k)
-            || OTHER.contains(&k)
-            || CALIBRATION.contains(&k)
-            || NEUTRAL_ONLY.iter().any(|(n, _)| *n == k)
-    };
+    use photocraft_io::smart_map::camera_raw as cr;
+
     // An empty step (no descriptor) would play as a no-op, and a key the table doesn't know may
     // be active processing (lens, geometry, profile, masks) that playback would leave out.
-    if d.items.is_empty() || d.items.iter().any(|(k, _)| !std::str::from_utf8(k.as_bytes()).is_ok_and(known)) {
+    if d.items.is_empty() || d.items.iter().any(|(k, _)| !std::str::from_utf8(k.as_bytes()).is_ok_and(cr::known_key)) {
         return Mapped::Unsupported { harmless: false };
     }
-    let version = (get_num(d, "PrVN"), get_num(d, "PrVe"));
-    let verified = [(5.0, 184_549_376.0), (6.0, 251_920_384.0)].iter().any(|(n, v)| version == (Some(*n), Some(*v)));
+    let exact_i32 = |v: f64| (v.is_finite() && v.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v)).then_some(v as i32);
+    let verified = match (get_num(d, "PrVN").and_then(exact_i32), get_num(d, "PrVe").and_then(exact_i32)) {
+        (Some(n), Some(v)) => cr::is_verified_version(n, v),
+        _ => false,
+    };
     if !verified || !matches!(d.get("CrVe"), Some(D::Text(_))) {
         return Mapped::Unsupported { harmless: false };
     }
     let active = |k: &str, neutral: f64| d.get(k).is_some() && get_num(d, k) != Some(neutral);
     let custom_wb = d.get("WBal").is_none() || get_enum(d, "WBal").as_deref() == Some("Cst");
-    if !custom_wb || CALIBRATION.iter().any(|k| active(k, 0.0)) || NEUTRAL_ONLY.iter().any(|(k, n)| active(k, *n)) {
+    if !custom_wb || cr::NEUTRAL_ONLY.iter().any(|(k, n)| active(k, f64::from(*n))) {
         return Mapped::Unsupported { harmless: false };
     }
     // A value that is recorded but isn't a number, or lies outside the slider's range, can't
-    // replay: `fields_from` and `nums` would drop it (or read it as 0), and playback would clamp
-    // it, so the step would play a different look. The ranges are the PSD mapping's.
+    // replay: dropping or clamping it would play a different look. Ranges come from the shared table.
     let unreadable = |k: &str| match (d.get(k), get_num(d, k)) {
         (None, _) => false,
         (Some(_), None) => true,
-        (Some(_), Some(v)) => k != "PCVS" && !(v.is_finite() && camera_raw_range(k).contains(&v)),
+        (Some(_), Some(v)) => !(v.is_finite() && cr::number_range(k).contains(&v)),
     };
-    let grouped = ["HA_", "SA_", "LA_"].iter().flat_map(|p| ["R", "O", "Y", "G", "A", "B", "P", "M"].map(|c| format!("{p}{c}")));
-    if CAMERA_RAW.iter().any(|F(k, ..)| unreadable(k)) || grouped.into_iter().any(|k| unreadable(&k)) || CAMERA_RAW_GRADES.iter().any(|k| unreadable(k)) {
+    if cr::SCALARS.iter().any(|(_, k)| unreadable(k)) || cr::ARRAYS.iter().flat_map(|(_, keys)| keys.iter()).any(|k| unreadable(k)) {
         return Mapped::Unsupported { harmless: false };
     }
-    let Some(mut m) = fields_from(d, CAMERA_RAW) else { return Mapped::Unsupported { harmless: false } };
+    let mut m = Map::new();
+    for (param, key) in cr::SCALARS {
+        let Some(v) = get_num(d, key) else { continue };
+        if let Some((wheel, field)) = param.split_once('.') {
+            let entry = m.entry(wheel.to_string()).or_insert_with(|| json!({"hue": 0.0, "sat": 0.0, "lum": 0.0}));
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert(field.into(), Value::from(v));
+            }
+        } else {
+            m.insert((*param).into(), Value::from(v));
+        }
+    }
     let nums = |keys: &[&str]| -> Option<Vec<Value>> {
         let v: Vec<Option<f64>> = keys.iter().map(|k| get_num(d, k)).collect();
         // Absent members keep the command's defaults only when the whole group is absent.
         if v.iter().all(Option::is_none) { None } else { Some(v.into_iter().map(|n| Value::from(n.unwrap_or(0.0))).collect()) }
     };
-    // The splits are one setting: all three, or none (the defaults); a partial set can't replay,
-    // nor can splits outside 0..=100 or out of order, which would build a different curve.
-    match (get_num(d, "PC_1"), get_num(d, "PC_2"), get_num(d, "PC_3")) {
-        (Some(a), Some(b), Some(c)) if (0.0..=100.0).contains(&a) && a < b && b < c && c <= 100.0 => {
-            m.insert("curveSplits".into(), json!([a, b, c]));
-        }
-        (Some(_), Some(_), Some(_)) => return Mapped::Unsupported { harmless: false },
-        _ if ["PC_1", "PC_2", "PC_3"].iter().any(|k| d.get(k).is_some()) => return Mapped::Unsupported { harmless: false },
-        _ => {}
-    }
-    for (prefix, param) in [("HA_", "hslHue"), ("SA_", "hslSat"), ("LA_", "hslLum")] {
-        let keys: Vec<String> = ["R", "O", "Y", "G", "A", "B", "P", "M"].iter().map(|c| format!("{prefix}{c}")).collect();
-        if let Some(v) = nums(&keys.iter().map(String::as_str).collect::<Vec<_>>()) {
-            m.insert(param.into(), Value::Array(v));
-        }
-    }
-    for (keys, param) in [
-        (["STSH", "STSS", "CgSL"], "gradeShadows"),
-        (["CgMH", "CgMS", "CgML"], "gradeMidtones"),
-        (["STHH", "STHS", "CgHL"], "gradeHighlights"),
-        (["CgGH", "CgGS", "CgGL"], "gradeGlobal"),
-    ] {
-        if let Some(v) = nums(&keys) {
-            m.insert(param.into(), json!({"hue": v[0], "sat": v[1], "lum": v[2]}));
-        }
-    }
-    match get_num(d, "PCVS") {
-        None => {}
-        Some(n) => match [(1.0, "highlightPriority"), (2.0, "colorPriority"), (3.0, "paintOverlay")].iter().find(|(k, _)| *k == n) {
-            Some((_, style)) => {
-                m.insert("vignetteStyle".into(), json!(style));
+    for (param, keys) in cr::ARRAYS {
+        if *param == "curveSplits" {
+            // The splits are one setting: all three, or none (the defaults); a partial set can't
+            // replay, nor can splits outside 0..=100 or out of order, which would build a different curve.
+            let vals: Vec<Option<f64>> = keys.iter().map(|k| get_num(d, k)).collect();
+            if vals.iter().all(Option::is_none) {
+                continue;
             }
-            None => return Mapped::Unsupported { harmless: false },
-        },
+            let [Some(a), Some(b), Some(c)] = vals.as_slice() else {
+                return Mapped::Unsupported { harmless: false };
+            };
+            if !((0.0..=100.0).contains(a) && a < b && b < c && *c <= 100.0) {
+                return Mapped::Unsupported { harmless: false };
+            }
+            m.insert((*param).into(), json!([a, b, c]));
+        } else if let Some(v) = nums(keys) {
+            m.insert((*param).into(), Value::Array(v));
+        }
+    }
+    if d.get(cr::VIGNETTE_STYLE_KEY).is_some() {
+        let Some(style) = get_num(d, cr::VIGNETTE_STYLE_KEY).and_then(exact_i32).and_then(cr::vignette_style_from_code) else {
+            return Mapped::Unsupported { harmless: false };
+        };
+        m.insert(cr::VIGNETTE_STYLE_PARAM.into(), json!(style));
     }
     // Point curves: flat `[in0, out0, in1, out1, …]` lists on 0..255, as the command's pairs.
-    for (key, param) in [("Crv ", "pointCurve"), ("CrvR", "pointCurveRed"), ("CrvG", "pointCurveGreen"), ("CrvB", "pointCurveBlue")] {
+    for (param, key) in cr::CURVES {
         if d.get(key).is_none() {
             continue;
         }
@@ -444,7 +383,7 @@ pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
         }
         let identity = flat == [0.0, 0.0, 255.0, 255.0];
         if !identity {
-            m.insert(param.into(), Value::Array(flat.as_chunks::<2>().0.iter().map(|[a, b]| json!([a, b])).collect()));
+            m.insert((*param).into(), Value::Array(flat.as_chunks::<2>().0.iter().map(|[a, b]| json!([a, b])).collect()));
         }
     }
     m.insert(CAMERA_RAW_DESCRIPTOR.into(), json!(photocraft_paint::tile::b64_encode(&d.to_bytes())));
@@ -503,8 +442,10 @@ const REFINE_OUTPUT: &[(&str, &str)] = &[
     ("refineEdgeOutputNewLayerWithMask", "newLayerWithMask"),
     ("refineEdgeOutputNewDocument", "newDocument"),
     ("refineEdgeOutputNewDocumentWithMask", "newDocumentWithMask"),
-    // Newer Photoshop's name for Output To: Selection.
+    // Keep newer import aliases last so export still picks the original IDs (#31892).
     ("selectionOutputToSelection", "selection"),
+    ("selectionOutputToUserMask", "layerMask"),
+    ("selectionOutputToNewDocument", "newDocument"),
 ];
 
 pub(super) use super::steps_gallery::{GALLERY_IDS, gallery_from, gallery_to};
@@ -629,29 +570,49 @@ pub(super) fn color_range_to(_: &str, p: &Value) -> Option<Descriptor> {
 }
 
 const RADIAL_BLUR_FIELDS: &[F] =
-    &[F("Amnt", "amount", Kind::Long), F("BlrM", "method", Kind::Enum("BlrM", RADIAL_METHOD)), F("BlrQ", "quality", Kind::Enum("BlrQ", RADIAL_QUALITY))];
+    &[F("Amnt", "amount", Kind::ExactLong), F("BlrM", "method", Kind::Enum("BlrM", RADIAL_METHOD)), F("BlrQ", "quality", Kind::Enum("BlrQ", RADIAL_QUALITY))];
 
+/// The optional centre is a point in fractions of the image dimensions (#30156).
+/// Keep an unrecognised point as a raw step so replay never silently moves it to the middle.
 pub(super) fn radial_blur_from(d: &Descriptor) -> Mapped {
-    match fields_from(d, RADIAL_BLUR_FIELDS) {
-        Some(m) => step("filter.blur.radialBlur", Value::Object(m)),
-        None => Mapped::Unsupported { harmless: false },
-    }
+    let mapped = || {
+        let mut m = fields_from(d, RADIAL_BLUR_FIELDS)?;
+        if let Some(center) = d.get("Cntr") {
+            let D::Descriptor(point) = center else { return None };
+            if !point.class_id.is("Pnt ") || point.items.len() != 2 || d.items.iter().filter(|(k, _)| k.is("Cntr")).count() != 1 {
+                return None;
+            }
+            for (key, param) in [("Hrzn", "centerX"), ("Vrtc", "centerY")] {
+                let D::Double(n) = point.get(key)? else { return None };
+                if !n.is_finite() {
+                    return None;
+                }
+                m.insert(param.into(), Value::from(n.clamp(0.0, 1.0)));
+            }
+        }
+        Some(Value::Object(m))
+    };
+    mapped().map_or(Mapped::Unsupported { harmless: false }, |params| step("filter.blur.radialBlur", params))
 }
 
 pub(super) fn radial_blur_to(_: &str, p: &Value) -> Option<Descriptor> {
     if !pixel_target(p) {
         return None;
     }
-    // Photoshop's Radial Blur has no center parameter and always blurs from the center (0.5, 0.5).
-    // An explicit center must match 0.5 exactly; any non-default center cannot be faithfully exported.
-    let is_default_center = |k: &str| match p.get(k) {
-        None | Some(Value::Null) => true,
-        Some(v) => v.as_f64() == Some(0.5),
-    };
-    if !is_default_center("centerX") || !is_default_center("centerY") {
-        return None;
+    let mut d = fields_to(p, RADIAL_BLUR_FIELDS, desc("null"))?;
+    let supplied = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    if supplied("centerX") || supplied("centerY") {
+        // The event has no field for a layer selector or for a rasterize request: played back, the step would
+        // edit the active layer, or be refused on a shape or type layer. `rasterize: false` plays as no request.
+        if supplied("layer") || p.get("rasterize").is_some_and(|v| *v != Value::Bool(false)) {
+            return None;
+        }
+        // The command takes 0..=1 only; an import clamps, so a value outside it would save as a different edit.
+        let axis = |key: &str| if supplied(key) { jnum(p, key).filter(|n| (0.0..=1.0).contains(n)) } else { Some(0.5) };
+        let point = desc("Pnt ").with("Hrzn", D::Double(axis("centerX")?)).with("Vrtc", D::Double(axis("centerY")?));
+        d = d.with("Cntr", D::Descriptor(point));
     }
-    fields_to(p, RADIAL_BLUR_FIELDS, desc("null"))
+    Some(d)
 }
 
 // ------------------------------------------------------------------ newer features (#10610)
@@ -827,7 +788,7 @@ fn in_unit(unit: [u8; 4]) -> impl Fn(&D) -> Option<f64> {
 /// `filter.sharpen.smartSharpen`'s amount, radius and noise reduction limits, in
 /// `smart_sharpen_params`' key order. Photoshop clamps a recorded value outside them when the step
 /// plays, so the import clamps it too; export refuses one, as the dialog cannot hold it.
-const SMART_SHARPEN_LIMITS: &[(&str, f64, f64)] = &[("amount", 1.0, 500.0), ("radius", 0.1, 64.0), ("reduceNoise", 0.0, 100.0)];
+const SMART_SHARPEN_LIMITS: &[(&str, f64, f64)] = &[("amount", 0.0, 500.0), ("radius", 0.0, 64.0), ("reduceNoise", 0.0, 100.0)];
 
 /// Smart Sharpen (`smartSharpen`) in the one form the command plays, the same form PSD smart
 /// filters map (`photocraft-io`'s `smart_map`): the newer filter (`useLegacy` false) removing a
