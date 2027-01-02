@@ -312,7 +312,7 @@ fn layer_style(s: &Session, p: &Value) -> Result<NewAsset> {
     // A layer with these effects alone, to find and bind the patterns as a copied layer's are.
     let empty = Document::new("Patterns", photocraft_geom::Size::new(1, 1), ColorMode::Rgb, doc.depth);
     let (effects, holder) = bound_effects(empty.clone(), layer.effects.items.clone(), doc.patterns.clone(), &empty);
-    let style = StylePreset { name: String::new(), effects, blend: None, fill_opacity: None, opacity: None, builtin_reset: false };
+    let style = StylePreset { name: String::new(), effects, blend: None, fill_opacity: None, opacity: None, blend_if: None, builtin_reset: false };
     // Drawn with its own patterns, as it will be used.
     let mut scratch = Session::new();
     scratch.patterns.items.clone_from(&holder.patterns);
@@ -565,7 +565,7 @@ fn change_effects(s: &mut Session, ids: &[LayerId], label: &str, patterns: Vec<P
         doc.layer(*id).is_some_and(|layer| {
             let mut changed = layer.clone();
             change(&mut changed);
-            changed.effects.items == layer.effects.items && layer.effects.enabled
+            changed.effects.items == layer.effects.items && layer.effects.enabled && changed.blend_if == layer.blend_if
         })
     };
     if ids.iter().all(has_it) {
@@ -607,7 +607,8 @@ fn replace_style(s: &mut Session, p: &Value, cmd: &str, style: &StylePreset, pat
     let (effects, holder) = bound_effects(holder, style.effects.clone(), patterns, doc);
     let effects: Vec<Effect> = effects.into_iter().map(|effect| effect.in_mode(doc.mode)).collect();
     let new = holder.patterns.into_iter().filter(|pattern| !doc.patterns.iter().any(|held| held.id == pattern.id)).collect();
-    change_effects(s, &ids, "Apply Style", new, &|layer| crate::presets::styles::apply_to_layer(layer, style, &effects, false))?;
+    let ranges = style.blend_if_ranges(doc.mode)?;
+    change_effects(s, &ids, "Apply Style", new, &|layer| crate::presets::styles::apply_to_layer(layer, style, &effects, &ranges, false))?;
     Ok(ids)
 }
 

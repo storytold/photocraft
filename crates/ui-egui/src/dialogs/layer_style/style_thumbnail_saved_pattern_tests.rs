@@ -68,6 +68,7 @@ fn style_thumbnails_paint_pattern_overlay_from_large_saved_pattern() {
         blend: None,
         opacity: None,
         fill_opacity: None,
+        blend_if: None,
         builtin_reset: false,
     };
     let panel_img = StyleLibrary::held(&mut app).render_thumbnail(&style_preset);
@@ -86,8 +87,8 @@ fn style_thumbnails_paint_pattern_overlay_from_large_saved_pattern() {
     let id = open(&mut app, Some(EffectKind::PatternOverlay.key())).unwrap();
     let overlay = first_of(&app, id, EffectKind::PatternOverlay);
     edit(&mut app, id, |d| d.set_param(overlay, "pattern", StyleValue::Text(pattern_id.clone())));
-    let built = pending_style(&app.session.patterns, &draft(&app, id).style).expect("pending_style must resolve a saved large pattern");
-    let swatch_img = preview_swatch_image(&app.session.patterns, &draft(&app, id).style);
+    let built = pending_style(&app.session.patterns, &draft(&app, id).style, ColorMode::Rgb).expect("pending_style must resolve a saved large pattern");
+    let swatch_img = preview_swatch_image(&app.session.patterns, &draft(&app, id).style, ColorMode::Rgb);
     assert_eq!(swatch_img.size, [64, 64]);
     let swatch_center = pixel(&swatch_img, 32, 32);
     assert!(
@@ -140,6 +141,7 @@ fn narrow_saved_pattern_uses_longest_side_ratio_for_thumbnail_scale() {
         blend: None,
         opacity: None,
         fill_opacity: None,
+        blend_if: None,
         builtin_reset: false,
     };
     let panel_img = StyleLibrary::held(&mut app).render_thumbnail(&style_preset);

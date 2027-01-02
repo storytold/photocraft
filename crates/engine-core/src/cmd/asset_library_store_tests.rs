@@ -525,6 +525,21 @@ fn libraries_made_without_a_store_say_so_and_move_into_it() {
 }
 
 #[test]
+fn a_library_style_can_change_only_blend_if() {
+    let (mut s, _) = start(&MemBackend::default());
+    picture(&mut s);
+    let id = layer(&s, "Box");
+    run(&mut s, "layer.layerStyle.stroke", json!({"layer":id}));
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type":"layerStyle", "layer":id}));
+    let (mut style, patterns) = item_layer_style(&s, &library, &item).unwrap();
+    style.blend_if = Some(json!({"channel":"gray", "underlying":[9,80,126,243]}));
+    super::replace_style(&mut s, &json!({"layers":[id]}), "library.applyItem", &style, patterns).unwrap();
+    let layer = s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
+    assert_eq!(layer.blend_if.get(0)[1].to_bytes(), [9, 80, 126, 243]);
+}
+
+#[test]
 fn a_layer_style_brings_the_pattern_it_paints_with() {
     let files = MemBackend::default();
     let (mut s, _) = start(&files);

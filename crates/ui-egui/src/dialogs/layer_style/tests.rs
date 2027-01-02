@@ -288,6 +288,32 @@ fn disabled_instances_are_kept() {
     assert!(!items[0].enabled());
 }
 
+#[test]
+fn swatch_does_not_apply_lab_lightness_as_rgb_red() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width":8, "height":8, "mode":"lab"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let mut style = drafted(&s);
+    let original = preview_swatch_image(&s.patterns, &style, ColorMode::Lab);
+    assert_eq!(original.size, [64, 64]);
+    style.blending.blend_if[1].this_layer = BlendIfRange([0, 0, 10, 10]);
+    assert_eq!(preview_swatch_image(&s.patterns, &style, ColorMode::Lab).pixels, original.pixels);
+    assert_ne!(preview_swatch_image(&s.patterns, &style, ColorMode::Rgb).pixels, original.pixels);
+}
+
+#[test]
+fn preset_blend_if_reaches_the_pending_preview_without_editing_the_layer() {
+    let mut app = app_with_layer(16);
+    let sliders = json!([{"channel":"gray", "thisLayer":[0,0,255,255], "underlying":[9,80,126,243]}]);
+    app.session.execute("style.presets.new", json!({"name":"Tonal limits", "blendIf":sliders})).unwrap();
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    apply_style_preset(&mut app, id, "Tonal limits");
+    let preview = pending_style(&app.session.patterns, &draft(&app, id).style, ColorMode::Rgb).unwrap();
+    assert_eq!(preview.blend_if, Some(sliders));
+    let active = app.session.active().unwrap();
+    assert!(active.doc.layer(active.active_layer.unwrap()).unwrap().blend_if.is_default());
+}
+
 /// The preview swatch shows the dialog's pending style, built away from the document.
 #[test]
 fn pending_style_is_the_dialogs_and_leaves_the_document_alone() {
@@ -296,7 +322,7 @@ fn pending_style_is_the_dialogs_and_leaves_the_document_alone() {
     let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
     let stroke = first_of(&app, id, EffectKind::Stroke);
     edit(&mut app, id, |d| d.set_param(stroke, "size", StyleValue::Number(9.0)));
-    let style = pending_style(&app.session.patterns, &draft(&app, id).style).expect("the pending style builds");
+    let style = pending_style(&app.session.patterns, &draft(&app, id).style, ColorMode::Rgb).expect("the pending style builds");
     let sizes: Vec<f32> = style
         .effects
         .iter()
@@ -317,11 +343,11 @@ fn pending_style_is_the_dialogs_and_leaves_the_document_alone() {
 fn the_swatch_of_a_draft_without_effects_follows_fill() {
     let mut s = session();
     let library = photocraft_engine::Session::new().patterns.clone();
-    let full = preview_swatch_image(&library, &drafted(&s));
+    let full = preview_swatch_image(&library, &drafted(&s), ColorMode::Rgb);
     let middle = full.pixels[(32 * 64 + 32) as usize];
     assert_eq!((middle.r(), middle.g(), middle.b()), (219, 219, 219), "the grey sample tile at Fill 100");
     s.execute("layer.layerStyle.blendingOptions", json!({"fillOpacity": 30})).unwrap();
-    let faded = preview_swatch_image(&library, &drafted(&s));
+    let faded = preview_swatch_image(&library, &drafted(&s), ColorMode::Rgb);
     assert_ne!(full.pixels, faded.pixels, "a lower Fill draws a different swatch");
 }
 
@@ -348,7 +374,7 @@ fn the_swatch_shows_a_style_with_a_document_only_pattern_stroke() {
     entries.push(json!({"kind": "stroke", "params": {}, "fx": stroke}));
     s.execute("layer.layerStyle.replace", json!({"layer": layer.0, "effects": entries})).unwrap();
     assert!(layer_effects(&s).iter().any(|e| matches!(e, Effect::Stroke(_))));
-    let preset = pending_style(&library, &drafted(&s)).expect("the swatch builds");
+    let preset = pending_style(&library, &drafted(&s), ColorMode::Rgb).expect("the swatch builds");
     assert!(preset.effects.iter().any(|e| matches!(e, Effect::DropShadow(_))), "{:?}", preset.effects);
     assert!(preset.effects.iter().any(|e| matches!(e, Effect::Stroke(_))), "{:?}", preset.effects);
 }

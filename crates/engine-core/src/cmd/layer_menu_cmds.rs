@@ -790,7 +790,7 @@ pub(crate) fn apply_blending_options(doc: &mut Document, id: LayerId, p: &Value)
     let mode = doc.mode;
     let blend_if = match p.get("blendIf") {
         None => None,
-        Some(v) => Some(blend_if_entries(v, mode)?),
+        Some(v) => Some(blend_if_entries(v, mode, false)?),
     };
     let adv = advanced_params(p, mode)?;
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -806,16 +806,8 @@ pub(crate) fn apply_blending_options(doc: &mut Document, id: LayerId, p: &Value)
     if let Some(f) = fill {
         l.fill_opacity = f;
     }
-    match &blend_if {
-        // `null`: Blend If back to the defaults.
-        Some(None) => l.blend_if = BlendIf::default(),
-        Some(Some(entries)) => {
-            for (i, this, under) in entries {
-                let [cur_this, cur_under] = l.blend_if.get(*i);
-                l.blend_if.set(*i, [this.unwrap_or(cur_this), under.unwrap_or(cur_under)]);
-            }
-        }
-        None => {}
+    if let Some(entries) = blend_if {
+        apply_blend_if(&mut l.blend_if, entries.as_deref());
     }
     adv.apply(l);
     Ok(())
@@ -902,10 +894,22 @@ fn advanced_params(p: &Value, mode: ColorMode) -> Result<AdvancedParams> {
 }
 
 /// One `blendIf` entry: (range index, This Layer, Underlying Layer); `None` = keep.
-type BlendIfEntry = (usize, Option<BlendRange>, Option<BlendRange>);
+pub type BlendIfEntry = (usize, Option<BlendRange>, Option<BlendRange>);
+
+/// A null command resets every channel. Otherwise only update the supplied sliders.
+pub(crate) fn apply_blend_if(target: &mut BlendIf, entries: Option<&[BlendIfEntry]>) {
+    let Some(entries) = entries else {
+        *target = BlendIf::default();
+        return;
+    };
+    for &(i, this, under) in entries {
+        let [old_this, old_under] = target.get(i);
+        target.set(i, [this.unwrap_or(old_this), under.unwrap_or(old_under)]);
+    }
+}
 
 /// Parse `blendIf`: `null` (reset) or one or more `{"channel", "thisLayer"?, "underlying"?}`.
-fn blend_if_entries(v: &Value, mode: ColorMode) -> Result<Option<Vec<BlendIfEntry>>> {
+pub(crate) fn blend_if_entries(v: &Value, mode: ColorMode, applying_preset: bool) -> Result<Option<Vec<BlendIfEntry>>> {
     const CMD: &str = "layer.layerStyle.blendingOptions";
     let items: Vec<&Value> = match v {
         Value::Null => return Ok(None),
@@ -918,7 +922,6 @@ fn blend_if_entries(v: &Value, mode: ColorMode) -> Result<Option<Vec<BlendIfEntr
     let mut out = Vec::with_capacity(items.len());
     for it in items {
         let ch = it.get("channel").unwrap_or(&Value::Null);
-        let i = blend_if_channel(ch, mode).ok_or_else(|| bad(CMD, format!("blendIf: unknown channel {ch} for a {mode:?} document")))?;
         let range = |key: &str| -> Result<Option<BlendRange>> {
             match it.get(key) {
                 None => Ok(None),
@@ -930,7 +933,19 @@ fn blend_if_entries(v: &Value, mode: ColorMode) -> Result<Option<Vec<BlendIfEntr
                 }),
             }
         };
-        out.push((i, range("thisLayer")?, range("underlying")?));
+        let this = range("thisLayer")?;
+        let under = range("underlying")?;
+        let Some(i) = blend_if_channel(ch, mode) else {
+            // The dialog saves resets for every source channel, including those absent in the target mode.
+            if applying_preset
+                && this.iter().chain(&under).all(BlendRange::is_full)
+                && ch.as_str().is_some_and(|name| photocraft_io::blend_if_map::CHANNELS.iter().any(|(_, key)| name.eq_ignore_ascii_case(key)))
+            {
+                continue;
+            }
+            return Err(bad(CMD, format!("blendIf: unknown channel {ch} for a {mode:?} document")));
+        };
+        out.push((i, this, under));
     }
     Ok(Some(out))
 }
@@ -944,16 +959,20 @@ fn blend_if_channel(v: &Value, mode: ColorMode) -> Option<usize> {
         return usize::try_from(i).ok().filter(|i| *i <= n);
     }
     let name = v.as_str().unwrap_or("gray").to_ascii_lowercase();
-    let names: &[&str] = match mode {
-        ColorMode::Rgb | ColorMode::Indexed => &["red", "green", "blue"],
-        ColorMode::Cmyk => &["cyan", "magenta", "yellow", "black"],
-        ColorMode::Lab => &["lightness", "a", "b"],
-        _ => &[],
-    };
+    let names = blend_if_names(mode);
     if name == "gray" || name == "grey" {
         return Some(usize::from(n == 1));
     }
     names.iter().position(|c| *c == name).map(|i| i + 1)
+}
+
+pub(crate) fn blend_if_names(mode: ColorMode) -> &'static [&'static str] {
+    match mode {
+        ColorMode::Rgb | ColorMode::Indexed => &["red", "green", "blue"],
+        ColorMode::Cmyk => &["cyan", "magenta", "yellow", "black"],
+        ColorMode::Lab => &["lightness", "a", "b"],
+        _ => &[],
+    }
 }
 
 /// `[black, white]` (unsplit) or `[blackLow, blackHigh, whiteLow, whiteHigh]`, each 0..=255, with

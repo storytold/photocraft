@@ -32,6 +32,7 @@ use craft::ui::primitives::textures::TextureCache;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::memory::{SaveKey, run_value, set_run_value};
 use egui::{ColorImage, Pos2, Rect, pos2};
+use photocraft_color::ColorMode;
 use photocraft_doc::effects::{FxPaint, GlowSource, GlowTechnique, StrokePosition};
 use photocraft_doc::{Document, Effect, Layer, LayerId};
 use photocraft_engine::Session;
@@ -707,7 +708,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .style_presets(style_presets(app))
         .gradient_groups(gradient_presets(app))
         .gradient_dialog(true)
-        .preview_thumb(preview_thumb(app))
+        .preview_thumb(preview_thumb(app, mode))
         .canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(hosted);
     app.layer_style_target = Some((id, doc, layer_id));
@@ -1258,18 +1259,18 @@ fn swatch_key(draft: &LayerStyleDraft) -> (&'static str, u64, u64) {
 /// Renders the Layer Style dialog's preview swatch image for `style` using `patterns`: always on the
 /// sample tile, so the blend mode and Fill show for a draft without effects as well (the Styles panel's
 /// "none" picture is for saved styles).
-fn preview_swatch_image(patterns: &PatternLibrary, style: &LayerStyle) -> ColorImage {
-    match pending_style(patterns, style) {
+fn preview_swatch_image(patterns: &PatternLibrary, style: &LayerStyle, mode: ColorMode) -> ColorImage {
+    match pending_style(patterns, style, mode) {
         Some(preset) => crate::panels::preset_browser::preview_sample_image(patterns, &preset),
         None => ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]),
     }
 }
 
 /// Paints the preview swatch: the draft's style on a sample square, rebuilt when its render hash changes.
-fn preview_thumb(app: &PhotocraftApp) -> impl Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync + 'static {
+fn preview_thumb(app: &PhotocraftApp, mode: ColorMode) -> impl Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync + 'static {
     let patterns = app.session.patterns.clone();
     move |cx, rect, draft| {
-        paint_picture(cx, rect, swatch_key(draft), || preview_swatch_image(&patterns, &draft.style));
+        paint_picture(cx, rect, (swatch_key(draft), mode), || preview_swatch_image(&patterns, &draft.style, mode));
     }
 }
 
@@ -1676,6 +1677,14 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
 /// untouched, OK commits.
 fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     let Ok(style) = photocraft_engine::presets::styles::find_style(&app.session, &json!({"preset": name}), "apply_style_preset") else { return };
+    let Some(active) = app.session.active() else { return };
+    let ranges = match style.blend_if_ranges(active.doc.mode) {
+        Ok(ranges) => ranges,
+        Err(error) => {
+            fail(app, error.to_string());
+            return;
+        }
+    };
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(dialog) else { return };
     let light = dialog.draft().style.global_light;
     let effects =
@@ -1683,6 +1692,16 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     dialog.draft_mut().apply_preset(effects);
     let loaded = loaded_instances(&dialog.draft().style);
     let b = &mut dialog.draft_mut().style.blending;
+    for (channel, this, under) in ranges {
+        if let Some(entry) = b.blend_if.iter_mut().find(|e| e.channel == channel) {
+            if let Some(this) = this {
+                entry.this_layer = BlendIfRange(this.to_bytes());
+            }
+            if let Some(under) = under {
+                entry.underlying = BlendIfRange(under.to_bytes());
+            }
+        }
+    }
     if let Some(blend) = style.blend {
         b.blend = blend.label().to_string();
     }
@@ -1748,7 +1767,7 @@ fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     }
     let entries = new_style_entries(&style, light);
     let b = &style.blending;
-    let params = json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity});
+    let params = json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity, "blendIf": blending_json(b, layer)["blendIf"]});
     if let Ok(v) = app.run("style.presets.new", params) {
         app.ui.status = crate::i18n::fmt(tl!("Style {name} saved"), &[("name", v["name"].as_str().unwrap_or("Style"))]);
     }
@@ -2012,10 +2031,16 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 /// The dialog's style as a preset, built on a scratch layer the way the canvas preview builds it on
 /// the real one (instance snapshots, blending options and patterns all apply).
-pub(crate) fn pending_style(patterns: &PatternLibrary, style: &LayerStyle) -> Option<StylePreset> {
+pub(crate) fn pending_style(patterns: &PatternLibrary, style: &LayerStyle, mode: ColorMode) -> Option<StylePreset> {
     let mut s = Session::new();
     s.patterns = crate::panels::preset_browser::preview_patterns(patterns);
-    s.execute("file.new", json!({"width": 8, "height": 8})).ok()?;
+    let scratch_mode = match mode {
+        ColorMode::Cmyk => "cmyk",
+        ColorMode::Lab => "lab",
+        ColorMode::Grayscale | ColorMode::Duotone => "gray",
+        _ => "rgb",
+    };
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": scratch_mode})).ok()?;
     let layer = LayerId(s.execute("layer.new.layer", json!({})).ok()?.get("layer")?.as_u64()?);
     apply(style, layer, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).ok()?;
     let l = s.active()?.doc.layer(layer)?;
@@ -2025,6 +2050,8 @@ pub(crate) fn pending_style(patterns: &PatternLibrary, style: &LayerStyle) -> Op
         blend: Some(l.blend),
         opacity: Some(l.opacity),
         fill_opacity: Some(l.fill_opacity),
+        // The sample tile is RGB even when the source compositor ignores Blend If.
+        blend_if: if photocraft_compose::blend_if_active(l, mode) { StylePreset::capture_blend_if(&l.blend_if, mode) } else { None },
         builtin_reset: false,
     })
 }
