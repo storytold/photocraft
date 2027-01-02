@@ -2579,6 +2579,7 @@ fn remove_a_ring_around_an_object_removes_it_in_one_undo_step() {
             assert!(near(rgba(&s, x, y), bg, 0.03), "{mode}/{depth} ({x}, {y}): {:?} vs {bg:?}", rgba(&s, x, y));
         }
         assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{mode}/{depth}: one undo step");
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Remove Tool"), "{mode}/{depth}");
         s.execute("edit.undo", json!({})).unwrap();
         assert!(!near(rgba(&s, 46, 30), bg, 0.05), "{mode}/{depth}: undo brings the square back");
     }
@@ -2861,6 +2862,7 @@ fn remove_several_strokes_apply_as_one_job_and_one_undo_step() {
         assert!(near(rgba(&s, x, y), bg, 0.03), "({x}, {y}): {:?} vs {bg:?}", rgba(&s, x, y));
     }
     assert_eq!(s.active().unwrap().history.past_len(), past + 1, "one undo step for both strokes");
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Remove Tool"));
     for p in [
         json!({"strokes": [], "size": 16}),
         json!({"strokes": "x", "size": 16}),
@@ -3678,6 +3680,7 @@ fn content_aware_move_past_the_edge_drops_the_outside_part() {
         let b = s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
         assert_eq!((b.x0, b.x1), (116, 128), "{mode}: the selection is cut at the edge");
         // One undo step restores it.
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Content-Aware Move Selection"), "{mode}");
         s.execute("edit.undo", json!({})).unwrap();
         assert!(is_object(rgba(&s, 105, 31)) && !is_object(rgba(&s, 125, 31)), "{mode}: undo");
         assert!(selected(&s, 100, 32), "{mode}: undo restores the selection");

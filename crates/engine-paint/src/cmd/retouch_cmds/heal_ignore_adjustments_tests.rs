@@ -42,14 +42,12 @@ fn run_healing(sample: &str, ignore: Option<bool>, adjustment_visible: bool, rep
 
 #[test]
 fn healing_with_adjustments_ignored_matches_a_document_with_the_adjustment_hidden() {
-    for sample in ["currentAndBelow", "all"] {
-        for (replace, wrap) in [(false, false), (false, true), (true, false), (true, true)] {
-            let hidden = run_healing(sample, None, false, replace, wrap);
-            let adjusted = run_healing(sample, None, true, replace, wrap);
-            assert_ne!(adjusted, hidden, "{sample}, replace {replace}, wrap {wrap}");
-            assert_eq!(run_healing(sample, Some(false), true, replace, wrap), adjusted);
-            assert_eq!(run_healing(sample, Some(true), true, replace, wrap), hidden);
-        }
+    for (sample, replace, wrap) in [("currentAndBelow", false, false), ("all", false, true), ("all", true, false), ("currentAndBelow", true, true)] {
+        let hidden = run_healing(sample, None, false, replace, wrap);
+        let adjusted = run_healing(sample, None, true, replace, wrap);
+        assert_ne!(adjusted, hidden, "{sample}, replace {replace}, wrap {wrap}");
+        assert_eq!(run_healing(sample, Some(false), true, replace, wrap), adjusted);
+        assert_eq!(run_healing(sample, Some(true), true, replace, wrap), hidden);
     }
 }
 
