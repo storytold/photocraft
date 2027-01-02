@@ -61,8 +61,20 @@ fn the_entry_opens_the_workspace_on_an_empty_mask_with_nothing_selected() {
     open_from_menu(&mut app).unwrap();
     assert!(app.select_mask_target.is_some(), "the workspace is open: {:?}", app.ui.status);
     assert!(!app.ui.status_error);
-    frames(&mut app, 3);
-    assert_eq!(ui(&mut app, json!({}))["selectedProxyPixels"], json!(0), "the mask starts empty");
+    // The preview runs on a worker: wait for it to succeed or fail, so a failed preview (which leaves the pixel count
+    // at 0 too) is not taken for an empty mask.
+    let mut d = ui(&mut app, json!({}));
+    for _ in 0..400 {
+        if d["previewReady"] == json!(true) || !d["previewError"].is_null() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        frames(&mut app, 1);
+        d = ui(&mut app, json!({}));
+    }
+    assert_eq!(d["previewReady"], json!(true), "the preview of an empty mask succeeds: {d}");
+    assert!(d["previewError"].is_null(), "no preview error: {d}");
+    assert_eq!(d["selectedProxyPixels"], json!(0), "the mask starts empty");
 }
 
 #[test]

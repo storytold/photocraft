@@ -621,6 +621,14 @@ fn compute(job: Job, cancel: &Cancel) -> Result<Computed, String> {
     };
     // With no edits yet, the selection Select and Mask starts from is where the first one starts.
     let mut base_cache = BaseCache { k, revision: job.revision, edits: Vec::new(), base: start() };
+    if job.edits.is_empty() && base_cache.base.is_none() {
+        // Nothing selected and no mask: the preview starts from an empty selection, which the refinement accepts
+        // (the command refuses a call with neither, and that stays).
+        doc.selection = Some(Surface::new(photocraft_color::PixelFormat::GRAY8));
+        if let Some(o) = params.as_object_mut() {
+            o.remove("target");
+        }
+    }
     if !job.edits.is_empty() {
         let edits = parse(&job.edits)?;
         select_mask_edits::check_size(&edits, job.doc.bounds()).map_err(|e| e.to_string())?;
