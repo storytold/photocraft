@@ -132,14 +132,16 @@ pub(super) struct PrefsCustom {
     adapters: Vec<String>,
     /// The memory PhotoCraft can reach, which Memory Usage is a percent of.
     reachable_ram: Option<u64>,
+    raw_cameras: super::fields::raw_opening_defaults::Cameras,
     /// Holding Ctrl+Alt at launch opens Scratch Disk Preferences here, so the Scratch Disks page says so.
     scratch_launch_keys: bool,
     /// The path tools' gear colour, which Path Options shows when no entry has it.
     path_color: Option<[u8; 3]>,
-    /// The agent link's state, for the Agents page.
+    /// The agent link's state, or why there is no link ([`crate::Services::agent_link_status`]), for the Agents page.
     #[cfg(not(target_arch = "wasm32"))]
     agent_status: craft::automation::agents::AgentLinkStatus,
-    /// This build has an agent link; without one (nightly builds) Let Agents Connect would do nothing.
+    /// This window has an agent link; without one (nightly builds, or a control server that only
+    /// environment variables asked for couldn't start) Let Agents Connect would do nothing.
     #[cfg(not(target_arch = "wasm32"))]
     has_agent_link: bool,
     /// The suite's `AI-MCP` flag: the Agents page points to the ArtCraft Launcher's switch.
@@ -197,10 +199,11 @@ impl PrefsCustom {
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
             reachable_ram: photocraft_engine::memory::reachable_memory(),
+            raw_cameras: super::fields::raw_opening_defaults::cameras(app),
             scratch_launch_keys: app.services.scratch_disk_keys_held.is_some(),
             path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
-            agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
+            agent_status: app.services.agent_link_status(),
             #[cfg(not(target_arch = "wasm32"))]
             has_agent_link: app.services.agent_link.is_some(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -300,6 +303,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
             super::fields::OPTIMIZE_CACHE => optimize_cache_row(ui, draft),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
+            super::fields::raw_opening_defaults::GLOBAL => super::fields::raw_opening_defaults::rows(ui, draft, &self.raw_cameras),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
@@ -324,10 +328,15 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
-            // With the flag the ArtCraft Launcher's switch decides, and the page says so. A build with no agent link
-            // (nightly) can't accept agents, so it has no box to tick.
+            // With the flag the ArtCraft Launcher's switch decides, and the page says so. A window with no agent link
+            // (`has_agent_link`) can't accept agents, so it has no box to tick. Why it has none, when that is
+            // known, is the status's problem: with the flag the page's own status line shows it, without it this does.
             if self.offers_connect() {
                 setting_row(ui, CONNECT_AGENTS, |ui| connect_agents_row(ui, draft, &self.agent_status));
+            } else if !self.mcp_flag
+                && let Some(craft::automation::agents::LinkProblem::App(why)) = &self.agent_status.problem
+            {
+                Notice::new(Tone::Bad, Label::from(why.clone())).layout(NoticeLayout::Inline).show(ui);
             }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }

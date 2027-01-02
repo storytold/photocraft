@@ -249,6 +249,7 @@ const FILE_HANDLING_KEY_ORDER: &[&str] = &[
     "ignoreExifProfileTag",
     "ignoreRotationMetadata",
     "askBeforeSavingLayeredTiff",
+    "disablePsdCompression",
     "maximizePsdCompatibility",
     "recentFileCount",
     "lowercaseExtension",
@@ -411,6 +412,8 @@ pub(super) const TABLET_INPUT: &str = "tools.tabletInput";
 /// Tools › Show Transformation Values (#18999), the dropdown below the Options box.
 pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 
+#[path = "raw_opening_defaults.rs"]
+pub(super) mod raw_opening_defaults;
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
 
@@ -567,9 +570,7 @@ fn reset_row_label() -> &'static str {
     if cfg!(target_arch = "wasm32") { "Reset All Warning Dialogs" } else { "Reset Preferences On Quit / Reset All Warning Dialogs" }
 }
 
-/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
-/// at launch, and the labels and groups the window shows.
-pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+fn schema_rules(ctx: &egui::Context) -> BTreeMap<String, SettingRule> {
     let defaults = prefs::Preferences::default().to_json();
     let mut rules: BTreeMap<String, SettingRule> = BTreeMap::new();
     for (section, _) in SECTIONS {
@@ -604,6 +605,13 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
+    rules
+}
+
+/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
+/// at launch, and the labels and groups the window shows.
+pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+    let mut rules = schema_rules(ctx);
     // Guides, Grid and Slices, in the order of `prefs::GuidesGridAndSlices`'s fields. Each colour row draws its named
     // colours, its style select and its swatch; the artboard controls share two rows, with the inactive row gated by
     // the checkbox in between. Every row of the page is in a named group, Guides first, so the guide and artboard rows
@@ -768,6 +776,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // own, and are the user's library rather than a setting, so a reset keeps them.
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESET, |r| r.custom_rows());
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
+    tweak(&mut rules, raw_opening_defaults::GLOBAL, |r| r.group("Develop Defaults").custom_rows());
+    tweak(&mut rules, "rawDefaults.applyAutoTone", |r| r.help("Use Auto when a raw has no saved adjustments or selected develop preset."));
+    for key in [raw_opening_defaults::OVERRIDE, raw_opening_defaults::CAMERAS] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
+    tweak(&mut rules, raw_opening_defaults::PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
     // #17388: the two older Tooltips keys belong to the Notifications page's one switch, so Reset Section on
@@ -989,6 +1003,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
     row(rules, "ignoreRotationMetadata", &|r| r.label("Ignore Rotation Metadata").group(COMPATIBILITY));
     row(rules, "askBeforeSavingLayeredTiff", &|r| r.label("Ask Before Saving Layered TIFF Files").group(COMPATIBILITY));
+    row(rules, "disablePsdCompression", &|r| r.group(COMPATIBILITY));
     row(rules, "maximizePsdCompatibility", &|r| {
         r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
     });
@@ -1285,6 +1300,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
+        "disablePsdCompression" => "Disable Compression of PSD and PSB Files",
         "createNewLayerWhenBrushing" => "Create new layer when brushing",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
         "convertToSrgb" => "Convert to sRGB",
@@ -1347,6 +1363,8 @@ pub(super) fn choice_label(v: &str) -> String {
         "hueWheelLarge" => "Hue Wheel (Large)".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
+        // Edit Log Items entry, in title case (#25939).
+        "sessionsOnly" => "Sessions Only".into(),
         // Export › Quick Export Format, as the reference application lists them (#13783).
         "png" => "PNG".into(),
         "jpg" => "JPG".into(),

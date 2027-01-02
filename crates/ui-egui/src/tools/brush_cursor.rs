@@ -24,7 +24,8 @@ use crate::canvas::channel_view::Overlay;
 use crate::state::Tool;
 
 /// The brush fields a tip's outline depends on. The size is part of it only for a plain round tip, whose radii
-/// scale with it; a traced outline is in radius units.
+/// scale with it, and for a bristle tip, whose full outline includes the bristles' dots (at least a pixel wide); a
+/// traced outline is in radius units.
 #[derive(Clone, PartialEq)]
 pub(crate) struct TipKey {
     tip: TipShape,
@@ -37,7 +38,7 @@ pub(crate) struct TipKey {
     hardness: f32,
     flip_x: bool,
     flip_y: bool,
-    /// The size of a plain round tip, 0 for a traced one.
+    /// The size of a plain round or a bristle tip, 0 for a traced one.
     size: f32,
     sampled: Option<SampledCursorKey>,
 }
@@ -72,7 +73,7 @@ impl TipKey {
             hardness: b.hardness,
             flip_x: b.flip_x,
             flip_y: b.flip_y,
-            size: if is_plain(b) { b.size } else { 0.0 },
+            size: if is_plain(b) || b.tip.bristles().is_some() { b.size } else { 0.0 },
             sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| {
                 // The engine's dab angle is the brush's plus the turn: only a dab left at 0 by both takes the measured mapping.
                 let format = paint_format(app).filter(|_| b.angle + turn == 0.0);
@@ -184,7 +185,7 @@ fn planned_tool(app: &PhotocraftApp) -> Option<Tool> {
 /// its angle on the screen (#28481). Only the Brush and the Eraser in Brush mode were measured, and only in views that
 /// are not flipped: everything else keeps the document's angle.
 pub(crate) fn tip_view_angle(app: &PhotocraftApp, tool: Tool, rotation: f64) -> f64 {
-    let measured = matches!(tool, Tool::Brush | Tool::Eraser) && aliased(app, tool).is_none() && !app.ui.view.flip_horizontal;
+    let measured = matches!(tool, Tool::Brush | Tool::Eraser) && aliased(app, tool).is_none() && !crate::view_cmds::flip_checked(app);
     if measured && rotation.is_finite() { rotation } else { 0.0 }
 }
 

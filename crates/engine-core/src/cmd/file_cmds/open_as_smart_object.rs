@@ -81,9 +81,10 @@ pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, ba
 }
 
 /// File › Open's import options, upright even with Ignore Rotation Metadata on (#25913): the smart object re-decodes
-/// its embedded source upright, so its first contents must be upright too.
+/// its embedded source upright, so its first contents must be upright too. A PDF is measured by its page at the import
+/// resolution, as its contents are when the smart object re-decodes them.
 fn import_options(prefs: &crate::prefs::Preferences) -> photocraft_io::ImportOptions {
-    photocraft_io::ImportOptions { ignore_rotation: false, ..crate::jobs::import_options(prefs) }
+    photocraft_io::ImportOptions { ignore_rotation: false, pdf_own_flat: false, ..crate::jobs::import_options(prefs) }
 }
 
 /// What the job's worker hands to its apply step.
@@ -196,12 +197,17 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
     doc.icc_profile = src.icc_profile.clone();
     doc.color_table = src.color_table.clone();
     doc.duotone = src.duotone.clone();
+    // A developed RAW keeps its camera, so the opening defaults chosen for that camera apply
+    // when the wrapper reaches the RAW Develop dialog, as they do for File › Open.
+    if warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+        doc.metadata.exif = src.metadata.exif.clone();
+    }
     doc.guides = src.guides.clone();
 
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes: bytes.clone() };
     let so = SmartObject::new(source, placement, Some(pixels));
-    // Edit Contents resolves the contents' relative links against the file they came from (#12239).
+    // Keep the source path for relative links in Edit Contents and contents exports (#12239).
     if let Some(origin) = origin {
         s.note_smart_origin(doc.id, so.contents_id, origin.to_string(), &bytes);
     }

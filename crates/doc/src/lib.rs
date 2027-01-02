@@ -664,6 +664,9 @@ pub struct SmartObject {
     pub vector_preview: Option<VectorPreview>,
     /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
     pub svgz_as_vector: bool,
+    /// Built from layers inside PhotoCraft (Convert to Smart Object), whose embedded contents are
+    /// stored as `.pcraft` rather than placed from a `.pcraft` file.
+    pub from_layers: bool,
     pub transform: Affine,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
@@ -687,12 +690,13 @@ pub struct SmartObject {
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
     /// Explicit resampling choice for the placement (the Properties panel's Interpolation menu). It wins over
-    /// General › Image Interpolation. An imported PSD has no saved sampler, so its original filter cache can be
-    /// reused until a sampler is chosen or the placement is drawn anew.
+    /// General › Image Interpolation. A PSD from another application has no saved sampler, so its original filter cache
+    /// can be reused until a sampler is chosen or the placement is drawn anew.
     pub interpolation: Option<photocraft_geom::Interpolation>,
     /// The Image Interpolation preference the placement was last drawn anew with (a transform, a move, saved
     /// contents). Redraws that keep the placement, such as adding a smart filter, repeat it, so a later change of
-    /// the preference leaves the pixels alone. `None` until the first of those.
+    /// the preference leaves the pixels alone. `None` until the first of those. A PSD or TIFF save keeps the method the
+    /// object is drawn with ([`Self::sampling`]) in a private layer block, which reopens as this field.
     pub drawn_interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
@@ -709,6 +713,7 @@ impl SmartObject {
             source_size: None,
             vector_preview: None,
             svgz_as_vector: false,
+            from_layers: false,
             transform,
             smart_filters: Vec::new(),
             cache,
@@ -1032,19 +1037,9 @@ impl Guides {
     }
 }
 
-/// Which areas an alpha channel's overlay colour marks (Channel Options › Color Indicates).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
-#[serde(rename_all = "camelCase")]
-pub enum ColorIndicates {
-    /// Colour shows over black (unselected) pixels: Photoshop's default.
-    #[default]
-    MaskedAreas,
-    /// Colour shows over white (selected) pixels.
-    SelectedAreas,
-}
-
 /// Which channel an [`AlphaChannel`] is, whatever becomes of its name, place, kind and pixels: a clone, such as the channel in
-/// a history state, is the same one, and a channel made or loaded is another. Not part of what a channel holds: channels
+/// a history state, is the same one, and a channel made or loaded is another (File › Revert is the exception: it gives the
+/// channels it loads the identities of the saved channels of the same names). Not part of what a channel holds: channels
 /// compare equal whatever it is, and no file keeps it.
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct ChannelId(Arc<()>);
@@ -1054,6 +1049,17 @@ impl ChannelId {
     pub fn is(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// Which areas an alpha channel's overlay colour marks (Channel Options › Color Indicates).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorIndicates {
+    /// Colour shows over black (unselected) pixels: Photoshop's default.
+    #[default]
+    MaskedAreas,
+    /// Colour shows over white (selected) pixels.
+    SelectedAreas,
 }
 
 /// The most channels a document can have: colour, alpha and spot channels and the Quick Mask
@@ -1192,6 +1198,23 @@ pub struct Document {
     /// rulers, the Info panel and other position readouts measure from it; `[0, 0]` (the
     /// image's top-left) is the default.
     pub ruler_origin: [f64; 2],
+    /// Where the artboards' zero point lies on the canvas, in document pixels (#31362): growing the canvas to show a board
+    /// or a layer past its left or top edge pushes the document right or down, and this moves along, so Properties keeps
+    /// showing the position that was typed. Scaling, turning or warping the document, or moving the canvas corner with a
+    /// crop or Canvas Size, sets it back to the corner, as does leaving the document without artboards. Not saved: a reopened
+    /// document counts from the canvas corner.
+    pub artboard_origin: [i32; 2],
+    /// Whether artboard edits (creating, moving, resizing or duplicating artboards, and moving loose
+    /// layers past the canvas edge in an artboard document) grow the canvas to fit the boards
+    /// (#30865). When off the canvas is left alone. It never shrinks the canvas, deleting an
+    /// artboard included. On in every new document; switching marks the document dirty without adding a history step.
+    /// Saved in native `.pcraft` files (defaulting to `true` for older files).
+    pub artboard_auto_size_canvas: bool,
+    /// Whether saving shrinks the canvas to the artboards (the Artboard tool's gear menu, #30865).
+    /// On in every new document; turning [`Self::artboard_auto_size_canvas`] off unticks this too,
+    /// and ticking this while Auto-size Canvas is off ticks Auto-size Canvas as well. Saving does
+    /// not honour it yet. Saved in native `.pcraft` files (defaulting to `true` for older files).
+    pub artboard_shrinkwrap_on_save: bool,
     /// Active selection as a grayscale coverage surface (None = no selection).
     pub selection: Option<Surface>,
     pub metadata: Metadata,
@@ -1266,6 +1289,10 @@ pub struct Document {
     pub effects_hidden: bool,
     /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
     pub canvas_state: CanvasState,
+    /// The id a layer was first made under, for each id that Layer from Background or Background from Layer has since
+    /// put it under, so the layer's age can still be told (ids only grow). Part of the document because another
+    /// state of its history can hold a different layer under the same id. Not saved.
+    pub first_ids: std::collections::HashMap<LayerId, LayerId>,
 }
 
 /// Names the canvas changes a document has had since it was opened, 0 for none; the session that has it open keeps what
@@ -1306,6 +1333,11 @@ pub struct FileEncoding {
     /// where the count must still hold. A document's own Save or Save As clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_images: Option<u32>,
+    /// PSD: whether the document's file holds the real merged image (`Some(false)`: a white
+    /// placeholder), as opened or as last saved. File › Save keeps it that way, whatever the
+    /// preference says (#28449). `None` follows the preference, as a PSB does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub psd_merged_image: Option<bool>,
 }
 
 impl FileEncoding {
@@ -1332,6 +1364,9 @@ impl Document {
             channels: Vec::new(),
             guides: Guides::default(),
             ruler_origin: [0.0, 0.0],
+            artboard_origin: [0, 0],
+            artboard_auto_size_canvas: true,
+            artboard_shrinkwrap_on_save: true,
             selection: None,
             metadata: Metadata::default(),
             global_light: GlobalLight::default(),
@@ -1360,6 +1395,7 @@ impl Document {
             from_artboard: Vec::new(),
             effects_hidden: false,
             canvas_state: CanvasState::default(),
+            first_ids: Default::default(),
         }
     }
 

@@ -2,15 +2,15 @@ use super::sampling::{AllLayers, sample_all_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, IntoParallelRefMutIterator, LayerId, ParallelIterator,
     ParallelSliceMut, PixelFormat, PointBounds, Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index,
-    apply_dab_stroke, bad, damage_json, dodge_burn, flag, from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed,
+    apply_dab_stroke_at_press, bad, damage_json, dodge_burn, flag, from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed,
     reject_huge_stroke, run_stroke, sponge, string, targets_pixels, to_rgba,
 };
 // `smudge_mode_tests` builds a stroke through the entry point that takes no times.
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, local_blur3x3, local_sharpen3x3, luma, single_channel_dodge, single_channel_midtones,
-    sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, dodge_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_dodge,
+    single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -547,12 +547,15 @@ type BoxedTone = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send + Sync>;
 /// build-up, dragged (#12681, #12664) or, for Burn, held with Airbrush on (#12665). At 100 % the
 /// measured-exposure curves of [`DabTool::effect`] don't apply (but for a ⌥-swapped Shadows Dodge and
 /// Dodge in 32-bit RGB, which bring their own limit, and the targets that take [`single_channel_tone`]),
-/// so this is the curve that effect itself uses there.
+/// so this is the curve that effect itself uses there (an 8-bit RGB Dodge with Protect Tones off takes
+/// [`dodge_curve`], #12679).
 fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool, target: ToneTarget) -> BoxedTone {
     if protect && range == ToneRange::Midtones && target.other_single_channel(fmt) {
         Box::new(move |c| single_channel_tone(c, 1.0, burn))
     } else if fmt.sample == SampleType::F32 {
         Box::new(move |c| dodge_burn_float(c, 1.0, range, burn, protect))
+    } else if !burn && !protect && fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 {
+        Box::new(move |c| c.map(|v| dodge_curve(v, 1.0, range)))
     } else {
         Box::new(move |c| dodge_burn_in(fmt.mode, c, 1.0, range, burn, protect))
     }
@@ -806,7 +809,17 @@ impl DabTool {
                 let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
                 let mode = painting_mode(p, cmd)?;
                 let decay = smudge_decay_bounds(s, p, stroke, strength, mode);
-                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode, decay, hard_finger_start: stroke.brush.hardness == 1.0 }, "Smudge Tool")
+                (
+                    Self::Smudge {
+                        strength,
+                        finger,
+                        max_size: stroke.brush.size * stroke.brush.tip.reach(),
+                        mode,
+                        decay,
+                        hard_finger_start: stroke.brush.hardness == 1.0,
+                    },
+                    "Smudge Tool",
+                )
             }
             o => return Err(bad(o, "not a sequential-dab tool")),
         })
@@ -895,18 +908,25 @@ impl DabTool {
                 })
             }
             // A ⌥-swapped stroke with Protect Tones off tones much more strongly in the reference
-            // (#12676). Measured in 8-bit RGB only, at the ranges and exposures
-            // `alt_swap_tone_curve` knows; the rest keep the tool's own curve.
+            // (#12676). Measured in 8-bit RGB only: there Dodge takes `alt_swap_tone_curve` at every
+            // exposure and Burn where it was measured; the rest keep the tool's own curve.
             Self::Tone { burn, range, exposure, protect: false, alt_swap: true, target }
                 if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 && alt_swap_tone_curve(0.5, exposure, range, burn).is_some() =>
             {
-                // Shadows Dodge was measured at 100 % as well, and that is its stroke's limit.
+                // Where the curve is used at every exposure, the same curve at 100 % is the stroke's limit.
                 let limit: BoxedTone = if alt_swap_tone_curve(0.5, 1.0, range, burn).is_some() {
                     Box::new(move |c| c.map(|v| alt_swap_tone_curve(v, 1.0, range, burn).unwrap_or(v)))
                 } else {
                     full_exposure(fmt, range, burn, false, target)
                 };
                 build_up_stroke(fmt, limit, None, 0.0, airbrush && !burn, None, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
+            }
+            // A Dodge with Protect Tones off tones each channel by the reference's measured curve
+            // (#12679), measured in 8-bit RGB only; the other formats keep the tool's own curve.
+            Self::Tone { burn: false, range, exposure, protect: false, target, .. } if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 => {
+                build_up_stroke(fmt, full_exposure(fmt, range, false, false, target), None, 0.0, airbrush, None, move |c| {
+                    c.map(|v| dodge_curve(v, exposure, range))
+                })
             }
             Self::Tone { burn, range, exposure, protect, target, .. } => {
                 // The measured rule of Dodge with Protect Tones on: a dab goes Exposure's share of the way.
@@ -1264,7 +1284,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
     reject_huge_stroke(cmd, &stroke)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
-    super::reject_huge_extent(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
+    super::reject_huge_extent_at_press(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
     // take its pixels instead of running every dab again (the hitch on release).
@@ -1278,7 +1298,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         let fmt = surf.format();
         let mut effect = on_target_tone(&tool, pre, p, tool.effect(fmt, stroke.brush.spacing, airbrush));
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
-        apply_dab_stroke(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
+        apply_dab_stroke_at_press(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
             Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
             None => effect(work, fp),
         })
@@ -1431,6 +1451,11 @@ fn commit_reads_tilt(cmd: &str) -> bool {
     matches!(cmd, "paint.colorReplacement" | "paint.backgroundEraser")
 }
 
+/// Whether the commit of `cmd` lays the stroke's first dab at the press, as the dab tools do.
+fn commit_lays_first_dab_at_press(cmd: &str) -> bool {
+    matches!(cmd, "paint.dodge" | "paint.burn" | "paint.sponge" | "paint.blur" | "paint.sharpen" | "paint.smudge")
+}
+
 /// Whether the commit of `cmd` refuses a stroke by its rendered extent (`reject_huge_extent`).
 fn commit_admits_extent(cmd: &str) -> bool {
     commit_reads_tilt(cmd) || matches!(cmd, "paint.dodge" | "paint.burn" | "paint.sponge" | "paint.blur" | "paint.sharpen" | "paint.smudge")
@@ -1535,6 +1560,9 @@ impl LiveDab {
         // its accumulated coverage isn't used here, and each effect rasterizes its own footprint.
         let ctx = photocraft_paint::BrushContext::new(&stroke.brush);
         let generator = photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0);
+        // The retouching tools' commit lays the first dab at the press (`apply_dab_stroke_at_press`): their live
+        // stroke has no finishing preview to show a first dab held for the stroke's direction.
+        let generator = if commit_lays_first_dab_at_press(cmd) { generator.at_press() } else { generator };
         // The commit's spacing rule: half a tip apart with Limits Contiguous only (#18099).
         let limits = p.get("limits").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(photocraft_paint::replace::Limits::Contiguous);
         let half_tip = cmd == "paint.backgroundEraser" && photocraft_paint::retouch::background_eraser_half_tip(limits);

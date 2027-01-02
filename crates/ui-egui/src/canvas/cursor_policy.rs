@@ -147,6 +147,26 @@ pub(crate) fn object_selection_rings() -> Vec<Vec<egui::Pos2>> {
 /// lies at the lower left of the `eraser_magic` glyph (#12001).
 pub(crate) const MAGIC_ERASER_HOTSPOT: egui::Vec2 = egui::vec2(4.6, 18.4);
 
+/// The knife pointer's point that sits on the pointer, in its 24-unit box: the blade's tip, at the lower left of the
+/// `slice-knife-cursor` drawing (#26608).
+pub(crate) const SLICE_KNIFE_HOTSPOT: egui::Vec2 = egui::vec2(3.0, 21.0);
+
+/// The Slice tool's knife over the canvas, over slices and over the pasteboard, also with Shift or Alt held (#26608).
+/// `None` keeps the tool's pointer as it was: with Precise Other Cursors (or Caps Lock, `precise`) the crosshair, and
+/// with ⌘ (Ctrl off the Mac) held, which is left to the coming temporary Slice Select tool (#26603, not in this tree
+/// yet); until then ⌘ keeps the crosshair.
+pub(crate) fn slice_tool_cursor(mods: Mods, precise: bool) -> Option<Cursor> {
+    (!precise && !mods.cmd)
+        .then(|| Cursor::Painted(PaintedCursor::tool(craft::behavior::IconId::new(crate::icons::SLICE_KNIFE_CURSOR), SLICE_KNIFE_HOTSPOT, None)))
+}
+
+/// Whether Lock All is on the active layer or a group around it. The Slice tool's pointer there was not measured, so
+/// it keeps the crosshair it had (#26608). The Background's own partial locks do not count.
+pub(crate) fn slice_knife_layer_locked(app: &PhotocraftApp) -> bool {
+    let Some(state) = app.session.active() else { return false };
+    state.active_layer.and_then(|id| state.doc.layers.index().path(id)).is_some_and(|path| state.doc.locks_at(path).all)
+}
+
 /// Path Selection's own pointer (#13295): the light arrow, and the solid one with ⌥ (without ⌘)
 /// where a press would land on a component (`path_components::over_component`). ⌘ keeps the light
 /// one, ⌘⌥ gives it a small plus everywhere (#27213; with ⇧ or the Mac's Control too it was not measured
@@ -189,10 +209,7 @@ pub(crate) fn gradient_stop_hover_cursor(ui: &egui::Ui, bounds: photocraft_geom:
     if space.space_held() {
         return;
     }
-    let Some(at) = ui
-        .input(|input| input.pointer.hover_pos())
-        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
-    else {
+    let Some(at) = ui.input(|input| input.pointer.hover_pos()).filter(|at| super::document_display::over_canvas(ui, &space, *at)) else {
         return;
     };
     let doc = space.view.to_doc(at);
@@ -691,6 +708,10 @@ mod custom_shape_alt_eyedropper_tests;
 #[cfg(test)]
 #[path = "magic_eraser_cursor_tests.rs"]
 mod magic_eraser_cursor_tests;
+
+#[cfg(test)]
+#[path = "slice_cursor_tests.rs"]
+mod slice_cursor_tests;
 
 #[cfg(test)]
 #[path = "locked_layer_cursor_tests.rs"]

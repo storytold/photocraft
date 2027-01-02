@@ -36,6 +36,18 @@ fn has_layer(s: &Session) -> Enabled {
     active_layer(s).map(|_| ())
 }
 
+fn can_mask_all_objects(s: &Session) -> Enabled {
+    let layer = active_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if matches!(d.doc.mode, ColorMode::Indexed | ColorMode::Bitmap) {
+        return Err("Mask All Objects is unavailable in Indexed Color and Bitmap modes".into());
+    }
+    if layer.is_group() || d.selected_layers().len() > 1 {
+        return Err("Mask All Objects needs one layer other than a group or artboard".into());
+    }
+    Ok(())
+}
+
 fn has_raster(s: &Session) -> Enabled {
     let l = active_layer(s)?;
     if matches!(l.content, LayerContent::Raster(_)) {
@@ -43,6 +55,26 @@ fn has_raster(s: &Session) -> Enabled {
     } else {
         Err(format!("active layer is {} {} layer, not a pixel layer", l.content.article(), l.content.kind_name()))
     }
+}
+
+/// The Layer › Matting commands: a pixel layer that isn't the Background (#30578), as their menu entries have it.
+fn can_matte(s: &Session) -> Enabled {
+    has_raster(s)?;
+    let layer = active_layer(s)?;
+    if s.active().is_some_and(|d| d.doc.is_background(layer.id)) {
+        return Err("the Background layer has no transparent edge to matte (Layer › New › Layer from Background makes it a normal layer)".into());
+    }
+    Ok(())
+}
+
+/// Remove Black Matte and Remove White Matte: [`can_matte`], and not with the Background among the selected layers,
+/// whichever is active (#30604). Several ordinary pixel layers aren't measured and keep them on the active layer.
+fn can_remove_matte(s: &Session) -> Enabled {
+    can_matte(s)?;
+    if s.active().is_some_and(|d| d.selected_layers().iter().any(|id| d.doc.is_background(*id))) {
+        return Err("the Background layer is among the selected layers: select only the pixel layer".into());
+    }
+    Ok(())
 }
 
 fn can_mask_from_transparency(s: &Session) -> Enabled {
@@ -83,6 +115,15 @@ pub(crate) fn explicit_mask_from_transparency_enabled(s: &Session, id: &str, p: 
 fn has_raster_with_mask(s: &Session) -> Enabled {
     has_raster(s)?;
     if active_layer(s)?.mask.is_some() { Ok(()) } else { Err("the layer has no layer mask".into()) }
+}
+
+/// [`can_matte`] that also needs an enabled layer mask. Color Decontaminate is for a layer
+/// cut out with a layer mask (#27187), so it is greyed without an enabled one, as in the reference:
+/// no mask, a disabled mask, or a vector mask alone (#27198).
+fn has_raster_with_enabled_mask(s: &Session) -> Enabled {
+    can_matte(s)?;
+    has_raster_with_mask(s)?;
+    if active_layer(s)?.mask.as_ref().is_some_and(|m| m.enabled) { Ok(()) } else { Err("the layer mask is disabled".into()) }
 }
 
 fn has_selection_layer(s: &Session) -> Enabled {
@@ -732,6 +773,7 @@ fn native(_: &Session) -> Enabled {
 
 fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    super::enabled::check_layer_style_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     s.edit("Blending Options", |doc, _| apply_blending_options(doc, id, p))?;
     Ok(Value::Null)
 }
@@ -1103,10 +1145,72 @@ fn effect_common_mut(e: &mut Effect) -> Option<&mut photocraft_doc::FxCommon> {
     }
 }
 
+struct EffectLayerSpec {
+    suffix: &'static str,
+    effect: Effect,
+    blend: BlendMode,
+    opacity: f32,
+    below: bool,
+    inner_bevel: bool,
+}
+
+fn effect_layer_specs(e: &Effect) -> Vec<EffectLayerSpec> {
+    if let Effect::BevelEmboss(b) = e
+        && b.style == photocraft_doc::BevelStyle::InnerBevel
+    {
+        // Listed topmost-first to match `above`'s insertion at `at + 1`: Shadows ends up above
+        // Highlights, matching `paint_bevel`'s highlight-then-shadow paint order.
+        let mut shadows = b.clone();
+        shadows.highlight.blend = BlendMode::Normal;
+        shadows.highlight.opacity = 0.0;
+        shadows.shadow.blend = BlendMode::Normal;
+        shadows.shadow.opacity = 1.0;
+
+        let mut highlights = b.clone();
+        highlights.highlight.blend = BlendMode::Normal;
+        highlights.highlight.opacity = 1.0;
+        highlights.shadow.blend = BlendMode::Normal;
+        highlights.shadow.opacity = 0.0;
+
+        return vec![
+            EffectLayerSpec {
+                suffix: "Inner Bevel Shadows",
+                effect: Effect::BevelEmboss(shadows),
+                blend: b.shadow.blend,
+                opacity: b.shadow.opacity,
+                below: false,
+                inner_bevel: true,
+            },
+            EffectLayerSpec {
+                suffix: "Inner Bevel Highlights",
+                effect: Effect::BevelEmboss(highlights),
+                blend: b.highlight.blend,
+                opacity: b.highlight.opacity,
+                below: false,
+                inner_bevel: true,
+            },
+        ];
+    }
+    let mut e1 = e.clone();
+    let (blend, opacity) = match effect_common_mut(&mut e1) {
+        Some(c) => {
+            let r = (c.blend, c.opacity);
+            c.blend = BlendMode::Normal;
+            c.opacity = 1.0;
+            r
+        }
+        None => (BlendMode::Normal, 1.0),
+    };
+    vec![EffectLayerSpec { suffix: e.label(), effect: e1, blend, opacity, below: is_below(e), inner_bevel: false }]
+}
+
 /// Layer › Layer Style › Create Layer: each enabled effect is rendered on its own (normal blend,
 /// full opacity) into a pixel layer named like Photoshop's ("<layer>'s Drop Shadow"), carrying the
 /// effect's blend mode and opacity. Shadows/glows/outer strokes go below the layer; inner effects
-/// and overlays go above it, clipped to it. The layer keeps its pixels and loses its effects.
+/// and overlays go above it, clipped to it. An Inner Bevel splits into two clipped layers above
+/// the source: Shadows over Highlights, carrying each pass's blend mode and opacity. When the
+/// source is the clipping base, each pass stores coverage within its shape so clipping supplies
+/// the shape alpha. The source keeps its pixels and loses its effects.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
@@ -1127,47 +1231,48 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let mut below = Vec::new();
         let mut above = Vec::new();
         for e in effects {
-            let mut alone = l.clone();
-            alone.visible = true;
-            alone.opacity = 1.0;
-            alone.blend = BlendMode::Normal;
-            alone.clipped = false;
-            alone.mask = None;
-            // Fill opacity 0 hides the layer's own pixels; effects still draw.
-            alone.fill_opacity = 0.0;
-            let mut e1 = e.clone();
-            let (blend, opacity) = match effect_common_mut(&mut e1) {
-                Some(c) => {
-                    let r = (c.blend, c.opacity);
-                    c.blend = BlendMode::Normal;
-                    c.opacity = 1.0;
-                    r
+            for spec in effect_layer_specs(&e) {
+                // An already clipped source shares a different base with the new layers.
+                let relative_coverage = spec.inner_bevel && !l.clipped;
+                let mut alone = l.clone();
+                alone.visible = true;
+                alone.opacity = 1.0;
+                alone.blend = BlendMode::Normal;
+                alone.clipped = false;
+                if !relative_coverage {
+                    alone.mask = None;
                 }
-                None => (BlendMode::Normal, 1.0),
-            };
-            alone.effects.items = vec![e1];
-            alone.effects.psd_raw = None;
-            let mut tmp = Document::new("fx", doc.size, doc.mode, doc.depth);
-            tmp.global_light = light;
-            tmp.patterns = doc.patterns.clone();
-            tmp.layers = vec![alone].into();
-            tmp.mark_from_artboard(doc, [id]);
-            let buf = photocraft_compose::render(&tmp, area);
-            let mut surf = Surface::new(fmt);
-            let data: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
-            // The buffer's own rect: the renderer gives an empty one past its cap.
-            if !buf.rect.is_empty() {
-                surf.write_region(buf.rect, &data);
-            }
-            surf.prune();
-            let mut nl = Layer::new(format!("{}'s {}", l.name, e.label()), LayerContent::Raster(surf));
-            nl.blend = blend;
-            nl.opacity = opacity;
-            if is_below(&e) {
-                below.push(nl);
-            } else {
-                nl.clipped = true;
-                above.push(nl);
+                // Fill opacity 0 hides the layer's own pixels; effects still draw.
+                alone.fill_opacity = 0.0;
+                alone.effects.items = vec![spec.effect];
+                alone.effects.psd_raw = None;
+                let mut tmp = Document::new("fx", doc.size, doc.mode, doc.depth);
+                tmp.global_light = light;
+                tmp.patterns = doc.patterns.clone();
+                tmp.layers = vec![alone].into();
+                tmp.mark_from_artboard(doc, [id]);
+                let buf = if relative_coverage {
+                    let dissolve_opacity = (spec.blend == BlendMode::Dissolve).then_some(spec.opacity);
+                    photocraft_compose::render_inner_bevel_layer(&tmp, id, area, dissolve_opacity)
+                } else {
+                    photocraft_compose::render(&tmp, area)
+                };
+                let mut surf = Surface::new(fmt);
+                let data: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
+                // The buffer's own rect: the renderer gives an empty one past its cap.
+                if !buf.rect.is_empty() {
+                    surf.write_region(buf.rect, &data);
+                }
+                surf.prune();
+                let mut nl = Layer::new(format!("{}'s {}", l.name, spec.suffix), LayerContent::Raster(surf));
+                nl.blend = spec.blend;
+                nl.opacity = spec.opacity;
+                if spec.below {
+                    below.push(nl);
+                } else {
+                    nl.clipped = true;
+                    above.push(nl);
+                }
             }
         }
         let n = below.len() + above.len();
@@ -1534,16 +1639,16 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection_layer,
             hide_selection
         ),
-        spec!("layer.maskAllObjects", "Mask All Objects", ["Layer"], r##"{"layer":id?}"##, has_layer, mask_all_objects),
-        spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, has_raster, matting_defringe),
-        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", has_raster, |s, _| remove_matte(s, false)),
-        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", has_raster, |s, _| remove_matte(s, true)),
+        spec!("layer.maskAllObjects", "Mask All Objects", ["Layer"], r##"{"layer":id?}"##, can_mask_all_objects, mask_all_objects),
+        spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, can_matte, matting_defringe),
+        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, false)),
+        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, true)),
         spec!(
             "layer.matting.colorDecontaminate",
             "Color Decontaminate…",
             ["Layer", "Matting"],
             r##"{"amount":0..100=100,"radius":1..100=4}"##,
-            has_raster,
+            has_raster_with_enabled_mask,
             color_decontaminate
         ),
         stack_spec!("entropy", "Entropy", Some(StackMode::Entropy)),
@@ -1571,7 +1676,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Blending Options…",
             ["Layer", "Layer Style"],
             r##"{"layer":id?,"blend":"normal|multiply|…"?,"opacity":0..100?,"fillOpacity":0..100?,"blendIf":{"channel":"gray|red|green|blue|cyan|…"|index="gray","thisLayer":[black,white]|[blackLo,blackHi,whiteLo,whiteHi]?,"underlying":[…]?}|[{…},…]|null?,"channels":[bool,…]?,"knockout":"none|shallow|deep"?,"blendInteriorEffectsAsGroup":bool?,"blendClippedLayersAsGroup":bool?,"transparencyShapesLayer":bool?,"layerMaskHidesEffects":bool?,"vectorMaskHidesEffects":bool?} (Blend If values 0..255; split points fade; null resets. Advanced Blending: channels = which colour channels blend (R G B / C M Y K / L a b); PhotoCraft's defaults are knockout none, interior effects off, clipped layers as group on, transparency shapes on, masks hide effects off)"##,
-            has_layer,
+            super::enabled::layer_style_allowed,
             blending_options
         ),
         spec!(
@@ -1641,6 +1746,9 @@ pub fn specs() -> Vec<CommandSpec> {
 pub mod blend_into_scene;
 
 #[cfg(test)]
+#[path = "color_decontaminate_enabled_tests.rs"]
+mod color_decontaminate_enabled_tests;
+#[cfg(test)]
 #[path = "color_decontaminate_mask_tests.rs"]
 mod color_decontaminate_mask_tests;
 #[cfg(test)]
@@ -1679,6 +1787,14 @@ mod tests;
 #[cfg(test)]
 #[path = "scale_effects_rounding_tests.rs"]
 mod scale_effects_rounding_tests;
+
+#[cfg(test)]
+#[path = "matting_background_tests.rs"]
+mod matting_background_tests;
+
+#[cfg(test)]
+#[path = "remove_matte_selected_layers_tests.rs"]
+mod remove_matte_selected_layers_tests;
 
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_locks_tests.rs"]

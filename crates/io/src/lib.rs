@@ -119,7 +119,7 @@ pub use pdf_import::page_count as pdf_page_count;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;
-pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with};
+pub use psd_export::{PsdExportOptions, document_to_psd, document_to_psd_with, psd_always_has_merged_image};
 pub use psd_import::{psd_to_document, psd_to_document_with};
 
 /// Errors from import/export.
@@ -511,6 +511,9 @@ pub struct ExportOptions {
     /// File Compatibility (see [`PsdExportOptions::maximize_compatibility`]). On by default, as
     /// Photoshop's Always.
     pub psd_maximize_compatibility: bool,
+    /// PSD/PSB: write layer, mask and merged-image channels raw, Preferences › File Handling ›
+    /// Disable Compression of PSD and PSB Files. Off by default.
+    pub psd_disable_compression: bool,
     /// The path of the document's own file, which linked smart objects that PSD/PSB and layered
     /// TIFF embed are resolved against ([`doc_path::resolve`]).
     pub document_path: Option<std::path::PathBuf>,
@@ -559,6 +562,7 @@ impl Default for ExportOptions {
             bmp_bits: None,
             image_previews: true,
             psd_maximize_compatibility: true,
+            psd_disable_compression: false,
             document_path: None,
             pcraft_cache: None,
             read_linked_files: true,
@@ -717,13 +721,14 @@ pub fn import_with_svg_group_depth_and_interrupt(
 }
 
 /// [`import_with`] for a smart object's contents: an SVG keeps one pixel to each unit
-/// ([`ImportOptions::svg_unit_pixels`]), the size smart objects measure and render it at.
+/// ([`ImportOptions::svg_unit_pixels`]), the size smart objects measure and render it at, and a PDF page
+/// renders at [`ImportOptions::pdf_dpi`] whoever saved it ([`ImportOptions::pdf_own_flat`] is off).
 pub(crate) fn import_contents(name: &str, bytes: &[u8], ctl: &photocraft_raster::Interrupt) -> Result<ImportResult, IoError> {
-    import_with_options_and_interrupt(name, bytes, &ImportOptions { svg_unit_pixels: true, ..Default::default() }, ctl)
+    import_with_options_and_interrupt(name, bytes, &ImportOptions { svg_unit_pixels: true, pdf_own_flat: false, ..Default::default() }, ctl)
 }
 
 /// The user's settings that shape an import.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ImportOptions {
     /// SVG groups nested deeper than this are rasterised.
     pub max_group_depth: usize,
@@ -732,6 +737,7 @@ pub struct ImportOptions {
     /// Keep a developed raw's sensor data for its open-time Camera Raw dialog
     /// ([`raw::preview_decode`]) instead of decoding the file again there.
     pub keep_raw: bool,
+    pub camera_matching: Option<std::sync::Arc<raw::CameraMatching>>,
     /// PSD layer/mask/merged pixel allowance, including conversion workspace, and the
     /// equivalent allowance for a layered TIFF's composite and retained decoded image. May
     /// lower the default cap; 0 uses the adaptive budget. Does not cover metadata or
@@ -757,6 +763,8 @@ pub struct ImportOptions {
     /// Optional estimate limit for high-memory approval. When set, approval only applies if
     /// the fresh preflight estimate does not exceed this amount.
     pub psd_approved_estimate: Option<u64>,
+    /// An SVG opens at this × its drawing's own size (1; File › Open asks, #8910).
+    pub svg_scale: f32,
     /// Open a flat image as its pixels are stored, without turning it by its EXIF orientation
     /// (Preferences › File Handling › Ignore Rotation Metadata). JPEG, PNG (an animated one
     /// included) and still WebP open as stored; an animated WebP opened as a document, flat TIFF, JPEG XL,
@@ -767,6 +775,11 @@ pub struct ImportOptions {
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
     /// and placing one keeps that size.
     pub svg_unit_pixels: bool,
+    /// Open a one-page flat PDF that PhotoCraft saved at its saved pixel size, resolution and colour mode
+    /// instead of rendering the page at [`Self::pdf_dpi`]. Off for a file that becomes the contents of a
+    /// smart object or is placed into another document: those measure a PDF by its page at the import
+    /// resolution, as for a PDF from any other program. On by default (File › Open, Revert).
+    pub pdf_own_flat: bool,
 }
 
 impl Default for ImportOptions {
@@ -775,6 +788,7 @@ impl Default for ImportOptions {
             max_group_depth: photocraft_doc::MAX_GROUP_DEPTH,
             demosaic: raw::Demosaic::default(),
             keep_raw: false,
+            camera_matching: None,
             psd_max_pixel_bytes: 0,
             flat_max_pixel_bytes: 0,
             pdf_dpi: 300.0,
@@ -782,8 +796,10 @@ impl Default for ImportOptions {
             pdf_editable: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
+            svg_scale: 1.0,
             ignore_rotation: false,
             svg_unit_pixels: false,
+            pdf_own_flat: true,
         }
     }
 }
@@ -997,7 +1013,22 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
-    import_verified_file(name, path, expected, None, opts, ctl, identity_out)
+    import_verified_with_raw_source(name, path, expected, opts, ctl, identity_out, None)
+}
+
+/// Like the verified open, optionally transferring the bytes of a developed RAW to the caller
+/// so a later development pass cannot accidentally read a replacement file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_verified_with_raw_source(
+    name: &str,
+    path: &std::path::Path,
+    expected: Option<&FileIdentity>,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    identity_out: &mut Option<FileIdentity>,
+    raw_source: Option<&mut Option<Vec<u8>>>,
+) -> Result<(ImportResult, bool), IoError> {
+    import_verified_file(name, path, expected, opts, ctl, FileImportReadback { identity_out, content_digest: None, raw_source })
 }
 
 /// Opens the claimed file with the native document decoder. The claim must include the Windows
@@ -1014,7 +1045,42 @@ pub fn import_claimed_native_document(
     if claim.windows_file_id.is_none() {
         return Err(IoError::SourceChanged);
     }
-    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None)
+    import_verified_file(
+        name,
+        path,
+        Some(claim),
+        opts,
+        ctl,
+        FileImportReadback { identity_out: &mut None, content_digest: Some(content_digest), raw_source: None },
+    )
+}
+
+/// Open from one file handle and retain its bytes only for a developed RAW. This lets callers
+/// apply sensor-stage adjustments without reopening the path or buffering a streamed PSD.
+#[cfg(any(unix, windows))]
+pub fn import_file_with_raw_source(
+    name: &str,
+    path: &std::path::Path,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<(ImportResult, Option<Vec<u8>>), IoError> {
+    let mut raw_source = None;
+    let (imported, _) = import_verified_file(
+        name,
+        path,
+        None,
+        opts,
+        ctl,
+        FileImportReadback { identity_out: &mut None, content_digest: None, raw_source: Some(&mut raw_source) },
+    )?;
+    Ok((imported, raw_source))
+}
+
+#[cfg(any(unix, windows))]
+struct FileImportReadback<'a> {
+    identity_out: &'a mut Option<FileIdentity>,
+    content_digest: Option<&'a mut Option<String>>,
+    raw_source: Option<&'a mut Option<Vec<u8>>>,
 }
 
 #[cfg(any(unix, windows))]
@@ -1022,11 +1088,11 @@ fn import_verified_file(
     name: &str,
     path: &std::path::Path,
     expected: Option<&FileIdentity>,
-    content_digest: Option<&mut Option<String>>,
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
-    identity_out: &mut Option<FileIdentity>,
+    readback: FileImportReadback<'_>,
 ) -> Result<(ImportResult, bool), IoError> {
+    let FileImportReadback { identity_out, content_digest, raw_source } = readback;
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let source = craft_psd::FileSource::open(path).map_err(read_failed)?;
@@ -1078,7 +1144,13 @@ fn import_verified_file(
             Some(result) => Ok((result, false)),
             None => {
                 let bytes = photocraft_format::read::read_all(&mut file, craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
-                import_for_open_with(name, &bytes, opts, ctl)
+                let result = import_for_open_with(name, &bytes, opts, ctl);
+                if let Some(raw_source) = raw_source
+                    && result.as_ref().is_ok_and(|(imported, _)| imported.warnings.iter().any(|warning| warning.contains(raw::DEVELOPED_NOTE)))
+                {
+                    *raw_source = Some(bytes);
+                }
+                result
             }
         }
     };
@@ -1260,13 +1332,7 @@ fn import_stages(
         Route::Xcf => xcf::import(name, bytes, ctl),
         Route::GzippedXcf => xcf::import(name, &xcf::gunzip(bytes)?, ctl),
         Route::Pdn => pdn::import(name, bytes, ctl),
-        Route::Raw => {
-            if opts.keep_raw {
-                raw::import_raw_demosaic_keeping(name, bytes, opts.demosaic)
-            } else {
-                raw::import_raw_demosaic(name, bytes, opts.demosaic)
-            }
-        }
+        Route::Raw => raw::import_raw_matching(name, bytes, opts.demosaic, opts.keep_raw, opts.camera_matching.as_deref()),
         Route::Svg => svg::import_svg_with_options(name, bytes, opts),
         // A `.tx` texture opens as its first MIP level, read-only.
         Route::Flat if is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),
@@ -1557,16 +1623,35 @@ fn export_stages_with_renderer(
         return Ok(res.into());
     }
     if ext == photocraft_format::EXTENSION {
-        let doc = named_for_file(doc, name_or_ext);
-        let thumbnail = Some(photocraft_compose::thumbnail(doc.as_ref(), 256));
+        let source = named_for_file(doc, name_or_ext);
+        // Saved without its profile (Save As › ICC Profile unticked): the file holds none, like the other formats.
+        // The previews are then tagged with the profile an untagged document's composite gets, so their pixels are
+        // converted to it from the profile the file leaves out: a viewer shows the colours the document has.
+        // They are still rendered from the document with its profile, which the compositor reads its pixels through
+        // (a CMYK document's inks, a gray document's patterns).
+        let mut doc = std::borrow::Cow::Borrowed(source.as_ref());
+        let mut retag = None;
+        if !opts.encode.embed_icc && doc.icc_profile.is_some() {
+            let from = psd_thumbnail::composite_profile(source.as_ref());
+            doc.to_mut().icc_profile = None;
+            retag = Some(PreviewRetag::new(&from, &pcraft_full_composite_icc(doc.as_ref())));
+        }
+        let retagged = |mut image: photocraft_raster::Rgba8Image| {
+            if let Some(retag) = &retag {
+                retag.convert(&mut image);
+            }
+            image
+        };
+        let thumbnail = Some(retagged(photocraft_compose::thumbnail(source.as_ref(), 256)));
         ctl.check().map_err(|_| IoError::Cancelled)?;
         ctl.progress(PCRAFT_THUMBNAIL_DONE);
-        let composite = Some(photocraft_compose::thumbnail(doc.as_ref(), 1024));
+        let composite = Some(retagged(photocraft_compose::thumbnail(source.as_ref(), 1024)));
         ctl.check().map_err(|_| IoError::Cancelled)?;
         ctl.progress(PCRAFT_PREVIEWS_DONE);
         let mut full_composite = None;
         if opts.pcraft_full_composite {
-            full_composite = with_span(ctl, PCRAFT_PREVIEWS_DONE, PCRAFT_FULL_COMPOSITE_DONE, |ctl| pcraft_full_composite_with(doc.as_ref(), ctl))?;
+            full_composite =
+                with_span(ctl, PCRAFT_PREVIEWS_DONE, PCRAFT_FULL_COMPOSITE_DONE, |ctl| pcraft_full_composite_with(source.as_ref(), ctl))?.map(retagged);
             ctl.check().map_err(|_| IoError::Cancelled)?;
             ctl.progress(PCRAFT_FULL_COMPOSITE_DONE);
         }
@@ -1577,12 +1662,15 @@ fn export_stages_with_renderer(
             Some(cache) => cache.encode(doc.as_ref(), &previews)?,
             None => photocraft_format::save_to_bytes(doc.as_ref(), &previews)?,
         };
-        return Ok(ExportResult { bytes, warnings: Vec::new() }.into());
+        let warnings = retag.and_then(PreviewRetag::warning).into_iter().collect();
+        return Ok(ExportResult { bytes, warnings }.into());
     }
     if ext == "psd" || ext == "psb" {
         let o = PsdExportOptions {
             force_psb: opts.force_psb || ext == "psb",
             maximize_compatibility: opts.psd_maximize_compatibility,
+            uncompressed_channels: opts.psd_disable_compression,
+            merged_compression: if opts.psd_disable_compression { craft_psd::Compression::Raw } else { PsdExportOptions::default().merged_compression },
             document_path: opts.document_path.clone(),
             read_linked_files: opts.read_linked_files,
             stage_on_scratch_from: Some(psd_export::STAGE_DOCUMENTS_FROM),
@@ -1635,6 +1723,52 @@ fn export_stages_with_renderer(
         return Ok(res.into());
     }
     flat::export_flat_with_renderer(doc, format, opts, ctl, renderer).map(EncodedExport::from)
+}
+
+/// The colour conversion of a `.pcraft` file's previews when the file is saved without the document's profile
+/// (#26063): from the profile the document's composite is in to the one the previews are tagged with.
+struct PreviewRetag {
+    /// `None` when both profiles hold the same colours: the pixels stay as they are.
+    transform: Option<craft_cms::Transform>,
+    /// Why the pixels could not be converted, if they could not.
+    refused: std::cell::RefCell<Option<String>>,
+}
+
+impl PreviewRetag {
+    fn new(from: &craft_cms::Profile, tagged: &[u8]) -> Self {
+        let transform = craft_cms::Profile::parse(tagged).map_err(|e| e.to_string()).and_then(|to| {
+            if from.same_colors(&to) {
+                return Ok(None);
+            }
+            craft_cms::Transform::new(from, &to, craft_cms::Intent::RelativeColorimetric, true).map(Some).map_err(|e| e.to_string())
+        });
+        match transform {
+            Ok(transform) => Self { transform, refused: None.into() },
+            Err(e) => Self { transform: None, refused: Some(e).into() },
+        }
+    }
+
+    /// Converts `image`'s straight-alpha pixels in place, a block at a time so a full-size composite is not held twice.
+    fn convert(&self, image: &mut photocraft_raster::Rgba8Image) {
+        const BLOCK: usize = 4 << 16;
+        let Some(transform) = &self.transform else { return };
+        let mut source = Vec::with_capacity(BLOCK.min(image.pixels.len()));
+        for block in image.pixels.chunks_mut(BLOCK) {
+            source.clear();
+            source.extend_from_slice(block);
+            if let Err(e) = transform.convert_u8(&source, 4, block, 4, true) {
+                *self.refused.borrow_mut() = Some(e.to_string());
+                return;
+            }
+        }
+    }
+
+    /// The save's warning when the previews kept the document's colour values under the other profile's tag.
+    fn warning(self) -> Option<String> {
+        self.refused
+            .into_inner()
+            .map(|e| format!("the file's previews could not be converted for a save without the profile, so their colours are approximate: {e}"))
+    }
 }
 
 /// Warns when the saved PSD/PSB's preflight pixel memory estimate exceeds PhotoCraft's import

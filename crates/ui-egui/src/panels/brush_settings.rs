@@ -44,6 +44,7 @@ fn sections(brush: &mut BrushSettings, pressure_size: bool, pressure_opacity: bo
 }
 
 pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    brush_sections::note_preset_change(app);
     let ctx = ui.ctx().clone();
     let text = Tokens::get(&ctx).text;
     let before = (*app.session.tools.brush).clone();
@@ -125,6 +126,9 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     super::brush_panel::commit_keyed(app, &before, &brush, reported.key);
+    if let Some(alert) = &reported.out_of_range {
+        crate::tools::option_cells::range_alert(app, ui, alert);
+    }
 }
 
 #[cfg(test)]

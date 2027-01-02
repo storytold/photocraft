@@ -75,7 +75,7 @@ fn legacy_normal(s: &mut Session, p: &Value) {
         let fmt = surf.format();
         let finger = finger.map(|fg| photocraft_raster::from_rgba(&fmt, fg));
         let mut smudge = Smudge::new(strength, finger, stroke.brush.size).with_alpha(alpha_index(&fmt)).with_mode(BlendMode::Normal);
-        apply_dab_stroke(surf, &stroke, sel, lock, Smudge::sampling_radius(stroke.brush.size), |work, fp| smudge.dab(work, fp))
+        apply_dab_stroke_at_press(surf, &stroke, sel, lock, Smudge::sampling_radius(stroke.brush.size), |work, fp| smudge.dab(work, fp))
             .map_err(|e| bad("paint.smudge", e.to_string()))
     })
     .unwrap();
@@ -273,4 +273,21 @@ fn a_transparent_pixel_takes_the_smudged_colour() {
             assert!(near(rgb(&s, x, 30), rgb(&normal, x, 30), 3), "{mode} at {x}: {:?} vs {:?}", rgb(&s, x, 30), rgb(&normal, x, 30));
         }
     }
+}
+
+/// #28359: a fan tip's bristles reach past half its Size, and they smudge there too.
+#[test]
+fn smudge_works_under_the_outer_bristles_of_a_fan() {
+    let mut s = two_tone(8, "rgb", RED, BLUE);
+    let before = image(&s);
+    let tip = json!({"bristle": {"shape": "roundFan", "density": 1.0, "thickness": 2.0}});
+    // The stroke paints with the session brush: only the shared params (Size, Spacing in %) are the command's own.
+    s.execute("tools.setBrush", json!({"tip": tip})).unwrap();
+    s.execute("paint.smudge", json!({"points": [[80, 30], [130, 30]], "strength": 80, "size": 30, "spacing": 5})).unwrap();
+    let after = image(&s);
+    // Beyond the Size's half (15 px) and the 2 px the buffer adds.
+    let changed = |rows: std::ops::Range<usize>| rows.flat_map(|y| (0..200).map(move |x| y * 200 + x)).any(|i| before[i] != after[i]);
+    assert!(changed(25..35), "the middle is smudged");
+    assert!(changed(8..12), "the outer bristles smudge above the Size");
+    assert!(changed(49..52), "and below it");
 }

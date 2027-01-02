@@ -149,10 +149,26 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         }
     }
     forget_attached_indices(id, &mut p);
+    // Steps stored before Gray and Index took slot 3 still reach the alpha channel they were recorded for (#27556).
+    crate::channel_cmds::supply_slot_numbering(id, &mut p);
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
+    }
+    if id == "path.toSelection" {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
+        // Older saved steps could omit the feather. They meant 0, not the remembered one, also when a hand-written step
+        // asks to remember (#29272). A `remember` that isn't a boolean stays, for the command to refuse.
+        if let Some(object) = p.as_object_mut()
+            && !object.contains_key("feather")
+            && object.get("remember").is_none_or(Value::is_boolean)
+        {
+            object.insert("remember".into(), Value::Bool(false));
+        }
     }
     if id == crate::filters::COLOR_HALFTONE {
         // A step that leaves values out plays with the defaults, not with the session's last run; make them explicit so
@@ -765,6 +781,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         s.actions_mut().list.push(Action { set, ..Action::new(name, Vec::new()) }).map_err(|e| list_error("actions.record", e))?
     };
     s.recording.target = Some((s.journal.len(), idx));
+    s.recording.began = s.journal.len();
     s.recording.script_files.clear();
     crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
@@ -1107,6 +1124,11 @@ pub fn batch_stop(value: &Value) -> Option<String> {
 /// Promote it to the caller's failed step so no later parent steps run after a child fails.
 /// Batch text summarizes counts and the first failure; its full result retains every file outcome.
 pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
+    // A native RAW request has not processed any files. Action players do not own its UI
+    // continuation, so stop instead of accepting the handshake as a completed step.
+    if id == "file.scripts.imageProcessor" && value.get("pending") == Some(&Value::Bool(true)) && value.get("rawSettingsRequired").is_some() {
+        return Some("Image Processor requires explicit RAW settings during action playback".into());
+    }
     if id == "file.scripts.browse" && value.get("ok") == Some(&Value::Bool(false)) {
         let error = value
             .get("results")
