@@ -84,6 +84,21 @@ pub(super) fn last_used(ctx: &egui::Context) -> (f64, f64, String) {
     (frequency, angle, shape.to_owned())
 }
 
+/// A frequency (lines/inch) of a step's or dialog's `params` the command uses as it is: within the bounds of the row.
+pub(super) fn valid_frequency(params: &Value) -> Option<f64> {
+    params.get(FREQUENCY_KEY).and_then(Value::as_f64).filter(|v| (FREQUENCY.0..=FREQUENCY.1).contains(v))
+}
+
+/// An angle of `params` the command accepts: -180 to 180 degrees.
+pub(super) fn valid_angle(params: &Value) -> Option<f64> {
+    params.get(ANGLE_KEY).and_then(Value::as_f64).filter(|v| (-180.0..=180.0).contains(v))
+}
+
+/// A shape of `params` the command knows: one of [`SHAPES`].
+pub(super) fn valid_shape(params: &Value) -> Option<&str> {
+    params.get(SHAPE_KEY).and_then(Value::as_str).filter(|shape| SHAPES.iter().any(|(id, _)| id == shape))
+}
+
 /// What the confirmed Bitmap dialog goes on with at OK here.
 #[derive(Clone)]
 pub(crate) enum Then {
@@ -154,9 +169,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, result: ParamResult, params: Value, 
     refused(app)?;
     let (frequency, angle, shape) = last_used(&ctx);
     let mut fields = DialogFields::new();
-    fields.set(FREQUENCY_KEY, FieldValue::Number(params.get(FREQUENCY_KEY).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(frequency)));
-    fields.set(ANGLE_KEY, FieldValue::Number(params.get(ANGLE_KEY).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(angle)));
-    fields.set(SHAPE_KEY, FieldValue::Text(params.get(SHAPE_KEY).and_then(Value::as_str).map_or(shape, str::to_owned)));
+    // A value the command would refuse or clamp (a hand-made or imported step's) is not carried: the last used one is.
+    fields.set(FREQUENCY_KEY, FieldValue::Number(valid_frequency(&params).unwrap_or(frequency)));
+    fields.set(ANGLE_KEY, FieldValue::Number(valid_angle(&params).unwrap_or(angle)));
+    fields.set(SHAPE_KEY, FieldValue::Text(valid_shape(&params).map_or(shape, str::to_owned)));
     let saved = saved_value::<Option<DialogFields>>(&ctx, &memory_key()).unwrap_or_default();
     if let Some(unit) = saved.text(UNIT_KEY).filter(|unit| matches!(*unit, "lpi" | "lpcm")) {
         fields.set(UNIT_KEY, FieldValue::Text(unit.to_owned()));

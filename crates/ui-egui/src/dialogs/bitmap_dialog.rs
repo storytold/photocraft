@@ -98,14 +98,15 @@ pub(crate) fn keep_method_on_close(ctx: &egui::Context, dialog: HostedParamDialo
 }
 
 /// Gives the editor `form` of a recorded step the Halftone Screen settings of the step's `values`, which it has no
-/// rows for: the settings the step names, and the command's defaults for the ones it leaves out, as the step plays.
+/// rows for: the settings the step names, and the command's defaults for the ones it leaves out or names outside what the
+/// command accepts (a frequency of 1 to 999, an angle of -180 to 180, a listed shape).
 /// The Halftone Screen dialog opens on them when the editor is confirmed.
 pub(crate) fn keep_recorded_halftone(form: &mut HostedParamDialog, values: &Value) {
     use halftone_screen::{ANGLE_KEY, FACTORY, FREQUENCY_KEY, SHAPE_KEY};
-    let number = |key: &str, default: f64| values.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(default);
-    form.set_field(FREQUENCY_KEY, FieldValue::Number(number(FREQUENCY_KEY, FACTORY.0)));
-    form.set_field(ANGLE_KEY, FieldValue::Number(number(ANGLE_KEY, FACTORY.1)));
-    form.set_field(SHAPE_KEY, FieldValue::Text(values.get(SHAPE_KEY).and_then(Value::as_str).unwrap_or(FACTORY.2).to_owned()));
+    // A value the command would refuse or clamp (a hand-made or imported step's) falls back to the command's default.
+    form.set_field(FREQUENCY_KEY, FieldValue::Number(halftone_screen::valid_frequency(values).unwrap_or(FACTORY.0)));
+    form.set_field(ANGLE_KEY, FieldValue::Number(halftone_screen::valid_angle(values).unwrap_or(FACTORY.1)));
+    form.set_field(SHAPE_KEY, FieldValue::Text(halftone_screen::valid_shape(values).unwrap_or(FACTORY.2).to_owned()));
 }
 
 /// The dialog's rows. The filter dialog's opener gives the dialog the Custom Pattern rows.
