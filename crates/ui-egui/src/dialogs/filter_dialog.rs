@@ -3366,12 +3366,14 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 
 /// After OK ran `cmd` with `params`: a filter that runs as a background job (`running`) keeps its
 /// preview on screen until the job lands (`canvas::committed_filter_preview`) instead of flashing
-/// the unfiltered image; otherwise the preview goes. Clouds at seed 0 showed no preview
+/// the unfiltered image, when the canvas was showing it; otherwise the preview goes. Clouds at seed 0 showed no preview
 /// ([`draws_new_clouds`]), so a preview kept from an earlier seed never stands in for its new clouds.
-/// A smart-filter edit runs `layer.smartFilter.setParams` and keeps its preview.
+/// A smart-filter edit runs `layer.smartFilter.setParams` and keeps its preview. A preview the canvas never showed
+/// (the Preview box off, the result kept for the dialog's pane) goes too, so the canvas keeps the original until the
+/// job lands.
 fn settle_preview(app: &mut PhotocraftApp, cmd: &str, params: &Value, running: bool) {
     match app.filter_preview.as_mut() {
-        Some(p) if running && !draws_new_clouds(cmd, || params.clone()) => p.committing = true,
+        Some(p) if running && p.on_canvas && !draws_new_clouds(cmd, || params.clone()) => p.committing = true,
         _ => app.filter_preview = None,
     }
 }
@@ -4121,6 +4123,9 @@ pub struct FilterPreview {
     /// OK was pressed and the filter runs as a background job: the preview stays on screen until
     /// the job lands, so the canvas doesn't flash the unfiltered image in between.
     pub committing: bool,
+    /// The canvas was drawing this preview at its last pass (the dialog's Preview box on). With the box off the result
+    /// is only the pane's picture, and OK must not put it on the canvas as a stand-in for the job.
+    pub on_canvas: bool,
 }
 
 /// Identity of one filter dialog's live preview: the request the preview worker computes.

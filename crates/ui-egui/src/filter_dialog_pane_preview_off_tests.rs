@@ -75,6 +75,29 @@ fn box_blur_keeps_updating_the_pane_with_the_canvas_off() {
     assert!(pixels(&h) == changed);
 }
 
+/// OK with Preview off runs the filter as a job while the canvas keeps the original: the pane's picture never stands in
+/// for the job. With Preview on it does.
+#[test]
+fn ok_with_the_canvas_off_keeps_the_original_while_the_job_runs() {
+    for preview in [true, false] {
+        let (mut h, id) = open("filter.blur.boxBlur");
+        let ctx = h.ctx.clone();
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, "radius", json!(3)).unwrap();
+        if !preview {
+            toggle(&mut h);
+        }
+        assert_eq!(canvas(&mut h), preview);
+        assert!(h.state().filter_preview.as_ref().is_some_and(|p| p.result.is_some()), "the pane has its picture");
+        let app = h.state_mut();
+        app.background_jobs = true;
+        crate::dialogs::testing::confirm(app, id).unwrap();
+        assert!(app.session.active_job().is_some(), "OK runs a background job");
+        let shown = crate::canvas::ensure_filter_preview(app, 0, &ctx);
+        assert_eq!(shown.is_some(), preview, "the canvas shows the preview for the job only when it showed it before OK");
+        assert_eq!(app.filter_preview.is_some(), preview);
+    }
+}
+
 #[test]
 fn holding_the_picture_compares_with_the_original_in_both_modes() {
     let (mut h, _) = open("filter.blur.boxBlur");
@@ -111,6 +134,28 @@ fn a_drag_past_the_click_distance_stays_a_pan_until_release_even_when_it_returns
     h.event(Event::PointerMoved(pos));
     h.run_steps(2);
     assert_eq!(picture(&h).0, filtered, "coming back to the press point does not compare again");
+    h.event(button(false));
+    h.run_steps(2);
+    assert_eq!(picture(&h).0, filtered);
+}
+
+#[test]
+fn a_drag_out_and_back_within_one_frame_is_still_a_pan() {
+    let (mut h, _) = open("filter.blur.boxBlur");
+    assert!(canvas(&mut h));
+    let (filtered, pos) = picture(&h);
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.event(button(true));
+    h.run_steps(2);
+    assert_ne!(picture(&h).0, filtered, "a press compares with the original");
+    h.event(Event::PointerMoved(pos + egui::vec2(40.0, 0.0)));
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    assert_eq!(picture(&h).0, filtered, "the move out and back in one frame pans the filtered picture");
+    h.run_steps(2);
+    assert_eq!(picture(&h).0, filtered, "and it stays a pan until release");
     h.event(button(false));
     h.run_steps(2);
     assert_eq!(picture(&h).0, filtered);

@@ -112,7 +112,14 @@ fn holding_picture(ctx: &egui::Context, id: DialogId) -> bool {
         ctx.data_mut(|data| data.remove::<egui::Pos2>(panned_id));
         return false;
     };
-    if delta.length() > ctx.options(|options| options.input_options.max_click_dist) {
+    let max = ctx.options(|options| options.input_options.max_click_dist);
+    // The pointer may leave and come back within one frame, so the final displacement alone misses it: look at every
+    // move since the press, which is the last primary press event of this frame, or all of them when it came earlier.
+    let went_far = ctx.input(|i| {
+        let since = i.events.iter().rposition(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }));
+        i.events.iter().skip(since.map_or(0, |at| at + 1)).any(|e| matches!(e, egui::Event::PointerMoved(at) if (*at - origin).length() > max))
+    });
+    if went_far || delta.length() > max {
         ctx.data_mut(|data| data.insert_temp(panned_id, origin));
     }
     // Keyed by the press, so a later press elsewhere does not inherit it.

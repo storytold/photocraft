@@ -154,6 +154,11 @@ fn checked_request(app: &mut PhotocraftApp, idx: usize, ctx: &egui::Context) -> 
     Ok((id, cmd, params))
 }
 
+/// Whether the canvas draws the preview of dialog `id`: its Preview box is on (a dialog no longer open counts as on).
+fn canvas_shows(app: &PhotocraftApp, id: craft::ui::dialog::DialogId) -> bool {
+    app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none_or(HostedParamDialog::is_previewing)
+}
+
 /// Live preview for an open filter dialog: run the filter on the proxy and upload it. With
 /// background jobs (the desktop app) it computes on one background worker
 /// (`filter_preview_worker`); otherwise (web, tests, `PHOTOCRAFT_INLINE_JOBS`) it keeps the
@@ -165,7 +170,11 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         Err(shown) => return shown,
     };
     // Adjustment requests already require Preview on. A filter pane may be the only consumer.
-    let on_canvas = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none_or(HostedParamDialog::is_previewing);
+    let on_canvas = canvas_shows(app, id);
+    // A result kept from an earlier pass follows the box, so OK reads what the canvas showed last.
+    if let Some(p) = app.filter_preview.as_mut().filter(|p| p.key.dialog == id) {
+        p.on_canvas = on_canvas;
+    }
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
     // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.
     let refused =
@@ -207,7 +216,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     if let Some(error) = refused {
         // Show the document without a preview, and say why once per set of values.
         if !app.filter_preview.as_ref().is_some_and(|p| p.key == request && p.result.is_none()) {
-            app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result: None, pane_composite: None, fast: false, committing: false });
+            app.filter_preview =
+                Some(crate::filter_dialog::FilterPreview { key: request, result: None, pane_composite: None, fast: false, committing: false, on_canvas });
             crate::notices::error(app, error);
         }
         return None;
@@ -238,8 +248,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 // Errors stay on the exact request: a value the pointer has already dragged past
                 // must not raise a notice, and a still one will raise it when it is recomputed.
                 Err(error) if finished == request => {
-                    app.filter_preview =
-                        Some(crate::filter_dialog::FilterPreview { key: finished, result: None, pane_composite: None, fast: false, committing: false });
+                    app.filter_preview = Some(crate::filter_dialog::FilterPreview {
+                        key: finished,
+                        result: None,
+                        pane_composite: None,
+                        fast: false,
+                        committing: false,
+                        on_canvas,
+                    });
                     crate::notices::error(app, error);
                 }
                 Err(_) => {}
@@ -281,8 +297,14 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
                 });
                 crate::dialogs::filter_preview_worker::Computed { fast: fast && result.is_some(), result, ms: crate::gpu_canvas::now_ms() - t0 }
             }) {
-                app.filter_preview =
-                    Some(crate::filter_dialog::FilterPreview { key: request.clone(), result: None, pane_composite: None, fast: false, committing: false });
+                app.filter_preview = Some(crate::filter_dialog::FilterPreview {
+                    key: request.clone(),
+                    result: None,
+                    pane_composite: None,
+                    fast: false,
+                    committing: false,
+                    on_canvas,
+                });
                 crate::notices::error(app, error);
             }
         }
@@ -462,7 +484,8 @@ fn publish_filter_preview(
         })
         .unzip();
     let pane_composite = buffer.filter(|_| crate::filter_preview_ui::shows(&request.command));
-    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result, pane_composite, fast, committing: false });
+    let on_canvas = canvas_shows(app, request.dialog);
+    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result, pane_composite, fast, committing: false, on_canvas });
 }
 
 /// The document whose colour management the canvas texture under `key` is shown through: a filter
