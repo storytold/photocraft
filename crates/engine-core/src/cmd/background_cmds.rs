@@ -239,25 +239,29 @@ struct Kept {
 /// generation moved.
 fn background_scan(doc: &Document) -> Option<Kept> {
     const KEPT: usize = 4;
-    static LAST: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+    // Kept by thread: the panel asks on the interface thread every frame, and another thread's questions (a script, a test)
+    // neither share nor replace its answers.
+    thread_local! {
+        static LAST: std::cell::RefCell<Vec<Kept>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
     let bg = doc.background().filter(|bg| bg.generative.is_none())?;
     let LayerContent::Raster(surf) = &bg.content else { return None };
     // Taken before the read: a tile that fails or recovers while it runs moves it, so that answer is not reused.
     let read_errors = photocraft_raster::spill::read_error_generation();
     let (pixels, canvas) = (surf.generation(), (doc.size.width, doc.size.height));
     let known = |kept: &&Kept| (kept.pixels, kept.canvas, kept.read_errors) == (pixels, canvas, read_errors);
-    if let Some(kept) = LAST.lock().unwrap_or_else(PoisonError::into_inner).iter().find(known) {
-        return Some(*kept);
+    if let Some(kept) = LAST.with(|all| all.borrow().iter().find(known).copied()) {
+        return Some(kept);
     }
     let fill = one_opaque_colour(surf, doc.bounds());
     let kept = Kept { pixels, canvas, read_errors, fill };
-    {
-        let mut all = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    LAST.with(|all| {
+        let mut all = all.borrow_mut();
         if all.len() >= KEPT {
             all.remove(0);
         }
         all.push(kept);
-    }
+    });
     #[cfg(test)]
     SCANS.with(|n| n.set(n.get() + 1));
     Some(kept)
