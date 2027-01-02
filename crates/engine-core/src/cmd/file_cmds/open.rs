@@ -257,15 +257,21 @@ pub fn open_bytes_as(s: &mut Session, name: &str, bytes: &[u8], as_ext: Option<&
     open_bytes_as_with_options(s, name, bytes, as_ext, path, false)
 }
 
+/// The non-null Import PDF answers, shared by execution and secret-free recording.
+pub(crate) fn pdf_option_keys(p: &Value) -> impl Iterator<Item = &'static str> + '_ {
+    ["page", "resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"]
+        .into_iter()
+        .filter(move |key| p.get(*key).is_some_and(|value| !value.is_null()))
+}
+
 /// The Import PDF answers in a command's params (`page`, `resolution`, `crop`, `mode`, `depth`,
 /// `antiAlias`, `name`, `password`, `image`, `suppressWarnings`), or `None` when it names none:
-/// a PDF then opens with Photoshop's defaults (page 1, Bounding Box, 300 ppi, RGB, 8 bits).
+/// a PDF with answers selects page 1 by default; without answers it uses File Handling's page range.
 pub fn pdf_options(p: &Value) -> Result<Option<photocraft_io::pdf_import::PdfOpenOptions>> {
     use photocraft_io::pdf_import::{CropTo, PdfOpenOptions};
     // A key set to `null` counts as absent, as in the other format params (`tgaBits`).
     let get = |k: &str| p.get(k).filter(|v| !v.is_null());
-    let keys = ["page", "resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"];
-    if !keys.iter().any(|k| get(k).is_some()) {
+    if pdf_option_keys(p).next().is_none() {
         return Ok(None);
     }
     let mut o = PdfOpenOptions::default();
@@ -837,9 +843,7 @@ impl PlaceInput {
         // `page` alone places that page as Preferences ▸ File Handling reads PDFs (its page box
         // and resolution), as a multi-page PDF dropped on the canvas is placed page by page
         // (#13136). Any other answer goes through Import PDF.
-        let only_page = ["resolution", "crop", "mode", "depth", "antiAlias", "name", "password", "image", "suppressWarnings"]
-            .iter()
-            .all(|k| self.params.get(*k).is_none_or(Value::is_null));
+        let only_page = pdf_option_keys(&self.params).all(|key| key == "page");
         if only_page {
             let page = u32::try_from(pdf.page).unwrap_or(u32::MAX);
             self.opts.pdf_pages = Some((page, page));

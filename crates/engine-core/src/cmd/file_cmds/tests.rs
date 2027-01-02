@@ -5334,6 +5334,83 @@ fn pdf_password_is_not_journaled() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A password is itself an Import PDF answer: forgetting it must not turn a selected page
+/// into the default multi-page open, including when the retained command is nested in Browse.
+#[test]
+fn password_only_pdf_open_replays_the_same_page() {
+    let dir = tmp("pdf-password-only-replay");
+    let pdf = pdf_file(&dir, "doc.pdf");
+    for password in ["test-only-password", ""] {
+        for browse in [false, true] {
+            let mut s = crate::session();
+            let params = json!({"path": pdf, "password": password, "page": null, "resolution": null});
+            s.execute("actions.record", json!({"name": "Selected PDF page"})).unwrap();
+            let (command, params) = if browse { ("file.scripts.browse", json!({"script": format!("file.openAs {params}")})) } else { ("file.openAs", params) };
+            s.execute(command, params).unwrap();
+            let (retained_command, retained_params) = s.journal.last().unwrap().clone();
+            let original = &s.active().unwrap().doc;
+            assert!(
+                original.layers.iter().all(|layer| !matches!(&layer.content, photocraft_doc::LayerContent::Group(_))),
+                "one rasterized page, not artboards"
+            );
+            let (size, name, layers) = (original.size, original.name.clone(), original.layers.len());
+            let (x, y) = ((size.width / 2) as i32, (size.height / 2) as i32);
+            let pixel = composite(&s, x, y);
+            s.execute("actions.stop", json!({})).unwrap();
+            let recorded = s.execute("actions.get", json!({"action": "Selected PDF page"})).unwrap();
+            assert_eq!(recorded["steps"][0][0], "file.openAs");
+            assert_eq!(recorded["steps"][0][1]["page"], 1);
+            assert!(recorded["steps"][0][1].get("password").is_none());
+            // Replay both the recorded action and the journal's possibly nested command.
+            s.actions_mut()
+                .list
+                .push(crate::actions_cmds::Action::new("Retained PDF command", vec![ActionStep::from((retained_command, retained_params))]))
+                .unwrap();
+            for action in ["Selected PDF page", "Retained PDF command"] {
+                s.execute("file.closeAll", json!({})).unwrap();
+                let played = s.execute("actions.play", json!({"action": action})).unwrap();
+                assert!(played.get("failed").is_none(), "{played}");
+                assert_eq!(s.documents().len(), 1);
+                let replayed = &s.active().unwrap().doc;
+                assert_eq!((replayed.size, replayed.name.as_str(), replayed.layers.len()), (size, name.as_str(), layers));
+                assert!(
+                    replayed.layers.iter().all(|layer| !matches!(&layer.content, photocraft_doc::LayerContent::Group(_))),
+                    "{action}: must not open all pages"
+                );
+                assert_eq!(composite(&s, x, y), pixel);
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Password-backed placement uses Import PDF defaults, not the page-only shortcut's preferences.
+#[test]
+fn password_pdf_placement_replays_import_options_not_page_only_preferences() {
+    let dir = tmp("pdf-password-placement-replay");
+    let pdf = pdf_file(&dir, "doc.pdf");
+    for page in [None, Some(2)] {
+        let mut s = session(100, 100, 8);
+        s.prefs.edit(|prefs| {
+            prefs.file_handling.pdf_dpi = 72.0;
+            prefs.file_handling.pdf_first_page = 2;
+            prefs.file_handling.pdf_last_page = 2;
+        });
+        let page_only = s.execute("file.placeEmbedded", json!({"path": pdf, "page": page.unwrap_or(1), "fit": false, "scale": 100})).unwrap();
+        let mut params = json!({"path": pdf, "password": "", "fit": false, "scale": 100});
+        if let Some(page) = page {
+            params["page"] = json!(page);
+        }
+        let original = s.execute("file.placeEmbedded", params).unwrap();
+        let (_, retained) = s.journal.last().unwrap().clone();
+        assert!(retained.get("password").is_none());
+        let replayed = s.execute("file.placeEmbedded", retained).unwrap();
+        assert_ne!(original["bounds"], page_only["bounds"], "the preference-based shortcut differs from Import PDF");
+        assert_eq!(replayed["bounds"], original["bounds"], "scrubbing must retain Import PDF's selected page, crop and resolution");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A PDF option given as `null` counts as absent, as `tgaBits` does: it neither errors nor
 /// replaces the default.
 #[test]

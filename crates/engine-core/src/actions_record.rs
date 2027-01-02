@@ -468,10 +468,39 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 
 /// The retained parameters, without PDF passwords in import steps or nested automation.
 /// Execution has already used its parameters; the journal, recorded actions, saved scripts
-/// and history logs must not retain their passwords.
+/// and history logs must not retain their passwords. Keep explicit PDF selection when removing
+/// the password would otherwise change the import path.
 pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
+    enum Import {
+        Open,
+        Embedded,
+        Linked,
+    }
+    impl Import {
+        fn scrub(self, params: &mut Value) {
+            let Some(password) = params.as_object_mut().and_then(|object| object.remove("password")) else { return };
+            if password.is_null() {
+                return;
+            }
+            match self {
+                Self::Open
+                    if crate::file_cmds::pdf_option_keys(params).next().is_none()
+                        && crate::file_cmds::raw_layout_param(params).is_ok_and(|layout| layout.is_none()) =>
+                {
+                    // A password alone selected page 1, not File Handling's default page range.
+                    params["page"] = json!(1);
+                }
+                Self::Embedded if crate::file_cmds::pdf_option_keys(params).all(|key| key == "page") => {
+                    // Page-only placement uses File Handling's resolution and page box instead
+                    // of Import PDF. Keep Import PDF selected without retaining even a blank password.
+                    params["resolution"] = json!(photocraft_io::pdf_import::PdfOpenOptions::default().resolution);
+                }
+                _ => {}
+            }
+        }
+    }
     enum Container {
-        Import,
+        Import(Import),
         Action { called_actions: bool },
         Browse,
         ScriptEvents,
@@ -481,7 +510,9 @@ pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
     impl Container {
         fn command(id: &str) -> Option<Self> {
             match id {
-                "file.openAs" | "file.placeEmbedded" | "file.placeLinked" => Some(Self::Import),
+                "file.openAs" => Some(Self::Import(Import::Open)),
+                "file.placeEmbedded" => Some(Self::Import(Import::Embedded)),
+                "file.placeLinked" => Some(Self::Import(Import::Linked)),
                 "file.automate.batch" => Some(Self::Action { called_actions: true }),
                 "file.automate.createDroplet" => Some(Self::Action { called_actions: false }),
                 "file.scripts.browse" => Some(Self::Browse),
@@ -491,10 +522,8 @@ pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
         }
     }
     let Some(container) = Container::command(id) else { return params };
-    if matches!(container, Container::Import) {
-        if let Some(object) = params.as_object_mut() {
-            object.remove("password");
-        }
+    if let Container::Import(import) = container {
+        import.scrub(&mut params);
         return params;
     }
     // Work on borrowed values: neither cloning nor recursive traversal is safe for deeply
@@ -502,11 +531,7 @@ pub(crate) fn without_secrets(id: &str, mut params: Value) -> Value {
     let mut pending = vec![(container, &mut params)];
     while let Some((container, value)) = pending.pop() {
         match container {
-            Container::Import => {
-                if let Some(object) = value.as_object_mut() {
-                    object.remove("password");
-                }
-            }
+            Container::Import(import) => import.scrub(value),
             Container::Action { called_actions } => {
                 let Some(object) = value.as_object_mut() else { continue };
                 let has_steps = object.contains_key("steps");

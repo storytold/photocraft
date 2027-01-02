@@ -1415,6 +1415,57 @@ fn files_dropped_on_the_tabs_open_at_that_slot() {
 }
 
 #[test]
+fn a_full_pool_keeps_path_drops_in_order_at_their_tab_anchor() {
+    use photocraft_engine::jobs::Started;
+
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.open_bytes("left.psd", b"x").unwrap();
+    app.open_bytes("right.psd", b"x").unwrap();
+    app.background_jobs = true;
+    // Completed jobs still occupy slots until the session collects their results.
+    let mut jobs = Vec::new();
+    for _ in 0..16 {
+        let Started::Job(job) = app.session.start_job("test.busy", json!({}), "Busy", false, |_| Ok(()), |_, ()| Ok(json!(null))).unwrap() else {
+            panic!("expected a background job");
+        };
+        jobs.push(job);
+    }
+    let (dir, paths) = files("path-drop-limit", &["page10.png", "page2.png"], &png_bytes(2, 2));
+    let missing = dir.join("page3.png");
+    app.open_dropped(
+        &ctx,
+        vec![
+            dropped(paths[0].as_str(), Err("the path must be read".into())),
+            dropped(&missing, Err("the path must be read".into())),
+            dropped(paths[1].as_str(), Err("the path must be read".into())),
+        ],
+        DropTo::Slot(2),
+    );
+    assert!(app.jobs.opens.is_empty());
+    assert!(!app.ui.status_error && open_error_messages(&app).is_empty(), "a full pool is not an open failure");
+    assert!(app.ui.recent_files.is_empty(), "queued paths are not recent until they open");
+
+    // Closing a tab before the drop changes its index, not the neighbours it belongs between.
+    app.session.close(0).unwrap();
+    app.session.wait_job(jobs[0]).unwrap();
+    app.drain_pending_opens();
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+
+    assert_eq!(doc_names(&app), ["left.psd", "page2.png", "page10.png", "right.psd"]);
+    for path in &paths {
+        assert!(app.session.documents().iter().any(|document| document.path.as_deref() == Some(path.as_str())));
+        assert!(app.ui.recent_files.contains(path));
+    }
+    assert_eq!(app.ui.recent_files.len(), 2, "only successfully opened paths become recent");
+    let messages = open_error_messages(&app);
+    assert_eq!(messages.len(), 1, "only the missing path reports a failure: {messages:?}");
+    assert!(messages[0].contains("page3.png"), "{}", messages[0]);
+    assert!(app.jobs.batches.is_empty(), "the queued drop's batch finished");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn views_and_windows_stay_with_their_documents() {
     let (mut app, _) = app_with(Vec::new());
     for name in ["a.psd", "b.psd", "c.psd", "d.psd"] {

@@ -17,8 +17,8 @@
 //!   transparent fills and invisible text count), cut by the clip in force and by the crop box;
 //!   strokes grow their path bounds by max(line width / 2, 4) + 2 points on each side; text uses a
 //!   generous box around each glyph origin (see [`GLYPH_BOX`]); an empty page is its crop box;
-//! * a one-page PDF whose only mark is a single image opens as that image if the page neither
-//!   rotates nor crops it: its own pixels on a `Background` layer, resolution from its placed
+//! * a single upright image on one page opens as that image if the page doesn't clip it or
+//!   change its compositing: its own pixels on a `Background` layer, resolution from its placed
 //!   width, Gray or RGB as the image is. Explicit page settings render the page instead;
 //! * the document is named after the file (one page: the stem; several: `stem-N.pdf`), has no
 //!   embedded profile (the working space applies), and isn't tied to the file for Save;
@@ -76,6 +76,8 @@ pub const MAX_IMAGE_PIXELS: u64 = MAX_PAGE_PIXELS;
 /// Most pixels every image a page's resources reach may decode to together (the interpreter
 /// keeps decoded images while the page renders).
 pub const MAX_PAGE_IMAGE_PIXELS: u64 = 4 * MAX_PAGE_PIXELS;
+/// Bound placement records even when a page draws the same tiny image or stencil repeatedly.
+const MAX_IMAGE_DRAWS: usize = 100_000;
 /// Most streams (image and Form XObjects, tiling patterns, Type 3 glyph procedures, annotation
 /// appearances) a page's resource tree is walked through before it is refused as unboundable.
 const MAX_XOBJECTS: usize = 10_000;
@@ -341,7 +343,7 @@ pub fn dialog_snapshot(bytes: &Arc<Vec<u8>>, ctl: &Interrupt) -> Result<Option<P
     Ok(Some(PdfSnapshot { bytes: Arc::clone(bytes), info }))
 }
 
-/// Would `bytes` open as a plain image, without losing a page rotation or crop?
+/// Would `bytes` open as a plain image without losing the page's appearance?
 pub fn opens_as_image(bytes: &[u8], password: Option<&str>, ctl: &Interrupt) -> bool {
     !ctl.cancelled() && load(bytes, password).is_ok_and(|pdf| direct_image(&pdf, ctl))
 }
@@ -394,9 +396,19 @@ fn scan_crop(page: &Page) -> Option<[f32; 4]> {
 
 /// Compare the whole placed pixel grid, not the already clipped bounds of the page's marks.
 fn scan_fits(crop: [f32; 4], transform: Affine, size: (u32, u32)) -> bool {
+    // Image rows run down, PDF points run up. Extraction cannot apply a flip, turn or shear.
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    if !(a > 0.0 && d < 0.0 && b == 0.0 && c == 0.0) {
+        return false;
+    }
     let b = image_bounds(transform, size);
     // Compare in the same precision as the page boxes so a flush edge still counts as inside.
     b.x0 as f32 >= crop[0] && b.y0 as f32 >= crop[1] && b.x1 as f32 <= crop[2] && b.y1 as f32 <= crop[3]
+}
+
+/// Extracting the samples bypasses any compositing applied by the page.
+fn changes_compositing(alpha: f32, mask: Option<SoftMask<'_>>, blend: BlendMode) -> bool {
+    alpha != 1.0 || mask.is_some() || blend != BlendMode::Normal
 }
 
 /// The scan probe needs neither decoded pixels nor a list of placements.
@@ -425,9 +437,15 @@ impl<'a> Device<'a> for Scan<'_> {
 
     fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
     fn set_blend_mode(&mut self, _: BlendMode) {}
-    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
     fn pop_clip_path(&mut self) {}
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn push_transparency_group(&mut self, alpha: f32, mask: Option<SoftMask<'a>>, blend: BlendMode) {
+        if changes_compositing(alpha, mask, blend) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
     fn pop_transparency_group(&mut self) {}
 }
 
@@ -2091,7 +2109,12 @@ impl Codecs {
 
 /// What a page draws, as a [`Device`]: the extent of every mark (clipped), counts per kind, and
 /// the raster images with their placement (decoded when asked, for the image-only shortcut).
+#[derive(Default)]
 struct Marks {
+    stop: Option<Arc<AtomicBool>>,
+    image_limit_hit: bool,
+    /// A clip or transparency group cannot be reproduced by opening the raw samples.
+    requires_render: bool,
     clips: Vec<PtRect>,
     bounds: Option<PtRect>,
     paths: usize,
@@ -2175,8 +2198,11 @@ fn image_key(stream: &Stream<'_>) -> u128 {
 /// its marks are incomplete: that is reported as cancelled, never as the page's marks.
 fn marks(page: &Page, decode: Option<usize>, ctl: &Interrupt) -> Result<Marks, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    let mut device = Marks { clips: Vec::new(), bounds: None, paths: 0, glyphs: 0, stencils: 0, decode, images: Vec::new(), placements: Vec::new() };
+    let mut device = Marks { decode, ..Default::default() };
     let read = read_marks(page, &mut device, ctl);
+    if device.image_limit_hit {
+        return Err(IoError::Pdf(format!("PDF: too many images or stencils on one page (limit {MAX_IMAGE_DRAWS} draws), so the page can't be opened")));
+    }
     ctl.check().map_err(|_| IoError::Cancelled)?;
     read?;
     Ok(device)
@@ -2187,7 +2213,9 @@ fn read_marks(page: &Page, device: &mut Marks, ctl: &Interrupt) -> Result<(), Io
     let cache = InterpreterCache::new();
     let media = to_pt(norm(page.media_box()));
     watched(ctl, |settings| {
-        let mut context = Context::new(Affine::IDENTITY, media, &cache, page.xref(), settings.clone());
+        let mut settings = settings.clone();
+        device.stop = Some(Arc::clone(settings.cancelled.get_or_insert_with(Default::default)));
+        let mut context = Context::new(Affine::IDENTITY, media, &cache, page.xref(), settings);
         craft_pdf::interpret_page(page, &mut context, device)
     })
     .map_err(|e| IoError::Pdf(format!("PDF: the page can't be read ({e})")))
@@ -2209,6 +2237,7 @@ impl<'a> Device<'a> for Marks {
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        self.requires_render = true;
         let r = clip_path.path.bounding_box();
         let r = match self.clips.last() {
             Some(c) => r.intersect(*c),
@@ -2217,7 +2246,9 @@ impl<'a> Device<'a> for Marks {
         self.clips.push(r);
     }
 
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn push_transparency_group(&mut self, alpha: f32, mask: Option<SoftMask<'a>>, blend: BlendMode) {
+        self.requires_render |= changes_compositing(alpha, mask, blend);
+    }
 
     // Every glyph the interpreter reports counts, invisible (OCR) text included.
     fn draw_glyph(&mut self, _: &Glyph<'a>, transform: Affine, glyph_transform: Affine, _: &Paint<'a>, _: &GlyphDrawMode) {
@@ -2227,6 +2258,13 @@ impl<'a> Device<'a> for Marks {
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
+        if self.placements.len() >= MAX_IMAGE_DRAWS {
+            self.image_limit_hit = true;
+            if let Some(stop) = &self.stop {
+                stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
         let (key, size) = (image.cache_key(), (image.width(), image.height()));
         self.mark(image_bounds(transform, size));
         match image {
@@ -2262,7 +2300,7 @@ fn image_only(name: &str, page: &Page, ctl: &Interrupt) -> Result<Option<Documen
     let Some(crop) = scan_crop(page) else { return Ok(None) };
     let m = marks(page, Some(0), ctl)?;
     let [image] = m.images.as_slice() else { return Ok(None) };
-    if m.paths != 0 || m.glyphs != 0 || m.stencils != 0 || !scan_fits(crop, image.transform, image.size) {
+    if m.requires_render || m.paths != 0 || m.glyphs != 0 || m.stencils != 0 || !scan_fits(crop, image.transform, image.size) {
         return Ok(None);
     }
     Ok(image_document(name, image))

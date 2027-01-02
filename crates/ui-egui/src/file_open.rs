@@ -1040,7 +1040,12 @@ impl PhotocraftApp {
             if crate::svg_open_ui::asks(&path) {
                 return crate::svg_open_ui::ask(self, &path, Some(order));
             }
-            self.open_path_placed(&path, None, Some(order))?;
+            if let Err(e) = self.open_path_placed(&path, None, Some(order)) {
+                if !crate::jobs_ui::is_job_limit_error(&e) {
+                    return Err(e);
+                }
+                self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen::Path { path, order: Some(order) });
+            }
         } else if let Some(bytes) = &f.bytes {
             self.open_bytes_placed(name, bytes, None, None, Some(order))?;
         } else {

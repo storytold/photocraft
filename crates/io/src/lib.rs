@@ -787,8 +787,8 @@ pub struct ImportOptions {
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
     /// and placing one keeps that size.
     pub svg_unit_pixels: bool,
-    /// Open a one-page flat PDF that PhotoCraft saved at its saved pixel size, resolution and colour mode
-    /// instead of rendering the page at [`Self::pdf_dpi`]. Off for a file that becomes the contents of a
+    /// Open a scan at its native pixel size or a flat PhotoCraft PDF at its saved size, resolution
+    /// and colour mode instead of rendering at [`Self::pdf_dpi`]. Off for a file that becomes the contents of a
     /// smart object or is placed into another document: those measure a PDF by its page at the import
     /// resolution, as for a PDF from any other program. On by default (File › Open, Revert).
     pub pdf_own_flat: bool,
@@ -797,7 +797,8 @@ pub struct ImportOptions {
 impl ImportOptions {
     /// Only a plain open can extract a scan. PhotoCraft's own flat files have a separate reader.
     pub fn opens_pdf_as_image(&self, bytes: &[u8], ctl: &photocraft_raster::Interrupt) -> bool {
-        self.pdf.is_none()
+        self.pdf_own_flat
+            && self.pdf.is_none()
             && self.pdf_pages.is_none()
             && !self.pdf_editable
             && self.pdf_dpi == pdf_import::DEFAULT_RESOLUTION

@@ -364,9 +364,12 @@ fn a_page_that_is_one_image_opens_as_that_image() {
     assert!(d.layers[0].locks.transparency && d.layers[0].locks.position);
     assert!(!r.source_read_only, "it is the file's image: Save As defaults to it like any image");
     assert_eq!(pixel(&r, 0, 0)[3], 1.0);
-    // A gray image gives a Grayscale document; the matrix's rotation is ignored.
-    let gray = image_pdf(300.0, 300.0, &[(64, 64, true, "0 64 -64 0 100 50")], "");
-    let d = import_pdf("g.pdf", &gray, &PdfOpenOptions::default(), &Interrupt::NONE).unwrap().document;
+    // An upright gray scan keeps its color space. Explicit Images mode also ignores placement.
+    let gray = image_pdf(300.0, 300.0, &[(64, 64, true, "64 0 0 64 100 50")], "");
+    let d = open(&gray, PdfOpenOptions::default()).document;
+    assert_eq!((d.size.width, d.size.height, d.mode, d.resolution_dpi), (64, 64, ColorMode::Grayscale, 72.0));
+    let turned = image_pdf(300.0, 300.0, &[(64, 64, true, "0 64 -64 0 100 50")], "");
+    let d = open(&turned, PdfOpenOptions { image: Some(1), ..Default::default() }).document;
     assert_eq!((d.size.width, d.size.height, d.mode, d.resolution_dpi), (64, 64, ColorMode::Grayscale, 72.0));
     // Anything else on the page, or a second image, and the page rasterises as usual.
     let with_rect = image_pdf(400.0, 300.0, &[(100, 50, false, "200 0 0 100 100 100")], &rect(10.0, 10.0, 50.0, 50.0, (1.0, 0.0, 0.0)));
@@ -382,8 +385,68 @@ fn a_page_that_is_one_image_opens_as_that_image() {
 
 /// A black left half and a white right half, placed off the origin on a larger sheet.
 fn two_tone_scan(page_extra: &str) -> Arc<Vec<u8>> {
+    two_tone_page(page_extra, "48 0 0 24 12 12")
+}
+
+fn two_tone_page(page_extra: &str, placement: &str) -> Arc<Vec<u8>> {
     let image = stream("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &[0, 255]);
-    Arc::new(objects_pdf("/XObject << /Im 5 0 R >>", page_extra, "", b"q 48 0 0 24 12 12 cm /Im Do Q", vec![image]))
+    let content = format!("q {placement} cm /Im Do Q");
+    Arc::new(objects_pdf("/XObject << /Im 5 0 R >>", page_extra, "", content.as_bytes(), vec![image]))
+}
+
+#[test]
+fn a_transformed_scan_renders_the_placement_instead_of_extracting_pixels() {
+    for (matrix, portrait, white_first) in [
+        ("-48 0 0 24 60 12", false, true),  // mirrored
+        ("48 0 0 -24 12 36", false, false), // upside down
+        ("0 48 -24 0 36 12", true, true),   // quarter turn
+        ("48 0 6 24 12 12", false, false),  // shear
+    ] {
+        let bytes = two_tone_page("", matrix);
+        assert!(dialog_snapshot(&bytes, &Interrupt::NONE).unwrap().is_some(), "{matrix}");
+        let r = open(&bytes, PdfOpenOptions::default());
+        assert!(r.source_read_only, "{matrix}");
+        let (w, h) = (r.document.size.width as i32, r.document.size.height as i32);
+        assert_eq!(w < h, portrait, "{matrix}");
+        let first = pixel(&r, w / 4, h / 4);
+        let last = pixel(&r, 3 * w / 4, 3 * h / 4);
+        let (black, white) = if white_first { (last, first) } else { (first, last) };
+        assert!(black[0] < white[0] && black[3] > 0.9 && white[3] > 0.9, "{matrix}: {black:?} vs {white:?}");
+    }
+}
+
+#[test]
+fn a_clipped_scan_renders_only_the_visible_half() {
+    let bytes = two_tone_page("", "36 12 24 24 re W n 48 0 0 24 12 12");
+    assert!(dialog_snapshot(&bytes, &Interrupt::NONE).unwrap().is_some());
+    let r = open(&bytes, PdfOpenOptions::default());
+    assert!(r.source_read_only);
+    let size = r.document.size;
+    assert_eq!(size.width, size.height);
+    let visible = pixel(&r, size.width as i32 / 4, size.height as i32 / 2);
+    assert!(visible[0] > 0.5 && visible[3] > 0.9, "{visible:?}");
+    let raw = open(&bytes, PdfOpenOptions { image: Some(1), ..Default::default() });
+    assert!(pixel(&raw, 0, 0)[0] < pixel(&raw, 1, 0)[0]);
+}
+
+#[test]
+fn page_compositing_requires_a_render_even_for_one_image() {
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let mask = "/Type /XObject /Subtype /Form /BBox [0 0 48 24] /Group << /S /Transparency /CS /DeviceGray >>";
+    for (state, needs_render) in
+        [("/ca 0.25", true), ("/BM /Multiply", true), ("/SMask << /S /Alpha /G 6 0 R >>", true), ("/ca 1 /BM /Normal /SMask /None", false)]
+    {
+        let resources = format!("/XObject << /Im 5 0 R >> /ExtGState << /G << {state} >> >>");
+        let content = b"q /G gs 48 0 0 24 0 0 cm /Im Do Q";
+        let bytes = Arc::new(objects_pdf(&resources, "", "", content, vec![stream(image, &[128]), stream(mask, b"0 0 24 24 re f")]));
+        assert_eq!(dialog_snapshot(&bytes, &Interrupt::NONE).unwrap().is_some(), needs_render, "{state}");
+        let r = open(&bytes, PdfOpenOptions::default());
+        assert_eq!(r.source_read_only, needs_render, "{state}");
+        if state == "/ca 0.25" {
+            let alpha = pixel(&r, 10, 10)[3];
+            assert!((alpha - 0.25).abs() < 0.01, "{alpha}");
+        }
+    }
 }
 
 #[test]
@@ -939,11 +1002,26 @@ fn a_dense_page_stops_when_import_pdf_is_cancelled() {
     // The read itself stops part-way, not only the steps around it.
     polls.store(0, Ordering::SeqCst);
     let pdf = load(&bytes, None).expect("loads");
-    let mut device = Marks { clips: Vec::new(), bounds: None, paths: 0, glyphs: 0, stencils: 0, decode: None, images: Vec::new(), placements: Vec::new() };
+    let mut device = Marks::default();
     let _ = read_marks(page_of(&pdf, 1).expect("one page"), &mut device, &ctl);
     assert!(device.paths < 1_000_000, "the cancelled read reached all {} strokes", device.paths);
     polls.store(0, Ordering::SeqCst);
     assert!(matches!(bounding_box(&bytes, 1, None, &ctl), Err(IoError::Cancelled)), "never cache partial bounds");
+}
+
+#[test]
+fn image_draw_budget_counts_repeated_images_and_stencils_before_collecting_them() {
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let stencil = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1";
+    let objects: [(&str, &[u8]); 2] = [(image, &[128]), (stencil, &[0])];
+    let mut draws = b"/X0 Do\n".repeat(MAX_IMAGE_DRAWS);
+    let bytes = xobject_pdf(&objects, 2, &draws);
+    assert_eq!(images(&bytes, None, &Interrupt::NONE).unwrap().len(), MAX_IMAGE_DRAWS);
+    draws.extend_from_slice(b"/X1 Do\n");
+    let bytes = xobject_pdf(&objects, 2, &draws);
+    assert!(refused(&bytes, "repeated image draws").contains("too many images"));
+    assert!(matches!(images(&bytes, None, &Interrupt::NONE), Err(IoError::Pdf(e)) if e.contains("too many images")));
+    assert!(matches!(bounding_box(&bytes, 1, None, &Interrupt::NONE), Err(IoError::Pdf(e)) if e.contains("too many images")));
 }
 
 /// An oversized direct list must fail during collection, before any child's content is
@@ -1442,6 +1520,17 @@ fn a_scan_respects_page_ranges_and_render_settings() {
     }
     let page = open(&bytes, at72(CropTo::MediaBox)).document;
     assert_eq!((page.size.width, page.size.height), (72, 36));
+}
+
+#[test]
+fn smart_object_sources_keep_the_page_around_a_scan() {
+    let bytes = image_pdf(72.0, 36.0, &[(10, 5, false, "36 0 0 18 12 9")], "");
+    let plain = crate::import("scan.pdf", &bytes).unwrap().document;
+    assert_eq!((plain.size.width, plain.size.height), (10, 5));
+    let contents = crate::import_smart_object_source("scan.pdf", &bytes, MAX_PAGE_PIXELS).unwrap().document;
+    let dpi = contents.resolution_dpi;
+    assert_eq!((contents.size.width, contents.size.height), (dpi as u32, (dpi / 2.0) as u32));
+    assert_eq!(dpi, DEFAULT_RESOLUTION);
 }
 
 #[test]

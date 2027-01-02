@@ -11,10 +11,91 @@ fn import_passwords_are_removed_without_changing_other_parameters() {
     let original = import_params();
     let mut expected = original.clone();
     expected.as_object_mut().unwrap().remove("password");
-    for command in ["file.openAs", "file.placeEmbedded", "file.placeLinked"] {
+    for command in ["file.openAs", "file.placeLinked"] {
         assert_eq!(without_secrets(command, original.clone()), expected, "{command}");
     }
+    expected["resolution"] = json!(photocraft_io::pdf_import::PdfOpenOptions::default().resolution);
+    assert_eq!(without_secrets("file.placeEmbedded", original.clone()), expected);
     assert_eq!(without_secrets("unrelated.command", original.clone()), original);
+}
+
+#[test]
+fn password_only_imports_keep_explicit_pdf_defaults_without_secrets() {
+    let resolution = photocraft_io::pdf_import::PdfOpenOptions::default().resolution;
+    for password in ["test-only-password", ""] {
+        for nulls in [false, true] {
+            let mut params = json!({"path": "fixture.pdf", "password": password});
+            if nulls {
+                for key in ["page", "resolution", "crop", "mode", "depth", "antiAlias", "name", "image", "suppressWarnings"] {
+                    params[key] = Value::Null;
+                }
+            }
+            let mut expected = params.clone();
+            expected.as_object_mut().unwrap().remove("password");
+            assert_eq!(without_secrets("file.placeLinked", params.clone()), expected);
+            let mut opened = expected.clone();
+            opened["page"] = json!(1);
+            assert_eq!(without_secrets("file.openAs", params.clone()), opened);
+            expected["resolution"] = json!(resolution);
+            assert_eq!(without_secrets("file.placeEmbedded", params), expected);
+        }
+    }
+    for command in ["file.openAs", "file.placeEmbedded", "file.placeLinked"] {
+        assert_eq!(without_secrets(command, json!({"path": "fixture.pdf", "password": null})), json!({"path": "fixture.pdf"}));
+    }
+}
+
+#[test]
+fn password_scrubbing_preserves_other_pdf_answers_and_raw_layouts() {
+    for (key, value) in [
+        ("resolution", json!(72)),
+        ("crop", json!("mediaBox")),
+        ("mode", json!("gray")),
+        ("depth", json!(16)),
+        ("antiAlias", json!(false)),
+        ("name", json!("Selected")),
+        ("image", json!(1)),
+        ("suppressWarnings", json!(false)),
+    ] {
+        let expected = json!({"path": "fixture.pdf", key: value});
+        let mut params = expected.clone();
+        params["password"] = json!("test-only-password");
+        for command in ["file.openAs", "file.placeEmbedded", "file.placeLinked"] {
+            assert_eq!(without_secrets(command, params.clone()), expected, "{command}: {key}");
+        }
+    }
+    for format_key in ["as", "format"] {
+        let expected = json!({"path": "fixture.raw", format_key: ".RAW", "width": 2, "height": 2});
+        let mut params = expected.clone();
+        params["password"] = json!("test-only-password");
+        assert_eq!(without_secrets("file.openAs", params), expected, "raw layout ignores PDF answers");
+    }
+}
+
+#[test]
+fn nested_password_only_imports_keep_their_explicit_selection() {
+    let params = json!({
+        "steps": [
+            ["file.openAs", {"path": "fixture.pdf", "password": "test-only-password"}],
+            ["file.scripts.browse", {"script": "file.placeEmbedded {\"path\":\"fixture.pdf\",\"page\":2,\"password\":\"\"}"}]
+        ],
+        "calledActions": [{"name": "Captured", "steps": [
+            ["file.openAs", {"path": "fixture.pdf", "password": ""}]
+        ]}]
+    });
+    let resolution = photocraft_io::pdf_import::PdfOpenOptions::default().resolution;
+    assert_eq!(
+        without_secrets("file.automate.batch", params),
+        json!({
+            "steps": [
+                ["file.openAs", {"path": "fixture.pdf", "page": 1}],
+                ["file.scripts.browse", {"steps": [["file.placeEmbedded", {"path": "fixture.pdf", "page": 2, "resolution": resolution}]]}]
+            ],
+            "calledActions": [{"name": "Captured", "steps": [
+                ["file.openAs", {"path": "fixture.pdf", "page": 1}]
+            ]}]
+        })
+    );
 }
 
 #[test]
@@ -57,6 +138,9 @@ fn batch_passwords_follow_inline_and_captured_action_parsers() {
     ] {
         expected.pointer_mut(path).unwrap().as_object_mut().unwrap().remove("password");
     }
+    for path in ["/steps/0/1/action/1/params", "/calledActions/0/steps/1/1"] {
+        expected.pointer_mut(path).unwrap()["resolution"] = json!(photocraft_io::pdf_import::PdfOpenOptions::default().resolution);
+    }
     assert_eq!(without_secrets("file.automate.batch", original.clone()), expected);
     assert_eq!(original["steps"][0][1]["action"][0]["params"]["password"], "test-only-password");
 
@@ -96,6 +180,7 @@ fn automation_passwords_follow_nested_step_containers() {
     batch["steps"][0][1] = json!({"steps": [["file.placeEmbedded", import_params()]]});
     batch.pointer_mut("/steps/0/1/steps/0/1").unwrap().as_object_mut().unwrap().remove("password");
     batch.pointer_mut("/calledActions/0/steps/0/1").unwrap().as_object_mut().unwrap().remove("password");
+    batch.pointer_mut("/steps/0/1/steps/0/1").unwrap()["resolution"] = json!(photocraft_io::pdf_import::PdfOpenOptions::default().resolution);
     assert_eq!(without_secrets("file.scripts.browse", original.clone()), expected);
     assert!(original.pointer("/steps/0/1/action/0/params/add/steps/0/1/steps/0/1/script").unwrap().as_str().unwrap().contains("test-only-password"));
 }
@@ -178,6 +263,8 @@ fn nested_batch_passwords_are_absent_from_the_real_journal() {
     for path in ["/steps/0/1/action/0/params", "/steps/0/1/calledActions/0/steps/0/1", "/steps/0/1/calledActions/0/steps/1/1"] {
         expected.pointer_mut(path).unwrap().as_object_mut().unwrap().remove("password");
     }
+    expected.pointer_mut("/steps/0/1/calledActions/0/steps/0/1").unwrap()["resolution"] =
+        json!(photocraft_io::pdf_import::PdfOpenOptions::default().resolution);
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 2, "height": 2})).unwrap();
     let result = s.execute("file.automate.batch", params.clone()).unwrap();
@@ -243,7 +330,8 @@ fn retained_automation_steps() -> (Value, Value) {
     for path in ["/0/1", "/1/1/action/0/params", "/1/1/calledActions/0/steps/0/1"] {
         expected.pointer_mut(path).unwrap().as_object_mut().unwrap().remove("password");
     }
-    expected[2][1] = json!({"steps": [["file.openAs", {}]]});
+    expected[1][1]["action"][0]["params"]["resolution"] = json!(photocraft_io::pdf_import::PdfOpenOptions::default().resolution);
+    expected[2][1] = json!({"steps": [["file.openAs", {"page": 1}]]});
     (original, expected)
 }
 

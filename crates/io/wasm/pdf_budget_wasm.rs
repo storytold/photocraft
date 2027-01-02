@@ -150,6 +150,9 @@ fn main() {
     let mixed = pdf_of(Some((image, &[10, 20, 30, 40])), b"/X0 Do 1 1 2 2 re f");
     assert!(!pdf_import::opens_as_image(&mixed, None, &Interrupt::NONE));
     // Refuse a long direct draw list before expanding it on the small web heap.
+    let repeated = pdf_of(Some((image, &[10, 20, 30, 40])), &b"/X0 Do\n".repeat(100_001));
+    let error = pdf_import::images(&repeated, None, &Interrupt::NONE).expect_err("the image list is bounded");
+    assert!(error.to_string().contains("too many images"), "{error}");
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 10 10]";
     refused(&pdf_of(Some((form, b"")), &b"/X0 Do\n".repeat(100_001)), "Form XObjects more than");
     // 10 × 10 px declared, a JPX codestream whose SIZ encodes 20000 × 20000: refused from the
