@@ -697,11 +697,12 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     }
     // OK on the Warp Grid question applies its grid when it is answered: a warp edited since it was asked leaves the
     // question open with the refusal as the reply, as a command that fails does. So does Yes on the Layer Comps
-    // question for a document that changed. Yes on the delete question does the same once its workspace is the current
+    // question for a document that changed, and OK on Select › Subject's. Yes on the delete question does the same once its workspace is the current
     // one or deleted.
     if !answers_cancel(app, id)
         && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id)
             .or_else(|| crate::dialogs::delete_layer_comp_prompt::refusal(app, id))
+            .or_else(|| crate::menus::invoke::subject_refusal(app, id))
             .or_else(|| crate::workspace_ui::delete_question_refusal(app, id))
     {
         return err(refusal);
