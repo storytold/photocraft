@@ -118,3 +118,11 @@ Help › Performance Report… times PhotoCraft on the user's computer and write
 description of what it makes.
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
+## Libraries (window.panel.libraries)
+
+Window › Libraries lists named collections of colors, character styles, layer styles and graphics on the user's computer.
+The word is the common one for such a collection: VectorCraft's panel has the same name, and many programs use it for reusable
+assets.
+
+No trademark list or register was searched for this word. This is a naming record, not a legal determination.

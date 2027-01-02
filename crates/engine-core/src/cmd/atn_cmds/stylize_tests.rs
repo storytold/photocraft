@@ -390,6 +390,13 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
                 imported.actions_mut().list.set_step(0, solarize, false).unwrap();
             }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
+            // Mezzotint draws a new pattern on every run (#30872): with a seed both sides get the same one.
+            let list = &mut imported.actions_mut().list;
+            let mezzotint = list.actions()[0].steps.iter().position(|step| step.command == "filter.pixelate.mezzotint").unwrap();
+            let unseeded = list.actions()[0].steps[mezzotint].clone();
+            let mut step = unseeded.clone();
+            step.params["seed"] = json!(7);
+            list.replace_step(0, mezzotint, step).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
             // Pointillize draws new dots on every run without a seed (#31653): pin both sides to the same nonzero seed for pixel comparison.
             let pntl = steps.iter().position(|step| step.command == "filter.pixelate.pointillize").unwrap();
@@ -452,8 +459,9 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
                 imported.execute("edit.redo", json!({})).unwrap();
             }
             assert_eq!(imported.active().unwrap().doc.as_ref(), after_doc.as_ref(), "{depth}/{mode} redo");
-            imported.actions_mut().list.delete_step(0, pntl).unwrap();
-            imported.actions_mut().list.insert_step(0, pntl, unseeded_pntl).unwrap();
+            // An actions file has no place for the seed.
+            imported.actions_mut().list.replace_step(0, mezzotint, unseeded).unwrap();
+            imported.actions_mut().list.replace_step(0, pntl, unseeded_pntl).unwrap();
             let saved = saved_items(&mut imported);
             assert!(!saved[10].enabled);
             assert!(saved[0].with_dialog);

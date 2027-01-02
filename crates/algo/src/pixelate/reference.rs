@@ -1,6 +1,6 @@
 //! Original scalar kernels, kept as independent test oracles.
 use super::*;
-pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
+pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, extent: Rect, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
     let rmax = max_radius.max(1.0);
@@ -16,20 +16,54 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angle
     let step = f64::from(cell);
     let shift = (half - (half / step).round() * step) as f32;
     let rot: Vec<(f32, f32)> = (0..cc.max(3)).map(|c| angles[c.min(3)].rem_euclid(360.0).to_radians().sin_cos()).collect();
-    let clip = b.intersect(&src.rect);
-    if clip.is_empty() {
+    if b.is_empty() {
         return res;
     }
+    // Samples clamp to the bounds within the layer extent: beyond it the source only repeats edges.
+    // The caller passes the extent `halftone_extent` finds, which invisible pixels cannot widen.
+    let clip = b.intersect(&src.rect).intersect(&extent);
     // Channel value at a point averaged over five taps.
-    let value = |x: f32, y: f32, c: usize| -> f32 {
+    let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {
         let d = cell * 0.25;
-        let mut acc = 0.0;
+        // Screen-relative centre in f64 and a pixel of slack: the coverage test is relative
+        // to the origin.
+        // `rel` is relative to the centre of the bounds; the coverage test wants the corner.
+        let (cx, cy) = (f64::from(rel.0) + 0.5 * f64::from(b.width()), f64::from(rel.1) + 0.5 * f64::from(b.height()));
+        let reach = f64::from(rmax) + 1.0;
+        // Only a dot that can cover a canvas pixel moves its taps onto the canvas.
+        let gap_x = (-cx).max(cx - f64::from(b.width())).max(0.0);
+        let gap_y = (-cy).max(cy - f64::from(b.height())).max(0.0);
+        let on_canvas = !clip.is_empty() && gap_x.hypot(gap_y) <= reach;
+        let mut visible = Vec::with_capacity(5);
         for (dx, dy) in [(0.0, 0.0), (-d, -d), (d, -d), (-d, d), (d, d)] {
-            // Clamp to the bounds so cells straddling the edge read real pixels.
-            let (ix, iy) = (((x + dx).floor() as i32).clamp(clip.x0, clip.x1 - 1), ((y + dy).floor() as i32).clamp(clip.y0, clip.y1 - 1));
-            acc += src.get(ix, iy, c);
+            let mut ix = (x + dx).floor() as i32;
+            let mut iy = (y + dy).floor() as i32;
+            if on_canvas {
+                ix = ix.clamp(clip.x0, clip.x1 - 1);
+                iy = iy.clamp(clip.y0, clip.y1 - 1);
+            }
+            if !ctx.alpha || (extent.contains(ix, iy) && src.get(ix, iy, cc) > 0.0) {
+                visible.push(src.get(ix, iy, c));
+            }
         }
-        acc / 5.0
+        if visible.is_empty() {
+            // Candidates come from the layer extent, which can extend past the screen bounds.
+            let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
+            let dots =
+                Rect::new((bx + cx - reach).floor() as i32, (by + cy - reach).floor() as i32, (bx + cx + reach).ceil() as i32, (by + cy + reach).ceil() as i32)
+                    .intersect(&src.rect)
+                    .intersect(&extent);
+            let closest =
+                (dots.y0..dots.y1).flat_map(|iy| (dots.x0..dots.x1).map(move |ix| (ix, iy))).filter(|&(ix, iy)| src.get(ix, iy, cc) > 0.0).min_by(|&a, &b| {
+                    let dist = |(ix, iy): (i32, i32)| ((f64::from(ix) + 0.5 - bx - cx) as f32).powi(2) + ((f64::from(iy) + 0.5 - by - cy) as f32).powi(2);
+                    dist(a).total_cmp(&dist(b))
+                });
+            visible.resize(5, closest.map_or(0.0, |(ix, iy)| src.get(ix, iy, c)));
+        } else if visible.len() < 5 {
+            let mean = visible.iter().copied().map(f64::from).sum::<f64>() / visible.len() as f64;
+            visible.resize(5, mean as f32);
+        }
+        visible.iter().sum::<f32>() / 5.0
     };
     let w = out.width() as usize;
     let mut vals = [0.0f32; MAXC];
@@ -50,8 +84,9 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angle
                         continue;
                     }
                     // Back to document space to read the cell's value.
-                    let (dx, dy) = (mu * co - mv * s + ox, mu * s + mv * co + oy);
-                    let raw = value(dx, dy, c).clamp(0.0, 1.0);
+                    let rel = (mu * co - mv * s, mu * s + mv * co);
+                    let (dx, dy) = (rel.0 + ox, rel.1 + oy);
+                    let raw = value(dx, dy, rel, c).clamp(0.0, 1.0);
                     let ink = if sub { raw } else { 1.0 - raw };
                     // Dot area tracks ink: πr² = ink·cell² until dots touch, then grow to cover the corners.
                     let touch = std::f32::consts::FRAC_PI_4;

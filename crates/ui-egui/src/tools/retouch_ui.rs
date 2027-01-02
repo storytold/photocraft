@@ -331,6 +331,14 @@ pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -
     }
 }
 
+/// Whether the `cmd` stroke with params `p` (its `target` set) sends its points as
+/// [`crate::stylus::Stylus::stroke_points`] writes them, times and pressure-presence marker
+/// included: only a timed Erase to History does (#18659). Another History Brush stroke sends
+/// `[x, y, pressure]`, which reads as supplied pressure. Its live preview follows the same choice.
+pub(crate) fn sends_timed_points(app: &PhotocraftApp, p: &Value, cmd: &str) -> bool {
+    p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, p, cmd)
+}
+
 /// Finish a stroke with a retouching tool. Returns false if `tool` isn't one.
 pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool) -> bool {
     finish_stroke_with(app, tool, points, mods, line, None)
@@ -496,11 +504,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     if let (Some(p), Some(Value::Object(extra))) = (p.as_object_mut(), art_history_extra) {
         p.extend(extra);
     }
-    p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
-        json!(app.stylus.stroke_points(points))
-    } else {
-        pts
-    };
+    p["points"] = if sends_timed_points(app, &p, cmd) { json!(app.stylus.stroke_points(points)) } else { pts };
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
     let mask = crate::brush_refusal::mask_target(&p["target"]);

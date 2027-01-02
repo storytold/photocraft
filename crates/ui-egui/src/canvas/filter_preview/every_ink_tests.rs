@@ -11,11 +11,31 @@ fn channels(doc: &Document) -> Vec<Vec<f32>> {
     doc.channels.iter().map(|c| c.surface.read_region(doc.bounds())).collect()
 }
 
-/// The channels of the Box Blur dialog's preview.
+/// The channels of the dialog's preview.
 fn previewed(app: &mut PhotocraftApp) -> Vec<Vec<f32>> {
     let ctx = app.ctx().clone();
     ensure_filter_preview(app, 0, &ctx).expect("a preview");
     channels(app.filter_preview.as_ref().and_then(|p| p.result.as_deref()).expect("a preview result"))
+}
+
+#[test]
+fn pointillize_previews_the_single_ink_background_in_every_channel() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.session.execute("channel.target", json!({"channel": 0})).unwrap();
+    app.session.tools.background = [0.45, 0.45, 0.45, 1.0];
+    app.session.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let command = "filter.pixelate.pointillize";
+    let before = channels(&app.session.active().unwrap().doc);
+    let id = crate::filter_dialog::open(&mut app, command).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let preview = previewed(&mut app);
+    assert!(preview.iter().zip(&before).all(|(p, b)| p != b));
+    // Pointillize draws a fresh seed per seedless run (#31653), so OK shares the preview's drawn seed while a bare run draws its own.
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(channels(&app.session.active().unwrap().doc), preview);
 }
 
 #[test]
@@ -47,6 +67,22 @@ fn the_box_blur_preview_shows_every_ink_until_one_channel_is_targeted() {
 
     app.run(BOX_BLUR, json!({})).unwrap();
     assert_eq!(channels(&app.session.active().unwrap().doc), every_ink, "OK does what the preview showed");
+}
+
+/// #29863: Fibers draws with the foreground and background colours, in the preview as in OK.
+#[test]
+fn the_fibers_preview_draws_with_the_colours_that_ok_uses() {
+    const FIBERS: &str = "filter.render.fibers";
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.run("tools.setColors", json!({"foreground": [0.6, 0.6, 0.6, 1.0], "background": [0.3, 0.3, 0.3, 1.0]})).unwrap();
+    crate::filter_dialog::open(&mut app, FIBERS).expect("the dialog opens");
+    crate::dialogs::testing::show(&mut app);
+    let preview = previewed(&mut app);
+    app.run(FIBERS, json!({})).unwrap();
+    assert!(channels(&app.session.active().unwrap().doc) == preview, "OK does what the preview showed");
 }
 
 const TILES: &str = "filter.stylize.tiles";
