@@ -811,6 +811,20 @@ fn frame_from_layers_row(command: &str, p: Param) -> Param {
     }
 }
 
+/// ZigZag's rows: Amount and Ridges with the empty-field alert (#32479), and the access keys (#32481).
+/// `command` is read after the filter layer prefix is stripped, so a ZigZag filter layer's editor keeps its access keys.
+fn zigzag_row(command: &str, p: Param) -> Param {
+    if command != "filter.distort.zigZag" {
+        return p;
+    }
+    match p.key.as_str() {
+        "amount" => zigzag_number_row(p, Some('A')),
+        "ridges" => zigzag_number_row(p, Some('R')),
+        "style" => p.access_key('S'),
+        _ => p,
+    }
+}
+
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
@@ -859,8 +873,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     let opened = command;
     let filter = filter_of(command);
     let command = filter.as_ref();
-    // Read after the filter layer prefix is stripped, so a Zig Zag filter layer's editor keeps its access keys.
-    let zigzag = command == "filter.distort.zigZag";
     let documents = document_keys(spec);
     let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
     let allowed = (command == "edit.assignProfile").then(|| {
@@ -1003,12 +1015,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 ("filter.sharpen.smartSharpen", "radius") => p.decimals(1).typed_decimals(1),
                 _ => p,
             };
-            p = match (command == "filter.distort.zigZag", p.key.as_str()) {
-                (true, "amount") => zigzag_number_row(p, zigzag.then_some('A')),
-                (true, "ridges") => zigzag_number_row(p, zigzag.then_some('R')),
-                (true, "style") if zigzag => p.access_key('S'),
-                _ => p,
-            };
+            p = zigzag_row(command, p);
             if command == "filter.noise.reduceNoise" && REDUCE_NOISE_SLIDERS.contains(&p.key.as_str()) {
                 p = p.decimals(0).whole_only_inline_range();
             }
