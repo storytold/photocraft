@@ -772,14 +772,11 @@ mod tests {
         app.run("actions.record", json!({"name": "Spell"})).unwrap();
         let before = app.session.active().unwrap().history.entries().len();
         open_spelling(&mut app, true).unwrap();
-        // Change and Change All, as the dialog's buttons run them, then untick Check All Layers and press Done.
+        // Change and Change All, as the dialog's buttons run them, then Done with Check All Layers ticked.
         let item = items(&app).remove(0);
         change(&mut app, &item, "The");
         let item = relist(&mut app).remove(0);
         change_all(&mut app, &item, "cat");
-        let dialog = app.framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap();
-        dialog.set_json_field(&ctx, "allLayers", json!(false)).unwrap();
-        take(&mut app, &ctx);
         let id = app.framework.dialogs.get::<CheckSpellingDialog>().unwrap().id();
         crate::dialogs::confirm(&mut app, &ctx, id).expect("Done is accepted");
         take(&mut app, &ctx);
@@ -787,7 +784,7 @@ mod tests {
         assert!(app.ui.type_panels.spell.is_none());
         assert!(!app.framework.dialogs.is_open::<CheckSpellingDialog>());
         let action = app.session.actions().list.action(0).unwrap();
-        assert_eq!(action.steps, vec![ActionStep::new("edit.checkSpelling", json!({"allLayers": false}))]);
+        assert_eq!(action.steps, vec![ActionStep::new("edit.checkSpelling", json!({"allLayers": true}))]);
         assert_eq!(action.dialogs.iter().copied().collect::<Vec<_>>(), [0]);
         assert_eq!(app.session.active().unwrap().history.entries()[before..], ["Spell Check"], "one state for both corrections");
     }

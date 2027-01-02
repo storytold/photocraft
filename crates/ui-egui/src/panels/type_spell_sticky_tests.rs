@@ -62,6 +62,14 @@ fn check_all_layers_opens_as_the_users_last_run_was_closed() {
     done(&mut app);
     assert!(open(&mut app, json!({})), "the param's run was closed ticked");
 
+    // Turned off and on again, each remembered.
+    tick(&mut app, false);
+    done(&mut app);
+    assert!(!open(&mut app, json!({})));
+    tick(&mut app, true);
+    done(&mut app);
+    assert!(open(&mut app, json!({})));
+
     tick(&mut app, false);
     done(&mut app);
     app.run("select.deselectLayers", json!({})).unwrap();

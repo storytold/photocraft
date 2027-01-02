@@ -48,7 +48,7 @@ fn selected(h: &H) -> bool {
 
 #[test]
 fn enter_and_escape_run_done_without_changing_the_word_or_reaching_the_window() {
-    let (mut h, layer) = harness("Teh cat. Wrold");
+    let (mut h, layer) = harness("Teh cat. Wrold quik");
     let before = text_of(h.state(), layer);
     h.get_by_role_and_label(Role::TextInput, "Change To:").click();
     h.run_steps(2);
@@ -59,15 +59,20 @@ fn enter_and_escape_run_done_without_changing_the_word_or_reaching_the_window() 
     assert!(selected(&h), "the selection under the dialog stays");
 
     choose(&mut h);
-    // Change the first word the way the Change button does, and refresh the list.
-    let item = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap().items()[0].clone();
-    change(h.state_mut(), &item, "The");
-    let items = relist(h.state_mut());
-    h.state_mut().framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap().set_items(items);
-    h.run_steps(2);
+    let states = |h: &H| h.state().session.active().unwrap().history.entries();
+    let before = states(&h).len();
+    // Change both words the way the Change button does, and refresh the list.
+    for to in ["The", "World"] {
+        let item = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap().items()[0].clone();
+        change(h.state_mut(), &item, to);
+        let items = relist(h.state_mut());
+        h.state_mut().framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap().set_items(items);
+        h.run_steps(1);
+    }
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(!open(&h), "Escape closed Check Spelling");
-    assert!(text_of(h.state(), layer).starts_with("The cat"), "the change stays: {}", text_of(h.state(), layer));
+    assert_eq!(text_of(h.state(), layer), "The cat. World quik", "the changes stay");
+    assert_eq!(states(&h)[before..], ["Spell Check"], "as one state (#5496)");
     assert!(selected(&h), "Escape went to the dialog, not to the window (which deselects)");
 }

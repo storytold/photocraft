@@ -1,7 +1,7 @@
-//! #14176: with Check All Layers on, Change All and Ignore All act on the layer of the word being checked only; the
-//! same word in another layer is still flagged when the run gets there, and Ignore All is forgotten by the next run.
+//! #14176: with Check All Layers on, Ignore All acts on the layer of the word being checked only; the same word in
+//! another layer is still flagged when the run gets there, and Ignore All is forgotten by the next run. Change All's
+//! scope is tested in `spelling::tests`.
 
-use craft::ui::dialog::StackDialog as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -44,13 +44,6 @@ fn shown(h: &H) -> Option<(String, String)> {
 
 fn at(layer: &str, word: &str) -> Option<(String, String)> {
     Some((layer.into(), word.into()))
-}
-
-fn text(h: &H, name: &str) -> String {
-    let doc = &h.state().session.active().unwrap().doc;
-    let layer = doc.walk().into_iter().find(|(_, _, l)| l.name == name).unwrap().2;
-    let photocraft_doc::LayerContent::Text(t) = &layer.content else { panic!("not a type layer") };
-    t.text.clone()
 }
 
 #[test]
