@@ -123,19 +123,18 @@ fn every_view_toggle_shows_its_commands_state() {
     }
 }
 
-/// With Extras off, Smart Guides are on but not drawn: the View menu shows a dash, and the toggle shows released.
+/// With Extras off, Smart Guides are still on (the View menu draws a dash): the toggle shows the setting pressed, and a
+/// click turns it off, as the setting says.
 #[test]
-fn a_toggle_of_something_hidden_by_extras_shows_released() {
+fn a_toggle_shows_its_setting_while_extras_hide_it() {
     let mut h = app_harness();
-    assert!(h.state().ui.view.extras, "Extras is on by default");
-    assert!(pressed(&h, "Smart Guides"));
     h.state_mut().ui.view.extras = false;
     h.run_steps(4);
-    assert!(crate::view_cmds::show_dashed(h.state(), "view.show.smartGuides"), "the menu draws the dash");
-    assert!(!pressed(&h, "Smart Guides"), "it is on but Extras hides it");
-    h.state_mut().ui.view.extras = true;
+    assert!(pressed(&h, "Smart Guides"), "the setting is on");
+    button(&h, "Smart Guides").click();
     h.run_steps(4);
-    assert!(pressed(&h, "Smart Guides"), "and it shows again with Extras");
+    assert!(!h.state().ui.view.show.smart_guides, "a click turns the setting off");
+    assert!(!pressed(&h, "Smart Guides"), "and the toggle shows it off");
 }
 
 /// A key press on the focused toggle runs the command as a click does.
@@ -185,6 +184,8 @@ fn the_dashed_entry_is_drawn_as_dashes_and_the_solid_one_as_a_line() {
     assert!(dashed.iter().all(|[from, to]| to.x - from.x < solid[0][1].x - solid[0][0].x), "each dash is shorter than the line");
     assert!(dashed.windows(2).all(|w| w[0][1].x < w[1][0].x), "with gaps between them");
     assert!(super::guide_style_segments(GuideLineStyle::Dashed, egui::Rect::NOTHING).is_empty(), "nothing in an empty box");
+    let thin = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(3.0, 8.0));
+    assert!(super::guide_style_segments(GuideLineStyle::Lines, thin).is_empty(), "a box narrower than its insets gets no line outside it");
 }
 
 /// Exactly two entries, solid then dashed.
