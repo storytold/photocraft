@@ -122,14 +122,28 @@ fn inks_of(doc: &Document) -> Vec<(String, Color, Vec<f32>)> {
     }
 }
 
+/// Whether deleting one process component can convert this mode to Multichannel.
+pub(crate) const fn supports_process_channel_deletion(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab)
+}
+
 fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
+    convert_to_multichannel(s, "Multichannel", None)
+}
+
+pub(crate) fn delete_process_channel(s: &mut Session, index: usize) -> Result<()> {
+    convert_to_multichannel(s, "Delete Channel", Some(index)).map(drop)
+}
+
+fn convert_to_multichannel(s: &mut Session, label: &str, excluded: Option<usize>) -> Result<Value> {
     // The conversion changes the Channels view (every ink's eye comes on, every ink is targeted); undo brings back the view it started from.
     let view_before = crate::channel_cmds::view_before_step(s);
-    let Some((old, view)) = s.active().map(|st| (st.doc.channels.len(), st.channel_view.clone())) else {
-        return Err(EngineError::NoDocument);
-    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let old = st.doc.channels.len();
+    let view = st.channel_view.clone();
     let target_before = view.target;
-    let names = s.edit("Multichannel", |doc, active| {
+    let solo_alpha = excluded.is_some() && matches!(target_before, ChannelTarget::Alpha(_)) && view.visible_colors(st.doc.mode.color_channels()) == 0;
+    let names = s.edit(label, |doc, active| {
         // Every ink is built as dense planes over the whole canvas (the flattened image, its
         // colour planes, the inverted densities and each clamped channel), however few tiles
         // the document stores: refuse a canvas past the working budget before allocating.
@@ -140,7 +154,10 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
         crate::channel_cmds::admit_mode(doc, ColorMode::Multichannel)?;
         let per_px = cc.saturating_mul(4).saturating_add(inks.saturating_mul(8)).saturating_add(16);
         crate::allocation::check_dense(doc.bounds(), per_px, "converting to Multichannel")?;
-        let inks = inks_of(doc);
+        let mut inks = inks_of(doc);
+        if let Some(index) = excluded {
+            inks.remove(index);
+        }
         let mut channels: Vec<AlphaChannel> = inks
             .iter()
             .map(|(name, ink, vals)| AlphaChannel { spot: Some((*ink, 0.0)), ..AlphaChannel::new(name.clone(), channel_surface(doc, vals)) })
@@ -176,15 +193,28 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
     // composite was the target, which has no row there, every ink is the target instead.
     // The alpha channels behind the inks keep the eyes `remap_view` gave them.
     if let Some(st) = s.active_mut() {
+        if excluded.is_some() {
+            // Native component choices no longer apply. A solo alpha stays solo.
+            st.channel_view.color_hidden.clear();
+            if solo_alpha {
+                st.channel_view.color_hidden.resize(crate::channel_cmds::color_count(&st.doc), true);
+            }
+            if matches!(target_before, ChannelTarget::Color(_)) {
+                st.channel_view.target = ChannelTarget::Composite;
+            }
+        }
         for i in 0..names.len() {
-            st.channel_view.set_alpha_visible(i, true);
+            st.channel_view.set_alpha_visible(i, !solo_alpha);
         }
         // The composite was the target: every ink is, as every colour channel is in RGB.
         // `remap_view` already folded a colour-channel target into the composite, so this reads
         // the target from before the conversion: a colour channel stays one ink, the one at its
         // index, and only the composite fans out to every ink.
         match (target_before, st.channel_view.target) {
-            (ChannelTarget::Color(k), ChannelTarget::Composite) if k < names.len() => st.channel_view.target = ChannelTarget::Alpha(k),
+            (ChannelTarget::Color(k), ChannelTarget::Composite) if Some(k) != excluded && k < names.len() + usize::from(excluded.is_some()) => {
+                let ink = k - usize::from(excluded.is_some_and(|index| index < k));
+                st.channel_view.target = ChannelTarget::Alpha(ink);
+            }
             (_, ChannelTarget::Composite) => {
                 st.channel_view.target = ChannelTarget::Alpha(0);
                 st.channel_view.all_inks = true;

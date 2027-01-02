@@ -2154,6 +2154,8 @@ impl Session {
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
+        // Delete Channel too: a process channel goes with a conversion to Multichannel, which refuses a canvas too large
+        // for it only when it runs.
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
         // A cut piece can leave its layer empty only once placed (#30898, #31300).
@@ -2184,6 +2186,7 @@ impl Session {
             // A new Background can need a working profile that automation may not read (#28328).
             || id == "file.new"
             || id == "image.trim"
+            || id == "channel.delete"
             || id == "channel.merge"
             || requires_pixels
             || empty_message.is_some()
@@ -2311,6 +2314,8 @@ impl Session {
                 "edit.convertToProfile" => true,
                 "color.profileMismatch" => matches!(params.get("action").and_then(Value::as_str), Some("convert" | "convertToWorking")),
                 "image.mode.indexedColor" | "image.mode.multichannel" | "image.mode.bitmap" => (spec.enabled)(self).is_ok(),
+                // A process channel goes with a conversion to Multichannel; an alpha channel goes without one.
+                "channel.delete" => matches!(crate::channel_cmds::process_channel_to_delete(doc, &params), Some(Ok(_))),
                 "image.mode.duotone" => doc.mode == ColorMode::Grayscale,
                 "image.mode.rgb" => doc.mode != ColorMode::Rgb || explicit_profile,
                 "image.mode.grayscale" => doc.mode != ColorMode::Grayscale || explicit_profile,
