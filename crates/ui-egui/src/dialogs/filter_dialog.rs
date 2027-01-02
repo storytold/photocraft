@@ -1126,8 +1126,8 @@ const FLAME_CONDITIONAL: [&str; 6] = ["length", "randomizeLength", "interval", "
 /// path ignore Angle; the swatch is greyed while Use Custom Color is off. The dialog's rows and `ui.inspect`
 /// ([`describe_disabled`]) both read this.
 fn flame_condition(key: &str) -> Option<(&'static str, Vec<FieldValue>)> {
-    const PLACED: [&str; 4] = ["multipleFlamesAlongPath", "multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousLength"];
-    const DIRECTED: [&str; 3] = ["multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousLength"];
+    const PLACED: [&str; 4] = ["multipleFlamesAlongPath", "multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousAngle"];
+    const DIRECTED: [&str; 3] = ["multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousAngle"];
     match key {
         "length" | "randomizeLength" | "interval" | "adjustIntervalForLoops" => Some(("flameType", PLACED.into_iter().map(FieldValue::from).collect())),
         "angle" => Some(("flameType", DIRECTED.into_iter().map(FieldValue::from).collect())),

@@ -65,7 +65,7 @@ fn each_type_greys_the_fields_that_do_nothing_for_it() {
         ("multipleFlamesAlongPath", &["Angle"]),
         ("multipleFlamesOneDirection", &[]),
         ("multipleFlamesPathDirections", &[]),
-        ("multipleFlamesVariousLength", &[]),
+        ("multipleFlamesVariousAngle", &[]),
     ];
     for (flame_type, want) in cases {
         set(&mut h, id, "flameType", json!(flame_type));
@@ -117,7 +117,7 @@ fn the_command_still_takes_every_parameter_with_every_type() {
         "multipleFlamesAlongPath",
         "multipleFlamesOneDirection",
         "multipleFlamesPathDirections",
-        "multipleFlamesVariousLength",
+        "multipleFlamesVariousAngle",
         "candleLight",
     ] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -154,7 +154,7 @@ fn ui_inspect_lists_the_fields_the_accessibility_tree_shows_greyed() {
         "multipleFlamesAlongPath",
         "multipleFlamesOneDirection",
         "multipleFlamesPathDirections",
-        "multipleFlamesVariousLength",
+        "multipleFlamesVariousAngle",
         "candleLight",
     ] {
         for custom in [false, true] {
