@@ -132,8 +132,8 @@ pub struct SaveState {
     /// The version of the file right after it was written.
     #[cfg(not(target_arch = "wasm32"))]
     version: std::sync::OnceLock<craft::platform::watch::FileStamp>,
-    /// The folder the file's path led to right after it was written: where the bytes went, also when a link on the path
-    /// was pointed elsewhere while the worker ran (#26102).
+    /// The folder the file's path led to right after the worker had written it (#26102). A link pointed elsewhere between
+    /// the write and this look-up is not seen.
     #[cfg(not(target_arch = "wasm32"))]
     folder: std::sync::OnceLock<crate::app::write_pin::Folder>,
 }
@@ -771,10 +771,13 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
             // Don't close the window over the error.
             app.jobs.close_after_saves = false;
             crate::dialogs::save_all::failed(app, save.doc, &err);
+            // A Save As that wrote nothing makes no file the document's.
+            app.save_as_writes.retain(|(d, file)| !(*d == save.doc && *file == save.path));
             notices::error(app, crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &err)]));
         }
         JobOutcome::Cancelled => {
             app.jobs.close_after_saves = false;
+            app.save_as_writes.retain(|(d, file)| !(*d == save.doc && *file == save.path));
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", label)]);
             app.ui.status_error = false;
         }

@@ -1005,16 +1005,15 @@ impl PhotocraftApp {
     }
 
     /// Notes the save of the active document starting now: a Save As to `path` (not a copy), or another save (`None`).
-    /// A Save As the user points at the document's recorded file after its folder moved writes there on purpose: it
-    /// ends the pin once written and recorded ([`Self::pin_saved_file`]), and a cancel, refusal, failure or copy keeps
-    /// it (#26102). A File › Save is refused then instead. Whether the folder had moved is decided here, as the save
-    /// starts (for one parked on a format prompt, when the prompt is answered), and must still hold when the save is
-    /// recorded: a link pointed elsewhere while it runs does not make it a Save As over a moved pin.
+    /// A Save As the user points at the document's recorded file is noted, and [`Self::pin_saved_file`] decides once it
+    /// is recorded whether it ends the pin: by where the worker saw the file land, else by whether the folder on the
+    /// path has moved (an inline save is recorded as it is written). A cancel, refusal, failure or copy keeps the pin
+    /// (#26102). A File › Save is refused while the folder has moved.
     fn note_save_as(&mut self, path: Option<&str>) {
         let Some(doc) = self.session.active().map(|st| st.doc.id) else { return };
         self.save_as_writes.retain(|(d, _)| *d != doc);
         if let Some(path) = path
-            && self.session.active().and_then(|st| self.write_pin(st)).is_some_and(|pin| pin.file() == path && pin.moved())
+            && self.session.active().and_then(|st| self.write_pin(st)).is_some_and(|pin| pin.file() == path)
         {
             self.save_as_writes.push((doc, path.to_owned()));
         }
@@ -1059,15 +1058,17 @@ impl PhotocraftApp {
                 }
             },
             // A user's save to another file leaves no pin; one back to the pinned file keeps it, also when the folder
-            // moved before the save was recorded (a background File › Save that wrote the pinned folder). A Save As to
-            // it that began after the folder moved, and still leads elsewhere when recorded, ends it ([`Self::note_save_as`]).
+            // moved before the save was recorded (a background File › Save that wrote the pinned folder). A Save As to it
+            // ends the pin when its worker saw the file land outside the pinned folder, whenever it started; without the
+            // worker's folder (an inline save) when the folder on the path has moved ([`Self::note_save_as`]).
             SaveKind::User => {
                 let save_as = self.save_as_writes.contains(&(doc, path.to_owned()));
-                // A background save whose worker saw the file land in another folder than the pinned one, whenever it
-                // started, put the document's file there: the pin no longer describes it.
                 let wrote = self.landed.take();
-                let landed_elsewhere = |pin: &write_pin::WritePin| wrote.as_ref().is_some_and(|folder| !pin.is_in(folder));
-                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path || landed_elsewhere(pin) || save_as && pin.moved()) {
+                let ends = |pin: &write_pin::WritePin| match &wrote {
+                    Some(folder) => !pin.is_in(folder),
+                    None => pin.moved(),
+                };
+                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path || save_as && ends(pin)) {
                     self.write_pins.remove(&doc);
                 }
             }

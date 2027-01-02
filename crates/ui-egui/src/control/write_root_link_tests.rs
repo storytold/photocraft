@@ -287,8 +287,11 @@ fn a_plain_save_recorded_after_the_link_moves_keeps_the_pin() {
         (st.doc.id, st.revision)
     };
     roots.retarget();
-    // What the background File › Save's completion records.
-    app.saved(doc, revision, &roots.at("t.psd"), &[], false);
+    // What the background File › Save's completion records: its worker saw the file in the folder the path leads to
+    // now (the stand-in writes no file), which is not the pinned one.
+    let wrote = crate::app::write_pin::Folder::holding(&roots.at("t.psd"));
+    assert!(wrote.is_some());
+    app.saved_in(doc, revision, &roots.at("t.psd"), &[], false, wrote);
     app.session.execute("layer.new.layer", json!({})).unwrap();
     let menu = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
     assert!(menu.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "File › Save: {menu:?}");
@@ -412,6 +415,7 @@ fn a_refused_second_save_as_leaves_the_running_save_as_ending_the_pin() {
     // Another path, so that its record would replace the first one's if the refused start kept it.
     let second = app.save_as_with(Some(roots.at("other.psd")), crate::FormatChoices::default());
     assert!(second.is_err(), "the second Save As waits for the first: {second:?}");
+    assert_eq!(app.save_as_writes.len(), 1, "the refused start left the running Save As's record");
     finish_save(&mut app, &ctx, &gate);
     app.session.execute("layer.new.layer", json!({})).unwrap();
     let saved = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
