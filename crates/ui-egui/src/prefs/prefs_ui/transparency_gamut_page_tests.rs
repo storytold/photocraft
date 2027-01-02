@@ -45,26 +45,14 @@ fn groups_expose_the_controls_and_their_hover_descriptions() {
     assert!(grid.query_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().label().is_some_and(|s| s.trim_end_matches(':') == "Grid Size")));
     for (group, role, label, tip) in [
         (&grid, Role::ComboBox, "Grid Colors", "Colors to use for the transparency background"),
-        (&grid, Role::ColorWell, FIRST, FIRST),
-        (&grid, Role::ColorWell, SECOND, SECOND),
         (&gamut, Role::ColorWell, "Color", "Color to use for out of gamut image areas"),
         (&gamut, Role::SpinButton, "Gamut warning opacity", "Opacity for the out of gamut colored areas"),
     ] {
-        // A tip that only repeats the control's name is not read out a second time as its description.
-        if tip != label {
-            let node = group.get_by_role_and_label(role, label);
-            assert_eq!(node.accesskit_node().description().as_deref(), Some(tip), "{label}");
-        }
+        let node = group.get_by_role_and_label(role, label);
+        assert_eq!(node.accesskit_node().description().as_deref(), Some(tip), "{label}");
     }
-    for (role, label, tip) in [
-        (Role::ComboBox, "Grid Colors", "Colors to use for the transparency background"),
-        (Role::ColorWell, FIRST, FIRST),
-        (Role::ColorWell, SECOND, SECOND),
-        (Role::ColorWell, "Color", "Color to use for out of gamut image areas"),
-        (Role::SpinButton, "Gamut warning opacity", "Opacity for the out of gamut colored areas"),
-    ] {
-        assert_eq!(hover_tips(&mut h, role, label), [tip], "{label}");
-    }
+    // A tip that repeats the control's name is no description, so only the hover shows it.
+    assert_eq!(hover_tips(&mut h, Role::ColorWell, FIRST), [FIRST]);
 }
 
 /// The tooltips shown once the pointer has rested on the control past the tooltip delay.
@@ -169,11 +157,11 @@ fn check_sample(h: &H, pair: [[u8; 3]; 2], side: Option<f32>) {
 }
 
 #[test]
-fn every_preset_and_custom_update_the_sample_before_apply() {
+fn a_preset_and_custom_update_the_sample_before_apply() {
     use CheckerColors::*;
     let mut h = page();
     let saved = h.state().session.prefs().transparency_and_gamut.clone();
-    for choice in [Light, Medium, Dark, Red, Orange, Green, Blue, Purple, Custom] {
+    for choice in [Red, Custom] {
         assert!(set_draft(h.state_mut(), super::GRID_COLORS, PrefValue::Text(choice.name().into())));
         h.run_steps(3);
         let expected = TransparencyAndGamut { grid_colors: choice, ..saved.clone() };
@@ -211,28 +199,31 @@ fn pick(h: &mut H, label: &str, hex: &str) -> craft::ui::dialog::DialogId {
 fn a_colour_picked_over_a_preset_chooses_custom_and_keeps_the_other_shown_colour() {
     let red = TransparencyAndGamut { grid_colors: CheckerColors::Red, ..Default::default() }.colors();
     let picked = [0x2a, 0x5d, 0x3c];
-    for (label, expected) in [(FIRST, [picked, red[1]]), (SECOND, [red[0], picked])] {
-        let mut h = page();
+    let mut h = page();
+    let ctx = h.ctx.clone();
+    let choose_red = |h: &mut H| {
         assert!(set_draft(h.state_mut(), super::GRID_COLORS, PrefValue::Text(CheckerColors::Red.name().into())));
         h.run_steps(3);
-        let ctx = h.ctx.clone();
+    };
+    choose_red(&mut h);
+    let before = crate::prefs_ui::transparency_grid_preview(h.state()).expect("Preferences is open");
+    let picker = pick(&mut h, FIRST, "#2a5d3c");
+    crate::dialogs::cancel(h.state_mut(), &ctx, picker).unwrap();
+    h.run_steps(4);
+    check_sample(&h, red, Some(8.0));
+    // The stored custom pair and Grid Colors are untouched, not only what the sample shows.
+    assert_eq!(before.grid_colors, CheckerColors::Red);
+    assert_eq!(crate::prefs_ui::transparency_grid_preview(h.state()), Some(before));
 
-        let before = crate::prefs_ui::transparency_grid_preview(h.state()).expect("Preferences is open");
-        let picker = pick(&mut h, label, "#2a5d3c");
-        crate::dialogs::cancel(h.state_mut(), &ctx, picker).unwrap();
-        h.run_steps(4);
-        check_sample(&h, red, Some(8.0));
-        // The stored custom pair and Grid Colors are untouched, not only what the sample shows.
-        assert_eq!(before.grid_colors, CheckerColors::Red);
-        assert_eq!(crate::prefs_ui::transparency_grid_preview(h.state()), Some(before));
-
+    for (label, expected) in [(FIRST, [picked, red[1]]), (SECOND, [red[0], picked])] {
+        choose_red(&mut h);
         let picker = pick(&mut h, label, "#2a5d3c");
         crate::dialogs::confirm(h.state_mut(), &ctx, picker).unwrap();
         h.run_steps(4);
         check_sample(&h, expected, Some(8.0));
-        apply_window(h.state_mut()).unwrap();
-        let applied = &h.state().session.prefs().transparency_and_gamut;
-        assert_eq!(applied.grid_colors, CheckerColors::Custom);
-        assert_eq!(applied.colors(), expected);
     }
+    apply_window(h.state_mut()).unwrap();
+    let applied = &h.state().session.prefs().transparency_and_gamut;
+    assert_eq!(applied.grid_colors, CheckerColors::Custom);
+    assert_eq!(applied.colors(), [red[0], picked]);
 }

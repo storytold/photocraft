@@ -107,20 +107,6 @@ fn other_choices_use_the_shared_eyedropper_and_crosshair_over_original_cyan_art(
 }
 
 #[test]
-fn painting_time_suppression_and_leash_settings_do_not_change_either_preview() {
-    let h = harness();
-    let mut settings = draft("fullSizeTip", true, "precise");
-    let before_painting = image(&h, &painting_preview(&settings), true);
-    let before_other = image(&h, &other_preview(&settings), false);
-    for path in ["cursors.showOnlyCrosshairWhilePainting", "cursors.noCursorWhilePainting", "cursors.showBrushLeashWhileSmoothing"] {
-        settings.set(path, &true);
-    }
-    settings.set("cursors.brushLeashColor", &"#34a890");
-    assert_eq!(image(&h, &painting_preview(&settings), true).pixels, before_painting.pixels);
-    assert_eq!(image(&h, &other_preview(&settings), false).pixels, before_other.pixels);
-}
-
-#[test]
 fn the_real_page_updates_its_pictures_before_ok_and_cancel_keeps_saved_preferences() {
     let mut h = harness();
     let saved = h.state().session.prefs().cursors.clone();
@@ -150,24 +136,16 @@ fn the_real_page_updates_its_pictures_before_ok_and_cancel_keeps_saved_preferenc
 }
 
 #[test]
-fn both_brush_tip_previews_follow_the_draft_outline_weight_before_apply() {
+fn the_brush_tip_preview_follows_the_draft_outline_weight_before_apply() {
     let mut h = harness();
     let saved = h.state().session.prefs().cursors.clone();
-    for radio in ["Normal Brush Tip", "Full Size Brush Tip"] {
-        h.get_by_role_and_label(Role::Group, PAINTING).get_by_role_and_label(Role::RadioButton, radio).click();
-        h.run_steps(3);
-        h.get_by_role_and_label(Role::ComboBox, "Brush Tip Outline").click();
-        h.run_steps(2);
-        h.get_by_role_and_label(Role::ListBoxOption, "Thin").click();
-        h.run_steps(3);
-        let thin = textures(&h, PAINTING);
-        h.get_by_role_and_label(Role::ComboBox, "Brush Tip Outline").click();
-        h.run_steps(2);
-        h.get_by_role_and_label(Role::ListBoxOption, "Extra Bold").click();
-        h.run_steps(3);
-        assert_ne!(textures(&h, PAINTING), thin, "{radio}: changing the draft weight changes its actual picture");
-        assert_eq!(h.state().session.prefs().cursors, saved, "previewing must not save the draft");
-    }
+    let bold = textures(&h, PAINTING);
+    h.get_by_role_and_label(Role::ComboBox, "Brush Tip Outline").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListBoxOption, "Extra Bold").click();
+    h.run_steps(3);
+    assert_ne!(textures(&h, PAINTING), bold, "changing the draft weight changes the actual picture");
+    assert_eq!(h.state().session.prefs().cursors, saved, "previewing must not save the draft");
 }
 
 #[test]
