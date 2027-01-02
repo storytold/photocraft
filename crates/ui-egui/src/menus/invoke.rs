@@ -1194,12 +1194,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params).map_err(EngineError::Other),
         // Select › Subject from the menu replaces a selection only after the question (#31850); the options bar, the
         // task bar, scripts and actions run the command as before.
-        "select.subject" if subject_asks(app, &params) => {
-            if let Some(why) = app.session.disabled_reason(id) {
-                return Err(disabled(why));
-            }
-            ask_subject(app).map(dialog_reply).map_err(EngineError::Other)
-        }
+        "select.subject" if subject_asks(app, &params) => ask_subject_from_menu(app, id),
         // Select › Inverse from the menu or its shortcut warns when nothing is left selected (#31843); a script gets the
         // `noPixels` reply without a dialog (`engine.execute` doesn't come here).
         "select.inverse" if params.as_object().is_none_or(|o| o.is_empty()) => run_inverse(app, id, params),
@@ -1444,6 +1439,14 @@ fn ask_before_subject(app: &PhotocraftApp) -> bool {
 /// A playing action's step asks nothing: it runs unattended, as the delete questions' steps do.
 fn subject_asks(app: &PhotocraftApp, params: &Value) -> bool {
     (params.is_null() || params.as_object().is_some_and(|o| o.is_empty())) && !app.programmatic_playback && ask_before_subject(app)
+}
+
+/// The menu's Select › Subject with a selection: opens the question unless the command is disabled.
+fn ask_subject_from_menu(app: &mut PhotocraftApp, id: &str) -> EngineResult<Value> {
+    if let Some(why) = app.session.disabled_reason(id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: why });
+    }
+    ask_subject(app).map(dialog_reply).map_err(EngineError::Other)
 }
 
 /// Opens the question; the engine runs `select.subject` only on OK. A playing timeline is stopped while it is open:
