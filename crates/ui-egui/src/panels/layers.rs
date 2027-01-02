@@ -55,7 +55,13 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let reveal = app.pending_reveal;
     let ctx = ui.ctx().clone();
     // A press here commits a pending crop before the rows are built, so it acts on the cropped document (#17660).
+    let shown_doc = app.session.active().map(|st| st.doc.id);
     let holds_menu = crate::crop_ui::commit_on_panel_press(app, ui);
+    // A paused action the commit resumed can make another document active: this press stops here, not on that one.
+    if app.session.active().map(|st| st.doc.id) != shown_doc {
+        ctx.request_repaint();
+        return;
+    }
     let compared = crate::canvas::compare_split::holds_panel(app, ui);
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
@@ -316,7 +322,8 @@ fn escape_to_canvas(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInp
 ///
 /// The rows must still hold the focus the panel's last drawn pass saw, so another control that took the focus keeps
 /// its keys. An open Free Transform or symmetry box leaves the rows their arrows: the box's own keys belong to the
-/// canvas, and a nudge would move the layer outside the box. Arrows after a press on the panel in the same batch wait,
+/// canvas, and a nudge would move the layer outside the box. An open Perspective Warp does the same: its arrows,
+/// with any modifier, belong to the warp, and a nudge would edit the document under its preview. Arrows after a press on the panel in the same batch wait,
 /// in order, until the panel has taken the press: it may select another row, whose layers they then move. While the
 /// rows take the arrows, so do arrows after a press anywhere else (a canvas click may select other layers first).
 /// Escape waits with them, and so does every key after a held one, so a later key (F2 opens a name field) cannot
@@ -331,7 +338,7 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
     }
     let rows_focus = app.layers_rows_focus;
     let focused = rows_focus.is_some() && ctx.memory(|m| m.focused()) == rows_focus;
-    let canvas_box = app.ui.transform.is_some() || app.ui.symmetry_transform.is_some();
+    let canvas_box = app.ui.transform.is_some() || app.ui.symmetry_transform.is_some() || app.distort.perspective.is_some();
     let routed = app.layers_rows_clicked && focused && !canvas_box && !ctx.text_edit_focused();
     let held = &mut app.layers_held_arrows;
     if !held.events.is_empty() {

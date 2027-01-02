@@ -50,6 +50,7 @@ impl Session {
         if id == "slice.combine" {
             crate::slice_cmds::precheck_combine(params)?;
         }
+        crate::slice_cmds::precheck_position(self, id, params)?;
         if id == "history.deleteSnapshot" {
             crate::history_cmds::selected_param(params)?;
         }

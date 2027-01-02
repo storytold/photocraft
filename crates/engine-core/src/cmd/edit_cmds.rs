@@ -1644,10 +1644,14 @@ pub(crate) fn auto_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     if id == AUTO_COLOR && (target != Target::Pixels || matches!(auto_colors(s, p), Ok(Some(_)))) {
         return Some(Err("Auto Color needs the composite channel".into()));
     }
-    // Find Dark & Light Colors compares whole colours; one channel has none (#28043).
+    // Find Dark & Light Colors and Snap Neutral Midtones compare whole colours; one channel has none (#28043, #28044).
     let dark_light = id == "image.autoTone" && p.get("algorithm").and_then(Value::as_str) == Some("darkLight");
     if dark_light && (target != Target::Pixels || matches!(auto_colors(s, p), Ok(Some(_)))) {
         return Some(Err("Find Dark & Light Colors needs the composite channel".into()));
+    }
+    let snap_neutral = id == "image.autoTone" && p.get("snapNeutralMidtones").and_then(Value::as_bool) == Some(true);
+    if snap_neutral && (target != Target::Pixels || matches!(auto_colors(s, p), Ok(Some(_)))) {
+        return Some(Err("Snap Neutral Midtones needs the composite channel".into()));
     }
     let st = s.active()?;
     let (exists, why) = match target {
@@ -1980,9 +1984,11 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         return auto_adjust_inks(s, label, kind, id, inks);
     }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
+    let snap_neutral = p.get("snapNeutralMidtones").and_then(Value::as_bool).unwrap_or(false);
+    let area = auto_area(&d.doc);
     // Find Dark & Light Colors and 8/16-bit Auto Color count their own (#28043, #30432).
     let f32_color = kind == "color" && surf.format().sample == photocraft_color::SampleType::F32;
-    let h = if kind == "darkLight" || (kind == "color" && !f32_color) { [[0u64; 256]; 3] } else { histograms(surf, auto_area(&d.doc)) };
+    let h = if kind == "darkLight" || (kind == "color" && !f32_color) { [[0u64; 256]; 3] } else { histograms(surf, area) };
     let clip = AUTO_CLIP;
     let mut per = [LevelsChannel::default(), LevelsChannel::default(), LevelsChannel::default()];
     match kind {
@@ -2000,8 +2006,9 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             }
         }
         "darkLight" => {
-            use photocraft_algo::tone::auto_levels::{Kind, analyze};
-            let rows = analyze(surf, auto_area(&d.doc), Kind::DarkLight, &photocraft_raster::Interrupt::NONE).map_err(|e| EngineError::Other(e.to_string()))?;
+            use photocraft_algo::tone::auto_levels::{Kind, analyze_with_snap};
+            let rows = analyze_with_snap(surf, area, Kind::DarkLight, snap_neutral, &photocraft_raster::Interrupt::NONE)
+                .map_err(|e| EngineError::Other(e.to_string()))?;
             for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
                 (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
             }
@@ -2031,6 +2038,14 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             for (p, channel) in per.iter_mut().zip(&h) {
                 (p.in_black, p.in_white) = clip_points(channel, clip);
             }
+            if kind == "tone" && snap_neutral {
+                let ends = per.each_ref().map(|p| (p.in_black, p.in_white));
+                let gammas = photocraft_algo::tone::auto_levels::snap_neutral_midtones(surf, area, ends, &photocraft_raster::Interrupt::NONE)
+                    .map_err(|e| EngineError::Other(e.to_string()))?;
+                for (p, gamma) in per.iter_mut().zip(gammas) {
+                    p.gamma = gamma;
+                }
+            }
         }
     }
     let adj = Adjustment::Levels { master: LevelsChannel::default(), per_channel: per, space: Default::default(), black: LevelsChannel::default() };
@@ -2053,24 +2068,38 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
 
 /// The [`auto_adjust`] kind of the algorithm `p` names for Image › Auto Tone: `perChannel`, its own, or `darkLight`,
 /// Find Dark & Light Colors (#28043), which the reference application greys in CMYK documents. It compares whole
-/// colours, so a Multichannel image made only of inks refuses it too. Also run before a
-/// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
+/// colours, so a Multichannel image made only of inks refuses it too. Also validates `snapNeutralMidtones` (#28044)
+/// and runs before a floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
 pub(crate) fn auto_tone_kind(s: &Session, p: &Value) -> Result<&'static str> {
     let bad = || EngineError::BadParams { cmd: "image.autoTone".into(), msg: "`algorithm` is \"perChannel\" or \"darkLight\"".into() };
-    match p.get("algorithm") {
-        None | Some(Value::Null) => Ok("tone"),
+    let snap_neutral = match p.get("snapNeutralMidtones") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(v)) => *v,
+        Some(_) => return Err(EngineError::BadParams { cmd: "image.autoTone".into(), msg: "`snapNeutralMidtones` must be true or false".into() }),
+    };
+    let kind = match p.get("algorithm") {
+        None | Some(Value::Null) => "tone",
         Some(v) => match v.as_str().ok_or_else(bad)? {
-            "perChannel" => Ok("tone"),
+            "perChannel" => "tone",
             "darkLight" if s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk) => {
-                Err(EngineError::Other("Find Dark & Light Colors is not available in CMYK documents".into()))
+                return Err(EngineError::Other("Find Dark & Light Colors is not available in CMYK documents".into()));
             }
             "darkLight" if s.active().is_some_and(|d| d.doc.is_multichannel_inks_only()) => {
-                Err(EngineError::Other("Find Dark & Light Colors is not available in a Multichannel document made only of inks".into()))
+                return Err(EngineError::Other("Find Dark & Light Colors is not available in a Multichannel document made only of inks".into()));
             }
-            "darkLight" => Ok("darkLight"),
-            _ => Err(bad()),
+            "darkLight" => "darkLight",
+            _ => return Err(bad()),
         },
+    };
+    if snap_neutral {
+        if s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk) {
+            return Err(EngineError::Other("Snap Neutral Midtones is not available in CMYK documents".into()));
+        }
+        if s.active().is_some_and(|d| d.doc.is_multichannel_inks_only()) {
+            return Err(EngineError::Other("Snap Neutral Midtones is not available in a Multichannel document made only of inks".into()));
+        }
     }
+    Ok(kind)
 }
 
 fn auto_tone(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2641,7 +2670,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Tone",
             &["Image"],
             Some("Cmd+Shift+L"),
-            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks)"##,
+            r##"{"algorithm":"perChannel|darkLight"="perChannel","snapNeutralMidtones":bool=false} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral; snapNeutralMidtones adjusts only the gammas to bring near-gray midtones toward neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks)"##,
             auto_layer_enabled,
             auto_tone
         ),

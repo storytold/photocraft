@@ -661,13 +661,12 @@ pub(crate) mod params {
             } else if let Some(alert) = range.take() {
                 range = cell_size_alert(app, ctx, id, key.as_deref(), alert);
             }
-            // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
-            if let Some(alert) = range.filter(|_| key.as_deref() != Some("layer.matting.defringe")) {
-                let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
-                let _ = alerts::show(app, alert);
-            }
+            show_range_alert(app, ctx, id, key.as_deref(), range);
             if let Some(request) = colour {
                 color_picker_ui::open_for_request(app, id, request);
+            }
+            if key.as_deref() == Some(filter_dialog::rows::INDEXED_COLOR) {
+                filter_dialog::rows::follow_pending_matte(app, ctx, id);
             }
             if let Some((row, colour)) = color_picker_ui::answer_for(app, id)
                 && let Some(dialog) = dialog_mut(app, id)
@@ -703,6 +702,45 @@ pub(crate) mod params {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
         }
+    }
+
+    /// Shows the range alert the dialog raised, Tiles through its themed prompt.
+    fn show_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, key: Option<&str>, range: Option<craft::ui::dialog::Alert<'static>>) {
+        // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
+        let Some(alert) = range.filter(|_| key != Some("layer.matting.defringe")) else { return };
+        let alert = filter_dialog::reworded_range_alert(ctx, key.unwrap_or_default(), alert);
+        if key == Some("filter.stylize.tiles") {
+            tiles_range_alert(app, ctx, id, alert);
+        } else {
+            let _ = alerts::show(app, alert);
+        }
+    }
+
+    /// Number Of Tiles and Maximum Offset share the same plain limits. Seed keeps its own alert
+    /// even when the other fields are already at a limit (#32172). Both plain fallbacks reuse
+    /// an open alert with the same message.
+    fn tiles_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: craft::ui::dialog::Alert<'static>) {
+        use craft::behavior::IconId;
+        use craft::ui::dialog::{Alert, HostedAlert, PromptChoice, StandardPrompt};
+        use craft::ui::runtime::env::{Env, UnitKind};
+
+        let env = Env::of_root(ctx);
+        let mut bounds = craft::ui::text::RangeAlert::new(0.0, 1.0, 1.0..=99.0);
+        bounds.whole = true;
+        let raised = HostedAlert::new(alert);
+        let original = raised.json_fields();
+        let matches = [None, Some(UnitKind::Percent)].into_iter().any(|unit| {
+            bounds.unit_kind = unit;
+            HostedAlert::new(Alert::range(tl!("PhotoCraft"), &bounds, &env)).json_fields() == original
+        });
+        if matches {
+            let text = contact_sheet_ui::value_message(&env, &bounds.range);
+            let prompt = StandardPrompt::custom(text).title(tl!("Tiles")).icon(IconId::new("error")).button(PromptChoice::Proceed, tl!("OK"));
+            if alerts::open_prompt_under(app, prompt, Some(id)).is_ok() {
+                return;
+            }
+        }
+        let _ = alerts::show_hosted_under(app, raised, None);
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.
@@ -822,6 +860,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
     crate::tools::perspective_crop_ui::switch_answer,
+    crate::perspective_ui::answer,
     crate::tools::perspective_crop_ui::invalid_answer,
     live_shape_prompt::answer,
     full_screen_notice::answer,
@@ -1262,6 +1301,7 @@ fn carry_forward_shared(prefs: &mut Preferences, host: &Host) {
 
 #[cfg(test)]
 mod add_noise_distribution_tests;
+mod add_noise_slider_scale_tests;
 pub mod adjust_dialog;
 pub mod adjust_editors;
 pub mod adjust_preview;
@@ -1437,6 +1477,8 @@ pub(crate) mod image_processor_ui;
 mod image_size_resolution_unit_tests;
 #[cfg(test)]
 mod indexed_color_lists_tests;
+#[cfg(test)]
+mod indexed_color_matte_picker_tests;
 pub mod jpeg_options_ui;
 #[cfg(test)]
 mod layer_delete_menu_confirm_tests;

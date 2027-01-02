@@ -1685,10 +1685,11 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     if first_new == 0 {
         s.analysis.last_number = 0;
     }
+    let rgb = d.mode == ColorMode::Rgb;
     for m in rows {
         s.analysis.next_row += 1;
         s.analysis.last_number += 1;
-        s.analysis.log.push(LogRow { id: s.analysis.next_row, number: s.analysis.last_number, values: m });
+        s.analysis.log.push(LogRow { id: s.analysis.next_row, number: s.analysis.last_number, values: m, rgb });
     }
     let new = &s.analysis.log[first_new..];
     Ok(json!({"source": source, "rows": new}))
@@ -1722,21 +1723,20 @@ fn log_delete(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"deleted": before - s.analysis.log.len(), "remaining": s.analysis.log.len()}))
 }
 
-fn csv_field(v: &Value) -> String {
-    let s = match v {
-        // A text cell a spreadsheet would read as a formula gets a leading apostrophe (OWASP CSV
-        // injection); plain numbers in text keep their sign.
-        // Leading spaces do not hide it: a spreadsheet that trims them still reads a formula.
-        Value::String(s)
-            if {
-                let t = s.trim_start_matches(' ');
-                t.starts_with(['=', '@', '\t', '\r', '\n', '\u{ff1d}', '\u{ff20}'])
-                    || (t.starts_with(['+', '-', '\u{ff0b}', '\u{ff0d}']) && t.parse::<f64>().is_err())
-            } =>
-        {
-            format!("'{s}")
-        }
-        Value::String(s) => s.clone(),
+/// A text cell of an exported log. One that a spreadsheet would read as a formula gets a leading apostrophe (OWASP CSV
+/// injection); plain numbers in text keep their sign.
+fn text_field(s: &str) -> String {
+    // Leading spaces do not hide it: a spreadsheet that trims them still reads a formula.
+    let t = s.trim_start_matches(' ');
+    let formula =
+        t.starts_with(['=', '@', '\t', '\r', '\n', '\u{ff1d}', '\u{ff20}']) || (t.starts_with(['+', '-', '\u{ff0b}', '\u{ff0d}']) && t.parse::<f64>().is_err());
+    if formula { format!("'{s}") } else { s.to_owned() }
+}
+
+/// A cell's plain value, before the quotes of the format it is exported in.
+fn plain_field(v: &Value) -> String {
+    match v {
+        Value::String(s) => text_field(s),
         // A histogram: each channel's levels separated by spaces, the channels by semicolons.
         Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_array) => a
             .iter()
@@ -1746,7 +1746,11 @@ fn csv_field(v: &Value) -> String {
         Value::Array(a) => a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "),
         Value::Null => String::new(),
         other => other.to_string(),
-    };
+    }
+}
+
+fn csv_field(v: &Value) -> String {
+    let s = plain_field(v);
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
@@ -1765,11 +1769,93 @@ pub fn log_csv(rows: &[LogRow], points: &DataPoints) -> String {
     out
 }
 
+/// A log exported as tab-delimited text ([`log_text`]).
+pub struct LogText {
+    /// The file's text ([`log_text_file`] gives its bytes).
+    pub text: String,
+    /// The histogram files the text names, for a folder of their own: name and content, in export order.
+    pub histograms: Vec<(String, String)>,
+}
+
+/// The bytes of an exported text file: UTF-16, little endian, with a byte order mark.
+pub fn log_text_file(text: &str) -> Vec<u8> {
+    std::iter::once(0xfeff).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect()
+}
+
+/// A recorded UTC time as local time with its offset; any other text as it is.
+fn local_time(utc: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(utc)
+        .map_or_else(|_| utc.to_owned(), |time| time.with_timezone(&chrono::Local).format("%Y-%m-%dT%H:%M:%S%:z").to_string())
+}
+
+/// The log (or the given rows) as the reference application exports it (#30804): tab-delimited, a header line, every value in
+/// double quotes and nothing for an empty cell. Numbers have six decimals after `decimal`. The histogram
+/// of an RGB document is a file of its own, one line of 256 counts per channel; its cell holds the file's name. Those of other
+/// documents were not measured and stay in the cell, as [`log_csv`] writes them.
+pub fn log_text(rows: &[LogRow], points: &DataPoints, decimal: char) -> LogText {
+    let cols = log_columns(rows, points);
+    let mark = |number: &str| number.replace('.', decimal.encode_utf8(&mut [0; 4]));
+    let quoted = |value: &str| if value.is_empty() { String::new() } else { format!("\"{}\"", value.replace('"', "\"\"")) };
+    let mut histograms: Vec<(String, String)> = Vec::new();
+    let mut text = cols.iter().map(|k| quoted(COLUMNS.iter().find(|c| c.0 == *k).map_or(*k, |c| c.1))).collect::<Vec<_>>().join("\t");
+    text.push_str("\r\n");
+    for row in rows {
+        let cells = cols.iter().map(|key| {
+            let value = match (*key, row.values.get(*key).unwrap_or(&Value::Null)) {
+                ("dateTime", Value::String(time)) => text_field(&local_time(time)),
+                // As [`MeasurementScale::describe`] writes it: the two lengths, then the unit's name.
+                ("scale", Value::String(scale)) => {
+                    match scale.split_once(" pixels = ").map(|(pixels, rest)| (pixels, rest.split_once(' ').unwrap_or((rest, "")))) {
+                        Some((pixels, (length, unit))) => format!("{} pixel(s) = {} {unit}", mark(pixels), mark(length)),
+                        None => text_field(scale),
+                    }
+                }
+                ("histogram", Value::Array(channels)) if row.rgb => {
+                    let line = |channel: &Value| channel.as_array().map_or_else(String::new, |c| c.iter().map(Value::to_string).collect::<Vec<_>>().join(","));
+                    let name = format!("Histogram-{}.csv", histograms.len() + 1);
+                    histograms.push((name.clone(), channels.iter().map(|channel| line(channel) + "\n").collect()));
+                    name
+                }
+                ("count", value) => plain_field(value),
+                (_, Value::Number(number)) => number.as_f64().map_or_else(String::new, |number| mark(&format!("{number:.6}"))),
+                (_, value) => plain_field(value),
+            };
+            quoted(&value)
+        });
+        let line = cells.collect::<Vec<_>>().join("\t");
+        // One empty cell alone would be a blank line, which readers skip.
+        text.push_str(if line.is_empty() && !cols.is_empty() { "\"\"" } else { &line });
+        text.push_str("\r\n");
+    }
+    LogText { text, histograms }
+}
+
 fn log_export(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "measurementLog.export";
+    let text = match p.get("format") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(format)) if format == "csv" => false,
+        Some(Value::String(format)) if format == "text" => true,
+        Some(other) => return Err(bad(CMD, format!("unknown format {other} (csv|text)"))),
+    };
     let rows: Vec<LogRow> = match ids_param(p) {
         Some(ids) => s.analysis.log.iter().filter(|r| ids.contains(&r.id)).cloned().collect(),
         None => s.analysis.log.clone(),
     };
+    if text {
+        if p.get("path").is_some_and(|path| !path.is_null()) {
+            return Err(bad(CMD, "the text format is returned, not written: leave out `path`"));
+        }
+        let decimal = match p.get("decimal") {
+            None | Some(Value::Null) => '.',
+            Some(Value::String(mark)) if mark == "." => '.',
+            Some(Value::String(mark)) if mark == "," => ',',
+            Some(other) => return Err(bad(CMD, format!("unknown decimal {other} (\".\" or \",\")"))),
+        };
+        let LogText { text, histograms } = log_text(&rows, &s.analysis.data_points, decimal);
+        let histograms: Vec<Value> = histograms.into_iter().map(|(name, csv)| json!({"name": name, "csv": csv})).collect();
+        return Ok(json!({"text": text, "histograms": histograms, "rows": rows.len()}));
+    }
     let csv = log_csv(&rows, &s.analysis.data_points);
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
@@ -2061,7 +2147,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "measurementLog.export",
             "Export Measurements…",
             [],
-            r##"{"path":str? (CSV file; omitted → returns the CSV text),"rows":[ids]?}"##,
+            r##"{"path":str? (CSV file; omitted → returns the text),"rows":[ids]?,"format":"csv"|"text"="csv" (text: tab-delimited, with its histogram files; returned only),"decimal":"."|","="." (text)}"##,
             always,
             log_export,
             true

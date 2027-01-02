@@ -667,6 +667,8 @@ mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod maximum_radius_clamp_tests;
 #[cfg(test)]
+mod mezzotint_seed_tests;
+#[cfg(test)]
 mod smart_blur_bit_depth_tests;
 #[cfg(test)]
 mod unsharp_mask_script_values_tests;
@@ -697,3 +699,6 @@ mod median_lock_transparency_tests;
 
 #[cfg(test)]
 mod wind_modes_tests;
+
+#[cfg(test)]
+mod smart_sharpen_zero_tests;

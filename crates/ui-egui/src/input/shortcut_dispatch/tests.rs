@@ -43,7 +43,7 @@ fn a_permanent_eyedropper_letter_choice_owns_the_tool_over_the_color_picker() {
             app.ui.tool = Tool::Count;
             super::PickStep::Next
         };
-        super::pick_tool(&mut app, Tool::Eyedropper.key(), step, plain, 0.0);
+        super::pick_tool(&mut app, Tool::Eyedropper.key(), step, plain, 0.0, super::FireSource::Key);
         assert_eq!(app.ui.tool, Tool::Eyedropper);
         assert!(app.ui.spring.is_none());
         assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"), "plain={plain}");
