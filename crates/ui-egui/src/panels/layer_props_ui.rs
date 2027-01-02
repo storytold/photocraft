@@ -1005,6 +1005,7 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
         ],
         LayerContent::Smart(_) => &[
             ("Edit Contents", "layer.smartObjects.editContents"),
+            ("Convert to Linked…", "layer.smartObjects.convertToLinked"),
             ("Convert to Layers", "layer.smartObjects.convertToLayers"),
             ("Rasterize Smart Object", "layer.rasterize.smartObject"),
         ],
@@ -1022,6 +1023,12 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
 pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec<(&'static str, &'static str)> {
     // Round Corners is enabled by any selected path shape, but it is offered only for a displayed shape that is a path.
     let live_shape = matches!(content, LayerContent::Shape(sh) if sh.live.is_some());
+    // Convert to Linked… is offered for embedded smart objects (including PSD-embedded ones), not linked ones (#26977).
+    let linked_smart = matches!(
+        content,
+        LayerContent::Smart(smart)
+            if !app.session.active().is_some_and(|st| photocraft_io::linked::is_embedded(&st.doc.metadata, &smart.source))
+    );
     let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
     if layer.is_some_and(|l| l.video.is_some()) {
         return Vec::new();
@@ -1032,6 +1039,7 @@ pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec
         .copied()
         .filter(|(_, id)| {
             !(live_shape && *id == "shape.roundCorners")
+                && !(linked_smart && *id == "layer.smartObjects.convertToLinked")
                 && !(locked && *id == "layer.removeBackground")
                 && crate::menus::is_live(id)
                 && crate::menus::is_enabled(app, id)
@@ -1083,6 +1091,10 @@ mod quick_actions_collapsed_tests;
 #[cfg(test)]
 #[path = "type_convert_to_frame_tests.rs"]
 mod type_convert_to_frame_tests;
+
+#[cfg(test)]
+#[path = "embedded_properties_convert_to_linked_tests.rs"]
+mod embedded_properties_convert_to_linked_tests;
 
 #[cfg(test)]
 mod tests {
