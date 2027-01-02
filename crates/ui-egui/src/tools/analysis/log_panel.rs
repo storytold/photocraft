@@ -712,8 +712,8 @@ fn column_range(order: &[&'static str], from: &str, to: &str) -> Vec<&'static st
     order.get(a.min(b)..=a.max(b)).map(<[_]>::to_vec).unwrap_or_default()
 }
 
-/// The column selection: a header click selects its column (Shift adds the range from the last click, Cmd/Ctrl adds or
-/// removes the one column), a drag across the headers selects the columns it passes, and a right-click on a header
+/// The column selection: a header click selects its column (Shift selects the range from the last click, replacing the
+/// selection, Cmd/Ctrl adds or removes the one column), a drag across the headers selects the columns it passes, and a right-click on a header
 /// that is not selected selects it alone. Each clears the row selection; a row selection clears the columns. The
 /// selected columns' header and cells are tinted, as the table has no selected-column look of its own.
 fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u64, E>, keys: &[&'static str], tint_slot: egui::layers::ShapeIdx) {
@@ -763,9 +763,12 @@ fn header<E>(app: &mut PhotocraftApp, ui: &egui::Ui, out: &CollectionResponse<u6
         }
     }
     if pointer.primary_pressed() {
-        // A press on a column's resize grip (the table shows the resize cursor there) resizes, it selects nothing. The
-        // cursor is the one the last pass settled on: this pass's own is only decided when it ends.
-        let on_grip = craft::ui::runtime::cursor::current(&ctx) == Some(Cursor::System(CursorIcon::ResizeHorizontal));
+        // A press on a column's resize grip resizes, it selects nothing. The grip is where the last pass settled on the
+        // resize cursor (this pass's own is only decided when it ends), or, when the pointer came onto it in the
+        // press's own frame and no pass saw it there, the strip at a column's end edge that the table gives the grip.
+        let grip = craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.handle.sm;
+        let on_grip = craft::ui::runtime::cursor::current(&ctx) == Some(Cursor::System(CursorIcon::ResizeHorizontal))
+            || pointer.press_origin().is_some_and(|at| spans.iter().any(|(_, span)| (span.max - grip..=span.max).contains(&at.x)));
         let press = on_header(pointer.press_origin()).filter(|_| !on_grip);
         view.drag_from = press.and_then(|at| column_at(&spans, at.x, false));
         view.before_drag = view.drag_from.map(|_| (view.columns.clone(), view.anchor, view.clicked, app.ui.analysis.log_selected.clone()));

@@ -350,6 +350,30 @@ fn a_grip_drag_on_a_column_at_its_minimum_width_selects_no_column() {
     assert_eq!(h.state().ui.analysis.log_selected.items, rows);
 }
 
+/// A press that reaches the grip in the same frame as the pointer (a fast click: no frame saw the resize cursor there)
+/// is still a grip press.
+#[test]
+fn a_press_that_lands_on_a_grip_in_its_own_frame_selects_no_column() {
+    let mut h = panel(app());
+    let rows = h.state().ui.analysis.log_selected.items.clone();
+    drag_grip(&mut h, "Area", -600.0);
+    let edge = header(&h, "Area");
+    let grip = Pos2::new(edge.max.x - 1.0, edge.center().y);
+    h.hover_at(Pos2::new(edge.min.x + 2.0, edge.center().y + 200.0));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(grip));
+    h.event(egui::Event::PointerButton { pos: grip, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=4 {
+        h.event(egui::Event::PointerMoved(grip - vec2(15.0 * step as f32, 0.0)));
+        h.run_steps(1);
+    }
+    h.event(egui::Event::PointerButton { pos: grip - vec2(60.0, 0.0), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(4);
+    assert!(selected_columns(&h).is_empty(), "{:?}", selected_columns(&h));
+    assert_eq!(h.state().ui.analysis.log_selected.items, rows);
+}
+
 /// A row selection leaves no column range to start from: a Shift-click on a header then selects that column alone.
 #[test]
 fn a_shift_click_after_a_row_selection_selects_only_that_column() {
