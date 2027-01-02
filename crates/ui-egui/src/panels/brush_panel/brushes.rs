@@ -22,7 +22,7 @@ use craft::ui::value_drag::SliderScale;
 use egui::{ColorImage, Pos2, Rect, Vec2, pos2};
 use photocraft_engine::brush_key_cmds::panel_layout;
 use photocraft_engine::brush_preset_cmds::{MAX_FOLDER_DEPTH, nth_index, occurrence_of};
-use photocraft_engine::paint::{BrushPreset, MAX_BRUSH_SIZE, TipShape};
+use photocraft_engine::paint::{BrushPreset, TipShape};
 use photocraft_engine::{BrushSettings, FollowedPreset};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -121,6 +121,7 @@ pub(super) fn builtin_name(name: &str) -> Option<&str> {
         "Watercolor Detail" => tl!("Watercolor Detail"),
         "Ink Pen" => tl!("Ink Pen"),
         "Oil Bristle" => tl!("Oil Bristle"),
+        "Split Bristles" => tl!("Split Bristles"),
         "Gouache Flat" => tl!("Gouache Flat"),
         "Ink Wash Sponge" => tl!("Ink Wash Sponge"),
         "Spatter" => tl!("Spatter"),
@@ -354,6 +355,8 @@ struct BrushesProps<'a> {
     presets: &'a Tracked<Arc<Vec<BrushPreset>>>,
     current: Option<BrushKey>,
     diameter: f64,
+    /// The largest size the current tip takes.
+    max: f64,
     /// The current tool has a brush size; without one the Size row is greyed and empty.
     sized: bool,
     /// A preset can be made from the current tool; without it the footer's New is greyed.
@@ -387,6 +390,7 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         presets: &app.session.tools.presets,
         current: current_key(&app.session.tools),
         diameter: f64::from(app.session.tools.brush.size),
+        max: f64::from(app.session.tools.brush.tip.max_size()),
         sized: crate::paint_mouse::has_brush_picker(app.ui.tool),
         can_create: crate::paint_mouse::has_brush_preset(app),
         state: &mut app.ui.brushes_panel,
@@ -457,7 +461,7 @@ pub(crate) fn restore_view(app: &mut PhotocraftApp) {
 /// name renames it in place (#17655).
 fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
     let source = brush_source(props.presets, parts_of(props.state.view));
-    let mut panel = BrushesPanel::new(tl!("Brushes"), &source, bind_tracked!(props.state), Bind::bound(&mut props.diameter), f64::from(MAX_BRUSH_SIZE))
+    let mut panel = BrushesPanel::new(tl!("Brushes"), &source, bind_tracked!(props.state), Bind::bound(&mut props.diameter), props.max)
         .import(true)
         .browser_id(list_id())
         .delete_keys(false)

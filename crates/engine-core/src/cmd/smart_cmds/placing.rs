@@ -5,7 +5,7 @@ use super::{
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
 };
 use photocraft_algo::transform::Interp;
-use photocraft_doc::Fill;
+use photocraft_doc::{Effect, Fill, FxPaint};
 
 /// Rounds float noise off a composed transform (scale 0.1 then 10 should be exactly 1), so
 /// repeated transforms land back on exact, lossless placements.
@@ -115,12 +115,22 @@ pub(crate) fn transform_placement(sm: &mut SmartObject, a: &Affine) {
 
 /// Draws the smart objects in the trees of the just moved layers `ids` anew where General › Image Interpolation
 /// (`preference`) is no longer the method they were drawn with (#28338). While it is the same, a whole-pixel move keeps
-/// the pixels. So do an object with a method of its own, and one that can't be re-rendered. Says whether it drew any.
+/// the pixels; so it does for an object drawn with plain Bicubic or with no method on record, while the preference is
+/// any bicubic (#28339). So do an object with a method of its own, one that can't be re-rendered, and one that Lock All (its own or a
+/// group's) keeps as it is. A linked file that has another size than the object was measured at stays out of date after
+/// the move, for Link Watch to centre the object. Says whether it drew any.
 pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Interp) -> bool {
     let mut stale = Vec::new();
     let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
     while let Some(l) = pending.pop() {
-        if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && sm.sampling() != preference) {
+        // An object with no method on record (one from another application's file), or with plain Bicubic on record (the
+        // method `edit.transform` stored for every transform before the variants, #28338), counts as Bicubic whichever bicubic
+        // the preference names: its first move keeps the pixels it has.
+        let differs = |sm: &SmartObject| match sm.drawn_interpolation.unwrap_or(Interp::Bicubic) {
+            Interp::Bicubic => preference.without_variants() != Interp::Bicubic,
+            drawn => drawn != preference,
+        };
+        if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && differs(sm)) && !doc.effective_locks(l.id).all {
             stale.push(l.id);
         }
         pending.extend(l.children().into_iter().flatten());
@@ -128,6 +138,11 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
     let mut drawn = Vec::new();
     for id in stale {
         let Some(mut l) = doc.layer(id).cloned() else { continue };
+        // The move shifted its masks along. The new method can draw it in another box, which they move onto too; the
+        // copy that holds them is kept only when the object is drawn.
+        if crate::transform_cmds::follow_redraw(doc, &mut l, preference).is_err() {
+            continue;
+        }
         if let LayerContent::Smart(sm) = &mut l.content {
             sm.drawn_interpolation = Some(preference);
         }
@@ -143,15 +158,26 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
         return false;
     }
     // A linked file's read is recorded once for all the layers that show it: while one of them keeps its pixels, the
-    // file stays as out of date as it was.
+    // file stays as out of date as it was. So it does while one of them was measured at another size than the file has
+    // now: the move draws the file, but only an update of the link (Link Watch) centres the object on its old middle and
+    // stores the new size, and it acts on a file that is out of date.
     for (_, layers) in crate::link_watch::linked_files(doc) {
         if let Some(&first) = layers.first()
             && layers.iter().all(|&id| drawn.contains(&LayerId(id)))
+            && !layers.iter().any(|&id| resized_source(doc, LayerId(id)))
         {
             crate::link_watch::record_read(doc, LayerId(first));
         }
     }
     true
+}
+
+/// Whether smart object `id` was measured at another size than its source has now. A source that can't be read counts
+/// as resized: nothing is known of what it shows.
+fn resized_source(doc: &Document, id: LayerId) -> bool {
+    let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { return false };
+    let Some(measured) = sm.source_size else { return false };
+    super::rendering::source_frame_size(doc, sm) != Some(measured)
 }
 
 /// Moves a smart object by whole pixels without re-rendering.
@@ -235,11 +261,8 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
-        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            sm.warp = None;
-        }
-        crate::transform_cmds::transform_by_map(doc, id, &rel, None, Interp::Bicubic)?;
-        // Required, not best-effort: `transform_by_map` re-renders too, but falls back to the old
+        crate::transform_cmds::reset_by_map(doc, id, &rel)?;
+        // Required, not best-effort: `reset_by_map` re-renders too, but falls back to the old
         // pixels when that isn't possible. `Session::edit` runs this on a copy, so an `Err` here
         // records no step and leaves the document exactly as it was. The state is unchanged since
         // that render, so the guarded refresh answers from the stack cache rather than placing the
@@ -413,6 +436,32 @@ fn holds_canvas_laid_fill(layers: &[Layer]) -> bool {
         .any(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. } | Fill::Pattern { .. })) || l.children().is_some_and(holds_canvas_laid_fill))
 }
 
+/// Whether the paint of the layer or of its effects is laid out over the canvas and not in the layer's own frame, so that a
+/// smaller canvas would stretch or move it.
+fn painted_over_canvas(l: &Layer) -> bool {
+    let over_canvas = |fill: &Fill| matches!(fill, Fill::Gradient { align: false, .. } | Fill::Pattern { link: false, .. });
+    // A gradient of an effect spans the layer's effects frame, which is the canvas for a group whose layer mask reveals
+    // everything and holds no pixels: the effects of such a group, patterns linked with it too, are laid out over the canvas.
+    if photocraft_compose::reveal_all_group_mask(l) && photocraft_compose::effects::spans_frame(l) {
+        return true;
+    }
+    let pattern_over_canvas = |effect: &Effect| match effect {
+        Effect::PatternOverlay { link, .. } => !link,
+        Effect::Stroke(stroke) => matches!(stroke.paint, FxPaint::Pattern { .. }) && !stroke.fill.link,
+        Effect::BevelEmboss(bevel) => bevel.texture.as_ref().is_some_and(|texture| !texture.link),
+        _ => false,
+    };
+    if l.effects.enabled && l.effects.items.iter().any(|effect| effect.enabled() && pattern_over_canvas(effect)) {
+        return true;
+    }
+    match &l.content {
+        // The frame of a Fill layer without a mask is the canvas, also when the paint is aligned with the layer.
+        LayerContent::Fill(fill) => !matches!(fill, Fill::Solid(_)),
+        LayerContent::Shape(shape) => shape.fill.as_ref().is_some_and(over_canvas) || shape.stroke.as_ref().is_some_and(|stroke| over_canvas(&stroke.paint)),
+        _ => false,
+    }
+}
+
 fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
     f(l) || l.children().is_some_and(|c| c.iter().any(|c| any_layer(c, f)))
 }
@@ -456,7 +505,9 @@ pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
         let bytes = Arc::new(encode_source(&source)?);
         let source = SmartSource::Embedded { file_name: source.name, bytes };
         let cache = Surface::new(doc.pixel_format());
-        Ok(Layer::new(&l.name, LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, Some(cache)))))
+        let mut sm = SmartObject::new(source, Affine::IDENTITY, Some(cache));
+        sm.from_layers = true;
+        Ok(Layer::new(&l.name, LayerContent::Smart(sm)))
     })
 }
 
@@ -567,34 +618,49 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     build_smart(doc, name, layers, None)
 }
 
+/// The layers `ids` of `doc` as a document of their own, for a graphic of the Libraries panel (#31322): cropped to what they
+/// show, as Convert to Smart Object crops its contents, but to the canvas when their paint depends on it. Hidden layers stay hidden
+/// beside one that shows, which they could cover, and are shown when there would be nothing to see else.
+pub(crate) fn document_of_layers(doc: &Document, name: &str, ids: &[LayerId]) -> Result<Document> {
+    let layer = |id: &LayerId| doc.layer(*id).ok_or(EngineError::NoLayer(*id));
+    let mut layers = if let [only] = ids {
+        vec![smart_contents_layer(layer(only)?, doc.is_background(*only), true)]
+    } else {
+        let mut layers = ids.iter().map(|id| layer(id).cloned()).collect::<Result<Vec<_>>>()?;
+        if clipped_to_one_base(&doc.layers, ids) {
+            layers.iter_mut().for_each(|l| l.clipped = false);
+        }
+        layers
+    };
+    let hidden = layers.iter().any(|l| !l.visible);
+    let mut contents = cropped_contents(doc, name, layers.clone(), None, &painted_over_canvas)?;
+    let sees_nothing = match &contents {
+        // A layer at 0 % opacity has bounds, but it does not show.
+        Contents::Shown(_, _, render) => alpha_bounds(render, render.rect).is_empty(),
+        Contents::Empty => true,
+        Contents::TooLarge => false,
+    };
+    if hidden && sees_nothing {
+        layers.iter_mut().for_each(|l| l.visible = true);
+        contents = cropped_contents(doc, name, layers, None, &painted_over_canvas)?;
+    }
+    match contents {
+        Contents::Shown(contents, ..) => Ok(*contents),
+        Contents::Empty => Err(other("there is nothing to see on the layer")),
+        Contents::TooLarge => Err(other("the layers are too large to keep in a library")),
+    }
+}
+
 /// [`layers_to_smart`], with the bounds the contents get when `layers` render nothing (`None`: an error).
 fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Option<Rect>) -> Result<Layer> {
-    let (mut sub, region, buf) = render_smart_contents(doc, name, layers)?;
-    let mut b = alpha_bounds(&buf, region);
-    if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
-        // A layer at 0 % opacity renders nothing but still has content (#18463 keeps its opacity
-        // inside the contents): find the bounds as if it were opaque.
-        let mut probe = sub.clone();
-        probe.layers.iter_mut().for_each(|l| l.opacity = 1.0);
-        b = alpha_bounds(&photocraft_compose::render(&probe, region), region);
-    }
-    if b.is_empty() {
-        // The compositor refuses an oversized render with an empty-rect buffer: that is not an empty layer.
-        b = empty_bounds.filter(|_| buf.rect == region).ok_or_else(|| other("the layer is empty, so there is nothing to convert"))?;
-    }
-    // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
-    // blur repeats the canvas's edges): the contents keep the whole region uncropped, so they
-    // render what the cache holds.
-    if sub.layers.iter().any(|l| any_layer(l, &|x| matches!(x.content, LayerContent::Filter(_)))) {
-        b = region;
-    }
+    let Contents::Shown(sub, b, buf) = cropped_contents(doc, name, layers, empty_bounds, &|_| false)? else {
+        return Err(other("the layer is empty, so there is nothing to convert"));
+    };
     let fmt = doc.pixel_format();
     let mut cache = buffer_to_surface(&buf, fmt);
     cache = photocraft_algo::resample::crop_surface(&cache, b);
     cache.prune();
 
-    sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
-    sub.size = Size::new(b.width(), b.height());
     let bytes = encode_source(&sub)?;
     let mut contents = translate_surface(&cache, -b.x0, -b.y0);
     // A CMYK or Lab document composites its contents natively when the source renders again (a cold cache),
@@ -613,7 +679,52 @@ fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Opt
     );
 
     let source = SmartSource::Embedded { file_name: sub.name.clone(), bytes: Arc::new(bytes) };
-    Ok(Layer::new(name, LayerContent::Smart(SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache)))))
+    let mut sm = SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache));
+    sm.from_layers = true;
+    Ok(Layer::new(name, LayerContent::Smart(sm)))
+}
+
+/// What [`cropped_contents`] makes of some layers.
+enum Contents {
+    /// Their document, its bounds in the document they come from and the render these were found in.
+    Shown(Box<Document>, Rect, photocraft_compose::Buffer),
+    Empty,
+    /// The compositor refused to render them.
+    TooLarge,
+}
+
+/// The document a smart object keeps `layers` in, cropped to what they show, or to `empty_bounds` when they show nothing. With a
+/// layer that `keeps_canvas` nothing is cropped.
+fn cropped_contents(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Option<Rect>, keeps_canvas: &dyn Fn(&Layer) -> bool) -> Result<Contents> {
+    let (mut sub, region, buf) = render_smart_contents(doc, name, layers)?;
+    let mut b = alpha_bounds(&buf, region);
+    if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
+        // A layer at 0 % opacity renders nothing but still has content (#18463 keeps its opacity
+        // inside the contents): find the bounds as if it were opaque.
+        let mut probe = sub.clone();
+        probe.layers.iter_mut().for_each(|l| l.opacity = 1.0);
+        b = alpha_bounds(&photocraft_compose::render(&probe, region), region);
+    }
+    if b.is_empty() {
+        // The compositor refuses an oversized render with an empty-rect buffer: that is not an empty layer.
+        if buf.rect != region {
+            return Ok(Contents::TooLarge);
+        }
+        let Some(bounds) = empty_bounds else { return Ok(Contents::Empty) };
+        b = bounds;
+    }
+    // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
+    // blur repeats the canvas's edges): the contents keep the whole region uncropped, so they
+    // render what the cache holds.
+    if sub.layers.iter().any(|l| any_layer(l, &|x| matches!(x.content, LayerContent::Filter(_)))) {
+        b = region;
+    }
+    if sub.layers.iter().any(|l| any_layer(l, keeps_canvas)) {
+        b = doc.bounds();
+    }
+    sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
+    sub.size = Size::new(b.width(), b.height());
+    Ok(Contents::Shown(Box::new(sub), b, buf))
 }
 
 /// The bounds of the pixels in `buf` (covering `region`) with any coverage.
@@ -791,7 +902,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(new_id);
         Ok(json!({"layer": new_id.0}))
     })?;
-    // The copy's contents came from the same file: Edit Contents resolves their relative links there too (#12239).
+    // The copy's contents came from the same file and resolve relative links there too (#12239).
     if let (Some((original, fresh, bytes)), Some(parent)) = (copied, s.active().map(|d| d.doc.id))
         && let Some(origin) = s.smart_origin(parent, original, &bytes)
     {

@@ -73,15 +73,23 @@ pub(super) fn set_source(
     set_shared_source(s, id, label, keep_psd, new, None, alone)
 }
 
-/// The name of `source`'s file without its extension, as Replace Contents matches it against layer
+/// The name of `source`'s file without its extension, as Replace Contents and Relink to File match it against layer
 /// names; `None` when it is empty.
-fn source_stem(meta: &Metadata, source: &SmartSource) -> Option<String> {
+fn source_stem(meta: &Metadata, source: &SmartSource, relinking: bool) -> Option<String> {
     let name = match source {
         // Already a bare file name, so a `\` or `/` in it is part of the name.
         SmartSource::Embedded { file_name, .. } => file_name.clone(),
-        // A PSD's file is addressed by uuid and named in its linked-layer blocks. A path on disk
-        // may come from another system, so it is split at both separators.
-        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path).unwrap_or_else(|| base_name(path)),
+        // PSD UUIDs have their own names. For a relink, use the same decoded file name as
+        // the renderer. Keep the stored name for unresolved links and for Replace Contents.
+        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path)
+            .or_else(|| {
+                if !relinking {
+                    return None;
+                }
+                let file = crate::doc_path::resolve(path).ok()?;
+                Some(file.file_name()?.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| base_name(path)),
     };
     let stem = name.rsplit_once('.').map(|(stem, _)| stem).filter(|stem| !stem.is_empty()).unwrap_or(&name);
     (!stem.is_empty()).then(|| stem.to_string())
@@ -94,21 +102,27 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     let keep_placement = fit == Some(Fit::None);
     // Only Replace Contents supplies a fit, including the keep-placement option.
     let replacing = fit.is_some();
+    // Relink changes the shared link. Convert to Linked makes an independent instance.
+    let relinking = !alone && matches!(new, SmartSource::Linked { .. });
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
-        let replacement = if replacing { source_stem(&doc.metadata, &new) } else { None };
+        let replacement = if replacing || relinking { source_stem(&doc.metadata, &new, relinking) } else { None };
         for &instance in &changed {
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
             }
             let sm = smart(doc, instance)?;
             let new_name = replacement.as_ref().and_then(|stem| {
-                let old = source_stem(&doc.metadata, &sm.source)?;
+                let old = source_stem(&doc.metadata, &sm.source, relinking)?;
                 let suffix = doc.layer(instance)?.name.strip_prefix(&old)?;
+                // Only Replace Contents carries a suffix. An embedded PSD file can have a Linked UUID.
+                if relinking && (!suffix.is_empty() || photocraft_io::linked::is_embedded(&doc.metadata, &sm.source)) {
+                    return None;
+                }
                 Some(format!("{stem}{suffix}"))
             });
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
@@ -118,6 +132,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
+            sm.from_layers = false;
             if alone {
                 sm.contents_id = SmartContentsId::fresh();
             }
@@ -238,6 +253,7 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
+            sm.from_layers = false;
             warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             refresh_or_fail(doc, instance)?;
         }
@@ -687,6 +703,7 @@ pub(crate) fn replace_placed_contents(
     let sm = smart_mut(doc, id)?;
     sm.contents_id = SmartContentsId::fresh();
     sm.source = source;
+    sm.from_layers = false;
     sm.vector_preview = None;
     sm.transform = transform;
     sm.perspective = None;
@@ -701,30 +718,103 @@ pub fn contents_of(doc: &Document, id: LayerId) -> Result<(String, Arc<Vec<u8>>)
     source_bytes(&doc.metadata, &smart(doc, id)?.source).ok_or_else(|| other("the smart object's contents are unavailable"))
 }
 
+/// The file name suggested when writing smart object `id`'s contents to disk: `.psb` for a smart
+/// object made from layers (whose embedded contents are stored as `.pcraft`), and `file_name` for
+/// everything else (#26928).
+pub fn suggested_file_name(doc: &Document, id: LayerId, file_name: &str, bytes: &[u8]) -> String {
+    if smart(doc, id).is_ok_and(|sm| sm.from_layers) && photocraft_format::is_pcraft(bytes) {
+        let stem = file_name.rsplit_once('.').map_or(file_name, |(stem, _)| stem);
+        let stem = if stem.is_empty() { "layer" } else { stem };
+        return format!("{stem}.psb");
+    }
+    file_name.to_string()
+}
+
+/// The exporter's extension for a file name with a dot. An extensionless destination
+/// keeps the stored bytes, even though the exporter also accepts bare format names.
+fn contents_extension(path: &str) -> Option<String> {
+    let name = std::path::Path::new(path).file_name()?.to_str()?;
+    name.contains('.').then(|| {
+        let ext = photocraft_io::extension(name);
+        match ext.as_str() {
+            "jpeg" => "jpg".to_string(),
+            "tiff" => "tif".to_string(),
+            _ => ext,
+        }
+    })
+}
+
+/// Whether the exporter can write a file with this extension ([`contents_extension`]'s form):
+/// PSD, PSB, OpenRaster, PDF or a raster codec. Any other extension (`bak`, `zip`, the `2`
+/// of `Logo v1.2`) names no format, so it is no request to convert.
+fn exporter_writes(ext: &str) -> bool {
+    matches!(ext, "psd" | "psb" | "ora" | "pdf") || photocraft_formats::from_extension(ext).and_then(photocraft_formats::Format::raster_codec).is_some()
+}
+
+/// Decodes and exports smart-object contents in the format of `path`'s extension. Relative
+/// links use the contents' recorded origin when available. Only contents made from layers fall
+/// back to the parent document's path, which their links were written against; placed contents
+/// without a recorded origin (it is session-only) get no base, so their relative links are
+/// refused rather than resolved beside an unrelated document.
+fn export_source_to_path(s: &Session, parent: DocId, sm: &SmartObject, name: &str, bytes: &Arc<Vec<u8>>, path: &str) -> Result<(usize, Vec<String>)> {
+    let (contents, mut warnings) = decode_source_with_warnings(name, bytes)?;
+    let origin = s.smart_origin(parent, sm.contents_id, bytes);
+    let document_path = if sm.from_layers { origin.map(Into::into).or_else(crate::doc_path::current) } else { origin.map(Into::into) };
+    let opts = photocraft_io::ExportOptions { document_path, read_linked_files: s.authorize.is_none(), ..Default::default() };
+    let r = photocraft_io::export(&contents, path, &opts).map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
+    crate::file_cmds::write_file(path, &r.bytes)?;
+    warnings.extend(r.warnings);
+    Ok((r.bytes.len(), warnings))
+}
+
 /// Writes the smart object's file as it is. To a path with another extension (a `.png` for
 /// `.psb` or `.pcraft` contents) the contents are opened and exported in that format instead.
 pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.exportContents", p)?;
     let id = layer_param(s, p)?;
-    let (name, bytes) = contents_of(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
-    let ext = |f: &str| {
-        let e = std::path::Path::new(f).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-        e.map(|e| match e.as_str() {
-            "jpeg" => "jpg".to_string(),
-            "tiff" => "tif".to_string(),
-            _ => e,
-        })
-    };
-    if ext(path).is_none() || ext(path) == ext(&name) {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let (name, bytes) = contents_of(doc, id)?;
+    let target_ext = contents_extension(path);
+    let source_ext = if photocraft_format::is_pcraft(&bytes) { Some(photocraft_format::EXTENSION.to_string()) } else { contents_extension(&name) };
+    if target_ext.is_none() || target_ext == source_ext {
         crate::file_cmds::write_file(path, &bytes)?;
         return Ok(json!({"path": path, "fileName": name, "bytes": bytes.len(), "converted": false}));
     }
-    let (contents, mut warnings) = decode_source_with_warnings(&name, &bytes)?;
-    let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
-        .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
-    crate::file_cmds::write_file(path, &r.bytes)?;
-    warnings.extend(r.warnings);
-    Ok(json!({"path": path, "fileName": name, "bytes": r.bytes.len(), "converted": true, "warnings": warnings}))
+    let (written, warnings) = export_source_to_path(s, doc.id, smart(doc, id)?, &name, &bytes, path)?;
+    Ok(json!({"path": path, "fileName": name, "bytes": written, "converted": true, "warnings": warnings}))
+}
+
+/// Layer › Smart Objects › Convert to Linked… (#26928) writes the contents to `path` and links
+/// that layer alone. It exports PhotoCraft contents in the format named by a non-`.pcraft`
+/// extension the exporter can write and returns any export warnings. For `.pcraft`, extensionless
+/// or unfamiliar-extension (`.bak`) destinations, and for contents already stored in other
+/// formats, it writes the stored bytes as they are.
+pub(super) fn convert_to_linked(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
+    let id = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let (name, bytes) = contents_of(doc, id)?;
+    let convert =
+        photocraft_format::is_pcraft(&bytes) && contents_extension(&path).is_some_and(|ext| ext != photocraft_format::EXTENSION && exporter_writes(&ext));
+    let export_warnings = if convert {
+        export_source_to_path(s, doc.id, smart(doc, id)?, &name, &bytes, &path)?.1
+    } else {
+        crate::file_cmds::write_file(&path, &bytes)?;
+        Vec::new()
+    };
+    // The reference names the History state "Convert Smart Object to Linked" (#26923).
+    let mut result = set_shared_source(s, id, "Convert Smart Object to Linked", false, SmartSource::Linked { path }, None, true)?;
+    if !export_warnings.is_empty()
+        && let Some(arr) = result.get_mut("warnings").and_then(Value::as_array_mut)
+    {
+        for warning in export_warnings {
+            let value = Value::String(warning);
+            if !arr.contains(&value) {
+                arr.push(value);
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// The smart object Edit Contents opens: `layer`, else the top-most selected smart object.
@@ -873,7 +963,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         None => (None, Arc::new(encode_source(&child)?)),
     };
     // Drawn anew from the new contents, so with the preference of now (#28338).
-    let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
+    let preference = photocraft_geom::Interpolation::parse_all(s.prefs().general.image_interpolation.name());
     let prev = s.active;
     let used = s.use_order();
     s.active = Some(parent);
@@ -887,6 +977,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
+            // Its masks move from the box it was drawn in (the object as it is now, kept here) onto the one the preference of
+            // now draws the new contents in, once the fit below has set their placement.
+            let method = smart(doc, id)?.interpolation.unwrap_or(preference);
+            let framed = doc.layer(id).ok_or(EngineError::NoLayer(id))?.frame.is_some();
+            let mut previous = smart(doc, id)?.clone();
+            previous.cache = None;
             for told in unapplied_filters(smart(doc, id)?).iter().map(|name| unapplied_filter_warning(name)) {
                 if !warnings.contains(&told) {
                     warnings.push(told);
@@ -894,10 +990,13 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             }
             let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
+            // The fit that took the new contents' units onto the old ones, for the masks' map below.
+            let mut fit = Affine::IDENTITY;
             if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
+                fit = m;
                 // Contents still as large as they were opened: only the PSD's stored size differs.
                 if sm.psd_raw.is_some() && child.size == link.opened_size {
                     restate_units(sm, &m, new);
@@ -915,6 +1014,9 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+            let map = if framed { None } else { crate::transform_cmds::box_map(doc, &previous, smart(doc, id)?, &fit, method) };
+            let fmt = doc.pixel_format();
+            crate::transform_cmds::follow_box_map(fmt, doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, map, method)?;
             refresh_or_fail(doc, id)?;
         }
         Ok(warnings)
@@ -995,3 +1097,7 @@ mod embed_linked_same_file_tests;
 #[cfg(test)]
 #[path = "replace_layer_name_tests.rs"]
 mod replace_layer_name_tests;
+
+#[cfg(test)]
+#[path = "relink_layer_name_tests.rs"]
+mod relink_layer_name_tests;

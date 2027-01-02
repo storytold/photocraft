@@ -144,6 +144,7 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         fps: v.fps,
         show_altered: v.show_altered,
         start: v.start,
+        moved: v.moved,
     }
 }
 
@@ -213,6 +214,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             source_size: s.source_size.filter(|_| matches!(s.source, SmartSource::Linked { .. })),
             vector_preview: s.vector_preview.as_ref().map(|preview| VectorPreviewM { source_hash: preview.source_hash, svg: sink.blob(&preview.svg) }),
             svgz_as_vector: s.svgz_as_vector,
+            from_layers: s.from_layers,
             transform: s.transform,
             smart_filters: s.smart_filters.clone(),
             cache: s.cache.as_ref().map(|c| surface_m(c, sink)),
@@ -372,11 +374,13 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         color_table: d.color_table.clone(),
         // Only while they hold for the layer saved here (and the document is Indexed Color): on
         // open, identical tiles load as one, so loaded pixels can't show a change made since.
-        color_indices: d
-            .color_indices
-            .as_ref()
-            .filter(|c| d.color_table.is_some() && d.layer(c.layer).and_then(Layer::surface).is_some_and(|p| c.holds(c.layer, p)))
-            .map(|c| ColorIndicesM { layer: c.layer.0, indices: surface_m(&c.indices, sink) }),
+        // Indices that no longer hold are saved as the marker of lost indices, so a reopened
+        // document knows its pixels' origin is lost, as the open one does.
+        color_indices: d.color_indices.as_ref().filter(|_| d.color_table.is_some()).and_then(|c| {
+            let pixels = d.layer(c.layer).and_then(Layer::surface)?;
+            let indices = if c.holds(c.layer, pixels) { surface_m(&c.indices, sink) } else { surface_m(&ColorIndices::unknown(c.layer).indices, sink) };
+            Some(ColorIndicesM { layer: c.layer.0, indices })
+        }),
         duotone: d.duotone.clone(),
         variables: d.variables.clone(),
         timeline: d.timeline.clone(),
@@ -392,6 +396,8 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         text_styles: d.text_styles.clone(),
         from_artboard: artboard_roots(&d.layers, d.from_artboard.iter().copied()).into_iter().map(|id| id.0).collect(),
         slices: d.slices.clone(),
+        artboard_auto_size_canvas: d.artboard_auto_size_canvas,
+        artboard_shrinkwrap_on_save: d.artboard_shrinkwrap_on_save,
     })
 }
 
@@ -452,7 +458,15 @@ impl Loader<'_> {
             return Err(FormatError::corrupt("video original frame count differs from edited frame count"));
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
-        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered, start: m.start })
+        Ok(photocraft_doc::VideoData {
+            frames,
+            original_frames,
+            source: m.source.clone(),
+            fps: m.fps,
+            show_altered: m.show_altered,
+            start: m.start,
+            moved: m.moved,
+        })
     }
 
     fn generative(&mut self, m: &crate::manifest::GenerativeM) -> Result<Arc<photocraft_doc::Generative>> {
@@ -662,6 +676,7 @@ impl Loader<'_> {
                 source_size,
                 vector_preview,
                 svgz_as_vector,
+                from_layers,
                 transform,
                 smart_filters,
                 cache,
@@ -682,6 +697,7 @@ impl Loader<'_> {
                 source_size: source_size
                     .filter(|size| !size.is_empty() && size.width.max(size.height) <= crate::MAX_CANVAS_SIDE && matches!(source, SmartSourceM::Linked { .. })),
                 svgz_as_vector: *svgz_as_vector,
+                from_layers: *from_layers && matches!(source, SmartSourceM::Embedded { .. }),
                 vector_preview: match vector_preview {
                     // A display-only preview must not prevent recovery of the native source
                     // and cached pixels if its optional blob is missing or damaged.
@@ -875,6 +891,11 @@ impl Loader<'_> {
             channels,
             guides: m.guides.clone(),
             ruler_origin: m.ruler_origin,
+            artboard_origin: [0, 0],
+            artboard_auto_size_canvas: m.artboard_auto_size_canvas,
+            // Never on while Auto-size Canvas is off, as the command keeps them: a manifest that leaves
+            // the flag out (it defaults to on) under an Auto-size Canvas that is off loads unticked.
+            artboard_shrinkwrap_on_save: m.artboard_shrinkwrap_on_save && m.artboard_auto_size_canvas,
             selection: self.opt_surface(&m.selection)?,
             metadata: md,
             global_light: m.global_light,

@@ -14,6 +14,7 @@ photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
+serde_json = { workspace = true }
 craft-psd = { workspace = true }
 craft-plist = { workspace = true }
 # No `system` feature: fontique's system backend links fontconfig on Linux. The installed fonts

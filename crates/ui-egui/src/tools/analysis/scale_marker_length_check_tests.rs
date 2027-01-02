@@ -83,8 +83,8 @@ fn the_top_of_the_range_follows_the_measurement_scale() {
         app.run("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 50, "logicalLength": 2, "units": "mm"})).unwrap();
     });
     type_and(&mut h, "20", egui::Key::Tab);
-    assert_eq!(alerts(&h), ["A value between 0 and 16 is required. Closest value inserted."]);
-    assert_eq!(length(&h), Some(16.0));
+    assert_eq!(alerts(&h), ["A value between 0 and 8 is required. Closest value inserted."]);
+    assert_eq!(length(&h), Some(8.0));
 }
 
 #[test]
@@ -97,15 +97,15 @@ fn the_top_of_the_range_follows_a_scale_change_under_the_open_dialog() {
     });
     h.state_mut().run("image.analysis.setMeasurementScale", scale(10)).unwrap();
     h.run_steps(4);
-    type_and(&mut h, "60", egui::Key::Tab);
-    assert!(alerts(&h).is_empty(), "60 mm is inside 400 px at 10 px = 2 mm: {:?}", alerts(&h));
-    assert_eq!(length(&h), Some(60.0));
+    type_and(&mut h, "30", egui::Key::Tab);
+    assert!(alerts(&h).is_empty(), "30 steps are inside 400 px at 10 px = 2 mm: {:?}", alerts(&h));
+    assert_eq!(length(&h), Some(30.0));
     // The top shrinks: a length the opening scale allowed is past the range now.
     let mut h = open();
     h.state_mut().run("image.analysis.setMeasurementScale", scale(50)).unwrap();
     h.run_steps(4);
     type_and(&mut h, "300", egui::Key::Tab);
-    assert_eq!(alerts(&h).len(), 1, "300 mm is past 400 px at 50 px = 2 mm: {:?}", alerts(&h));
+    assert_eq!(alerts(&h).len(), 1, "300 steps are past 400 px at 50 px = 2 mm: {:?}", alerts(&h));
     assert!(length(&h).is_some_and(|length| length < 300.0), "{:?}", length(&h));
 }
 
@@ -139,7 +139,8 @@ fn length_zero_passes_the_field_and_ok_shows_an_error_without_placing_or_remembe
     type_and(&mut h, "0", egui::Key::Tab);
     assert!(alerts(&h).is_empty(), "0 is in range: {:?}", alerts(&h));
     assert_eq!(length(&h), Some(0.0));
-    h.key_press(egui::Key::Enter);
+    // The Tab moved the keyboard on to the Font row, where Enter opens its list; OK is pressed as the user does.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "OK").click();
     h.run_steps(6);
     assert!(h.state().ui.status_error, "the user sees an error");
     assert_eq!(h.state().session.active().unwrap().doc.walk().len(), layers, "no new layers");
@@ -153,10 +154,10 @@ fn length_zero_passes_the_field_and_ok_shows_an_error_without_placing_or_remembe
 #[test]
 fn a_width_in_units_past_ten_million_is_still_the_top() {
     let mut h = open_with(|app| {
-        app.run("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 1, "logicalLength": 100_000, "units": "nm"})).unwrap();
+        app.run("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 0.00001, "logicalLength": 1, "units": "mm"})).unwrap();
     });
     type_and(&mut h, "20000000", egui::Key::Tab);
-    assert!(alerts(&h).is_empty(), "20000000 is half the image width: {:?}", alerts(&h));
+    assert!(alerts(&h).is_empty(), "20000000 steps are half the image width: {:?}", alerts(&h));
     assert_eq!(length(&h), Some(20_000_000.0));
 }
 
@@ -225,13 +226,13 @@ fn the_first_pass_after_a_scale_change_checks_against_the_new_top() {
         app.run("image.analysis.setMeasurementScale", scale(50)).unwrap();
     });
     h.state_mut().run("image.analysis.setMeasurementScale", scale(10)).unwrap();
-    type_and_enter_in_one_pass(&mut h, "60");
-    assert!(alerts(&h).is_empty(), "60 mm is inside 400 px at 10 px = 2 mm: {:?}", alerts(&h));
-    assert_eq!(marker_groups(&h), 1, "Enter places the 60 mm marker");
+    type_and_enter_in_one_pass(&mut h, "30");
+    assert!(alerts(&h).is_empty(), "30 steps are inside 400 px at 10 px = 2 mm: {:?}", alerts(&h));
+    assert_eq!(marker_groups(&h), 1, "Enter places the 30 step marker");
     let mut h = open();
     h.state_mut().run("image.analysis.setMeasurementScale", scale(50)).unwrap();
     type_and_enter_in_one_pass(&mut h, "300");
-    assert_eq!(alerts(&h).len(), 1, "300 mm is past 400 px at 50 px = 2 mm: {:?}", alerts(&h));
+    assert_eq!(alerts(&h).len(), 1, "300 steps are past 400 px at 50 px = 2 mm: {:?}", alerts(&h));
     assert!(marker_open(&h), "the dialog stays open under the alert");
     assert!(length(&h).is_some_and(|length| length < 300.0), "{:?}", length(&h));
 }

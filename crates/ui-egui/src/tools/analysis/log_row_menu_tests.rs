@@ -1,5 +1,5 @@
 //! #30799: a right-click on a Measurement Log row selects that row alone and opens a menu with Export… and Delete for it.
-//! Export… writes that row's CSV alone (save picker and writer stubbed). The menu opens from the keyboard too; the empty area below the rows opens none.
+//! Export… writes that row alone (save picker and writer stubbed). The menu opens from the keyboard too; the empty area below the rows opens none.
 
 use egui::accesskit::Role;
 use egui::{Modifiers, PointerButton, Pos2, vec2};
@@ -126,11 +126,11 @@ fn the_menu_opens_from_the_keyboard_on_the_focused_row() {
 /// A file the stubbed writer was given: its path and bytes.
 type Written = (String, Vec<u8>);
 
-/// Export… from the second row's menu writes a CSV with the header and that row alone.
+/// Export… from the second row's menu writes the header and that row alone.
 #[test]
-fn export_writes_that_rows_csv_alone() {
+fn export_writes_that_row_alone() {
     use std::sync::{Arc, Mutex};
-    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["Measurements.csv".into()])]));
+    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["Untitled.txt".into()])]));
     let written: Arc<Mutex<Vec<Written>>> = Arc::default();
     let sink = Arc::clone(&written);
     let write: crate::services::WriteFn = Box::new(move |path, bytes| {
@@ -147,8 +147,9 @@ fn export_writes_that_rows_csv_alone() {
     h.run_steps(2);
     let written = written.lock().unwrap();
     assert_eq!(written.len(), 1, "one file written");
-    assert_eq!(written[0].0, "Measurements.csv");
-    let text = String::from_utf8(written[0].1.clone()).unwrap();
+    assert_eq!(written[0].0, "Untitled.txt");
+    let units: Vec<u16> = written[0].1.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let text = String::from_utf16(&units).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2, "header and one row: {text:?}");
     assert!(lines[1].contains("Ruler 2"), "{text:?}");
@@ -157,7 +158,7 @@ fn export_writes_that_rows_csv_alone() {
 
 /// An app with a save picker already waiting for an answer, so the next Export fails before a picker opens.
 fn app_with_a_file_dialog_open() -> Box<PhotocraftApp> {
-    let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["Measurements.csv".into()])]));
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["Untitled.txt".into()])]));
     let mut app = app_over(Services { files: Some(files), ..Default::default() });
     crate::tools::analysis::export_log(&mut app, None).unwrap();
     assert!(app.file_dialog_open());
@@ -181,7 +182,7 @@ fn a_failed_export_from_the_row_menu_shows_an_error() {
 #[test]
 fn a_failed_export_from_the_panel_button_shows_an_error() {
     let mut h = panel(app_with_a_file_dialog_open());
-    h.get_by_label("Export selected measurements (CSV)").click();
+    h.get_by_label("Export selected measurements").click();
     h.run_steps(4);
     let ui = &h.state().ui;
     assert_eq!(ui.status, "a file dialog is already open");
