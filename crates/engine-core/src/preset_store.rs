@@ -28,6 +28,12 @@
 //! ([`MAX_GROUP_BYTES`], [`MAX_TIP_BYTES`], [`MAX_STORE_BYTES`]); corrupt or oversized files are
 //! skipped with a warning and left on disk, never a panic.
 //!
+//! A group file is read into typed structs and written back from them, so a build that does not know a
+//! field of a preset's captures (the Pattern Stamp pattern, the Eraser's Brush or Pencil mode) reads the
+//! group, since the format version is unchanged, and drops that field the next time it rewrites the
+//! group, for every preset in it, not only the one edited. The brushes stay; the stored pattern and mode
+//! do not come back when a newer build opens the group again, and the preset has to be saved again.
+//!
 //! A [`Session`] has no store by default, so headless CLI/MCP sessions and tests never write.
 //! The desktop app opens the store on a background thread ([`open`]) and attaches it with
 //! [`PresetStoreExt::attach_preset_store`](crate::preset_store::PresetStoreExt::attach_preset_store) once loaded, so the first frame never waits for it. The web
@@ -41,6 +47,9 @@
 //! The Actions list (`actions.json`, see [`crate::actions_cmds`]) lives in the same directory.
 //! A missing file is an empty list. A corrupt or oversized file is skipped with a warning.
 //! Headless sessions have no store, so their actions stay in memory.
+//!
+//! The saved default type styles are a file there as well ([`TYPE_STYLES_FILE`]), and the libraries of the Libraries panel
+//! have a subdirectory ([`LIBRARIES_DIR`]).
 //!
 //! Patterns use `patterns.json` and lazily loaded per-pattern assets. On first startup a
 //! valid legacy `patterns.pat` is migrated by writing assets before the atomic index commit.
@@ -60,8 +69,15 @@ use crate::Session;
 use crate::actions_cmds::{ActionList, ActionsFile, name_id_shortcuts, relocate_action_indices};
 use craft::automation::actions::ActionsFileError;
 
+mod libraries;
+pub use libraries::{
+    Asset, LIBRARIES_DIR, Libraries, Library, LibraryItem, Listing, MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_NAME, MAX_LIBRARY_RECORD_BYTES, UnsavedLibraries,
+    libraries_revision, library_file_limit,
+};
 mod patterns;
 pub use patterns::{Loaded as LoadedPattern, MAX_PATTERN_BYTES, PATTERNS_FILE, PREVIEW_SIDE as PATTERN_PREVIEW_SIDE};
+mod type_styles;
+pub use type_styles::{MAX_TYPE_STYLES, MAX_TYPE_STYLES_BYTES, TYPE_STYLES_FILE};
 
 /// Group file extension.
 pub const GROUP_EXT: &str = "pcbrushes";
@@ -128,6 +144,11 @@ pub trait PresetBackend: Send {
     /// Every file in the store with its size in bytes (the top level plus [`TIPS_DIR`]).
     /// A missing store is empty, not an error.
     fn list(&self) -> Result<Vec<(String, u64)>, String>;
+    /// Those of [`LIBRARIES_DIR`], alone or among others. Apart from [`Self::list`], so that a trouble with that folder does not
+    /// keep the brushes from loading.
+    fn list_libraries(&self) -> Result<Vec<(String, u64)>, String> {
+        self.list()
+    }
     /// Read a file, failing when it is larger than `max` bytes.
     fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String>;
     /// Replace a file atomically (a crash leaves the old or the new file, never half of one).
@@ -136,10 +157,10 @@ pub trait PresetBackend: Send {
     fn remove(&self, name: &str) -> Result<(), String>;
 }
 
-/// Store file names are generated (`[A-Za-z0-9 _.-]`, optionally under `tips/`); anything else
+/// Store file names are generated (`[A-Za-z0-9 _.-]`, optionally under `tips/` or `libraries/`); anything else
 /// (path separators, `..`) is refused so a backend never leaves its directory.
 fn valid_name(name: &str) -> bool {
-    let leaf = name.strip_prefix("tips/").unwrap_or(name);
+    let leaf = name.strip_prefix("tips/").or_else(|| name.strip_prefix("libraries/")).unwrap_or(name);
     !leaf.is_empty() && leaf.len() <= 128 && !leaf.starts_with('.') && leaf.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'))
 }
 
@@ -228,6 +249,11 @@ impl PresetBackend for DirBackend {
         let mut out = Vec::new();
         self.list_dir("", &mut out)?;
         self.list_dir(TIPS_DIR, &mut out)?;
+        Ok(out)
+    }
+    fn list_libraries(&self) -> Result<Vec<(String, u64)>, String> {
+        let mut out = Vec::new();
+        self.list_dir(LIBRARIES_DIR, &mut out)?;
         Ok(out)
     }
     fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
@@ -732,14 +758,19 @@ pub trait PresetStoreExt {
     fn brush_presets_changed(&mut self);
     /// Attach a loaded store: merge its presets into the library (a stored preset replaces the
     /// built-in of the same name; presets created before the store finished loading win), hide
-    /// deleted built-ins, then sync. Returns the load warnings.
+    /// deleted built-ins, then sync. Returns the load warnings of the brushes, patterns and actions;
+    /// the problems with libraries stay in [`Opened::library_problems`], which the caller shows apart.
     fn attach_preset_store(&mut self, opened: Opened) -> Vec<String>;
     /// Write pending brush preset, Actions and pattern changes to the attached store (no-op without one).
     fn sync_preset_store(&mut self);
     /// Load the stored tips of `b` (a preset's settings picked as the tool's brush, or exported) so
     /// it paints with its full bitmaps. Tips already loaded or embedded are left alone. Fails when
-    /// a tip can't be loaded: its file is missing or corrupt, or there is no preset store.
+    /// a tip can't be loaded: its file is missing or corrupt, or there is no preset store. A texture
+    /// remembered by the id of a library pattern ([`Pattern::placeholder`] with `pattern_id`) gets its
+    /// tile from the library; one the library does not hold yet is left for the next call.
     fn load_brush_tips(&self, b: &mut BrushSettings) -> Result<(), String>;
+    /// The libraries of the Libraries panel: the store's, or this session's own while it has no store.
+    fn libraries(&self) -> crate::Result<Libraries<'_>>;
 }
 
 /// The persistent brush preset store attached to a session (see the module docs).
@@ -758,6 +789,9 @@ pub struct PresetStore {
     groups: HashMap<String, Synced>,
     /// Group files that failed to load: left on disk untouched, so a sync never writes them.
     skipped: HashSet<String>,
+    /// The groups (by name) whose file the last [`Self::sync`] could not write and never will for the same presets: over
+    /// a limit, or a file that could not be read and is left alone.
+    refused: HashSet<String>,
     /// Tip hash → file size, for every tip file the store owns.
     tips: HashMap<String, u64>,
     index: Option<IndexFile>,
@@ -793,6 +827,8 @@ pub struct Opened {
     pub order: Vec<String>,
     /// Files that were skipped (corrupt, oversized, missing tips).
     pub warnings: Vec<String>,
+    /// The same for libraries, apart from the others: no brush, pattern or action depends on them.
+    pub library_problems: Vec<String>,
     /// Recorded actions (`actions.json`). Empty when the file is missing or unreadable.
     pub actions: ActionList,
     /// The stored action ids of a PhotoCraft file and the names loading gave them, for the
@@ -884,6 +920,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     let actions_skipped = loaded_actions.is_none();
     let (actions, action_ids) = loaded_actions.unwrap_or_default();
     let (patterns, pattern_files) = patterns::load(backend.as_ref(), &mut warnings);
+    let library_problems = libraries::check(backend.as_ref());
     let mut store = PresetStore {
         backend,
         synced_rev: None,
@@ -891,6 +928,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         retry_wanted: false,
         groups: HashMap::new(),
         skipped: HashSet::new(),
+        refused: HashSet::new(),
         tips: HashMap::new(),
         index: None,
         actions_rev: 0,
@@ -959,7 +997,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     let hidden_builtins = index.as_ref().map(|i| i.hidden_builtins.clone()).unwrap_or_default();
     let order = index.as_ref().map(|i| i.order.clone()).unwrap_or_default();
     store.index = index;
-    Opened { store, presets, hidden_builtins, order, warnings, actions, action_ids, patterns }
+    Opened { store, presets, hidden_builtins, order, warnings, library_problems, actions, action_ids, patterns }
 }
 
 /// `actions.json`: a missing file is an empty list. Anything else unreadable is a warning.
@@ -1098,6 +1136,12 @@ impl PresetStore {
         std::mem::take(&mut self.warnings)
     }
 
+    /// Whether the group's file can't be written with the presets it has now, also not by a later command: what was
+    /// added to it since it was last saved is lost at the next start. A disk error or a full store is not that.
+    pub fn refuses_group(&self, group: &str) -> bool {
+        self.refused.contains(group)
+    }
+
     /// Total bytes of the files the store owns.
     pub fn bytes(&self) -> u64 {
         self.groups.values().map(|g| g.bytes).sum::<u64>() + self.tips.values().sum::<u64>()
@@ -1161,6 +1205,7 @@ impl PresetStore {
         // so the last saved copy is never dropped; every other change is still saved.
         let files: Vec<String> = order.iter().map(|(group, _)| group_file_name(group)).collect();
         self.retry_wanted = false;
+        self.refused.clear();
         let mut want = IndexFile::for_library(presets, files.clone());
         // Check before changing any group files, so the last readable library stays intact.
         if let Err(error) = want.encode() {
@@ -1203,6 +1248,7 @@ impl PresetStore {
                         self.warnings.push(message);
                     }
                     unsaved.insert(group);
+                    self.refused.insert(group.clone());
                     continue;
                 }
                 let retained = self.retained_presets(file, idx, presets, &unwritten);
@@ -1220,6 +1266,9 @@ impl PresetStore {
                         let is_full = e.message.starts_with(STORE_FULL);
                         full |= is_full;
                         self.retry_wanted |= e.retry && !is_full;
+                        if !e.retry {
+                            self.refused.insert(group.clone());
+                        }
                         pending = true;
                         unsaved.insert(group);
                         let message = format!("Couldn't save brush presets `{}`: {}", if group.is_empty() { "(ungrouped)" } else { group }, e.message);
@@ -1290,7 +1339,17 @@ impl PresetStore {
             let r = if empty && self.index.is_none() { Ok(()) } else { want.encode().and_then(|b| self.backend.write(INDEX_FILE, &b)) };
             match r {
                 Ok(()) => self.index = Some(want),
-                Err(e) => self.warnings.push(format!("Couldn't save the brush preset index: {e}")),
+                Err(e) => {
+                    // The old index stays on disk, and a name it lacks sorts to the end at the next start: the
+                    // revision stays pending, so the next command writes the index again (a failed encode was
+                    // refused above, so this is a disk error, which a retry may get past).
+                    pending = true;
+                    self.retry_wanted = true;
+                    let message = format!("Couldn't save the brush preset index: {e}");
+                    if self.sync_warned.insert(message.clone()) {
+                        self.warnings.push(message);
+                    }
+                }
             }
         }
         if !pending {
@@ -1594,6 +1653,9 @@ impl PresetStoreExt for Session {
     fn preset_store_mut(&mut self) -> Option<&mut PresetStore> {
         self.slot_mut::<Option<PresetStore>>().ok()?.as_mut()
     }
+    fn libraries(&self) -> crate::Result<Libraries<'_>> {
+        libraries::of(self)
+    }
     fn brush_presets_changed(&mut self) {
         self.tools.presets_rev += 1;
     }
@@ -1603,7 +1665,8 @@ impl PresetStoreExt for Session {
         if let Err(error) = self.slot::<Option<PresetStore>>() {
             return vec![format!("the preset store was not attached: {error}")];
         }
-        let Opened { store, presets, hidden_builtins, order, mut warnings, actions: disk, action_ids, patterns } = opened;
+        // The library problems are the shell's to show, apart from these warnings (`Opened::library_problems`).
+        let Opened { store, presets, hidden_builtins, order, mut warnings, library_problems: _, actions: disk, action_ids, patterns } = opened;
         let builtins = crate::pattern_cmds::builtin();
         let mut by_id: HashMap<String, usize> = HashMap::new();
         for (i, q) in self.patterns.items.iter().enumerate() {
@@ -1642,9 +1705,13 @@ impl PresetStoreExt for Session {
                 .nth(self.tools.current_preset_occurrence)
                 .map(|p| p.brush.tip.source())
         });
-        // The presets set aside for the other tools and the ones the shell follows go through the merge the same way.
-        let mut noted_sources = crate::brush_preset_cmds::noted_sources(self);
+        // The presets set aside for the other tools and the ones the shell follows go through the merge the same way. The
+        // shell follows the presets whose names the store adds or hides too, so a selection it holds by name and occurrence
+        // stays on its preset.
         let hidden: HashSet<String> = hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
+        let changed: HashSet<String> = presets.iter().map(|p| p.name.to_ascii_lowercase()).chain(hidden.iter().cloned()).collect();
+        crate::brush_preset_cmds::follow_named(self, &changed);
+        let mut noted_sources = crate::brush_preset_cmds::noted_sources(self);
         let hide = |p: &BrushPreset| p.builtin && hidden.contains(&p.name.to_ascii_lowercase());
         if self.tools.presets.iter().any(hide) {
             std::sync::Arc::make_mut(&mut *self.tools.presets).retain(|p| !hide(p));
@@ -1772,6 +1839,8 @@ impl PresetStoreExt for Session {
                 relocate_action_indices(list, &disk_rows);
             }
         }
+        warnings.extend(type_styles::write_kept_in_memory(self));
+        warnings.extend(libraries::write_kept_in_memory(self));
         prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();
@@ -1827,6 +1896,27 @@ impl PresetStoreExt for Session {
         }
         if let Pattern::Stored(r) = &mut b.texture.pattern {
             load(r)?;
+        }
+        // A texture remembered by the id of its library pattern (see `remembered_settings`) is a placeholder
+        // until the tile is made from the library. While the saved patterns are not loaded yet, the placeholder
+        // stays, so the next call tries again. It also stays for a pattern whose file the library could not read
+        // at the start, and comes back with it at a start that can. With the pattern deleted meanwhile, the
+        // texture goes off: it would paint the placeholder, another pattern.
+        if b.texture.pattern.is_placeholder()
+            && let Some(id) = &b.texture.pattern_id
+        {
+            match self.patterns.items.iter().find(|p| p.id == *id) {
+                Some(p) => {
+                    if let Ok(p) = crate::pattern_cmds::full(self, p) {
+                        b.texture.pattern = Pattern::Tile(crate::pattern_cmds::brush_tile(&p));
+                    }
+                }
+                None if self.preset_store().is_some_and(|st| !st.patterns.unread(id)) => b.texture.enabled = false,
+                None => {}
+            }
+        } else if matches!(b.texture.pattern, Pattern::Procedural { .. }) {
+            // The brush's own generated pattern: an id next to it is one that an earlier build left behind.
+            b.texture.pattern_id = None;
         }
         Ok(())
     }

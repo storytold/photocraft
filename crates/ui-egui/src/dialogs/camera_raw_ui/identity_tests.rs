@@ -58,13 +58,17 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         bytes: Some(bytes),
         developed_with: Default::default(),
         demosaic: Default::default(),
+        camera_matching: false,
         decoded: None,
+        curve: None,
         crop: None,
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
+        notify_open: false,
+        consolidate_history: true,
     };
     let mut app = PhotocraftApp::new(session, crate::Services::default());
     app.sync_views();
@@ -124,12 +128,15 @@ fn completion_identity_applies_remaining_settings_after_tab_reordering() {
     let index = result["document"].as_u64().unwrap() as usize;
     app.session.move_document(index, 0).unwrap();
     assert_eq!(app.session.documents()[index].doc.id, control.doc.id, "another completion may move this tab before the RAW callback");
+    let before_doc = app.session.documents()[0].doc.clone();
     finish_redevelop(&mut app, &params, &raw, &result, &Default::default()).unwrap();
     control.assert_untouched(&app);
     let state = app.session.active().unwrap();
     assert_eq!(state.doc.id, replacement);
     assert!(!state.is_dirty(), "development finishes opening only the replacement");
-    assert!(state.history.past_len() > 0, "remaining RAW Develop settings were applied");
+    assert!(!Arc::ptr_eq(&state.doc, &before_doc), "remaining RAW Develop settings were applied");
+    assert!(app.session.journal.iter().any(|(id, _)| id == "filter.cameraRaw"), "remaining RAW Develop settings were applied");
+    assert_eq!(state.history.entries(), ["Open"], "opening collapses into one history state (#28613)");
     assert!(!app.view_docs.contains(&raw.document));
     assert!(app.view_docs.contains(&replacement));
 }
@@ -196,4 +203,15 @@ fn queue_identity_rejects_a_missing_document_without_replacing_the_pending_revie
     assert_eq!((&queued.name, &queued.path, &queued.bytes), (&pending.name, &pending.path, &pending.bytes));
     assert_eq!(app.session.active().unwrap().doc.id, control.doc.id);
     control.assert_untouched(&app);
+}
+
+/// The interactive open's develop step is part of opening, not the user's last filter (#27219).
+#[test]
+fn developing_while_opening_does_not_become_the_last_filter() {
+    let (mut app, raw, _) = identity_app();
+    let (params, result, replacement) = completed_redevelop(&mut app, &raw);
+    finish_redevelop(&mut app, &params, &raw, &result, &Default::default()).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.id, replacement);
+    assert!(app.session.journal.iter().any(|(id, _)| id == "filter.cameraRaw"), "the remaining settings were applied");
+    assert!(!app.session.is_enabled("filter.lastFilter"), "{:?}", app.session.journal);
 }

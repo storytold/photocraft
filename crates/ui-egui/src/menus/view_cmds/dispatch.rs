@@ -8,11 +8,16 @@ use super::arrange::{arrange, command as arrange_command, layout_checked};
 use super::dialogs::front;
 use super::options::{pixel_aspect_ratio, show_slot, snap_slot};
 use super::screen_mode_names;
-use super::{LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
+use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
+use crate::canvas::compare_split::COMMAND as COMPARE;
 
-/// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
-const PANEL_IDS: [&str; 27] = [
+/// The dialog preference of the Pattern Preview warning's "Don't show again" box.
+pub(crate) const PATTERN_PREVIEW_PREF: &str = "patternPreviewWarning";
+
+/// The ids `panel_docking::command` runs for Window › panels and Type › Panels.
+const PANEL_IDS: [&str; 31] = [
     "window.panel.layerComps",
+    "window.panel.libraries",
     "window.panel.layers",
     "window.panel.history",
     "window.panel.navigator",
@@ -39,6 +44,9 @@ const PANEL_IDS: [&str; 27] = [
     "window.panel.timeline",
     "type.panels.character",
     "type.panels.paragraph",
+    "type.panels.glyphs",
+    "type.panels.characterStyles",
+    "type.panels.paragraphStyles",
 ];
 
 /// The Window item and its shell command for the contextual task bar, which is a flag of the canvas tools, not a
@@ -51,6 +59,36 @@ fn is_context_task_bar(id: &str) -> bool {
 /// (#16795).
 fn is_options_bar(id: &str) -> bool {
     matches!(id, "window.panel.options" | "window.toggle.options")
+}
+
+/// Shows documents at the pixel aspect ratio `choice`, an entry of View › Pixel Aspect Ratio. In every view the
+/// top-left corner of the image's bounds on the screen stays where it is (#32407), also out of sight, turned or
+/// mirrored, so with Correction on another ratio and back shows the same place again. With Overscroll off the canvas
+/// still keeps the image within its scroll limits and centres one that fits.
+pub(crate) fn choose_pixel_aspect(app: &mut PhotocraftApp, choice: String) {
+    let options = &mut app.ui.view;
+    let before = options.display_aspect();
+    options.pixel_aspect = choice;
+    let after = options.display_aspect();
+    if after == before {
+        return;
+    }
+    let fronts = app.session.documents().iter().map(|st| app.ui.extra_views.front(st.doc.id));
+    let keys: Vec<_> = fronts.chain(app.ui.extra_views.iter().map(|(key, _)| *key)).collect();
+    for key in keys {
+        let Some(size) = crate::canvas::zoom_all_windows::document_size(app, key) else { continue };
+        let Some(view) = crate::canvas::document_windows::view_mut(app, key) else { continue };
+        // Only distances on the screen count here, so any canvas rectangle and display scale do.
+        let shown = |aspect| view.canvas_view(egui::Rect::ZERO, 1.0, view.flip_horizontal, aspect);
+        let corner = |shown: &craft::behavior::CanvasView| {
+            let corners = [(0.0, 0.0), (size.width, 0.0), (0.0, size.height), (size.width, size.height)];
+            corners.into_iter().map(|corner| shown.to_screen(corner.into())).reduce(|a, b| a.min(b)).unwrap_or_default()
+        };
+        let stretched = shown(after);
+        let moved = stretched.unmap_vec(corner(&stretched) - corner(&shown(before)));
+        view.center[0] += moved.x as f32;
+        view.center[1] += moved.y as f32;
+    }
 }
 
 /// Ids handled here (live menu items).
@@ -71,7 +109,7 @@ pub fn handles(id: &str) -> bool {
         return FontPreview::parse(k).is_some();
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return LANGUAGE.contains(&k) || k == "middleEasternAndSouthAsianComposer";
+        return LANGUAGE.contains(&k) || crate::type_tool::language_options::handles(k);
     }
     if let Some(k) = id.strip_prefix("window.arrange.") {
         return arrange_command(k).is_some();
@@ -88,6 +126,7 @@ pub fn handles(id: &str) -> bool {
                 | "view.pixelArtPreview"
                 | "view.rotateView"
                 | "view.actualSize"
+                | COMPARE
         )
 }
 
@@ -96,18 +135,26 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// View items the reference application greys with no document open: Rulers, Flip Horizontal, Pattern Preview, Extras
-/// and Pixel Aspect Ratio with its submenu (#19551). Show, Snap, Snap To and Guides keep their no-document state.
+/// and Pixel Aspect Ratio with its submenu (#19551), and Snap (#32394). Show, Snap To and Guides keep their no-document
+/// state.
 pub fn needs_document(id: &str) -> bool {
     matches!(
         id,
         "view.rulers"
+            | "view.snap"
             | "view.extras"
             | "view.flipHorizontal"
             | "view.patternPreview"
+            | COMPARE
             | "view.pixelAspectRatioCorrection"
             | "view.pixelAspectRatio.custom"
             | "view.pixelAspectRatio.reset"
     ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| super::is_factory_pixel_aspect(k) || k.starts_with("saved."))
+}
+
+/// `id` is Pixel Aspect Ratio Correction and the ratio in use has a factor of 1, so its row is greyed (#27926).
+pub fn nothing_to_correct(app: &PhotocraftApp, id: &str) -> bool {
+    id == "view.pixelAspectRatioCorrection" && pixel_aspect_ratio(&app.ui.view.pixel_aspect) == 1.0
 }
 
 /// The View › Show item `key` (the id after `view.show.`) has something to show (#18528). Without a
@@ -121,9 +168,9 @@ fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
     match key {
         "selectionEdges" => doc.selection.is_some() && !session(),
         "targetPath" => path_targeted(app, doc) && !session(),
-        "guides" | "canvasGuides" => !doc.guides.horizontal.is_empty() || !doc.guides.vertical.is_empty(),
-        // Documents have no artboard guides yet.
-        "artboardGuides" => false,
+        "guides" => GuideKinds::among(doc, &doc.guides).any(),
+        "canvasGuides" => GuideKinds::among(doc, &doc.guides).canvas,
+        "artboardGuides" => GuideKinds::among(doc, &doc.guides).artboard,
         "count" => doc.measurement.count_total() > 0,
         "notes" => !doc.notes.is_empty(),
         "mesh" => pin_warp(),
@@ -133,7 +180,7 @@ fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
         "none" => !show_all_off(app),
         "showExtrasOptions" => !session(),
         // The tile bounds outline the document among the Pattern Preview copies (#18315).
-        "patternPreviewTileBounds" => app.ui.view.pattern_preview,
+        "patternPreviewTileBounds" => super::pattern_preview_on(app),
         _ => true,
     }
 }
@@ -175,7 +222,7 @@ fn all_on(app: &PhotocraftApp) -> bool {
     let mut show = o.show;
     let per_doc = app.active_show();
     per_doc.apply_to_show(&mut show);
-    let tile_bounds_on = !o.pattern_preview || active_tile_bounds_shown(app);
+    let tile_bounds_on = !super::pattern_preview_on(app) || active_tile_bounds_shown(app);
     show == all_shown() && o.extras && per_doc.grid && per_doc.guides && !app.session.prefs().artboard_names_hidden && tile_bounds_on
 }
 
@@ -248,8 +295,9 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
+        COMPARE => crate::canvas::compare_split::on(app) || crate::canvas::compare_split::available(app),
         // The tile bounds outline the document among the Pattern Preview copies, so there is nothing to show without them.
-        TILE_BOUNDS => doc && app.ui.view.pattern_preview,
+        TILE_BOUNDS => doc && super::pattern_preview_on(app),
         // None has something to clear only while a Snap To target is checked (#19606).
         "view.snapTo.none" => {
             let s = app.ui.view.snap_to;
@@ -265,20 +313,24 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
             command.arrangement().enabled(crate::canvas::tabs::view_count(app), windows.docked.len(), floating)
         }),
         // Embedded placement reads the picker's bytes on every platform. Linked placement keeps
-        // the engine's native filesystem guard because its source must remain reachable.
-        "file.placeEmbedded" => doc && app.services.files.is_some(),
+        // the engine's native filesystem guard because its source must remain reachable. Neither
+        // places into Bitmap or Indexed Color (#30968); the engine's check covers Place Linked.
+        "file.placeEmbedded" => {
+            app.services.files.is_some() && app.session.active().is_some_and(|st| !matches!(st.doc.mode, ColorMode::Bitmap | ColorMode::Indexed))
+        }
         // Batch's dialog is built from an Actions-panel action. Keep it disabled until one
         // exists instead of opening a menu item that can only report "record an action".
         "file.automate.batch" => crate::actions::selected_action(app).is_some() && engine_enabled(),
         #[cfg(target_arch = "wasm32")]
         "file.export.dataSetsAsFiles" => false,
         i if i.starts_with("type.fontPreviewSize.") => app.ui.text_edit.is_none(),
+        i if i.starts_with("type.languageOptions.") => crate::type_tool::language_options::is_enabled(app, &i["type.languageOptions.".len()..]),
         i if wraps(i) => engine_enabled(),
         _ => true,
     })
 }
 
-/// Whether every View › Show flag is already off (including Grid and Guides in `extras`, and Artboard Names).
+/// Whether every View › Show flag is off, including Tile Bounds while Pattern Preview is active.
 fn show_all_off(app: &PhotocraftApp) -> bool {
     let mut show = app.ui.view.show;
     let show_off = [
@@ -298,7 +350,8 @@ fn show_all_off(app: &PhotocraftApp) -> bool {
     ]
     .iter()
     .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
-    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden
+    let tile_bounds_off = !super::pattern_preview_on(app) || !active_tile_bounds_shown(app);
+    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden && tile_bounds_off
 }
 
 /// A full screen mode with no document left (the last one closed) goes back to Standard Screen
@@ -315,11 +368,14 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(!app.session.prefs().artboard_names_hidden);
     }
     let o = &app.ui.view;
-    // A dormant Artboard Guides flag does not tick Guides in a document with guides: they are drawn by Canvas Guides
-    // alone, so with it off none shows (#18903).
+    // The flag of a kind the document lacks does not tick Guides while no guide shows (#18903).
     if id == "view.show.guides" {
-        let show = app.active_show();
-        return Some(show.canvas_guides || (show.artboard_guides && !super::document_has_guides(app)));
+        let (show, held) = (app.active_show(), super::held_guide_kinds(app));
+        return Some(match (held.canvas, held.artboard) {
+            (true, false) => show.canvas_guides,
+            (false, true) => show.artboard_guides,
+            _ => show.canvas_guides || show.artboard_guides,
+        });
     }
     if id == TILE_BOUNDS {
         return Some(active_tile_bounds_shown(app));
@@ -342,17 +398,13 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return SCREEN_MODES.contains(&k).then(|| screen_mode_names::name(o.screen_mode) == k);
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
-        return super::is_factory_pixel_aspect(k).then(|| o.pixel_aspect == k);
+        return super::is_factory_pixel_aspect(k).then(|| crate::workspace_ui::factory_par_in_use(app) == Some(k));
     }
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
         return FontPreview::parse(k).map(|size| app.session.prefs().type_.font_preview == size);
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return if k == "middleEasternAndSouthAsianComposer" {
-            Some(o.middle_eastern_composer)
-        } else {
-            LANGUAGE.contains(&k).then(|| o.language_features == k)
-        };
+        return if LANGUAGE.contains(&k) { Some(o.language_features == k) } else { crate::type_tool::language_options::checked(app, k) };
     }
     if let Some(k) = id.strip_prefix("window.arrange.")
         && let Some(on) = layout_checked(app, k)
@@ -373,33 +425,53 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     Some(match id {
         "view.extras" => o.extras,
-        "view.flipHorizontal" => o.flip_horizontal,
+        "view.flipHorizontal" => flip_checked(app),
         "view.pixelAspectRatioCorrection" => o.pixel_aspect_correction,
-        "view.patternPreview" => o.pattern_preview,
+        "view.patternPreview" => super::pattern_preview_on(app),
+        COMPARE => crate::canvas::compare_split::on(app),
         "view.pixelArtPreview" => o.pixel_art_preview,
         _ => return None,
     })
 }
 
 /// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
-/// Extras being off hides it. Guides and Pattern Preview Tile Bounds, which Show Extras Options
-/// does not list, keep their check: the reference keeps Tile Bounds' check with Extras off, and
-/// Guides is not measured.
+/// Extras being off hides it. Pattern Preview Tile Bounds keeps its check, as the reference does,
+/// and so does Selection Edges while a selection made with Extras off shows. Guides draws the dash
+/// while the document has a guide to hide (#31972); without one the reference is not measured, and
+/// it keeps its check.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
-    id.starts_with("view.show.") && !matches!(id, "view.show.guides" | TILE_BOUNDS) && !app.ui.view.extras && checked(app, id) == Some(true)
+    if app.ui.view.extras || !id.starts_with("view.show.") || checked(app, id) != Some(true) {
+        return false;
+    }
+    match id {
+        TILE_BOUNDS => false,
+        "view.show.selectionEdges" => !app.active_show().selection_over_extras,
+        "view.show.guides" => {
+            let held = super::held_guide_kinds(app);
+            held.canvas || held.artboard
+        }
+        _ => true,
+    }
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
 /// options bar and Properties show: the one being edited, else the active or a selected type layer.
+/// With several selected, anti-aliasing and orientation read the topmost type layer instead (#32316, #32349).
 /// Anti-aliasing and orientation stay check items (`Some(false)`) without a type layer: a native
 /// menu can't change an item's kind in place.
 fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let t = crate::type_tool::target_text(app);
+    if id == "type.warpText" {
+        let single = app.ui.text_edit.is_none() && app.session.active().is_some_and(|state| state.selected_layers().len() == 1);
+        return Some(single && t.and_then(|text| text.warp.as_ref()).is_some_and(|warp| warp.style != "warpNone"));
+    }
+    // Selected layers come in bottom-to-top order.
+    let topmost = || crate::type_tool::formatting_targets(app).pop().map(|(t, _)| t);
     if let Some(k) = id.strip_prefix("type.antiAlias.") {
-        return Some(t.is_some_and(|t| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
+        return Some(topmost().is_some_and(|t| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
     }
     if let Some(k) = id.strip_prefix("type.orientation.") {
-        return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
+        return Some(topmost().is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
     }
     // The reference shows Justification Alternates unchecked in every state measured, also with
     // `jalt` on (#18313).
@@ -438,6 +510,16 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
     }
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+}
+
+/// Whether the Type › OpenType item `id` shows the dash in place of its check (#32341): it is on in only some of the
+/// type layers a click would format, each read at its first character. An inline edit formats one layer, so it never
+/// dashes. The Japanese entries, Numerals and Stylistic Sets keep the mark `type_checked` gives: they are not measured.
+pub fn opentype_dashed(app: &PhotocraftApp, id: &str) -> bool {
+    let key = id.strip_prefix("type.openType.").filter(|k| !matches!(*k, "kana" | "romanItalics") && !k.starts_with("stylisticSets."));
+    let Some(tag) = key.and_then(opentype_tag) else { return false };
+    let mut on = crate::type_tool::formatting_targets(app).into_iter().map(|(t, _)| photocraft_engine::type_extra_cmds::feature_on_at(t, 0, tag));
+    on.next().is_some_and(|first| on.any(|other| other != first))
 }
 
 /// The OpenType tag a Type › OpenType toggle row (the part of its id after `type.openType.`) turns on.
@@ -518,14 +600,15 @@ fn defer_opentype() {
 
 /// Whether a Type › OpenType row is available for the text the command behind it formats (the characters selected
 /// while editing a range, else every run of the layer; every selected type layer otherwise: the scope of
-/// `formatting_params`), when all of those runs have a language: the face of any run must offer the row's feature for
-/// the script of its text and its language (#18314). A selection that mixes languages keeps a row that any of its
-/// runs has the feature for, as the command formats all of them. A face that offers no feature any row sets for those
-/// languages greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals ›
-/// Default stays available otherwise. `None` leaves the row to the engine: other ids, Kana and Roman Italics, no type
-/// layer, a run with no language (the engine's lock is not taken for it), a missing font, while the font scan still
-/// runs, or while a background job holds the font engine (the menu is built again once it is free, see
-/// [`opentype_deferral`]).
+/// `formatting_params`, except that with several layers selected only the one selected first is asked (see
+/// [`first_selected_type_layer`]), though the command formats all of them (#32342)): the face of any run must offer
+/// the row's feature for the script of its text and its language (#18314), or list it at all for a run with no
+/// language, as in an opened PSD (#32343). A selection that mixes languages keeps a row that any of its runs has the
+/// feature for, as the command formats all of them. A face that offers no feature any row sets for those runs greys
+/// every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals › Default stays
+/// available otherwise. `None` leaves the row to the engine: other ids, Kana and Roman Italics, no type layer, a
+/// missing font, text a fallback font draws, while the font scan still runs, or while a background job holds the font
+/// engine (the menu is built again once it is free, see [`opentype_deferral`]).
 fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
     let key = id.strip_prefix("type.openType.")?;
@@ -538,21 +621,14 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         Some(style) => NumeralsStyle::from_id(style).map(Some),
         None => opentype_tag(key).map(|_| None),
     }?;
-    let targets = crate::type_tool::formatting_targets(app);
-    // A run with no language keeps today's rows: the font-only result is not looked at, so the engine is not asked.
-    if targets.is_empty() || !targets.iter().all(|(layer, range)| photocraft_text::opentype_features::runs_have_language(layer, *range)) {
+    let targets = match first_selected_type_layer(app) {
+        Some(first) => vec![(first, None)],
+        None => crate::type_tool::formatting_targets(app),
+    };
+    if targets.is_empty() {
         return None;
     }
-    let engine = photocraft_text::try_shared()?;
-    // Never wait for the engine on the UI thread: a job that lays out type holds it for seconds.
-    let mut held = match engine.try_lock() {
-        Ok(held) => held,
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            defer_opentype();
-            return None;
-        }
-    };
+    let mut held = free_font_engine()?;
     let mut offered: Option<photocraft_text::opentype_features::AvailableFeatures> = None;
     for (layer, range) in targets {
         let found = held.fonts.opentype_features_over(layer, range)?;
@@ -572,18 +648,70 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(any_row && row)
 }
 
+/// The layer that was selected first, when it is a type layer. `None` while text is edited, and for a range (Shift-click
+/// or the keyboard), which has no click order: its anchor is another layer than the active one.
+fn first_selected_type_layer(app: &PhotocraftApp) -> Option<&photocraft_doc::TextLayer> {
+    if app.ui.text_edit.is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let active = st.active_layer?;
+    if st.layer_anchor.is_some_and(|anchor| anchor != active) || !st.selection().contains(&active) {
+        return None;
+    }
+    match &st.doc.layer(*st.selection().first()?)?.content {
+        photocraft_doc::LayerContent::Text(t) => Some(t),
+        _ => None,
+    }
+}
+
+/// A pixel layer selected beside the type layers greys every row of Type › OpenType, and with them the submenu, as in
+/// the reference application (#32344). The Background, a video layer and other kinds of layers beside a type layer were
+/// not measured and keep the rows, as does an open text edit, whose layer the rows format whatever is selected. Only
+/// the menu, its shortcuts and clicks on it follow this: the Character panel's buttons and requests that name their
+/// layers do not.
+pub(crate) fn opentype_greyed_by_pixel_layer(app: &PhotocraftApp, id: &str) -> bool {
+    id.starts_with("type.openType.")
+        && app.ui.text_edit.is_none()
+        && app.session.active().is_some_and(|st| {
+            let pixels = |layer: &photocraft_doc::Layer| {
+                matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.video.is_none() && !st.doc.is_background(layer.id)
+            };
+            st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).any(pixels)
+        })
+}
+
 /// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the
-/// menu reads (the selection start while editing a range, else the layer's first run) has the
-/// form's feature and that run's language is Japanese, as in the reference application. `None` for
-/// other ids.
+/// menu reads (the selection start while editing a range, else the first run of the layer selected first, or of the
+/// layer the Type controls show where [`first_selected_type_layer`] has none) has the
+/// form's feature and that run's language is Japanese, as in the reference application. `None` leaves
+/// the row to the engine: other ids, and a Japanese run while the font scan still runs or a background
+/// job holds the font engine (the menu is built again once it is free, see [`opentype_deferral`]).
 fn japanese_form_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let form = id.strip_prefix("type.openType.").and_then(photocraft_engine::type_extra_cmds::JapaneseForm::from_id)?;
-    let Some(t) = crate::type_tool::target_text(app) else { return Some(false) };
+    let Some(t) = first_selected_type_layer(app).or_else(|| crate::type_tool::target_text(app)) else { return Some(false) };
     let start = crate::type_tool::target(app).and_then(|(_, range)| range).map_or(0, |r| r[0]);
     let Some(st) = photocraft_engine::type_extra_cmds::style_at(t, start) else { return Some(false) };
-    Some(photocraft_engine::type_extra_cmds::japanese_form_available(&st, form, |st, tag| {
-        photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.style_has_feature(st, tag)
-    }))
+    let mut unknown = false;
+    let available = photocraft_engine::type_extra_cmds::japanese_form_available(&st, form, |st, tag| {
+        let has = free_font_engine().map(|mut held| held.fonts.style_has_feature(st, tag));
+        unknown = has.is_none();
+        has.unwrap_or(false)
+    });
+    (!unknown).then_some(available)
+}
+
+/// The shared font engine, never waited for on the UI thread: a job that lays out type holds it for seconds. `None`
+/// while the font scan still runs, or while another holds the engine, which marks the menu to be built again.
+fn free_font_engine() -> Option<std::sync::MutexGuard<'static, photocraft_text::TextEngine>> {
+    match photocraft_text::try_shared()?.try_lock() {
+        Ok(held) => Some(held),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            defer_opentype();
+            None
+        }
+    }
 }
 
 /// `ss01`..`ss20` for the digits of a Stylistic Sets item id (`1`..`20`, no leading zeros).
@@ -689,6 +817,12 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if id == "view.rotateView" {
         return rotate_command(app, p);
     }
+    if id == "view.flipHorizontal" {
+        return flip_command(app, p);
+    }
+    if id == COMPARE {
+        return crate::canvas::compare_split::command(app, p);
+    }
     // One store: the font picker reads the same preference.
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
         app.run("prefs.set", json!({"values": {"type.fontPreview": k}}))?;
@@ -709,8 +843,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     }
     if id == TILE_BOUNDS {
         let doc = app.session.active().and_then(|d| super::doc_instance(app, d.doc.id)).ok_or("no document open")?;
+        let pattern_preview = super::pattern_preview_on(app);
         let o = &mut app.ui.view;
-        if !o.pattern_preview {
+        if !pattern_preview {
             return Err("Pattern Preview Tile Bounds needs View › Pattern Preview on".into());
         }
         let on = flag_param(p, !o.tile_bounds_hidden.contains(&doc));
@@ -821,13 +956,12 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         if app.ui.shell.deleted_pars.iter().any(|deleted| deleted == k) {
             return Err(format!("no pixel aspect ratio \"{k}\""));
         }
-        o.pixel_aspect = k.to_string();
+        choose_pixel_aspect(app, k.to_string());
         return Ok(json!({"pixelAspectRatio": pixel_aspect_ratio(k)}));
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        if k == "middleEasternAndSouthAsianComposer" {
-            o.middle_eastern_composer = flag_param(p, o.middle_eastern_composer);
-            return Ok(json!(o.middle_eastern_composer));
+        if crate::type_tool::language_options::handles(k) {
+            return crate::type_tool::language_options::run(app, k, p);
         }
         o.language_features = k.to_string();
         return Ok(json!(k));
@@ -842,25 +976,45 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             o.extras = on;
             if was && !on {
                 app.ui.document_show.extras_turned_off();
+            } else if !on {
+                // Set off while off already: it hides an outline shown since, as it did when that turned Extras on.
+                app.ui.document_show.hide_selections_over_extras();
+            }
+            if !on {
+                app.ui.analysis.samplers_over_extras.clear();
             }
             Ok(json!(on))
         }
-        "view.flipHorizontal" => {
-            o.flip_horizontal = flag_param(p, o.flip_horizontal);
-            Ok(json!(o.flip_horizontal))
-        }
         "view.pixelAspectRatioCorrection" => {
-            o.pixel_aspect_correction = flag_param(p, o.pixel_aspect_correction);
-            Ok(json!(o.pixel_aspect_correction))
+            let was = o.pixel_aspect_correction;
+            let on = flag_param(p, was);
+            o.pixel_aspect_correction = on;
+            if on && !was {
+                crate::view_pixel_aspect_correction_note::turned_on(app);
+            }
+            Ok(json!(on))
         }
         "view.patternPreview" => {
+            let active = app.session.active().and_then(|st| Some((st.doc.id, app.session.tracked(st.doc.id)?.source())));
             let was = o.pattern_preview;
-            o.pattern_preview = flag_param(p, o.pattern_preview);
-            if o.pattern_preview && !was {
-                // Turning Pattern Preview on checks Pattern Preview Tile Bounds again, also where it was unchecked.
-                o.tile_bounds_hidden.clear();
+            let on = flag_param(p, was);
+            if on && !was && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
+                return Err("Pattern Preview is not available in a document with artboards".into());
             }
-            Ok(json!(o.pattern_preview))
+            o.pattern_preview = on;
+            if o.pattern_preview && !was {
+                // Turning Pattern Preview on checks the document's Pattern Preview Tile Bounds again.
+                o.tile_bounds_hidden.retain(|d| Some(*d) != active);
+                // A command can run before the first app frame, with no window to dismiss a modal.
+                if app.frame > 0 && !app.control_invoked && !app.automation_input && !app.programmatic_playback {
+                    let _ = crate::dialogs::alerts::warning_once(
+                        app,
+                        tl!("Transforming pixel layers in Pattern Preview can give unexpected results. For best results, use Smart Objects."),
+                        PATTERN_PREVIEW_PREF,
+                    );
+                }
+            }
+            Ok(json!(on))
         }
         "view.pixelArtPreview" => {
             o.pixel_art_preview = flag_param(p, o.pixel_art_preview);
@@ -878,6 +1032,19 @@ fn rotate_command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let v = app.ui.views.get_mut(i).ok_or("no document open")?;
     v.rotation = rotation;
     Ok(json!({"rotation": v.rotation}))
+}
+
+/// Whether the active view is mirrored: View › Flip Horizontal's check mark.
+pub(crate) fn flip_checked(app: &PhotocraftApp) -> bool {
+    app.session.active_index().and_then(|i| app.ui.views.get(i)).is_some_and(|v| v.flip_horizontal)
+}
+
+/// `view.flipHorizontal`: mirror the active view, or turn it back. The document's other views keep their own.
+fn flip_command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let i = app.session.active_index().ok_or("no document open")?;
+    let v = app.ui.views.get_mut(i).ok_or("no document open")?;
+    v.flip_horizontal = flag_param(p, v.flip_horizontal);
+    Ok(json!(v.flip_horizontal))
 }
 
 fn finite_number(p: &Value, key: &str) -> Result<Option<f32>, String> {
@@ -924,6 +1091,10 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
 }
 
 #[cfg(test)]
+#[path = "../warp_text_check_tests.rs"]
+mod warp_text_check_tests;
+
+#[cfg(test)]
 #[path = "../window_menu_preset_panels_tests.rs"]
 mod window_menu_preset_panels_tests;
 
@@ -938,3 +1109,10 @@ mod snap_to_none_tests;
 #[cfg(test)]
 #[path = "../view_show_enabled_states_tests.rs"]
 mod view_show_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "../type_orientation_check_tests.rs"]
+mod type_orientation_check_tests;
+#[cfg(test)]
+#[path = "../view_pattern_preview_note_tests.rs"]
+mod view_pattern_preview_note_tests;

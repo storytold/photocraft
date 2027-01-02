@@ -4,6 +4,8 @@ use photocraft_color::SampleType;
 
 #[path = "calculations_new_channel_view_tests.rs"]
 mod calculations_new_channel_view_tests;
+#[path = "new_spot_order_tests.rs"]
+mod new_spot_order_tests;
 
 fn session_depth(depth: u32) -> Session {
     let mut s = crate::session();
@@ -317,11 +319,11 @@ fn shortcut_slots_target_channels() {
     assert!(err.contains(if cfg!(target_os = "macos") { "no channel for ⌘7" } else { "no channel for Ctrl+7" }), "{err}");
     s.execute("channel.target.composite", json!({})).unwrap();
     assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Composite);
-    // Grayscale: ⌘3 is the first alpha channel.
+    // Grayscale: ⌘3 is Gray, ⌘4 the first alpha channel (#27556).
     let mut g = crate::session();
     g.execute("file.new", json!({"width": 4, "height": 4, "mode": "gray"})).unwrap();
     g.execute("channel.new", json!({})).unwrap();
-    g.execute("channel.target.slot3", json!({})).unwrap();
+    g.execute("channel.target.slot4", json!({})).unwrap();
     assert_eq!(g.active().unwrap().channel_view.target, ChannelTarget::Alpha(0));
 }
 
@@ -445,28 +447,40 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 Ok(())
             })
             .unwrap();
-            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))] {
+            // New Spot Channel is not available in 32-bit documents (#32128).
+            let spot = depth != 32;
+            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))].into_iter().skip(usize::from(!spot)) {
+                let selected = doc(&s).selection.clone().unwrap();
                 s.execute(command, params).unwrap();
                 let channel = &doc(&s).channels.last().unwrap().surface;
                 assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
+                assert_eq!(doc(&s).selection.is_some(), command == "channel.new", "a spot channel takes the place of the selection");
                 if depth == 8 && default == 0.0 {
-                    // Mutating the new channel must not change the selection it was made from.
+                    // #15980: a tile inside the canvas is shared with the selection, not converted through a plane the
+                    // size of the canvas, which took a second on a large document.
+                    let tile = |s: &Surface| s.tiles().find(|(c, _)| c.rect().contains(500, 252)).map(|(_, t)| t.clone()).unwrap();
+                    assert!(std::sync::Arc::ptr_eq(&tile(channel), &tile(&selected)), "{command}");
+                    // Mutating the new channel must not change the selection it was made from, which Undo brings back below.
                     let patch = Rect::new(500, 252, 501, 253);
                     s.edit("Edit channel", |doc, _| {
                         doc.channels[0].surface.fill_rect(patch, &[0.0]);
                         Ok(())
                     })
                     .unwrap();
-                    assert!(doc(&s).selection.as_ref().unwrap().pixel(500, 252)[0] > 0.0);
+                    let made_from = if command == "channel.new" { doc(&s).selection.as_ref().unwrap() } else { &selected };
+                    assert!(made_from.pixel(500, 252)[0] > 0.0, "{command}");
                     assert_eq!(doc(&s).channels[0].surface.pixel(500, 252), [0.0]);
                     assert!(s.undo());
                 }
                 assert!(s.undo());
                 assert!(doc(&s).channels.is_empty());
+                assert!(doc(&s).selection.as_ref() == Some(&selected), "the selection is as it was, depth {depth}, default {default}, {command}");
             }
-            s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
-            assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
-            assert!(s.undo());
+            if spot {
+                s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
+                assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
+                assert!(s.undo());
+            }
         }
     }
 }
@@ -795,7 +809,7 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     s.execute("image.mode.multichannel", json!({})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     let before_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
-    let replacement = if before_inks[0] < 0.5 { 1.0 } else { 0.0 };
+    let replacement = if before_inks[0] < 0.5 { 0.0 } else { 1.0 };
     s.tools.background = [replacement, replacement, replacement, 1.0];
 
     assert!(!s.is_enabled("edit.clear"), "the composite keeps the empty Background's Clear refusal");
@@ -806,8 +820,11 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     assert_eq!(after_inks, before_inks, "Clear retains every ink plane");
 
     s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    // One ink has its own colour pair (#28469).
+    s.tools.background = [replacement, replacement, replacement, 1.0];
     s.execute("edit.clear", json!({})).unwrap();
-    assert_eq!(chan(&s, 0, 2, 2), replacement, "Clear still changes an individually targeted ink");
+    // The channel stores ink: black clears to full ink (#28466).
+    assert_eq!(chan(&s, 0, 2, 2), 1.0 - replacement, "Clear still changes an individually targeted ink");
 }
 
 #[test]
@@ -932,6 +949,95 @@ fn merge_channels_waits_for_three_grayscale_documents() {
     assert!(s.is_enabled("channel.merge"));
     s.execute("channel.merge", json!({"mode": "lab"})).unwrap();
     assert_eq!(s.documents().len(), 2, "the three of one size merged; the other is left");
+}
+
+/// The selection's bounds as (x, y, width, height), `None` without one.
+fn selection_bounds(s: &Session) -> Option<(i32, i32, u32, u32)> {
+    doc(s).selection.as_ref().map(|m| m.content_bounds()).map(|b| (b.x0, b.y0, b.width(), b.height()))
+}
+
+/// #17050: a group has no pixels of its own. Loading its transparency changes neither the selection nor the history,
+/// and the result says nothing was loaded and why, however the group is named; it isn't an error, so an Action step
+/// plays on. A layer inside it and the group's layer mask load as before.
+#[test]
+fn a_groups_transparency_loads_no_selection() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 500})).unwrap();
+    let rect = s.execute("shape.create", json!({"kind": "rect", "rect": [300, 200, 200, 80], "fill": "#000000", "name": "Rect"})).unwrap()["layer"]
+        .as_u64()
+        .map(photocraft_doc::LayerId)
+        .unwrap();
+    s.execute("layer.select", json!({"layer": rect.0, "mode": "replace"})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"layer": group.0, "name": "Group"})).unwrap();
+    // A selection to keep: subtract and intersect would change it.
+    s.execute("select.rect", json!({"x": 20, "y": 30, "width": 40, "height": 50})).unwrap();
+    let (kept, steps) = (selection_bounds(&s), s.active().unwrap().history.past_len());
+    for (how, layer) in [("by id", Some(json!(group.0))), ("by name", Some(json!("Group"))), ("as the active layer", None)] {
+        for operation in ["replace", "add", "subtract", "intersect"] {
+            let mut p = json!({"channel": "transparency", "operation": operation});
+            if let Some(layer) = &layer {
+                p["layer"] = layer.clone();
+            }
+            let result = s.execute("select.loadSelection", p).unwrap_or_else(|e| panic!("{how}, {operation}: no error: {e}"));
+            assert_eq!(result["loaded"], json!(false), "{how}, {operation}: nothing was loaded: {result}");
+            assert!(result["reason"].as_str().is_some_and(|r| !r.is_empty()), "{how}, {operation}: the result says why: {result}");
+            assert_eq!(result["selected"], json!(kept.is_some()), "{how}, {operation}: the result reports the selection as it is");
+            assert_eq!(selection_bounds(&s), kept, "{how}, {operation}: the selection is left as it was");
+            assert_eq!(s.active().unwrap().history.past_len(), steps, "{how}, {operation}: no history step");
+        }
+    }
+    // Neighbours: the layer inside the group loads its pixels, and the group's own layer mask loads.
+    s.execute("select.loadSelection", json!({"channel": "transparency", "layer": rect.0})).unwrap();
+    assert_eq!(selection_bounds(&s), Some((300, 200, 200, 80)));
+    s.execute("select.rect", json!({"x": 100, "y": 50, "width": 60, "height": 40})).unwrap();
+    s.execute("layer.select", json!({"layer": group.0, "mode": "replace"})).unwrap();
+    s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    if selection_bounds(&s).is_some() {
+        s.execute("select.deselect", json!({})).unwrap();
+    }
+    s.execute("select.loadSelection", json!({"channel": "mask", "layer": group.0})).unwrap();
+    assert_eq!(selection_bounds(&s), Some((100, 50, 60, 40)), "the group's layer mask loads");
+    // From a document of another size too: a group has nothing to load, whatever the canvas. A layer there is refused.
+    s.execute("file.new", json!({"width": 80, "height": 60})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let result = s.execute("select.loadSelection", json!({"document": 0, "channel": "transparency", "layer": group.0})).unwrap();
+    assert_eq!(result["loaded"], json!(false), "another document's group: {result}");
+    assert_eq!((selection_bounds(&s), s.active().unwrap().history.past_len()), (None, steps), "another document's group changes nothing");
+    assert!(s.execute("select.loadSelection", json!({"document": 0, "channel": "transparency", "layer": rect.0})).is_err());
+}
+
+/// A floating selection drops before most commands, which moves the selection and adds a Move step. Loading a group's
+/// transparency changes nothing, so the piece floats on; loading a layer's still drops it first.
+#[test]
+fn a_groups_transparency_leaves_a_floating_selection_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.groupLayers", json!({"name": "Group"})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.edit("Paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.float", json!({"dx": 5})).unwrap();
+    let state = |s: &Session| {
+        let st = s.active().unwrap();
+        (selection_bounds(s), st.history.past_len(), crate::float_cmds::floating(st).map(|f| f.offset))
+    };
+    let before = state(&s);
+    assert_eq!(before.2, Some((5, 0)));
+    let result = s.execute("select.loadSelection", json!({"channel": "transparency", "layer": group.0})).unwrap();
+    assert_eq!(result["loaded"], json!(false), "{result}");
+    assert_eq!(state(&s), before, "the selection, the history and the floating piece are left as they were");
+
+    s.execute("select.loadSelection", json!({"channel": "transparency", "layer": "Paint"})).unwrap();
+    assert!(state(&s).2.is_none(), "a layer's transparency loads, so the piece drops first");
+    assert_eq!(selection_bounds(&s), Some((15, 10, 20, 20)), "it loads the pixels where the piece dropped");
 }
 
 #[test]

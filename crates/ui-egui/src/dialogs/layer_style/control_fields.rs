@@ -10,7 +10,9 @@ use craft::ui::contract::Entry;
 use craft::ui::dialog::DialogId;
 use serde_json::{Map, Value};
 
-use super::{BLENDING, blend_modes, blending_options_modes, contour, dialog_specs, gradient_field, point, style_params};
+use super::{
+    BLENDING, PATTERN_OVERLAY_AT_LOAD, RECALLED_PATTERN, blend_modes, blending_options_modes, contour, dialog_specs, gradient_field, point, style_params,
+};
 use crate::{PhotocraftApp, color_picker_ui};
 
 /// The prefix of a page's parameter field: `p:blendingOptions`, `p:fx1`.
@@ -86,6 +88,7 @@ fn set_effect(app: &mut PhotocraftApp, id: DialogId, page: &str, value: &Value) 
         match key.as_str() {
             "on" => turn = Some(flag(key, v)?),
             "fx" => return Err("`fx` is the effect the dialog loaded; it is read only".into()),
+            PATTERN_OVERLAY_AT_LOAD | RECALLED_PATTERN => return Err(format!("`{field}` has no value `{key}`")),
             "enabled" => return Err(format!("`{field}` sets the effect's check box as `on`, not `enabled`")),
             _ => {
                 let checked = check(&spec, &modes, &held, key, v).map_err(|refused| refused.unwrap_or_else(|| format!("`{field}` has no value `{key}`")))?;
@@ -106,6 +109,13 @@ fn set_effect(app: &mut PhotocraftApp, id: DialogId, page: &str, value: &Value) 
     for (key, v) in typed {
         d.set_param(fx, &key, v);
     }
+    // A pattern chosen here replaces the recalled one, even when a later request names the shown pattern again.
+    // Only the instance whose request names a pattern: a remembered pattern that a request left alone stays as typed.
+    if values.contains_key("pattern")
+        && let Some(effect) = d.style.effects.iter_mut().find(|effect| effect.id == fx)
+    {
+        super::drop_changed_recalled_pattern(&mut effect.params, false);
+    }
     Ok(())
 }
 
@@ -117,7 +127,7 @@ fn check(spec: &EffectSpec, modes: &[Entry<String>], held: &StyleParams, key: &s
         let offset = spec.fields.iter().any(|f| matches!(&f.kind, FieldKind::GradientAngle { offset } if offset == key));
         return match held.get(key) {
             // The transparency half of the page's gradient; [`gradient`] checks the pair.
-            _ if key == gradient_field::OPACITY_KEY && gradient => Ok(v.clone()),
+            _ if (key == gradient_field::OPACITY_KEY || key == gradient_field::MIDPOINTS_KEY) && gradient => Ok(v.clone()),
             Some(StyleValue::Point(_)) => point_value(key, v),
             _ if offset => point_value(key, v),
             Some(_) => Ok(v.clone()),
@@ -166,25 +176,47 @@ fn point_value(key: &str, v: &Value) -> Result<Value, Option<String>> {
     point(v).map(|_| v.clone()).ok_or_else(|| Some(format!("`{key}` takes a point [x, y]")))
 }
 
-/// `stops` and `opacityStops` are the two halves of one gradient: a request with one of them keeps the other half the
-/// instance holds, and the pair is refused unless every entry is a stop, with two colour stops or more and no
-/// transparency stops or two or more, each at a location from 0 to 1 and an opacity from 0 to 100 (the parser would
-/// clamp one outside).
+/// `stops`, `opacityStops` and `midpoints` are the parts of one gradient: a request with one of them keeps the other
+/// parts the instance holds, and the gradient is refused unless every entry is a stop, with two colour stops or more
+/// and no transparency stops or two or more, each at a location from 0 to 1 and an opacity from 0 to 100 (the parser
+/// would clamp one outside). `midpoints` takes one number from 0.05 to 0.95 per segment between the colour stops;
+/// without them in the request, the instance's own stay when the colour stops keep their count, and new stops of
+/// another count start every segment halfway, as the command does.
 fn gradient(held: &StyleParams, params: &mut Map<String, Value>) -> Result<(), String> {
     let (key, opacity_key) = (gradient_field::KEY, gradient_field::OPACITY_KEY);
-    let (stops, opacity) = (params.get(key).cloned(), params.get(opacity_key).cloned());
-    if stops.is_none() && opacity.is_none() {
+    let midpoints_key = gradient_field::MIDPOINTS_KEY;
+    let (stops, opacity, midpoints) = (params.get(key).cloned(), params.get(opacity_key).cloned(), params.get(midpoints_key).cloned());
+    if stops.is_none() && opacity.is_none() && midpoints.is_none() {
         return Ok(());
     }
-    let current = match held.get(key) {
-        Some(StyleValue::Gradient(g)) => Some(gradient_field::stops_to_json(g)),
+    let held_gradient = match held.get(key) {
+        Some(StyleValue::Gradient(g)) => Some(g),
         _ => None,
     };
+    let current = held_gradient.map(gradient_field::stops_to_json);
     let refused =
         || format!("`{key}` takes [[position, \"#rrggbb\"], …], two stops or more, and `{opacity_key}` [[position, opacity %], …], none or two or more");
     let stops = stops.or_else(|| current.as_ref().map(|(stops, _)| stops.clone())).ok_or_else(refused)?;
     let opacity = opacity.or_else(|| current.map(|(_, opacity)| opacity)).unwrap_or_else(|| Value::Array(Vec::new()));
-    let pair: Map<String, Value> = [(key.to_string(), stops.clone()), (opacity_key.to_string(), opacity.clone())].into_iter().collect();
+    let mut pair: Map<String, Value> = [(key.to_string(), stops.clone()), (opacity_key.to_string(), opacity.clone())].into_iter().collect();
+    let segments = stops.as_array().map_or(0, |list| list.len().saturating_sub(1));
+    match midpoints {
+        Some(midpoints) => {
+            let refused = || format!("`{midpoints_key}` takes {segments} numbers from 0.05 to 0.95, one per segment between the colour stops");
+            let in_range =
+                midpoints.as_array().is_some_and(|list| list.len() == segments && list.iter().all(|m| m.as_f64().is_some_and(|m| (0.05..=0.95).contains(&m))));
+            if !in_range {
+                return Err(refused());
+            }
+            pair.insert(midpoints_key.to_string(), midpoints);
+        }
+        // The instance's own midpoints stay while the colour stops keep their count.
+        None => {
+            if let Some(g) = held_gradient.filter(|g| Some(g.color.len()) == stops.as_array().map(Vec::len)) {
+                pair.insert(midpoints_key.to_string(), gradient_field::midpoints_to_json(g));
+            }
+        }
+    }
     let len = |v: &Value| v.as_array().map(Vec::len);
     let within = |n: Option<&Value>, max: f64| n.and_then(Value::as_f64).is_some_and(|n| (0.0..=max).contains(&n));
     let located = |list: &Value| list.as_array().is_some_and(|list| list.iter().all(|stop| within(stop.get(0), 1.0)));

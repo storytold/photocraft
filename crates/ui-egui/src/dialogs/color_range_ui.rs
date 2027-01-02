@@ -203,14 +203,21 @@ fn query_key(app: &PhotocraftApp, params: &Value) -> u64 {
     let foreground = app.session.tools.foreground;
     foreground.map(f32::to_bits).hash(&mut key);
     // This runs several times per frame, including mere pointer motion. Debug-formatting a
-    // ProofView serializes the whole ICC profile/LUT; proof() also clones the default profile.
-    // Borrow the state and use the profile's memoized content hash instead.
-    let proof = app.session.active().and_then(|st| app.session.color().proof_ref(st.doc.id));
+    // ProofView serializes the whole ICC profile/LUT. Borrow the state and use the profile's
+    // memoized content hash instead.
+    let doc = app.session.active().map(|st| st.doc.id);
+    let proof = doc.and_then(|id| app.session.color().proof_ref(id));
     proof.is_some().hash(&mut key);
     if let Some(proof) = proof {
         let setup = &proof.setup;
         (setup.profile.content_hash(), setup.intent, setup.bpc, setup.simulate_paper, setup.kind).hash(&mut key);
         (proof.enabled, proof.gamut_warning, proof.gamut_threshold.to_bits()).hash(&mut key);
+    } else if params.get("select").and_then(Value::as_str) == Some("outOfGamut")
+        && let Some(id) = doc
+    {
+        // Without a state the document is judged by the working CMYK, whose ICC file can be replaced or
+        // become readable under the same setting. The profile is shared, not copied.
+        app.session.color().proof(id).setup.profile.content_hash().hash(&mut key);
     }
     // Both fast paths judge colour in the space the session shows the document in (#14224): the
     // sampled-colour box runs through the document's profile, and so does the gamut mask, which for

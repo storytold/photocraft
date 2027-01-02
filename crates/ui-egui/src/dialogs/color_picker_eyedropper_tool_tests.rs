@@ -203,8 +203,17 @@ fn a_type_edit_keeps_the_type_tool() {
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     crate::tool_memory::select(&mut app, Tool::Type);
     let layer = app.run("type.create", json!({"text": "Hello", "color": "#000000", "size": 24, "x": 20, "y": 50})).unwrap()["layer"].as_u64().unwrap();
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false, mask_start_mode: None });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     assert!(app.ui.text_edit.is_some());
     let id = open(&mut app, "foreground");
     crate::canvas::testing::frame(&mut app);
@@ -299,6 +308,7 @@ fn a_letter_held_through_the_close_gives_back_the_tool_from_before_the_picker() 
         up: None,
         used: true,
         released: false,
+        commits_pencil_normal: false,
     });
     h.run_steps(2);
     assert_eq!(h.state().ui.tool, Tool::Move, "the held letter's tool while the picker is open");
@@ -343,6 +353,7 @@ fn a_letter_held_when_the_picker_opens_gives_back_the_selected_tool() {
             up: None,
             used: true,
             released: false,
+            commits_pencil_normal: false,
         });
         open(h.state_mut(), "foreground");
         h.run_steps(4);

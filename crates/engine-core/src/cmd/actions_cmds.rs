@@ -133,7 +133,12 @@ impl ActionsExt for Session {
 
 /// Resolve the recorded visibility target identically in engine and shell playback, and drop
 /// the `.atn` event or Custom descriptor remembered for Save Actions: the command, its journal
-/// entry (Last Filter), a smart filter and the step's dialog never see it.
+/// entry (Last Filter), a smart filter and the step's dialog never see it. A stored Smart Filter Blending Options
+/// step that names no layer and sets no `activeLayer` is played as one for the active layer, as steps stored before
+/// that param existed always were.
+///
+/// `p` may be newly supplied (Record Again, an inline Batch), so values are not read as older ones here: what reads a stored
+/// step does that ([`round_legacy_oil_paint_angle`]).
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
     if id == "actions.play" {
@@ -147,10 +152,48 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         }
     }
     forget_attached_indices(id, &mut p);
+    // Steps stored before Gray and Index took slot 3 still reach the alpha channel they were recorded for (#27556).
+    crate::channel_cmds::supply_slot_numbering(id, &mut p);
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
+    }
+    if id == "path.toSelection" {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
+        // Older saved steps could omit the feather. They meant 0, not the remembered one, also when a hand-written step
+        // asks to remember (#29272). A `remember` that isn't a boolean stays, for the command to refuse.
+        if let Some(object) = p.as_object_mut()
+            && !object.contains_key("feather")
+            && object.get("remember").is_none_or(Value::is_boolean)
+        {
+            object.insert("remember".into(), Value::Bool(false));
+        }
+    }
+    if id == crate::filters::COLOR_HALFTONE {
+        // A step that leaves values out plays with the defaults, not with the session's last run; make them explicit so
+        // Record Again runs the step as its playback will (#27341).
+        crate::filters::supply_halftone_defaults(&mut p);
+    }
+    if id == "layer.smartFilter.blendingOptions" {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
+        // Steps stored before `activeLayer` existed (an imported Photoshop action's Blending Options step among them)
+        // targeted the active layer, whatever else was selected, and still do (#30609).
+        if let Some(object) = p.as_object_mut()
+            && object.get("layer").is_none_or(Value::is_null)
+            && !object.contains_key("activeLayer")
+        {
+            object.insert("activeLayer".into(), json!(true));
+        }
+    }
+    if id == "layer.newFillLayer.gradient" {
+        crate::gradient_fill_cmds::played_new_layer(&mut p);
     }
     if id == "type.create" && (p.get("xPercent").is_some() || p.get("yPercent").is_some()) {
         if p.get("box").is_some() || p.get("x").is_some() || p.get("y").is_some() {
@@ -272,7 +315,7 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
         // A limit, not a bad parameter: an enclosing batch must fail the input instead of saving it.
         return Err(EngineError::BatchLimit(format!("invalid parameters for `actions.play`: action playback exceeded the {MAX_PLAYBACK_STEPS}-step limit")));
     }
-    let action = list.action(idx).cloned().ok_or_else(|| bad("actions.play", "no such action"))?;
+    let mut action = list.action(idx).cloned().ok_or_else(|| bad("actions.play", "no such action"))?;
     // The recording's index is into the user's list, which a Batch's called actions stand in for.
     let records_it = s.actions().called.is_none() && s.recording.target.is_some_and(|(_, i)| i == idx);
     let frame = crate::actions_record::PlaybackFrame::of(idx, &action);
@@ -283,7 +326,74 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
         return Err(bad("actions.play", "action nesting exceeds 16 levels"));
     }
     let from = from_step(p, action.steps.len())?;
+    // Batch and Image Processor also use this plan and can execute its steps directly.
+    for (id, params) in step_calls(&mut action.steps) {
+        round_legacy_oil_paint_angle(id, params);
+    }
     Ok((idx, action, from))
+}
+
+/// The parameter that marks a stored Browse step whose script file is read as saved data: the
+/// steps Browse reads from the file are rounded as [`round_legacy_oil_paint_angle`] does. Set by
+/// that function only, next to the step's `path`, which stays as it was.
+pub(crate) const LEGACY_ANGLES: &str = "legacyAngles";
+
+/// Native Oil Paint steps saved before the whole-degree contract can have fractional angles
+/// within the former half-turn range. Read them at the nearest whole degree, also those an inline
+/// Batch or Create Droplet step carries, and what a Browse step runs, from whichever of its inputs
+/// it takes: `path` (the file is read when the step plays, so the step is marked with
+/// [`LEGACY_ANGLES`]), `script` text or inline `steps`. Only for stored steps: a value supplied now
+/// stays subject to the command's whole-degree check.
+pub fn round_legacy_oil_paint_angle(id: &str, p: &mut Value) {
+    visit_calls_with_droplets(std::iter::once((id, p)), true, true, &mut |id, p, _| {
+        if id == "file.scripts.browse" {
+            round_stored_browse(p);
+        }
+        if id == crate::filters_ext::OIL_PAINT
+            && let Some(angle) = p.get_mut("angle")
+            && let Some(n) = angle.as_f64().filter(|n| (-180.0..=180.0).contains(n) && n.fract() != 0.0)
+        {
+            *angle = json!(n.round());
+        }
+    });
+}
+
+/// Read one stored Browse step at whole degrees, from the input Browse itself takes first: `path`,
+/// then `script`, then `steps`. Script text that does not parse stays as written, so Browse
+/// still reports its error.
+fn round_stored_browse(p: &mut Value) {
+    let Some(object) = p.as_object_mut() else { return };
+    if object.get("path").is_some_and(Value::is_string) {
+        object.insert(LEGACY_ANGLES.into(), Value::Bool(true));
+    } else if let Some(text) = object.get("script").and_then(Value::as_str) {
+        let Ok(mut steps) = crate::automate_cmds::parse_script(text) else { return };
+        let read = steps.clone();
+        for (id, params) in pair_calls(&mut steps) {
+            round_legacy_oil_paint_angle(id, params);
+        }
+        // Text that holds nothing to round stays as written.
+        if steps != read {
+            let rounded: Vec<Value> = steps.into_iter().map(|(id, params)| json!([id, params])).collect();
+            object.insert("script".into(), Value::String(Value::Array(rounded).to_string()));
+        }
+    } else if let Some(steps) = object.get_mut("steps").and_then(Value::as_array_mut) {
+        for step in steps {
+            let call = match step {
+                Value::Array(a) => {
+                    let Some(id) = a.first().and_then(Value::as_str).map(str::to_owned) else { continue };
+                    a.get_mut(1).map(|params| (id, params))
+                }
+                Value::Object(o) => {
+                    let Some(id) = o.get("command").or_else(|| o.get("id")).and_then(Value::as_str).map(str::to_owned) else { continue };
+                    o.get_mut("params").map(|params| (id, params))
+                }
+                _ => None,
+            };
+            if let Some((id, params)) = call {
+                round_legacy_oil_paint_angle(&id, params);
+            }
+        }
+    }
 }
 
 /// The (command, params) of each step of an action, as [`visit_calls`] takes them.
@@ -298,10 +408,17 @@ pub(crate) fn pair_calls(steps: &mut [(String, Value)]) -> impl Iterator<Item = 
 
 /// Visit calls in the current namespace, leaving embedded inline Batch scopes untouched.
 fn visit_calls<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, f: &mut impl FnMut(&str, &mut Value, bool)) {
-    visit_calls_with_droplets(steps, false, f);
+    visit_calls_with_droplets(steps, false, false, f);
 }
 
-fn visit_calls_with_droplets<'a>(steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>, inline_droplets: bool, f: &mut impl FnMut(&str, &mut Value, bool)) {
+/// [`visit_calls`], also into the inline steps of Create Droplet calls (`inline_droplets`) and of a Batch that brings its own
+/// actions (`inline_scoped`).
+fn visit_calls_with_droplets<'a>(
+    steps: impl IntoIterator<Item = (&'a str, &'a mut Value)>,
+    inline_droplets: bool,
+    inline_scoped: bool,
+    f: &mut impl FnMut(&str, &mut Value, bool),
+) {
     let mut pending: Vec<_> = steps.into_iter().map(|(id, params)| (id.to_owned(), params)).collect();
     pending.reverse();
     while let Some((id, params)) = pending.pop() {
@@ -309,7 +426,7 @@ fn visit_calls_with_droplets<'a>(steps: impl IntoIterator<Item = (&'a str, &'a m
         if id == "file.automate.batch" || (inline_droplets && id == "file.automate.createDroplet") {
             let inline = if params.get("steps").is_some() { Some("steps") } else { params.get("action").is_some_and(Value::is_array).then_some("action") };
             if let Some(key) = inline {
-                if scoped {
+                if scoped && !inline_scoped {
                     continue;
                 }
                 // A present invalid `steps` still wins over `action`, just as at runtime.
@@ -342,7 +459,7 @@ fn visit_calls_with_droplets<'a>(steps: impl IntoIterator<Item = (&'a str, &'a m
 /// inserted at `at`, including inline Batch and Create Droplet calls in the caller's list. It is the `shift` hook of
 /// [`ActionList::duplicate_action`] and [`ActionList::duplicate_set`].
 pub(crate) fn shift_action_calls(step: &mut ActionStep, at: usize, count: usize) {
-    visit_calls_with_droplets(step_calls(std::slice::from_mut(step)), true, &mut |id, params, _| {
+    visit_calls_with_droplets(step_calls(std::slice::from_mut(step)), true, false, &mut |id, params, _| {
         if !matches!(id, "actions.play" | "file.automate.batch" | "file.automate.createDroplet") {
             return;
         }
@@ -741,6 +858,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         s.actions_mut().list.push(Action { set, ..Action::new(name, Vec::new()) }).map_err(|e| list_error("actions.record", e))?
     };
     s.recording.target = Some((s.journal.len(), idx));
+    s.recording.began = s.journal.len();
     s.recording.script_files.clear();
     crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
@@ -749,10 +867,13 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"action": name, "index": idx}))
 }
 
-/// Whether a journal entry is recorded as an action step: a replayable command, except Check
-/// Spelling's corrections and lookups, and a script file run through Browse… (#13849).
+/// Whether a journal entry is recorded as an action step: a replayable command, except Edit › Purge
+/// (#29705) and Check Spelling's corrections and lookups, and a script file run through Browse…
+/// (#13849). The journal keeps purges for its other readers, such as the History Log, and they stay
+/// [`replayable`], so a purge step an action already has still plays.
 fn recorded(id: &str, p: &Value) -> bool {
-    (replayable(id) && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p))) || browse_file_step(id, p).is_some()
+    (replayable(id) && !id.starts_with("edit.purge.") && (id != "edit.checkSpelling" || crate::type_spell_cmds::records(p)))
+        || browse_file_step(id, p).is_some()
 }
 
 /// The script file a recorded File › Scripts › Browse… step runs (#13849): one step stands for
@@ -806,10 +927,13 @@ fn fold_recorded_nudges(steps: impl IntoIterator<Item = (String, Value)>) -> Vec
     let mut last_run: Option<String> = None;
     for (id, mut params) in steps {
         let wrap_of = |p: &Value| p.get("wrap").and_then(Value::as_bool).unwrap_or(false);
+        // `nest: false` moves as no `nest` does but keeps a smart object's pixels, so a step stays one or the other.
+        let keeps_pixels = |p: &Value| p.get("nest").is_some();
         let run = (id == "layer.translate")
             .then(|| params.as_object())
             .flatten()
-            .filter(|p| p.keys().all(|key| matches!(key.as_str(), "dx" | "dy" | "coalesce" | "wrap")) && p.get("wrap").is_none_or(|v| v.is_boolean()))
+            .filter(|p| p.keys().all(|key| matches!(key.as_str(), "dx" | "dy" | "coalesce" | "wrap" | "nest")) && p.get("wrap").is_none_or(|v| v.is_boolean()))
+            .filter(|p| p.get("nest").is_none_or(|v| v.as_bool() == Some(false)))
             .and_then(|p| p.get("coalesce").and_then(Value::as_str).filter(|run| run.starts_with("nudge:")))
             .map(str::to_string);
         if let Some(run) = &run {
@@ -824,6 +948,7 @@ fn fold_recorded_nudges(steps: impl IntoIterator<Item = (String, Value)>) -> Vec
                     && let Some((last_id, previous)) = out.last_mut()
                     && last_id == &id
                     && wrap_of(previous) == wrap_of(&params)
+                    && keeps_pixels(previous) == keeps_pixels(&params)
                 {
                     let sum_x = previous.get("dx").and_then(Value::as_f64).unwrap_or(0.0) + dx;
                     let sum_y = previous.get("dy").and_then(Value::as_f64).unwrap_or(0.0) + dy;
@@ -867,13 +992,15 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
 /// is already on top (#8453). The CLI's `run` and `batch` scripts skip these too (#8802).
 pub fn noop_step(s: &Session, id: &str, params: &Value) -> bool {
     let Some(d) = s.active() else { return false };
-    let dir = match id {
+    let delta = match id {
         "select.deselect" => return d.doc.selection.is_none(),
-        "layer.arrange.bringForward" | "layer.arrange.bringToFront" => 1,
-        "layer.arrange.sendBackward" | "layer.arrange.sendToBack" => -1,
+        "layer.arrange.bringForward" => 1,
+        "layer.arrange.bringToFront" => i32::MAX,
+        "layer.arrange.sendBackward" => -1,
+        "layer.arrange.sendToBack" => i32::MIN,
         _ => return false,
     };
-    crate::commands::layer_param(s, params).is_ok_and(|layer| super::ops::arrange_at_end(&d.doc, layer, dir))
+    super::ops::arrange_moves_nothing(s, params, delta)
 }
 
 pub const SAVE_CONTENTS: &str = "layer.smartObjects.saveContents";
@@ -1074,6 +1201,11 @@ pub fn batch_stop(value: &Value) -> Option<String> {
 /// Promote it to the caller's failed step so no later parent steps run after a child fails.
 /// Batch text summarizes counts and the first failure; its full result retains every file outcome.
 pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
+    // A native RAW request has not processed any files. Action players do not own its UI
+    // continuation, so stop instead of accepting the handshake as a completed step.
+    if id == "file.scripts.imageProcessor" && value.get("pending") == Some(&Value::Bool(true)) && value.get("rawSettingsRequired").is_some() {
+        return Some("Image Processor requires explicit RAW settings during action playback".into());
+    }
     if id == "file.scripts.browse" && value.get("ok") == Some(&Value::Bool(false)) {
         let error = value
             .get("results")
@@ -1244,7 +1376,7 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
                 params[EMBEDDED_INDEX] = json!([repaired, authored]);
             });
             let mut changed = false;
-            visit_calls_with_droplets(step_calls(std::slice::from_mut(&mut edited)), true, &mut |id, params, _| {
+            visit_calls_with_droplets(step_calls(std::slice::from_mut(&mut edited)), true, false, &mut |id, params, _| {
                 let keys: &[&str] = match id {
                     "actions.play" | "file.automate.batch" | "file.automate.createDroplet" => &["action"],
                     "actions.conditional" => &["then", "else"],

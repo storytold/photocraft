@@ -239,7 +239,7 @@ fn shear_action_moves_real_pixels_and_undoes_at_each_depth() {
             .unwrap();
             let before = s.active().unwrap().doc.clone();
             let pixels = photocraft_compose::flatten(&before);
-            let bytes = atn::write(&one_action(vec![item("Shr ", "Shear", Some(shear_descriptor(&[[8.0, 1.0], [8.0, 128.0]], edge)))])).unwrap();
+            let bytes = atn::write(&one_action(vec![item("Shr ", "Shear", Some(shear_descriptor(&[[32.0, 1.0], [32.0, 128.0]], edge)))])).unwrap();
             let loaded = s.execute("actions.load", json!({"data":b64(&bytes)})).unwrap();
             assert_eq!(loaded["unsupported"], json!([]));
             let played = s.execute("actions.play", json!({"action":loaded["actions"][0]})).unwrap();

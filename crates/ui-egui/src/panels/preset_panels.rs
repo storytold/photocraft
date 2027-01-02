@@ -36,11 +36,31 @@ pub struct PresetUi {
     pub clone_cursor: Option<(photocraft_doc::DocId, [f64; 2])>,
     /// Selected preset per panel (by name / pattern id).
     pub selected: BTreeMap<String, String>,
+    /// The selected row at its observed revision. Ordinal identity is never restored from disk.
+    #[serde(skip)]
+    pub(crate) tool_selection: Option<tool_presets::ToolSelection>,
+    /// The tool preset list as last seen, and how often it changed.
+    #[serde(skip)]
+    pub(crate) tool_rows: tool_presets::ToolRows,
+    /// The tool presets as the Tool Presets panel last drew them.
+    #[serde(skip)]
+    pub(crate) tool_rows_drawn: Option<tool_presets::ToolRows>,
+    /// The row the Tool Presets panel's right-click menu opened on, and [`tool_presets::rows_changes`] at that time.
+    #[serde(skip)]
+    pub(crate) tool_row_menu: Option<(String, u64)>,
     /// The live Gradients panel selection can contain items and folders.
     #[serde(skip)]
     pub(crate) gradient_selection: Option<craft::behavior::Selection<super::preset_browser::PresetKey>>,
     /// Custom Shape tool: the shape it draws.
     pub custom_shape: String,
+    /// The outline of the shape `custom_shape` named when it was chosen. A key with a position that holds another
+    /// shape of the same name later (an action or a script deleted or defined shapes) is not taken for the chosen one
+    /// ([`super::preset_browser::shape_at_as`]). Not saved: a restored session keeps the key alone.
+    #[serde(skip)]
+    pub(crate) custom_shape_path: Option<photocraft_doc::vector::Path>,
+    /// The outline of the shape the Shapes panel's selection named when it was selected, as `custom_shape_path`.
+    #[serde(skip)]
+    pub(crate) selected_shape_path: Option<photocraft_doc::vector::Path>,
     /// Custom Shape tool: the layer its last drag placed, in that document; with that tool active the
     /// canvas box and its eight handles go on that layer alone (#13472). Never restored into another session.
     #[serde(skip)]

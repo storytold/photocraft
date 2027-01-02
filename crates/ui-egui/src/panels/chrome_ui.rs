@@ -7,7 +7,7 @@ use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::runtime::env::Env;
 use craft::ui::shell::{RecentSort, RecentView};
 use craft::ui::text::InvalidZoom;
-use photocraft_doc::{Document, LayerContent};
+use photocraft_doc::{ColorMode, DocId, Document, LayerContent};
 use serde::{Deserialize, Serialize};
 
 use crate::PhotocraftApp;
@@ -17,8 +17,16 @@ use crate::render_path::CpuReason;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ChromeState {
-    /// What the status bar shows next to the zoom field: one of the keys [`status_item`] reads.
+    /// The status bar item picked last, in any document: one of the keys [`status_item`] reads. A new document starts
+    /// with it, and it is what is saved (#27867).
     pub status_info: String,
+    /// Each open document's own status bar item, by document (#27867): session only, a closed document's is dropped.
+    #[serde(skip)]
+    status_items: std::collections::HashMap<DocId, String>,
+    /// The admission serial (`Session::document_serial`) each item belongs to: a document reopened with a closed one's ID
+    /// is another document and starts with the item picked last.
+    #[serde(skip)]
+    status_serials: std::collections::HashMap<DocId, u64>,
     /// Home screen shown over the open documents (Options bar › Home); holds the document count
     /// when it was opened, so opening or creating a document leaves it.
     pub home: Option<usize>,
@@ -80,6 +88,8 @@ impl Default for ChromeState {
     fn default() -> Self {
         Self {
             status_info: "dimensions".into(),
+            status_items: std::collections::HashMap::new(),
+            status_serials: std::collections::HashMap::new(),
             home: None,
             empty_home_dismissed: false,
             empty_auto_home_visible: false,
@@ -108,15 +118,45 @@ pub(crate) fn status_item_of(key: &str) -> Option<StatusItem> {
     STATUS_KEYS.iter().find(|(saved, _)| *saved == key).map(|(_, item)| *item)
 }
 
-/// The status bar item the chrome state remembers; an unknown key shows the dimensions.
-pub(crate) fn status_item(chrome: &ChromeState) -> StatusItem {
-    status_item_of(&chrome.status_info).unwrap_or(StatusItem::DocumentDimensions)
+/// The key of the status bar item `doc` shows: its own, or for no document (or one not seen yet) the item picked last.
+pub(crate) fn status_key(chrome: &ChromeState, doc: Option<DocId>) -> &str {
+    doc.and_then(|doc| chrome.status_items.get(&doc)).unwrap_or(&chrome.status_info)
 }
 
-/// Remembers the status bar item the user picked.
-pub(crate) fn set_status_item(chrome: &mut ChromeState, item: StatusItem) {
+/// The status bar item `doc` shows, as in the reference application each document keeps its own (#27867); an unknown
+/// key shows the dimensions.
+pub(crate) fn status_item(chrome: &ChromeState, doc: Option<DocId>) -> StatusItem {
+    status_item_of(status_key(chrome, doc)).unwrap_or(StatusItem::DocumentDimensions)
+}
+
+/// Remembers the status bar item the user picked in `doc`'s status bar: that document's item, and the item picked last,
+/// which a new document starts with. With no document only the latter.
+pub(crate) fn set_status_item(chrome: &mut ChromeState, doc: Option<DocId>, item: StatusItem) {
     if let Some((key, _)) = STATUS_KEYS.iter().find(|(_, shown)| *shown == item) {
         chrome.status_info = (*key).to_owned();
+        if let Some(doc) = doc {
+            chrome.status_items.insert(doc, (*key).to_owned());
+        }
+    }
+}
+
+/// Gives each of the `open` documents, with their admission serials, not seen yet the item picked last, so a later pick
+/// in another document leaves it alone, and drops the items of closed documents, also of one whose ID a reopened
+/// document took before this ran. [`PhotocraftApp::sync_views`] calls it.
+pub(crate) fn follow_status_items(chrome: &mut ChromeState, open: &[(DocId, Option<u64>)]) {
+    let serials = &mut chrome.status_serials;
+    let same = |doc: &DocId, serials: &std::collections::HashMap<DocId, u64>| {
+        open.iter().any(|(id, serial)| id == doc && serials.get(doc).is_none_or(|held| Some(*held) == *serial))
+    };
+    chrome.status_items.retain(|doc, _| same(doc, serials));
+    serials.retain(|doc, _| open.iter().any(|(id, _)| id == doc));
+    for (doc, serial) in open {
+        if !chrome.status_items.contains_key(doc) {
+            chrome.status_items.insert(*doc, chrome.status_info.clone());
+        }
+        if let Some(serial) = serial {
+            serials.insert(*doc, *serial);
+        }
     }
 }
 
@@ -134,14 +174,27 @@ pub(crate) fn status_values_of(app: &PhotocraftApp, doc: usize) -> StatusValues 
         let doc: &Document = &st.doc;
         let mut values = StatusValues::default();
         values.document_sizes = Some(document_sizes(doc));
-        values.document_profile = Some(format!("{} ({}bpc)", profile_name(doc), doc.depth.bits()));
+        // A Bitmap document has one bit per pixel although it is edited as 8-bit, so without a profile no depth is shown.
+        let name = profile_name(doc);
+        values.document_profile =
+            Some(if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Bitmap { name } else { format!("{name} ({}bpc)", doc.depth.bits()) });
         values.document_dimensions = Some(PixelSize::new(doc.size.width, doc.size.height));
         values.document_resolution = Some(f64::from(doc.resolution_dpi));
         values.layer_count = Some(doc.layer_count());
         values
     });
     values.current_tool = Some(super::tool_commands::command_of(app.ui.tool).into());
+    // Outside the cache: the decimal mark is not part of its key.
+    values.measurement_scale = Some(measurement_scale(app, &st.doc));
     values
+}
+
+/// The status bar's Measurement Scale text; a scale other than the default reads `Custom (...)`.
+fn measurement_scale(app: &PhotocraftApp, doc: &Document) -> String {
+    let scale = &doc.measurement.scale;
+    let decimal = Env::of_root(app.ctx()).format().separators().0;
+    let text = crate::tools::analysis::dialogs::scale_text(scale.pixel_length, scale.logical_length, &scale.units, decimal);
+    if scale.is_default() { text } else { format!("{} ({text})", tl!("Custom")) }
 }
 
 /// Opens the Invalid zoom alert for a zoom entry the field cut to its range. The status bar, the options bar and the
@@ -168,22 +221,42 @@ pub fn fmt_bytes(b: u64) -> String {
 pub fn document_sizes(doc: &Document) -> (u64, u64) {
     let bpc = (doc.depth.bits() / 8).max(1) as u64;
     let channels = doc.mode.color_channels().max(1) as u64;
-    let flat = doc.size.width as u64 * doc.size.height as u64 * channels * bpc;
+    let (width, height) = (doc.size.width as u64, doc.size.height as u64);
+    // Indexed and Bitmap are stored expanded for editing; flattened, they are one index byte or one bit per pixel.
+    // Bitmap widths that are not a multiple of 8 were not measured, so they keep the general formula.
+    let flat = match doc.mode {
+        ColorMode::Bitmap if width.is_multiple_of(8) => (width / 8) * height,
+        ColorMode::Indexed => width * height,
+        _ => width * height * channels * bpc,
+    };
+    let background = doc.background().map(|l| l.id);
     let mut layered = 0u64;
     for (_, _, l) in doc.walk() {
-        if let LayerContent::Raster(s) = &l.content {
+        if Some(l.id) == background {
+            continue;
+        }
+        let surface = match &l.content {
+            LayerContent::Raster(s) => Some(s),
+            LayerContent::Smart(s) => s.cache.as_ref(),
+            _ => None,
+        };
+        if let Some(s) = surface {
             // Layers carry transparency on top of the colour channels; clip to the canvas.
             let r = s.tile_bounds().intersect(&doc.bounds());
             layered += r.width() as u64 * r.height() as u64 * (channels + 1) * bpc;
         }
     }
-    (flat, layered.max(flat))
+    (flat, layered)
 }
 
 /// The document's colour profile as the status bar names it.
 pub(crate) fn profile_name(doc: &Document) -> String {
     let mode = crate::canvas::mode_label(doc);
     let Some(bytes) = doc.icc_profile.as_ref() else {
+        // Lab values need no profile, so a Lab document without one is not called untagged.
+        if doc.mode == photocraft_doc::ColorMode::Lab {
+            return tl!("Lab Color").to_string();
+        }
         return crate::i18n::fmt(tl!("Untagged {mode}"), &[("mode", tl!(mode))]);
     };
     let Ok(profile) = photocraft_engine::color_cmds::profile_from_bytes(bytes) else {
@@ -354,10 +427,10 @@ mod tests {
     }
 
     #[test]
-    fn document_sizes_match_photoshop_rounding() {
-        // 2400 x 1500 x 3 bytes = 10.3M flattened, as Photoshop shows.
+    fn document_sizes_use_compact_units() {
+        // 2400 x 1500 x 3 bytes = 10.3M flattened; a lone Background adds nothing to the layered size.
         let (flat, layered) = document_sizes(&doc());
-        assert_eq!((fmt_bytes(flat), fmt_bytes(layered)), ("10.3M".to_owned(), "13.7M".to_owned()));
+        assert_eq!((fmt_bytes(flat), fmt_bytes(layered)), ("10.3M".to_owned(), "0.0K".to_owned()));
         assert_eq!(fmt_bytes(512 * 1024), "512.0K");
     }
 
@@ -404,13 +477,13 @@ mod tests {
     #[test]
     fn the_status_item_is_saved_by_its_key() {
         let mut chrome = ChromeState::default();
-        assert_eq!(status_item(&chrome), StatusItem::DocumentDimensions);
+        assert_eq!(status_item(&chrome, None), StatusItem::DocumentDimensions);
         for item in StatusItem::ALL {
-            set_status_item(&mut chrome, item);
-            assert_eq!(status_item(&chrome), item);
+            set_status_item(&mut chrome, None, item);
+            assert_eq!(status_item(&chrome, None), item);
         }
         chrome.status_info = "not a key".into();
-        assert_eq!(status_item(&chrome), StatusItem::DocumentDimensions);
+        assert_eq!(status_item(&chrome, None), StatusItem::DocumentDimensions);
     }
 
     #[test]
@@ -432,9 +505,17 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "status_bar_measurement_scale_tests.rs"]
+mod status_bar_measurement_scale_tests;
+
+#[cfg(test)]
 #[path = "../home_auto_show_pref_tests.rs"]
 mod home_auto_show_pref_tests;
 
 #[cfg(test)]
 #[path = "../home_latch_between_frames_tests.rs"]
 mod home_latch_between_frames_tests;
+
+#[cfg(test)]
+#[path = "status_bar_document_sizes_values_tests.rs"]
+mod status_bar_document_sizes_values_tests;

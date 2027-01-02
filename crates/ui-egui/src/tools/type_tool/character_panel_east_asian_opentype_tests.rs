@@ -1,7 +1,7 @@
 //! The Character panel's East Asian OpenType buttons (#21404): Proportional Metrics, Kana and Roman Italics follow the
 //! eight OpenType buttons in the Type › OpenType menu's order and are enabled and pressed as their menu rows are: Kana
 //! and Roman Italics need Japanese text in a font that has the feature (`hkna` / `ital`), Proportional Metrics is
-//! greyed and pressed. A click writes the feature through the row's command.
+//! greyed and pressed. A pixel layer selected beside the type layer greys only the menu's rows (#32344). A click writes the feature through the row's command.
 
 use egui::accesskit::Toggled;
 use egui::{Rect, vec2};
@@ -98,6 +98,47 @@ fn the_three_buttons_follow_the_eight_in_the_menu_order() {
     assert_eq!(pressed(&h, PROPORTIONAL), Some(Toggled::True), "and pressed, as its menu row is checked");
 }
 
+/// #32338: the eight buttons before them read and switch their features as the menu rows do. Contextual Alternates is on
+/// without an entry, as the text is drawn, and where the runs differ a button follows the first, as its row does.
+#[test]
+fn the_eight_buttons_show_and_switch_their_features() {
+    let (app, id) = one_layer("Inter", "en-US");
+    let mut h = harness(app);
+    for (tag, command, label) in super::OPENTYPE_BUTTONS {
+        let starts_on = matches!(tag, "liga" | "calt");
+        for on in [starts_on, !starts_on, starts_on] {
+            assert_eq!(feature_on(h.state(), id, 0, tag), on, "{label}");
+            assert_eq!(pressed(&h, label), Some(Toggled::from(on)), "{label} shows its feature");
+            h.get_by_label(label).click();
+            h.run();
+        }
+        h.state_mut().run(command, json!({"on": true})).unwrap();
+        h.state_mut().run(command, json!({"range": [4, 8], "on": false})).unwrap();
+        h.run();
+        assert_eq!(crate::view_cmds::checked(h.state(), command), Some(true), "{label}: the row follows the first run");
+        assert_eq!(pressed(&h, label), Some(Toggled::True), "{label} shows what its row shows");
+        // At a caret the button reads the caret's style: here the second run's, after character 5.
+        h.state_mut().ui.text_edit = Some(crate::state::TextEdit {
+            layer: id.0,
+            document: None,
+            caret: 6,
+            anchor: 6,
+            session: "opentype-caret".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            vertical_mask: false,
+        });
+        h.run_steps(4);
+        assert_eq!(pressed(&h, label), Some(Toggled::False), "{label} at a caret");
+        h.state_mut().ui.text_edit = None;
+        h.run();
+        h.get_by_label(label).click();
+        h.run();
+        assert!(!feature_on(h.state(), id, 0, tag) && !feature_on(h.state(), id, 4, tag), "{label} switches both runs off");
+    }
+}
+
 #[test]
 fn kana_and_roman_italics_are_enabled_as_their_menu_rows_are() {
     let cases = [
@@ -114,6 +155,18 @@ fn kana_and_roman_italics_are_enabled_as_their_menu_rows_are() {
             assert_eq!(!greyed(&h, label), enabled, "{label} on {case}");
         }
     }
+}
+
+/// A pixel layer selected beside the type layer greys the menu's rows, not the panel's buttons (#32344).
+#[test]
+fn a_pixel_layer_in_the_selection_leaves_the_buttons_enabled() {
+    let (mut app, id) = one_layer(kana_font(), "ja");
+    let pixel = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layer": pixel, "mode": "replace"})).unwrap();
+    app.run("layer.select", json!({"layer": id.0, "mode": "add"})).unwrap();
+    let h = harness(app);
+    assert!(!crate::menus::is_enabled(h.state(), "type.openType.kana"), "the menu row is greyed");
+    assert!(!greyed(&h, KANA) && !greyed(&h, ITALICS), "the panel's buttons stay");
 }
 
 #[test]

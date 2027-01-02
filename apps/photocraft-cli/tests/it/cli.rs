@@ -65,7 +65,7 @@ fn usage_and_unknown_command() {
 #[test]
 fn every_subcommand_answers_help() {
     let d = tmp("help");
-    for sub in ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve"] {
+    for sub in ["convert", "info", "run", "batch", "droplet", "commands", "guide", "mcp", "serve", "perf-report"] {
         for help in ["--help", "-h"] {
             let o = bin().current_dir(&d).arg(sub).arg(help).arg("--out").arg("x.png").stdin(Stdio::null()).output().unwrap();
             let out = String::from_utf8_lossy(&o.stdout);
@@ -90,13 +90,14 @@ fn every_subcommand_answers_help() {
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "help wrote nothing");
 }
 
-/// #27733: a script learns from `run --help` that `serve` keeps one session open.
+/// #27733: a script learns from `--help` and `run --help` that `serve` keeps one session open
+/// and `guide` prints examples.
 #[test]
 fn help_points_a_series_of_pictures_at_serve() {
     for args in [&["run", "--help"][..], &["--help"]] {
         let out = ok(bin().args(args)).stdout;
         let last = out.trim_end().lines().last().unwrap();
-        assert!(last.contains("serve") && last.contains("keeps one session open"), "{args:?}: {out}");
+        assert!(last.contains("serve") && last.contains("keeps one session open") && last.contains("guide"), "{args:?}: {out}");
     }
 }
 
@@ -2005,7 +2006,7 @@ fn invoke(args: &[&str]) -> Invoke {
     Invoke { code, stdout: String::from_utf8(stdout).unwrap(), stderr: String::from_utf8(stderr).unwrap() }
 }
 
-const SUBCOMMANDS: [&str; 8] = ["convert", "info", "run", "batch", "droplet", "commands", "mcp", "serve"];
+const SUBCOMMANDS: [&str; 10] = ["convert", "info", "run", "batch", "droplet", "commands", "guide", "mcp", "serve", "perf-report"];
 
 /// Pins top-level dispatch: help and the version go to stdout (exit 0), no arguments is a usage
 /// error on stderr. There is no `version` subcommand.
@@ -2683,6 +2684,29 @@ fn mcp_rejects_mismatched_flags() {
     }
 }
 
+/// Where the open window may answer, `mcp --no-system-fonts` is refused, not ignored: the window has
+/// its own fonts (#27729).
+#[test]
+fn mcp_refuses_no_system_fonts_when_the_window_may_answer() {
+    let dir = tmp("mcp-no-system-fonts");
+    let root = dir.to_str().unwrap();
+    std::fs::write(dir.join("flags.toml"), "[flags]\nAI-MCP = true\n").unwrap();
+    let args = ["mcp", "--no-system-fonts", "--automation-read-root", root, "--automation-write-root", root];
+    let flags = dir.join("flags.toml");
+    let o = bin().args(args).env("PHOTOCRAFT_CONFIG_DIR", &dir).env("CRAFT_FLAGS_FILE", &flags).stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "a usage error: {err}");
+    assert!(err.contains("--no-system-fonts requires headless MCP mode"), "{err}");
+    // Headless it starts and answers.
+    let env = [("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str()), ("CRAFT_FLAGS_FILE", flags.as_os_str())];
+    let r = mcp_session(&[&args[..], &["--headless"]].concat(), &env, &[("command_list", json!({}))]);
+    assert_ne!(r[0]["isError"], true, "{}", r[0]);
+    // A protocol error has no `result`, so look for the list itself.
+    let listed = r[0]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(listed.contains("type.create"), "{}", r[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #26173, AGENTS.md rule 18: `mcp` (plain or `--headless`) refuses to start without both
 /// automation roots, whatever the open window's agent settings are: a usage error that names both
 /// flags, before the server answers anything. `--bridge` needs none, since the app it reaches keeps
@@ -2836,5 +2860,279 @@ fn run_photomerge_warns_which_input_could_not_be_aligned() {
     assert!(stderr.lines().any(|line| line == "warning: Photomerge could not align \"blank.png\""), "{stderr}");
     assert_eq!(stderr.matches("Photomerge could not align").count(), 1, "{stderr}");
     assert!(output.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn perf_report_writes_a_file_that_names_nobody() {
+    let dir = tmp("perf-report");
+    let path = dir.join("report.json");
+    ok(bin().args(["perf-report", "--quick", "--out"]).arg(&path).env("USER", "SecretPerson").env("USERNAME", "SecretPerson"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let report: Value = serde_json::from_str(&text).unwrap();
+    let rows = report["engine"]["rows"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| row.get("error").is_none()), "{text}");
+    assert!(report["environment"]["machine"]["threads"].as_u64() >= Some(1));
+    assert!(!text.contains("SecretPerson"));
+}
+
+/// Extract all fenced ` ```python ... ``` ` blocks from Markdown text.
+fn extract_python_blocks(markdown: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut in_python = false;
+    let mut current = String::new();
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if !in_python {
+            if trimmed == "```python" {
+                in_python = true;
+                current.clear();
+            }
+        } else if trimmed == "```" {
+            blocks.push(std::mem::take(&mut current));
+            in_python = false;
+        } else {
+            current.push_str(line);
+            current.push('\n');
+        }
+    }
+    assert!(!in_python, "unclosed python fence in scripting guide");
+    blocks
+}
+
+/// Find a working Python 3 (>= 3.7) interpreter across Linux, macOS, and Windows.
+fn find_python3() -> (&'static str, &'static [&'static str]) {
+    let candidates: &[(&str, &[&str])] =
+        if cfg!(windows) { &[("python3", &[]), ("python", &[]), ("py", &["-3"])] } else { &[("python3", &[]), ("python", &[])] };
+    for &(exe, prefix) in candidates {
+        let ok = std::process::Command::new(exe)
+            .args(prefix)
+            .args(["-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 7) else 1)"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok {
+            return (exe, prefix);
+        }
+    }
+    panic!("no working Python 3 (>= 3.7) interpreter found (tried python3, python, py -3)");
+}
+
+/// #27733: `photocraft-cli guide` prints a single concise page (< 8,000 chars) offline,
+/// and every Python example in it runs against the compiled binary and produces valid outputs.
+#[test]
+fn guide_is_concise_offline_and_its_python_examples_run() {
+    let Printed { stdout: guide, stderr } = ok(bin().arg("guide"));
+    assert!(stderr.is_empty(), "{stderr}");
+    let chars = guide.chars().count();
+    assert!(chars > 500 && chars < 8_000, "guide length must be under 8,000 chars, got {chars}");
+    for expected in ["run", "batch", "serve", "type.info", "boundsLTRB", "info --brief", ".pcraft"] {
+        assert!(guide.contains(expected), "guide should mention {expected:?}");
+    }
+
+    let blocks = extract_python_blocks(&guide);
+    assert_eq!(blocks.len(), 3, "expected one Python example each for run, batch, and serve");
+
+    let dir = tmp("guide-examples");
+    let in_dir = dir.join("in");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    write_png(&in_dir.join("a.png"), 32, 24, 1);
+    write_png(&in_dir.join("b.png"), 32, 24, 2);
+
+    // Put the compiled `photocraft-cli` binary directory first on PATH so the guide's
+    // unmodified `"photocraft-cli"` invocations execute this build.
+    let bin_path = std::path::PathBuf::from(crate::binary());
+    let bin_dir = bin_path.parent().unwrap();
+    let existing_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![bin_dir.to_path_buf()];
+    paths.extend(std::env::split_paths(&existing_path));
+    let joined_path = std::env::join_paths(paths).unwrap();
+
+    let isolated = dir.join(".isolated");
+    let settings = isolated.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let (py_exe, py_prefix) = find_python3();
+
+    for (idx, script) in blocks.iter().enumerate() {
+        let mut cmd = std::process::Command::new(py_exe);
+        for var in ENV_VARS {
+            cmd.env_remove(var);
+        }
+        let out = cmd
+            .args(py_prefix)
+            .arg("-c")
+            .arg(script)
+            .current_dir(&dir)
+            .env("PATH", &joined_path)
+            .env("PHOTOCRAFT_CONFIG_DIR", &settings)
+            .env("CRAFT_MCP_DIR", isolated.join("launcher"))
+            .env("CRAFT_FLAGS_FILE", isolated.join("flags.toml"))
+            .env_remove("CRAFT_FLAGS")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "guide Python example #{} failed (status {:?}):\nstdout:\n{}\nstderr:\n{}",
+            idx + 1,
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Example 1 (`run`): produced card.png
+    assert!(dir.join("card.png").is_file());
+
+    // Example 2 (`batch`): resized both inputs to 160x120 PNGs
+    for name in ["a.png", "b.png"] {
+        let out_file = dir.join("out_batch").join(name);
+        assert!(out_file.is_file(), "missing batch output {}", out_file.display());
+        let info: Value = serde_json::from_str(&ok(bin().args(["info", "--compact"]).arg(&out_file)).stdout).unwrap();
+        assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(160), Some(120)));
+    }
+
+    // Example 3 (`serve`): produced 3 layered .pcraft files and 3 flat .png exports with centered Title
+    for i in 1..=3 {
+        let pcraft = dir.join("out_serve").join(format!("card_{i}.pcraft"));
+        let png = dir.join("out_serve").join(format!("card_{i}.png"));
+        assert!(pcraft.is_file(), "missing serve output {}", pcraft.display());
+        assert!(png.is_file(), "missing serve export {}", png.display());
+        let brief = ok(bin().args(["info", "--brief"]).arg(&pcraft)).stdout;
+        assert!(brief.contains("640x200 Rgb 8-bit"), "{brief}");
+        assert!(brief.contains(r#"Type "Title""#), "{brief}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #27733: `info --brief` prints size, color mode and one line per layer (id, kind, name, bounds, visible),
+/// much shorter than full JSON `info`, while leaving default `info` unchanged.
+#[test]
+fn info_brief_prints_size_mode_and_one_line_per_layer() {
+    let dir = tmp("info-brief");
+    let doc = dir.join("layers.pcraft");
+
+    ok(bin()
+        .args([
+            "run",
+            "--new",
+            r#"{"width":640,"height":360,"background":"white"}"#,
+            "--cmd",
+            "layer.new.layer",
+            "--params",
+            r#"{"name":"Empty"}"#,
+            "--cmd",
+            "layer.new.group",
+            "--params",
+            r#"{"name":"Card"}"#,
+            "--cmd",
+            "type.create",
+            "--params",
+            r#"{"name":"Title","text":"Hello","x":40,"y":120,"size":36}"#,
+            "--cmd",
+            "type.create",
+            "--params",
+            r#"{"name":"Subtitle","text":"World","x":300,"y":20,"size":24}"#,
+            "--cmd",
+            "layer.setProps",
+            "--params",
+            r#"{"layer":"Empty","visible":false}"#,
+            "--out",
+        ])
+        .arg(&doc));
+
+    let full = ok(bin().arg("info").arg(&doc)).stdout;
+    let brief = ok(bin().args(["info", "--brief"]).arg(&doc)).stdout;
+    assert!(brief.len() * 3 < full.len(), "brief ({} bytes) should be much shorter than full info ({} bytes)", brief.len(), full.len());
+
+    let lines: Vec<&str> = brief.lines().collect();
+    // 1 header line + 5 layers (Card, nested Title and Subtitle, Empty, Background)
+    assert_eq!(lines.len(), 6, "expected header + 5 layer lines, got:\n{brief}");
+    assert!(lines[0].starts_with("640x360 Rgb 8-bit"), "header: {}", lines[0]);
+
+    let layer_lines = &lines[1..];
+    for line in layer_lines {
+        let trimmed = line.trim_start();
+        assert!(trimmed.starts_with('#'), "missing layer id prefix: {line}");
+        assert!(trimmed.contains("bounds="), "missing bounds: {line}");
+        assert!(trimmed.contains("visible=true") || trimmed.contains("visible=false"), "missing visible: {line}");
+    }
+    assert!(layer_lines.iter().any(|l| l.starts_with("  #") && l.contains(r#"Type "Title""#) && l.contains("visible=true")), "{brief}");
+    // The group's bounds are the union of both children's.
+    let bounds_of = |name: &str| -> [i64; 4] {
+        let line = layer_lines.iter().find(|l| l.contains(name)).unwrap_or_else(|| panic!("no {name} line: {brief}"));
+        let inner = line.split("bounds=[").nth(1).and_then(|s| s.split(']').next()).unwrap_or_else(|| panic!("no bounds on {line}"));
+        let n: Vec<i64> = inner.split(',').map(|v| v.parse().unwrap()).collect();
+        n.try_into().unwrap()
+    };
+    let (a, b) = (bounds_of(r#"Type "Title""#), bounds_of(r#"Type "Subtitle""#));
+    let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+    let card = format!("bounds=[{x0},{y0},{},{}] visible=true", x1 - x0, y1 - y0);
+    assert!(layer_lines.iter().any(|l| l.contains(r#"Group "Card""#) && l.contains(&card)), "expected {card}: {brief}");
+    assert!(layer_lines.iter().any(|l| l.contains(r#"Pixel "Empty""#) && l.contains("bounds=none") && l.contains("visible=false")), "{brief}");
+    assert!(layer_lines.iter().any(|l| l.contains(r#"Pixel "Background""#) && l.contains("bounds=[0,0,640,360]") && l.contains("visible=true")), "{brief}");
+
+    // Conflicting format flags are refused cleanly (exit 2).
+    for conflict in [&["info", "--brief", "--compact"][..], &["info", "--brief", "--detail"]] {
+        let o = bin().args(conflict).arg(&doc).output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{conflict:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    // Fractional DPI stored as f32 prints cleanly without f32-to-f64 widening noise.
+    let frac_doc = dir.join("fractional-dpi.pcraft");
+    ok(bin().args(["run", "--new", r#"{"width":100,"height":50,"resolution":72.1,"background":"white"}"#, "--out"]).arg(&frac_doc));
+    let frac_brief = ok(bin().args(["info", "--brief"]).arg(&frac_doc)).stdout;
+    assert_eq!(frac_brief.lines().next(), Some("100x50 Rgb 8-bit 72.1dpi"), "{frac_brief}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn info_brief_reports_import_and_missing_font_warnings_on_stderr() {
+    let dir = tmp("info-brief-warnings");
+
+    // 1. Import warning (animated GIF imports only the first frame): reported on stderr while
+    //    stdout stays strictly header + one line per layer.
+    let gif_path = dir.join("anim.gif");
+    std::fs::write(&gif_path, three_frame_gif()).unwrap();
+    let full_gif: Value = serde_json::from_str(&ok(bin().args(["info", "--compact"]).arg(&gif_path)).stdout).unwrap();
+    let gif_warnings: Vec<&str> = full_gif["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(!gif_warnings.is_empty(), "expected decode warning for animated GIF");
+
+    let brief_gif = ok(bin().args(["info", "--brief"]).arg(&gif_path));
+    assert_eq!(brief_gif.stdout.lines().count(), 2, "header + 1 layer line:\n{}", brief_gif.stdout);
+    for w in &gif_warnings {
+        assert!(brief_gif.stderr.contains(&format!("warning: {w}")), "missing warning {w:?} in stderr:\n{}", brief_gif.stderr);
+    }
+
+    // 2. Missing-font warning: reported on stderr while stdout stays strictly header + layer lines.
+    let doc = dir.join("missing-font.pcraft");
+    ok(bin()
+        .args([
+            "run",
+            "--no-system-fonts",
+            "--new",
+            r#"{"width":320,"height":160,"background":"white"}"#,
+            "--cmd",
+            "type.create",
+            "--params",
+            r#"{"name":"Title","text":"Hello","x":16,"y":80,"size":32,"font":"DefinitelyMissingFontXYZ"}"#,
+            "--out",
+        ])
+        .arg(&doc));
+    let full_font: Value = serde_json::from_str(&ok(bin().args(["info", "--no-system-fonts", "--compact"]).arg(&doc)).stdout).unwrap();
+    let font_warnings: Vec<&str> = full_font["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(font_warnings.iter().any(|w| w.contains("DefinitelyMissingFontXYZ")), "expected missing font warning, got {font_warnings:?}");
+
+    let brief_font = ok(bin().args(["info", "--no-system-fonts", "--brief"]).arg(&doc));
+    assert_eq!(brief_font.stdout.lines().count(), 3, "header + 2 layer lines:\n{}", brief_font.stdout);
+    for w in &font_warnings {
+        assert!(brief_font.stderr.contains(&format!("warning: {w}")), "missing warning {w:?} in stderr:\n{}", brief_font.stderr);
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

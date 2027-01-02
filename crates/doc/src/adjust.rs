@@ -1,5 +1,6 @@
 //! Adjustment parameters (data only). Evaluation lives in `photocraft-compose`.
 
+use photocraft_color::{ColorMode, SampleType};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -11,6 +12,19 @@ pub struct CurvePoint {
 
 /// Whether `points` is the straight 0→0, 1→1 line (or too short to be a curve).
 pub fn is_identity_curve(points: &[CurvePoint]) -> bool {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return true;
+    };
+    if points.len() < 2 {
+        return true;
+    }
+    first.input == 0.0 && last.input == 1.0 && points.iter().all(|p| p.input == p.output) && points.windows(2).all(|w| w[0].input < w[1].input)
+}
+
+/// Whether `points` is just the two end points 0→0 and 1→1 (or too short to be a curve). Unlike
+/// [`is_identity_curve`], a diagonal curve with intermediate anchors is not one: code that drops a
+/// curve record as "default" uses this so the user's anchors are kept.
+pub fn is_endpoint_line(points: &[CurvePoint]) -> bool {
     match points {
         [a, b] => a.input == 0.0 && a.output == 0.0 && b.input == 1.0 && b.output == 1.0,
         p => p.len() < 2,
@@ -176,7 +190,8 @@ impl HueRange {
         self.hue == 0.0 && self.saturation == 0.0 && self.lightness == 0.0
     }
 
-    /// How much a pixel of hue `deg` (degrees) belongs to this range, 0..=1.
+    /// How much a pixel of hue `deg` (degrees) belongs to this range, 0..=1, on the sliders' own
+    /// ramp: depths other than 8 bits, where the reference's edges were not measured (#14744).
     pub fn weight(&self, deg: f32) -> f32 {
         let [a, b, c, d] = self.bounds;
         // Measure from the range's start so wrap-around ranges (reds) work.
@@ -195,7 +210,59 @@ impl HueRange {
             0.0
         }
     }
+
+    /// [`Self::weight`] in an 8-bit document, where the reference application fades in 0.85° and
+    /// out 0.08° later than the sliders say (#14744): the default reds give 0.14 at hue 320.24 and
+    /// 0.84 at hue 20, and the hard-edged 345/345/15/15 takes hue 15.06 in full but leaves 344.94
+    /// alone.
+    pub fn weight_8bit(&self, deg: f32) -> f32 {
+        let [a, b, c, d] = self.bounds;
+        // Measure from the range's start so wrap-around ranges (reds) work.
+        let rel = |x: f32| if x.is_finite() { (x - a).rem_euclid(360.0) } else { 0.0 };
+        let b = rel(b);
+        let c = rel(c).max(b);
+        let d = rel(d).max(c);
+        // Narrower than the lag between fade-in and fade-out, the shifted edges would cross and
+        // take no hue at all; such a range (a dragged handle can make one) keeps the sliders' ramp.
+        if d < FADE_IN_LAG - FADE_OUT_LAG {
+            return self.weight(deg);
+        }
+        let (up, down) = (rel(deg - FADE_IN_LAG), rel(deg - FADE_OUT_LAG));
+        let rise = if up > d {
+            0.0
+        } else if up >= b {
+            1.0
+        } else {
+            up / b
+        };
+        let fall = if down <= c {
+            1.0
+        } else if down <= d {
+            (d - down) / (d - c)
+        } else {
+            0.0
+        };
+        rise.min(fall)
+    }
+
+    /// The middle, in degrees, of the hues a range with two hard edges takes in an 8-bit document
+    /// ([`Self::weight_8bit`]); `None` when an edge fades or the range is a single hue. The tables
+    /// sample hues in steps, and such a range can be narrower than one.
+    pub fn hard_middle_8bit(&self) -> Option<f32> {
+        let [a, b, c, d] = self.bounds;
+        let width = (d - a).rem_euclid(360.0);
+        if a != b || c != d || width == 0.0 {
+            return None;
+        }
+        // Narrow ranges keep the sliders' own edges, as in `weight_8bit`.
+        let lag = if width < FADE_IN_LAG - FADE_OUT_LAG { 0.0 } else { (FADE_IN_LAG + FADE_OUT_LAG) / 2.0 };
+        Some(a + width / 2.0 + lag)
+    }
 }
+
+/// Degrees the reference application's range fade-in and fade-out sit past the sliders.
+const FADE_IN_LAG: f32 = 0.85;
+const FADE_OUT_LAG: f32 = 0.08;
 
 /// A Vibrance saved before Use Legacy existed used the older method (#18837).
 fn legacy_vibrance() -> bool {
@@ -235,6 +302,18 @@ pub enum Adjustment {
         brightness: f32,
         contrast: f32,
         legacy: bool,
+    },
+    /// Light (#6543): the Brightness/Contrast layer in its newest version, for 8 and 16-bit RGB
+    /// documents ([`Self::holds_light`]). `exposure` is in stops, -5..=5; the others run from -100
+    /// to 100. All 0 changes nothing. All but Exposure, Blacks and a lowered Whites follow the
+    /// whole image beneath the layer (`photocraft_compose::adjust::whole_image`).
+    Light {
+        exposure: f32,
+        contrast: f32,
+        highlights: f32,
+        shadows: f32,
+        whites: f32,
+        blacks: f32,
     },
     /// R, G, B (or the channels `space` names) first, then the master (composite) record.
     /// In CMYK this also applies to `black`; in Lab the master is ignored.
@@ -359,7 +438,9 @@ pub enum Adjustment {
         /// The gradient as rendered: linear sRGB stops.
         stops: Vec<(f32, [f32; 3])>,
         reverse: bool,
-        /// Ordered dither of ±½ an 8-bit step to hide banding.
+        /// Dither to hide banding: in 8-bit documents, position-hashed noise that grows with the
+        /// gradient's slope (#14700); at other depths, and in 8-bit Lab and Grayscale documents
+        /// (which map by lightness), an ordered dither of ±½ an 8-bit step.
         #[serde(default)]
         dither: bool,
         /// The gradient as Photoshop's Gradient Editor holds it, when the map has one (#8351):
@@ -418,6 +499,7 @@ impl Adjustment {
     pub fn label(&self) -> &str {
         match self {
             Adjustment::BrightnessContrast { .. } => "Brightness/Contrast",
+            Adjustment::Light { .. } => "Light",
             Adjustment::Levels { .. } => "Levels",
             Adjustment::Curves { .. } => "Curves",
             Adjustment::Exposure { .. } => "Exposure",
@@ -448,6 +530,17 @@ impl Adjustment {
             Adjustment::Vibrance { .. } => "Color and vibrance",
             other => other.label(),
         }
+    }
+
+    /// Whether a document of `mode` and `depth` holds Light layers: 8 and 16-bit RGB.
+    pub fn holds_light(mode: ColorMode, depth: SampleType) -> bool {
+        mode == ColorMode::Rgb && depth != SampleType::F32
+    }
+
+    /// The Brightness/Contrast layer a Light layer of this Contrast becomes in a document that does
+    /// not hold Light: Contrast is kept, within that layer's range, and the other settings are dropped.
+    pub fn light_as_brightness_contrast(contrast: f32) -> Self {
+        Adjustment::BrightnessContrast { brightness: 0.0, contrast: contrast.clamp(-50.0, 100.0), legacy: false }
     }
 
     pub fn default_hue_saturation() -> Self {
@@ -487,6 +580,10 @@ fn grain_default_roughness() -> f32 {
 }
 
 #[cfg(test)]
+#[path = "adjust_hue_range_edges_tests.rs"]
+mod hue_range_edges_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -497,6 +594,8 @@ mod tests {
         assert_eq!(reds.weight(350.0), 1.0);
         assert!((reds.weight(30.0) - 0.5).abs() < 1e-5);
         assert!((reds.weight(330.0) - 0.5).abs() < 1e-5);
+        assert!((reds.weight_8bit(30.08) - 0.5).abs() < 1e-5);
+        assert!((reds.weight_8bit(330.85) - 0.5).abs() < 1e-5);
         assert_eq!(reds.weight(60.0), 0.0);
         assert_eq!(reds.weight(180.0), 0.0);
         let blues = HueRange::neutral(4);
@@ -530,5 +629,31 @@ mod tests {
         assert_eq!(lut3d_len(33), Some(33 * 33 * 33 * 3));
         assert_eq!(lut3d_len(1 << 22), None, "(2²²)³ overflows a 64-bit length");
         assert_eq!(lut3d_len(u32::MAX), None);
+    }
+
+    #[test]
+    fn is_identity_curve_recognizes_diagonal_intermediate_points() {
+        let pt = |x: f32, y: f32| CurvePoint { input: x, output: y };
+        assert!(is_identity_curve(&[]));
+        assert!(is_identity_curve(&[pt(0.5, 0.5)]));
+        assert!(is_identity_curve(&[pt(0.0, 0.0), pt(1.0, 1.0)]));
+        assert!(is_identity_curve(&[pt(0.0, 0.0), pt(128.0 / 255.0, 128.0 / 255.0), pt(1.0, 1.0)]));
+        assert!(is_identity_curve(&[pt(0.0, 0.0), pt(0.25, 0.25), pt(0.75, 0.75), pt(1.0, 1.0)]));
+
+        assert!(!is_identity_curve(&[pt(0.0, 0.0), pt(0.5, 0.6), pt(1.0, 1.0)]));
+        assert!(!is_identity_curve(&[pt(0.25, 0.25), pt(0.75, 0.75)]));
+        assert!(!is_identity_curve(&[pt(1.0, 1.0), pt(0.0, 0.0)]));
+        assert!(!is_identity_curve(&[pt(0.0, 0.0), pt(0.5, 0.5), pt(0.5, 0.5), pt(1.0, 1.0)]));
+        assert!(!is_identity_curve(&[pt(0.0, 0.0), pt(f32::NAN, f32::NAN), pt(1.0, 1.0)]));
+    }
+
+    #[test]
+    fn is_endpoint_line_keeps_intermediate_anchors() {
+        let pt = |x: f32, y: f32| CurvePoint { input: x, output: y };
+        assert!(is_endpoint_line(&[]));
+        assert!(is_endpoint_line(&[pt(0.5, 0.5)]));
+        assert!(is_endpoint_line(&[pt(0.0, 0.0), pt(1.0, 1.0)]));
+        assert!(!is_endpoint_line(&[pt(0.0, 0.0), pt(0.5, 0.5), pt(1.0, 1.0)]));
+        assert!(!is_endpoint_line(&[pt(0.0, 0.1), pt(1.0, 1.0)]));
     }
 }
