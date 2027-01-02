@@ -215,6 +215,7 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
     }
     let defaults = json!({});
     authorize_owned(app, command, &defaults, app.session.authorize, app.automation_input)?;
+    crate::filter_dialog::refuse_recorded_flame(app, command, &defaults)?;
     app.session.precheck(command, &defaults).map_err(|error| error.to_string())?;
     let receiver = app.session.active().and_then(|st| st.active_layer);
     let doc = app.session.active().map(|st| st.doc.id);
@@ -244,8 +245,8 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if command == "type.warpText" {
         crate::filter_dialog::open_recorded_warp_text(app, values)
-    } else if command == "filter.render.flame" {
-        crate::filter_dialog::open_with_recorded(app, command, Some(values))
+    } else if command == photocraft_engine::render_cmds::FLAME {
+        crate::filter_dialog::open_recorded_flame(app, values)
     } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
         // The step's own choice, not the one the dialog last used by hand (#30381).
         Ok(crate::equalize_ui::open_step(app, values))
@@ -302,7 +303,12 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         photocraft_engine::render_cmds::current_flame_values(id, object);
     }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
-    let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
+    let dialog = if id == crate::dialogs::shadows_highlights_dialog::COMMAND {
+        // Insert Menu Item has no recorded settings and still uses the ordinary opening.
+        crate::filter_dialog::open_recorded_shadows(app)?
+    } else {
+        crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?
+    };
     if let Some(seeded) = seeded {
         crate::menus::keep_frame_opened_size(app, id, seeded);
     }
@@ -352,6 +358,8 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
             }
         }
     }
+    // Reduce Noise on a Grayscale document holds its colour amount in a disabled row that refused the step's own.
+    crate::filter_dialog::seed_recorded_color_noise(app, dialog, id, &values);
     // A saved center belongs to the action even when the current method hides its row.
     if id == crate::filter_dialog::rows::RADIAL_BLUR
         && let Some(center) = values.as_object().and_then(crate::filter_dialog::radial_center_percent)

@@ -460,7 +460,7 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
 /// comes back as `None`, to refuse or skip the source step. `"selectedNonBackground"` (the
 /// opacity keys with several layers selected) writes the Set of the target layers, the step
 /// Photoshop records for that keystroke and applies to every selected layer.
-fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
+pub(super) fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
     if id == "layer.setProps" {
         match params.get("layers") {
             Some(Value::Array(ids)) => return layer_set_items(ids, params, set),
@@ -474,6 +474,12 @@ fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
             Some(v) if !v.is_null() => return None,
             _ => {}
         }
+    }
+    if super::steps_doc::bits32_flatten_first(id, params) {
+        // The conversion alone replays as the merge, so the flatten it asked for is its own event before it.
+        let mut depth = params.clone();
+        depth.as_object_mut()?.remove("flatten");
+        return Some(vec![export_item("layer.flattenImage", &json!({}), set)?, export_item(id, &depth, set)?]);
     }
     let item = export_item(id, params, set)?;
     if id != "layer.setProps" {
@@ -624,12 +630,14 @@ pub fn export(
                     // A known adapter refusing these parameters means it cannot express the step
                     // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
                     // library event as a portable representation.
-                    // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317).
+                    // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317),
+                    // and so does a Lens Blur step its event can't express (#30728).
                     // So do Save Selection steps the Photoshop events can't hold (a custom overlay, another
                     // document, a channel by index) and spot channel steps with parameters the standard ATN
                     // form has no key for (#32131): they saved as that event before they were mapped.
                     if has_photoshop_adapter(id)
                         && !super::steps_flame::refused_stays_native(id)
+                        && !super::steps_lens_blur::refused_stays_native(id)
                         && !super::steps_work_path::refused_stays_native(id, params)
                         && id != "select.saveSelection"
                         && !super::steps_channels::refused_stays_native(id)
