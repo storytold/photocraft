@@ -206,6 +206,31 @@ fn picks_in_one_open_popup_are_one_step() {
     }
 }
 
+/// The chips open each other's popup without closing one first: going to the other and back is a new opening too.
+#[test]
+fn a_look_into_the_other_popup_ends_the_run() {
+    // The open popup can cover the other chip, so the chips are pressed as with the keyboard or a screen reader.
+    let open = |h: &mut H, chip: &str| {
+        h.get_by_role_and_label(Role::ColorWell, chip).click_accesskit();
+        h.run_steps(3);
+        let popups: Vec<egui::Id> = craft::ui::runtime::overlay::open_popups(&h.ctx).iter().map(|popup| popup.0).collect();
+        assert_eq!(popups.len(), 1, "{chip}: its popup alone is open");
+        popups
+    };
+    for (chip, other) in [("Fill", "Stroke"), ("Stroke", "Fill")] {
+        let mut h = one(json!({"kind": "rect"}));
+        let count = steps(&h);
+        let first = open(&mut h, chip);
+        click(&mut h, Role::RadioButton, "Gradient");
+        assert_ne!(open(&mut h, other), first, "{other}: its popup takes the place of the first");
+        assert_eq!(open(&mut h, chip), first, "{chip}: open again");
+        click(&mut h, Role::RadioButton, "Solid");
+        assert_eq!(steps(&h) - count, 2, "{chip}: a step for each opening");
+        click(&mut h, Role::RadioButton, "Gradient");
+        assert_eq!(steps(&h) - count, 2, "{chip}: picks of the second opening join");
+    }
+}
+
 #[test]
 fn fill_and_stroke_picks_stay_apart_and_an_undo_ends_the_run() {
     let mut h = one(json!({"kind": "rect"}));
@@ -273,6 +298,7 @@ fn a_step_name_needs_the_parameter_it_is_named_after() {
         json!({"layer": id, "fill": "#336699", "sides": 6, "stepName": "Change Polygon Sides"}),
         json!({"layer": id, "fill": "#336699", "cornerRadius": 4, "stepName": "Change Rounded Polygon"}),
         json!({"layer": id, "kind": "star", "fill": "#336699", "sides": "6", "stepName": "Change Polygon Sides"}),
+        json!({"layer": id, "kind": "triangle", "cornerRadius": 4, "stepName": "Change Rounded Polygon"}),
     ] {
         assert!(app.run("shape.edit", params.clone()).is_err(), "{params}");
     }
@@ -281,9 +307,50 @@ fn a_step_name_needs_the_parameter_it_is_named_after() {
         (json!({"layer": id, "radii": 5, "stepName": "Change Rounded Rectangle"}), "Change Rounded Rectangle"),
         (json!({"layer": id, "fill": null, "stepName": "Set Shape Layer Fill"}), "Set Shape Layer Fill"),
         (json!({"layer": id, "kind": "star", "sides": 6, "stepName": "Change Polygon Sides"}), "Change Polygon Sides"),
+        (json!({"layer": id, "kind": "polygon", "cornerRadius": 4, "stepName": "Change Rounded Polygon"}), "Change Rounded Polygon"),
     ] {
         app.run("shape.edit", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
         assert_eq!(app.session.active().unwrap().history.undo_label(), Some(step), "{params}");
+    }
+}
+
+/// "Change Bounding Box" is a shape layer's step: the layers named or selected must all be shapes. A layer linked to
+/// the shape moves along as it does without a name.
+#[test]
+fn a_bounding_box_step_needs_shape_layers() {
+    let mut app = doc();
+    let shape = add(&mut app, json!({"kind": "rect"})).0;
+    app.run("layer.new.layer", json!({})).unwrap();
+    let pixels = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    let count = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    let calls = [("layer.translate", json!({"dx": 5, "dy": 0})), ("edit.transform", json!({"scaleX": 50}))];
+    let named = |params: &Value, extra: Value| {
+        let mut params = params.clone();
+        params["stepName"] = json!("Change Bounding Box");
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        params
+    };
+    let before = count(&app);
+    for (command, params) in &calls {
+        for extra in [json!({"layer": pixels}), json!({})] {
+            let params = named(params, extra);
+            assert!(app.run(command, params.clone()).is_err(), "{command} {params}");
+        }
+    }
+    let both = named(&calls[1].1, json!({"layers": [shape, pixels]}));
+    assert!(app.run("edit.transform", both).is_err(), "one of two layers is no shape");
+    assert_eq!(count(&app), before, "a refused call adds no step");
+
+    app.run("layer.select", json!({"layer": shape, "mode": "add"})).unwrap();
+    app.run("layer.linkLayers", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": shape})).unwrap();
+    for (command, params) in &calls {
+        for extra in [json!({"layer": shape}), json!({})] {
+            let (params, before) = (named(params, extra), count(&app));
+            app.run(command, params.clone()).unwrap_or_else(|e| panic!("{command} {params}: {e}"));
+            assert_eq!((count(&app) - before, app.session.active().unwrap().history.undo_label()), (1, Some("Change Bounding Box")), "{command} {params}");
+        }
     }
 }
 

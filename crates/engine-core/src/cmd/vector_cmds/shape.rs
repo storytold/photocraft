@@ -1042,7 +1042,7 @@ fn panel_step(step: &Value, p: &Value, kind: Option<&str>) -> Option<&'static st
         (panel_steps::RADII, is(&["rect", "rectangle", "roundedRect", "roundRect"]) && p.get("radii").is_some() && radii(p).is_some()),
         (panel_steps::STAR_RATIO, polygon && f64p(p, "starRatio").is_some()),
         (panel_steps::SIDES, polygon && f64p(p, "sides").is_some()),
-        (panel_steps::CORNER_RADIUS, (polygon || is(&["triangle"])) && f64p(p, "cornerRadius").is_some()),
+        (panel_steps::CORNER_RADIUS, polygon && f64p(p, "cornerRadius").is_some()),
         (panel_steps::SIZE, kind.is_some() && !is(&["line"]) && nums::<4>(p, "rect").is_some()),
     ]
     .into_iter()

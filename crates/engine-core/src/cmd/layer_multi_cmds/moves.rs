@@ -195,15 +195,40 @@ pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) ->
 }
 
 /// `layer.translate`'s History step name: "Move", or the "Free Transform" Properties' X and Y name a smart object's move
-/// (#31368) or the "Change Bounding Box" of a shape layer's (#31393), the same move. Any other `stepName` is refused; `Session::admit` asks before a floating selection drops, so
-/// a refused call leaves it floating.
-pub(crate) fn translate_step_name(p: &Value) -> Result<&'static str> {
+/// (#31368) or the "Change Bounding Box" of a shape layer's (#31393), the same move. Any other `stepName` is refused;
+/// `Session::admit` asks before a floating selection drops, so a refused call leaves it floating.
+pub(crate) fn translate_step_name(s: &Session, p: &Value) -> Result<&'static str> {
     match p.get("stepName") {
         None | Some(Value::Null) => Ok("Move"),
         Some(Value::String(n)) if n == "Free Transform" => Ok("Free Transform"),
-        Some(Value::String(n)) if n == crate::transform_cmds::CHANGE_BOUNDING_BOX => Ok(crate::transform_cmds::CHANGE_BOUNDING_BOX),
-        Some(_) => Err(bad("layer.translate", "`stepName` must be \"Free Transform\" or \"Change Bounding Box\"")),
+        Some(Value::String(n)) if n == crate::transform_cmds::CHANGE_BOUNDING_BOX && moves_shapes(s, p)? => Ok(crate::transform_cmds::CHANGE_BOUNDING_BOX),
+        Some(_) => Err(bad("layer.translate", "`stepName` must be \"Free Transform\", or \"Change Bounding Box\" for shape layers")),
     }
+}
+
+/// The layers `layer.translate` is asked to move, without those linked to them: the explicit one, or the selected ones.
+fn move_roots(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    Ok(crate::commands::explicit_layer(s, p)?.map_or_else(|| selected(s), |id| vec![id]))
+}
+
+fn move_aim(p: &Value) -> MoveAim {
+    match p.get("target").and_then(Value::as_str) {
+        Some("mask") => MoveAim::Mask,
+        Some("vectorMask") => MoveAim::VectorMask,
+        _ => MoveAim::Layer,
+    }
+}
+
+/// Whether `layer.translate` is asked to move shape layers only, none of them by its mask alone.
+fn moves_shapes(s: &Session, p: &Value) -> Result<bool> {
+    let (roots, aim) = (move_roots(s, p)?, move_aim(p));
+    Ok(s.active().is_some_and(|st| all_shapes(&st.doc, &roots) && split_move(&st.doc, &roots, aim).0.is_empty()))
+}
+
+/// Whether `layers` are shape layers, all of them, so a change of their box is named "Change Bounding Box" (#31393).
+pub(crate) fn all_shapes(doc: &Document, layers: &[LayerId]) -> bool {
+    let is_shape = |id: &LayerId| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
+    !layers.is_empty() && layers.iter().all(is_shape)
 }
 
 /// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers.
@@ -240,7 +265,7 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
         None | Some(Value::Null) => Ok(false),
         Some(v) => v.as_bool().ok_or_else(|| bad("layer.translate", format!("`{key}` must be a boolean"))),
     };
-    let step_name = translate_step_name(p)?;
+    let step_name = translate_step_name(s, p)?;
     let carry = flag("selection")?;
     let nest = flag("nest")?;
     // Moves by hand (Move and Frame tool drags and arrow keys, the Properties panel's X / Y) name `nest`, on or off.
@@ -251,18 +276,11 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
     if dx == 0 && dy == 0 {
         return Ok(Value::Null);
     }
-    let roots = match crate::commands::explicit_layer(s, p)? {
-        Some(id) => vec![id],
-        None => selected(s),
-    };
+    let roots = move_roots(s, p)?;
     if roots.is_empty() {
         return Err(EngineError::Other("no active layer".into()));
     }
-    let aim = match p.get("target").and_then(Value::as_str) {
-        Some("mask") => MoveAim::Mask,
-        Some("vectorMask") => MoveAim::VectorMask,
-        _ => MoveAim::Layer,
-    };
+    let aim = move_aim(p);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let before = st.doc.clone();
     // The inks move with a Multichannel Background only while all of them are targeted: it stays locked otherwise.

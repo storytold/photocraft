@@ -726,10 +726,14 @@ fn panel_step(field: &str, sh: &photocraft_doc::ShapeLayer) -> Option<&'static s
     }
 }
 
-/// The opening of a Fill or Stroke popup whose picks share one History step (#31393): the pass of its first pick, kept
-/// until no popup is open.
-#[derive(Clone, Copy)]
-struct PaintPopup(Option<u64>);
+/// The opening of a Fill or Stroke popup whose picks share one History step (#31393), kept until that popup closes.
+#[derive(Clone, Default)]
+struct PaintPopup {
+    /// The pass of its first pick.
+    first: Option<u64>,
+    /// The popups open at that pick, the chip's and any list opened in it, that are still open.
+    open: Vec<egui::Id>,
+}
 
 impl PaintPopup {
     fn id() -> egui::Id {
@@ -738,17 +742,33 @@ impl PaintPopup {
 
     /// The coalesce key of a pick under `prefix` in the popup open now.
     fn key(ctx: &egui::Context, prefix: &str) -> String {
-        let pass = ctx.cumulative_pass_nr();
-        let first = ctx.data_mut(|d| *d.get_temp_mut_or(Self::id(), Self(None)).0.get_or_insert(pass));
+        let (pass, open) = (ctx.cumulative_pass_nr(), Self::open_now(ctx));
+        let first = ctx.data_mut(|d| {
+            let run = d.get_temp_mut_or_default::<Self>(Self::id());
+            if run.first.is_none() {
+                *run = Self { first: Some(pass), open };
+            }
+            run.first.unwrap_or(pass)
+        });
         format!("{prefix}:popup-{first}")
     }
 
-    /// Ends the run of picks once no popup was open in the last frame, so the next opening starts a step of its own. After
-    /// the pass's events: a pick of No Color closes the popup and still belongs to it.
+    /// Ends the run of picks once its popup was closed in the last frame, so the next opening starts a step of its own,
+    /// also when another chip's popup took its place. After the pass's events: a pick of No Color closes the popup and
+    /// still belongs to it.
     fn end_if_closed(ctx: &egui::Context) {
-        if craft::ui::runtime::overlay::open_popups(ctx).is_empty() {
-            ctx.data_mut(|d| d.insert_temp(Self::id(), Self(None)));
-        }
+        let now = Self::open_now(ctx);
+        ctx.data_mut(|d| {
+            let run = d.get_temp_mut_or_default::<Self>(Self::id());
+            run.open.retain(|id| now.contains(id));
+            if run.open.is_empty() {
+                run.first = None;
+            }
+        });
+    }
+
+    fn open_now(ctx: &egui::Context) -> Vec<egui::Id> {
+        craft::ui::runtime::overlay::open_popups(ctx).into_iter().map(|(id, ..)| id).collect()
     }
 }
 
