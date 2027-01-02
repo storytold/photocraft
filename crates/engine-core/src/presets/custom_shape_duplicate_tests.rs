@@ -188,44 +188,31 @@ fn a_position_picks_one_of_two_library_shapes_of_one_name() {
     assert_eq!(library_at(&s, "Heart"), (first, at), "the first Heart stays");
 }
 
-/// A library group may be named "Custom Shapes", as on main: a new preset, a new group, a renamed group and a move
-/// can take that name. A position in that group counts the defined custom shapes first and the library group's shapes
-/// after them, so both stay reachable and the custom shapes keep their positions.
+/// "Custom Shapes" names the group of Edit › Define Custom Shape results, so no library group may take it: a library
+/// group of that name would hide the custom shapes from every lookup by group.
 #[test]
-fn a_library_group_may_take_the_custom_group_name() {
+fn the_custom_group_name_is_not_a_library_group_name() {
+    let mut s = two_tris();
     let path = "M 0 0 L 10 0 L 10 10 Z";
-    let mut s = two_tris();
-    edit(&mut s, json!({"action": "newGroup", "name": CUSTOM_GROUP})).unwrap();
-    assert!(s.presets().shapes.iter().any(|g| g.name == CUSTOM_GROUP), "a new group of that name");
-    let mut s = two_tris();
-    edit(&mut s, json!({"action": "renameGroup", "group": "Symbols", "name": CUSTOM_GROUP})).unwrap();
-    assert!(s.presets().shapes.iter().all(|g| g.name != "Symbols"), "a group renamed to it");
-    let mut s = two_tris();
-    s.execute("shape.presets.new", json!({"name": "Sq", "group": CUSTOM_GROUP, "path": path})).unwrap();
-    assert_eq!(library_at(&s, "Sq").0, CUSTOM_GROUP, "a new preset in that group");
-    edit(&mut s, json!({"action": "move", "preset": "Star", "to": CUSTOM_GROUP})).unwrap();
-    assert_eq!(library_at(&s, "Star").0, CUSTOM_GROUP, "a move into it");
-    // The custom shapes are positions 0 and 1, the library group's "Sq" and "Star" 2 and 3.
-    assert_eq!(placed_knots(&mut s, json!({"group": CUSTOM_GROUP, "position": 1})), 4, "the custom square");
-    assert_eq!(placed_knots(&mut s, json!({"preset": "Sq", "group": CUSTOM_GROUP, "position": 2})), 3, "the library's Sq");
-    edit(&mut s, json!({"action": "delete", "preset": "Star", "group": CUSTOM_GROUP, "position": 3})).unwrap();
-    assert_eq!(library_count(&s, "Star"), 0, "the library's Star is deleted");
-    edit(&mut s, json!({"action": "delete", "preset": "TriS", "group": CUSTOM_GROUP, "position": 0})).unwrap();
-    assert_eq!(library(&s), [("TriS".to_string(), 4)], "the custom triangle is deleted, the square stays");
-    assert_eq!(library_at(&s, "Sq").0, CUSTOM_GROUP, "the library's Sq stays");
+    assert!(s.execute("shape.presets.new", json!({"name": "Sq", "group": CUSTOM_GROUP, "path": path})).is_err(), "new in that group");
+    assert!(edit(&mut s, json!({"action": "newGroup", "name": CUSTOM_GROUP})).is_err(), "a new group of that name");
+    assert!(edit(&mut s, json!({"action": "renameGroup", "group": "Symbols", "name": CUSTOM_GROUP})).is_err(), "a group renamed to it");
+    assert!(edit(&mut s, json!({"action": "move", "preset": "Star", "to": CUSTOM_GROUP})).is_err(), "a move into it");
+    assert!(s.presets().shapes.iter().all(|g| g.name != CUSTOM_GROUP), "no library group took the name");
+    assert_eq!(library_at(&s, "Star").0, "Symbols", "the Star stays where it was");
+    // The custom shapes stay reachable by group and position.
+    edit(&mut s, json!({"action": "delete", "preset": "TriS", "group": CUSTOM_GROUP, "position": 1})).unwrap();
+    assert_eq!(library(&s), [("TriS".to_string(), 3)]);
 }
 
-/// A library group named "Custom Shapes" (saved, imported or migrated) keeps its name when presets load, and does not
-/// take the custom shapes' place: that group name still renames and deletes the custom shapes first, and the library
-/// group's shapes are reached at the positions after them.
+/// A library group named "Custom Shapes" already in the presets (loading numbers one, so only a library edited in place
+/// has it) does not take the custom shapes' place: that group name still renames and deletes the custom shapes first,
+/// and the library group's shapes are reached at the positions after them.
 #[test]
 fn a_saved_library_group_named_custom_shapes_does_not_hide_the_custom_shapes() {
     let mut s = two_tris();
     let shape = super::all_groups(&s).pop().unwrap().items.swap_remove(0);
-    let saved = json!({"shapes": [super::Group::<super::ShapePreset>::new("Symbols", vec![]), super::Group::new(CUSTOM_GROUP, vec![shape])]});
-    s.load_presets_json(saved);
-    let names: Vec<String> = s.presets().shapes.iter().map(|g| g.name.clone()).collect();
-    assert_eq!(names, ["Symbols", CUSTOM_GROUP], "the saved group keeps its name");
+    s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![shape]));
     edit(&mut s, json!({"action": "delete", "preset": "TriS", "group": CUSTOM_GROUP, "position": 0})).unwrap();
     assert_eq!(library(&s), [("TriS".to_string(), 4)], "the custom triangle is deleted");
     edit(&mut s, json!({"action": "rename", "preset": "TriS", "group": CUSTOM_GROUP, "name": "Square"})).unwrap();
@@ -233,8 +220,23 @@ fn a_saved_library_group_named_custom_shapes_does_not_hide_the_custom_shapes() {
     let saved = s.presets().shapes.iter().find(|g| g.name == CUSTOM_GROUP).unwrap();
     assert_eq!(saved.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["TriS"], "the saved group is untouched");
     edit(&mut s, json!({"action": "rename", "preset": "TriS", "group": CUSTOM_GROUP, "position": 1, "name": "Saved"})).unwrap();
-    assert_eq!(s.presets().shapes[1].items[0].name, "Saved", "position 1 is the saved group's shape");
+    assert_eq!(s.presets().shapes.last().unwrap().items[0].name, "Saved", "position 1 is the saved group's shape");
     assert_eq!(library(&s), [("Square".to_string(), 4)], "the custom square stays");
+}
+
+/// Presets saved with a library group named "Custom Shapes" load with that group numbered, so the Shapes panel keys
+/// its shapes apart from the custom shapes of the same name and position.
+#[test]
+fn a_saved_library_group_named_custom_shapes_is_renamed_on_load() {
+    let mut s = two_tris();
+    let shape = super::all_groups(&s).pop().unwrap().items.swap_remove(0);
+    let saved = json!({"shapes": [super::Group::<super::ShapePreset>::new("Symbols", vec![]), super::Group::new(CUSTOM_GROUP, vec![shape])]});
+    s.load_presets_json(saved);
+    let names: Vec<String> = s.presets().shapes.iter().map(|g| g.name.clone()).collect();
+    assert_eq!(names, ["Symbols", "Custom Shapes 1"]);
+    edit(&mut s, json!({"action": "delete", "preset": "TriS", "group": "Custom Shapes 1", "position": 0})).unwrap();
+    assert!(s.presets().shapes[1].items.is_empty(), "the saved shape is deleted");
+    assert_eq!(library(&s), [("TriS".to_string(), 3), ("TriS".to_string(), 4)], "the custom shapes stay");
 }
 
 /// A name with `"group": "Custom Shapes"` matches as given in every group of that name before it matches trimmed: a
@@ -242,7 +244,7 @@ fn a_saved_library_group_named_custom_shapes_does_not_hide_the_custom_shapes() {
 #[test]
 fn a_padded_name_in_a_library_group_of_the_custom_name_is_matched_as_given() {
     let mut s = two_tris();
-    // `shape.presets.new` trims a name, so the padded one comes from a saved or imported library: the square.
+    // `shape.presets.new` trims a name, so the padded one comes from a library edited in place: the square.
     let mut padded = super::all_groups(&s).pop().unwrap().items.swap_remove(1);
     padded.name = " TriS ".into();
     s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![padded]));
@@ -291,6 +293,21 @@ fn a_position_in_a_padded_group_name_counts_in_that_group() {
     assert_eq!(s.presets().shapes.iter().find(|g| g.name == " Set ").unwrap().items[0].name, "Mine", "the name alone renames it");
 }
 
+/// Saved presets with many library groups named "Custom Shapes" get their numbered names without a search from 1 for
+/// each: 3,000 groups take well under 2 seconds, and the names skip one the library already has.
+#[test]
+fn many_saved_custom_shapes_groups_are_numbered_quickly() {
+    let mut groups: Vec<super::Group<super::ShapePreset>> = (0..3000).map(|_| super::Group::new(CUSTOM_GROUP, vec![])).collect();
+    groups.insert(0, super::Group::new("Custom Shapes 2", vec![]));
+    let start = std::time::Instant::now();
+    super::rename_reserved_groups(&mut groups);
+    let took = start.elapsed();
+    assert_eq!(groups[1].name, "Custom Shapes 1");
+    assert_eq!(groups[2].name, "Custom Shapes 3", "a name the library has is skipped");
+    assert_eq!(groups.last().map(|g| g.name.as_str()), Some("Custom Shapes 3001"));
+    assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
+}
+
 /// Without defined custom shapes, two library groups named "Custom Shapes" count in list order: position 0 is the
 /// first group's shape, as the params doc says, and [`super::shape_position`] gives the positions back.
 #[test]
@@ -328,6 +345,8 @@ fn a_padded_group_without_the_shape_refuses_a_rename_or_delete_by_name() {
     let before = s.presets().shapes.clone();
     assert!(edit(&mut s, json!({"action": "rename", "preset": "X", "group": " Set ", "name": "Z"})).is_err(), "rename is refused");
     assert!(edit(&mut s, json!({"action": "delete", "preset": "X", "group": " Set "})).is_err(), "delete is refused");
+    // A list of names, which `delete` takes, is refused too: it would reach `Set` the same way (#23566 review).
+    assert!(edit(&mut s, json!({"action": "delete", "preset": ["X"], "group": " Set "})).is_err(), "delete of a list is refused");
     assert_eq!(s.presets().shapes, before, "X in \"Set\" is unchanged");
 }
 
