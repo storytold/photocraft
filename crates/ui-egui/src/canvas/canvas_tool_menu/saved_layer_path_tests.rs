@@ -152,3 +152,18 @@ fn make_symmetry_path_targets_the_selected_saved_path_called_layer() {
         assert!(app.ui.status.contains("saved path called \"layer\""), "{tool:?}: {}", app.ui.status);
     }
 }
+
+#[test]
+fn make_symmetry_path_is_greyed_for_the_selected_saved_path_called_layer() {
+    for tool in [Tool::Pen, Tool::PathSelection] {
+        let mut app = app();
+        // The engine refuses a saved path called "layer" as the painting symmetry, so the row is greyed rather than
+        // offered to fail.
+        crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+        assert!(super::tests::open_here(&mut app, tool, [10.0, 10.0]));
+        let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
+        assert!(!entry_enabled(&app, menu, "paint.symmetryFromPath"), "{tool:?}: the saved path called layer cannot be the symmetry");
+        assert!(entry_enabled(&app, menu, "path.toSelection"), "{tool:?}: the other path rows stay enabled");
+        assert!(app.session.active().unwrap().symmetry.is_none(), "{tool:?}: no symmetry was made");
+    }
+}

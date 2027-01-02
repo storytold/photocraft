@@ -2685,7 +2685,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
         "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer") || menu.path_saved || (two_shapes && !locked)),
         "edit.defineCustomShape" | "path.toSelection" | "path.transform" => has_path,
-        "paint.symmetryFromPath" => has_path && !own_shape_path(app, menu),
+        // The engine refuses a saved path called "layer" as the painting symmetry (#21546), so that row stays greyed.
+        "paint.symmetryFromPath" => has_path && !own_shape_path(app, menu) && (pending || !(menu.path_saved && menu.path_name.as_deref() == Some("layer"))),
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
         "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection || pen_rows) && !pending,
