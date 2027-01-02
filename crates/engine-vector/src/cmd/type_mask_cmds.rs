@@ -4,7 +4,8 @@
 //!
 //! The tools edit a temporary type layer in one coalesced history step and commit with
 //! `{"layer": id, "removeLayer": true}`, so the whole session is one undo step that leaves no
-//! layer behind. Scripts can skip the layer and pass `type.create`'s keys directly.
+//! layer behind. Scripts can skip the layer and pass `type.create`'s keys directly, except the keys of a fit
+//! (`fitWidth`, `fitBox`, `maxSize`, `minSize`), which are refused: the selection takes the size it is given.
 //!
 //! The Type tool's commit of horizontal point text in Indexed Color and Bitmap documents runs it
 //! too, with `fillGlyphs` (#17918): the hard-edged glyphs are also painted into the document's
@@ -135,6 +136,7 @@ fn selection_error(e: photocraft_raster::AllocationError) -> EngineError {
 }
 
 fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
+    crate::type_cmds::refuse_fit(p).map_err(bad)?;
     let mode = match p.get("operation").map(|v| v.as_str()) {
         None | Some(Some("new" | "replace")) => SelectionMode::Replace,
         Some(Some("add")) => SelectionMode::Add,
@@ -267,7 +269,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Type Mask",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillGlyphs":bool=false (Indexed/Bitmap horizontal point Type commit: fill the existing image inside its prior selection, hard-edged (antialias is then none), then select the glyphs; requires removeLayer and operation new; with no single shown, unlocked image layer only the selection is made and the result's "filled" is false),"fillInks":bool=false (an 8-bit Multichannel document: also print the glyphs as 100 % ink into the active channels, through the earlier selection; horizontal point text only, else an error),…without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
+        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillGlyphs":bool=false (Indexed/Bitmap horizontal point Type commit: fill the existing image inside its prior selection, hard-edged (antialias is then none), then select the glyphs; requires removeLayer and operation new; with no single shown, unlocked image layer only the selection is made and the result's "filled" is false),"fillInks":bool=false (an 8-bit Multichannel document: also print the glyphs as 100 % ink into the active channels, through the earlier selection; horizontal point text only, else an error),…without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",… (not its fitWidth, fitBox, maxSize or minSize, which are refused)}"##,
         enabled: has_doc,
         journal: true,
         run: create_selection,
@@ -299,6 +301,23 @@ mod tests {
 
     fn bounds(s: &Session) -> Option<Rect> {
         s.active().unwrap().doc.selection.as_ref().map(|m| m.content_bounds())
+    }
+
+    /// A selection takes the size it is given: the keys of a fit are refused, not ignored, and nothing changes.
+    #[test]
+    fn the_keys_of_a_fit_are_refused() {
+        let mut s = session();
+        let id = s.execute("type.create", json!({"text": "I", "x": 40, "y": 120, "size": 48})).unwrap()["layer"].clone();
+        let steps = s.active().unwrap().history.past_len();
+        for (key, value) in [("fitWidth", json!(200)), ("fitBox", json!(true)), ("maxSize", json!(40)), ("minSize", json!(4))] {
+            for mut params in [json!({"text": "Ada", "x": 20, "y": 100}), json!({"layer": id, "removeLayer": true})] {
+                params[key] = value.clone();
+                let error = s.execute(CMD, params.clone()).unwrap_err().to_string();
+                assert!(error.contains(key) && error.contains("type.create and type.setStyle"), "{params}: {error}");
+            }
+        }
+        assert!(bounds(&s).is_none());
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
     }
 
     #[test]

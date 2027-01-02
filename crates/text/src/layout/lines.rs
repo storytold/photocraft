@@ -1316,6 +1316,7 @@ impl Para<'_> {
             paragraph: self.index,
             empty_caret_x: if self.start == self.content_end { state.content_x } else { None },
         });
+        out.hangs.push(f.hang);
     }
 
     /// Emits one glyph run of the line: its face, clusters (once per shaping run), glyphs and

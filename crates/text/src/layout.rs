@@ -179,6 +179,11 @@ pub struct TextLayout {
     /// Dynamic Text Block: what each of [`Self::styles`] was scaled by to fit its line. Empty for
     /// ordinary type.
     pub(crate) fitted: Vec<f32>,
+    /// A line of box or area text ends inside a word that is wider than the line.
+    pub(crate) breaks_word: bool,
+    /// How far punctuation hangs off the left and right ends of each of [`Self::lines`] (px, line space; see
+    /// `layout::hanging`), in the same order.
+    pub(crate) hangs: Vec<(f32, f32)>,
 }
 
 impl TextLayout {
@@ -199,10 +204,27 @@ impl TextLayout {
         Some(if self.vertical { [-b[3], b[0], -b[1], b[2]] } else { b })
     }
 
+    /// [`Self::bounds`] without the punctuation that hangs off the lines' ends: where the text edge is.
+    pub(crate) fn text_edge_bounds(&self) -> Option<[f32; 4]> {
+        let b = self.fold_lines(true)?;
+        Some(if self.vertical { [-b[3], b[0], -b[1], b[2]] } else { b })
+    }
+
+    /// The farthest punctuation hangs off the left and right end of any line (px, line space).
+    pub(crate) fn hang_reach(&self) -> (f32, f32) {
+        self.hangs.iter().fold((0.0, 0.0), |(left, right), &(l, r)| (f32::max(left, l), f32::max(right, r)))
+    }
+
     /// Logical bounds of all lines in line space (equal to [`Self::bounds`] for horizontal type).
     pub fn line_bounds(&self) -> Option<[f32; 4]> {
-        self.lines.iter().fold(None, |acc, l| {
-            let r = [l.x0, l.baseline - l.ascent, l.x1, l.baseline + l.descent];
+        self.fold_lines(false)
+    }
+
+    /// The line-space bounds of all lines, `without_hangs`: less what punctuation hangs off their ends.
+    fn fold_lines(&self, without_hangs: bool) -> Option<[f32; 4]> {
+        self.lines.iter().enumerate().fold(None, |acc, (i, l)| {
+            let (left, right) = if without_hangs { self.hangs.get(i).copied().unwrap_or_default() } else { (0.0, 0.0) };
+            let r = [l.x0 + left, l.baseline - l.ascent, l.x1 - right, l.baseline + l.descent];
             Some(match acc {
                 None => r,
                 Some(a) => [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])],
@@ -532,6 +554,7 @@ impl Layouter {
                 flow.stop = true;
                 break;
             };
+            out.breaks_word |= line.break_reason() == parley::BreakReason::Emergency;
             para.place_line(&mut self.optical, out, &line, &frame, limits);
         }
         if area_full {

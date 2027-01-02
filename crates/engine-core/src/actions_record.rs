@@ -15,8 +15,10 @@
 //!   `toOccurrence` when several layers share it;
 //! - a Calculations source or mask in the active document drops its tab index; its layer id becomes
 //!   `{"active": true}` for the active layer, otherwise the layer's name where that is unique;
-//! - the Type tool's keystrokes fold into the `type.create` that made the layer. On an existing
-//!   layer, each replacement stays separate so replay keeps style runs between edited spans.
+//! - the Type tool's keystrokes fold into the `type.create` that made the layer, unless that
+//!   `type.create` chose its size by a fit (`fitWidth`, `fitBox`): then typing stays a step of its own,
+//!   so replay does not fit the longer text to another size. On an existing layer, each replacement
+//!   stays separate so replay keeps style runs between edited spans.
 //!
 //! Ids are still accepted everywhere; only what the journal keeps changes.
 
@@ -379,6 +381,10 @@ pub(crate) fn fold_keystroke(s: &mut Session, id: &str, params: &Value, previous
     }
     let Some((last, lp)) = s.journal.last_mut() else { return Keystroke::None };
     if last != "type.create" || obj.contains_key("layer") {
+        return Keystroke::None;
+    }
+    // Typing keeps the size a fit chose; replaying the creation with the new text would choose another.
+    if crate::type_cmds::fit::is_asked(lp) {
         return Keystroke::None;
     }
     let Some(lo) = lp.as_object_mut() else { return Keystroke::None };

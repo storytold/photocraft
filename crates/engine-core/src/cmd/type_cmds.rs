@@ -197,7 +197,7 @@ fn check_antialias(p: &Value) -> std::result::Result<(), String> {
 
 /// The `check_params` hook: an `autoLeading`, a hyphenation limit or a spacing outside its range, a `hyphenateCapitalized`
 /// or `hangingPunctuation` that is no boolean, a `kinsoku` or `mojikumi` it cannot take, a `type.edit` `antialias` that names no
-/// method, or a `paragraph` to paste that cannot be applied, is refused before a floating selection drops, so a refused
+/// method, a `paragraph` to paste that cannot be applied, fit keys that cannot be met, or any fit key on `type.createSelection`, is refused before a floating selection drops, so a refused
 /// call changes nothing and adds no History step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id == "type.pasteTextAttributes" {
@@ -214,6 +214,11 @@ pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
             Some(para) => check_paragraph_values(para).map_err(|m| bad(id, format!("paragraph: {m}"))),
             None => Ok(()),
         };
+    }
+    if id == "type.createSelection" {
+        fit::refuse_fit(p).map_err(|m| bad(id, m))?;
+    } else {
+        fit::parse(p).map_err(|m| bad(id, m))?;
     }
     check_paragraph_values(p).map_err(|m| bad(id, m))
 }
@@ -1891,7 +1896,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"hangingPunctuation":bool?,"kinsoku":"none|jisWeak|jisMaximum"?,"mojikumi":"none|set1|set2|set3|set4"? (both kept and saved, no effect on the layout yet),"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"hangingPunctuation":bool?,"kinsoku":"none|jisWeak|jisMaximum"?,"mojikumi":"none|set1|set2|set3|set4"? (both kept and saved, no effect on the layout yet),"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), "fitWidth":px? (point text, instead of "size": as large as fits, the drawn letters at most this wide) or "fitBox":bool? (paragraph text, instead of "size": as large as fits the box with no word broken), "maxSize":pt=1296 and "minSize":pt=1 (limits of either; a fit on empty or blank text is refused), …character keys: "font","size":pt=12,"color",…} → layer, bounds, "fit":{"size":pt chosen,"width":px (fitWidth),"fits":bool (false, with a warning that says why: it fits at no size allowed and is set in minSize, or, where only letters stand out of the box at every size, in the largest size at which its lines fit)}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1899,6 +1904,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(a) = p.get("antialias").and_then(Value::as_str) {
                     t.antialias = antialias_named(a);
                 }
+                let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+                let fitted = match fit::parse(p).map_err(|m| bad("type.create", m))? {
+                    Some(fit) => Some(fit.apply(&mut t, dpi, format).map_err(|m| bad("type.create", m))?),
+                    None => None,
+                };
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
                 // The reference application names new vertical text after its tool (#12058).
@@ -1937,6 +1948,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 if let Some(d) = s.active() {
+                    if let Some(fitted) = fitted {
+                        fitted.report(&d.doc, id, &mut out);
+                    }
                     cut_text::report(&d.doc, id, None, &mut out);
                 }
                 warn_kinsoku_mojikumi(p, &mut out);
@@ -2193,7 +2207,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"hyphenateWordSize":3..=26 (words with more letters hyphenate),"hyphenateAfterFirst":1..=15,"hyphenateBeforeLast":1..=15 (fewest letters on each side of the hyphen),"hyphenateLimit":0..=25 (hyphenated lines in a row, 0 = no limit),"hyphenationZone":0..=8640 (px a line must be left with to hyphenate; not for justified text),"hyphenateCapitalized":bool,"hangingPunctuation":bool (box text: punctuation at a line's ends stands outside the text edge),"kinsoku":"none|jisWeak|jisMaximum","mojikumi":"none|set1|set2|set3|set4" (both kept and saved, no effect on the layout yet),"wordSpacing":{{"minimum":n,"desired":n,"maximum":n}} (0..1000 % of the font's space; default 80, 100, 133),"letterSpacing":{{"minimum":n,"desired":n,"maximum":n}} (-100..500 % of the font's space, added after each character; default 0),"glyphScaling":{{"minimum":n,"desired":n,"maximum":n}} (50..200 % glyph width; default 100),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy/maxSize/minSize include each layer's transform scale), "fitWidth":px? (point text, instead of "size": as large as fits, the drawn letters at most this wide) or "fitBox":bool? (paragraph text, instead of "size": as large as fits the box with no word broken), "maxSize":pt=1296 and "minSize":pt=1 (limits of either; one layer, whole text; the result's "fit" names the size chosen), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"hyphenateWordSize":3..=26 (words with more letters hyphenate),"hyphenateAfterFirst":1..=15,"hyphenateBeforeLast":1..=15 (fewest letters on each side of the hyphen),"hyphenateLimit":0..=25 (hyphenated lines in a row, 0 = no limit),"hyphenationZone":0..=8640 (px a line must be left with to hyphenate; not for justified text),"hyphenateCapitalized":bool,"hangingPunctuation":bool (box text: punctuation at a line's ends stands outside the text edge),"kinsoku":"none|jisWeak|jisMaximum","mojikumi":"none|set1|set2|set3|set4" (both kept and saved, no effect on the layout yet),"wordSpacing":{{"minimum":n,"desired":n,"maximum":n}} (0..1000 % of the font's space; default 80, 100, 133),"letterSpacing":{{"minimum":n,"desired":n,"maximum":n}} (-100..500 % of the font's space, added after each character; default 0),"glyphScaling":{{"minimum":n,"desired":n,"maximum":n}} (50..200 % glyph width; default 100),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -2212,6 +2226,18 @@ pub fn specs() -> Vec<CommandSpec> {
                     let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
                     return info(s, &json!({ "layer": id.0 }));
                 }
+                let fit = fit::parse(p).map_err(|m| bad("type.setStyle", m))?;
+                if fit.is_some() {
+                    if p.get("range").is_some_and(|v| !v.is_null()) {
+                        return Err(bad("type.setStyle", "fitWidth and fitBox size the whole text; leave out range"));
+                    }
+                    if format_targets(s, p)?.len() > 1 {
+                        return Err(bad("type.setStyle", "fitWidth and fitBox size one layer at a time; name it with layer"));
+                    }
+                }
+                let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+                let mut fitted = None;
                 let ids = with_text_targets(s, p, style_label(p), |t, (a, b)| {
                     let props = shown_style_params(t, p)?;
                     check_size_tracking(&props).map_err(|m| bad("type.setStyle", m))?;
@@ -2228,10 +2254,16 @@ pub fn specs() -> Vec<CommandSpec> {
                             apply_para_props(st, p);
                         });
                     }
+                    if let Some(fit) = &fit {
+                        fitted = Some(fit.apply(t, dpi, format).map_err(|m| bad("type.setStyle", m))?);
+                    }
                     Ok(())
                 })?;
                 let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
                 let mut out = info(s, &json!({ "layer": id.0 }))?;
+                if let Some((fitted, d)) = fitted.zip(s.active()) {
+                    fitted.report(&d.doc, *id, &mut out);
+                }
                 // The result describes the first layer; the box of any other can be too small as well.
                 if let Some(d) = s.active() {
                     for other in ids.iter().skip(1) {
@@ -2697,6 +2729,12 @@ mod cut_text_tests;
 #[cfg(test)]
 #[path = "type_edit_antialias_values_tests.rs"]
 mod edit_antialias_values_tests;
+#[path = "type_fit.rs"]
+pub(crate) mod fit;
+pub use fit::refuse_fit;
+#[cfg(test)]
+#[path = "type_fit_tests.rs"]
+mod fit_tests;
 #[cfg(test)]
 #[path = "type_hyphenation_limits_tests.rs"]
 mod hyphenation_limits_tests;
