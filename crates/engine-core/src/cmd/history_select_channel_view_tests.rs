@@ -1,6 +1,6 @@
-//! A click in the History panel (`history.selectState`) keeps the targeted channel and the eyes while the state it
-//! reaches has the channel, and otherwise targets the composite with every colour channel shown (#28048). Repeated Undo
-//! differs: it targets what was the target before each step.
+//! A click in the History panel (`history.selectState`) keeps the targeted channel while the state it reaches has the
+//! channel (#28048). Otherwise it targets the layer mask, or the composite, which in Multichannel is the first ink alone
+//! (#32669). The eyes stay with their channels. Repeated Undo differs: it targets what was the target before each step.
 
 use photocraft_color::ColorMode;
 use serde_json::{Value, json};
@@ -39,6 +39,10 @@ fn new_channel(name: &str) -> Step {
     ("channel.new", json!({"name": name}))
 }
 
+fn eye(channel: &str, visible: bool) -> Step {
+    ("channel.setVisible", json!({"channel": channel, "visible": visible}))
+}
+
 /// A step that touches no channel.
 fn marquee() -> Step {
     ("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10}))
@@ -73,12 +77,10 @@ fn whole_canvas_redrawn(s: &Session) -> bool {
 /// The targeted channel was made since the state reached. What that state targeted doesn't come back.
 #[test]
 fn a_jump_to_before_the_targeted_channel_targets_the_composite() {
-    let masked = vec![plain("layer.newAdjustmentLayer.levels"), target("mask"), ("view.layerMask", json!({"mode": "gray"}))];
     let cases = [
         (vec![target("red")], vec![new_channel("A"), marquee(), new_channel("B")]),
         (vec![target("green")], vec![multichannel(), marquee()]),
-        (masked[..2].to_vec(), vec![new_channel("A"), marquee()]),
-        (masked, vec![new_channel("A"), marquee()]),
+        (vec![plain("layer.newAdjustmentLayer.levels"), plain("layer.layerMask.delete")], vec![new_channel("A"), marquee()]),
     ];
     for (before, steps) in cases {
         let mut s = after(&before);
@@ -89,6 +91,62 @@ fn a_jump_to_before_the_targeted_channel_targets_the_composite() {
         assert_eq!((st.channel_view.layer_mask, st.channel_view.adjustment_icon), (None, st.active_layer), "{before:?}: no mask");
         assert!(!s.tools.mask_targeted, "{before:?}");
     }
+}
+
+/// On a layer that has a layer mask, the mask is the target instead of the composite, also if the pixels were the target before
+/// New Channel. The mask is not shown on the canvas.
+#[test]
+fn a_jump_to_before_the_targeted_channel_targets_the_layer_mask() {
+    let pixels = vec![plain("layer.new.layer"), plain("layer.layerMask.revealAll")];
+    let adjustment = vec![plain("layer.newAdjustmentLayer.levels"), target("mask"), ("view.layerMask", json!({"mode": "gray"}))];
+    for (before, steps) in [
+        (&pixels, [new_channel("A"), plain("select.deselect")]),
+        (&adjustment, [new_channel("A"), plain("select.deselect")]),
+        // The masked layer is active only in the state reached.
+        (&pixels, [plain("layer.new.layer"), new_channel("A")]),
+    ] {
+        let mut s = after(&[&before[..], &[plain("select.all")], &steps].concat());
+        assert!(!s.tools.mask_targeted);
+        jump(&mut s, -2);
+        assert_eq!(shown(&s), (ChannelTarget::LayerMask, names(&COLORS)), "{before:?}, back over {steps:?}");
+        let view = &s.active().unwrap().channel_view;
+        assert_eq!((view.layer_mask, view.adjustment_icon), (None, None), "{before:?}, back over {steps:?}");
+        assert!(s.tools.mask_targeted, "{before:?}, back over {steps:?}: the tools paint on the mask");
+    }
+}
+
+/// An eye that is on stays on although the target is lost. Only if none is left, every colour channel is shown.
+#[test]
+fn a_jump_that_loses_the_target_keeps_the_eyes_that_are_on() {
+    let masked = [plain("layer.new.layer"), plain("layer.layerMask.revealAll")];
+    for (before, steps, eyes) in [
+        (vec![], vec![new_channel("A"), eye("red", true), eye("green", true)], &["Red", "Green"][..]),
+        (vec![new_channel("A")], vec![new_channel("B"), eye("A", true)], &["A"]),
+        (vec![new_channel("A")], vec![new_channel("B")], &COLORS),
+        (vec![target("red")], vec![quick_mask()], &["Red"]),
+        // The colour channels of another mode are other channels.
+        (vec![new_channel("A"), plain("image.mode.cmyk")], vec![new_channel("B"), eye("A", true)], &["A"]),
+    ] {
+        for (layer, target) in [(&[][..], ChannelTarget::Composite), (&masked, ChannelTarget::LayerMask)] {
+            let mut s = after(&[layer, &before[..], &steps[..]].concat());
+            jump(&mut s, -1);
+            assert_eq!(shown(&s), (target, names(eyes)), "{before:?}, back over {steps:?}");
+        }
+    }
+}
+
+/// While Quick Mask is on, it is the target instead, also on a layer with a mask, and the colours show under it. If it was the
+/// target and shown alone, it stays so.
+#[test]
+fn a_jump_in_quick_mask_to_before_the_targeted_channel_targets_the_quick_mask() {
+    let quick_mask_shown = |s: &Session| !s.active().unwrap().channel_view.quick_mask_hidden;
+    let mut s = after(&[plain("layer.new.layer"), plain("layer.layerMask.revealAll"), quick_mask(), new_channel("A")]);
+    assert!(!quick_mask_shown(&s), "the channel is shown alone");
+    jump(&mut s, -1);
+    assert_eq!((shown(&s), quick_mask_shown(&s)), ((ChannelTarget::Composite, names(&COLORS)), true));
+    run(&mut s, &[marquee(), eye("red", false), eye("green", false), eye("blue", false)]);
+    jump(&mut s, -1);
+    assert_eq!((shown(&s), quick_mask_shown(&s)), ((ChannelTarget::Composite, vec![]), true));
 }
 
 #[test]
@@ -193,15 +251,27 @@ fn every_ink(s: &Session) -> bool {
     s.active().unwrap().channel_view.all_inks
 }
 
-/// The inks come in place of the colour channels, before the alpha channels.
+/// The inks come in place of the colour channels, before the alpha channels. Without a composite, the first is the target.
 #[test]
 fn a_jump_over_the_multichannel_conversion_shows_the_colours_or_every_ink() {
     let steps = [multichannel(), marquee()];
-    let mut s = after(&steps);
-    jump(&mut s, -2);
-    assert_eq!(shown(&s), (ChannelTarget::Composite, names(&COLORS)));
-    jump(&mut s, 2);
-    assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&INKS)), true));
+    for channel in ["composite", "red"] {
+        let mut s = after(&steps);
+        jump(&mut s, -2);
+        assert_eq!(shown(&s), (ChannelTarget::Composite, names(&COLORS)));
+        run(&mut s, &[target(channel)]);
+        jump(&mut s, 2);
+        assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&INKS)), false), "{channel}");
+    }
+    // If only an alpha channel was shown, it still is.
+    let mut s = after(&[new_channel("A"), multichannel()]);
+    jump(&mut s, -1);
+    run(&mut s, &[target("red"), eye("A", true), eye("red", false)]);
+    jump(&mut s, 1);
+    assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&["A"])), false));
+    run(&mut s, &[target("composite"), eye("A", true), eye("Cyan", false), eye("Magenta", false), eye("Yellow", false)]);
+    jump(&mut s, -1);
+    assert_eq!(shown(&s), (ChannelTarget::Composite, names(&["A"])));
     // An alpha channel stays the target. If it was shown alone, it still is.
     let mut s = after(&[new_channel("A")]);
     run(&mut s, &steps);
@@ -216,24 +286,22 @@ fn a_jump_over_the_multichannel_conversion_shows_the_colours_or_every_ink() {
     }
 }
 
-/// A Multichannel document has no composite: every ink is the target instead (#19850), or its only one (#28413). In a
-/// document with a single channel the composite can be, too, and stays so.
+/// Every ink of a Multichannel document stays the target together (#19850), and its only one alone (#28413). If the target is
+/// not in the state reached, the first ink is.
 #[test]
-fn a_jump_in_multichannel_targets_every_ink_as_the_composite() {
+fn a_jump_in_multichannel_keeps_every_ink_or_targets_the_first() {
     let hide_cyan = ("channel.setVisible", json!({"channel": "Cyan", "visible": false}));
     let delete = |ink: &str| ("channel.delete", json!({"channel": ink}));
     let one_ink = || vec![plain("image.mode.grayscale"), multichannel()];
-    for (steps, eyes) in [
-        (vec![multichannel(), hide_cyan, marquee()], &INKS[1..]),
-        (vec![multichannel(), delete("Cyan")], &INKS),
-        ([one_ink(), vec![marquee()]].concat(), &["Black"]),
-        // The target is not in the state reached.
-        (vec![multichannel(), new_channel("A")], &INKS),
-        (vec![multichannel(), target("Yellow"), quick_mask()], &INKS),
+    for (steps, eyes, every) in [
+        (vec![multichannel(), hide_cyan, marquee()], &INKS[1..], true),
+        ([one_ink(), vec![marquee()]].concat(), &["Black"], false),
+        (vec![multichannel(), new_channel("A")], &INKS, false),
+        (vec![multichannel(), target("Yellow"), quick_mask()], &INKS[2..], false),
     ] {
         let mut s = after(&steps);
         jump(&mut s, -1);
-        assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(eyes)), eyes.len() > 1), "{steps:?}");
+        assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(eyes)), every), "{steps:?}");
     }
     // The state reached has one ink, which was not the target.
     let mut s = after(&[multichannel(), delete("Cyan"), delete("Magenta")]);
@@ -241,6 +309,15 @@ fn a_jump_in_multichannel_targets_every_ink_as_the_composite() {
     run(&mut s, &[target("Cyan")]);
     jump(&mut s, 2);
     assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&["Yellow"])), false));
+    // The state reached has inks of another conversion.
+    let mut s = after(&[one_ink(), vec![plain("image.mode.rgb"), multichannel()]].concat());
+    jump(&mut s, -2);
+    assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&["Black"])), false));
+    // The composite of a document that was just opened is every ink.
+    let mut s = after(&[multichannel(), plain("image.duplicate"), marquee()]);
+    assert_eq!(shown(&s).0, ChannelTarget::Composite);
+    jump(&mut s, -1);
+    assert_eq!((shown(&s).0, every_ink(&s)), (ChannelTarget::Alpha(0), true));
     // The only channel stands in for the composite (#28411).
     let mut s = after(&[one_ink(), vec![target("composite"), marquee()]].concat());
     jump(&mut s, -1);
@@ -249,11 +326,37 @@ fn a_jump_in_multichannel_targets_every_ink_as_the_composite() {
     jump(&mut s, -1);
     jump(&mut s, 1);
     assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&["Black"])), false));
-    // An ink that comes back is shown with the composite.
+    // An ink that comes back is the target and shown if there is no other channel.
     let replaced = vec![("channel.newSpot", json!({"name": "Spot"})), delete("Black"), target("composite")];
     let mut s = after(&[one_ink(), replaced].concat());
     jump(&mut s, -2);
     assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&["Black"])), false));
+}
+
+/// An ink that a jump brings back is not a target, and its eye is off. The target can't be some of several inks, so it is the
+/// first of the others.
+#[test]
+fn a_jump_leaves_an_ink_that_it_brings_back_alone() {
+    let mut s = after(&[multichannel(), ("channel.delete", json!({"channel": "Cyan"}))]);
+    assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&INKS[1..])), true));
+    jump(&mut s, -1);
+    assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(1), names(&INKS[1..])), false));
+    // Without it every ink is the target again.
+    run(&mut s, &[target("composite")]);
+    jump(&mut s, 1);
+    assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&INKS[1..])), true));
+    // So it is after another ink that was the target and is gone.
+    let varnish = ("channel.newSpot", json!({"name": "Varnish"}));
+    let mut s = after(&[multichannel(), ("channel.delete", json!({"channel": "Cyan"})), varnish]);
+    assert_eq!(shown(&s), (ChannelTarget::Alpha(2), names(&["Magenta", "Yellow", "Varnish"])));
+    jump(&mut s, -2);
+    assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(1), names(&INKS[1..])), false));
+    // A channel that is an ink only in the state reached is not the target either.
+    let options = |indicates: &str| ("channel.options", json!({"channel": "A", "indicates": indicates}));
+    let mut s = after(&[multichannel(), new_channel("A"), options("spot"), options("masked"), target("composite")]);
+    assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&INKS)), true));
+    jump(&mut s, -1);
+    assert_eq!((shown(&s), every_ink(&s)), ((ChannelTarget::Alpha(0), names(&INKS)), false));
 }
 
 /// Leaving Quick Mask in a Multichannel document targets again what was the target before it (#19853).
@@ -261,13 +364,16 @@ fn a_jump_in_multichannel_targets_every_ink_as_the_composite() {
 fn a_jump_to_a_state_in_quick_mask_keeps_the_inks_that_leaving_it_targets() {
     let delete_magenta = ("channel.delete", json!({"channel": "Magenta"}));
     let inks = ((ChannelTarget::Alpha(0), names(&INKS)), true);
+    let cyan = |eyes: &[&str]| ((ChannelTarget::Alpha(0), names(eyes)), false);
     for (steps, left) in [
         // RGB shows the Quick Mask alone and has the alpha channel in the place of Cyan.
         (vec![multichannel(), new_channel("A"), target("Cyan"), quick_mask(), plain("image.mode.rgb")], ((ChannelTarget::Alpha(0), vec![]), false)),
         (vec![multichannel(), quick_mask(), plain("image.mode.rgb")], inks.clone()),
         (vec![multichannel(), target("Yellow"), quick_mask(), delete_magenta.clone()], ((ChannelTarget::Alpha(2), names(&["Yellow"])), false)),
-        (vec![multichannel(), quick_mask(), delete_magenta], inks.clone()),
-        (vec![multichannel(), quick_mask(), quick_mask()], inks.clone()),
+        // Magenta, which the jump brings back, is not one of them.
+        (vec![multichannel(), quick_mask(), delete_magenta], cyan(&["Cyan", "Yellow"])),
+        // The target was a channel made in Quick Mask, and no ink was shown.
+        (vec![multichannel(), target("Yellow"), quick_mask(), new_channel("A")], ((ChannelTarget::Alpha(2), names(&INKS)), false)),
     ] {
         for jumps in [&[-1][..], &[-1, 1, -1]] {
             let mut s = after(&steps);
@@ -277,11 +383,23 @@ fn a_jump_to_a_state_in_quick_mask_keeps_the_inks_that_leaving_it_targets() {
             assert_eq!((shown(&s), every_ink(&s)), left, "{steps:?}, jumps {jumps:?}");
         }
     }
+    // Every ink is the target after Quick Mask, as the composite in a document that was just opened, where no eye is set yet: a
+    // jump into it targets the Quick Mask instead. A jump out of it targets the first ink, which stays the target in it.
+    let opened = ((ChannelTarget::Alpha(0), vec![]), true);
+    for (open, every) in [(&[multichannel()][..], inks), (&[multichannel(), plain("image.duplicate")], opened)] {
+        for (jumps, target, left) in [(&[-1][..], ChannelTarget::Composite, every), (&[-1, 1, -1], ChannelTarget::Alpha(0), cyan(&INKS))] {
+            let mut s = after(&[open, &[quick_mask(), quick_mask()]].concat());
+            jumps.iter().for_each(|by| jump(&mut s, *by));
+            assert_eq!((shown(&s).0, every_ink(&s)), (target, false), "{open:?}, jumps {jumps:?}");
+            run(&mut s, &[quick_mask()]);
+            assert_eq!((shown(&s), every_ink(&s)), left, "{open:?}, jumps {jumps:?}");
+        }
+    }
     // Quick Mask entered from the composite of RGB, and the state reached has it in Multichannel.
     let mut s = after(&[quick_mask(), quick_mask(), multichannel(), quick_mask()]);
     [-4, 1, 3].into_iter().for_each(|by| jump(&mut s, by));
     run(&mut s, &[quick_mask()]);
-    assert_eq!((shown(&s), every_ink(&s)), inks);
+    assert_eq!((shown(&s), every_ink(&s)), cyan(&INKS));
     // The only ink stays the target. If the jump makes the Quick Mask the target, leaving it targets the ink.
     for (jumps, target) in [(&[-1][..], ChannelTarget::Alpha(0)), (&[-3, 2], ChannelTarget::Composite)] {
         let mut s = after(&[plain("image.mode.grayscale"), multichannel(), quick_mask(), quick_mask()]);
@@ -311,14 +429,12 @@ fn a_jump_to_another_colour_mode_shows_its_colour_channels() {
 /// Quick Mask is the target while it is on. States with it on the way to one without it change nothing.
 #[test]
 fn a_jump_out_of_quick_mask_targets_the_composite() {
-    let mut s = after(&[quick_mask()]);
-    run(&mut s, &[("channel.setVisible", json!({"channel": "red", "visible": false}))]);
-    jump(&mut s, -1);
-    assert_eq!(shown(&s), (ChannelTarget::Composite, names(&COLORS)));
-    let mut s = after(&[quick_mask(), quick_mask()]);
-    run(&mut s, &[("channel.setVisible", json!({"channel": "red", "visible": false}))]);
-    jump(&mut s, -2);
-    assert_eq!(shown(&s), (ChannelTarget::Composite, names(&["Green", "Blue"])));
+    for steps in [&[quick_mask()][..], &[quick_mask(), quick_mask()]] {
+        let mut s = after(steps);
+        run(&mut s, &[("channel.setVisible", json!({"channel": "red", "visible": false}))]);
+        jump(&mut s, -isize::try_from(steps.len()).unwrap());
+        assert_eq!(shown(&s), (ChannelTarget::Composite, names(&["Green", "Blue"])), "{steps:?}");
+    }
 }
 
 fn active_layer(s: &Session) -> u64 {
