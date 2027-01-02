@@ -249,6 +249,9 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
     } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
         // The step's own choice, not the one the dialog last used by hand (#30381).
         Ok(crate::equalize_ui::open_step(app, values))
+    } else if command == crate::dialogs::duotone_dialog::COMMAND {
+        // The step's inks open in the rows, so Reset gives them back.
+        crate::filter_dialog::open_recorded_duotone(app, values)
     } else if command == crate::filter_dialog::rows::SHAPE_BLUR
         && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty())
     {

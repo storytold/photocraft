@@ -1063,6 +1063,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == "image.mode.colorTable" {
         list.extend(crate::color_table_ui::rows(app));
     }
+    // Duotone Options: the four ink rows and the gradient bar (#29009).
+    if command == DUOTONE {
+        list.extend(super::duotone_dialog::rows());
+    }
     // Convert to Shape offers only Tolerance; the remaining options are for command callers.
     if command == "select.convertToShape" {
         list.retain(|p| p.key == "tolerance");
@@ -1231,6 +1235,9 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::open_values(app.ctx(), &mut fields);
     }
+    if command == DUOTONE {
+        super::duotone_dialog::open_values(app, &mut fields);
+    }
     fields
 }
 
@@ -1397,6 +1404,7 @@ fn reset_values(command: &str, params: &[Param], opening: &DialogFields) -> Dial
 /// The filters whose Reset goes back to the values the dialog opened with, as in the reference application (#30274, #31918): the
 /// last confirmed ones, or those of the smart filter.
 const RESETS_TO_OPENING: &[&str] = &[
+    DUOTONE,
     "filter.blur.gaussianBlur",
     rows::SHAPE_BLUR,
     "filter.distort.polarCoordinates",
@@ -1781,6 +1789,9 @@ fn dialog_title(command: &str, label: &str) -> Label {
     }
     if command == "layer.new.artboardFromLayers" {
         return Label::from(tl!("New Artboard from Layers"));
+    }
+    if command == DUOTONE {
+        return Label::from(tl!("Duotone Options"));
     }
     if command == "select.modify.feather" {
         return Label::from(tl!("Feather Selection"));
@@ -2601,6 +2612,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("quality", FieldValue::Text("high".into()));
     }
     overlay(&params, recorded, &mut opening);
+    // A recorded Duotone step's rows open with its inks, which Reset gives back (#29009).
+    if command == DUOTONE {
+        super::duotone_dialog::recorded_rows(app, &mut opening, recorded)?;
+    }
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
         for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {
@@ -2637,6 +2652,12 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
+}
+
+/// A recorded Duotone step's editor (Record Again, a paused step's dialog), open on the step's values and inks.
+pub(crate) fn open_recorded_duotone(app: &mut PhotocraftApp, values: &Value) -> Result<DialogId, String> {
+    let recorded = values.as_object().cloned().unwrap_or_default();
+    open_smart_edit(app, DUOTONE, &recorded, Value::Null)
 }
 
 /// A Lens Correction smart filter renders its Scale within a limit, past the Scale row's track after
@@ -2920,6 +2941,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         super::auto_align_ui::command_params(&mut map, fields);
     }
     adapt_calculations_sources(command, &mut map);
+    super::duotone_dialog::command_params(command, fields, &mut map);
     // After dialog keys have been reshaped into command keys (Image Processor's jpeg/width
     // becomes jpeg.width, and so on). Doing this earlier dropped those rows.
     // Drop display-only and other keys a closed schema does not take (Bitmap's Input row is

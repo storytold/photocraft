@@ -1157,10 +1157,22 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) 
 // ---------- Duotone ----------
 
 /// Default inks per type: black first, then warm brown, gold and slate blue (generic names;
-/// Photoshop ships Pantone presets, which we don't reproduce).
-fn default_inks(n: usize) -> Vec<DuotoneInk> {
+/// Photoshop ships Pantone presets, which we don't reproduce). The Duotone Options dialog opens a Grayscale document's
+/// rows with them, so OK there gives what the command gives without `inks`.
+pub fn default_inks(n: usize) -> Vec<DuotoneInk> {
     let all = [("Black", [0.0, 0.0, 0.0]), ("Warm Brown", [0.62, 0.38, 0.18]), ("Gold", [0.86, 0.68, 0.18]), ("Slate Blue", [0.27, 0.38, 0.58])];
     all.iter().take(n).map(|(name, c)| DuotoneInk::new(*name, *c)).collect()
+}
+
+/// The inks `image.mode.duotone` converts with when it is given `inks` and a type of `n` inks: missing ones are
+/// built-in inks, extra ones are dropped. The Duotone Options dialog shows a recorded step's inks with it.
+pub fn inks_of_params(inks: &Value, n: usize) -> Result<Vec<DuotoneInk>> {
+    let mut out = parse_inks("image.mode.duotone", inks, n)?;
+    if out.len() < n {
+        out.extend(default_inks(n).into_iter().skip(out.len()));
+    }
+    out.truncate(n);
+    Ok(out)
 }
 
 /// One to four inks, as the reference refuses more or none from a script (#29022); fewer than `type` asks for are still
@@ -1219,6 +1231,27 @@ fn raw_ink_count(raw: &[u8]) -> Option<usize> {
     craft_psd::duotone::DuotoneView::parse(raw).map(|v| v.ink_count())
 }
 
+/// The Duotone Options dialog sends every row it shows: colours as `#rrggbb`, curves to a tenth of a percent. Of an ink
+/// at an index, the colour that equals the colour the command uses without `inks` there (the document's own, then the
+/// built-in ones) to a byte keeps that exact colour, and the curve that equals that curve to a tenth of a percent keeps
+/// that exact curve, each on its own, so a change of type or of another row does not round what is left alone.
+fn keep_unchanged(inks: &mut [DuotoneInk], own: &[DuotoneInk]) {
+    let mut base = own.to_vec();
+    base.extend(default_inks(4).into_iter().skip(base.len()));
+    let byte = |c: [f32; 3]| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let tenth = |v: f32| (f64::from(v) * 1000.0).round();
+    for (ink, kept) in inks.iter_mut().zip(&base) {
+        if byte(ink.color) == byte(kept.color) {
+            ink.color = kept.color;
+        }
+        let same = ink.curve.len() == kept.curve.len()
+            && ink.curve.iter().zip(&kept.curve).all(|(a, b)| tenth(a.input) == tenth(b.input) && tenth(a.output) == tenth(b.output));
+        if same {
+            ink.curve = kept.curve.clone();
+        }
+    }
+}
+
 fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.mode.duotone";
     let n = match str_or(p, "type", "duotone") {
@@ -1233,7 +1266,11 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     // Without `inks`, a Duotone document keeps its own: a smaller type takes the first ones, a larger type adds built-in ones.
     let own = s.active().and_then(|st| st.doc.duotone.as_ref().filter(|_| st.doc.mode == ColorMode::Duotone));
     let (mut inks, psd_raw) = match (p.get("inks"), own) {
-        (Some(v), _) => (parse_inks(CMD, v, n)?, None),
+        (Some(v), _) => {
+            let mut inks = parse_inks(CMD, v, n)?;
+            keep_unchanged(&mut inks, own.map_or(&[][..], |d| &d.inks[..]));
+            (inks, None)
+        }
         // The data read from a PSD describes exactly these inks, so it only survives an unchanged count. The count is the
         // one the data itself states: an uninterpreted import holds a single stand-in ink next to the file's own block.
         (None, Some(d)) => (d.inks.clone(), d.psd_raw.clone().filter(|raw| d.inks.len() == n && raw_ink_count(raw) == Some(n))),
@@ -1400,6 +1437,10 @@ mod gray_to_indexed_brightness_tests;
 #[cfg(test)]
 #[path = "mode_indexed_index_layer_palettes_tests.rs"]
 mod mode_indexed_index_layer_palettes_tests;
+
+#[cfg(test)]
+#[path = "duotone_keep_inks_tests.rs"]
+mod duotone_keep_inks_tests;
 
 #[cfg(test)]
 #[path = "mode_indexed_selection_weight_tests.rs"]
