@@ -182,10 +182,21 @@ pub fn overflow_warning(doc: &Document) -> Option<String> {
     Some(format!("{n} stored slices past the first {MAX_RESOLVED_SLICES} were ignored"))
 }
 
-/// Rectangles that tile `canvas` minus `taken`. Bare rectangles (as in PSD resource export)
-/// have no slice origins, so keep the general grid partition here.
+/// Rectangles that tile `canvas` minus `taken`. Bare rectangles have no slice origins, so use the
+/// general grid partition here; callers with full slices (such as PSD export) should use
+/// [`auto_slices_for`].
 pub fn auto_slices(canvas: Rect, taken: &[Rect]) -> Vec<Rect> {
     partition(canvas, taken, false).1
+}
+
+/// Auto-slice rectangles that tile `canvas` minus `slices`. Uses [`user_auto_slices`] for disjoint
+/// interior user/layer slices so PSD export matches [`resolve_named`] and Save for Web, and falls
+/// back to the general grid partition otherwise.
+pub fn auto_slices_for(canvas: Rect, slices: &[Slice]) -> Vec<Rect> {
+    user_auto_slices(canvas, slices).unwrap_or_else(|| {
+        let taken: Vec<Rect> = slices.iter().map(|s| s.rect).collect();
+        partition(canvas, &taken, false).1
+    })
 }
 
 /// For disjoint interior user and layer-based slices (#26594, #30834), the side columns continue
