@@ -453,3 +453,91 @@ fn the_settings_file_keeps_the_folder_in_every_mode() {
         assert!(values.get("useOpenDocuments").is_none() && values.get(USE).is_none() && values.get(FILES).is_none(), "{mode}: {values:?}");
     }
 }
+
+/// Load… fills the folder and both flags whatever Use shows: the file holds them in every Use, and Save… writes them.
+#[test]
+fn load_fills_the_folder_whatever_use_shows() {
+    en(|| {
+        let (mut h, id, _) = files_dialog(1, []);
+        set(&mut h, id, USE, json!("folder"));
+        set(&mut h, id, "input", json!("/photos"));
+        set(&mut h, id, "groupByFolder", json!(true));
+        set(&mut h, id, "includeSubfolders", json!(false));
+        let xml = super::settings_text(h.state(), id).expect("the dialog is open");
+        for mode in ["files", "openDocuments"] {
+            let (mut h, id, _) = files_dialog(1, []);
+            set(&mut h, id, USE, json!(mode));
+            let ctx = h.ctx.clone();
+            super::load(h.state_mut(), &ctx, id, "Contact Sheet II.xml", xml.as_bytes());
+            h.run_steps(3);
+            assert_eq!(field(&h, id, USE), json!(mode), "{mode}: Use stays");
+            set(&mut h, id, USE, json!("folder"));
+            let shown = ["input", "includeSubfolders", "groupByFolder"].map(|key| field(&h, id, key));
+            assert_eq!(shown, [json!("/photos"), json!(false), json!(true)], "{mode}");
+        }
+    });
+}
+
+/// Reset… leaves no row selected: a list filled again does not show an old position selected, with Remove enabled.
+#[test]
+fn reset_clears_the_selected_row() {
+    en(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let pick = Picked::Paths(["a.png", "b.png", "c.png"].map(|n| dir.path().join(n)).to_vec());
+        let (mut h, id, _) = files_dialog(0, [pick]);
+        set(&mut h, id, FILES, json!(["/a/one.png", "/a/two.png", "/a/three.png"]));
+        h.get_by_label("two.png").click();
+        h.run_steps(3);
+        assert_eq!(field(&h, id, SELECTED), json!(1));
+        let ctx = h.ctx.clone();
+        super::footer(h.state_mut(), &ctx, id, "reset");
+        let prompt = h.state().framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().map(StackDialog::id).expect("Reset… asks first");
+        crate::dialogs::testing::confirm(h.state_mut(), prompt).expect("Yes");
+        h.run_steps(3);
+        assert_eq!(field(&h, id, SELECTED), json!(-1));
+        set(&mut h, id, USE, json!("files"));
+        press(&mut h, "Browse…");
+        assert_eq!(listed(&h, id).len(), 3);
+        assert!(!enabled(&h, "Remove"), "no row is selected");
+    });
+}
+
+/// Files a browser picked have no path the command could read: Browse… lists nothing and says why.
+#[test]
+fn browse_of_browser_files_lists_nothing_and_says_why() {
+    en(|| {
+        let (mut h, id, _) = files_dialog(0, [Picked::Contents(vec![("a.png".to_owned(), vec![1, 2, 3])])]);
+        press(&mut h, "Browse…");
+        assert_eq!(listed(&h, id), Vec::<Value>::new());
+        assert!(h.state().ui.status_error && h.state().ui.status.contains("browser"), "{}", h.state().ui.status);
+    });
+}
+
+/// The button is enabled by the documents open at the opening; a press with none open now says so.
+#[test]
+fn add_open_files_with_no_document_left_says_so() {
+    en(|| {
+        let (mut h, id, _) = files_dialog(1, []);
+        h.state_mut().run("file.close", json!({"save": false})).unwrap();
+        assert!(enabled(&h, "Add Open Files"));
+        press(&mut h, "Add Open Files");
+        assert_eq!(listed(&h, id), Vec::<Value>::new());
+        assert_eq!((h.state().ui.status.as_str(), h.state().ui.status_error), ("Open a document first", true));
+    });
+}
+
+/// Open Documents places the documents open now: one closed and another opened leaves the count as it was, and OK is
+/// held all the same.
+#[test]
+fn ok_with_open_documents_after_a_swap_of_documents_keeps_the_dialog_open() {
+    en(|| {
+        let (mut h, id, _) = files_dialog(2, []);
+        set(&mut h, id, USE, json!("openDocuments"));
+        h.state_mut().run("file.close", json!({"save": false})).unwrap();
+        new_document(h.state_mut(), "Other", "#00ff00");
+        assert_eq!(h.state().session.documents().len(), 2, "as many as at the opening");
+        assert!(ok(&mut h, id).is_err(), "OK is held");
+        assert_eq!(alerts(&h), ["The open documents changed since this dialog opened. Close it and open it again."]);
+        assert!(is_open(&h, id) && h.state().session.documents().len() == 2, "the dialog stays and no sheet was made");
+    });
+}

@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
-use craft::host::PickRequest;
+use craft::host::{PickRequest, Picked};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::dialog::DialogId;
@@ -33,6 +33,9 @@ pub(crate) const SELECTED: &str = "files.selected";
 /// The row of Use: Open Documents. Not a command param: it holds the documents open when the dialog opened, which OK
 /// compares with the documents open then and which name a listed document that was closed since.
 pub(crate) const COUNT: &str = "source.count";
+
+/// The rows shown for Use: Folder only, which Load… fills whatever Use shows.
+pub(crate) const FOLDER_ROWS: [&str; 3] = ["input", "includeSubfolders", "groupByFolder"];
 
 /// The alert for OK with Use: Files and nothing listed (our own words: not measured in the reference).
 pub(crate) const NO_FILES_ALERT: &str = "Add files to the list";
@@ -167,6 +170,12 @@ pub(crate) fn opened_with(fields: &DialogFields) -> Option<Vec<OpenDocument>> {
             })
             .collect(),
     )
+}
+
+/// Whether the documents open now are the ones in `shown` (by id, whatever their order): none closed, none opened.
+pub(crate) fn same_documents(app: &PhotocraftApp, shown: &[OpenDocument]) -> bool {
+    let open = open_documents(app);
+    open.len() == shown.len() && open.iter().all(|(id, _)| shown.iter().any(|(shown_id, _)| shown_id == id))
 }
 
 /// The listed documents that are no longer open, by the name their row shows: the row takes a name the entry lacks from
@@ -337,16 +346,23 @@ fn edit(app: &mut PhotocraftApp, id: DialogId, change: impl FnOnce(&mut Vec<Sour
 }
 
 /// Browse…: the multi-select Open dialog. The picked files PhotoCraft opens as images are appended in pick order, each
-/// once; the others are left out without a message, as measured. An answer that comes after the dialog was closed, or
-/// closed and opened again (its id repeats at every opening), is dropped.
+/// once; the others are left out without a message, as measured, and so is a path that is not valid UTF-8 (it could only
+/// be listed in a changed form, which the command cannot read). Files a browser picked have no path the command could
+/// read again: that is an error, not rows. An answer that comes after the dialog was closed, or closed and opened again
+/// (its id repeats at every opening), is dropped.
 fn browse(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
     let Some(serial) = app.framework.dialogs.open_serial(id) else { return Ok(Value::Null) };
     app.ask_file(PickRequest::open_many("contactSheet"), move |app, picked| {
         if app.framework.dialogs.open_serial(id) != Some(serial) {
             return Ok(Value::Null);
         }
+        let paths = match picked {
+            Picked::Paths(paths) => paths,
+            Picked::Contents(_) => return Err(tl!("Files picked in the browser cannot be listed: the sheet needs files with a path.").to_owned()),
+            _ => return Ok(Value::Null),
+        };
         let images: Vec<String> =
-            picked.paths().iter().map(|p| p.to_string_lossy().into_owned()).filter(|p| photocraft_engine::file_cmds::is_openable_image(p)).collect();
+            paths.iter().filter_map(|p| p.to_str().map(str::to_owned)).filter(|p| photocraft_engine::file_cmds::is_openable_image(p)).collect();
         edit(app, id, |list| append(list, images.into_iter().map(Source::File)))?;
         Ok(Value::Null)
     })
@@ -354,9 +370,13 @@ fn browse(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
 }
 
 /// Add Open Files: every open document by its name, in tab order, also one never saved or changed since: the sheet
-/// takes the document as it is, not its file.
+/// takes the document as it is, not its file. The button is enabled by the documents open when the dialog opened, so a
+/// press with none open now is an error, not a silent no-op.
 fn add_open_files(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
     let open = open_documents(app);
+    if open.is_empty() {
+        return Err(tl!("Open a document first").to_owned());
+    }
     edit(app, id, |list| append(list, open.into_iter().map(|(id, name)| Source::Document { id, name })))?;
     Ok(Value::Null)
 }

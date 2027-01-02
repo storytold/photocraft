@@ -1273,11 +1273,15 @@ impl SheetSource {
         match self {
             SheetSource::File(path) => read_file(path).and_then(|bytes| import(&file_name(path), &bytes)),
             SheetSource::Open { doc, .. } => {
+                // A tile that cannot be read back would flatten to substitute pixels: the source is an error then.
+                let generation = photocraft_raster::spill::read_error_generation();
+                doc.scratch_health().map_err(EngineError::Other)?;
                 let mut flat = (**doc).clone();
                 let fmt = flat.pixel_format();
                 crate::allocation::check_layer(flat.bounds(), fmt.bytes_per_pixel() as u64, "Contact Sheet II")?;
                 let mut layer = Layer::raster("Flattened", fmt);
                 *crate::pixels_mut(&mut layer)? = photocraft_compose::flatten_to_surface(&flat, fmt, None);
+                photocraft_raster::spill::check_since(generation).map_err(EngineError::Other)?;
                 crate::cmd::slice_cmds::keep_layer_slices(&mut flat);
                 flat.layers = vec![layer].into();
                 Ok(flat)
@@ -1474,6 +1478,10 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 let file = source.is_file();
                 if file {
                     crate::file_cmds::tag_exr_colorspace(s, &file_name(path), &mut src);
+                } else {
+                    // An untagged open document is converted from the working space of its mode: wait for a slow
+                    // profile file, as the sheet does, so the stand-in profile never ends up in the thumbnail.
+                    s.color().await_untagged(&src);
                 }
                 // As File › Open: an untagged file is in the working space of its mode. The
                 // built-in profile is the fallback when the file's own profile cannot be linked.

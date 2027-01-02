@@ -105,13 +105,14 @@ fn build_for(saved: &Value, open: &[sources::OpenDocument]) -> Vec<Param> {
 /// The `ParamFamily::check` of the dialog: OK without a folder shows [`NO_FOLDER_ALERT`] over the dialog, which stays
 /// open with its values. A folder that holds no images or is gone still reaches the command and gets its error. With
 /// Use: Files an empty list is asked for the same way ([`sources::NO_FILES_ALERT`]), and so is a listed document that
-/// was closed since it was added; Use: Open Documents needs a document still open, and as many as when the dialog opened,
-/// since the count it shows is that one.
+/// was closed since it was added; Use: Open Documents needs a document still open, and the very documents open when the
+/// dialog opened, since the count it shows is theirs.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let message: String = match result.fields.text(sources::USE) {
         Some("openDocuments") if app.session.documents().is_empty() => tl!("Open a document first").to_owned(),
-        // The count the dialog shows is the one from its opening: the sheet would place another number of documents.
-        Some("openDocuments") if sources::opened_with(&result.fields).is_some_and(|shown| shown.len() != app.session.documents().len()) => {
+        // The count the dialog shows is that of the documents open at its opening: the sheet would place other documents
+        // when one was closed or opened since, also when the number is the same.
+        Some("openDocuments") if sources::opened_with(&result.fields).is_some_and(|shown| !sources::same_documents(app, &shown)) => {
             tl!("The open documents changed since this dialog opened. Close it and open it again.").to_owned()
         }
         Some("openDocuments") => return Ok(()),
@@ -614,6 +615,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, mut read: M
             d.set_field(UNITS_SHOWN, FieldValue::Text(units));
         }
     }
+    let mut folder: Vec<(String, Value)> = Vec::new();
     for (key, value) in read {
         let (key, value) = match key.as_str() {
             "depth" => ("depth".to_owned(), json!(value.as_u64().map(|d| d.to_string()))),
@@ -622,9 +624,26 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, mut read: M
             "placeAcrossFirst" => ("place".to_owned(), json!(if value.as_bool() == Some(false) { "down" } else { "across" })),
             // No control yet (#13689).
             "horizontal" | "vertical" => continue,
+            // The rows of Use: Folder take no write while another Use shows: set below, whatever Use shows.
+            key if sources::FOLDER_ROWS.contains(&key) => {
+                folder.push((key.to_owned(), value));
+                continue;
+            }
             _ => (key, value),
         };
         let _ = app.framework.dialogs.set_json_field(ctx, id, &key, value);
+    }
+    // The file holds the folder whatever Use shows (Save… writes it in every Use), so Load… fills it in every Use too.
+    if let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+        for (key, value) in folder {
+            let value = match (key.as_str(), value) {
+                ("input", Value::String(path)) => FieldValue::Text(path),
+                ("includeSubfolders" | "groupByFolder", Value::Bool(on)) => FieldValue::Bool(on),
+                // A value its row cannot show keeps the current one.
+                _ => continue,
+            };
+            d.set_field(key, value);
+        }
     }
 }
 
@@ -662,6 +681,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
             }
         }
         d.set_field(UNITS_SHOWN, FieldValue::Text("cm".into()));
+        // The list's selected row is a companion of its row, not a row: the defaults above leave it as it was.
+        d.set_field(sources::SELECTED, FieldValue::Int(-1));
     }
     true
 }
