@@ -720,6 +720,7 @@ impl PreparedGradient {
         color.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut opacity: Vec<_> = g.opacity_stops.iter().map(|(p, a)| (*p, [*a; 3])).collect();
         opacity.sort_by(|a, b| a.0.total_cmp(&b.0));
+        crate::gradient_fill::prepare_origin(&mut color);
         Self { color, opacity }
     }
 

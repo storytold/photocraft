@@ -13,6 +13,7 @@
 //! formula, so it is kept as the measured table [`SMOOTH_EASE`].
 
 use photocraft_color::{Color, ColorMode};
+use photocraft_compose::gradient_fill::color_at_origin;
 
 /// Photoshop's gradient interpolation methods.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -749,7 +750,7 @@ fn bake_alpha(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, meth
             };
             let t = k as f32 / 96.0;
             let rgb = if t <= start {
-                first
+                color_at_origin(&s).map_or(first, |c| c.to_rgb())
             } else if t >= end {
                 last
             } else {
@@ -834,6 +835,11 @@ fn color_point((t, c): (f32, Color), lab: bool, method: Method) -> (f32, [f32; 3
 }
 
 fn color_alpha_at(stops: &[(f32, Color)], t: f32, linear: bool) -> f32 {
+    if t == 0.0
+        && let Some(c) = color_at_origin(stops)
+    {
+        return c.alpha;
+    }
     if linear {
         return linear_alpha_at(stops, t);
     }
@@ -843,7 +849,13 @@ fn color_alpha_at(stops: &[(f32, Color)], t: f32, linear: bool) -> f32 {
 
 fn color_sample(alpha: f32, points: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, method: Method, lab: bool, k: usize) -> (f32, Color) {
     let t = k as f32 / 96.0;
-    let value = eval(points, mids, smooth.clamp(0.0, 1.0), t, method);
+    let value = if k == 0
+        && let Some(color) = color_at_origin(points)
+    {
+        color
+    } else {
+        eval(points, mids, smooth.clamp(0.0, 1.0), t, method)
+    };
     let color = if lab {
         Color { mode: ColorMode::Lab, c: [value[0].clamp(0.0, 1.0), value[1].clamp(0.0, 1.0), value[2].clamp(0.0, 1.0), 0.0], alpha }
     } else {
@@ -1231,6 +1243,26 @@ mod tests {
             assert_eq!(a.mode, e.mode);
             assert_eq!(a.c.map(f32::to_bits), e.c.map(f32::to_bits));
             assert_eq!(a.alpha.to_bits(), e.alpha.to_bits());
+        }
+    }
+
+    #[test]
+    fn gradient_overlay_coincident_origin_keeps_visible_color_and_original_curve() {
+        for mode in [ColorMode::Cmyk, ColorMode::Rgb] {
+            let src = prepared_source("classic", mode, 1.0);
+            let visible = src.stops[2].1.to_rgb();
+            let baked = bake_interpolation(&src);
+            assert_eq!(baked[0].1.to_rgb(), visible);
+            // The hidden stop still controls the tangent. Dropping it entirely
+            // would turn this into a different two-stop curve.
+            let mut trimmed = src.clone();
+            trimmed.stops.remove(1);
+            trimmed.midpoints.remove(0);
+            assert_ne!(baked[24].1, bake_interpolation(&trimmed)[24].1);
+            assert!(interpolation_matches(&src, &baked, &[]));
+            let mut prepared = try_prepare_interpolation(&src, &baked, &[], usize::MAX).unwrap();
+            assert!(prepared.matches());
+            assert_prepared_colors(prepared.bake_converted(&src).unwrap(), &baked);
         }
     }
 
