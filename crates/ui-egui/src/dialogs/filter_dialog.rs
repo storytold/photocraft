@@ -1101,6 +1101,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
         }
     }
+    // Flame: the fields that do nothing for the chosen type are greyed, and keep their values (#30280).
+    if command == FLAME {
+        for param in &mut list {
+            if let Some((field, values)) = flame_condition(&param.key) {
+                *param = param.clone().enabled_when_in(field, values);
+            }
+        }
+    }
     // Shadows/Highlights: the reference dialog's compact and expanded forms, labels and units (#26567).
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
@@ -1118,6 +1126,43 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }
     }
     list
+}
+
+const FLAME: &str = "filter.render.flame";
+
+/// The Flame rows that can be greyed (#30280).
+const FLAME_CONDITIONAL: [&str; 6] = ["length", "randomizeLength", "interval", "adjustIntervalForLoops", "angle", "color"];
+
+/// What Flame's row `key` needs to take input: the field and the values it must hold, or `None` for a row that is always
+/// live. One flame along the path and the candle ignore the length, interval and angle options; several flames along the
+/// path ignore Angle; the swatch is greyed while Use Custom Color is off. The dialog's rows and `ui.inspect`
+/// ([`describe_disabled`]) both read this.
+fn flame_condition(key: &str) -> Option<(&'static str, Vec<FieldValue>)> {
+    // The fifth type's name before #30294, which remembered values may still hold, counts as its current name.
+    const PLACED: [&str; 5] =
+        ["multipleFlamesAlongPath", "multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousAngle", "multipleFlamesVariousLength"];
+    const DIRECTED: [&str; 4] = ["multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousAngle", "multipleFlamesVariousLength"];
+    match key {
+        "length" | "randomizeLength" | "interval" | "adjustIntervalForLoops" => Some(("flameType", PLACED.into_iter().map(FieldValue::from).collect())),
+        "angle" => Some(("flameType", DIRECTED.into_iter().map(FieldValue::from).collect())),
+        "color" => Some(("useCustomColor", vec![FieldValue::from(true)])),
+        _ => None,
+    }
+}
+
+/// Adds `disabled`, the keys of the fields the open Flame dialog greys now, to its entry of the `ui.inspect` listing
+/// `dialogs`: the framework's own listing carries values only, and an agent would take a greyed field for one that works.
+pub(crate) fn describe_disabled(app: &PhotocraftApp, dialogs: &mut Value) {
+    let host = &app.framework.dialogs;
+    for id in host.stack().ids() {
+        let Some(dialog) = host.get_by_id::<HostedParamDialog>(id).filter(|dialog| dialog.key() == Some(FLAME)) else { continue };
+        let id = id.value().to_string();
+        let Some(entry) = dialogs.as_array_mut().and_then(|list| list.iter_mut().find(|entry| entry["id"] == id.as_str())) else { continue };
+        let fields = dialog.fields();
+        let held = |(field, values): (&str, Vec<FieldValue>)| fields.get(field).is_some_and(|held| values.contains(held));
+        let disabled: Vec<&str> = FLAME_CONDITIONAL.into_iter().filter(|key| flame_condition(key).is_some_and(|condition| !held(condition))).collect();
+        entry["disabled"] = json!(disabled);
+    }
 }
 
 /// Warp Text's rows below Style take input only with a style; with None they are greyed and their numbers empty, as in

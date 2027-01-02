@@ -181,6 +181,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // The framework host's dialogs in their one stack order (top last).
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
     crate::layer_style::describe_params(app, &mut dialogs);
+    crate::filter_dialog::describe_disabled(app, &mut dialogs);
     crate::layers_panel_ui::describe_locks(&mut dialogs);
     describe_prompt(app, &mut dialogs);
     crate::discard_ui::describe(app, &mut dialogs);
