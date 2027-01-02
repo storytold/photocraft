@@ -159,8 +159,9 @@ pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Valu
 /// The layers Create Clipping Mask clips for the `selected` layers (bottom to top, as
 /// `selected_layers` gives them). Adjacent layers in one group above another layer there all clip to
 /// that layer (#30559). Otherwise, as before, the lowest selected layer is left out and becomes the
-/// base: the reference application was not measured with the Background or a group's bottom layer
-/// as the lowest one, nor with a gap or layers from different groups in the selection.
+/// base: the reference application was not measured with the Background, a filter layer (which can't
+/// be clipped) or a group's bottom layer as the lowest one, nor with a gap or layers from different
+/// groups in the selection.
 pub fn clipping_mask_targets(doc: &Document, selected: &[LayerId]) -> Vec<LayerId> {
     match selected {
         [] | [_] => selected.to_vec(),
