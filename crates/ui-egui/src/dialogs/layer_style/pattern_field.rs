@@ -44,7 +44,7 @@ const LARGE: TileZoom = TileZoom::bounded(64.0 / 48.0, 64.0 / 48.0, 0.0, 64.0 / 
 
 /// How the popup shows the patterns: the gear menu's five views, Small Thumbnail first checked as in the reference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) enum PatternLook {
+pub(crate) enum PatternLook {
     TextOnly,
     #[default]
     SmallThumbnail,
@@ -94,7 +94,7 @@ impl PatternLook {
 
 /// A row of the gear menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum PatternGear {
+pub(crate) enum PatternGear {
     New,
     Rename,
     Delete,
@@ -109,14 +109,21 @@ fn picked_id() -> egui::Id {
     egui::Id::unique("photocraft.layerStyle.patternGear")
 }
 
-/// Where the view last picked in the gear is kept for the next opening, while the app runs.
+/// Where the view last picked in the Layer Style dialog's gear is kept for the next opening, while the app runs. Each
+/// pattern field keeps its own, so a view picked in one does not change how the other opens.
 fn look_id() -> egui::Id {
     egui::Id::unique("photocraft.layerStyle.patternLook")
 }
 
-/// The view the gear last picked while the app runs; Small Thumbnail before any.
-pub(super) fn remembered_look(ctx: &egui::Context) -> PatternLook {
-    ctx.data(|data| data.get_temp::<PatternLook>(look_id())).unwrap_or_default()
+/// The view the Layer Style dialog's gear last picked while the app runs; Small Thumbnail before any.
+#[cfg(test)]
+pub(crate) fn remembered_look(ctx: &egui::Context) -> PatternLook {
+    remembered_look_at(ctx, look_id())
+}
+
+/// The view last picked in a gear whose pick is kept under `look`; Small Thumbnail before any.
+fn remembered_look_at(ctx: &egui::Context, look: egui::Id) -> PatternLook {
+    ctx.data(|data| data.get_temp::<PatternLook>(look)).unwrap_or_default()
 }
 
 /// The title of the Pattern Overlay page's group, in place of the effect's name.
@@ -127,7 +134,18 @@ pub(super) fn group_titles() -> HashMap<EffectKind, Label> {
 /// The app's settings for the dialog's Pattern fields: the thumbnail field, every folder closed when the popup opens,
 /// the toolbar with the gear and no search, and the view the gear picks (the one picked last, at first).
 pub(super) fn settings(ctx: &egui::Context) -> impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static {
-    let look = Arc::new(AtomicU8::new(remembered_look(ctx).index()));
+    settings_for(ctx, picked_id(), look_id())
+}
+
+/// [`settings`] for another dialog's pattern field, whose gear leaves its pick under `picked` for that dialog to take
+/// ([`take_pick_from`]), so the Layer Style pass never takes it, and keeps the view it picks under `remembered`
+/// ([`answer_field`]), so the two fields do not share their view.
+pub(crate) fn settings_for(
+    ctx: &egui::Context,
+    picked: egui::Id,
+    remembered: egui::Id,
+) -> impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static {
+    let look = Arc::new(AtomicU8::new(remembered_look_at(ctx, remembered).index()));
     move |picker| {
         let shown = PatternLook::at(look.load(Ordering::Relaxed));
         let gear_look = Arc::clone(&look);
@@ -137,13 +155,13 @@ pub(super) fn settings(ctx: &egui::Context) -> impl for<'p> Fn(PresetPicker<'p, 
             .default_open(DefaultOpen::None)
             .toolbar(true)
             .search(false)
-            .tools(move |ui: &mut egui::Ui| gear(ui, &gear_look))
+            .tools(move |ui: &mut egui::Ui| gear(ui, &gear_look, picked))
     }
 }
 
 /// The gear button and its menu, at the end of the popup's toolbar. A view is shown from the next pass on; every
-/// pick is left for [`answer`].
-fn gear(ui: &mut egui::Ui, look: &AtomicU8) {
+/// pick is left under `picked` for [`answer`].
+fn gear(ui: &mut egui::Ui, look: &AtomicU8, picked_at: egui::Id) {
     let label = tl!("Pattern Options").to_string();
     let button = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(label.clone()).popup(PopupKind::Menu).show(ui);
     let shown = PatternLook::at(look.load(Ordering::Relaxed));
@@ -165,13 +183,43 @@ fn gear(ui: &mut egui::Ui, look: &AtomicU8) {
     if let PatternGear::Look(each) = picked {
         look.store(each.index(), Ordering::Relaxed);
     }
-    ui.ctx().data_mut(|data| data.insert_temp(picked_id(), Some(picked)));
+    ui.ctx().data_mut(|data| data.insert_temp(picked_at, Some(picked)));
 }
 
 /// The gear row picked in this pass, taken out of the egui context. The Layer Style pass takes it first thing, so a
 /// pick left by a dialog that closes in the same pass never reaches a later dialog.
 pub(super) fn take_pick(ctx: &egui::Context) -> Option<PatternGear> {
-    ctx.data_mut(|data| data.remove_temp::<Option<PatternGear>>(picked_id())).flatten()
+    take_pick_from(ctx, picked_id())
+}
+
+/// The gear row picked in this pass under `picked`, taken out of the egui context.
+pub(crate) fn take_pick_from(ctx: &egui::Context, picked: egui::Id) -> Option<PatternGear> {
+    ctx.data_mut(|data| data.remove_temp::<Option<PatternGear>>(picked)).flatten()
+}
+
+/// [`answer`] for the pattern field of the Pattern Fill dialog `dialog`, whose pattern is `held` and whose view is kept
+/// under `remembered` ([`settings_for`]): the same commands. Delete asks first, as a child of the dialog, and
+/// [`answer_delete`] then tells the dialog to move off the pattern.
+pub(crate) fn answer_field(app: &mut PhotocraftApp, ctx: &egui::Context, picked: PatternGear, held: Option<String>, dialog: DialogId, remembered: egui::Id) {
+    match picked {
+        PatternGear::New => run(app, "pattern.presets.new", json!({})),
+        PatternGear::Delete => match held {
+            Some(pattern) => ask_to_delete(app, Asker::PatternFill(dialog), pattern),
+            None => report(app, tl!("Choose a pattern first.").to_string()),
+        },
+        PatternGear::Look(look) => {
+            ctx.data_mut(|data| {
+                data.insert_temp(remembered, look);
+            });
+        }
+        PatternGear::Import => import(app),
+        PatternGear::Export => match held {
+            Some(pattern) => export(app, pattern),
+            None => report(app, tl!("Choose a pattern first.").to_string()),
+        },
+        // Disabled rows: the app has no command for them yet.
+        PatternGear::Rename | PatternGear::AppendDefaults => {}
+    }
 }
 
 /// Once per pass, after the Layer Style dialog `dialog` ran: the gear row `picked` in it, run with the Patterns
@@ -183,7 +231,7 @@ pub(super) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, picked: Optio
     match picked {
         PatternGear::New => run(app, "pattern.presets.new", json!({})),
         PatternGear::Delete => match field_pattern(app, dialog) {
-            Some((instance, pattern)) => ask_to_delete(app, dialog, instance, pattern),
+            Some((instance, pattern)) => ask_to_delete(app, Asker::Effect { dialog, instance }, pattern),
             None => report(app, tl!("Choose a pattern first.").to_string()),
         },
         PatternGear::Look(look) => {
@@ -227,18 +275,35 @@ fn first_shown(app: &PhotocraftApp) -> Option<String> {
         .or_else(|| patterns.iter().find(|pattern| !groups.iter().any(|group| group.items.contains(&pattern.id))).map(|pattern| pattern.id.clone()))
 }
 
+/// The pattern field whose gear asked to delete a pattern, and the dialog the question is a child of.
+#[derive(Clone, Copy)]
+enum Asker {
+    /// The Pattern field of a Layer Style effect.
+    Effect { dialog: DialogId, instance: EffectId },
+    /// The Pattern Fill dialog's picker.
+    PatternFill(DialogId),
+}
+
+impl Asker {
+    /// The dialog the question closes with.
+    fn dialog(self) -> DialogId {
+        match self {
+            Asker::Effect { dialog, .. } | Asker::PatternFill(dialog) => dialog,
+        }
+    }
+}
+
 /// The question Delete Pattern… asks before it removes `pattern` from the library, kept as the prompt's tag.
 pub(super) struct PendingPatternDelete {
-    dialog: DialogId,
-    instance: EffectId,
+    asker: Asker,
     /// The library's entry as it was when the question was asked.
     pattern: Pattern,
 }
 
 /// Delete Pattern…: asks "Delete the pattern "<name>"?" with OK and Cancel, as the Tool Presets panel does. A pattern
 /// removed from the library cannot be restored by Cancel or Undo, so nothing is deleted before OK ([`answer_delete`]).
-/// `key` is the field's value, a pattern's id or name.
-fn ask_to_delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, key: String) {
+/// `asker` is the field that asked and `key` its value, a pattern's id or name.
+fn ask_to_delete(app: &mut PhotocraftApp, asker: Asker, key: String) {
     let Some(pattern) = photocraft_doc::pattern::find(&app.session.patterns.items, &key, &key).cloned() else {
         // Not in the library: the command deletes nothing and says why, so there is nothing to ask.
         return run(app, "pattern.presets.edit", json!({"action": "delete", "preset": key}));
@@ -250,20 +315,27 @@ fn ask_to_delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, 
         .icon(IconId::new("warning"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(PendingPatternDelete { dialog, instance, pattern });
-    // A child of Layer Style, so it closes with it. One question at a time: with another one open, say why nothing happened rather than drop the request.
-    if crate::dialogs::alerts::open_prompt_under(app, prompt, Some(dialog)).is_err() {
+        .tag(PendingPatternDelete { asker, pattern });
+    // A child of the field's dialog, so it closes with it. One question at a time: with another one open, say why nothing happened rather than drop the request.
+    if crate::dialogs::alerts::open_prompt_under(app, prompt, Some(asker.dialog())).is_err() {
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the pattern again."));
     }
 }
 
 /// The answer of [`ask_to_delete`]'s question: OK deletes the pattern, Cancel leaves the library and the field alone.
 /// A library entry renamed, replaced or removed while the question was open is not the one asked about, so OK refuses.
-pub(crate) fn answer_delete(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(PendingPatternDelete { dialog, instance, pattern }) = answer.take_tag::<PendingPatternDelete>() else { return false };
+pub(crate) fn answer_delete(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(PendingPatternDelete { asker, pattern }) = answer.take_tag::<PendingPatternDelete>() else { return false };
     if answer.choice == PromptChoice::Proceed {
         if app.session.patterns.items.contains(&pattern) {
-            delete(app, dialog, instance, &pattern);
+            match asker {
+                Asker::Effect { dialog, instance } => delete(app, dialog, instance, &pattern),
+                Asker::PatternFill(dialog) => {
+                    if remove(app, &pattern) {
+                        crate::dialogs::pattern_fill_ui::deleted(app, ctx, dialog, &pattern);
+                    }
+                }
+            }
         } else {
             crate::dialogs::alerts::report_error(app, tl!("The pattern changed. Choose it again to delete it."));
         }
@@ -302,6 +374,18 @@ fn delete(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId, pattern
     let next = first_shown(app).unwrap_or_default();
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(dialog) {
         dialog.draft_mut().set_param(instance, "pattern", StyleValue::Text(next));
+    }
+}
+
+/// Deletes `pattern` from the library, as the Patterns panel deletes it; a refusal goes to the status bar. Whether it
+/// went.
+fn remove(app: &mut PhotocraftApp, pattern: &Pattern) -> bool {
+    match app.run("pattern.presets.edit", json!({"action": "delete", "preset": pattern.id})) {
+        Ok(_) => true,
+        Err(error) => {
+            report(app, error);
+            false
+        }
     }
 }
 
