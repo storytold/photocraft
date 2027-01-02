@@ -1378,12 +1378,10 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
-    use photocraft_engine::filters::BOX_BLUR_EMPTY;
-    use photocraft_engine::filters::DIFFUSE_EMPTY;
-    use photocraft_engine::filters::MINIMUM_EMPTY;
-    use photocraft_engine::filters::MOTION_BLUR_EMPTY;
-    use photocraft_engine::filters::OFFSET_EMPTY;
-    use photocraft_engine::filters::SELECTED_AREA_EMPTY;
+    use photocraft_engine::filters::{
+        ADD_NOISE_EMPTY, BLUR_EMPTY, BLUR_MORE_EMPTY, BOX_BLUR_EMPTY, DIFFUSE_EMPTY, MAXIMUM_EMPTY, MINIMUM_EMPTY, MOSAIC_EMPTY, MOTION_BLUR_EMPTY,
+        OFFSET_EMPTY, OIL_PAINT_EMPTY, SELECTED_AREA_EMPTY,
+    };
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::render_cmds::PICTURE_FRAME_TOO_SMALL;
@@ -1405,7 +1403,13 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         BRIGHTNESS_CONTRAST_EMPTY,
         DIFFUSE_EMPTY,
         BOX_BLUR_EMPTY,
+        ADD_NOISE_EMPTY,
+        BLUR_EMPTY,
+        BLUR_MORE_EMPTY,
+        MAXIMUM_EMPTY,
         MINIMUM_EMPTY,
+        MOSAIC_EMPTY,
+        OIL_PAINT_EMPTY,
         OFFSET_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
@@ -1429,6 +1433,12 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
         let text = match reason {
             BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
+            ADD_NOISE_EMPTY => tl!("Could not complete the Add Noise command because the selected area is empty."),
+            BLUR_EMPTY => tl!("Could not complete the Blur command because the selected area is empty."),
+            BLUR_MORE_EMPTY => tl!("Could not complete the Blur More command because the selected area is empty."),
+            MAXIMUM_EMPTY => tl!("Could not complete the Maximum command because the selected area is empty."),
+            MOSAIC_EMPTY => tl!("Could not complete the Mosaic command because the selected area is empty."),
+            OIL_PAINT_EMPTY => tl!("Could not complete the Oil Paint command because the selected area is empty."),
             MINIMUM_EMPTY => tl!("Could not complete the Minimum command because the selected area is empty."),
             OFFSET_EMPTY => tl!("Could not complete the Offset command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),

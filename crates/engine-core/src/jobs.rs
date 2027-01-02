@@ -2231,7 +2231,7 @@ impl Session {
             });
         if let Err(error) = &result
             && (!(requires_pixels || empty_message.is_some())
-                || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::SELECTED_AREA_EMPTY)
+                || matches!(error, EngineError::Other(why) if (requires_pixels && why == crate::filters::empty_layer_message(id))
                     || empty_message == Some(why.as_str())))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)

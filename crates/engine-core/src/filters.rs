@@ -625,6 +625,27 @@ fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
+/// Refusals on an empty pixel layer that name the filter, as Box Blur's does (#27300, #30050, #30781, #31134, #31314).
+pub const ADD_NOISE_EMPTY: &str = "Could not complete the Add Noise command because the selected area is empty.";
+pub const BLUR_EMPTY: &str = "Could not complete the Blur command because the selected area is empty.";
+pub const BLUR_MORE_EMPTY: &str = "Could not complete the Blur More command because the selected area is empty.";
+pub const MAXIMUM_EMPTY: &str = "Could not complete the Maximum command because the selected area is empty.";
+pub const MOSAIC_EMPTY: &str = "Could not complete the Mosaic command because the selected area is empty.";
+pub const OIL_PAINT_EMPTY: &str = "Could not complete the Oil Paint command because the selected area is empty.";
+
+/// What the filter `id` of [`requires_pixels`] says on an empty pixel layer.
+pub(crate) fn empty_layer_message(id: &str) -> &'static str {
+    match id {
+        "filter.blur.blur" => BLUR_EMPTY,
+        "filter.blur.blurMore" => BLUR_MORE_EMPTY,
+        "filter.noise.addNoise" => ADD_NOISE_EMPTY,
+        "filter.other.maximum" => MAXIMUM_EMPTY,
+        "filter.pixelate.mosaic" => MOSAIC_EMPTY,
+        "filter.stylize.oilPaint" => OIL_PAINT_EMPTY,
+        _ => SELECTED_AREA_EMPTY,
+    }
+}
+
 /// The reference application's alert for Motion Blur on a pixel layer with nothing on it (#31166).
 pub const MOTION_BLUR_EMPTY: &str = "Could not complete the Motion Blur command because the selected area is empty.";
 
@@ -635,7 +656,10 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
     }
     matches!(
         id,
-        "filter.blur.radialBlur"
+        "filter.blur.average"
+            | "filter.blur.blur"
+            | "filter.blur.blurMore"
+            | "filter.blur.radialBlur"
             | "filter.blur.smartBlur"
             | "filter.distort.pinch"
             | "filter.distort.ripple"
@@ -644,13 +668,16 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.distort.twirl"
             | "filter.distort.wave"
             | "filter.distort.zigZag"
+            | "filter.noise.addNoise"
             | "filter.noise.median"
             | "filter.noise.reduceNoise"
             | "filter.other.hsbHsl"
+            | "filter.other.maximum"
             | "filter.pixelate.crystallize"
             | "filter.pixelate.facet"
             | "filter.pixelate.fragment"
             | "filter.pixelate.mezzotint"
+            | "filter.pixelate.mosaic"
             | "filter.pixelate.pointillize"
             | "filter.render.differenceClouds"
             | "filter.render.lensFlare"
@@ -663,21 +690,67 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.stylize.tiles"
             | "filter.stylize.wind"
             | "filter.stylize.extrude"
+            | "filter.stylize.oilPaint"
             | "filter.video.deInterlace"
             | "filter.video.ntscColors"
     )
 }
 
-/// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
-/// an empty selected part of a painted layer still run.
-pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
-    no_visible_pixels_refusal(s, p, SELECTED_AREA_EMPTY, true)
+/// Check the resolved pixel target of the filter `id` before editing (#27719, #30223, #31760). Masks and channels still
+/// run, and so does an empty selected part of a painted layer, except for Average, which stays inside the selection
+/// (#30050).
+pub(crate) fn empty_layer_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, empty_layer_message(id), true)?;
+    if id == "filter.blur.average" { empty_selected_part_refusal(s, p, empty_layer_message(id)) } else { Ok(()) }
+}
+
+/// Refuses with `message` when the selected part of the pixel layer `p` targets shows nothing.
+fn empty_selected_part_refusal(s: &Session, p: &Value, message: &str) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+        return Ok(());
+    }
+    let target = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(target).ok_or(EngineError::NoLayer(target))?;
+    // A floating piece takes the selection along when it drops, so there the check after the drop decides.
+    if crate::float_cmds::floating(d).is_none()
+        && let LayerContent::Raster(surface) = &layer.content
+        && let Some(selection) = &d.doc.selection
+        && surface.format().alpha
+        && !selection_shows_paint(surface, selection)?
+    {
+        return Err(EngineError::Other(message.into()));
+    }
+    Ok(())
 }
 
 /// Why Motion Blur with `p` must stop before it edits anything (#31166): the same empty pixel layer the filters in
 /// [`requires_pixels`] refuse, with the message naming Motion Blur.
 pub(crate) fn motion_blur_refusal(s: &Session, p: &Value) -> Result<()> {
     no_visible_pixels_refusal(s, p, MOTION_BLUR_EMPTY, true)
+}
+
+/// Whether any selected pixel of `s` has alpha above 0, also beside the canvas. Reads tile by tile and stops at the
+/// first one.
+fn selection_shows_paint(s: &Surface, selection: &Surface) -> Result<bool> {
+    let (channels, mask_channels) = (s.channels(), selection.channels());
+    let area = selection.content_bounds();
+    for tile in tiles_with_alpha(s, area) {
+        let part = tile.rect().intersect(&area);
+        let (pixels, mask) = (s.try_read_region(part)?, selection.try_read_region(part)?);
+        let alphas = pixels.chunks_exact(channels).filter_map(<[f32]>::last);
+        let coverage = mask.chunks_exact(mask_channels).filter_map(<[f32]>::first);
+        if alphas.zip(coverage).any(|(alpha, selected)| *alpha > 0.0 && *selected > 0.0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The tiles of `area` where `s` can have alpha above 0: the stored ones, or all when the pixels never painted have alpha.
+pub(crate) fn tiles_with_alpha(s: &Surface, area: Rect) -> impl Iterator<Item = photocraft_geom::TileCoord> + '_ {
+    let covered = s.default_pixel().last().is_some_and(|alpha| *alpha > 0.0);
+    area.tiles().filter(move |tile| covered || s.tile(*tile).is_some())
 }
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
@@ -877,7 +950,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     // A new smart filter holds the radius that runs, not one out of range (#30894).
     store_run_radius(id, &mut params);
     if requires_pixels(id) {
-        empty_layer_refusal(s, p)?;
+        empty_layer_refusal(s, id, p)?;
     }
     if let Some(name) = step_on_pixels(id)
         && colors.is_none()

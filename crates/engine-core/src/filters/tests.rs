@@ -165,7 +165,8 @@ fn average_intersects_the_selection_with_the_layer_and_keeps_hidden_colour() {
     assert_eq!(&after[end..], &before[end..]);
 
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 3, "height": 3})).unwrap();
-    s.execute("filter.blur.average", json!({})).unwrap();
+    let error = s.execute("filter.blur.average", json!({})).unwrap_err().to_string();
+    assert!(error.ends_with(SELECTED_AREA_EMPTY), "a selection of empty pixels is refused (#30050): {error}");
     assert_eq!(canvas_pixels(&s), after, "a disjoint selection leaves the layer alone");
 }
 
