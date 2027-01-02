@@ -29,6 +29,7 @@ const FILTERS: &[&str] = &[
     "filter.sharpen.sharpen",
     "filter.sharpen.sharpenEdges",
     "filter.sharpen.sharpenMore",
+    "filter.sharpen.smartSharpen",
     "filter.sharpen.unsharpMask",
     "filter.stylize.findEdges",
     "filter.stylize.solarize",
