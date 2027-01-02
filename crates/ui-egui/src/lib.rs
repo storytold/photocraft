@@ -2061,6 +2061,10 @@ mod ripple_mnemonic_tests;
 #[cfg(test)]
 mod rotate_steps_tests;
 #[cfg(test)]
+mod sharpen_default_tip_tests;
+#[cfg(test)]
+mod smudge_default_tip_tests;
+#[cfg(test)]
 mod window_options_toggle_tests;
 #[cfg(test)]
 mod zoom_keys_floating_active_document_tests;

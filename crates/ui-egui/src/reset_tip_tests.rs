@@ -1,5 +1,5 @@
 //! Each painting tool's starting tip (#11810, #11911, #12099, #12548, #12601, #12671, #12684,
-//! #13029, #11936, #12200, #12964, #12560): Reset Tool and Reset All Tools (with the tool active, or picked later) give it
+//! #13029, #11936, #12200, #12964, #12950, #12560): Reset Tool and Reset All Tools (with the tool active, or picked later) give it
 //! `paint_mouse::fresh_brush`, and its first use follows the tool's own rule. Other tools keep
 //! their brushes.
 
@@ -33,7 +33,7 @@ const ROWS: [(Tool, Option<FirstUse>); 16] = [
     (Tool::Dodge, Some(FirstUse::Fresh)),
     (Tool::Sponge, Some(FirstUse::Fresh)),
     (Tool::Blur, Some(FirstUse::Current)),
-    (Tool::Sharpen, Some(FirstUse::Current)),
+    (Tool::Sharpen, Some(FirstUse::Fresh)),
     (Tool::CloneStamp, Some(FirstUse::Fresh)),
     (Tool::Brush, None),
     (Tool::BackgroundEraser, Some(FirstUse::Fresh)),
@@ -71,7 +71,7 @@ fn tip(b: &BrushSettings) -> Tip {
     }
 }
 
-fn app() -> Box<PhotocraftApp> {
+pub(crate) fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
@@ -79,7 +79,7 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 /// Run a menu command as the control channel does, then the frame's sync.
-fn invoke(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) {
+pub(crate) fn invoke(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) {
     let ctx = app.ctx().clone();
     let (req, _rx) = ControlRequest::new("ui.menu.invoke", json!({"id": id, "params": params}));
     handle(app, &ctx, &req);
@@ -87,7 +87,7 @@ fn invoke(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) {
 }
 
 /// Pick `tool`, and swap its brush in as a frame does.
-fn pick(app: &mut PhotocraftApp, tool: Tool) {
+pub(crate) fn pick(app: &mut PhotocraftApp, tool: Tool) {
     app.ui.tool = tool;
     crate::paint_mouse::sync_tool_brush(app);
     app.sync_views();

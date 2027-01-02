@@ -88,9 +88,9 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
             BrushSettings { opacity: current.opacity, flow: current.flow, build_up_rate: current.build_up_rate, ..fresh_brush(tool, &current) }
         }
         // The Brush, the Background Eraser, the Healing Brush, the Burn, Dodge and Sponge tools, the Clone
-        // Stamp, the Smudge tool, the Adjustment Brush and the Art History Brush start with their own measured tips
+        // Stamp, the Smudge tool, the Sharpen tool, the Adjustment Brush and the Art History Brush start with their own measured tips
         // instead, as the whole brush Reset Tool gives them (#11911, #12099, #12671, #12684,
-        // #13029, #12601, #12964, #12631); the Art History Brush's is at full opacity (#10263).
+        // #13029, #12601, #12964, #12950, #12631); the Art History Brush's is at full opacity (#10263).
         // The Art History Brush's Angle and pressure toggles are its own bar controls, so they
         // start at 0° and off too, whatever the outgoing brush has (#12629).
         None if matches!(
@@ -103,6 +103,7 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
                 | Tool::Sponge
                 | Tool::CloneStamp
                 | Tool::Smudge
+                | Tool::Sharpen
                 | Tool::AdjustmentBrush
                 | Tool::ArtHistoryBrush
                 | Tool::SelectionBrush
@@ -386,6 +387,8 @@ const TONING_TOOL_TIP: (f32, f32, f32) = (65.0, 0.0, 0.25);
 const CLONE_STAMP_AND_HISTORY_BRUSH_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
 /// The Art History Brush's tip after Reset Tool (#12631): a 21 px soft round at 25 % spacing.
 const ART_HISTORY_BRUSH_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
+/// The Sharpen tool's tip after Reset Tool (#12950): a 13 px soft round at 25 % spacing.
+const SHARPEN_TOOL_TIP: (f32, f32, f32) = (13.0, 0.0, 0.25);
 /// The Remove tool's size after Reset Tool (#12548): 19 px. Its hardness and spacing are not
 /// measured, so they stay the default brush's.
 const REMOVE_TOOL_SIZE: f32 = 19.0;
@@ -419,6 +422,7 @@ pub(crate) fn first_quick_selection_brush(current: &BrushSettings) -> BrushSetti
 /// Brushes' [`HEALING_BRUSH_TIP`], the Burn, Dodge and Sponge tools' [`TONING_TOOL_TIP`], Clone Stamp and History Brush's
 /// [`CLONE_STAMP_AND_HISTORY_BRUSH_TIP`] and the Art History Brush's [`ART_HISTORY_BRUSH_TIP`], both with no
 /// smoothing, the Remove tool's size [`REMOVE_TOOL_SIZE`], the Smudge tool's [`SMUDGE_TOOL_TIP`],
+/// the Sharpen tool's [`SHARPEN_TOOL_TIP`],
 /// the Color Replacement tool's [`COLOR_REPLACEMENT_TIP`] and the Pencil's [`PENCIL_TOOL_TIP`].
 /// The Pattern Stamp's [`PATTERN_STAMP_TIP`] comes back on Reset Tool only (#12868). Quick
 /// Selection gets [`QUICK_SELECTION_SIZE`] but keeps its hardness, spacing and angle (#12929);
@@ -473,6 +477,7 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         }
         Tool::Burn | Tool::Dodge | Tool::Sponge => (brush.size, brush.hardness, brush.spacing) = TONING_TOOL_TIP,
         Tool::Smudge => (brush.size, brush.hardness, brush.spacing) = SMUDGE_TOOL_TIP,
+        Tool::Sharpen => (brush.size, brush.hardness, brush.spacing) = SHARPEN_TOOL_TIP,
         // Its own starting tip, separate from the Brush tool's (#20339).
         Tool::SelectionBrush => {
             use photocraft_engine::selection_brush_cmds as sb;
