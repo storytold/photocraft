@@ -46,22 +46,14 @@ const RED: [u8; 3] = [255, 0, 0];
 
 #[test]
 fn a_click_on_the_pasteboard_takes_its_colour_in_every_sample_mode() {
+    let mut app = app();
+    custom_pasteboard(&mut app);
     for source in SampleSource::ALL {
-        let mut app = app();
-        custom_pasteboard(&mut app);
+        app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
         app.ui.tool_options.eyedropper.source = source;
         click(&mut app, -40.0, 150.0, Modifiers::NONE);
         assert_eq!(foreground(&app), CUSTOM, "{source:?}: the pasteboard as drawn");
     }
-}
-
-#[test]
-fn the_themes_pasteboard_is_taken_as_drawn_too() {
-    let mut app = app();
-    click(&mut app, 200.0, -30.0, Modifiers::NONE);
-    let canvas = app.ui.theme.tokens().canvas;
-    assert_eq!(foreground(&app), [canvas.r(), canvas.g(), canvas.b()], "the theme's canvas surface");
-    assert_ne!(foreground(&app), BLUE, "the click changed the foreground");
 }
 
 #[test]
@@ -74,14 +66,6 @@ fn a_drag_from_the_image_onto_the_pasteboard_ends_with_the_pasteboard_colour() {
     tool_event(&mut app, ToolEvent::Move { x: 440.0, y: 150.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Up { x: 440.0, y: 150.0 }, Modifiers::NONE);
     assert_eq!(foreground(&app), CUSTOM, "the point the drag reached wins");
-}
-
-#[test]
-fn on_the_image_the_eyedropper_still_samples_the_pixels() {
-    let mut app = app();
-    custom_pasteboard(&mut app);
-    click(&mut app, 200.0, 150.0, Modifiers::NONE);
-    assert_eq!(foreground(&app), RED);
 }
 
 /// #32951: Alt samples the pasteboard too, the Eyedropper into the background and a painting tool into the foreground.

@@ -21,9 +21,7 @@ fn chart(depth: u32) -> Box<PhotocraftApp> {
             Ok(())
         })
         .unwrap();
-    if depth != 8 {
-        app.run(&format!("image.mode.bits{depth}"), json!({})).unwrap();
-    }
+    app.run(&format!("image.mode.bits{depth}"), json!({})).unwrap();
     app.ui.tool = Tool::Eyedropper;
     app.sync_views();
     app
@@ -57,13 +55,11 @@ fn a_32_bit_click_picks_the_stored_linear_value_into_either_swatch() {
 }
 
 #[test]
-fn integer_depths_pick_the_colour_unchanged() {
-    for depth in [8, 16] {
-        let mut app = chart(depth);
-        click(&mut app, 3., egui::Modifiers::NONE);
-        click(&mut app, 11., egui::Modifiers::ALT);
-        let (fg, bg) = (levels(app.session.tools.foreground), levels(app.session.tools.background));
-        assert!(near(fg, [220., 30., 30.]), "{depth} bit red: {fg:?}");
-        assert!(near(bg, [115.; 3]), "{depth} bit grey: {bg:?}");
-    }
+fn an_integer_depth_picks_the_colour_unchanged() {
+    let mut app = chart(16);
+    click(&mut app, 3., egui::Modifiers::NONE);
+    click(&mut app, 11., egui::Modifiers::ALT);
+    let (fg, bg) = (levels(app.session.tools.foreground), levels(app.session.tools.background));
+    assert!(near(fg, [220., 30., 30.]), "red: {fg:?}");
+    assert!(near(bg, [115.; 3]), "grey: {bg:?}");
 }

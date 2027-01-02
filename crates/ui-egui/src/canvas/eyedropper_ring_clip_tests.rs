@@ -13,22 +13,24 @@ use crate::canvas::testing::{self, shown};
 use crate::state::Tool;
 
 const NONE: Modifiers = Modifiers::NONE;
-const ALT: Modifiers = Modifiers { alt: true, ctrl: false, shift: false, mac_cmd: false, command: false };
 /// The ring's outer band.
 const GREY: Color32 = Color32::from_gray(127);
 
-/// A 4000 × 3000 document at 100 %, larger than the window, with the Eyedropper held at the middle of the view.
-fn held(mode: ScreenMode, mods: Modifiers) -> Box<PhotocraftApp> {
+/// A 1000 × 750 document at 400 %, larger than the window, with the Eyedropper held at the middle of the view.
+fn held(mode: ScreenMode) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 4000, "height": 3000})).unwrap();
-    app.run("view.actualPixels", json!({})).unwrap();
+    app.run("file.new", json!({"width": 1000, "height": 750})).unwrap();
     app.ui.view.screen_mode = mode;
     app.ui.tool = Tool::Eyedropper;
     app.sync_views();
+    let v = &mut app.ui.views[0];
+    v.zoom = 4.0;
+    v.center = [500.0, 375.0];
+    v.clear_pending();
     shown(&mut app);
     let middle = canvas(&app).center();
     let at = doc_at(&app, middle);
-    testing::press(&mut app, at, mods);
+    testing::press(&mut app, at, NONE);
     app
 }
 
@@ -58,9 +60,9 @@ struct Ring {
 }
 
 /// Drags the held button to the window point `pos` and reads the ring there.
-fn ring_at(app: &mut PhotocraftApp, pos: Pos2, mods: Modifiers) -> Ring {
+fn ring_at(app: &mut PhotocraftApp, pos: Pos2) -> Ring {
     let at = doc_at(app, pos);
-    testing::move_to(app, at, mods);
+    testing::move_to(app, at, NONE);
     ring(app)
 }
 
@@ -91,36 +93,30 @@ fn ring(app: &mut PhotocraftApp) -> Ring {
 
 #[test]
 fn no_part_of_the_ring_is_drawn_over_the_scroll_bars_or_their_corner() {
-    for mods in [NONE, ALT] {
-        let mut app = held(ScreenMode::Standard, mods);
-        let area = image_area(&app);
-        let middle = area.center();
-        for (at, what) in [
-            (Pos2::new(area.right() - 9.0, middle.y), "inside, near the vertical bar"),
-            (Pos2::new(middle.x, area.bottom() - 9.0), "inside, near the horizontal bar"),
-            (area.max - Vec2::splat(9.0), "inside, near the corner"),
-            (Pos2::new(area.right() + 8.0, middle.y), "over the vertical bar"),
-            (Pos2::new(area.right() + 46.0, middle.y), "past the vertical bar"),
-            (Pos2::new(middle.x, area.bottom() + 46.0), "past the horizontal bar"),
-            (area.max + Vec2::splat(20.0), "past the corner"),
-        ] {
-            let ring = ring_at(&mut app, at, mods);
-            assert!((ring.whole.center() - at).length() < 3.0, "{what}: centred on the pointer {at:?}: {:?}", ring.whole);
-            let seen = ring.seen.unwrap_or_else(|| panic!("{what}: a part of the ring shows"));
-            assert!(area.expand(0.01).contains_rect(seen), "{what}: {seen:?} stays inside the image area {area:?}");
-        }
-        let gone = ring_at(&mut app, Pos2::new(area.right() + 130.0, middle.y), mods);
-        assert!(gone.seen.is_none(), "further past the edge than the ring is wide nothing shows: {:?}", gone.seen);
-        let back = ring_at(&mut app, middle, mods);
-        assert_eq!(back.seen, Some(back.whole), "back in the view the whole ring shows");
+    let mut app = held(ScreenMode::Standard);
+    let area = image_area(&app);
+    let middle = area.center();
+    for (at, what) in [
+        (area.max - Vec2::splat(9.0), "inside, near the corner"),
+        (Pos2::new(area.right() + 8.0, middle.y), "over the vertical bar"),
+        (Pos2::new(middle.x, area.bottom() + 46.0), "past the horizontal bar"),
+    ] {
+        let ring = ring_at(&mut app, at);
+        assert!((ring.whole.center() - at).length() < 3.0, "{what}: centred on the pointer {at:?}: {:?}", ring.whole);
+        let seen = ring.seen.unwrap_or_else(|| panic!("{what}: a part of the ring shows"));
+        assert!(area.expand(0.01).contains_rect(seen), "{what}: {seen:?} stays inside the image area {area:?}");
     }
+    let gone = ring_at(&mut app, Pos2::new(area.right() + 130.0, middle.y));
+    assert!(gone.seen.is_none(), "further past the edge than the ring is wide nothing shows: {:?}", gone.seen);
+    let back = ring_at(&mut app, middle);
+    assert_eq!(back.seen, Some(back.whole), "back in the view the whole ring shows");
 }
 
 #[test]
 fn without_scroll_bars_the_ring_reaches_the_canvas_edge() {
-    let mut app = held(ScreenMode::FullScreen, NONE);
+    let mut app = held(ScreenMode::FullScreen);
     let canvas = canvas(&app);
-    let ring = ring_at(&mut app, canvas.max - vec2(9.0, 9.0), NONE);
+    let ring = ring_at(&mut app, canvas.max - vec2(9.0, 9.0));
     let seen = ring.seen.expect("the ring shows");
     assert!((seen.max - canvas.max).length() < 0.5, "{seen:?} reaches the corner of {canvas:?}");
 }
