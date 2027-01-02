@@ -409,7 +409,9 @@ fn the_estimate_is_about_what_a_shift_writes() {
     for (i, c) in Rect::new(0, 0, 5 * t, 4 * t).tiles().enumerate() {
         photo.fill_rect(c.rect(), &[i as f32 / 20.0, 1.0, 0.5, 1.0]);
     }
-    for (what, s) in [("an 8-bit photo", photo), ("a solid 16-bit fill", tiled(8, 8, 1, SampleType::U16))] {
+    let mut solid = tiled(0, 0, 1, SampleType::U16);
+    solid.fill_rect(Rect::new(0, 0, 8 * t, 8 * t), &[1.0, 0.0, 0.0, 1.0]);
+    for (what, s) in [("an 8-bit photo", photo), ("a solid 16-bit fill", solid)] {
         let moved = s.translated(100, 50, photocraft_compose::bounds::content_bounds(&s));
         let written = moved.tiles().map(|(_, tile)| std::sync::Arc::as_ptr(tile)).collect::<std::collections::HashSet<_>>().len() as u64;
         let estimate = super::shift_bytes(&s) / (u64::from(t.unsigned_abs()).pow(2) * s.format().bytes_per_pixel() as u64);
@@ -426,7 +428,13 @@ fn photos_and_large_solid_layers_are_within_the_live_limit() {
         ("a 24 MP 16-bit photo", tiled(24, 16, 97, SampleType::U16)),
         ("a filled 12000 × 12000 16-bit layer", tiled(47, 47, 1, SampleType::U16)),
     ] {
-        assert!(super::shift_bytes(&s) <= super::LIVE_LIMIT, "{what}");
+        let size = photocraft_geom::Size::new(12_000, 12_000);
+        let mut doc = photocraft_doc::Document::new("large", size, photocraft_color::ColorMode::Rgb, s.format().sample);
+        let mut layer = photocraft_doc::Layer::raster("Large", s.format());
+        *layer.surface_mut().unwrap() = s;
+        let id = layer.id;
+        doc.layers = vec![layer].into();
+        assert!(!super::exceeds(&doc, &[id], super::LIVE_LIMIT, false), "{what}");
     }
 }
 
@@ -568,7 +576,7 @@ fn alt_copies_and_shift_constrains_the_selected_pixels() {
 #[test]
 fn dragging_selected_pixels_shrinks_the_ants_to_them() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    for (depth, m) in [(8, egui::Modifiers::NONE), (16, egui::Modifiers::ALT), (32, egui::Modifiers::NONE)] {
+    for (depth, m) in [8, 16, 32].into_iter().flat_map(|depth| [(depth, egui::Modifiers::NONE), (depth, egui::Modifiers::ALT)]) {
         add_selected_pixels(&mut app, depth);
         let active = app.session.active_index().unwrap();
         app.session.execute("select.rect", json!({"x": 2, "y": 2, "width": 30, "height": 30})).unwrap();
@@ -2201,6 +2209,7 @@ fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
     let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for kind in ["adjustment", "fill", "type", "shape", "smart"] {
+        app.ui.mask_target = false;
         let id = add_masked_layer_without_pixels(&mut app, kind);
         // One undo puts everything back for the next way to drag.
         let ways = [(true, Tool::Move, egui::Modifiers::NONE), (false, Tool::Move, egui::Modifiers::NONE), (true, Tool::RectMarquee, ctrl)];
