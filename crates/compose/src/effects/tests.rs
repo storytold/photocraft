@@ -1,5 +1,16 @@
 use super::*;
 
+thread_local! {
+    static MAP_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Clone for Map {
+    fn clone(&self) -> Self {
+        MAP_CLONES.set(MAP_CLONES.get() + 1);
+        Self { w: self.w, h: self.h, v: self.v.clone() }
+    }
+}
+
 /// Runs `f` with every parallel pass on this thread using `n` threads (1 = in order), whatever its size.
 fn with_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<usize>);
@@ -100,7 +111,7 @@ fn spread_dilates_with_the_chamfer_metric() {
     // (Euclidean 3.162), so the anti-aliased rim keeps 3 + 0.5 − (3.236 − 0.5) = 0.764.
     let mut m = Map::new(9, 9, 0.0);
     m.v[4 * 9 + 4] = 1.0;
-    let d = dilate(&m, 3.0);
+    let d = dilate(m, 3.0);
     assert!((d.v[7 * 9 + 5] - 0.764).abs() < 1e-3, "{}", d.v[7 * 9 + 5]);
     // (2, 3): √5 + √2 = 3.650 (Euclidean 3.606) leaves 0.350; axis steps are exact.
     assert!((d.v[7 * 9 + 6] - (4.0 - 5f32.sqrt() - std::f32::consts::SQRT_2)).abs() < 1e-4, "{}", d.v[7 * 9 + 6]);
@@ -1218,6 +1229,26 @@ fn shadow(noise: f32, origin: (i32, i32)) -> Map {
         knocks_out: true,
     };
     shadow_map(&square_shape(40), &s, &GlobalLight::default(), false, origin)
+}
+
+/// #6689: a drop shadow reads the original alpha and owns its shifted map.
+/// Neither of those full-size float buffers needs to be cloned for spread.
+#[test]
+fn drop_shadow_spread_does_not_copy_full_alpha_maps() -> std::result::Result<(), &'static str> {
+    let shape = square_shape(40);
+    let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else { return Err("expected the default drop shadow") };
+    for spread in [0.0, 0.4] {
+        shadow.spread = spread;
+        let (r, width) = spread_split(shadow.size, spread);
+        let shifted = shape.shifted(1.5, -2.25, 0.0);
+        let mut expected = dilate(shifted, r);
+        blur(&mut expected, width);
+        MAP_CLONES.set(0);
+        let actual = paint::shadow_map_shifted(&shape, &shadow, (1.5, -2.25), false, (0, 0));
+        assert_eq!(bits(&actual.v), bits(&expected.v));
+        assert_eq!(MAP_CLONES.get(), 0, "spread {spread}");
+    }
+    Ok(())
 }
 
 #[test]

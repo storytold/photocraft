@@ -50,7 +50,7 @@ fn map(size: f32, spread: f32) -> Map {
 /// retunes on its own (#15871).
 fn plain_blur_map(shape: &Map, g: &Glow) -> Map {
     let (r, bw) = spread_split(g.size, g.spread);
-    let mut m = dilate(shape, r);
+    let mut m = dilate(shape.clone(), r);
     blur(&mut m, bw);
     super::paint::apply_lut(m, glow_paint_lut(g, false))
 }
@@ -129,7 +129,7 @@ fn one_pixel_remainder_after_spread_uses_size_one_kernel() {
         assert!(m.get(200, outside) > 0.0, "Size {size}, Spread {spread}: the first pixel outside spread glows");
         assert!(m.get(200, outside) < m.get(200, outside + 1), "the edge falls off beyond spread");
         assert_eq!(m.get(200, outside - 1), 0.0, "the Size 1 falloff is one pixel wide");
-        let expected = size_one_map(&dilate(&shape, radius as f32), &g);
+        let expected = size_one_map(&dilate(shape.clone(), radius as f32), &g);
         assert_eq!(bit_hash(&m), bit_hash(&expected), "Size {size}, Spread {spread}: convolve the spread shape");
     }
     for (size, spread) in [(5.0, 1.0), (5.0, 0.6), (3.5, 0.5)] {

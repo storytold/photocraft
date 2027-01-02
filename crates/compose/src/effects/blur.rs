@@ -62,12 +62,11 @@ pub(super) fn size_one_blur(m: &mut Map) {
 /// ellipse (ag-psd group-drop-shadows) is round at 0° and 45° and falls short in between, peaking
 /// near 15° where the chamfer metric overestimates most (5/255 lighter with an exact Euclidean
 /// dilation, within 2/255 with the chamfer).
-pub(super) fn dilate(s: &Map, r: f32) -> Map {
+pub(super) fn dilate(mut out: Map, r: f32) -> Map {
     if r <= 0.0 {
-        return s.clone();
+        return out;
     }
-    let d = dist_outside_by(s, Metric::Chamfer);
-    let mut out = s.clone();
+    let d = dist_outside_by(&out, Metric::Chamfer);
     for (o, d) in out.v.iter_mut().zip(d) {
         // Partly covered pixels (distance sentinel < 0) grow by `r` from their own coverage, so a
         // 2 % spread doesn't make every anti-aliased edge pixel opaque (ag-psd drop shadow).
