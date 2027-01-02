@@ -198,7 +198,8 @@ fn finder_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<RangeAle
 }
 
 /// Object Selection's options: the selection operation (#12853), Refresh, the Show all objects
-/// toggle and the gear menu with its Overlay Options section, Sample All Layers and Hard Edge.
+/// toggle and the gear menu with its Overlay Options section, Sample All Layers, Hard Edge, Select
+/// Subject and Select and Mask.
 pub(super) fn object_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     crate::panels::options_bar::selection::operation_segments(app, ui, true);
     Divider::vertical().show(ui);
@@ -208,5 +209,6 @@ pub(super) fn object_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Op
     check(ui, tl!("Hard Edge"), hard_edge, true, None);
     Divider::vertical().show(ui);
     select_subject(app, ui, tl!("No subject found — try a rectangle around the object"));
+    crate::panels::options_bar::selection::select_and_mask(app, ui);
     alert
 }

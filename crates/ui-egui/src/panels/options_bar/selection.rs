@@ -399,7 +399,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 /// The Select and Mask… button; enabled from [`command_states`]. A click opens the workspace
 /// even with no selection (which greys the Select menu): with one it goes through `menus::invoke`. The narrow
 /// options bar keeps the icon form.
-fn select_and_mask(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+pub(crate) fn select_and_mask(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let enabled = command_states(app).into_iter().find(|(c, _)| *c == CommandRef::new(SELECT_AND_MASK)).is_some_and(|(_, s)| s.is_enabled());
     let out = if app.session.prefs().workspace.narrow_options_bar() {
         IconButton::new(IconId::new("layer_mask")).label(label("Select and Mask…")).tooltip(label("Select and Mask…")).enabled(enabled).show(ui)
