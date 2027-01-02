@@ -410,6 +410,8 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         merged_matte: !save_transparency,
         merged_compression: Compression::Raw,
         maximize_compatibility: true,
+        // The PSD preference is for PSD and PSB files; a layered TIFF keeps its own layer data.
+        uncompressed_channels: false,
         document_path: opts.document_path.clone(),
         read_linked_files: opts.read_linked_files,
         // The layered TIFF reads the merged image's bytes directly: they stay in memory.
@@ -786,12 +788,14 @@ fn ne_f32(b: &[u8]) -> Option<f32> {
 /// A flat TIFF's composite under Save Transparency (`ExportOptions::tiff_transparency`), then
 /// its alpha and spot channels ([`stamp_flat_channels`]). Off, the image is matted over white
 /// and keeps no transparency; on, it keeps it next to the channels; unset, it keeps it only
-/// when there are no channels. The measurement scale and the count groups go in beside them.
+/// when there are no channels. The measurement scale, the count groups and (when metadata is
+/// embedded) saved paths, Work Path and clipping path go in beside them.
 pub(crate) fn flat_transparency_and_channels(
     doc: &Document,
     img: &mut Image,
     save_transparency: Option<bool>,
     preserve_alpha: bool,
+    embed_metadata: bool,
 ) -> Result<Vec<String>, IoError> {
     let mut warnings = Vec::new();
     if save_transparency == Some(false) && img.layout().has_alpha() {
@@ -803,7 +807,59 @@ pub(crate) fn flat_transparency_and_channels(
     warnings.extend(stamp_flat_channels(doc, img, save_transparency == Some(true), preserve_alpha)?);
     crate::annotations_map::write_tiff_scale(doc, &mut img.meta.photoshop_resources)?;
     crate::annotations_map::write_tiff_counts(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
+    if embed_metadata {
+        write_flat_paths(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
+    }
     Ok(warnings)
+}
+
+/// Merges the document's saved paths (2000–2997), Work Path (1025) and clipping path (2999) into
+/// a flat TIFF or JPEG's Photoshop image resources, preserving any resources already there. A
+/// document without paths leaves `bytes` unchanged.
+pub(crate) fn write_flat_paths(doc: &Document, bytes: &mut Option<Vec<u8>>, warnings: &mut Vec<String>) -> Result<(), IoError> {
+    let mut paths = crate::psd_export::path_resources(doc, warnings);
+    if let Some(c) = &doc.clipping_path
+        && !paths.iter().any(|r| r.id == crate::vector_map::CLIPPING_PATH)
+    {
+        let clipping_flatness = crate::psd_export::imported_clipping_flatness_edit(doc);
+        if let Some((_, name, data)) = doc
+            .metadata
+            .psd_resources
+            .iter()
+            .rfind(|(id, _, data)| *id == crate::vector_map::CLIPPING_PATH && crate::psd_export::keep_imported_resource(doc, *id, data))
+        {
+            let mut data = crate::psd_export::imported_resource_data(crate::vector_map::CLIPPING_PATH, data, clipping_flatness);
+            // A flat file has no paths block to restore the full name, so the retained Pascal name
+            // must spell the same bytes as the saved path's header. An older file may carry `?`
+            // there for characters outside ASCII. The flatness and any trailing bytes stay.
+            let spelled = craft_psd::resources::encode_resource_name(&c.name);
+            if let Some(old) = craft_psd::path::clipping_path_name(&data)
+                && old != spelled.as_slice()
+            {
+                let tail = data[1 + old.len()..].to_vec();
+                data.clear();
+                data.push(spelled.len() as u8);
+                data.extend_from_slice(&spelled);
+                data.extend_from_slice(&tail);
+            }
+            let mut r = ImageResource::new(crate::vector_map::CLIPPING_PATH, data);
+            r.name = craft_psd::resources::encode_resource_name(name);
+            paths.push(r);
+        } else {
+            paths.push(ImageResource::new(crate::vector_map::CLIPPING_PATH, crate::psd_export::clipping_path_resource(&c.name, c.flatness)));
+        }
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut resources = match bytes.as_deref().filter(|b| !b.is_empty()) {
+        Some(data) => resources_from_bytes(data)?.0,
+        None => Vec::new(),
+    };
+    resources.retain(|r| !crate::vector_map::SAVED_PATHS.contains(&r.id) && r.id != crate::vector_map::WORK_PATH && r.id != crate::vector_map::CLIPPING_PATH);
+    resources.extend(paths);
+    *bytes = Some(resources_to_bytes(&resources)?);
+    Ok(())
 }
 
 /// In-place writes refuse the same matting decision the flat encoder is about to take.

@@ -457,6 +457,11 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    if id == crate::adjust_cmds::PHOTO_FILTER_ID
+        && let Some(r) = crate::adjust_cmds::photo_filter_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Hue/Saturation refuses a targeted layer mask (#14749).
     if id == crate::adjust_cmds::HUE_SATURATION_ID
         && let Some(r) = crate::adjust_cmds::hue_saturation_enabled_with(s, p)
@@ -514,6 +519,11 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     }
     // Auto Tone and Auto Contrast take any mask or channel, Auto Color none (#30420).
     if let Some(r) = crate::edit_cmds::auto_target_enabled(s, id, p) {
+        return Some(r);
+    }
+    if id == crate::adjust_cmds::VIBRANCE_ID
+        && let Some(r) = crate::adjust_cmds::vibrance_enabled_with(s, p)
+    {
         return Some(r);
     }
     // Threshold greys a 32-bit document and a hidden pixel layer; masks and channels keep their
@@ -577,11 +587,10 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => None,
             }
         }
-        // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag, Facet, Fragment, Trace Contour).
-        // The runner resolves a layer before it reaches the channel, so a call that resolves to none of the document's
-        // layers stays refused.
+        // The all-ink filters outside the plain filter table, and the 8-bit Invert and Equalize. Tiles can work without a selected layer (#32178).
         Target::Alpha(i)
-            if is_ink_filter(id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) && addressed_layer(s, p).is_ok() =>
+            if (is_ink_filter(id) && ink_filter_layer_ready(s, id, p) || ink_adjustment(id) && fans_out_over_inks(s, id, p))
+                && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) =>
         {
             Some(Ok(()))
         }
@@ -786,24 +795,31 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     }
 }
 
+pub(crate) fn ink_adjustment(id: &str) -> bool {
+    matches!(id, "image.adjustments.invert" | "image.adjustments.equalize")
+}
+
 /// The commands that run once per ink plate while every ink of a Multichannel document is
 /// targeted (#19850): the brush-style paint tools, which have no composite behaviour there (the Art History Brush keeps its own refusal),
-/// and the filters of [`INK_FILTERS`]. Every
+/// the filters of [`INK_FILTERS`] and two 8-bit adjustments. Every
 /// other command keeps treating that target as the composite: Edit › Fill writes its grey into
-/// every ink itself (#17479, and refuses 16- and 32-bit), and the other filters, the adjustments and Clear
+/// every ink itself (#17479, and refuses 16- and 32-bit), and the other filters, other adjustments and Clear
 /// stay refused on the empty Background row until a channel is picked
 /// (`pixel_edits_of_the_background_are_refused_and_the_inks_stay`).
 fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
     // The Art History Brush paints only into one channel or all default channels and answers with its own alert while every ink is targeted (#18510).
-    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params) || filters_every_ink(s, id, params)
+    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params)
+        || filters_every_ink(s, id, params)
+        || ink_adjustment(id) && s.active().is_some_and(|st| st.doc.depth == photocraft_color::SampleType::U8 && st.doc.is_multichannel_inks_only())
 }
 
 /// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
 /// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
-/// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
-/// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235). For membership including tone filters, use
-/// [`is_ink_filter`].
-pub const INK_FILTERS: [&str; 28] = [
+/// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Pointillize #31670; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
+/// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235; Tiles #32178; Diffuse and Fibers #29491 #29863;
+/// Mezzotint #30882).
+/// For membership including tone filters, use [`is_ink_filter`].
+pub const INK_FILTERS: [&str; 33] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -821,11 +837,16 @@ pub const INK_FILTERS: [&str; 28] = [
     "filter.other.offset",
     "filter.pixelate.facet",
     "filter.pixelate.fragment",
+    "filter.pixelate.mezzotint",
     "filter.pixelate.mosaic",
+    "filter.pixelate.pointillize",
     "filter.render.clouds",
     "filter.render.differenceClouds",
+    "filter.render.fibers",
     "filter.sharpen.unsharpMask",
+    "filter.stylize.diffuse",
     "filter.stylize.emboss",
+    "filter.stylize.tiles",
     "filter.stylize.traceContour",
     "filter.stylize.wind",
     "filter.noise.dustAndScratches",
@@ -851,13 +872,16 @@ fn targets_all_inks(s: &Session, id: &str) -> bool {
         })
 }
 
-/// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
-/// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
-/// Displace with the document as its own map, which each ink would change for the next, and not when
-/// `params` resolve to no layer of the document (a Multichannel PSD has none, and a `"layer"` id may name a
-/// layer that isn't there), where the filter runner has no layer to start from.
+/// Tiles edits each plate without a layer unless the call addresses one explicitly (#32178).
+fn ink_filter_layer_ready(s: &Session, id: &str, params: &Value) -> bool {
+    id == "filter.stylize.tiles" && params.get("layer").is_none_or(Value::is_null) || addressed_layer(s, params).is_ok()
+}
+
+/// Whether filter `id` runs on every ink of the active document. The target must be every ink,
+/// the image must be in the inks alone, and any required layer must exist. Displace also needs
+/// a map other than the active document, which each ink would change for the next.
 pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
-    targets_all_inks(s, id) && addressed_layer(s, params).is_ok() && !crate::filters_ext::maps_by_active_document(s, params)
+    targets_all_inks(s, id) && ink_filter_layer_ready(s, id, params) && !crate::filters_ext::maps_by_active_document(s, params)
 }
 
 /// Why one of [`INK_FILTERS`] is refused while every ink is targeted, for its preview, which would
@@ -900,8 +924,8 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
     let ChannelTarget::Alpha(first) = st.channel_view.target else { return None };
     match params.get("target") {
         None | Some(Value::Null) => {}
-        // Nothing sends that for a filter, so a filter that names the first ink means it alone.
-        Some(t) if !is_ink_filter(id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
+        // Filters and adjustments that explicitly name the first ink mean it alone.
+        Some(t) if !is_ink_filter(id) && !ink_adjustment(id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
         Some(_) => return None,
     }
     let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
@@ -1245,7 +1269,7 @@ pub(super) fn target_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// The channel shortcuts' modifier as the platform writes it, for error messages (`⌘4`, `Ctrl+4`).
 pub(super) const SLOT_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
-/// Number of component shortcuts before the alpha shortcuts, matching the channel rows in Indexed mode.
+/// Number of component shortcuts before the alpha shortcuts, 0 for the modes with one colour row.
 pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     let count = color_names(display_mode(doc)).len();
     if count > 1 { count } else { 0 }
@@ -1256,13 +1280,20 @@ pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
     doc.mode == ColorMode::Multichannel
 }
 
+/// Whether `doc`'s one colour row, Gray or Index, takes ⌘3, as measured (#27556). Duotone and Bitmap, which also show
+/// one row, weren't measured and keep ⌘2 for it.
+pub fn numbers_single_row_from_3(doc: &Document) -> bool {
+    matches!(doc.mode, ColorMode::Grayscale | ColorMode::Indexed)
+}
+
 /// Whether `doc` is a Multichannel document with a single channel, an ink or an alpha channel.
 fn is_lone_channel(doc: &Document) -> bool {
     doc.mode == ColorMode::Multichannel && doc.channels.len() == 1
 }
 
 /// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
-/// the default keys ⌘2, ⌘3… number them. `None` past the last channel.
+/// the default keys ⌘2, ⌘3… number them. In Grayscale and Indexed both 2 and 3 are the one channel, which has the
+/// composite target. `None` past the last channel.
 pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
     if uses_multichannel_shortcuts(doc) {
         if slot == 2 {
@@ -1276,6 +1307,12 @@ pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> 
         // The Quick Mask row uses the composite target while the mask is active.
         return (index == doc.channels.len() && doc.quick_mask.is_some()).then_some(ChannelTarget::Composite);
     }
+    if numbers_single_row_from_3(doc) {
+        return match slot.checked_sub(4) {
+            Some(index) => (index < doc.channels.len()).then_some(ChannelTarget::Alpha(index)),
+            None => (slot >= 2).then_some(ChannelTarget::Composite),
+        };
+    }
     let shown_colors = shortcut_color_count(doc);
     match slot.checked_sub(3) {
         _ if slot == 2 => Some(ChannelTarget::Composite),
@@ -1285,10 +1322,62 @@ pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> 
     }
 }
 
+/// The slot of the first alpha channel in Grayscale and Indexed, kept in an action's channel-slot steps: 4, or 3 for a
+/// step recorded before the one channel took slot 3 (#27556).
+const ALPHA_FROM: &str = "_alphaFrom";
+
+fn is_slot_command(id: &str) -> bool {
+    id.starts_with("channel.target.slot") || id.starts_with("channel.load.slot")
+}
+
+fn set_alpha_from(id: &str, p: &mut Value, slot: usize) {
+    if !is_slot_command(id) {
+        return;
+    }
+    if p.is_null() {
+        *p = json!({});
+    }
+    if let Some(object) = p.as_object_mut() {
+        object.entry(ALPHA_FROM).or_insert(json!(slot));
+    }
+}
+
+/// Marks a new action step of a channel-slot command as numbered the way [`slot_target`] numbers now.
+pub(crate) fn note_slot_numbering(id: &str, p: &mut Value) {
+    set_alpha_from(id, p, 4);
+}
+
+/// Gives a stored channel-slot step without the mark the numbering it was recorded with.
+pub(crate) fn supply_slot_numbering(id: &str, p: &mut Value) {
+    set_alpha_from(id, p, 3);
+}
+
+/// Carries the numbering mark of a stored channel-slot step `from` over to the settings `to` that replace them (Record
+/// Again), so the new step is numbered as the one it replaces. Settings that carry a mark keep theirs; a step with no
+/// mark stays unmarked and plays with the older numbering.
+pub(crate) fn keep_slot_numbering(id: &str, from: &Value, to: &mut Value) {
+    if !is_slot_command(id) {
+        return;
+    }
+    let Some(mark) = from.get(ALPHA_FROM) else { return };
+    if let Some(object) = to.as_object_mut() {
+        object.entry(ALPHA_FROM).or_insert_with(|| mark.clone());
+    }
+}
+
+/// [`slot_target`] for a command with `p`: an older action step still reaches the alpha channel it was recorded for.
+pub(super) fn played_slot_target(doc: &Document, slot: usize, p: &Value) -> Option<ChannelTarget> {
+    let older = p.get(ALPHA_FROM).and_then(Value::as_u64) == Some(3) && numbers_single_row_from_3(doc);
+    match slot.checked_sub(3) {
+        Some(index) if older => (index < doc.channels.len()).then_some(ChannelTarget::Alpha(index)),
+        _ => slot_target(doc, slot),
+    }
+}
+
 /// ⌘2 composite, ⌘3… colour channels then alpha channels (Photoshop CC defaults).
-pub(super) fn target_slot(s: &mut Session, slot: usize) -> Result<Value> {
+pub(super) fn target_slot(s: &mut Session, slot: usize, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let Some(t) = slot_target(doc, slot) else {
+    let Some(t) = played_slot_target(doc, slot, p) else {
         return Err(EngineError::Other(format!("no channel for {SLOT_KEY}{slot}")));
     };
     target(s, t);
