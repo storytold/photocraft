@@ -207,3 +207,25 @@ fn delete_belongs_to_the_active_path_tool() {
     });
     assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear", "held");
 }
+
+#[test]
+fn an_untargeted_delete_stays_in_the_active_text_input() {
+    let mut app = app_with_background_selection();
+    let ctx = app.ctx().clone();
+    let mut text = String::from("caption");
+    for _ in 0..2 {
+        ctx.run_ui(Default::default(), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text)).request_focus();
+        })
+        .textures_delta
+        .clear();
+    }
+    assert!(ctx.text_edit_focused());
+    press_delete(&mut app);
+    assert!(!app.dialog_open(), "Delete belongs to the text input, not the background selection");
+    let field = ctx.memory(|m| m.focused()).unwrap();
+    ctx.memory_mut(|m| m.surrender_focus(field));
+    assert!(!ctx.text_edit_focused());
+    press_delete(&mut app);
+    assert!(app.dialog_open(), "Delete opens Fill again after leaving the field");
+}

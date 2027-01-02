@@ -1205,6 +1205,14 @@ pub(crate) fn record_chrome_toggles(ctx: &egui::Context, toggles: &[(egui::Viewp
     }
 }
 
+// A native text editor can consume the keystroke without claiming the runtime's
+// corresponding Delete command. Do not count or apply that fallback to the canvas.
+fn text_field_owns_delete(ctx: &egui::Context, f: &Fired) -> bool {
+    f.source == FireSource::Key
+        && (f.command.id == EditCommands::Delete.id() || matches!(f.command.id.as_str(), "edit.clear" | "layer.delete"))
+        && ctx.text_edit_focused()
+}
+
 /// Runs the commands the runtime's keys and surfaces fired, in the order they fired. The caller passes the
 /// commands of its own pass only (`shortcuts::handle` takes them from the framework state), so a second pass in
 /// one frame applies no command twice.
@@ -1220,12 +1228,16 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
     // held erase key, a tool option) is in the versions of the regions that show it.
     // A view command (the canvas runs it) changes only what the view's regions hold in their versions.
     let counts = |f: &&Fired| bridge_of(&f.command).is_none_or(|(id, _)| !crate::panels::region_versions::changes_only_the_view(app, id));
-    if fired.iter().filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_canvas(app, f)).any(|f| counts(&f)) {
+    if fired
+        .iter()
+        .filter(|f| f.target.is_none() && f.phase == FirePhase::Press && !held_by_canvas(app, f) && !text_field_owns_delete(ctx, f))
+        .any(|f| counts(&f))
+    {
         app.commands_run += 1;
         ctx.request_repaint();
     }
     for f in fired {
-        if f.target.is_some() || held_by_canvas(app, f) {
+        if f.target.is_some() || held_by_canvas(app, f) || text_field_owns_delete(ctx, f) {
             continue;
         }
         if preset_browser_menu_command_is_handled(f) {
