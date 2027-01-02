@@ -700,18 +700,23 @@ def r_early(ch):
     for p in ch.rs:
         if is_test(p):
             continue
+        added = ch.h[p]["add"]
         for it in ch.touched[p]:
             if it[1] != "fn":
                 continue
-            wrote = None
+            last_write = last_added_write = None
             b = blank("\n".join(ch.src.lines(p)[it[2] - 1:it[3]])).splitlines()
             for k, ln in enumerate(b, it[2]):
-                if wrote and k > wrote + 0 and re.search(r"\?\s*[;,)]|return Err", ln) and (k in ch.h[p]["add"] or wrote in ch.h[p]["add"]):
+                # At least one side of the write/error pair must be in the diff.
+                wrote = last_write if k in added else last_added_write
+                if wrote is not None and re.search(r"\?\s*[;,)]|return Err", ln):
                     yield p, k, f"can fail after line {wrote} already changed the session or document"
                     break
                 if re.search(r"\b(s|session|self|app\.session)\.(edit|edit_with|execute|run_typed)\s*\(", ln) and "return" not in ln \
-                        and re.search(r"\?;|;$", ln):
-                    wrote = k
+                        and ("?;" in ln or ln.rstrip().endswith(";")):
+                    last_write = k
+                    if k in added:
+                        last_added_write = k
 
 
 @rule("generated-counts")

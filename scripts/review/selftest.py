@@ -142,6 +142,9 @@ rp.check(ch)
 check("no rule is named when all ran", ch.broken == [])
 git("checkout", "-qf", "-b", "texts", "main")
 COUNT, FLOOR = "docs/parity-checklist.md", "crates/ui-egui/src/menus/parity.rs"
+write_path = "crates/a/src/write.rs"
+later = "    s.edit(f); // existing write\n    validate()?;\n}\n"
+put(write_path, "fn save() {\n" + later + "fn retry() {\n    s.edit(h);\n}\n")
 put("docs/scorecard.md", "**5 of 9**\n")
 put(COUNT, "**5 of 9 menu items live (55.6%).**\n")
 put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 1;\n")
@@ -153,6 +156,10 @@ put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 2;\n")
 put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn long() {\n" + "    far();\n" * 200 + "}\n")
 put("crates/a/src/aa.rs", "pub fn farther() {}\n// a comment names Widg\nstruct WidgetBox;\n")
 put("crates/a/src/loc.rs", "// fn draw is in craft-libs\npub fn flip(a: &mut u8) {\n    *a ^= 1;  // \u26a0\n}\n")
+put(write_path, "fn save() {\n    s.edit(g);\n" + later +
+                "fn apply() {\n    s.edit(f); // apply\n    validate()?;\n}\n"
+                "fn dry_run() {\n    // s.edit(f);\n    validate()?;\n}\n"
+                "fn retry() {\n    if skip {\n        s.edit(g);\n        return;\n    }\n    s.edit(h);\n    validate()?;\n}\n")
 put("scripts/long.py", "".join(f"x{i} = {i}\n" for i in range(3_000)))
 git("add", "scripts")
 
@@ -162,6 +169,12 @@ def hits(name):
 
 
 ch, pack = prep(os.path.join(d, "o8"))
+early = [(x["path"], x["line"], x["text"]) for x in rp.check(ch) if x["rule"] == "early-err"]
+check("an added error names the latest write, an unchanged error the latest added write, even with a trailing comment", early == [
+    (write_path, 4, "can fail after line 2 already changed the session or document"),
+    (write_path, 8, "can fail after line 7 already changed the session or document"),
+    (write_path, 20, "can fail after line 19 already changed the session or document"),
+])
 check("a scorecard and a FLOOR left behind are named", hits("generated-counts") == [(COUNT, 0), (FLOOR, 0)])
 check("a script is in the pack whole", "+x2999 = 2999" in pack and not any("long.py" in x for x in ch.partly))
 got = rp.fetch(ch, ["readers far", "fn calls_far", "show crates/a/src/far.rs 1-3", "show crates/a/src/far.rs 2-3"])
