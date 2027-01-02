@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
-    ExportOpen, FORMATS, MAX_PX, RESAMPLE_CHOICES, answer_preview, area_json, dialog_formats, export_to, jpg_step_of_preference, layer_file_stem,
-    settings_from, start_preview, working_profile_hash,
+    ExportOpen, MAX_PX, RESAMPLE_CHOICES, answer_preview, area_json, dialog_formats, export_to, jpg_step_of_preference, layer_file_stem, settings_from,
+    start_preview, working_profile_hash,
 };
 use crate::PhotocraftApp;
 
@@ -308,7 +308,7 @@ impl StackDialog for HostedLegacyExportAs {
                 self.values.smaller_file = value.as_bool().ok_or_else(rejected)?;
             }
             "format" => {
-                let format = value.as_str().filter(|s| FORMATS.iter().any(|(key, _)| key == s)).ok_or_else(rejected)?;
+                let format = value.as_str().filter(|s| dialog_formats().iter().any(|spec| spec.id == *s)).ok_or_else(rejected)?;
                 if self.values.options.format != format {
                     self.values.options.format = format.to_owned();
                     self.drop_requests_of_old_format();
@@ -384,7 +384,7 @@ impl StackDialog for HostedLegacyExportAs {
 
 fn validate_path(format: &str, path: &Path) -> Result<(), String> {
     let actual = path.extension().and_then(|ext| ext.to_str()).and_then(photocraft_formats::from_extension);
-    let expected = photocraft_formats::from_extension(format);
+    let expected = dialog_formats().iter().find(|spec| spec.id == format).and_then(|spec| photocraft_formats::from_extension(spec.extension));
     if expected.is_some() && actual == expected { Ok(()) } else { Err(tl!("The file extension must match the selected export format.").to_string()) }
 }
 
@@ -432,7 +432,8 @@ fn scale_number(ui: &mut egui::Ui, value: f64, max: f64) -> Option<f64> {
 
 fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportFormatDefaults) {
     FieldGroup::new(tl!("File").to_string()).sizing(Sizing::Content).show(ui, |ui, _| {
-        let entries: Vec<_> = FORMATS.iter().map(|(id, name)| Entry::new((*id).to_string(), *name)).collect();
+        let formats = dialog_formats();
+        let entries: Vec<_> = formats.iter().map(|spec| Entry::new(spec.id.to_string(), spec.name)).collect();
         let before = values.options.format.clone();
         Field::new(tl!("Format").to_string()).show(ui, |ui, _| {
             Select::new(tl!("Format").to_string(), Bind::bound(&mut values.options.format), &entries).show(ui);
@@ -446,7 +447,6 @@ fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportForma
                 values.options.lossless = defaults.webp_lossless;
             }
         }
-        let formats = dialog_formats();
         if let Some(format) = formats.iter().find(|f| f.id == values.options.format) {
             if format.lossless {
                 Checkbox::new(Bind::bound(&mut values.options.lossless)).label(tl!("Lossless").to_string()).show(ui);
@@ -744,6 +744,10 @@ mod picker_tests {
 
     #[test]
     fn picked_extensions_follow_the_canonical_encoder_aliases() {
+        for variant in ["tif-zip", "tif-lzw"] {
+            assert!(validate_path(variant, Path::new("image.tif")).is_ok());
+            assert!(validate_path(variant, Path::new("image.jpg")).is_err());
+        }
         for (format, paths) in [("jpg", &["image.jpg", "image.JPEG"][..]), ("tif", &["image.TIFF", "image.tif"][..]), ("png", &["image.PNG"][..])] {
             for path in paths {
                 assert!(validate_path(format, Path::new(path)).is_ok(), "{format}: {path}");

@@ -322,7 +322,9 @@ fn remembering_keeps_only_the_dialog_settings() {
     options.embed_profile = false;
     options.bits = 32;
     options.resample = Resample::NearestNeighbor;
-    for options in [ExportOptions::default(), options] {
+    let mut tiff = ExportOptions::default();
+    tiff.format = "tif-zip".to_owned();
+    for options in [ExportOptions::default(), options, tiff] {
         let f = settings_from(&options, source);
         let mut keys: Vec<&str> = f.keys().map(String::as_str).collect();
         keys.sort_unstable();
@@ -343,7 +345,11 @@ fn remembering_keeps_only_the_dialog_settings() {
             "lockAspect",
             "profile",
             "embedProfile",
-        ];
+        ]
+        .to_vec();
+        if options.format == "tif-zip" {
+            want.push("tiffCompression");
+        }
         want.sort_unstable();
         assert_eq!(keys, want);
         assert_eq!(options_of(&f), options);
@@ -1251,4 +1257,46 @@ fn a_panorama_previews_at_its_own_proportions_with_no_transparent_bands() {
     let pixels = super::preview_pixels(&default_preview_proxy(&doc, &f).unwrap(), &f, None);
     assert_eq!(pixels.rgba.len(), pixels.width * pixels.height * 4);
     assert!(pixels.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255), "every preview pixel of an opaque image is opaque");
+}
+
+#[test]
+fn tiff_encodings_share_extension_and_round_trip_through_export_presets() {
+    use photocraft_codecs::TiffCompression;
+    use photocraft_engine::actions_cmds::ActionsExt;
+    let mut h = harness(export_app(256, 128));
+    let size = PixelSize::new(256, 128);
+    let mut plain = 0;
+    for (id, codec) in [("tif", TiffCompression::None), ("tif-zip", TiffCompression::Deflate), ("tif-lzw", TiffCompression::Lzw)] {
+        let formats = dialog_formats();
+        let spec = formats.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(spec.extension, "tif");
+        assert!(spec.transparency);
+        h.state_mut().run("actions.record", json!({})).unwrap();
+        let dialog = open(h.state_mut()).unwrap();
+        h.run_steps(2);
+        let mut options = dialog_options(&h);
+        options.format = id.to_owned();
+        export_with(&mut h, dialog, &options);
+        let app = h.state_mut();
+        assert!(!app.dialog_open());
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.actions().last().unwrap();
+        let step = action.steps.last().unwrap();
+        assert_eq!(step.command, COMMAND);
+        assert_eq!(options_of(step.params.as_object().unwrap()).format, id);
+        let fields = preset_settings(&options, size);
+        assert_eq!(fields["format"], "tif");
+        let saved = app.run("file.export.presets.save", json!({"name":id, "settings":fields})).unwrap();
+        let loaded = options_of(saved["preset"]["settings"].as_object().unwrap());
+        assert_eq!(loaded.format, id);
+        let settings = settings_from(&loaded, size);
+        let opts = super::settings(&settings).io_options();
+        assert_eq!(opts.encode.tiff_compression, codec);
+        let bytes = photocraft_io::export(&app.session.active().unwrap().doc, "output.tif", &opts).unwrap().bytes;
+        if id == "tif" {
+            plain = bytes.len();
+        } else {
+            assert!(bytes.len() < plain);
+        }
+    }
 }

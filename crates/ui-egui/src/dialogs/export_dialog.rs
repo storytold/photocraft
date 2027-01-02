@@ -44,7 +44,7 @@ const REMEMBER: SaveKey = SaveKey::new("photocraft.file.export.exportAs");
 /// The allowed settings of either dialog: the recorded step (#7207), a saved export preset and
 /// the pipeline's input. [`options_of`] and [`settings_from`] convert the common [`ExportOptions`];
 /// the compact dialog optionally adds canvas dimensions and indexed PNG encoding.
-const SETTINGS: [&str; 17] = [
+const SETTINGS: [&str; 18] = [
     "format",
     "quality",
     "lossless",
@@ -53,6 +53,7 @@ const SETTINGS: [&str; 17] = [
     "resample",
     "metadata",
     "tgaBits",
+    "tiffCompression",
     "sizing",
     "width",
     "height",
@@ -82,6 +83,7 @@ fn valid_setting(key: &str, v: &Value) -> bool {
         "lossless" | "transparency" | "lockAspect" | "embedProfile" | "smallerFile" => v.is_boolean(),
         "resample" => v.as_str().is_some_and(|s| export_resample(s).is_ok()),
         "metadata" => one_of(&["none", "copyright", "exif", "all"]),
+        "tiffCompression" => one_of(&["none", "zip", "lzw"]),
         "tgaBits" => one_of(&["auto", "24", "32"]),
         "sizing" => one_of(&["scale", "pixels"]),
         "profile" => one_of(&["document", "srgb"]),
@@ -162,7 +164,12 @@ pub(crate) fn options_of(f: &Map<String, Value>) -> ExportOptions {
     let f: Map<String, Value> = f.iter().filter(|(k, v)| valid_setting(k, v)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut o = ExportOptions::default();
     if let Some(format) = f.get("format").and_then(Value::as_str) {
-        o.format = format.to_owned();
+        o.format = match (format, f.get("tiffCompression").and_then(Value::as_str)) {
+            ("tif", Some("zip")) => "tif-zip",
+            ("tif", Some("lzw")) => "tif-lzw",
+            _ => format,
+        }
+        .to_owned();
     }
     if let Some(quality) = f.get("quality").and_then(Value::as_f64) {
         o.quality = quality.round().clamp(1.0, 100.0) as u8;
@@ -248,7 +255,17 @@ pub(crate) fn settings_from(options: &ExportOptions, source: PixelSize) -> Map<S
         _ => "auto",
     };
     let mut f = Map::new();
-    f.insert("format".into(), json!(options.format));
+    // Only the picker uses variant IDs. Encoders, recorded actions, presets
+    // and multi-size filenames always get a real .tif and a separate codec.
+    match options.format.as_str() {
+        "tif-zip" | "tif-lzw" => {
+            f.insert("format".into(), json!("tif"));
+            f.insert("tiffCompression".into(), json!(if options.format == "tif-zip" { "zip" } else { "lzw" }));
+        }
+        _ => {
+            f.insert("format".into(), json!(options.format));
+        }
+    }
     f.insert("quality".into(), json!(options.quality));
     f.insert("lossless".into(), json!(options.lossless));
     f.insert("transparency".into(), json!(options.transparency));
@@ -321,6 +338,19 @@ fn dialog_formats() -> Vec<ExportFormat> {
         .into_iter()
         .map(|format| if format.id == "jpg" { format.quality_scale(JPG_QUALITY_MIN..=JPG_QUALITY_MAX) } else { format })
         .collect();
+    // The shared Export As dialog has no TIFF-specific row. Put the three
+    // encodings together, preserving its transparency control and file filter.
+    if let Some(at) = formats.iter().position(|f| f.id == "tif") {
+        let choices = [("tif", "TIFF"), ("tif-zip", "TIFF (ZIP)"), ("tif-lzw", "TIFF (LZW)")];
+        formats.splice(
+            at..=at,
+            choices.map(|(id, label)| {
+                let mut spec = ExportFormat::new(id, label).transparency(true);
+                spec.extension = "tif";
+                spec
+            }),
+        );
+    }
     formats.push(ExportFormat::new("jxl", "JPEG XL").transparency(true));
     formats
 }
@@ -988,6 +1018,11 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
     let jpg_step = jpg_quality_step(quality);
     let metadata = s(f, "metadata");
     ExportSettings {
+        tiff_compression: match (fmt.as_str(), f.get("tiffCompression").and_then(Value::as_str)) {
+            ("tif", Some("zip")) => photocraft_codecs::TiffCompression::Deflate,
+            ("tif", Some("lzw")) => photocraft_codecs::TiffCompression::Lzw,
+            _ => photocraft_codecs::TiffCompression::None,
+        },
         jpeg_quality: (fmt == "jpg").then_some(jpg_encoder_quality(jpg_step)),
         // #7985 measured the reference application's steps 1-4 at 4:2:0 and steps 5-7 at 4:4:4;
         // since #13722 Quality is those steps, so the split follows the step and not the percent.
