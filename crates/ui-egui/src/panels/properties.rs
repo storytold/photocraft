@@ -63,6 +63,11 @@ pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     masks_flyout::artboard_states(app).unwrap_or_else(|| adjustments::source_states(app, name))
 }
 
+/// Why a menu entry cannot run now, `None` when it can or is not one of the menu's own.
+pub(super) fn flyout_refusal(app: &PhotocraftApp, command: &CommandRef) -> Option<String> {
+    adjustments::refusal(app, command)
+}
+
 /// Runs a fired entry of the menu; `false` for another command.
 pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
     masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)

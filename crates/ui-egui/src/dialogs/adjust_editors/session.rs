@@ -79,6 +79,16 @@ fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
     ValueCx::new(mode, committed.clone())
 }
 
+/// The params a Gradient Map layer's Reset sends when it returns to the Foreground-to-Background gradient: in an RGB
+/// 8-bit document with no mask targeted. `None` elsewhere, where Reset goes to the mode's defaults.
+pub(crate) fn gradient_map_swatch_reset(app: &PhotocraftApp) -> Option<Value> {
+    let st = app.session.active()?;
+    (st.doc.mode == ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8 && !app.session.tools.mask_targeted).then(|| {
+        json!({"source": adjust_params::gradient_map_default_source(adjust_params::gradient_map_swatches(&app.session.tools)),
+            "reverse": false, "dither": false})
+    })
+}
+
 /// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params.
 /// Color Balance resets all three tones and selects Midtones, keeping Preserve Luminosity.
 /// Vibrance first returns to the settings the panel found, within the edit's history step (#28971).
@@ -92,13 +102,8 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
         return params;
     }
     let mode = app.session.active().map_or(ColorMode::Rgb, |s| s.doc.mode);
-    let mut params = if kind == "gradientMap"
-        && mode == ColorMode::Rgb
-        && app.session.active().is_some_and(|s| s.doc.depth == photocraft_doc::SampleType::U8)
-        && !app.session.tools.mask_targeted
-    {
-        json!({"source": adjust_params::gradient_map_default_source(adjust_params::gradient_map_swatches(&app.session.tools)),
-            "reverse": false, "dither": false})
+    let mut params = if let Some(params) = gradient_map_swatch_reset(app).filter(|_| kind == "gradientMap") {
+        params
     } else if matches!(adj, Adjustment::ColorLookup { .. }) {
         // A new layer's state, as the reference application's reset: no LUT, Dither on, tetrahedral (#18364). The
         // kind's params hold no LUT, so its defaults alone would keep the one loaded.

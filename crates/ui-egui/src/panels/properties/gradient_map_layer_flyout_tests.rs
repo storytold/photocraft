@@ -33,6 +33,8 @@ fn app() -> (Box<PhotocraftApp>, LayerId, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 24, "height": 16})).unwrap();
     let ink = LayerId(app.run("layer.new.layer", json!({"name": "Ink"})).unwrap()["layer"].as_u64().unwrap());
+    app.ui.mask_target = false;
+    app.sync_mask_targets();
     let gm = LayerId(app.run("layer.newAdjustmentLayer.gradientMap", json!({})).unwrap()["layer"].as_u64().unwrap());
     app.ui.mask_target = false;
     app.sync_mask_targets();
@@ -53,11 +55,7 @@ fn row_ids(app: &PhotocraftApp) -> Vec<Option<String>> {
 
 fn state(app: &PhotocraftApp, command: &CommandRef) -> CommandState {
     let panel = registry::entry("properties").unwrap();
-    (panel.states)(app, panel.id)
-        .iter()
-        .find(|(c, _)| c == command)
-        .map(|(_, s)| s.clone())
-        .expect("a state for each row")
+    (panel.states)(app, panel.id).iter().find(|(c, _)| c == command).map(|(_, s)| s.clone()).expect("a state for each row")
 }
 
 fn fire(app: &mut PhotocraftApp, command: &CommandRef) {
@@ -80,6 +78,9 @@ fn history(app: &PhotocraftApp) -> Vec<String> {
 fn gradient_map_lists_auto_select_disabled_and_reset_in_order_and_respects_mask_and_siblings() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut app, ink, gm) = app();
+    // A layer made with its mask targeted keeps the mode default, which is not what Reset restores once the mask is no
+    // longer targeted; drop the mask so the fresh layer holds what Reset would write.
+    app.run("layer.layerMask.delete", json!({"layer": gm.0})).unwrap();
 
     // Exact row order with separator and no preset or version submenu entries.
     assert_eq!(row_ids(&app), [Some(auto_select().id), None, Some(reset().id)]);
@@ -93,10 +94,7 @@ fn gradient_map_lists_auto_select_disabled_and_reset_in_order_and_respects_mask_
             .title(crate::i18n::t("Auto-Select Parameter").to_string())
             .hint(crate::i18n::t(AUTO_SELECT_REASON).to_string())
     );
-    assert_eq!(
-        state(&app, &reset()),
-        CommandState::new().enabled(false).title(crate::i18n::t("Reset Gradient Map").to_string())
-    );
+    assert_eq!(state(&app, &reset()), CommandState::new().enabled(false).title(crate::i18n::t("Reset Gradient Map").to_string()));
 
     // Firing the disabled Auto-Select Parameter does not toggle the saved flag or record history, and reports why.
     let before_history = history(&app);
@@ -107,6 +105,17 @@ fn gradient_map_lists_auto_select_disabled_and_reset_in_order_and_respects_mask_
     assert!(app.ui.status_error && app.ui.status.contains(AUTO_SELECT_REASON), "status: {}", app.ui.status);
     app.ui.status.clear();
     app.ui.status_error = false;
+
+    // The automation reply refuses with the same reason instead of reporting success.
+    let ctx = app.ctx().clone();
+    let reply = crate::menus::invoke::invoke_typed(&mut app, &ctx, &auto_select().id, json!({}));
+    assert!(
+        matches!(&reply, Err(photocraft_engine::EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, message })
+            if message == &crate::i18n::t(AUTO_SELECT_REASON).to_string()),
+        "automation reply: {reply:?}"
+    );
+    assert_eq!(super::adjustments::auto_select(app.ctx()), before_auto);
+    assert_eq!(history(&app), before_history);
 
     // Mask-tab precedence: targeting the pixel mask shows mask rows, not Gradient Map rows.
     if app.session.active().unwrap().doc.layer(gm).unwrap().mask.is_none() {
@@ -194,6 +203,26 @@ fn reset_gradient_map_restores_fresh_fg_bg_smooth_defaults_and_merges_into_modif
     assert!(!state(&app, &reset()).is_enabled(), "Reset Gradient Map is greyed again after reset");
 }
 
+#[test]
+fn reset_is_offered_for_the_mode_default_when_reset_would_restore_the_foreground_to_background_gradient() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut app, _, gm) = app();
+    app.run("layer.layerMask.delete", json!({"layer": gm.0})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+    // Before Properties has drawn: no change record, plain black-to-white stops equal the mode default.
+    app.adjust_previous = None;
+    let default = photocraft_engine::adjust_params::default_for("gradientMap", photocraft_doc::ColorMode::Rgb).unwrap();
+    app.run("layer.setAdjustment", json!({"layer": gm.0, "stops": [[0, "#000000"], [1, "#ffffff"]]})).unwrap();
+    assert_eq!(gradient_map(&app, gm), default, "the edited layer holds the mode default");
+    assert!(state(&app, &reset()).is_enabled(), "Reset would restore the red-to-blue gradient, so it is enabled");
+
+    fire(&mut app, &reset());
+    let Adjustment::GradientMap { source, .. } = gradient_map(&app, gm) else { panic!("expected GradientMap") };
+    let src = source.expect("the reset stores the Foreground to Background source");
+    assert!(src.stops[0].1[0] > 0.7 && src.stops[1].1[2] > 0.7, "red to blue: {:?}", src.stops);
+    assert!(!state(&app, &reset()).is_enabled(), "greyed after the reset");
+}
+
 /// Opens the Properties panel menu by keyboard (focus on Panel Menu button + Enter) and returns
 /// `(label, disabled, toggled)` for each menu item top to bottom.
 fn open_menu_by_keyboard(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, bool, Option<bool>)> {
@@ -209,12 +238,7 @@ fn open_menu_by_keyboard(h: &mut egui_kittest::Harness<'static, Box<PhotocraftAp
                 .filter(|node| is_row(node.accesskit_node().role()))
                 .map(|node| {
                     let n = node.accesskit_node();
-                    (
-                        node.rect().center().y,
-                        n.label().unwrap_or_default().to_string(),
-                        n.is_disabled(),
-                        n.toggled().map(|t| t == Toggled::True),
-                    )
+                    (node.rect().center().y, n.label().unwrap_or_default().to_string(), n.is_disabled(), n.toggled().map(|t| t == Toggled::True))
                 })
                 .collect();
             rows.sort_by(|a, b| a.0.total_cmp(&b.0));
