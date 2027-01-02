@@ -32,6 +32,26 @@ fn ellipse(b: Rect) -> (f32, f32, f32, f32) {
     (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0, w / 2.0, h / 2.0)
 }
 
+/// Rotates unit-ellipse coordinates `(u, v)` (`+u` right, `+v` down) by `angle_rad` radians along Twirl's
+/// falloff (#32296). Passing `-angle.to_radians()` maps output coordinates to the source coordinates the filter
+/// samples; passing `+angle.to_radians()` maps a grid point to where Twirl sends it (#32297).
+fn twirl_unit(u: f32, v: f32, angle_rad: f32) -> (f32, f32) {
+    let r = (u * u + v * v).sqrt();
+    if r >= 1.0 || r <= 0.0 || !r.is_finite() {
+        return (u, v);
+    }
+    let (s, c) = (angle_rad * (1.0 - r).powi(2)).sin_cos();
+    (u * c - v * s, v * c + u * s)
+}
+
+/// Where Twirl sends unit-square point `(u, v)` (`[-1, 1]^2`, `+u` right, `+v` down) at `angle` degrees (#32297).
+pub fn twirl_point(u: f32, v: f32, angle: f32) -> (f32, f32) {
+    if !angle.is_finite() || angle == 0.0 {
+        return (u, v);
+    }
+    twirl_unit(u, v, angle.to_radians())
+}
+
 /// Twirl turns the picture clockwise for a positive `angle`: by all of it in the centre, by nothing at the edge of the
 /// ellipse, and in between by the share measured for #32296. The centre is the middle of the pixel in the middle of the
 /// bounds, and with an even size of the one right and below it, so that pixel stays in place.
@@ -60,8 +80,8 @@ pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
                 res.extend((0..n).map(|c| src.get(x, y, c)));
                 continue;
             }
-            let (s, c) = (a * (1.0 - r).powi(2)).sin_cos();
-            let (sx, sy) = (cx + (u * c + v * s) * hx, cy + (v * c - u * s) * hy);
+            let (su, sv) = twirl_unit(u, v, -a);
+            let (sx, sy) = (cx + su * hx, cy + sv * hy);
             src.sample(sx, sy, Edge::Repeat, ctx.bounds, ctx.alpha, &mut tmp);
             res.extend_from_slice(&tmp);
         }

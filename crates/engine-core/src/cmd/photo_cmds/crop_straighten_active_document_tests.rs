@@ -75,3 +75,17 @@ fn the_scan_stays_active_when_the_command_fails() {
     s.execute(ID, json!({})).unwrap_err();
     assert_eq!(tabs(&s), (vec!["scan", "other"], Some(0)));
 }
+
+/// #29945: a light print beside darker ones is found on a Grayscale scan as well.
+#[test]
+fn every_print_of_a_scan_is_copied_in_grayscale_too() {
+    for grayscale in [false, true] {
+        let mut s = scan("scan", &[0, 1, 2, 3]);
+        if grayscale {
+            s.execute("image.mode.grayscale", json!({})).unwrap();
+        }
+        let reply = s.execute(ID, json!({})).unwrap();
+        assert_eq!(reply["photos"].as_array().unwrap().len(), PHOTOS.len(), "grayscale: {grayscale}: {reply}");
+        assert_eq!(s.documents().len(), 1 + PHOTOS.len());
+    }
+}
