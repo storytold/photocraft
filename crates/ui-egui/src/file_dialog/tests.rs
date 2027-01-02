@@ -1053,6 +1053,35 @@ fn replace_contents_picks_a_file_for_every_instance() {
     assert!(matches!(smart_source(&app, ids[1]), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "art.png"));
 }
 
+/// #31771: on the desktop a linked smart object and its copy link to the picked file. The web hands over only the
+/// file's bytes, so they are embedded there and a notice says so.
+#[test]
+fn replace_contents_links_a_linked_object_to_the_picked_file() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    for desktop in [true, false] {
+        let (mut app, files, _, ids) = smart_app();
+        let png = photocraft_io::export(&app.session.active().unwrap().doc, "png", &Default::default()).unwrap().bytes;
+        let [old, fresh] = ["old.png", "fresh.png"].map(|name| dir.path().join(name));
+        for path in [&old, &fresh] {
+            std::fs::write(path, &png).unwrap();
+        }
+        app.run("layer.smartObjects.relinkToFile", json!({"layer": ids[0], "path": old.to_str().unwrap()})).unwrap();
+        menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap();
+        answer(&files, if desktop { chose(fresh.to_str().unwrap()) } else { Picked::Contents(vec![("fresh.png".into(), png)]) });
+        app.poll_file_dialog();
+        assert_eq!(app.ui.status_error, !desktop, "{}", app.ui.status);
+        for id in ids {
+            match smart_source(&app, id) {
+                photocraft_doc::SmartSource::Linked { path } => assert!(desktop && std::path::Path::new(&path) == fresh, "{path}"),
+                photocraft_doc::SmartSource::Embedded { file_name, .. } => assert!(!desktop && file_name == "fresh.png"),
+            }
+        }
+        let told = app.ui.notices.iter().flat_map(|notice| &notice.lines).any(|line| line.contains("fresh.png was embedded"));
+        assert_eq!(told, !desktop);
+    }
+}
+
 /// A file picked on the desktop arrives by its full path, but the contents and the layer names that follow the
 /// source file take only its file name.
 #[test]

@@ -669,6 +669,15 @@ fn doc_replace_smart_object_reads_through_the_read_root_and_never_outside_it() {
     let tl = t.handle("doc.place", json!({"path": root.join("logo.png").to_string_lossy()})).unwrap()["layer"].clone();
     let trusted = t.handle("doc.replaceSmartObject", json!({"path": root.join("red.png").to_string_lossy(), "layer": tl})).unwrap();
     assert_eq!(trusted["layer"], tl, "{trusted}");
+    // So a linked object links to the new file there, without a warning (#31771).
+    let logo = json!({"path": root.join("logo.png").to_string_lossy()});
+    let linked = t.handle("engine.execute", json!({"command": "file.placeLinked", "params": logo})).unwrap()["layer"].clone();
+    let red = root.join("red.png").to_string_lossy().into_owned();
+    let relinked = t.handle("doc.replaceSmartObject", json!({"path": red, "layer": linked})).unwrap();
+    assert_eq!(relinked["warnings"], json!([]), "{relinked}");
+    let layers = t.handle("doc.inspect", json!({})).unwrap()["layers"].clone();
+    let source = layers.as_array().unwrap().iter().find(|l| l["id"] == linked).unwrap()["smartSource"].clone();
+    assert_eq!(source, json!({"kind": "linked", "path": red}));
     drop(t);
     drop(h);
     std::fs::remove_dir_all(base).unwrap();

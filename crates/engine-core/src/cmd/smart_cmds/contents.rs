@@ -102,8 +102,8 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     let keep_placement = fit == Some(Fit::None);
     // Only Replace Contents supplies a fit, including the keep-placement option.
     let replacing = fit.is_some();
-    // Relink changes the shared link. Convert to Linked makes an independent instance.
-    let relinking = !alone && matches!(new, SmartSource::Linked { .. });
+    // Relink changes the shared link, and so does Replace Contents on a linked object. Convert to Linked makes an independent instance.
+    let relinking = !alone && !replacing && matches!(new, SmartSource::Linked { .. });
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
@@ -653,37 +653,110 @@ pub(super) fn replace_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
 
 pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_param("layer.smartObjects.replaceContents", p)?.to_string();
-    Fit::from_params("layer.smartObjects.replaceContents", p)?; // refuse a bad `fit` before reading the file
+    let fit = Fit::from_params("layer.smartObjects.replaceContents", p)?; // refuse a bad `fit` before reading the file
     let bytes = photocraft_format::read_file(std::path::Path::new(&path)).map_err(|e| other(format!("can't read {path}: {e}")))?;
-    // As the host splits it: on Unix a `\` is part of the file's name.
-    let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path);
-    replace_contents_from_bytes(s, p, name, bytes)
+    let id = replace_target(s, p)?;
+    replace_contents_with_file(s, id, &path, bytes, fit)
 }
 
 /// Replace Contents with a file the caller already read, for the smart object `p` names (`layer`,
-/// else the active layer) and placed as its `fit` says ([`Fit`]): the body of the command minus its
-/// ambient path read (#8061).
+/// else the active layer) and placed as its `fit` says ([`Fit`]) (#8061). Only the bytes are known, so a linked smart
+/// object is embedded and the result's `warnings` say so, where the command itself keeps it linked (#31771).
 pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
     let fit = Fit::from_params("layer.smartObjects.replaceContents", p)?;
-    // Without `layer` the active object is the target: refuse an ambiguous selection before any edit, as the
-    // command's own precondition does (the workspace-read path calls this without it).
-    if crate::commands::explicit_layer(s, p)?.is_none() {
-        super::one_selected_for_replace(s).map_err(EngineError::Other)?;
-    }
-    let id = layer_param(s, p)?;
+    let id = replace_target(s, p)?;
     replace_contents_fit(s, id, file_name, bytes, fit)
 }
 
-/// Replace Contents from a file's name and bytes: what the desktop and web file pickers hand over.
+/// The smart object Replace Contents changes: `layer`, else the active one. Without `layer` an ambiguous selection is
+/// refused before any edit, as the command's own precondition does (the workspace-read path calls this without it).
+fn replace_target(s: &Session, p: &Value) -> Result<LayerId> {
+    if crate::commands::explicit_layer(s, p)?.is_none() {
+        super::one_selected_for_replace(s).map_err(EngineError::Other)?;
+    }
+    layer_param(s, p)
+}
+
+/// Replace Contents from a file's name and bytes: what the web's file picker hands over.
 pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
     replace_contents_fit(s, id, file_name, bytes, Fit::Contents)
 }
 
-/// [`replace_contents_bytes`] with the new contents placed as `fit` says.
+/// [`replace_contents_bytes`] with the new contents placed as `fit` says. A smart object that was linked to a file is
+/// embedded, since only the new file's bytes are known, and the result's `warnings` say so.
 pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
+    if links_to_a_file(&s.active().ok_or(EngineError::NoDocument)?.doc, id)? {
+        return embed_with_warning(s, id, file_name, bytes, fit, "only its contents are known here, not its place on disk");
+    }
+    replace_source(s, id, file_name, bytes, fit, None)
+}
+
+/// Embeds the file in a smart object that was linked, and says `why` in the result's `warnings`.
+fn embed_with_warning(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit, why: &str) -> Result<Value> {
+    let mut result = replace_source(s, id, file_name, bytes, fit, None)?;
+    if let Some(warnings) = result["warnings"].as_array_mut() {
+        warnings.push(json!(format!("{file_name} was embedded, not linked: {why}")));
+    }
+    Ok(result)
+}
+
+/// Replace Contents with the file at `path`, whose `bytes` the caller already read (#31771): a linked smart object and
+/// the copies sharing its contents link to it, any other embeds it. So does a linked one, with a warning, when its old file
+/// doesn't open or a document can't link to a file at that path.
+pub fn replace_contents_with_file(s: &mut Session, id: LayerId, path: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
+    let file = std::path::Path::new(path);
+    // As the host splits it: on Unix a `\` is part of the file's name.
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    if !links_to_a_file(&s.active().ok_or(EngineError::NoDocument)?.doc, id)? {
+        return replace_source(s, id, name, bytes, fit, None);
+    }
+    if !linked_file_opens(s, id)? {
+        return embed_with_warning(s, id, name, bytes, fit, "the file it was linked to is missing or can't be opened");
+    }
+    match link_to(s, file) {
+        Some(link) => replace_source(s, id, name, bytes, fit, Some(link)),
+        None => embed_with_warning(s, id, name, bytes, fit, "the document can't link to a file at that path"),
+    }
+}
+
+/// The path that links the active document to `file`: the full one, since a stored relative path means the document's
+/// folder. `None` when that path is refused or opens another file.
+fn link_to(s: &Session, file: &std::path::Path) -> Option<String> {
+    let link = std::path::absolute(file).ok()?.to_str()?.to_owned();
+    let opened = crate::doc_path::resolve_in(&link, s.active()?.link_path().map(std::path::Path::new)).ok()?;
+    let same_file = std::fs::canonicalize(opened).ok()? == std::fs::canonicalize(file).ok()?;
+    same_file.then_some(link)
+}
+
+/// Gives smart object `id` and its copies the file `file_name` holding `bytes`: linked at `link`, or embedded without one.
+fn replace_source(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit, link: Option<String>) -> Result<Value> {
     super::lock_all(s, &replace_targets_of(s, id)?)?;
     decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit), false)
+    let source = match link {
+        Some(path) => SmartSource::Linked { path },
+        None => SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) },
+    };
+    set_shared_source(s, id, "Replace Contents", false, source, Some(fit), false)
+}
+
+/// Whether smart object `id`'s contents are a file on disk: not kept in the document (a PSD's own are addressed like a
+/// link) and not in a library.
+fn links_to_a_file(doc: &Document, id: LayerId) -> Result<bool> {
+    let source = &smart(doc, id)?.source;
+    let elsewhere = super::source::is_embedded(&doc.metadata, source) || photocraft_io::linked::is_library_linked(&doc.metadata, source);
+    Ok(!elsewhere)
+}
+
+/// Whether the file smart object `id` is linked to is there and may be read. One whose file is missing was not measured,
+/// so Replace Contents embeds it as before.
+fn linked_file_opens(s: &Session, id: LayerId) -> Result<bool> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let source = &smart(&st.doc, id)?.source;
+    let SmartSource::Linked { path } = source else { return Ok(false) };
+    if super::authorize_source(s, "layer.smartObjects.replaceContents", &st.doc, source).is_err() {
+        return Ok(false);
+    }
+    Ok(crate::doc_path::resolve_in(path, st.link_path().map(std::path::Path::new)).is_ok_and(|file| file.is_file()))
 }
 
 /// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its

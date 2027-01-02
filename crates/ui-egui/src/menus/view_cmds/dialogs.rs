@@ -3027,9 +3027,14 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             let start = crate::file_dialog::last_used_dir(&app.ui.recent_files);
             Some(app.pick_file_bytes_titled(&[], start, Some(tl!("Replace File")), None, None, move |app, name, bytes| {
                 app.with_document(doc, |app| {
-                    // The desktop picker names the file by its full path; the contents and the layer names follow the file's own name.
-                    let name = crate::file_open::display_name(&name);
-                    let result = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
+                    use photocraft_engine::smart_cmds::{Fit, replace_contents_bytes, replace_contents_with_file};
+                    // The desktop picker names the file by its full path, which a linked object links to (#31771); the web's gives a bare name.
+                    let result = if std::path::Path::new(&name).is_absolute() {
+                        replace_contents_with_file(&mut app.session, layer, &name, bytes, Fit::Contents)
+                    } else {
+                        replace_contents_bytes(&mut app.session, layer, &crate::file_open::display_name(&name), bytes)
+                    };
+                    let result = result.map_err(|e| e.to_string());
                     app.sync_views();
                     if let Ok(value) = &result {
                         crate::notices::io_result_warnings(app, value, tl!("Replaced Smart Object contents"));
