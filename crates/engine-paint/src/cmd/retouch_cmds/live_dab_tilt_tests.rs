@@ -99,4 +99,7 @@ fn a_color_replacement_stroke_is_measured_by_the_dabs_it_paints() {
     let live = live(&s, "paint.colorReplacement", &p);
     let end = StrokePoint { tilt_x: 45.0, ..StrokePoint::new(dx, dy, 1.0) };
     assert!(live.admit_extent(&[end]).is_ok());
+    // Two steps further the painted dabs alone are past the limit.
+    let further = StrokePoint { tilt_x: 45.0, ..StrokePoint::new(7200.0, 9600.0, 1.0) };
+    assert!(live.admit_extent(&[further]).is_err());
 }

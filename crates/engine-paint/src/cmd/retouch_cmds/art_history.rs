@@ -721,9 +721,12 @@ mod tests {
         let mut s = session(64, 64, 8, "rgb");
         s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
         s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
-        stroke(&mut s, json!({"state": 1, "points": [[32, 32]], "size": MAX_BRUSH_SIZE, "style": "looseCurl"})).unwrap();
-        let p = rgba(&s, 32, 32);
-        assert!(p[0] > 0.9 && p[1] < 0.2, "state 1 is red, got {p:?}");
+        for style in ["looseLong", "tightMedium"] {
+            stroke(&mut s, json!({"state": 1, "points": [[32, 32]], "size": MAX_BRUSH_SIZE, "style": style})).unwrap();
+            let p = rgba(&s, 32, 32);
+            assert!(p[0] > 0.9 && p[1] < 0.2, "{style}: state 1 is red, got {p:?}");
+            assert!(s.undo());
+        }
     }
 
     #[test]
