@@ -1024,17 +1024,29 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
     }
 }
 
+/// Two or more pixel layers are selected and nothing else (#30102): the Quick Actions act on one layer. The Background, a
+/// video layer and a selection of several kinds were not measured.
+fn several_pixel_layers(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let pixels = |id| !st.doc.is_background(id) && st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.video.is_none());
+    let selected = st.selected_layers();
+    selected.len() > 1 && selected.iter().all(|&id| pixels(id))
+}
+
 /// The Quick Actions shown right now: the kind's list, limited to commands that exist and are
 /// enabled (Convert to Paragraph Text only for point type, and vice versa). Remove Background is not
 /// offered here on a layer with Lock all of its own, though the task bar and the command still run it, as in
 /// the reference application; a lock on its pixels alone or on its group keeps it (#23448). A video layer, a pixel
-/// layer inside, has none, as there.
+/// layer inside, has none, as there. Several selected pixel layers show the whole list, which the section greys (#30102).
 pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec<(&'static str, &'static str)> {
     // Round Corners is enabled by any selected path shape, but it is offered only for a displayed shape that is a path.
     let live_shape = matches!(content, LayerContent::Shape(sh) if sh.live.is_some());
     let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
     if layer.is_some_and(|l| l.video.is_some()) {
         return Vec::new();
+    }
+    if several_pixel_layers(app) {
+        return quick_actions(content).iter().copied().filter(|(_, id)| crate::menus::is_live(id)).collect();
     }
     let locked = layer.is_some_and(|l| l.locks.all);
     quick_actions(content)
@@ -1056,6 +1068,7 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
     if actions.is_empty() {
         return;
     }
+    let enabled = !several_pixel_layers(app);
     // The inspector's widget ids change with the layer. Smart objects share this choice for the session, and so do type
     // layers among themselves (#31507).
     let key = match content {
@@ -1073,7 +1086,7 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
             for &(label, id) in &actions {
-                Button::command(CommandRef::new(id)).label(tl!(label)).sizing(Sizing::FillWidth).show(ui);
+                Button::command(CommandRef::new(id)).label(tl!(label)).sizing(Sizing::FillWidth).enabled(enabled).show(ui);
             }
         });
     });
@@ -1089,6 +1102,9 @@ mod section_open_state_tests;
 #[cfg(test)]
 #[path = "quick_actions_collapsed_tests.rs"]
 mod quick_actions_collapsed_tests;
+#[cfg(test)]
+#[path = "quick_actions_multi_tests.rs"]
+mod quick_actions_multi_tests;
 
 #[cfg(test)]
 #[path = "type_convert_to_frame_tests.rs"]
