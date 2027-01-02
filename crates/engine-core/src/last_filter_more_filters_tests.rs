@@ -5,6 +5,7 @@ use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::presets::PresetsExt;
 
 const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const UNSHARP_MASK: &str = "filter.sharpen.unsharpMask";
@@ -103,4 +104,21 @@ fn scripted_run_of_another_filter_still_wins_and_unlisted_filters_keep_old_rule(
     picture(&mut s);
     s.execute(LAST, json!({})).unwrap();
     assert!(pixels(&s) == result(blur, &json!({"radius": 1})));
+}
+
+#[test]
+fn multichannel_all_inks_shape_blur_keeps_resolved_shape_path() {
+    let mut s = crate::session();
+    picture(&mut s);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let shape_id = "test-shape-blur-all-inks";
+    let shape_path = {
+        let shape = s.presets_mut().shapes.iter_mut().flat_map(|g| &mut g.items).next().expect("at least one built-in shape");
+        shape.id = Some(shape_id.into());
+        crate::vector_cmds::path_json(&shape.path)
+    };
+    confirm(&mut s, SHAPE_BLUR, &json!({"radius": 10, "shapeId": shape_id}));
+    let (id, params) = crate::filters::last_filter(&s).expect("last filter recorded");
+    assert_eq!(id, SHAPE_BLUR);
+    assert_eq!(params.get("shapePath"), Some(&shape_path), "expected resolved shapePath in confirmed params: {params}");
 }

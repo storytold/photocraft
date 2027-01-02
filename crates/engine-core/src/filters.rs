@@ -1602,12 +1602,14 @@ pub(crate) fn take_dialog_run(s: &mut Session, id: &str) -> Option<u64> {
 
 /// Filter `id` ran with `params` from the OK `number` of its dialog. An earlier OK whose job ends later replaces nothing.
 pub(crate) fn note_confirmed(s: &mut Session, id: &str, params: &Value, number: u64) {
-    let run = s.last_runs.entry(id.to_owned()).or_default();
-    if run.confirmed.as_ref().is_none_or(|(last, _)| *last < number) {
-        let mut params = params.clone();
-        without_target(&mut params);
-        run.confirmed = Some((number, params));
+    if s.last_runs.get(id).and_then(|run| run.confirmed.as_ref()).is_some_and(|(last, _)| *last >= number) {
+        return;
     }
+    let mut params = params.clone();
+    // As the journal keeps it: the all-inks Multichannel fan-out calls this before the run_params hooks.
+    crate::filters_ext::journal_shape_path(s, id, &mut params);
+    without_target(&mut params);
+    s.last_runs.entry(id.to_owned()).or_default().confirmed = Some((number, params));
 }
 
 /// Keeps the values command `id` ran with if it is a filter. A value the run did not have stays as it was.
