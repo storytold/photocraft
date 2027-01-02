@@ -1,24 +1,26 @@
 //! The Measurement Log panel body.
 
+use std::collections::HashSet;
+
 use craft::behavior::{ColumnKey, ColumnWidth, Cursor, CursorIcon, DisplayOrder, IconId, ItemSource, Selection};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
     Bind, CollectionEvent, CollectionResponse, ColumnEvent, ColumnSort, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::list::ListRow;
-use craft::ui::menu::Menu;
+use craft::ui::menu::{Menu, PanelRow};
+use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::table::Table;
 use photocraft_engine::analysis_cmds::{self, LogRow};
 use serde_json::{Value, json};
 
-use super::{DEFAULT_SCALE, MEASUREMENT_LOG, SET_SCALE, export_log};
+use super::{AUTO_DISPLAY, DEFAULT_SCALE, MEASUREMENT_LOG, SET_SCALE, export_log};
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
-use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::{CommandRef, CommandState};
 
 const RECORD: &str = "image.analysis.recordMeasurements";
 const SELECT_DATA_POINTS: &str = "image.analysis.selectDataPoints";
@@ -71,11 +73,13 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         // Also in the table's header menu, but with every column deleted the header has no text and no row to right-click.
         own(RESTORE_COLUMNS, tl!("Restore Deleted Columns")),
         PanelRow::Separator,
+        // A setting, checked while Record Measurements opens the panel (#30798).
+        own(AUTO_DISPLAY, tl!("Auto Display Panel")),
     ]
 }
 
-/// What the menu's states read: whether each Analysis command is enabled, the scale mark, whether the log has rows and
-/// whether the panel is in the workspace.
+/// What the menu's states read: whether each Analysis command is enabled, the scale mark, whether the log has rows,
+/// whether the panel is in the workspace and the Auto Display Panel setting.
 fn menu_bits(app: &PhotocraftApp) -> u32 {
     let view = view(app.ctx());
     let shown = shown_columns(app);
@@ -94,6 +98,7 @@ fn menu_bits(app: &PhotocraftApp) -> u32 {
         delete_targets(&view).iter().any(|key| shown.contains(key)),
         !analysis_cmds::removed_columns(app.session.prefs()).is_empty(),
         crate::panel_docking::is_front(app, MEASUREMENT_LOG),
+        app.ui.analysis.log_auto_display,
     ]
     .iter()
     .enumerate()
@@ -133,6 +138,8 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
             header(DELETE_COLUMNS, tl!("Delete…"), 9),
             header(RESTORE_COLUMNS, tl!("Restore Deleted Columns"), 10),
         ]);
+        // A setting, so it needs no document: checked while Record Measurements opens the panel.
+        states.push((CommandRef::new(AUTO_DISPLAY), CommandState::new().checked(bit(12))));
         states
     })
 }
@@ -163,6 +170,11 @@ fn actionable_rows(app: &PhotocraftApp) -> Vec<u64> {
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let id = command.id.as_str();
     let result = match id {
+        AUTO_DISPLAY => {
+            let switched = super::set_auto_display(app, &Value::Null);
+            super::status_on_err(app, switched);
+            Ok(())
+        }
         SELECT_ALL | DESELECT_ALL | EXPORT_SELECTED | DELETE_SELECTED | SORT_ASCENDING | SORT_DESCENDING | DELETE_COLUMNS if !panel_showing(app) => {
             Err(tl!("Show the Measurement Log first.").to_owned())
         }
@@ -534,6 +546,73 @@ pub(super) fn column_tip(key: &str) -> Option<String> {
     )
 }
 
+/// What a button over the table asks for.
+#[derive(Clone, Copy)]
+enum Action {
+    Record,
+    SelectAll,
+    DeselectAll,
+    Export,
+    Delete,
+}
+
+/// The row over the table (#30791, measured): Record Measurements at the left edge, the icon buttons for the rows `ids`
+/// at the right edge. A button that has nothing to act on is greyed.
+fn buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui, ids: &[u64]) {
+    // The Image menu's greying while type is edited is the menu's alone (#30411).
+    let can_record = crate::menus::is_enabled_outside_the_menu(app, "image.analysis.recordMeasurements");
+    // Sets, since a log can hold thousands of rows and this runs on every frame.
+    let shown: HashSet<u64> = ids.iter().copied().collect();
+    let chosen: HashSet<u64> = app.ui.analysis.log_selected.items.iter().copied().collect();
+    // In the order the rows show, sorted or not.
+    let selected: Vec<u64> = ids.iter().copied().filter(|id| chosen.contains(id)).collect();
+    let (some, all) = (!selected.is_empty(), selected.len() == shown.len());
+    // With columns selected by their header the trash button deletes those; a row selection clears them.
+    let picked_columns = view(ui.ctx()).columns;
+    let delete_name = if picked_columns.is_empty() { tl!("Delete selected measurements") } else { tl!("Delete selected columns") };
+    let mut asked = None;
+    LayoutRow::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+        let record = Button::new(Label::from(tl!("Record Measurements"))).tooltip(tl!("Record measurements to the Measurement Log")).enabled(can_record);
+        if record.show(ui).clicked() {
+            asked = Some(Action::Record);
+        }
+        LayoutRow::new().show(ui, |ui, _| {
+            for (action, icon, name, tip, enabled) in [
+                (Action::SelectAll, "list_checks", tl!("Select All"), tl!("Select all measurements"), !all),
+                (Action::DeselectAll, "list", tl!("Deselect All"), tl!("Deselect all measurements"), some),
+                (Action::Export, "export", tl!("Export selected measurements"), tl!("Export selected measurements"), some),
+                (Action::Delete, "trash", delete_name, delete_name, some || !picked_columns.is_empty()),
+            ] {
+                if IconButton::new(IconId::new(icon)).label(Label::from(name)).tooltip(tip).enabled(enabled).show(ui).clicked() {
+                    asked = Some(action);
+                }
+            }
+        });
+    });
+    match asked {
+        Some(Action::Record) => {
+            let ctx = ui.ctx().clone();
+            let _ = crate::menus::invoke(app, &ctx, "image.analysis.recordMeasurements", json!({}));
+        }
+        Some(Action::SelectAll) => app.ui.analysis.log_selected = Selection::new(ids.to_vec(), ids.last().copied(), ids.first().copied()),
+        Some(Action::DeselectAll) => app.ui.analysis.log_selected = Selection::default(),
+        Some(Action::Export) => export(app, selected),
+        Some(Action::Delete) if picked_columns.is_empty() => super::ask_delete_measurements(app, selected),
+        Some(Action::Delete) => ask_delete_columns(app, picked_columns),
+        None => {}
+    }
+}
+
+/// Exports `rows`; a failure shows in the status bar, a cancelled file dialog does not.
+fn export(app: &mut PhotocraftApp, rows: Vec<u64>) {
+    if let Err(e) = export_log(app, Some(rows))
+        && e != "cancelled"
+    {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+}
+
 /// The panel body: the actions row over the table of recorded measurements.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let sort = active_sort(app);
@@ -551,45 +630,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
-    LayoutRow::new().show(ui, |ui, _| {
-        // The Image menu's greying while type is edited is the menu's alone (#30411).
-        let can_record = crate::menus::is_enabled_outside_the_menu(app, "image.analysis.recordMeasurements");
-        if Button::new(Label::from(tl!("Record Measurements"))).enabled(can_record).show(ui).clicked() {
-            let ctx = ui.ctx().clone();
-            let _ = crate::menus::invoke(app, &ctx, "image.analysis.recordMeasurements", json!({}));
-        }
-        if Button::new(Label::from(tl!("Select All"))).show(ui).clicked() {
-            app.ui.analysis.log_selected = Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
-        }
-        if Button::new(Label::from(tl!("Deselect All"))).show(ui).clicked() {
-            app.ui.analysis.log_selected = Selection::default();
-        }
-        let selected = app.ui.analysis.log_selected.items.clone();
-        let picked_columns = view(ui.ctx()).columns;
-        let enabled = !selected.is_empty() || !picked_columns.is_empty();
-        // Named for what it deletes now.
-        let trash = if picked_columns.is_empty() { tl!("Delete selected measurements") } else { tl!("Delete selected columns") };
-        if IconButton::new(IconId::new("trash")).label(Label::from(trash)).enabled(enabled).show(ui).clicked() {
-            // With columns selected by their header, it deletes those; a row click clears them.
-            if picked_columns.is_empty() {
-                super::ask_delete_measurements(app, selected);
-            } else {
-                ask_delete_columns(app, picked_columns);
-            }
-        }
-        if IconButton::new(IconId::new("file")).label(Label::from(tl!("Export selected measurements (CSV)"))).show(ui).clicked() {
-            // PLAN: assumed `export_log(app, rows: Option<Vec<u64>>) -> Result<Value, String>`.
-            // In the order the rows show, sorted or not; with none selected, every row, in that order too.
-            let chosen: Vec<u64> = ids.iter().copied().filter(|id| app.ui.analysis.log_selected.items.contains(id)).collect();
-            let chosen = if chosen.is_empty() { ids.clone() } else { chosen };
-            if let Err(e) = export_log(app, (!chosen.is_empty()).then_some(chosen))
-                && e != "cancelled"
-            {
-                app.ui.status = e;
-                app.ui.status_error = true;
-            }
-        }
-    });
+    buttons(app, ui, &ids);
 
     let data_points = columns.iter().map(|(key, name)| {
         let spec = ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable();
@@ -816,14 +857,7 @@ fn row_menu<E>(app: &mut PhotocraftApp, ui: &mut egui::Ui, out: &craft::ui::cont
     let Some(row) = out.menu.as_ref().map(|request| request.key) else { return };
     let entries = [Entry::new(MENU_EXPORT.to_owned(), tl!("Export…").to_string()), Entry::new(MENU_DELETE.to_owned(), tl!("Delete").to_string())];
     match Menu::context(tl!("Measurement"), &out.response).pick(ui, &entries).picked.as_deref() {
-        Some(MENU_EXPORT) => {
-            if let Err(e) = export_log(app, Some(vec![row]))
-                && e != "cancelled"
-            {
-                app.ui.status = e;
-                app.ui.status_error = true;
-            }
-        }
+        Some(MENU_EXPORT) => export(app, vec![row]),
         Some(MENU_DELETE) => delete_row(app, row),
         _ => {}
     }

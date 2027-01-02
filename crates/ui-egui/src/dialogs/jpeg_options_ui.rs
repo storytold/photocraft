@@ -256,7 +256,7 @@ pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'
     let dialog = HostedFormatOptions::new(app.ctx(), ExportOptionsKind::Jpeg).initial(FormatOptions::Jpeg(options));
     format_prompts::park(
         app,
-        ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Jpeg(Parked::new(own_quality)) },
+        ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Jpeg(Parked::new(own_quality)), embed_profile: None },
         dialog,
     )
 }
@@ -311,8 +311,13 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
     let choice = JpegChoice { quality: own.is_none().then_some(quality), format };
     remember(app, choice);
     let step = if save.record == "file.save" {
-        // A plain Save writes whichever file the action is played on (#3531), with the answer.
-        plain_save_step(Some(choice))
+        // A plain Save writes whichever file the action is played on (#3531), with the answer
+        // and the ICC Profile box when it was unticked (#26063).
+        let mut step = plain_save_step(Some(choice));
+        if let Some(embed) = save.embed_profile {
+            step["embedProfile"] = embed.into();
+        }
+        step
     } else {
         let mut step = save.step();
         choice.record(&mut step);

@@ -5,15 +5,18 @@ reuses them across output tiles. Bilinear taps load all channels together, with
 specialized loops for one through five channels and a generic fallback. Rayon
 continues to parallelize output tiles on native builds.
 
-Draft, Good and Best keep upstream's 64, 256 and 4096 interval ceilings, sample
-positions, transparent edges and alpha arithmetic. The positive-alpha
-unpremultiply/premultiply sequence is retained to preserve floating-point rounding.
-Tests compare against the unchanged upstream sampler at large radii across
+The prepared sampler matches the sample positions in `blur::radial` for every
+quality. Best keeps dense uniform sampling with a ceiling of 4096 intervals.
+Draft and Good use 4 and 16 stratified samples per pixel, respectively, with
+jitter determined by the global pixel position and stratum. All qualities retain
+edge handling and alpha arithmetic. The positive-alpha unpremultiply/premultiply
+sequence is retained to preserve floating-point rounding.
+Tests compare the prepared sampler with `blur::radial` at large radii across
 Gray, RGB, CMYK and Lab, with and without alpha, at U8, U16 and F32 depths.
 Selection blending and unusual float alpha are covered as well.
 
-Only interval counts reachable within the output area are prepared; small Best
-images avoid allocating/preparing the full roughly 64 MiB transform table.
+Best prepares tables up to the largest interval count needed in the output area.
+Small Best images avoid preparing the full roughly 64 MiB transform table.
 Preparation and output allocations use checked sizes and fallible reservation.
 If the optional optimization cannot prepare its tables, the existing sampler
 runs instead. Cancellation is checked during preparation and within output tiles.
@@ -25,13 +28,15 @@ The polar approximation and background preview scheduler are separate work.
 
 ## Local comparison (2026-10-09)
 
-| Method | Upstream | Optimized | Speedup | Output |
-|---|---:|---:|---:|---|
-| Spin | 66.10 s | 16.43 s | 4.02× | Exact match |
-| Zoom | 19.19 s | 5.35 s | 3.59× | Exact match |
+These timings and exact output comparisons predate stratified sampling in Draft
+and Good.
 
+| Method | Quality | Upstream | Optimized | Speedup | Output |
+|---|---|---:|---:|---:|---|
+| Spin | Good | 66.10 s | 16.43 s | 4.02× | Exact match |
+| Zoom | Good | 19.19 s | 5.35 s | 3.59× | Exact match |
 
-Baseline: current upstream sampler at main `578bc905`, through `kernel`, using
+Baseline: the sampler at main `578bc905`, through `kernel`, using
 the same shared source read, 256px output tiles, 256 MiB result batches, surface
 writeback and pruning as the tiled filter. Optimized: `apply_in`.
 The benchmark's baseline wrapper covers full-canvas, unselected filtering only;
@@ -46,10 +51,12 @@ and exact comparison of every output tile are outside the timer.
 
 These are single local measurements, not a cross-machine baseline or an
 amount-100 performance claim. The lower amount keeps this review benchmark
-bounded on the local laptop. Quality ceilings are verified separately at large
-radii. The example defaults to three alternating-order runs and amount 100 for
-longer measurements. Historical handoff polar/default timings do not describe
-this output-preserving implementation.
+bounded on the local laptop. Tests verify Best's interval ceiling separately.
+The example below compares the current prepared and direct samplers with
+stratified Good samples. It defaults to three alternating-order runs and amount
+100. The command uses the historical image size, amount and repeat count.
+Historical handoff polar/default timings do not describe this output-preserving
+implementation.
 
 ```sh
 cargo run --release -j 12 -p photocraft-algo --example bench_radial -- 6000 4000 1 1

@@ -190,6 +190,13 @@ fn the_sort_survives_closing_and_reopening_the_panel() {
 /// A file the stubbed writer was given: its path and bytes.
 type Written = (String, Vec<u8>);
 
+/// The first cell of each row of an exported text file (UTF-16, tab-delimited, every value quoted), without the header.
+fn exported_labels(bytes: &[u8]) -> Vec<String> {
+    let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let text = String::from_utf16(&units).unwrap();
+    text.lines().skip(1).filter_map(|line| line.split('\t').next()).map(|cell| cell.trim_matches('"').to_owned()).collect()
+}
+
 #[test]
 fn export_writes_the_selected_rows_in_the_sorted_order() {
     use std::sync::{Arc, Mutex};
@@ -205,18 +212,17 @@ fn export_writes_the_selected_rows_in_the_sorted_order() {
     let (big, small) = (id_of(&h, "Measurement 1"), id_of(&h, "Measurement 3"));
     h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::new(vec![big, small], Some(small), Some(big));
     h.run_steps(2);
-    h.get_by_label("Export selected measurements (CSV)").click();
+    h.get_by_label("Export selected measurements").click();
     h.run_steps(4);
     h.state_mut().poll_file_dialog();
     h.run_steps(2);
     let written = written.lock().unwrap();
     assert_eq!(written.len(), 1, "one file written");
-    let text = String::from_utf8(written[0].1.clone()).unwrap();
-    let labels: Vec<&str> = text.lines().skip(1).filter_map(|line| line.split(',').next()).collect();
-    assert_eq!(labels, ["Measurement 3", "Measurement 1"], "{text}");
+    assert_eq!(exported_labels(&written[0].1), ["Measurement 3", "Measurement 1"]);
 }
 
-/// With no row selected the panel's button still exports every row, and in the order the panel shows them.
+/// With no row selected the panel's Export button is greyed; every row goes out through Select All, in the order the
+/// panel shows them.
 #[test]
 fn export_with_nothing_selected_writes_every_row_in_the_sorted_order() {
     use std::sync::{Arc, Mutex};
@@ -231,15 +237,16 @@ fn export_with_nothing_selected_writes_every_row_in_the_sorted_order() {
     header_menu(&mut h, "Area", "Sort Ascending");
     h.state_mut().ui.analysis.log_selected = craft::behavior::Selection::default();
     h.run_steps(2);
-    h.get_by_label("Export selected measurements (CSV)").click();
+    assert!(h.get_by_label("Export selected measurements").accesskit_node().is_disabled(), "nothing to export yet");
+    h.get_by_label("Select All").click();
+    h.run_steps(2);
+    h.get_by_label("Export selected measurements").click();
     h.run_steps(4);
     h.state_mut().poll_file_dialog();
     h.run_steps(2);
     let written = written.lock().unwrap();
     assert_eq!(written.len(), 1, "one file written");
-    let text = String::from_utf8(written[0].1.clone()).unwrap();
-    let labels: Vec<&str> = text.lines().skip(1).filter_map(|line| line.split(',').next()).collect();
-    assert_eq!(labels, ["Measurement 3", "Measurement 2", "Measurement 1", "Ruler 1", "Count 1"], "{text}");
+    assert_eq!(exported_labels(&written[0].1), ["Measurement 3", "Measurement 2", "Measurement 1", "Ruler 1", "Count 1"]);
 }
 
 #[test]

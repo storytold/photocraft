@@ -913,6 +913,37 @@ fn place_beside(doc: &Document, active: Option<photocraft_doc::LayerId>) -> crat
     if on_group { crate::layer_place::Place::AboveNew } else { crate::layer_place::Place::AutoEditable }
 }
 
+/// Moves imported frames by `by`. A frame that reached into one tile can reach into four then, so the limit of the import
+/// ([`MAX_FOOTAGE_BYTES`]) counts again; and no pixel may land where a saved document could not hold it.
+fn move_footage(frames: &mut [Surface], by: (i32, i32)) -> Result<()> {
+    if by == (0, 0) {
+        return Ok(());
+    }
+    let margin = photocraft_geom::TILE_SIZE;
+    // The saved format holds tiles -8388608 ..= 8388606 on each axis: both edges of a tile's rectangle fit in i32.
+    let tile = i64::from(margin);
+    let fits = |lo: i32, hi: i32, d: i32| {
+        let (first, last) = ((i64::from(lo) + i64::from(d)).div_euclid(tile), (i64::from(hi) + i64::from(d) - 1).div_euclid(tile));
+        let range = i64::from(i32::MIN) / tile..=(i64::from(i32::MAX) + 1) / tile - 2;
+        range.contains(&first) && range.contains(&last)
+    };
+    let limit = footage_byte_limit();
+    let mut kept = 0u64;
+    for frame in frames {
+        let b = photocraft_compose::bounds::content_bounds(frame);
+        if !b.is_empty() && !(fits(b.x0, b.x1, by.0) && fits(b.y0, b.y1, by.1)) {
+            return Err(EngineError::Other("the layer is too far from the canvas for this footage".into()));
+        }
+        *frame = crate::layer_multi_cmds::shift_surface(frame, by.0, by.1);
+        let tile = u64::from(margin.unsigned_abs()).pow(2) * frame.format().bytes_per_pixel() as u64;
+        kept = kept.saturating_add(tile.saturating_mul(frame.tile_count() as u64));
+        if kept > limit {
+            return Err(EngineError::Other(format!("the footage needs more than {} MiB of frames where the layer is", limit >> 20)));
+        }
+    }
+    Ok(())
+}
+
 fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p
         .get("path")
@@ -920,12 +951,18 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, fps, fps_stated, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { mut frames, warnings, fps, fps_stated, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     let fps = fps.filter(|_| fps_stated);
     let mut out = edit_video(s, "Replace Footage", move |v| {
         if let Some(rate) = fps {
             v.fps = rate;
+        }
+        // Footage takes the place of the footage before it (#31784). On a blank video layer it lands at the origin.
+        if matches!(v.source, photocraft_doc::VideoSource::File { .. }) {
+            move_footage(&mut frames, v.moved)?;
+        } else {
+            v.moved = (0, 0);
         }
         v.original_frames = Some(frames.clone());
         v.frames = frames;
@@ -953,7 +990,8 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
 /// Restore Frame and Restore All Frames discard paint). On a layer saved before footage frames
 /// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
-/// its edits. A file that no longer reaches the frame is an error and changes nothing.
+/// its edits. The file's frame lands where the layer was moved to. A file that no longer reaches the
+/// frame, or footage that [`move_footage`] refuses there, is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let (src, fmt) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -986,6 +1024,9 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         // brings the new footage.
         let legacy = v.original_frames.is_none();
         let n = v.frames.len();
+        // The file's frames go where the layer was moved to, as with Replace Footage (#31784). Only those kept are moved.
+        let kept = if legacy { 0..n.min(frames.len()) } else { at..at + 1 };
+        move_footage(&mut frames[kept], v.moved)?;
         let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
         let fresh = frames.swap_remove(at);
         // Paint on the frame stays: the shown frame follows the file only while it is still the
@@ -1014,20 +1055,40 @@ fn tiff_pages(bytes: &[u8]) -> (Vec<usize>, bool) {
     (pages, info.complete)
 }
 
+/// The most layers one Video Frames to Layers import makes (#26747): the reference application
+/// warns above this many frames and imports no more.
+const FRAMES_TO_LAYERS_LIMIT: usize = 500;
+
 /// Import › Video Frames to Layers: load frames from a file or sequence into a new document, one layer per frame, as
 /// the reference application does (#26742). The document takes File › New's next untitled name, the footage's size,
 /// RGB 8 bits and 72 ppi, with no Background; the frames are Layer 1 (the first, at the bottom) to Layer N, and
 /// Layer 1 is active. An open document is left alone, and none needs to be open. Footage that can't be read, holds
 /// no frames or gives a canvas past the render limit opens nothing.
+///
+/// Footage with more than [`FRAMES_TO_LAYERS_LIMIT`] frames imports its first [`FRAMES_TO_LAYERS_LIMIT`]; the result
+/// then carries `limited` and a `note` that says so, next to `frames`, the number the footage has. With
+/// `askOverLimit` such footage opens nothing and the result is `overLimit` with no layers, so a caller can ask before
+/// it runs the capped import (#26747).
 fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.import.videoFramesToLayers";
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "need `path`".into() })?.to_string();
+    let ask = match p.get("askOverLimit") {
+        None => false,
+        Some(Value::Bool(ask)) => *ask,
+        Some(_) => return Err(EngineError::BadParams { cmd: CMD.into(), msg: "`askOverLimit` must be true or false".into() }),
+    };
     let fmt = Document::pixel_format_for(ColorMode::Rgb, photocraft_color::SampleType::U8);
-    let Footage { frames, warnings, size, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { mut frames, warnings, size, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // A file can decode without an error and still hold no frame (a GIF with no image in it).
     if frames.is_empty() {
         return Err(EngineError::Other(format!("`{path}` holds no frames")));
     }
+    let found = frames.len();
+    let limit = FRAMES_TO_LAYERS_LIMIT;
+    if found > limit && ask {
+        return Ok(json!({"layers": 0, "frames": found, "limit": limit, "overLimit": true, "warnings": warnings}));
+    }
+    frames.truncate(limit);
     let name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
     let mut doc = Document::new(name, photocraft_doc::Size::new(size.width.max(1), size.height.max(1)), ColorMode::Rgb, photocraft_color::SampleType::U8);
     let n = frames.len();
@@ -1053,7 +1114,13 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
             snapshot.name = "Open".into();
         }
     }
-    Ok(json!({"document": document, "layers": n, "warnings": warnings}))
+    let mut out = json!({"document": document, "layers": n, "frames": found, "warnings": warnings});
+    if found > limit {
+        out["limited"] = Value::Bool(true);
+        out["limit"] = Value::from(limit);
+        out["note"] = Value::from(format!("the footage has {found} frames; only the first {limit} were imported as layers"));
+    }
+    Ok(out)
 }
 
 /// The document's name without its extension, as a file name: a native document keeps whatever
@@ -1350,7 +1417,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, reload_frame_enabled, |s, p| reload_frame(s, p)),
         CommandSpec {
-            params: r#"{"path":str (media file or image sequence folder)} → {document,layers,warnings} (opens a new document)"#,
+            params: r#"{"path":str (media file or image sequence folder),"askOverLimit":bool=false (footage over 500 frames: change nothing and return overLimit, so the caller can ask first)} → {document, layers, frames, warnings, limited?, limit?, note?}|{layers:0, frames, limit, overLimit:true, warnings}. Opens a new document. At most the first 500 frames become layers; limited and note say when frames were left out."#,
             ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], |_| Ok(()), |s, p| frames_to_layers(s, p))
         },
         CommandSpec {
@@ -1405,5 +1472,12 @@ mod clip_start_tests;
 mod replace_footage_enabled_tests;
 
 #[cfg(test)]
+mod replace_footage_position_tests;
+
+#[cfg(test)]
 #[path = "video_cmds/render_video_flat_psd_tests.rs"]
 mod render_video_flat_psd_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/frames_to_layers_limit_tests.rs"]
+mod frames_to_layers_limit_tests;

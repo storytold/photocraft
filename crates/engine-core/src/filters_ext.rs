@@ -37,15 +37,35 @@ fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
 /// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
-/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685). Other seeded filters
-/// keep seed 0 as a seed.
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685), Mezzotint (#30872). Other
+/// seeded filters keep seed 0 as a seed.
 fn draws_new_pattern(id: &str) -> bool {
-    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize")
+    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
+}
+
+/// Draws the seed for a run on every ink of a Multichannel document, so that the inks share its pattern as the
+/// channels of an RGB document do (#30882).
+pub(crate) fn share_pattern(id: &str, p: &mut Value) {
+    if !draws_new_pattern(id) || seed(p) != 0 {
+        return;
+    }
+    if !p.is_object() {
+        *p = json!({});
+    }
+    let shared = drawn_seed(p).unwrap_or_else(fresh_seed);
+    if let Value::Object(m) = p {
+        m.insert(DRAWN_SEED.into(), json!(shared));
+    }
 }
 
 /// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
 /// preview showed (#27685). It is for one run: the journal and a recorded step leave it out.
 pub const DRAWN_SEED: &str = "_drawnSeed";
+
+/// The [`DRAWN_SEED`] in `p`; `None` for one that cannot be a drawn seed.
+fn drawn_seed(p: &Value) -> Option<u32> {
+    p.get(DRAWN_SEED).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0)
+}
 
 /// Puts the seed of this run into the params of a filter that draws a new pattern on every run: the
 /// one its dialog drew, else a fresh one. The menu item, Last Filter and a played action step all
@@ -57,8 +77,9 @@ pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
         return;
     }
     let explicit = seed(p) != 0;
+    let drawn = drawn_seed(p);
     if let Value::Object(m) = p {
-        let drawn = m.remove(DRAWN_SEED).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0);
+        m.remove(DRAWN_SEED);
         if !explicit {
             m.insert("seed".into(), json!(drawn.unwrap_or_else(fresh_seed)));
         }
@@ -498,8 +519,10 @@ fn spin_blur(p: &Value) -> FilterParams {
 /// Blur Gallery › Path Blur parameters: the listed paths with bounded speeds, or one straight path from the flat params.
 /// An empty list is no path, which blurs nothing (#31526).
 fn path_blur(p: &Value) -> FilterParams {
+    let strobe_strength = i(p, "strobeStrength", 0).clamp(0, 100) as u32;
+    let strobe_flashes = i(p, "strobeFlashes", 4).clamp(1, 100) as u32;
     if p.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty) {
-        return FilterParams::PathBlur { paths: Vec::new() };
+        return FilterParams::PathBlur { paths: Vec::new(), strobe_strength, strobe_flashes };
     }
     FilterParams::PathBlur {
         paths: list::<BlurPath>(p, "paths")
@@ -517,6 +540,8 @@ fn path_blur(p: &Value) -> FilterParams {
                     taper: f(p, "taper", 0.0).clamp(0.0, 100.0),
                 }]
             }),
+        strobe_strength,
+        strobe_flashes,
     }
 }
 
@@ -1259,7 +1284,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blurGallery.pathBlur",
             "Path Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
+            r##"{"speed":0..500=50,"taper":0..100=0,"strobeStrength":0..100=0,"strobeFlashes":1..100=4,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
         ),
         // Other
         cmd!("filter.other.custom", "Custom…", ["Filter", "Other"], r##"{"kernel":int[25],"scale":1..9999=1,"offset":-9999..9999=0}"##),
@@ -1277,3 +1302,48 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod path_strobe_cmd_tests {
+    use photocraft_doc::LayerContent;
+    use serde_json::json;
+
+    const ID: &str = "filter.blurGallery.pathBlur";
+
+    #[test]
+    fn path_blur_strobe_params_defaults_rounding_and_bounds() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 16, "background": "black"})).unwrap();
+
+        let default_reply = s.execute(ID, json!({})).unwrap();
+        assert_eq!(default_reply["filter"]["strobeStrength"], json!(0));
+        assert_eq!(default_reply["filter"]["strobeFlashes"], json!(4));
+
+        let rounded = s.execute(ID, json!({"strobeStrength": 33.6, "strobeFlashes": 7.4})).unwrap();
+        assert_eq!(rounded["filter"]["strobeStrength"], json!(34));
+        assert_eq!(rounded["filter"]["strobeFlashes"], json!(7));
+
+        for bad in [json!({"strobeStrength": -1}), json!({"strobeStrength": 101}), json!({"strobeFlashes": 0}), json!({"strobeFlashes": 101})] {
+            assert!(s.execute(ID, bad.clone()).is_err(), "expected {bad} to be rejected");
+        }
+    }
+
+    #[test]
+    fn path_blur_smart_filter_keeps_strobe_values_across_save_and_edit() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 16, "background": "black"})).unwrap();
+        s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+        s.execute(ID, json!({"speed": 48, "strobeStrength": 50, "strobeFlashes": 6})).unwrap();
+
+        let file = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+        let doc = photocraft_format::load_from_bytes(&file).unwrap();
+        let LayerContent::Smart(smart) = &doc.layers[0].content else { panic!("expected smart object") };
+        assert_eq!(smart.smart_filters[0].params["strobeStrength"], json!(50));
+        assert_eq!(smart.smart_filters[0].params["strobeFlashes"], json!(6));
+
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"speed": 48, "strobeStrength": 100, "strobeFlashes": 2}})).unwrap();
+        let LayerContent::Smart(edited) = &s.active().unwrap().doc.layers[0].content else { panic!("expected smart object") };
+        assert_eq!(edited.smart_filters[0].params["strobeStrength"], json!(100));
+        assert_eq!(edited.smart_filters[0].params["strobeFlashes"], json!(2));
+    }
+}

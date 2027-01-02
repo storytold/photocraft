@@ -92,7 +92,7 @@ fn a_double_click_selects_the_preset_closes_and_adds_no_history_state() {
     open(&mut h);
     double_click(&mut h, "Black, White");
     assert_eq!(tool_gradient(&h), "Black, White", "the tool draws the picked gradient");
-    assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some("Black, White"), "the panel's selection follows");
+    assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some("Basics\u{1f}Black, White"), "the panel's selection follows");
     assert!(!shown(&h, "Foreground to Transparent"), "the picker closed");
     assert_eq!(steps(&h), before, "no history state");
 }

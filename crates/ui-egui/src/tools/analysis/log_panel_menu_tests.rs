@@ -101,6 +101,7 @@ fn the_menu_lists_the_entries_in_the_measured_order() {
             "Delete Selected [measurementLogMenu.deleteSelected]".to_string(),
             "Restore Deleted Columns [measurementLogMenu.restoreColumns]".to_string(),
             "---".to_string(),
+            "Auto Display Panel [measurementLog.autoDisplayPanel]".to_string(),
         ]
     );
 }
@@ -374,7 +375,8 @@ fn export_selected_writes_the_selected_rows_only() {
     app.poll_file_dialog();
     let written = written.lock().unwrap();
     assert_eq!(written.len(), 1, "one file written");
-    let text = String::from_utf8(written[0].1.clone()).unwrap();
+    let units: Vec<u16> = written[0].1[2..].as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let text = String::from_utf16(&units).unwrap();
     assert_eq!(text.lines().count(), 2, "the header and the one selected row: {text:?}");
     assert!(text.contains("Ruler 2") && !text.contains("Ruler 1"), "{text:?}");
 }
