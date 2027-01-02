@@ -430,9 +430,16 @@ impl PhotocraftApp {
             Some(p) if writable => p.to_string(),
             p => {
                 let source = p.unwrap_or(&st.doc.name);
-                // An untitled flat document starts on the format last saved to (#20314); the save dialog turns a type
-                // Customize Save Dialog File Formats disables back into PSD.
-                let last = self.last_save_format.as_deref().filter(|_| p.is_none() && flat);
+                // An untitled flat document starts on the format last saved to (#20314), when Customize Save Dialog
+                // File Formats enables that type and it keeps the whole document (`save_as_keeps`, the list Save As
+                // follows). File › Save passes no format list, so both are checked here.
+                let save_formats = &self.session.prefs().save_formats;
+                let last = self.last_save_format.as_deref().filter(|ext| {
+                    p.is_none()
+                        && flat
+                        && crate::file_dialog::save_type(ext)
+                            .is_some_and(|id| save_formats.enabled.iter().any(|on| on == id) && crate::file_dialog::save_as_keeps(&st.doc, id))
+                });
                 let ext = match photocraft_engine::file_cmds::extension(source).as_deref() {
                     Some("pdn") => "pcraft",
                     _ if !holds_psd => "pcraft",
@@ -1139,12 +1146,14 @@ impl PhotocraftApp {
             let written = st.doc.canvas_state;
             st.copied_to(path, written);
         }
-        // The format an untitled flat document's Save As suggests next (#20314): the user's last written save, not a copy.
+        // The format an untitled flat document's Save As suggests next (#20314): the user's last written save, not a
+        // copy, and only an extension that names a save type.
         if !copy
             && matches!(kind, SaveKind::User)
-            && let Some(ext) = std::path::Path::new(path).extension()
+            && let Some(ext) = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase())
+            && crate::file_dialog::save_type(&ext).is_some()
         {
-            self.last_save_format = Some(ext.to_string_lossy().to_ascii_lowercase());
+            self.last_save_format = Some(ext);
         }
         if !copy {
             // A background save may finish while another document is active (or after its
