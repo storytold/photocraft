@@ -62,6 +62,12 @@ const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
 const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
+/// The captured key naming the document Assign Profile opened on, whose own profile its opening choice is (#14233).
+const ASSIGN_PROFILE_DOCUMENT: &str = "assignProfileDocument";
+/// The captured key of a fingerprint of that document's ICC tag when the dialog opened.
+const ASSIGN_PROFILE_TAG: &str = "assignProfileTag";
+/// The captured key of the entry the dialog opened on, when its choice came from the document.
+const ASSIGN_PROFILE_OPENED_ON: &str = "assignProfileOpenedOn";
 
 /// Round Corners' radius is required by the command (no default), so the dialog opens at 10 px: at the
 /// range's 1 px minimum the first preview would show almost no rounding (#9820).
@@ -865,6 +871,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         assign_profile_defaults(app, &mut listed);
         listed.get("__profiles").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()
     });
+    // Assign Profile opens on the document's own profile (#14233): a profile the menu does not list is added as an entry.
+    let own_profile = (command == "edit.assignProfile").then(|| assign_profile_open(app)).flatten();
     let installed = photocraft_engine::installed_profiles::installed();
     let mut list: Vec<Param> = Param::parse_list(&documents_as_text(spec))
         .into_iter()
@@ -957,7 +965,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 if p.key == "profile"
                     && let Some(allowed) = &allowed
                 {
-                    options.retain(|(id, _)| allowed.contains(id));
+                    assign_profile_restrict(options, allowed, own_profile.as_ref());
                 }
                 // The 32-bit Assign Profile dialog shows the untagged choice, but does not take it.
                 // The same disabled option also refuses saved or control-channel picks without changing the engine.
@@ -982,7 +990,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if matches!(p.kind, ParamKind::Text { .. }) {
                 p = p.not_remembered();
             }
-            if document_derived(command, &p.key) {
+            // The document's own profile wins over the one last confirmed in another document (#14233).
+            if document_derived(command, &p.key) || assign_profile_row_follows_document(app, command, &p.key) {
                 p = p.not_remembered();
             }
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980). Expand grows by whole pixels, so
@@ -1254,6 +1263,11 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     if command == "type.warpText" {
         warp_defaults(app, &mut map);
     }
+    if command == "edit.assignProfile"
+        && let Some(open) = assign_profile_open(app)
+    {
+        map.insert("profile".into(), json!(open.id));
+    }
     if command == DUOTONE
         && let Some(kind) = document_duotone_type(app)
     {
@@ -1486,8 +1500,10 @@ fn remember_custom_kernel(ctx: &egui::Context, fields: &DialogFields) {
 }
 
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
-fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
-    if command == "image.applyImage" {
+fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult, captured: &Value) {
+    if command == "edit.assignProfile" {
+        remember_assign_profile(ctx, result, captured);
+    } else if command == "image.applyImage" {
         // A disabled Preserve Transparency row sends false, while its preference belongs to the next enabled open.
         crate::dialogs::blend_options::remember_blending(ctx, result);
     } else {
@@ -2307,6 +2323,15 @@ fn open_as(
         (MATCH_COLOR, _) => json!(app.session.active().map(|st| (st.doc.id, st.active_layer))),
         // The Depth Map Source lists this document's alpha channels by index.
         (rows::LENS_BLUR, _) => json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) }),
+        ("edit.assignProfile", _) => {
+            // The opening choice is this document's own profile: OK on another document would apply it there, and OK
+            // after its tag changed would put the opening choice over the newer tag.
+            json!({
+                ASSIGN_PROFILE_DOCUMENT: app.session.active().map(|st| st.doc.id),
+                ASSIGN_PROFILE_TAG: app.session.active().map(|st| assign_profile_tag(&st.doc)),
+                ASSIGN_PROFILE_OPENED_ON: assign_profile_open(app).map(|open| open.id),
+            })
+        }
         (photocraft_engine::presets::levels::AUTO, Some(layer)) => {
             // Auto Options… keeps the Levels layer and document whose menu opened it (#25709).
             fields.set("layer", FieldValue::Json(json!(layer.0)));
@@ -2342,7 +2367,10 @@ fn open_as(
         }
     }
     let assign_memory = (command == "edit.assignProfile").then(|| assign_profile_memory_key(app)).flatten();
+    // The document's own profile wins where the opening choice is specified (#14233); the per-model pick only opens
+    // the documents it leaves open: 32-bit Gray.
     if let Some(key) = &assign_memory
+        && !assign_profile_measured(app)
         && let Some(profile) = craft::ui::runtime::memory::saved_value::<Option<String>>(app.ctx(), key)
         && let Some(field) = params.iter().find(|param| param.key == "profile").and_then(|param| field_for(param, &json!(profile)))
     {
@@ -2393,7 +2421,10 @@ fn open_as(
     }
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
-    let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
+    // A document whose row follows its own profile (#14233) opens with the remember key as before, so that the confirmed
+    // dialog's remember step sees the saved map it replaces; the per-model pick is read by 32-bit Gray alone.
+    let own_profile_row = assign_memory.is_some() && assign_profile_measured(app);
+    let id = if own_duotone || (assign_memory.is_some() && !own_profile_row) || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
         // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
         // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
         // On a Duotone document the document's own type wins over the last confirmed one (#29005).
@@ -2493,12 +2524,15 @@ pub(crate) fn color_settings_host(app: &PhotocraftApp, mut dialog: HostedParamDi
     dialog.on_close_values(move |ctx, _, preview| set_saved_value(ctx, &key, Some(preview)))
 }
 
-/// Assign Profile keeps its live close values: the profile follows the model at
-/// open; Preview is one preference across models. First use retains the hosted dialog's defaults.
+/// Assign Profile keeps its live close values: a pick the user changed is kept per model, and only 32-bit Gray opens
+/// on it (the other documents open on their own profile, #14233); Preview is one preference across models. First use retains the hosted dialog's defaults.
 pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
     // Indexed can assign a profile too, even though it has no per-model pick to remember.
     let key = assign_profile_memory_key(app);
+    // The entry the dialog opens on for the document's own profile (#14233) is not a pick: leaving it as it is, by OK or
+    // Cancel, saves nothing.
+    let opened_on = assign_profile_open(app).map(|open| open.id);
     let preview_key = SaveKey::new("photocraft.assign_profile_preview");
     if saved_value::<Option<bool>>(app.ctx(), &preview_key) == Some(false) {
         dialog = dialog.preview_off();
@@ -2506,6 +2540,7 @@ pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDi
     dialog.on_close_values(move |ctx, fields, preview| {
         if let Some(key) = key
             && let Some(profile) = fields.text("profile")
+            && Some(profile) != opened_on.as_deref()
         {
             set_saved_value(ctx, &key, Some(profile.to_owned()));
         }
@@ -2976,7 +3011,60 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         crate::view_cmds::dialogs::resolve_calculations_sources(app, &destination, &mut params).map_err(Label::from)?;
     }
     validate_lens_blur_document(app, &result.key, &destination, params.get("depthMap").and_then(Value::as_str)).map_err(Label::from)?;
+    validate_assign_profile_document(app, &result.key, &destination, &fields).map_err(Label::from)?;
     validate_match_color_source_layer(app, &result.key, &fields).map_err(Label::from)
+}
+
+/// A fingerprint of the document's ICC tag: equal while the tag is, and different for an added, removed or replaced one.
+fn assign_profile_tag(doc: &Document) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    doc.icc_profile.as_ref().map(|bytes| bytes.as_slice()).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Assign Profile opens on the profile of the document it opened on (#14233), so OK refuses when that choice no longer
+/// stands for the document: another document became active since (the control channel can switch it under the dialog),
+/// or the document's tag changed since and the form still holds the entry it opened on, `none` for a document that was
+/// untagged say, which would remove a profile nobody chose to remove. A choice the user changed is theirs and is kept.
+/// A dialog not made by `open` captured no document.
+fn validate_assign_profile_document(app: &PhotocraftApp, command: &str, captured: &Value, fields: &Map<String, Value>) -> Result<(), String> {
+    if command != "edit.assignProfile" {
+        return Ok(());
+    }
+    let Some(opened) = captured.get(ASSIGN_PROFILE_DOCUMENT) else { return Ok(()) };
+    let opened = opened.as_u64();
+    let active = app.session.active();
+    if opened.is_none() || opened != active.map(|st| st.doc.id.0) {
+        return Err("the document Assign Profile opened on is no longer the active document".into());
+    }
+    let changed = active.is_some_and(|st| captured.get(ASSIGN_PROFILE_TAG).and_then(Value::as_u64) != Some(assign_profile_tag(&st.doc)));
+    let untouched = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str).is_some_and(|id| fields.get("profile").and_then(Value::as_str) == Some(id));
+    if changed && untouched {
+        return Err("the profile of the document changed while Assign Profile was open".into());
+    }
+    // An entry chosen because it is the document's tag stands for that tag only while it still resolves to it: `working`
+    // after Color Settings changed the working space, or an installed profile whose file changed or went away, would
+    // assign something else than the tag the document has. A choice the user changed is theirs and is not checked.
+    if untouched
+        && let Some(st) = active
+        && let Some(id) = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str)
+        && !matches!(id, "none" | "document" | "embedded")
+        && let Some(tagged) = st.doc.icc_profile.as_ref().and_then(|bytes| photocraft_engine::color_cmds::profile_from_bytes(bytes).ok())
+        && !assign_profile_entry_is(app, &st.doc, id, &tagged)
+    {
+        return Err("the profile Assign Profile opened on is no longer the document's profile".into());
+    }
+    Ok(())
+}
+
+/// Whether the menu entry `id` resolves, for this document, to the profile `tagged` (same colour space, description
+/// and colours).
+fn assign_profile_entry_is(app: &PhotocraftApp, doc: &Document, id: &str, tagged: &craft::cms::Profile) -> bool {
+    app.session
+        .color()
+        .resolve(id, Some(doc), None)
+        .is_ok_and(|p| p.color_space == photocraft_engine::color_cmds::mode_space(doc.mode) && p.description == tagged.description && p.same_colors(tagged))
 }
 
 /// The chosen source must be an open document, and an explicit source layer must be in it: a closed or invalid source
@@ -3198,6 +3286,113 @@ fn assign_profile_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>)
         fields.insert("profile".into(), json!("working"));
     }
     fields.insert("__profiles".into(), json!(allowed));
+}
+
+/// What the Assign Profile menu opens on: the choice that is the document's current tag.
+struct AssignOpen {
+    /// The menu entry to select.
+    id: String,
+    /// The entry's label when the menu does not list it yet (a profile only the document carries).
+    description: Option<String>,
+}
+
+/// Keeps the Assign Profile entries the document's colour mode can take, plus the document's own
+/// profile when the menu does not list it (#14233).
+fn assign_profile_restrict(options: &mut Vec<(String, Label)>, allowed: &[String], own_profile: Option<&AssignOpen>) {
+    options.retain(|(id, _)| allowed.contains(id));
+    if let Some(AssignOpen { id, description: Some(description) }) = own_profile {
+        options.push((id.clone(), Label::from(description.clone())));
+    }
+}
+
+/// Remembers the choices of the confirmed Assign Profile dialog. On a document whose `profile` row follows the
+/// document the row is not remembered, so the framework would replace the saved values with a map without it and
+/// wipe the choice a Duotone or 32-bit Gray document opens on (#14233). The choice saved before is put back then: a
+/// pick on such a document lives in the per-model memory of the dialog, and is not a choice for the documents this
+/// memory serves. Only a dialog that did not open on its document's own profile (a Duotone or 32-bit Gray document)
+/// remembers its pick here, as it did before the opening followed the document. The document's own entry (a profile
+/// the menu does not list) is not a choice to carry to other documents.
+fn remember_assign_profile(ctx: &egui::Context, result: &ParamResult, captured: &Value) {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(&result.key));
+    let before = saved_value::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.get("profile").cloned());
+    result.remember(ctx);
+    let opened_on = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str);
+    let chosen = result.fields.text("profile").filter(|id| opened_on.is_none() && !id.is_empty() && !matches!(*id, "document" | "embedded"));
+    let keep = match chosen {
+        Some(id) => Some(FieldValue::Text(id.to_owned())),
+        None => before,
+    };
+    if let Some(keep) = keep {
+        let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+        if !saved.contains("profile") {
+            saved.set("profile", keep);
+            set_saved_value(ctx, &key, Some(saved));
+        }
+    }
+}
+
+/// Whether this row is Assign Profile's profile menu, opening on the document's own profile (#14233).
+fn assign_profile_row_follows_document(app: &PhotocraftApp, command: &str, key: &str) -> bool {
+    command == "edit.assignProfile" && key == "profile" && assign_profile_measured(app)
+}
+
+/// Whether the active document is one whose opening choice is specified (#14233). Duotone and
+/// 32-bit Gray documents are not: they keep the remembered choice they always opened on.
+fn assign_profile_measured(app: &PhotocraftApp) -> bool {
+    use photocraft_engine::color_cmds::mode_space;
+    app.session.active().is_some_and(|st| {
+        let doc = &st.doc;
+        let gray_32 = mode_space(doc.mode) == craft::cms::ColorSpace::Gray && doc.depth == photocraft_doc::SampleType::F32;
+        doc.mode != photocraft_doc::ColorMode::Duotone && !gray_32
+    })
+}
+
+/// The entry Assign Profile opens on, so OK at once keeps the document's profile (#14233): `none`
+/// for an untagged document, `working` for one tagged with its colour model's working space, else
+/// the listed profile with the same description and colours, else a `document` entry for the
+/// embedded one. A tag that cannot be read (corrupt, or for another colour space) opens on an
+/// `embedded` entry, which the command keeps as it is. `None` for a document whose opening is not
+/// specified (see [`assign_profile_measured`]).
+fn assign_profile_open(app: &PhotocraftApp) -> Option<AssignOpen> {
+    use photocraft_engine::color_cmds::{mode_space, profile_from_bytes};
+    if !assign_profile_measured(app) {
+        return None;
+    }
+    let doc = &app.session.active()?.doc;
+    let space = mode_space(doc.mode);
+    let tagged = doc.icc_profile.as_ref().and_then(|bytes| profile_from_bytes(bytes).ok()).filter(|p| p.color_space == space);
+    let Some(tagged) = tagged else {
+        // A tag that cannot be read is still the document's profile: it gets its own `embedded` entry, which the command
+        // keeps byte for byte (`document` would replace it with the working profile), so OK at once does not remove it. Only an absent tag is `none`.
+        return Some(match doc.icc_profile {
+            Some(_) => AssignOpen { id: "embedded".into(), description: Some(tl!("Embedded profile (not readable)").to_string()) },
+            None => AssignOpen { id: "none".into(), description: None },
+        });
+    };
+    // The same description is not enough: two profiles can share one and differ in colours.
+    let working = app.session.color().working(doc.mode);
+    if working.description == tagged.description && working.same_colors(&tagged) {
+        return Some(AssignOpen { id: "working".into(), description: None });
+    }
+    let spec = photocraft_engine::commands::find("edit.assignProfile")?;
+    let builtin = Param::parse_list(spec.params).into_iter().filter(|p| p.key == "profile").flat_map(|p| match p.kind {
+        ParamKind::Choice { options, .. } => options.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    });
+    // The catalogue holds each file's trimmed description (the file name when it has none), so a file with another one
+    // is rejected here without reading it; only candidates that can match are resolved below.
+    let described = tagged.description.trim();
+    let installed = photocraft_engine::installed_profiles::installed()
+        .into_iter()
+        .filter(|i| i.is_destination() && i.color_space == space && (described.is_empty() || i.description == described))
+        .map(|i| i.path);
+    let same = |id: &String| !matches!(id.as_str(), "none" | "working") && assign_profile_entry_is(app, doc, id, &tagged);
+    let listed = builtin.chain(installed).find(same);
+    Some(match listed {
+        Some(id) => AssignOpen { id, description: None },
+        None => AssignOpen { id: "document".into(), description: Some(tagged.description.clone()) },
+    })
 }
 
 /// Arbitrary rotation starts at the angle that straightens the ruler line, when there is one.
@@ -3691,7 +3886,7 @@ pub(super) fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        remember_successful_dialog_options(ctx, &cmd, result);
+        remember_successful_dialog_options(ctx, &cmd, result, captured);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);

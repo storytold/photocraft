@@ -2522,6 +2522,13 @@ fn assign_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let bytes = if spec == "none" {
         None
+    } else if spec == "embedded" {
+        // Keeps the document's own tag byte for byte, readable or not (corrupt bytes, or a profile of another colour
+        // space). `document` instead resolves the tag and falls back to the working profile when it cannot be read.
+        match &doc.icc_profile {
+            Some(tag) => Some(tag.clone()),
+            None => return Err(EngineError::Other("the document has no embedded profile to keep".into())),
+        }
     } else {
         // A working-space alias waits for a slow profile file, so the stand-in is never written as the tag.
         s.color().await_working(Some(spec), doc.mode);
@@ -2529,7 +2536,16 @@ fn assign_profile(s: &mut Session, p: &Value) -> Result<Value> {
         if prof.color_space != mode_space(doc.mode) {
             return Err(EngineError::Other(format!("profile `{}` is {:?}; the document is {:?}", prof.description, prof.color_space, doc.mode)));
         }
-        if doc.depth == SampleType::F32 { Some(linear_variant(&prof)?) } else { Some(prof.to_bytes()) }
+        // A 32-bit document is tagged with the linear variant of the profile (#14239).
+        let written = if doc.depth == SampleType::F32 { linear_variant(&prof)? } else { prof.to_bytes() };
+        // A profile with the tag's description and colours is the tag: its own bytes are kept, so assigning it again does
+        // not replace the tag's other header data (another creation date, say). The command still names the chosen profile,
+        // so a recorded step stays the same on any document.
+        let wanted = if doc.depth == SampleType::F32 { profile_from_bytes(&written).ok() } else { Some(prof) };
+        match (embedded_profile(doc), wanted) {
+            (Some(tag), Some(wanted)) if tag.description == wanted.description && tag.same_colors(&wanted) => doc.icc_profile.clone(),
+            _ => Some(written),
+        }
     };
     let desc = match &bytes {
         Some(b) => profile_from_bytes(b).map(|p| p.description.clone()).unwrap_or_default(),
@@ -3255,7 +3271,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.assignProfile",
             "Assign Profile…",
             ["Edit"],
-            r##"{"profile":"working|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|dot-gain-20-compat|lab-d50|coated-cmyk|none" (or a path to an .icc file)}"##,
+            r##"{"profile":"working|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|dot-gain-20-compat|lab-d50|coated-cmyk|none" (or a path to an .icc file)} (`document` = the document's own profile, replaced by the working one when its tag cannot be read; `embedded` = keep the document's tag byte for byte, even one that cannot be read)"##,
             assign_profile_enabled,
             assign_profile,
             true
@@ -3434,6 +3450,35 @@ mod tests {
         assert_eq!(info["profile"]["colorSpace"], "Cmyk");
         assert!(info["builtins"].as_array().unwrap().len() >= 10);
         assert!(s.execute("edit.convertToProfile", json!({"profile": "nope"})).is_err());
+    }
+
+    /// Assigning the document's own profile with `embedded` keeps a tag that cannot be read (corrupt bytes, or another colour space) as it is, while `document`
+    /// replaces it with the working profile as it always did; a tag that reads is assigned as it is by both, and
+    /// `embedded` on an untagged document is refused.
+    #[test]
+    fn assigning_the_document_profile_keeps_a_tag_that_cannot_be_read() {
+        let mut s = session("rgb", 8);
+        let cmyk = Builtin::CoatedCmyk.profile().to_bytes();
+        for tag in [std::sync::Arc::new(b"not an icc profile".to_vec()), cmyk] {
+            std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = Some(tag.clone());
+            s.execute("edit.assignProfile", json!({"profile": "document"})).unwrap();
+            assert_ne!(doc(&s).icc_profile.as_deref(), Some(&*tag), "`document` replaces the unreadable tag");
+            assert!(embedded_profile(doc(&s)).is_some(), "with a profile that reads");
+            std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = Some(tag.clone());
+            s.execute("edit.assignProfile", json!({"profile": "embedded"})).unwrap();
+            assert_eq!(doc(&s).icc_profile.as_deref(), Some(&*tag), "`embedded` keeps the unreadable tag");
+        }
+        s.execute("edit.assignProfile", json!({"profile": "display-p3"})).unwrap();
+        let readable = doc(&s).icc_profile.clone();
+        for spec in ["document", "embedded"] {
+            s.execute("edit.assignProfile", json!({"profile": spec})).unwrap();
+            assert_eq!(doc(&s).icc_profile, readable, "a tag that reads is assigned as it is by `{spec}`");
+        }
+        s.execute("edit.assignProfile", json!({"profile": "none"})).unwrap();
+        assert!(s.execute("edit.assignProfile", json!({"profile": "embedded"})).is_err(), "no tag to keep");
+        assert!(doc(&s).icc_profile.is_none());
+        s.execute("edit.assignProfile", json!({"profile": "document"})).unwrap();
+        assert!(doc(&s).icc_profile.is_some(), "an untagged document gets the working profile");
     }
 
     #[test]

@@ -1,8 +1,9 @@
-//! #14234: Assign Profile keeps model-specific picks and one Preview preference at either close.
+//! #14234: Assign Profile keeps model-specific picks and one Preview preference at either close. A document of a
+//! measured model opens on its own profile (#14233), so the picks are read from the memory; 32-bit Gray opens on its.
 use craft::automation::actions::{Action, ActionStep};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
-use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_engine::actions_cmds::ActionsExt as _;
 use serde_json::{Value, json};
@@ -60,18 +61,22 @@ fn close(app: &mut PhotocraftApp, id: DialogId, confirm: bool) {
 #[test]
 fn ok_and_cancel_keep_independent_rgb_cmyk_and_gray_picks() {
     let mut app = app();
-    let cases = [("rgb", "srgb"), ("cmyk", "none"), ("grayscale", "working")];
-    for (mode, choice) in cases {
+    // The pick, and what the reopened document opens on: its own profile, untagged (`none`), or the CMYK working space the OK tagged it with.
+    let cases = [("rgb", "srgb", "none"), ("cmyk", "coated-cmyk", "working"), ("grayscale", "working", "none")];
+    for (mode, choice, _) in cases {
         new_document(&mut app, mode);
         let id = open(&mut app);
         set(&mut app, id, "profile", json!(choice));
         close(&mut app, id, mode == "cmyk");
     }
-    for (index, (_, wanted)) in cases.into_iter().enumerate() {
+    for (index, (_, pick, opens_on)) in cases.into_iter().enumerate() {
         app.run("document.activate", json!({"document": index})).unwrap();
+        let key = super::assign_profile_memory_key(&app).unwrap();
+        assert_eq!(saved_value::<Option<String>>(app.ctx(), &key).as_deref(), Some(pick), "model {index}");
         let id = open(&mut app);
-        assert_eq!(profile(&app, id), wanted, "model {index}");
+        assert_eq!(profile(&app, id), opens_on, "model {index}");
         close(&mut app, id, false);
+        assert_eq!(saved_value::<Option<String>>(app.ctx(), &key).as_deref(), Some(pick), "model {index} after leaving the opening entry");
     }
 }
 
@@ -147,9 +152,12 @@ fn cancel_keeps_the_pick_but_restores_document_profile_and_appearance() {
     assert_eq!(current.doc.icc_profile, before.icc_profile);
     assert_eq!(photocraft_compose::flatten(&current.doc).px, pixels);
     assert_eq!(current.history.past_len(), history);
+    let key = super::assign_profile_memory_key(h.state()).unwrap();
+    assert_eq!(saved_value::<Option<String>>(h.state().ctx(), &key).as_deref(), Some("adobe-rgb-compat"));
     let id = open(h.state_mut());
-    assert_eq!(profile(h.state(), id), "adobe-rgb-compat");
+    assert_eq!(profile(h.state(), id), "none", "the document's own profile is the opening choice");
     close(h.state_mut(), id, false);
+    assert_eq!(saved_value::<Option<String>>(h.state().ctx(), &key).as_deref(), Some("adobe-rgb-compat"), "the opening entry is not saved as a pick");
 }
 
 #[test]
