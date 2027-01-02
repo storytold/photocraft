@@ -151,7 +151,10 @@ fn has_linked_smart(s: &Session) -> Enabled {
 /// The active layer has an enabled effect. Also Scale Effects' check for a call that names its
 /// `layer`, which keeps the check it had before the single-selection rule (#14993).
 pub(crate) fn has_effects(s: &Session) -> Enabled {
-    let l = active_layer(s)?;
+    layer_has_effects(active_layer(s)?)
+}
+
+pub(crate) fn layer_has_effects(l: &Layer) -> Enabled {
     if l.effects.items.iter().any(Effect::enabled) { Ok(()) } else { Err("the layer has no layer effects".into()) }
 }
 
@@ -1212,6 +1215,7 @@ fn effect_layer_specs(e: &Effect) -> Vec<EffectLayerSpec> {
 /// source is the clipping base, each pass stores coverage within its shape so clipping supplies
 /// the shape alpha. The source keeps its pixels and loses its effects.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    crate::layer_style::check_style_target_unlocked(s, p)?;
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let canvas = doc.bounds();
@@ -1687,7 +1691,14 @@ pub fn specs() -> Vec<CommandSpec> {
             global_light_enabled,
             global_light
         ),
-        spec!("layer.layerStyle.createLayer", "Create Layer", ["Layer", "Layer Style"], r##"{"layer":id?}"##, has_effects, create_layer),
+        spec!(
+            "layer.layerStyle.createLayer",
+            "Create Layer",
+            ["Layer", "Layer Style"],
+            r##"{"layer":id?}"##,
+            |s| has_effects(s).and_then(|()| crate::layer_style::style_target_unlocked(s)),
+            create_layer
+        ),
         spec!(
             "layer.layerStyle.scaleEffects",
             "Scale Effects…",

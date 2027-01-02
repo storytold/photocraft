@@ -1155,6 +1155,12 @@ pub const SHAPE_MENU: &[Row] = shape_menu!(Some(("Free Transform Path", "path.tr
 /// [`shape_menu!`] with no path: Free Transform, the menu bar's, on the active layer.
 pub const SHAPE_MENU_NO_PATH: &[Row] = shape_menu!(Some(("Free Transform", "edit.freeTransform")));
 
+/// The menu bar's state of `command`, but Blending Options… stays live on a layer under Lock All: only its entry in the
+/// Layer menu was measured there (#30522).
+fn row_enabled_as_in_the_menu(app: &PhotocraftApp, command: &str) -> bool {
+    if command == LAYER_STYLE { crate::menus::can_run(app, command) } else { crate::menus::is_enabled(app, command) }
+}
+
 /// The shape menu's rows that act on the layer, not the path: enabled and run as the menu bar's.
 fn shape_layer_row(command: &str) -> bool {
     matches!(
@@ -2500,7 +2506,7 @@ fn type_row_layer(app: &PhotocraftApp) -> Option<u64> {
 
 /// Whether a type menu's row is live, a convert row for the one layer it changes ([`type_row_layer`]).
 fn type_row_enabled(app: &PhotocraftApp, command: &str) -> bool {
-    let Some(layer) = type_row_layer(app).filter(|_| ENDS_TYPE_EDIT.contains(&command)) else { return crate::menus::is_enabled(app, command) };
+    let Some(layer) = type_row_layer(app).filter(|_| ENDS_TYPE_EDIT.contains(&command)) else { return row_enabled_as_in_the_menu(app, command) };
     // The menu bar greys Create Work Path with several type layers selected. The clicked layer alone is its source
     // here, so the shell's own rules are read from Convert to Shape.
     let shell = if command == "type.createWorkPath" { "type.convertToShape" } else { command };
@@ -2637,7 +2643,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         return slice_current(app, menu) && crate::slice_ui::row_enabled(app, menu.in_slice, command);
     }
     if !(path_menu(menu.tool) || shape_tool_menu(menu.tool)) {
-        return crate::menus::is_enabled(app, command);
+        return row_enabled_as_in_the_menu(app, command);
     }
     if shape_tool_menu(menu.tool) {
         if !rows(menu).iter().flatten().any(|(_, id)| *id == command) {
@@ -2658,7 +2664,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
             return !pen_pending(app);
         }
         if shape_layer_row(command) {
-            return crate::menus::is_enabled(app, command);
+            return row_enabled_as_in_the_menu(app, command);
         }
         if polygon_path_menu(app, menu) && matches!(command, "edit.defineCustomShape" | "path.fill" | "path.stroke") {
             return false;

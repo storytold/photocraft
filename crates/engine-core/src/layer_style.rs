@@ -1559,6 +1559,39 @@ pub(crate) fn check_not_lock_all(s: &Session, id: photocraft_doc::LayerId) -> Re
     if l.locks.all { Err(EngineError::Other(locked_message(l))) } else { Ok(()) }
 }
 
+/// The layer that Paste, Clear or Create Layer acts on alone: the one `p` names, else the only selected one. Several
+/// selected layers with some of them locked were not measured (#30522).
+fn single_target(s: &Session, p: &Value) -> Result<Option<photocraft_doc::LayerId>> {
+    if let Some(id) = crate::commands::explicit_layer(s, p)? {
+        return Ok(Some(id));
+    }
+    Ok(s.active().filter(|d| d.selected_layers().len() < 2).and_then(|d| d.active_layer))
+}
+
+/// Refuses Paste, Clear and Create Layer of a layer style on a layer with Lock All of its own (#30522).
+pub(crate) fn check_style_target_unlocked(s: &Session, p: &Value) -> Result<()> {
+    single_target(s, p)?.map_or(Ok(()), |id| check_not_lock_all(s, id))
+}
+
+/// Whether the active layer lets those commands run from the menu.
+pub(crate) fn style_target_unlocked(s: &Session) -> std::result::Result<(), String> {
+    check_style_target_unlocked(s, &Value::Null).map_err(|e| e.to_string())
+}
+
+/// Whether Paste, Clear or Create Layer can run on the layer that `p` names, whichever layer is active. `None` for the other
+/// commands, and for a call that names no layer of the document.
+pub(crate) fn named_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    let needs: fn(&Session, &photocraft_doc::Layer) -> std::result::Result<(), String> = match id {
+        "layer.layerStyle.pasteLayerStyle" => |s, _| crate::extra_cmds::style_copied(s),
+        "layer.layerStyle.createLayer" => |_, l| crate::layer_menu_cmds::layer_has_effects(l),
+        "layer.layerStyle.clear" => |_, _| Ok(()),
+        _ => return None,
+    };
+    let named = crate::commands::explicit_layer(s, p).ok().flatten()?;
+    let l = s.active()?.doc.layer(named)?;
+    Some(if l.locks.all { Err(locked_message(l)) } else { needs(s, l) })
+}
+
 fn locked_message(l: &photocraft_doc::Layer) -> String {
     format!("Could not complete your request because the layer \"{}\" is locked", l.name)
 }
@@ -1670,8 +1703,9 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Layer", "Layer Style"],
             shortcut: None,
             params: r##"{"layer":id? (no layer: every selected layer that has a style),"effect":index? (only that effect of "layer", as an effect row dropped on the Layers panel's Delete button)}"##,
-            enabled: has_layer,
+            enabled: |s| has_layer(s).and_then(|()| style_target_unlocked(s)),
             run: |s, p| {
+                check_style_target_unlocked(s, p)?;
                 if let Some(effect) = p.get("effect").filter(|v| !v.is_null()) {
                     return delete_effect(s, p, effect);
                 }
@@ -1798,3 +1832,6 @@ fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
 #[cfg(test)]
 #[path = "layer_style_clear_blending_tests.rs"]
 mod layer_style_clear_blending_tests;
+#[cfg(test)]
+#[path = "layer_style_locked_paste_clear_tests.rs"]
+mod layer_style_locked_paste_clear_tests;

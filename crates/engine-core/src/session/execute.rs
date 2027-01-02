@@ -420,6 +420,10 @@ impl Session {
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
+        // Paste, Clear and Create Layer of a layer style are judged on the layer the call names (#30522).
+        if let Some(r) = crate::layer_style::named_target_enabled(self, spec.id, params) {
+            return r;
+        }
         if !params.is_null()
             && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
         {

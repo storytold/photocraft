@@ -14,6 +14,9 @@ mod paste_enabled_by_clipboard_tests;
 #[path = "close_others_enabled_tests.rs"]
 mod close_others_enabled_tests;
 #[cfg(test)]
+#[path = "layer_style_locked_tests.rs"]
+mod layer_style_locked_tests;
+#[cfg(test)]
 #[path = "save_unchanged_file_tests.rs"]
 mod save_unchanged_file_tests;
 #[cfg(test)]
@@ -338,6 +341,7 @@ pub(crate) fn is_enabled_outside_the_menu(app: &PhotocraftApp, id: &str) -> bool
     can_run(app, id)
         && !crate::view_cmds::nothing_to_correct(app, id)
         && !crate::enable_rules::layer_mask_menu_blocks(app, id)
+        && !crate::enable_rules::layer_style_menu_blocks(app, id)
         && !(id == "file.save" && nothing_to_save(app, || own_file_moved_on(app)))
 }
 

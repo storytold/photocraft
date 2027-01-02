@@ -1570,6 +1570,11 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
     Ok(true)
 }
 
+/// Paste Layer Style needs a copied style.
+pub(crate) fn style_copied(s: &Session) -> std::result::Result<(), String> {
+    s.style_clipboard.as_ref().map(|_| ()).ok_or_else(|| "no layer style has been copied".into())
+}
+
 /// Layer › Rasterize › Layer / Type / Shape / Fill Content / Smart Object. With a `layer` param,
 /// just that layer. Otherwise, as in Photoshop ("select the layer or layers you'd like to
 /// rasterize"), every selected layer the command applies to, in one history step.
@@ -1840,7 +1845,8 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"allowGroups":bool=true} (no layer: every selected layer but the Background; false skips groups, refusing if none remain)"##,
             |s| {
                 has_layer(s)?;
-                s.style_clipboard.as_ref().map(|_| ()).ok_or_else(|| "no layer style has been copied".into())
+                crate::layer_style::style_target_unlocked(s)?;
+                style_copied(s)
             },
             |s, p| {
                 let allow_groups = match p.get("allowGroups") {
@@ -1853,6 +1859,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         });
                     }
                 };
+                crate::layer_style::check_style_target_unlocked(s, p)?;
                 let mut ids = style_targets(s, p, |_| true)?;
                 if !allow_groups {
                     // Apply this after resolution: the shared helper keeps single targets verbatim.

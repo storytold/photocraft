@@ -1261,7 +1261,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let mask_rows_live = has_selection && !background && !group;
             let mut out = vec![
                 Entry::new("layer.layerStyle.blendingOptions".to_string(), tl!("Blending Options…").to_string())
-                    .enabled(!background && crate::menus::is_enabled(app, "layer.layerStyle.blendingOptions")),
+                    .enabled(!background && crate::menus::can_run(app, "layer.layerStyle.blendingOptions")),
                 Entry::new("layer.layerContentOptions".to_string(), tl!("Edit Adjustment…").to_string())
                     .enabled(matches!(l.content, LayerContent::Adjustment(_)) && super::layers_events::edits_adjustment(app)),
                 Entry::separator(),
