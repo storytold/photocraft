@@ -581,8 +581,13 @@ fn invoke_shell_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         return Some(r);
     }
     if let Some(profile) = proof_preset(id) {
-        // View › Proof Setup presets: set the proof profile and turn Proof Colors on.
-        return Some(app.run("view.proofSetup", json!({"profile": profile})).and_then(|_| app.run("view.proofColors", json!({"on": true}))));
+        // View › Proof Setup presets: set the proof profile and turn Proof Colors on. The sRGB ones say which entry they are:
+        // the same profile from Custom… keeps Gamut Warning (#30838).
+        let mut setup = json!({"profile": profile});
+        if profile == "srgb" {
+            setup["entry"] = json!(id.trim_start_matches("view.proofSetup."));
+        }
+        return Some(app.run("view.proofSetup", setup).and_then(|_| app.run("view.proofColors", json!({"on": true}))));
     }
     if let Some(alias) = panel_alias(id) {
         return Some(invoke(app, ctx, alias, params.clone()));
@@ -2084,3 +2089,33 @@ mod type_edit_paste_automation_tests;
 #[cfg(test)]
 #[path = "type_anti_alias_edit_history_tests.rs"]
 mod type_anti_alias_edit_history_tests;
+
+#[cfg(test)]
+mod proof_entry_gamut_warning_tests {
+    use super::*;
+    use crate::menus::{is_enabled, state::checked};
+
+    /// #30838: the RGB entries of View › Proof Setup grey and uncheck Gamut Warning; the same sRGB profile from Custom… does not.
+    #[test]
+    fn rgb_proof_entries_grey_gamut_warning() {
+        const WARNING: &str = "view.gamutWarning";
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+        for entry in ["internetStandardRgb", "monitorRgb", "legacyMacintoshRgb"] {
+            invoke(&mut app, &ctx, "view.proofSetup.workingCmyk", json!({})).unwrap();
+            invoke(&mut app, &ctx, WARNING, json!({"on": true})).unwrap();
+            assert_eq!((is_enabled(&app, WARNING), checked(&app, WARNING)), (true, Some(true)), "before {entry}");
+            invoke(&mut app, &ctx, &format!("view.proofSetup.{entry}"), json!({})).unwrap();
+            assert_eq!((is_enabled(&app, WARNING), checked(&app, WARNING)), (false, Some(false)), "{entry}");
+            invoke(&mut app, &ctx, "view.proofSetup.workingCmyk", json!({})).unwrap();
+            assert_eq!((is_enabled(&app, WARNING), checked(&app, WARNING)), (true, Some(false)), "back from {entry}");
+        }
+        invoke(&mut app, &ctx, WARNING, json!({"on": true})).unwrap();
+        app.run("view.proofSetup", json!({"profile": "srgb"})).unwrap();
+        assert_eq!((is_enabled(&app, WARNING), checked(&app, WARNING)), (true, Some(true)), "sRGB from Custom…");
+        // The entry is the menu's to say: the Custom… dialog has no row for it.
+        let spec = photocraft_engine::commands::find("view.proofSetup").unwrap();
+        assert!(!craft::ui::patterns::form_dialogs::Param::parse_list(spec.params).iter().any(|row| row.key == "entry"));
+    }
+}

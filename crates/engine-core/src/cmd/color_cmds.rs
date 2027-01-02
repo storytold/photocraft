@@ -64,6 +64,17 @@ pub struct ProofSetup {
     /// What is simulated: the profile itself, one or more of its plates, an RGB display or a
     /// colour vision deficiency (see `proof_sim`).
     pub kind: crate::proof_sim::ProofKind,
+    /// The Proof Setup entry this came from, for those that store the same sRGB setup as Custom… can: `internetStandardRgb`
+    /// or `monitorRgb`.
+    pub entry: Option<String>,
+}
+
+impl ProofSetup {
+    /// Whether View › Gamut Warning works with this proof: not with the RGB entries of the Proof Setup menu, where the
+    /// reference application greys it (#30838). An RGB profile from Custom… keeps it.
+    pub fn has_gamut_warning(&self) -> bool {
+        self.entry.is_none() && self.kind != crate::proof_sim::ProofKind::LegacyMacintoshRgb
+    }
 }
 
 impl Default for ProofSetup {
@@ -78,6 +89,7 @@ impl Default for ProofSetup {
             bpc: true,
             simulate_paper: false,
             kind: crate::proof_sim::ProofKind::Profile,
+            entry: None,
         }
     }
 }
@@ -2209,6 +2221,11 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+fn gamut_warning_enabled(s: &Session) -> std::result::Result<(), String> {
+    let id = s.active().ok_or("no document open")?.doc.id;
+    if s.color().proof(id).setup.has_gamut_warning() { Ok(()) } else { Err("not available with an RGB proof from the Proof Setup menu".into()) }
+}
+
 /// Edit > Convert to Profile: a document open, and not in Bitmap mode, where the reference
 /// application greys it (#14263).
 fn convert_profile_enabled(s: &Session) -> std::result::Result<(), String> {
@@ -2606,6 +2623,11 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
     let profile = proof_profile(s, &name, &doc)?;
     let intent = intent_param(p)?;
+    let entry = match p.get("entry").and_then(Value::as_str) {
+        None => None,
+        Some(e @ ("internetStandardRgb" | "monitorRgb")) => Some(e.to_string()),
+        Some(e) => return Err(EngineError::BadParams { cmd: "view.proofSetup".into(), msg: format!("entry `{e}` (internetStandardRgb|monitorRgb)") }),
+    };
     let setup = ProofSetup {
         name,
         profile,
@@ -2613,9 +2635,11 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         bpc: bool_param(p, "bpc", true),
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
+        entry,
     };
     let pv = s.color_mut().proof_mut_replacing(id);
     pv.setup = setup.clone();
+    pv.gamut_warning &= setup.has_gamut_warning();
     // Choosing a proof condition shows it, as the fixed presets do.
     pv.enabled = true;
     Ok(
@@ -2973,7 +2997,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "view.proofSetup",
             "Proof Setup…",
             [],
-            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false}"##,
+            r##"{"profile":"working-cmyk|srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk" (or a path to an .icc file, including one imported with edit.importProfile)="working-cmyk","intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"simulatePaper":bool=false,"entry":json} (entry = "internetStandardRgb" or "monitorRgb": the Proof Setup menu entry an sRGB proof stands for; Gamut Warning is off and greyed with it)"##,
             has_doc,
             proof_setup,
             false
@@ -2984,7 +3008,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Gamut Warning",
             ["View"],
             r##"{"on":bool=toggle,"threshold":deltaE=4,"profile":"<proof profile override>"}"##,
-            has_doc,
+            gamut_warning_enabled,
             gamut_warning,
             false,
             "Cmd+Shift+Y"

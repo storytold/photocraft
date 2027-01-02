@@ -284,6 +284,8 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
         }
     };
     pv.setup.kind = kind;
+    pv.setup.entry = None;
+    pv.gamut_warning &= pv.setup.has_gamut_warning();
     pv.enabled = true;
     Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}))
 }
@@ -587,3 +589,7 @@ mod tests {
         assert!((r["gamma"].as_f64().unwrap() - 0.1).abs() < 1e-6);
     }
 }
+
+#[cfg(test)]
+#[path = "proof_gamut_warning_state_tests.rs"]
+mod gamut_warning_state_tests;
