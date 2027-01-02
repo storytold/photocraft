@@ -1545,6 +1545,10 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
         if id == crate::lens_cmds::RAW {
             return p.get(crate::lens_cmds::OPEN_DEVELOP).is_none();
         }
+        // Nor has Liquify; one confirmed without strokes changed nothing (#16610).
+        if id == crate::distort_cmds::LIQUIFY {
+            return p.get("strokes").and_then(Value::as_array).is_some_and(|strokes| !strokes.is_empty());
+        }
         params_for(id, &Value::Null).is_some() && id.starts_with("filter.")
     };
     let (id, mut params) = s.journal.iter().rev().find(|(id, p)| repeats(id, p)).cloned()?;
