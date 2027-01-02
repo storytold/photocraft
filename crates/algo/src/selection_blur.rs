@@ -850,8 +850,10 @@ mod tests {
                 let hard = |m: &[f32]| m.iter().all(|v| *v == 0.0 || *v == 1.0);
                 let levels = if hard(&m) { &[128.0][..] } else { &[40.0, 128.0, 210.0] };
                 for radius in [0.0, 0.4, 1.0, 5.0, 16.0, 50.0, 500.0] {
-                    // 500 runs on the smallest mask only: the direct box takes a second on the larger ones.
-                    if radius > 50.0 && w > 13 {
+                    // The direct box is slow at a large radius: 50 runs on two of the larger masks, one for each way
+                    // Smooth works, and 500 on the smallest ones only.
+                    let few = radius == 50.0 && w == 40 && matches!(kind, "binary" | "soft");
+                    if radius > 16.0 && w > 13 && !few {
                         continue;
                     }
                     let s = smooth(&m, w, h, radius);

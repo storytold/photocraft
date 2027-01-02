@@ -18,9 +18,15 @@ fn gray(tone: u8) -> [u8; 3] {
 
 /// A picture with an alpha of 0.6, after Diffuse Glow, in values from 0 to 255.
 fn glow(color: impl Fn(i32, i32) -> [u8; 3], settings: [f32; 3], background: [f32; 4], tile: i32) -> Vec<[f32; 4]> {
+    glow_on(SIDE, color, settings, background, tile)
+}
+
+/// The same on a picture `side` px wide and high.
+fn glow_on(side: i32, color: impl Fn(i32, i32) -> [u8; 3], settings: [f32; 3], background: [f32; 4], tile: i32) -> Vec<[f32; 4]> {
+    let bounds = Rect::new(0, 0, side, side);
     let mut s = Surface::new(photocraft_color::PixelFormat::RGBA8);
-    for y in 0..SIDE {
-        for x in 0..SIDE {
+    for y in 0..side {
+        for x in 0..side {
             let [r, g, b] = color(x, y).map(|v| f32::from(v) / 255.0);
             s.write_pixel(x, y, &[r, g, b, 0.6]);
         }
@@ -30,7 +36,7 @@ fn glow(color: impl Fn(i32, i32) -> [u8; 3], settings: [f32; 3], background: [f3
         e.set(key, value);
     }
     e.background = background;
-    let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, BOUNDS, BOUNDS, None, tile, Some(BOUNDS)).read_region(BOUNDS);
+    let out = apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, bounds, bounds, None, tile, Some(bounds)).read_region(bounds);
     let out: Vec<_> = out.as_chunks::<4>().0.iter().map(|p| p.map(|v| (v * 255.0).round())).collect();
     assert!(out.iter().all(|p| p[3] == 153.0), "the transparency stays");
     out
@@ -43,7 +49,8 @@ fn average(pixels: &[[f32; 4]], take: impl Fn(i32, i32) -> bool) -> [f32; 3] {
 }
 
 fn flat(color: [u8; 3], settings: [f32; 3], background: [f32; 4]) -> [f32; 3] {
-    average(&glow(|_, _| color, settings, background, 256), |_, _| true)
+    // One colour needs no large picture, only enough pixels for the grain to even out.
+    average(&glow_on(96, |_, _| color, settings, background, 256), |_, _| true)
 }
 
 fn near(got: f32, want: f32, by: f32, what: &str) {

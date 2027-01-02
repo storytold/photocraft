@@ -67,7 +67,9 @@ fn the_ends_and_the_centre_stay_in_every_shape_of_bounds() {
         let (cx, cy) = (bounds.x0 + bounds.width() as i32 / 2, bounds.y0 + bounds.height() as i32 / 2);
         for amount in [100.0, -100.0, 30.0] {
             for mode in [SpherizeMode::Normal, SpherizeMode::HorizontalOnly, SpherizeMode::VerticalOnly] {
-                let at = source((512, 512), bounds, amount, mode);
+                // Bounds at the corner end with the canvas; a selection has some of it on every side.
+                let around = bounds.x0.min(8);
+                let at = source((bounds.x1 + around, bounds.y1 + around), bounds, amount, mode);
                 for (x, y) in [(bounds.x0, cy), (bounds.x1 - 1, cy), (cx, bounds.y0), (cx, bounds.y1 - 1), (cx, cy), (bounds.x0, bounds.y0)] {
                     let (u, v) = at(x, y);
                     assert!(near(u, x as f32) && near(v, y as f32), "{bounds:?}, {mode:?}, amount {amount}, ({x}, {y}) reads ({u}, {v})");
