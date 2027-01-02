@@ -381,6 +381,108 @@ fn image_size_with_a_new_resolution_scales_type_with_the_pixels_only() {
     }
 }
 
+/// Generate warped type with a text-space warp box larger than PhotoCraft's layout box,
+/// including a path-type record. The original drawing and descriptors are created in test code.
+#[test]
+fn image_size_preserves_imported_warped_text_pixels_and_editable_geometry() {
+    use photocraft_doc::text::TextShape;
+    use photocraft_geom::Affine;
+    use photocraft_text::{psd, render, warp::Warp};
+
+    for (style, on_path) in [("arc", false), ("twist", false), ("arcLower", true)] {
+        let mut source = crate::session();
+        source.execute("file.new", json!({"width": 240, "height": 180, "background": "white", "resolution": 72})).unwrap();
+        source.execute("type.create", json!({"x": 45, "y": 90, "text": "Warped text", "size": 24})).unwrap();
+        source.execute("type.warpText", json!({"style": style, "bend": 55, "horizontalDistortion": 10})).unwrap();
+        if style == "arc" && !on_path {
+            // Live type created here should still redraw at its new size.
+            let mut native = crate::session();
+            native.add_document(doc(&source).clone(), None);
+            native.execute("image.imageSize", json!({"width": 120, "height": 90})).unwrap();
+            let resized = doc(&native);
+            let LayerContent::Text(t) = &resized.layers.last().unwrap().content else { panic!("native type") };
+            let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+            let (_, redraw) = engine.render(t, resized.resolution_dpi, resized.pixel_format());
+            assert_eq!(t.cache.as_ref(), Some(&redraw.surface));
+            assert_eq!(t.cache_from_file, Some(false));
+        }
+        source
+            .edit("Original warp fixture", |doc, active| {
+                let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
+                let LayerContent::Text(t) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("text layer") };
+                if on_path {
+                    t.shape = TextShape::Path {
+                        path: photocraft_doc::vector::Subpath::polyline(&[(0.0, 0.0), (170.0, 20.0)]),
+                        start: 5.0,
+                        end: None,
+                        flip: false,
+                        lower_half: false,
+                    };
+                }
+                let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+                let layout = engine.layout(t, dpi);
+                let [x0, y0, x1, y1] = layout.bounds().unwrap();
+                let box_in_text_space = [x0 - 8.0, y0 - 6.0, x1 + 16.0, y1 + 9.0];
+                let warp = Warp::new(t.warp.as_ref().unwrap(), box_in_text_space).unwrap();
+                // Draw our own source pixels from an explicit warp box. The path case also
+                // carries path metadata alongside the warp; both records must survive resizing.
+                let drawn = render::rasterize_warped(&layout, &t.transform, format, t.antialias, Some(&warp));
+                assert!(!drawn.surface.content_bounds().is_empty());
+                t.cache = Some(drawn.surface);
+                t.psd_raw = psd::build_tysh(t, dpi, Some(box_in_text_space)).map(std::sync::Arc::new);
+                Ok(())
+            })
+            .unwrap();
+        let bytes = photocraft_io::export(doc(&source), "warped.psd", &Default::default()).unwrap().bytes;
+        let imported = photocraft_io::import("warped.psd", &bytes).unwrap().document;
+        let LayerContent::Text(original) = &imported.layers.last().unwrap().content else { panic!("imported type") };
+        assert_eq!(original.cache_from_file, Some(true));
+        assert_eq!(matches!(original.shape, TextShape::Path { .. }), on_path, "{style}: the generated path type fixture");
+        let original_tysh = psd::parse_tysh(original.psd_raw.as_deref().unwrap()).unwrap();
+        assert!(original_tysh.warp.is_some());
+        let original_cache = original.cache.as_ref().unwrap();
+        let expected = resize_image_layer_in_canvas(original_cache, 0.5, 0.5, Resample::Bicubic, imported.bounds());
+        for resolution in [72, 144] {
+            let mut s = crate::session();
+            s.add_document(imported.clone(), None);
+            s.execute("image.imageSize", json!({"width": 120, "height": 90, "resolution": resolution, "resample": "bicubic"})).unwrap();
+            let resized = doc(&s);
+            let LayerContent::Text(t) = &resized.layers.last().unwrap().content else { panic!("editable type") };
+            assert_eq!(t.warp, original.warp, "{style}, {resolution} dpi");
+            assert_eq!(t.shape, original.shape, "the text-space shape stays in place");
+            assert_eq!(t.transform, Affine::scale(0.5).mul(&original.transform));
+            assert!(t.cache.as_ref() == Some(&expected), "{style}, {resolution} dpi: the existing warp's pixels follow the image");
+            assert_eq!(t.cache_from_file, Some(true));
+            let factor = original.size_pt * imported.resolution_dpi / resized.resolution_dpi;
+            assert!((t.size_pt - factor).abs() < 1e-4, "type-space glyph sizes stay in pixels");
+            let tysh = psd::parse_tysh(t.psd_raw.as_deref().unwrap()).unwrap();
+            assert_eq!(tysh.transform, Affine::scale(0.5).mul(&original_tysh.transform));
+            assert_eq!(tysh.warp, original_tysh.warp);
+            assert_eq!(tysh.bounds, original_tysh.bounds, "the original text-space warp box is retained");
+            let bytes = photocraft_io::export(resized, "resized.psd", &Default::default()).unwrap().bytes;
+            let reopened = photocraft_io::import("resized.psd", &bytes).unwrap().document;
+            let LayerContent::Text(saved) = &reopened.layers.last().unwrap().content else { panic!("saved editable type") };
+            let saved_tysh = psd::parse_tysh(saved.psd_raw.as_deref().unwrap()).unwrap();
+            assert_eq!(saved_tysh.transform, tysh.transform);
+            assert_eq!(saved_tysh.warp, original_tysh.warp);
+            assert_eq!(saved_tysh.bounds, original_tysh.bounds);
+            assert_eq!(saved.warp, original.warp);
+            assert_eq!(matches!(saved.shape, TextShape::Path { .. }), on_path);
+            s.undo();
+            assert_eq!(*doc(&s), imported);
+        }
+        if style == "arc" && !on_path {
+            // Arbitrary canvas rotation uses the layer-transform path. Its text cache must
+            // still move, even though its refresh is not the Image Size refresh.
+            let mut rotated = crate::session();
+            rotated.add_document(imported.clone(), None);
+            rotated.execute("image.rotation.arbitrary", json!({"angle": 30})).unwrap();
+            let LayerContent::Text(t) = &doc(&rotated).layers.last().unwrap().content else { panic!("rotated type") };
+            assert_ne!(t.cache.as_ref().unwrap().content_bounds(), original_cache.content_bounds());
+        }
+    }
+}
+
 /// A `percent` of null is the same as leaving it out, as it is for the other optional sizes; a
 /// supplied value that is not a finite positive number is still refused, and resizes nothing
 /// (#11575 review).
