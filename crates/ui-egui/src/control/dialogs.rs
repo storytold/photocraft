@@ -832,7 +832,9 @@ fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Reply {
     // Cancel on either workspace question answers No, which opens the dialog that asked it again.
     let declines_delete = is_prompt::<crate::workspace_ui::DeleteAsk>(app, id);
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id);
-    let cancelled = crate::dialogs::cancel(app, ctx, id);
+    // A refusal an earlier Escape left is not this reply's.
+    crate::variables_ui::take_control_refusal(app);
+    let cancelled = crate::dialogs::cancel(app, ctx, id).and_then(|()| crate::variables_ui::take_control_refusal(app).map_or(Ok(()), Err));
     let opened = if declines_delete {
         delete_workspace_dialog(app)
     } else if declines_replace {
