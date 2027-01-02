@@ -1492,6 +1492,15 @@ pub(crate) enum Child {
         /// The instance's own method when the editor opened; `None` when it had none.
         own_method: Option<StyleValue>,
     },
+    /// A Rename Gradient dialog for a preset of the Gradient Overlay popup (#25642).
+    RenameGradient {
+        /// The rename dialog's id.
+        id: DialogId,
+        /// The preset's group in the library.
+        group: String,
+        /// The preset's name when the dialog opened.
+        name: String,
+    },
 }
 
 /// The child of the Layer Style dialog `parent`.
@@ -1513,6 +1522,7 @@ fn discard_child(app: &mut PhotocraftApp, parent: DialogId) {
         }
         Some(Child::Editor { id, .. }) => drop(app.framework.dialogs.take_by_id::<ContourEditorDialog>(id)),
         Some(Child::Gradient { id, .. }) => drop(app.framework.dialogs.take_by_id::<gradient_field::GradientEditorDialog>(id)),
+        Some(Child::RenameGradient { id, .. }) => drop(app.framework.dialogs.take_by_id::<gradient_field::RenameGradientDialog>(id)),
         None => {}
     }
 }
