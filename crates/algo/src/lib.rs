@@ -1775,19 +1775,22 @@ fn gallery_working_samples(params: &FilterParams) -> usize {
 /// Bounds of pixels within `bounds` whose selection coverage is positive (`> 0.0`).
 /// Unlike `Surface::content_bounds`, this remains accurate when the selection's default pixel is
 /// selected (for example, a default-1 or inverted selection).
-fn selected_coverage_bounds(sel: &Surface, bounds: Rect) -> Option<Rect> {
+///
+/// Returns `Ok(None)` when no pixels in `bounds` are selected, and `Err(_)` if reading a stored
+/// tile fails (so callers do not widen the mask edge on failure).
+fn selected_coverage_bounds(sel: &Surface, bounds: Rect) -> Result<Option<Rect>, photocraft_raster::AllocationError> {
     if bounds.is_empty() {
-        return None;
+        return Ok(None);
     }
     let default_selected = sel.default_pixel().first().is_some_and(|&v| v > 0.0);
     if !default_selected {
         let sb = sel.content_bounds().intersect(&bounds);
-        return (!sb.is_empty()).then_some(sb);
+        return Ok((!sb.is_empty()).then_some(sb));
     }
     let diff = sel.content_bounds();
     let ch = sel.channels();
     if sel.tile_count() == 0 || diff.is_empty() || ch == 0 {
-        return Some(bounds);
+        return Ok(Some(bounds));
     }
     let stored: std::collections::HashSet<photocraft_geom::TileCoord> = sel.tiles().map(|(tc, _)| *tc).collect();
     let mut acc = Rect::EMPTY;
@@ -1804,7 +1807,7 @@ fn selected_coverage_bounds(sel: &Surface, bounds: Rect) -> Option<Rect> {
         acc = acc.union(&Rect::new(bounds.x0, bounds.y1.saturating_sub(1), bounds.x1, bounds.y1));
     }
     if acc.contains_rect(&bounds) {
-        return Some(bounds);
+        return Ok(Some(bounds));
     }
     for tc in bounds.tiles() {
         let r = tc.rect().intersect(&bounds);
@@ -1814,13 +1817,11 @@ fn selected_coverage_bounds(sel: &Surface, bounds: Rect) -> Option<Rect> {
         if !stored.contains(&tc) {
             acc = acc.union(&r);
             if acc.contains_rect(&bounds) {
-                return Some(bounds);
+                return Ok(Some(bounds));
             }
             continue;
         }
-        let Ok(data) = sel.try_read_region(r) else {
-            return Some(bounds);
-        };
+        let data = sel.try_read_region(r)?;
         let w = r.width() as usize;
         for (idx, px) in data.chunks_exact(ch).enumerate() {
             if px.first().is_some_and(|&v| v > 0.0) {
@@ -1831,18 +1832,21 @@ fn selected_coverage_bounds(sel: &Surface, bounds: Rect) -> Option<Rect> {
         }
         photocraft_raster::scratch::give(data);
         if acc.contains_rect(&bounds) {
-            return Some(bounds);
+            return Ok(Some(bounds));
         }
     }
-    (!acc.is_empty()).then_some(acc)
+    Ok((!acc.is_empty()).then_some(acc))
 }
 
 /// Edge used by Extrude to drop incomplete cells; only scans `selection` when masking is on.
-fn extrude_edge_bounds(params: &FilterParams, selection: Option<&Surface>, bounds: Rect) -> Rect {
+fn extrude_edge_bounds(params: &FilterParams, selection: Option<&Surface>, bounds: Rect) -> Result<Rect, photocraft_raster::AllocationError> {
     if matches!(params, FilterParams::Extrude { mask_incomplete: true, .. }) {
-        selection.and_then(|sel| selected_coverage_bounds(sel, bounds)).unwrap_or(bounds)
+        match selection {
+            Some(sel) => Ok(selected_coverage_bounds(sel, bounds)?.unwrap_or(bounds)),
+            None => Ok(bounds),
+        }
     } else {
-        bounds
+        Ok(bounds)
     }
 }
 
@@ -1912,7 +1916,9 @@ fn apply_tiled_with_impl(
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
-    let extrude_edge = extrude_edge_bounds(params, selection, bounds);
+    let Ok(extrude_edge) = extrude_edge_bounds(params, selection, bounds) else {
+        return None;
+    };
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Color Halftone's view of the layer, found once so every tile clamps to the same rectangle.
     let halftone_extent = pixelate::halftone_extent_for(params, surface, extent);
