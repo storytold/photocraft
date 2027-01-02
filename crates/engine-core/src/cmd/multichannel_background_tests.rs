@@ -172,6 +172,23 @@ fn pixel_edits_of_the_background_are_refused_and_the_inks_stay() {
         // Without the row these found no active layer; the empty row must not turn them into
         // edits that report success and change nothing.
         for id in ["image.adjustments.invert", "edit.clear"] {
+            if id == "image.adjustments.invert" && depth == 8 {
+                assert!(session.is_enabled(id));
+                session.execute(id, json!({})).unwrap();
+                assert_background(doc(&session));
+                let after = doc(&session);
+                for (old, new) in before.channels.iter().zip(&after.channels) {
+                    let pixels = |c: &AlphaChannel| c.surface.read_region(before.bounds());
+                    if old.spot.is_some() {
+                        assert_ne!(pixels(old), pixels(new), "ink {}", old.name);
+                    } else {
+                        assert_eq!(pixels(old), pixels(new), "alpha {}", old.name);
+                    }
+                }
+                session.undo();
+                assert_channels_equal(&before, doc(&session), 0.0);
+                continue;
+            }
             assert!(!session.is_enabled(id), "{depth}-bit {id} is greyed");
             let error = session.execute(id, json!({})).unwrap_err().to_string();
             assert!(error.contains("channel"), "{depth}-bit {id}: {error}");
