@@ -801,3 +801,58 @@ fn droplets_forward_override_open_to_batch() {
         assert_eq!(image.dimensions(), size, "overrideOpen {override_open}: {run}");
     }
 }
+
+#[test]
+fn script_steps_inside_an_action_playback_draw_on_the_playbacks_budget() {
+    // A script run while an action plays does not start its own count: its steps are playback
+    // steps, so sibling script calls of one action cannot each run a fresh full budget.
+    let mut s = crate::session();
+    s.recording.playing = 1;
+    s.recording.playback_steps = crate::actions_cmds::MAX_PLAYBACK_STEPS;
+    let steps = vec![("edit.undo".to_string(), json!({}))];
+    let results = run_steps(&mut s, &steps);
+    assert_eq!(results.len(), 1);
+    assert!(results[0]["error"].as_str().is_some_and(|e| e.contains("action playback")), "{results:?}");
+    assert_eq!(s.recording.script_steps, 0, "the script's own counter is not what the budget reads");
+}
+
+#[test]
+fn a_nested_script_draws_on_the_enclosing_script_and_playback() {
+    let mut s = crate::session();
+    s.recording.script_depth = 2;
+    s.recording.playing = 1;
+    s.recording.script_steps = MAX_SCRIPT_STEPS;
+    assert!(charge_step(&mut s, false).unwrap_err().contains("script ran"));
+    assert_eq!(s.recording.playback_steps, 1);
+}
+
+#[test]
+fn droplet_steps_draw_on_a_top_level_script_even_during_playback() {
+    let mut s = crate::session();
+    s.recording.script_depth = 1;
+    s.recording.budget_shared = true;
+    s.recording.script_steps = MAX_SCRIPT_STEPS;
+    assert!(charge_step(&mut s, true).unwrap_err().contains("script ran"));
+    assert_eq!(s.recording.playback_steps, 1);
+}
+
+#[test]
+fn a_script_playing_actions_that_call_scripts_stops_at_the_script_budget() {
+    // Each play of the action starts a fresh playback count, but the script it calls runs inside
+    // the outer script, so its steps also count against the outer script's total.
+    let dir = tmp("play-loop");
+    let inner = format!("{dir}/inner.txt");
+    std::fs::write(&inner, "view.proofColors {}\n".repeat(25_000)).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let call = Action::new("Call", vec![ActionStep::new("file.scripts.browse", json!({"path": inner}))]);
+    s.actions_mut().list = list_of(vec![call]);
+    // Far more plays than the budget allows: 12 plays of 25,000 steps is 300,000 steps.
+    let plays = 12;
+    let outer: Vec<Value> = (0..plays).map(|_| json!(["actions.play", {"action": "Call"}])).collect();
+    let r = s.execute("file.scripts.browse", json!({"steps": outer})).unwrap();
+    assert_eq!(r["ok"], false, "the outer script's budget stops the run");
+    assert!(r.to_string().contains("scripts calling scripts"), "the stop names the script budget");
+    assert!(r["results"].as_array().unwrap().len() < plays, "the run stopped before every play");
+    assert_eq!(s.recording.script_depth, 0, "the depth is released");
+}

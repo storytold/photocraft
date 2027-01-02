@@ -2165,9 +2165,32 @@ pub(super) fn charge_script_step(s: &mut Session) -> Result<()> {
 fn mark_script_limit(s: &Session, result: &mut Value) {
     let max = crate::automate_cmds::MAX_SCRIPT_STEPS;
     let failed = result.get("errors").and_then(Value::as_array).is_some_and(|errors| !errors.is_empty());
-    if s.recording.script_depth > 0 && s.recording.script_steps >= max && failed {
+    if s.recording.script_depth > 0
+        && failed
+        && (s.recording.playing > 0 || s.recording.budget_shared)
+        && s.recording.playback_steps >= crate::actions_cmds::MAX_PLAYBACK_STEPS
+    {
+        result["scriptLimitError"] = json!(format!("action playback exceeded the {}-step limit", crate::actions_cmds::MAX_PLAYBACK_STEPS));
+    } else if s.recording.script_depth > 0 && s.recording.script_steps >= max && failed {
         result["scriptLimitError"] = json!(format!("the script ran more than {max} steps in all (scripts calling scripts)"));
     }
+}
+
+#[test]
+fn direct_batch_reports_playback_exhaustion_to_a_calling_script() {
+    let mut s = crate::session();
+    s.recording.playing = 1;
+    s.recording.script_depth = 1;
+    let mut r = json!({"errors":[{"error":"ordinary file error"}]});
+    mark_script_limit(&s, &mut r);
+    assert!(crate::actions_cmds::batch_stop(&r).is_none());
+    // One step short of the limit still has room; a step refused at the limit leaves the count on it.
+    s.recording.playback_steps = crate::actions_cmds::MAX_PLAYBACK_STEPS - 1;
+    mark_script_limit(&s, &mut r);
+    assert!(crate::actions_cmds::batch_stop(&r).is_none());
+    s.recording.playback_steps = crate::actions_cmds::MAX_PLAYBACK_STEPS;
+    mark_script_limit(&s, &mut r);
+    assert!(crate::actions_cmds::batch_stop(&r).is_some_and(|e| e.contains("action playback")));
 }
 
 /// Check source structure once at the common pre-write seam, after Open authorization and ownership.
