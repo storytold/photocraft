@@ -213,6 +213,48 @@ fn a_press_after_the_release_in_the_same_pass_does_not_decide() {
     assert_eq!(labels(&h), ROWS, "the click began and ended on the bar");
 }
 
+/// A pen's barrel press reaches the strip only as the runtime's mapped secondary button (egui holds a primary contact).
+/// A pass holding the release of a drag that began on the canvas and then a press on the bar is no click on the bar;
+/// a click that begins and ends on the bar in one pass still is one.
+#[test]
+fn a_barrel_release_and_press_on_the_bar_in_one_pass_open_no_menu_for_a_canvas_drag() {
+    let touch = |phase, pos| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(9), phase, pos, force: None };
+    let primary = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let barrel = |h: &mut H| {
+        let held = std::rc::Rc::new(std::cell::Cell::new(true));
+        let mut was_held = false;
+        h.state_mut().services.pen_barrel = Some(Box::new(move || {
+            let now = held.get();
+            let pressed = now && !was_held;
+            was_held = now;
+            crate::pen_barrel::BarrelInput { held: now, pressed, clicked: false, tipless: false }
+        }));
+    };
+    let step = |h: &mut H, events: Vec<Event>| {
+        h.input_mut().events.extend(events);
+        h.step();
+    };
+
+    let mut h = harness();
+    barrel(&mut h);
+    let canvas = h.state().last_canvas_rect.center();
+    let at = empty_bar(&h);
+    step(&mut h, vec![Event::PointerMoved(canvas)]);
+    step(&mut h, vec![touch(egui::TouchPhase::Start, canvas), primary(canvas, true)]);
+    step(&mut h, vec![]);
+    step(&mut h, vec![Event::PointerMoved(at), touch(egui::TouchPhase::End, at), primary(at, false), touch(egui::TouchPhase::Start, at), primary(at, true)]);
+    h.run_steps(3);
+    assert!(!labels(&h).iter().any(|label| label == "Close Others"), "the drag began on the canvas: {:?}", labels(&h));
+
+    let mut h = harness();
+    barrel(&mut h);
+    let at = empty_bar(&h);
+    step(&mut h, vec![Event::PointerMoved(at)]);
+    step(&mut h, vec![touch(egui::TouchPhase::Start, at), primary(at, true), touch(egui::TouchPhase::End, at), primary(at, false)]);
+    h.run_steps(3);
+    assert_eq!(labels(&h), ROWS, "the click began and ended on the bar");
+}
+
 /// The bar's own menu lies over part of the bar: a press on it is not one on the bar. A press beside it is.
 #[test]
 fn a_press_on_the_open_menu_does_not_count_as_one_on_the_bar() {

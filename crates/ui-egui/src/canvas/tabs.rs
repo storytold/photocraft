@@ -99,15 +99,22 @@ fn follow_secondary(ctx: &egui::Context, bar: &Response, over_tab: bool, release
         let mut events: Vec<_> = secondary.collect();
         if events.is_empty() {
             let frame = craft::ui::runtime::pointer::frame(ctx);
-            if frame.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Secondary)
-                && let Some(pos) = frame.pos.or(frame.pick_pos)
-            {
-                events.push((pos, true));
-            }
-            if frame.release == Some(craft::behavior::PointerButton::Secondary)
-                && let Some(pos) = frame.pos.or(frame.pick_pos)
-            {
-                events.push((pos, false));
+            let press = frame.press.is_some_and(|press| press.button == craft::behavior::PointerButton::Secondary);
+            let release = frame.release == Some(craft::behavior::PointerButton::Secondary);
+            let at = frame.pos.or(frame.pick_pos);
+            // The frame does not order its press and release. With the button still down at the end of the pass, the
+            // press is the later edge (the release ended a click of an earlier pass); with it up, the release is.
+            let release_first = press && release && frame.buttons.contains(craft::behavior::Buttons::SECONDARY);
+            if let Some(pos) = at {
+                if release_first {
+                    events.push((pos, false));
+                }
+                if press {
+                    events.push((pos, true));
+                }
+                if release && !release_first {
+                    events.push((pos, false));
+                }
             }
         }
         events
