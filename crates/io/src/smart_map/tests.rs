@@ -1694,6 +1694,7 @@ fn filter_gallery_without_psd_equivalent_is_reported() {
     for p in [
         json!({"effects": [{"filter": "cutout"}]}),
         json!({"effects": [{"filter": "chrome", "params": {"sparkle": 1}}]}),
+        json!({"effects": [{"filter": "chrome", "params": {"seed": 1}}]}),
         json!({"effects": [{"params": {}}]}),
         json!({"effects": []}),
         json!({}),

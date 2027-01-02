@@ -699,8 +699,10 @@ fn default_color(id: &str) -> Option<Descriptor> {
 pub(super) fn gallery_to(id: &str, p: &Value) -> Option<Descriptor> {
     let (code, _, keys) = GALLERY.iter().find(|(_, cmd, _)| *cmd == id)?;
     let allowed: Vec<&str> = keys.iter().map(G::param).chain(["target", RECORDED_EVENT]).collect();
-    // Seed 0 draws a new pattern on every run, as the step without a seed does (#28574).
-    let holds = |(k, v): (&String, &Value)| v.is_null() || allowed.contains(&k.as_str()) || k == "seed" && v.as_f64() == Some(0.0);
+    // Seed 0 of a random filter draws a new pattern on every run, as the step without a seed does (#28574).
+    let holds = |(k, v): (&String, &Value)| {
+        v.is_null() || allowed.contains(&k.as_str()) || k == "seed" && v.as_f64() == Some(0.0) && crate::gallery_cmds::draws_new_pattern(id)
+    };
     if !pixel_target(p) || !p.as_object().is_none_or(|m| m.iter().all(holds)) {
         return None;
     }
@@ -753,6 +755,17 @@ mod tests {
             let back = gallery_to(id, &first).unwrap_or_else(|| panic!("{id} {first} does not export"));
             assert_eq!(params(gallery_from(&back)), (id.to_string(), first.clone()), "{id}");
         }
+    }
+
+    /// Seed 0 means a new pattern only to the random filters; a step of another one doesn't export without its seed.
+    #[test]
+    fn a_seed_of_0_is_left_out_for_the_random_effects_only() {
+        for (_, id, _) in GALLERY {
+            let random = crate::gallery_cmds::draws_new_pattern(id);
+            assert_eq!(gallery_to(id, &json!({"seed": 0})).is_some(), random, "{id}");
+            assert!(gallery_to(id, &json!({"seed": 5})).is_none(), "{id}");
+        }
+        assert!(GALLERY.iter().any(|(_, id, _)| crate::gallery_cmds::draws_new_pattern(id)));
     }
 
     /// Each effect's integer limits and defaults, enumeration default and Boolean default are

@@ -775,6 +775,44 @@ fn an_effect_keeps_its_pattern_while_other_layers_move() {
     assert_eq!(of(&app), before);
 }
 
+/// The window opens on the last stack used: its effects draw their own patterns, as those of a new stack do.
+#[test]
+fn each_effect_of_a_reopened_stack_has_its_own_pattern() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run(KEY, json!({"effects": [{"filter": "spatter", "params": {}}, {"filter": "spatter", "params": {"sprayRadius": 9}}]})).unwrap();
+    crate::distort_ui::menu(&mut app, &ctx, KEY, &json!({})).unwrap().unwrap();
+    let seeds = seeds_of(&app);
+    assert!(seeds.len() == 2 && seeds[0].is_some() && seeds[1].is_some() && seeds[0] != seeds[1], "{seeds:?}");
+    let params = source_of(&app).command_params(&effects_of(&app));
+    assert_eq!(params["effects"][1]["params"]["sprayRadius"].as_f64(), Some(9.0), "the stack is the last one");
+}
+
+/// New effect layer copies the selected effect, but not the pattern that the smart filter stored for it.
+#[test]
+fn a_copy_of_a_stored_effect_draws_its_own_pattern() {
+    for stored in [json!({}), json!({"seed": 7})] {
+        let mut app = app();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        app.run(KEY, json!({"effects": [{"filter": "cutout"}]})).unwrap();
+        let effects = json!([{"filter": "spatter", "params": stored}, {"filter": "spatter", "params": stored}]);
+        app.run("layer.smartFilter.setParams", json!({"layer": layer.0, "index": 0, "params": {"effects": effects}})).unwrap();
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        let kept = Some(stored["seed"].as_u64().unwrap_or(0));
+        assert_eq!(seeds_of(&app), [kept, kept], "stored effects keep their pattern");
+        ui(&mut app, json!({"select": 0})).unwrap();
+        ui(&mut app, json!({"add": true})).unwrap();
+        let seeds = seeds_of(&app);
+        assert_eq!((seeds[0], seeds[2]), (kept, kept));
+        let copy = seeds[1];
+        assert!(copy.is_some() && copy != kept, "{seeds:?}");
+        ui(&mut app, json!({"select": 0})).unwrap();
+        ui(&mut app, json!({"delete": true})).unwrap();
+        assert_eq!(seeds_of(&app), [copy, kept], "the copy's pattern stays without the original");
+    }
+}
+
 #[test]
 fn only_an_effect_changed_in_a_smart_filter_draws_a_new_pattern() {
     let mut app = app();

@@ -17,7 +17,7 @@ use std::time::Duration;
 use craft::behavior::PixelSize;
 use craft::imaging::ui::filter_gallery::{
     EffectLayer, FilterCatalog, FilterCategory, FilterGalleryEvent, FilterGalleryOpen, FilterGallerySession, FilterGallerySource, FilterGalleryWorkspace,
-    GalleryFilter as CatalogFilter, GalleryThumb,
+    GalleryFilter as CatalogFilter, GalleryThumb, SessionField,
 };
 use craft::imaging::ui::wide_angle::PreviewDone;
 use craft::ui::canvas::{PixelRect, RasterSource};
@@ -155,6 +155,8 @@ pub(crate) struct PcGallerySource {
     drawn_seed: u32,
     /// The setting that holds an effect's drawn seed: a smart filter keeps it, a run on a layer uses it once.
     seed_key: &'static str,
+    /// The effects the window opened with that have a seed: the edited smart filter's.
+    stored: Vec<EffectLayer>,
     /// Fixed artwork used by every filter in the browser.
     thumb_src: Surface,
     /// Keeps the shared thumbnail cache from reusing pictures from an earlier Gallery.
@@ -164,7 +166,15 @@ pub(crate) struct PcGallerySource {
 }
 
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], seed_key: &'static str, thumb_revision: Revision) -> Self {
+    fn new(
+        src: Surface,
+        canvas: Rect,
+        target: Value,
+        colours: [[f32; 4]; 2],
+        seed_key: &'static str,
+        effects: &[EffectLayer],
+        thumb_revision: Revision,
+    ) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
@@ -174,6 +184,7 @@ impl PcGallerySource {
             background: colours[1],
             drawn_seed: photocraft_engine::filters_ext::fresh_seed(),
             seed_key,
+            stored: effects.iter().filter(|effect| effect.fields.contains("seed")).cloned().collect(),
             thumb_src: thumbnail_sample(),
             thumb_revision,
             catalog: PcCatalog,
@@ -181,11 +192,18 @@ impl PcGallerySource {
         }
     }
 
-    /// `effect` with a drawn seed, if its filter draws a new pattern and it has no seed. The seed belongs to the layer, so
-    /// it stays when other layers move.
+    /// Whether `effect` has a seed of its own, and not one that New effect layer copied from a stored effect.
+    fn has_own_seed(&self, effect: &EffectLayer) -> bool {
+        let seed = |effect: &EffectLayer| effect.fields.get("seed").cloned();
+        let copied = || self.stored.iter().any(|stored| seed(stored) == seed(effect)) && !self.stored.iter().any(|stored| stored.id == effect.id);
+        effect.fields.contains("seed") && !copied()
+    }
+
+    /// `effect` with a drawn seed, if its filter draws a new pattern and it has no seed of its own. The seed belongs to the
+    /// layer, so it stays when other layers move.
     fn with_seed(&self, effect: &EffectLayer) -> EffectLayer {
         let mut effect = effect.clone();
-        if GalleryFilter::from_key(&effect.filter).is_some_and(GalleryFilter::draws_new_pattern) && !effect.fields.contains("seed") {
+        if GalleryFilter::from_key(&effect.filter).is_some_and(GalleryFilter::draws_new_pattern) && !self.has_own_seed(&effect) {
             let mut hasher = DefaultHasher::new();
             (self.drawn_seed, effect.id).hash(&mut hasher);
             effect.fields.set(self.seed_key, i64::from((hasher.finish() as u32).max(1)));
@@ -579,6 +597,16 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
     open_on(app, layer, src, json!("pixels"), effects, [fg, bg], Some(index))
 }
 
+/// A session on `effects`, which takes them in with an id each, or on a new effect when there are none.
+fn session_on(effects: &[EffectLayer]) -> FilterGallerySession {
+    let mut session = FilterGallerySession::new(GalleryFilter::ColoredPencil.key(), &PcCatalog);
+    let stack = serde_json::to_value(effects).unwrap_or_default();
+    if let Ok(Some(SessionField::Change(change))) = session.field_change(&PcCatalog, 0, "effects", &stack) {
+        session.apply(change, &PcCatalog, &mut 0);
+    }
+    session
+}
+
 fn open_on(
     app: &mut PhotocraftApp,
     layer: LayerId,
@@ -592,14 +620,11 @@ fn open_on(
     let canvas = st.doc.bounds();
     let document = st.doc.id;
     let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
-    let mut session = FilterGallerySession::new(GalleryFilter::ColoredPencil.key(), &PcCatalog);
-    if !effects.is_empty() {
-        session.effects = effects;
-    }
+    let session = session_on(&effects);
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());
     let seed_key = if smart_filter.is_some() { "seed" } else { DRAWN_SEED };
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, seed_key, thumb_revision));
+    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, seed_key, &session.effects, thumb_revision));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();
