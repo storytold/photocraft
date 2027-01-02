@@ -71,7 +71,7 @@ pub(crate) fn tools_for_letter(app: &PhotocraftApp, letter: char) -> Vec<Tool> {
 
 /// The letter that is `tool`'s main key, if it is one. For a tool with no main key it is its first further letter, so
 /// that one stays on the tool's own command, whose key the tooltip shows.
-fn main_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+pub(crate) fn main_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
     match shortcut(app, tool) {
         Some(key) => single_letter(&key),
         None => held_letters(app, tool).first().copied(),
@@ -125,10 +125,12 @@ pub(crate) fn pick_letter_defs() -> impl Iterator<Item = CommandDef> {
     })
 }
 
-/// Whether `key` is a further key of `tool` that is no letter, on a tool whose main letter picks within a group. It
-/// selects just `tool`, so it is bound on [`select_only_id`]: the tool's own command stands for the letter.
+/// Whether `key` is a further key of `tool` that is no letter, on a tool whose main letter picks within a group or is
+/// one an open Perspective Warp keeps ([`crate::perspective_ui::is_warp_letter`]). It selects just `tool`, so it is
+/// bound on [`select_only_id`]: the tool's own command stands for the letter, and a fired command does not say which
+/// of its keys was pressed, so the warp could not tell the kept letter from this key.
 pub(crate) fn is_own_further_key(app: &PhotocraftApp, tool: Tool, key: &str) -> bool {
-    single_letter(key).is_none() && fired_letter(app, tool).is_some()
+    single_letter(key).is_none() && (fired_letter(app, tool).is_some() || main_letter(app, tool).is_some_and(crate::perspective_ui::is_warp_letter))
 }
 
 /// The id of the command that selects just `tool`, whatever group its letter has.

@@ -1500,20 +1500,40 @@ fn tiff_pages(bytes: &[u8]) -> (Vec<usize>, bool) {
     (pages, info.complete)
 }
 
+/// The most layers one Video Frames to Layers import makes (#26747): the reference application
+/// warns above this many frames and imports no more.
+const FRAMES_TO_LAYERS_LIMIT: usize = 500;
+
 /// Import › Video Frames to Layers: load frames from a file or sequence into a new document, one layer per frame, as
 /// the reference application does (#26742). The document takes File › New's next untitled name, the footage's size,
 /// RGB 8 bits and 72 ppi, with no Background; the frames are Layer 1 (the first, at the bottom) to Layer N, and
 /// Layer 1 is active. An open document is left alone, and none needs to be open. Footage that can't be read, holds
 /// no frames or gives a canvas past the render limit opens nothing.
+///
+/// Footage with more than [`FRAMES_TO_LAYERS_LIMIT`] frames imports its first [`FRAMES_TO_LAYERS_LIMIT`]; the result
+/// then carries `limited` and a `note` that says so, next to `frames`, the number the footage has. With
+/// `askOverLimit` such footage opens nothing and the result is `overLimit` with no layers, so a caller can ask before
+/// it runs the capped import (#26747).
 fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.import.videoFramesToLayers";
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "need `path`".into() })?.to_string();
+    let ask = match p.get("askOverLimit") {
+        None => false,
+        Some(Value::Bool(ask)) => *ask,
+        Some(_) => return Err(EngineError::BadParams { cmd: CMD.into(), msg: "`askOverLimit` must be true or false".into() }),
+    };
     let fmt = Document::pixel_format_for(ColorMode::Rgb, photocraft_color::SampleType::U8);
-    let Footage { frames, warnings, size, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { mut frames, warnings, size, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // A file can decode without an error and still hold no frame (a GIF with no image in it).
     if frames.is_empty() {
         return Err(EngineError::Other(format!("`{path}` holds no frames")));
     }
+    let found = frames.len();
+    let limit = FRAMES_TO_LAYERS_LIMIT;
+    if found > limit && ask {
+        return Ok(json!({"layers": 0, "frames": found, "limit": limit, "overLimit": true, "warnings": warnings}));
+    }
+    frames.truncate(limit);
     let name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
     let mut doc = Document::new(name, photocraft_doc::Size::new(size.width.max(1), size.height.max(1)), ColorMode::Rgb, photocraft_color::SampleType::U8);
     let n = frames.len();
@@ -1539,7 +1559,13 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
             snapshot.name = "Open".into();
         }
     }
-    Ok(json!({"document": document, "layers": n, "warnings": warnings}))
+    let mut out = json!({"document": document, "layers": n, "frames": found, "warnings": warnings});
+    if found > limit {
+        out["limited"] = Value::Bool(true);
+        out["limit"] = Value::from(limit);
+        out["note"] = Value::from(format!("the footage has {found} frames; only the first {limit} were imported as layers"));
+    }
+    Ok(out)
 }
 
 /// The document's name without its extension, as a file name: a native document keeps whatever
@@ -1836,7 +1862,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, reload_frame_enabled, |s, p| reload_frame(s, p)),
         CommandSpec {
-            params: r#"{"path":str (media file or image sequence folder)} → {document,layers,warnings} (opens a new document)"#,
+            params: r#"{"path":str (media file or image sequence folder),"askOverLimit":bool=false (footage over 500 frames: change nothing and return overLimit, so the caller can ask first)} → {document, layers, frames, warnings, limited?, limit?, note?}|{layers:0, frames, limit, overLimit:true, warnings}. Opens a new document. At most the first 500 frames become layers; limited and note say when frames were left out."#,
             ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], |_| Ok(()), |s, p| frames_to_layers(s, p))
         },
         CommandSpec {
@@ -1900,3 +1926,7 @@ mod render_video_flat_psd_tests;
 #[cfg(test)]
 #[path = "video_cmds/interpret_alpha_tests.rs"]
 mod interpret_alpha_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/frames_to_layers_limit_tests.rs"]
+mod frames_to_layers_limit_tests;

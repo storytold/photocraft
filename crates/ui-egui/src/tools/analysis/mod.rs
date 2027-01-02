@@ -33,6 +33,8 @@ mod menu_enabled_no_doc_tests;
 mod tests;
 
 #[cfg(test)]
+mod log_auto_display_tests;
+#[cfg(test)]
 mod log_histogram_column_tests;
 #[cfg(test)]
 mod log_select_new_row_tests;
@@ -175,6 +177,8 @@ pub struct AnalysisUi {
     pub note_loaded: Option<(String, [f32; 3])>,
     /// Ruler options bar: show values in the measurement scale's units.
     pub use_measurement_scale: bool,
+    /// Measurement Log › Auto Display Panel: Record Measurements opens the panel (#30798).
+    pub log_auto_display: bool,
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
     #[serde(skip)]
     pub(crate) hide_color_samplers: bool,
@@ -242,6 +246,7 @@ impl Default for AnalysisUi {
             note_shown: None,
             note_loaded: None,
             use_measurement_scale: false,
+            log_auto_display: true,
             hide_color_samplers: false,
             deleted_notes: Vec::new(),
             restored_note: None,
@@ -253,10 +258,16 @@ impl Default for AnalysisUi {
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
 pub(crate) use crate::menu_catalog::{DEFAULT_SCALE, SET_SCALE};
 const RECORD: &str = "image.analysis.recordMeasurements";
+/// Measurement Log › Auto Display Panel (#30798): `{"on": bool}` sets it, no params switch it.
+pub(crate) const AUTO_DISPLAY: &str = "measurementLog.autoDisplayPanel";
+/// The refusal of `measurementLog.autoDisplayPanel` for params it does not take, in the UI language.
+fn auto_display_params() -> String {
+    tl!("measurementLog.autoDisplayPanel takes {\"on\": true or false}, or nothing to switch it").to_string()
+}
 
 /// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
-    id == DEFAULT_SCALE || PANELS.contains(&id)
+    id == DEFAULT_SCALE || id == AUTO_DISPLAY || PANELS.contains(&id)
 }
 
 /// Menu state for the Analysis front ends that act differently from their headless commands.
@@ -290,6 +301,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
         "window.panel.measurementLog" => Some(crate::panel_docking::window_menu_checked(app, MEASUREMENT_LOG)),
         "window.panel.notes" => Some(crate::panel_docking::window_menu_checked(app, NOTES)),
+        AUTO_DISPLAY => Some(app.ui.analysis.log_auto_display),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
         // The data point set is always Custom until named presets are supported.
@@ -306,6 +318,18 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
+/// [`AUTO_DISPLAY`]: switches the setting, or sets it to `on`. Any other params are refused and change nothing.
+fn set_auto_display(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    let on = match params {
+        Value::Null => !app.ui.analysis.log_auto_display,
+        Value::Object(p) if p.is_empty() => !app.ui.analysis.log_auto_display,
+        Value::Object(p) if p.len() == 1 => p.get("on").and_then(Value::as_bool).ok_or_else(auto_display_params)?,
+        _ => return Err(auto_display_params()),
+    };
+    app.ui.analysis.log_auto_display = on;
+    Ok(json!({"on": on}))
+}
+
 fn no_params(p: &Value) -> bool {
     p.as_object().is_none_or(|o| o.is_empty())
 }
@@ -317,6 +341,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         let panel = if id.ends_with("measurementLog") { MEASUREMENT_LOG } else { NOTES };
         let show = params.get("show").and_then(Value::as_bool);
         return Some(crate::panel_docking::show_panel(app, panel, show).map(|visible| json!({"visible": visible})));
+    }
+    if id == AUTO_DISPLAY {
+        return Some(set_auto_display(app, params));
     }
     if !no_params(params) {
         return None;
@@ -364,7 +391,9 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             let r = app.run(id, json!({"source": source}));
             match &r {
                 Ok(_) => {
-                    let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                    if app.ui.analysis.log_auto_display {
+                        let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                    }
                     // The rows this recording added become the selection, so Export and Delete act on them.
                     let added: Vec<u64> = app.session.analysis.log.iter().map(|row| row.id).filter(|id| !before.contains(id)).collect();
                     if !added.is_empty() {
@@ -499,15 +528,52 @@ pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
     true
 }
 
-/// Export the Measurement Log (or the given rows) as CSV through the save picker.
+/// Export the Measurement Log (or the given rows) as tab-delimited text through the save picker, with the histogram files in
+/// a folder `<export name> Data` beside it (#30804).
 pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Result<Value, String> {
-    let p = rows.map_or(json!({}), |r| json!({"rows": r}));
-    let csv = app.run("measurementLog.export", p)?;
-    let text = csv["csv"].as_str().unwrap_or_default().to_string();
-    app.pick_save("Measurements.csv", move |app, path| {
+    let decimal = if crate::i18n::decimal_separator() == Some(',') { "," } else { "." };
+    let mut p = json!({"format": "text", "decimal": decimal});
+    if let Some(rows) = rows {
+        p["rows"] = json!(rows);
+    }
+    let log = app.run("measurementLog.export", p)?;
+    let mut request =
+        craft::host::PickRequest::save("measurementLog").file_name(tl!("Untitled.txt")).filter(tl!("TXT (Tab delimited)"), &["txt"]).suggested_extension("txt");
+    // Starts where the active document was last saved, else beside it, as the other saves do.
+    let document = app.session.active().map(|document| document.doc.id);
+    let folder = app.session.active().and_then(|document| {
+        let saved = app.save_dirs.get(&document.doc.id).cloned();
+        saved.or_else(|| std::path::Path::new(document.path.as_deref()?).parent().map(std::path::Path::to_path_buf))
+    });
+    if let Some(folder) = folder.filter(|folder| !folder.as_os_str().is_empty()) {
+        request = request.directory(folder);
+    }
+    app.ask_file(request, move |app, picked| {
+        let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or("no file chosen")?;
+        let chosen = std::path::Path::new(&path).parent().filter(|folder| !folder.as_os_str().is_empty());
+        if let (Some(document), Some(folder)) = (document, chosen) {
+            app.save_dirs.insert(document, folder.to_path_buf());
+        }
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, text.as_bytes())?;
-        Ok(json!({"path": path, "rows": csv["rows"]}))
+        let text = log["text"].as_str().unwrap_or_default();
+        write(&path, &analysis_cmds::log_text_file(text))?;
+        let mut data = std::path::PathBuf::from(&path).with_extension("").into_os_string();
+        data.push(" Data");
+        let data = std::path::PathBuf::from(data);
+        let histograms = log["histograms"].as_array().map(Vec::as_slice).unwrap_or_default();
+        // A browser downloads each file by its name alone.
+        #[cfg(not(target_arch = "wasm32"))]
+        let folder = if histograms.is_empty() { Ok(()) } else { std::fs::create_dir_all(&data).map_err(|e| e.to_string()) };
+        #[cfg(target_arch = "wasm32")]
+        let folder = Ok(());
+        // The dialog asked about the text file alone: a link in the place of one of these is replaced, not written through.
+        let write = app.services.write_entry.as_mut().or(app.services.write.as_mut()).ok_or("no writer configured")?;
+        let files = histograms.iter().map(|file| (file["name"].as_str().unwrap_or_default(), file["csv"].as_str().unwrap_or_default()));
+        folder.and_then(|()| files.into_iter().try_for_each(|(name, csv)| write(&data.join(name).to_string_lossy(), csv.as_bytes()))).map_err(|error| {
+            let template = tl!("The measurements were exported, but not all of their histogram files: {error}");
+            crate::i18n::fmt(template, &[("error", &error)])
+        })?;
+        Ok(json!({"path": path, "rows": log["rows"], "histograms": histograms.len()}))
     })
 }
 
@@ -676,6 +742,9 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
     }
 }
 
+#[cfg(test)]
+#[path = "log_export_text_format_tests.rs"]
+mod log_export_text_format_tests;
 #[cfg(test)]
 #[path = "../notes_panel_empty_note_tests.rs"]
 mod notes_panel_empty_note_tests;

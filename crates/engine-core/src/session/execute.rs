@@ -50,6 +50,11 @@ impl Session {
         if id == "slice.combine" {
             crate::slice_cmds::precheck_combine(params)?;
         }
+        // Refuse a missing saved path before a floating selection drops (#30270).
+        if id == "filter.render.flame" && self.active().is_some() {
+            crate::render_cmds::flame_path(self, params)?;
+        }
+        crate::slice_cmds::precheck_position(self, id, params)?;
         if id == "history.deleteSnapshot" {
             crate::history_cmds::selected_param(params)?;
         }

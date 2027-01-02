@@ -117,6 +117,12 @@ pub struct DocM {
     /// Top-level layers taken out of artboards, whose effects keep their artboard frame.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from_artboard: Vec<u64>,
+    /// Artboard Auto-size Canvas option (#30865); on in older files.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub artboard_auto_size_canvas: bool,
+    /// Artboard Shrinkwrap Canvas on Save option (#30865); on in older files.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub artboard_shrinkwrap_on_save: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -468,6 +474,10 @@ fn full_density() -> f32 {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn yes() -> bool {

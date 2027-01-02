@@ -2108,6 +2108,9 @@ mod apply_image_channel_list_tests;
 #[cfg(test)]
 #[path = "../../load_selection_quick_mask_tests.rs"]
 mod load_selection_quick_mask_tests;
+#[cfg(test)]
+#[path = "relink_error_tests.rs"]
+mod relink_error_tests;
 
 #[cfg(test)]
 #[path = "apply_image_remember_tests.rs"]
@@ -3077,7 +3080,8 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                     return Err(format!("{path}: Relink to File needs a file on disk"));
                 }
                 app.with_document(doc, |app| {
-                    let value = app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path}))?;
+                    let value =
+                        app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path})).map_err(|e| app.relink_read_failed(&path, e))?;
                     crate::notices::io_result_warnings(app, &value, tl!("Relinked Smart Object"));
                     Ok(value)
                 })

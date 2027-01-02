@@ -50,8 +50,8 @@ use export::{GuideIndex, color_lookup_tables, layers_to_files};
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use info::file_info;
 pub use info::{
-    CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_info_preview, normalize_media_date, read_file_info, starting_xmp,
-    write_file_info,
+    CAMERA_FIELDS, MAX_TEMPLATE_BYTES, camera_data, checked_file_info_preview, copyright_marked, file_info_preview, imported_file_info, merge_template,
+    normalize_media_date, read_file_info, starting_xmp, validate_template, write_file_info,
 };
 
 /// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
@@ -266,7 +266,8 @@ impl crate::DocState {
     }
 
     /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] and
-    /// [`Self::note_merged_image`] change outside history.
+    /// [`Self::note_merged_image`] change outside history, plus the non-history artboard canvas
+    /// options (#30865).
     pub(crate) fn keep_file_identity(&self, restored: &mut Arc<Document>) {
         if restored.name != self.doc.name {
             Arc::make_mut(restored).name.clone_from(&self.doc.name);
@@ -278,6 +279,12 @@ impl crate::DocState {
         let merged = self.doc.file_encoding.psd_merged_image;
         if restored.file_encoding.psd_merged_image != merged {
             Arc::make_mut(restored).file_encoding.psd_merged_image = merged;
+        }
+        if restored.artboard_auto_size_canvas != self.doc.artboard_auto_size_canvas {
+            Arc::make_mut(restored).artboard_auto_size_canvas = self.doc.artboard_auto_size_canvas;
+        }
+        if restored.artboard_shrinkwrap_on_save != self.doc.artboard_shrinkwrap_on_save {
+            Arc::make_mut(restored).artboard_shrinkwrap_on_save = self.doc.artboard_shrinkwrap_on_save;
         }
     }
 }
@@ -604,7 +611,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 r##""tapeName":str?,"scene":str?,"shotTake":str?,"shotDate":date?,"logComment":str?,"alternateTapeName":str?,"alternateTimecode":str?,"##,
                 r##""camera":json?,"history":str?,"gps":json?,"trackNumber":str?,"creationDate":str?,"creatorTool":str?,"sampleRate":str?,"sampleType":str?,"channels":str?,"##,
                 r##""durationValue":str?,"durationScale":str?,"audioFormat":str?,"loop":json?,"stretchMode":str?,"frameRate":str?,"compressor":str?,"fieldOrder":str?,"##,
-                r##""alphaMode":str?,"frameWidth":str?,"frameHeight":str?,"pixelAspectRatio":str?,"startTimecode":str?} "##,
+                r##""alphaMode":str?,"frameWidth":str?,"frameHeight":str?,"pixelAspectRatio":str?,"startTimecode":str?,"##,
+                r##""packet":str? (validated full XMP replacement on OK),"imports":[{"packet":str,"mode":"replaceAll|replaceMatching|append"}]? (template packets merged in order into the metadata the document has when the step runs, then the Basic fields given are written, and a field left out keeps what the merge made; not together with "packet"),"##,
+                r##""template":json? ({action:"export",base?:str,fields?:object,path?:str} returns the full draft packet and optionally writes it; {action:"apply",base?:str,fields?:object,packet?:str,path?:str,mode:"replaceAll|replaceMatching|append"} returns a merged packet and fields, and the "camera", "gps" and "history" of that packet, without editing the document; {action:"list",folder:str} lists .xmp templates. Path operations are native only and unavailable to ambient-path automation)} "##,
                 r##"(read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only) "##,
                 "Camera, history, and GPS are read-only and ignored on resubmission. Dates accept full or partial XMP dates. Audio technical metadata (trackNumber through stretchMode) and video technical metadata (frameRate through startTimecode) are read-only. Loop is boolean or null. An editable key whose value equals the stored one is ignored and not validated."
             ),
@@ -944,6 +953,9 @@ mod load_stack_order_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "file_cmds/load_stack_depth_tests.rs"]
 mod load_stack_depth_tests;
+
+#[cfg(test)]
+mod file_info_templates_tests;
 
 #[cfg(test)]
 #[path = "../guides_from_several_layers_tests.rs"]
