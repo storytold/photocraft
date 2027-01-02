@@ -868,6 +868,25 @@ fn cubic_taps(g: f64, len: usize) -> [(usize, f64); 4] {
     std::array::from_fn(|k| ((i - 1 + k as isize).clamp(0, len as isize - 1) as usize, weights[k]))
 }
 
+/// Most samples (pixels times channels) of source one tile piece of [`apply_liquify_with`] reads at
+/// once; a piece whose displaced footprint is larger is split. Tests use a tiny limit, so the
+/// splitting is exercised by every liquify test and must give the same pixels.
+const MAX_FOOTPRINT_SAMPLES: u64 = if cfg!(test) { 1 << 12 } else { 1 << 26 };
+
+/// Most samples the pieces of one tile read in total before each further piece checks for
+/// cancellation: the limit bounds one read, not the many reads of a tile that splits into many
+/// pieces, and the per-tile check alone would let such a tile run on after a cancel.
+const TILE_READ_BUDGET: u64 = 16 * MAX_FOOTPRINT_SAMPLES;
+
+/// What rendering one piece of a tile gave.
+enum Piece {
+    /// Nothing to write: unmoved, outside the field, or cancelled.
+    Skip,
+    /// Too large to read at once: the two halves.
+    Split(Rect, Rect),
+    Done(Rect, Vec<f32>),
+}
+
 /// Resamples `src` through the field: inside `field.bounds` each pixel shows the source at
 /// `p + d(p)` (bicubic field, bicubic premultiplied source, edge pixels repeat past the field
 /// bounds); everything outside the bounds is kept. Same format as `src`.
@@ -891,9 +910,12 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
     let maxd = ((f64::from(field.max_displacement()) * (25.0 / 16.0)).ceil() as i32).saturating_add(3);
     let has_freeze = field.freeze.iter().any(|&f| f > 0.0);
     let tiles: Vec<Rect> = b.tiles().map(|t| t.rect().intersect(&b)).filter(|r| !r.is_empty() && field.touches(*r)).collect();
-    let work = |t: &Rect| -> Option<(Rect, Vec<f32>)> {
-        if ctl.cancelled() {
-            return None;
+    // One tile, or the two halves of it when the source it reads is too large to hold at once.
+    // `read` counts the samples the tile's earlier pieces read.
+    let piece = |t: &Rect, whole_tile: bool, read: &mut u64| -> Piece {
+        // Checked once per tile: its halves finish what the tile began (the batch's check follows).
+        if whole_tile && ctl.cancelled() {
+            return Piece::Skip;
         }
         let w = t.width() as usize;
         let h = t.height() as usize;
@@ -935,12 +957,36 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
             }
         }
         if !moved {
-            return None;
+            return Piece::Skip;
         }
-        let foot =
-            Rect::new(fx0.floor() as i32 - 3, fy0.floor() as i32 - 3, fx1.ceil() as i32 + 3, fy1.ceil() as i32 + 3).intersect(&t.inflate(maxd)).intersect(&b);
+        // A split piece can land entirely past a canvas edge. Keep that edge pixel
+        // in the read window so sampling still repeats it, as it does for the whole tile.
+        let foot = Rect::new(
+            (fx0.floor() as i32).saturating_sub(3).clamp(b.x0, b.x1 - 1),
+            (fy0.floor() as i32).saturating_sub(3).clamp(b.y0, b.y1 - 1),
+            (fx1.ceil() as i32).saturating_add(3).clamp(b.x0 + 1, b.x1),
+            (fy1.ceil() as i32).saturating_add(3).clamp(b.y0 + 1, b.y1),
+        )
+        .intersect(&t.inflate(maxd));
+        // Nothing to read (a displacement with no numeric extent): keep the pixels.
         if foot.is_empty() {
-            return None;
+            return Piece::Skip;
+        }
+        // A far displacement makes the footprint of a whole tile as large as the field: render
+        // halves of it, whose footprints are smaller, rather than reading it all at once.
+        if (foot.width() as u64).saturating_mul(foot.height() as u64).saturating_mul(n as u64) > MAX_FOOTPRINT_SAMPLES && (t.width() > 1 || t.height() > 1) {
+            return if t.width() >= t.height() {
+                let mid = t.x0 + (t.width() / 2) as i32;
+                Piece::Split(Rect::new(t.x0, t.y0, mid, t.y1), Rect::new(mid, t.y0, t.x1, t.y1))
+            } else {
+                let mid = t.y0 + (t.height() / 2) as i32;
+                Piece::Split(Rect::new(t.x0, t.y0, t.x1, mid), Rect::new(t.x0, mid, t.x1, t.y1))
+            };
+        }
+        // Past the budget the tile's pieces are many and large: stop them once cancelled.
+        *read = read.saturating_add((foot.width() as u64).saturating_mul(foot.height() as u64).saturating_mul(n as u64));
+        if *read > TILE_READ_BUDGET && ctl.cancelled() {
+            return Piece::Skip;
         }
         let mut px = src.read_region(foot);
         if alpha {
@@ -966,7 +1012,7 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
                 let u = snap(f64::from(t.x0) + x as f64 + d[0]);
                 let v = snap(f64::from(t.y0) + y as f64 + d[1]);
                 let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                let (wx, wy) = (catmull_rom(u - f64::from(ix)), catmull_rom(v - f64::from(iy)));
+                let (wx, wy) = (catmull_rom(u - u.floor()), catmull_rom(v - v.floor()));
                 acc[..n].fill(0.0);
                 for (j, wyj) in wy.iter().enumerate() {
                     for (i, wxi) in wx.iter().enumerate() {
@@ -974,7 +1020,7 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
                         if k == 0.0 {
                             continue;
                         }
-                        let o = at(ix - 1 + i as i32, iy - 1 + j as i32);
+                        let o = at(ix.saturating_add(i as i32 - 1), iy.saturating_add(j as i32 - 1));
                         for (c, s) in acc.iter_mut().enumerate().take(n) {
                             *s += f64::from(px[o + c]) * k;
                         }
@@ -994,11 +1040,22 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
                 }
             }
         }
-        Some((*t, outp))
+        Piece::Done(*t, outp)
+    };
+    let work = |t: &Rect| -> Vec<(Rect, Vec<f32>)> {
+        let (mut done, mut todo, mut read) = (Vec::new(), vec![*t], 0u64);
+        while let Some(r) = todo.pop() {
+            match piece(&r, r == *t, &mut read) {
+                Piece::Skip => {}
+                Piece::Done(r, v) => done.push((r, v)),
+                Piece::Split(a, b) => todo.extend([a, b]),
+            }
+        }
+        done
     };
     let total = tiles.len().max(1);
     for (k, batch) in tiles.chunks(RENDER_BATCH_TILES).enumerate() {
-        let rendered = par::map(batch.len(), true, |i| batch.get(i).and_then(work));
+        let rendered = par::map(batch.len(), true, |i| batch.get(i).map(work).unwrap_or_default());
         // A cancelled batch is missing tiles: the result is incomplete.
         if ctl.cancelled() {
             return None;
