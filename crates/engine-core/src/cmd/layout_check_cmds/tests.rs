@@ -76,6 +76,54 @@ fn text_past_an_edge_says_how_far() {
 }
 
 #[test]
+fn text_at_the_edge_is_no_distance_below_zero_from_it() {
+    let mut s = session(640, 640);
+    let head = text(&mut s, "Head", "Harvest supper", [420, 120], 60, "#000000");
+    let by = check(&mut s, json!({}))["findings"][0]["sides"]["right"].as_i64().unwrap();
+    // One pixel past the right edge is anti-aliasing, not text outside, but it is in the margin.
+    s.execute("edit.transform", json!({"layer": head, "dx": 1 - by})).unwrap();
+    let report = check(&mut s, json!({"margin": 30}));
+    assert_eq!(kinds(&report), [("layout.margin", "Head")], "{report}");
+    let found = &report["findings"][0];
+    assert_eq!(found["sides"]["right"], 31, "{found}");
+    let message = found["message"].as_str().unwrap();
+    assert!(message.contains("0px from the right") && !message.contains('-'), "{message}");
+}
+
+#[test]
+fn a_hidden_layer_that_is_asked_for_is_listed() {
+    let mut s = session(600, 200);
+    let gone = text(&mut s, "Gone", "Harvest supper", [700, 100], 40, "#000000");
+    text(&mut s, "Head", "Saturday at six", [40, 100], 40, "#000000");
+    s.execute("layer.setProps", json!({"layer": gone, "visible": false})).unwrap();
+    let report = check(&mut s, json!({"layers": ["Gone", "Head"]}));
+    assert_eq!(report["findings"], json!([]), "{report}");
+    assert_eq!(report["unchecked"], json!([{"kind": "all", "layer": gone, "name": "Gone", "reason": "the layer is hidden, so none of it shows"}]), "{report}");
+    assert_eq!(report["checked"]["texts"], 1, "{report}");
+    // Not asked for, it is left out quietly.
+    assert_eq!(check(&mut s, json!({}))["unchecked"], json!([]));
+}
+
+#[test]
+fn an_overlap_is_filed_on_the_layer_asked_for() {
+    let mut s = session(600, 200);
+    let lower = text(&mut s, "Lower", "Harvest supper", [40, 100], 40, "#000000");
+    let upper = text(&mut s, "Upper", "Saturday at six", [60, 110], 40, "#000000");
+    let overlap = |s: &mut Session, asked: &str| {
+        let report = check(s, json!({"layers": [asked]}));
+        let found: Vec<Value> = report["findings"].as_array().unwrap().iter().filter(|f| f["kind"] == "layout.text-overlap").cloned().collect();
+        assert_eq!(found.len(), 1, "{report}");
+        found[0].clone()
+    };
+    let on_lower = overlap(&mut s, "Lower");
+    assert_eq!((&on_lower["name"], &on_lower["layer"]), (&json!("Lower"), &json!(lower)), "{on_lower}");
+    assert_eq!((&on_lower["otherName"], &on_lower["other"]), (&json!("Upper"), &json!(upper)), "{on_lower}");
+    let on_upper = overlap(&mut s, "Upper");
+    assert_eq!((&on_upper["name"], &on_upper["layer"]), (&json!("Upper"), &json!(upper)), "{on_upper}");
+    assert_eq!((&on_upper["otherName"], &on_upper["other"]), (&json!("Lower"), &json!(lower)), "{on_upper}");
+}
+
+#[test]
 fn a_big_word_off_the_edge_is_one_note() {
     let mut s = session(600, 400);
     text(&mut s, "Deco", "HARVEST", [150, 300], 200, "#eeeeee");

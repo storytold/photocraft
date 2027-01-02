@@ -40,7 +40,8 @@ fn inked(text: &Text, band: Rect) -> Vec<bool> {
     letters.map_or_else(Vec::new, |letters| letters.px.iter().map(|p| p[3] >= INK).collect())
 }
 
-/// `texts` are topmost first; an overlap is reported on the upper layer.
+/// `texts` are topmost first; an overlap is reported on the upper layer when `layers` asked for it,
+/// otherwise on the lower one.
 pub(super) fn check(doc: &Document, texts: &[Text], out: &mut Report) {
     let parts: Vec<Rect> = texts.iter().map(|t| t.ink.intersect(&t.seen.frame.rect)).collect();
     let (mut found, mut compared) = (0, 0u64);
@@ -53,8 +54,9 @@ pub(super) fn check(doc: &Document, texts: &[Text], out: &mut Report) {
             if both.is_empty() || shadow || !(over.asked || under.asked) || over.frame.board != under.frame.board {
                 continue;
             }
+            let (on, other) = if over.asked { (over.layer, under.layer) } else { (under.layer, over.layer) };
             if found >= MAX_FINDINGS || compared >= MAX_PIXELS {
-                out.skip("layout.text-overlap", over.layer, "too many overlapping text layers; the rest was not compared");
+                out.skip("layout.text-overlap", on, "too many overlapping text layers; the rest was not compared");
                 return;
             }
             compared += u64::from(both.width()) * u64::from(both.height());
@@ -68,11 +70,10 @@ pub(super) fn check(doc: &Document, texts: &[Text], out: &mut Report) {
                 continue;
             }
             found += 1;
-            let other = under.layer;
             out.find(
                 Severity::High,
                 "layout.text-overlap",
-                over.layer,
+                on,
                 format!("Overlaps the text {:?} by {}×{}px", other.name, area.width(), area.height()),
                 json!({"other": other.id.0, "otherName": other.name, "overlap": xywh(area)}),
             );

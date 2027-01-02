@@ -89,6 +89,13 @@ fn floor2(v: f32) -> f64 {
     (f64::from(v) * 100.0 + 1e-3).floor() / 100.0
 }
 
+/// A `ratio` that misses `needed`, as printed: at least a hundredth below the printed limit, even
+/// where [`floor2`]'s allowance for rounding lifts it to the limit.
+fn short_of(ratio: f32, needed: f32) -> f64 {
+    let (ratio, needed) = (floor2(ratio), floor2(needed));
+    if ratio < needed { ratio } else { ((needed * 100.0).round() - 1.0) / 100.0 }
+}
+
 fn rgb(p: [f32; 4]) -> [f32; 3] {
     [p[0], p[1], p[2]]
 }
@@ -321,12 +328,13 @@ pub(super) fn check(doc: &Document, profile: &Profile, texts: &[Text], limit: Op
         let part =
             if reading.failed == reading.squares { "everywhere".to_owned() } else { format!("in {}% of the text", ((share * 100.0).round() as u32).max(1)) };
         let (letter, behind) = (hex(worst.letter), hex(worst.behind));
+        let (ratio, needed) = (short_of(worst.ratio, needed), floor2(needed));
         out.find(
             Severity::High,
             KIND,
             layer,
-            format!("Contrast {:.2}:1 at its worst, needs {needed:.2}:1 ({letter} on {behind}); too low {part}", floor2(worst.ratio)),
-            json!({"ratio": floor2(worst.ratio), "needed": floor2(needed), "large": text.large, "foreground": letter, "background": behind, "worstArea": xywh(at), "share": (share * 100.0).round() / 100.0}),
+            format!("Contrast {ratio:.2}:1 at its worst, needs {needed:.2}:1 ({letter} on {behind}); too low {part}"),
+            json!({"ratio": ratio, "needed": needed, "large": text.large, "foreground": letter, "background": behind, "worstArea": xywh(at), "share": (share * 100.0).round() / 100.0}),
         );
     }
     Ok(())

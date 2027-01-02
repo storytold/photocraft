@@ -24,6 +24,8 @@ mod overlap;
 mod shown;
 
 const ID: &str = "document.checkLayout";
+/// The `kind` in `unchecked` of a layer `layers` names that does not show: none of its checks ran.
+const HIDDEN: &str = "all";
 
 /// Pixels an edge may be passed by: anti-aliasing, not a mistake.
 const EDGE_SLACK: i32 = 1;
@@ -106,8 +108,8 @@ fn xywh(r: Rect) -> [i64; 4] {
     [i64::from(r.x0), i64::from(r.y0), i64::from(r.width()), i64::from(r.height())]
 }
 
-/// The visible layers, topmost first.
-fn visible<'a>(doc: &'a Document, asked: Option<&HashSet<LayerId>>) -> Vec<Seen<'a>> {
+/// The visible layers, topmost first, and the layers `asked` names that do not show, with why.
+fn visible<'a>(doc: &'a Document, asked: Option<&HashSet<LayerId>>) -> (Vec<Seen<'a>>, Vec<(&'a Layer, &'static str)>) {
     struct Level {
         hidden: bool,
         frame: Frame,
@@ -119,17 +121,30 @@ fn visible<'a>(doc: &'a Document, asked: Option<&HashSet<LayerId>>) -> Vec<Seen<
     let mut around: Vec<Level> = vec![Level { hidden: false, frame: canvas, opacity: 1.0, reported: false, asked: asked.is_none() }];
     // Whether the last layer that is not clipped shows, at each depth: a clipped one shows only with it.
     let mut bases: Vec<bool> = Vec::new();
-    let mut out = Vec::new();
+    let (mut out, mut unseen) = (Vec::new(), Vec::new());
     for (_, depth, layer) in doc.walk() {
         around.truncate(depth + 1);
         bases.truncate(depth + 1);
         bases.resize(depth + 1, true);
         let Some(parent) = around.last() else { continue };
         let mut hidden = parent.hidden || !layer.visible || layer.opacity <= 0.0;
+        let base_hidden = layer.clipped && !bases[depth];
         if layer.clipped {
-            hidden |= !bases[depth];
+            hidden |= base_hidden;
         } else {
             bases[depth] = !hidden;
+        }
+        if hidden && asked.is_some_and(|ids| ids.contains(&layer.id)) {
+            let reason = if parent.hidden {
+                "a group around the layer is hidden, so none of it shows"
+            } else if !layer.visible {
+                "the layer is hidden, so none of it shows"
+            } else if layer.opacity <= 0.0 {
+                "the layer's opacity is 0%, so none of it shows"
+            } else {
+                "the layer it is clipped to is hidden, so none of it shows"
+            };
+            unseen.push((layer, reason));
         }
         let frame = match &layer.content {
             LayerContent::Group(g) if g.artboard.is_some() => {
@@ -148,7 +163,8 @@ fn visible<'a>(doc: &'a Document, asked: Option<&HashSet<LayerId>>) -> Vec<Seen<
         around.push(Level { hidden, frame, opacity, reported, asked });
     }
     out.reverse();
-    out
+    unseen.reverse();
+    (out, unseen)
 }
 
 /// Where `layer` draws, when that is known and all of it is outside `frame`.
@@ -292,7 +308,8 @@ fn check_edges(text: &Text, margin: i32, out: &mut Report) {
     }
     let near = if margin > 0 { past(ink, frame.rect.inflate(-margin), 0) } else { Vec::new() };
     if !near.is_empty() {
-        let said: Vec<String> = near.iter().map(|(side, by)| format!("{}px from the {side}", i64::from(margin) - by)).collect();
+        // Text may pass the edge itself by the slack: it is then at the edge, not past it.
+        let said: Vec<String> = near.iter().map(|(side, by)| format!("{}px from the {side}", (i64::from(margin) - by).max(0))).collect();
         let message = format!("Text is closer than the {margin}px margin to the edge of {}: {} edge", frame.label, said.join(", "));
         out.find(Severity::Medium, "layout.margin", layer, message, numbers(sides(&near).1));
     }
@@ -337,8 +354,11 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // Moved pixels that still float are checked where the canvas shows them.
     let shown = crate::float_cmds::displayed(st, (0, 0));
     let doc: &Document = shown.as_ref().unwrap_or(&st.doc);
-    let seen = visible(doc, options.layers.as_ref());
+    let (seen, unseen) = visible(doc, options.layers.as_ref());
     let mut out = Report::default();
+    for (layer, reason) in unseen {
+        out.skip(HIDDEN, layer, reason);
+    }
     let mut texts = Vec::new();
     for seen in &seen {
         let layer = seen.layer;
@@ -420,7 +440,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Check Layout",
         menu: &[],
         shortcut: None,
-        params: r##"{"layers":[id|name]? (default: all visible layers; a group stands for its layers),"margin":px=0 (text closer to an edge is reported),"minContrast":ratio? (for all text; default 4.5, and 3 for large text)} → {"counts":{"high","medium","low"},"findings":[{"kind","severity","layer","name","message",…numbers}],"checked":{"layers","texts"},"unchecked":[{"kind","layer","name","reason"}]}: what is wrong with the layout, changes nothing. Kinds: layout.text-overflow (cut by its box), layout.text-outside and layout.outside (off the canvas or artboard), layout.margin, layout.text-overlap, color.contrast (of the drawn pixels, worst area), type.missing-font, type.fallback-font, type.missing-glyph"##,
+        params: r##"{"layers":[id|name]? (default: all visible layers; a group stands for its layers),"margin":px=0 (text closer to an edge is reported),"minContrast":ratio? (for all text; default 4.5, and 3 for large text)} → {"counts":{"high","medium","low"},"findings":[{"kind","severity","layer","name","message",…numbers}],"checked":{"layers","texts"},"unchecked":[{"kind","layer","name","reason"}] (kind "all": a layer named in layers that does not show)}: what is wrong with the layout, changes nothing. Kinds: layout.text-overflow (cut by its box), layout.text-outside and layout.outside (off the canvas or artboard), layout.margin, layout.text-overlap, color.contrast (of the drawn pixels, worst area), type.missing-font, type.fallback-font, type.missing-glyph"##,
         enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
         journal: false,
         run,

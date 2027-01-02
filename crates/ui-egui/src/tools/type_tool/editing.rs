@@ -1148,6 +1148,7 @@ fn leaves_document(id: &str) -> bool {
                 | "tools.defaultColors"
                 | "session.inspect"
                 | "document.inspect"
+                | "document.checkLayout"
                 | "document.pixel"
                 | "document.sampleColor"
                 | "layer.pickAt"
