@@ -627,12 +627,20 @@ fn blending_json(b: &Blending, layer: LayerId) -> Value {
 /// Why [`open`] opened nothing, for a caller that reports it: a question waits for its answer, the
 /// live-shape one or one a transform box waits for (#16902), else there is no active layer.
 pub(crate) fn refusal(app: &PhotocraftApp) -> String {
-    if super::alerts::prompt_open(app) { tl!("Answer the open question first.").into() } else { "no active layer".into() }
+    if super::alerts::prompt_open(app) {
+        return tl!("Answer the open question first.").into();
+    }
+    if let Some(layer) = app.session.active().and_then(|st| st.doc.layer(st.active_layer?))
+        && layer.locks.all
+    {
+        return format!("Could not complete your request because the layer \"{}\" is locked", layer.name);
+    }
+    "no active layer".into()
 }
 
 /// Opens the Layer Style dialog on the active layer; `select` is a `KINDS` key, `STYLES_PAGE` or
-/// `BLENDING`. `None` when there is no active layer, when a Free Transform box refuses to apply, or
-/// while the live-shape question is open ([`refusal`]).
+/// `BLENDING`. `None` when there is no active layer, when the active layer has Lock All on, when a
+/// Free Transform box refuses to apply, or while the live-shape question is open ([`refusal`]).
 pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     // An open Free Transform box is applied first, as in Photoshop (#4821): the canvas shows the
     // box's preview while it is open, so the dialog's preview would not show until Enter.
@@ -649,6 +657,10 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     let st = app.session.active()?;
     let layer_id = st.active_layer?;
     let layer = st.doc.layer(layer_id)?.clone();
+    if layer.locks.all {
+        crate::notices::error(app, format!("Could not complete your request because the layer \"{}\" is locked", layer.name));
+        return None;
+    }
     let (light, mode, doc) = (st.doc.global_light.angle, st.doc.mode, st.doc.id);
     let keys = blend_keys();
     let specs = dialog_specs(app, light);
