@@ -151,17 +151,28 @@ fn save_preset_writes_what_the_dialog_shows_and_leaves_out_a_key_that_is_not_a_l
     let stored = app.session.prefs().clone();
     // Once with every tool in Toolbar, once after Clear Tools.
     save_preset(&mut app, "My Tools.tbr").expect("a tool on F2 doesn't stop the save");
+    let (_, full) = written.borrow_mut().take().expect("the preset was written");
     app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().lists.clear_tools();
     save_preset(&mut app, "My Tools.tbr").unwrap();
     assert_eq!(*app.session.prefs(), stored, "saving keeps nothing");
 
     let (path, bytes) = written.borrow_mut().take().expect("the preset was written");
     assert_eq!(path, "My Tools.tbr");
-    let mut fresh = photocraft_engine::Session::new();
-    let r = fresh.execute("edit.toolbar", json!({"loadPreset": {"data": photocraft_engine::paint::tile::b64_encode(&bytes)}})).unwrap();
+    let load = |bytes: &[u8]| {
+        let data = photocraft_engine::paint::tile::b64_encode(bytes);
+        photocraft_engine::Session::new().execute("edit.toolbar", json!({"loadPreset": {"data": data}})).unwrap()
+    };
+    let r = load(&full);
+    assert!(
+        r["toolbar"].as_array().is_some_and(|groups| groups.iter().any(|group| group.as_array().is_some_and(|tools| tools.contains(&json!("Zoom"))))),
+        "the tool on F2 is saved in its place: {}",
+        r["toolbar"]
+    );
+    assert_eq!(r["letters"]["Zoom"], "", "without a letter");
+    let r = load(&bytes);
     assert_eq!(r["toolbar"], json!([]), "the dialog's cleared Toolbar list, not the stored one");
     assert_eq!(r["letters"]["Move"], "J", "and the letter edited in the dialog");
-    assert_eq!(r["letters"]["Zoom"].as_str().unwrap_or_default(), "", "no letter for the tool on F2");
+    assert_eq!(r["letters"]["Zoom"], "", "no letter for the tool on F2");
 }
 
 /// A hand-made preset that names one tool, with its letter, and nothing else.

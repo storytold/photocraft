@@ -101,6 +101,7 @@ fn clear_tools_moves_every_group_to_extra_tools_and_done_allows_an_empty_toolbar
     let layout = stored(&app);
     assert!(layout.toolbar.is_empty(), "Done with an empty Toolbar list is allowed");
     assert_eq!(layout.extras, before);
+    assert!(!app.session.prefs().toolbar.show_colors, "the Show toggle went with the lists");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history state is added");
 }
 
@@ -143,6 +144,7 @@ fn the_dialog_is_read_and_set_over_the_control_channel() {
     assert_eq!(lists(&app, id), before, "the refused values left the lists alone");
     // `null` is no groups.
     for key in ["toolbar", "extras"] {
+        set(&mut app, id, key, json!([["Zoom"]])).unwrap();
         set(&mut app, id, key, Value::Null).unwrap();
     }
     assert!(lists(&app, id).toolbar.is_empty() && lists(&app, id).extras.is_empty());

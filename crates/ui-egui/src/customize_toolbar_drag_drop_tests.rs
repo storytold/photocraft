@@ -326,6 +326,8 @@ fn the_move_field_makes_the_same_moves_over_the_control_channel() {
     let set = |h: &mut H, value: Value| call(h, "ui.dialog.set", json!({"dialog": target, "field": "move", "value": value}));
     let refused = |reply: &Value| reply.get("error").is_some() || reply["ok"] == false;
     let before = lists(&h);
+    let letters = |h: &H| [Tool::SingleColumnMarquee, Tool::Frame, Tool::Move].map(|tool| crate::tool_shortcuts::shortcut(h.state(), tool));
+    let old_letters = letters(&h);
     // Each is refused and changes nothing: a group into a group, an unknown tool, a place past the list, no place.
     for bad in [
         json!({"group": "Move", "to": "toolbar", "into": [2, 1]}),
@@ -356,4 +358,5 @@ fn the_move_field_makes_the_same_moves_over_the_control_channel() {
     let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": target}));
     assert!(!refused(&reply), "{reply}");
     assert_eq!(stored(&h).extras[..2], after.extras[..]);
+    assert_eq!(letters(&h), old_letters, "the moved tools keep their letters");
 }
