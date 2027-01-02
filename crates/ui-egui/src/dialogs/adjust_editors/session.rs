@@ -3,7 +3,7 @@
 
 use craft::behavior::EditEvent;
 use craft::color_ui::ui::ColorPickerDialog;
-use craft::imaging::ui::adjust::{AdjustContext, AdjustDialogCx, ColorBalanceTone, LevelsClip, TonePicker};
+use craft::imaging::ui::adjust::{AdjustContext, AdjustDialogCx, BlackWhite, ColorBalanceTone, LevelsClip, TonePicker};
 use craft::theme::Srgba;
 use craft::ui::dialog::DialogId;
 use photocraft_doc::{Adjustment, ColorMode, LayerId};
@@ -77,6 +77,18 @@ pub(crate) fn layer_key(app: &PhotocraftApp, id: LayerId, kind: &str) -> String 
 
 fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
     ValueCx::new(mode, committed.clone())
+}
+
+/// The value the Black & White editor shows for the committed adjustment `adj`, as `layer_editor` reads it; `None` for
+/// another kind or when the layer's values can't be read.
+pub(crate) fn black_white_value(app: &PhotocraftApp, adj: &Adjustment) -> Option<BlackWhite> {
+    let mode = app.session.active()?.doc.mode;
+    let params = adjust_params::to_params(adj);
+    let vcx = value_cx(mode, &params);
+    match values::from_params(photocraft_engine::commands::adjustment_kind(adj), &params, &vcx) {
+        Ok(AdjustValue::BlackWhite { value }) => Some(value),
+        _ => None,
+    }
 }
 
 /// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params.

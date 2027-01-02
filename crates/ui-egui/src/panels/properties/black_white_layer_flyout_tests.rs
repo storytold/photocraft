@@ -235,20 +235,51 @@ fn type_reds(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, reds: &str) 
     h.run_steps(4);
 }
 
+/// Whether `layer`'s Properties editor holds a Custom mark of the layer's current value.
+fn has_custom(app: &PhotocraftApp, layer: LayerId) -> bool {
+    let doc = app.session.active().unwrap().doc.id;
+    let LayerContent::Adjustment(adj) = &app.session.active().unwrap().doc.layer(layer).unwrap().content else { panic!("not an adjustment layer") };
+    let value = crate::adjust_editors::black_white_value(app, adj).expect("a Black & White value");
+    crate::adjust_editors::black_white_presets::has_custom(app.ctx(), doc, layer, value)
+}
+
+#[test]
+fn reset_black_white_stays_greyed_after_undoing_a_manual_edit_and_returns_on_redo() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut app, layer) = app();
+    panel_docking::show_panel(&mut app, "properties", Some(true)).unwrap();
+    app.run("window.panel.iconic", json!({"panel": "properties", "iconic": false})).unwrap();
+    panel_docking::show_panel(&mut app, "properties", Some(true)).unwrap();
+    let mut h = app_harness(app);
+    h.run_steps(4);
+    type_reds(&mut h, "95");
+    assert!(state(h.state(), &cmd(PropertiesCommand::ResetBlackWhite)).is_enabled());
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(black_white(h.state(), layer).0, [40.0, 60.0, 40.0, 60.0, 20.0, 80.0], "back at the defaults");
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Default"));
+    assert!(!has_custom(h.state(), layer), "the stale mark is not of the layer's value");
+    assert!(!state(h.state(), &cmd(PropertiesCommand::ResetBlackWhite)).is_enabled(), "nothing to reset after Undo");
+
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(has_custom(h.state(), layer), "Redo brings the mark back into effect");
+    assert!(state(h.state(), &cmd(PropertiesCommand::ResetBlackWhite)).is_enabled());
+}
+
 #[test]
 fn reset_black_white_on_one_layer_keeps_the_custom_mark_of_another() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let (mut app, first) = app();
     app.run("layer.setAdjustment", json!({"layer": first.0, "reds": 120})).unwrap();
-    let doc = app.session.active().unwrap().doc.id;
     panel_docking::show_panel(&mut app, "properties", Some(true)).unwrap();
     app.run("window.panel.iconic", json!({"panel": "properties", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "properties", Some(true)).unwrap();
     let mut h = app_harness(app);
     type_reds(&mut h, "95");
     assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"));
-    let ctx = h.state().ctx().clone();
-    assert!(crate::adjust_editors::black_white_presets::has_custom(&ctx, doc, first));
+    assert!(has_custom(h.state(), first));
 
     // A second, edited layer is reset before its own editor has drawn.
     h.state_mut().run("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap();
@@ -257,7 +288,7 @@ fn reset_black_white_on_one_layer_keeps_the_custom_mark_of_another() {
     h.state_mut().ui.mask_target = false;
     fire(h.state_mut(), &cmd(PropertiesCommand::ResetBlackWhite));
     assert_eq!(black_white(h.state(), second).0, [40.0, 60.0, 40.0, 60.0, 20.0, 80.0]);
-    assert!(crate::adjust_editors::black_white_presets::has_custom(&ctx, doc, first), "the first layer keeps its Custom mark");
+    assert!(has_custom(h.state(), first), "the first layer keeps its Custom mark");
 
     h.state_mut().run("layer.select", json!({"layer": first.0})).unwrap();
     h.state_mut().ui.mask_target = false;

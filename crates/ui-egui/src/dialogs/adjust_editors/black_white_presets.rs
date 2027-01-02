@@ -92,12 +92,14 @@ pub(crate) fn clear_custom_ctx(ctx: &egui::Context, doc: DocId, layer: LayerId) 
     ctx.request_repaint();
 }
 
-/// Whether the Properties editor of `layer` in `doc` holds a Custom mark, so its Reset has a Preset to restore even
-/// when the values already equal the defaults.
-pub(crate) fn has_custom(ctx: &egui::Context, doc: DocId, layer: LayerId) -> bool {
+/// Whether the Properties editor of `layer` in `doc` shows its Preset as Custom for `current`, the layer's value: its
+/// stored mark is of exactly that value, as `show` compares them. So its Reset has a Preset to restore even when the
+/// values already equal the defaults, and a mark left behind by an Undo or Redo (of another value) does not count. The
+/// stored mark stays, for a Redo to show Custom again.
+pub(crate) fn has_custom(ctx: &egui::Context, doc: DocId, layer: LayerId, current: BlackWhite) -> bool {
     ctx.data(|d| {
         let id = d.get_temp::<Targets>(targets_id()).and_then(|targets| targets.get(&(doc, layer)).copied());
-        id.is_some_and(|id| d.get_temp::<ManualValue>(id).is_some())
+        id.is_some_and(|id| d.get_temp::<ManualValue>(id) == Some(current.into()))
     })
 }
 

@@ -241,15 +241,17 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     .collect()
 }
 
-/// Whether the Properties editor of the Black & White layer `id` shows its Preset as Custom.
-fn custom_mark(app: &PhotocraftApp, id: LayerId) -> bool {
-    app.session.active().is_some_and(|s| crate::adjust_editors::black_white_presets::has_custom(app.ctx(), s.doc.id, id))
+/// Whether the Properties editor of the Black & White layer `id`, whose adjustment is `current`, shows its Preset as
+/// Custom by a mark of that very value.
+fn custom_mark(app: &PhotocraftApp, id: LayerId, current: &Adjustment) -> bool {
+    let Some(value) = crate::adjust_editors::black_white_value(app, current) else { return false };
+    app.session.active().is_some_and(|s| crate::adjust_editors::black_white_presets::has_custom(app.ctx(), s.doc.id, id, value))
 }
 
 /// Whether the panel shows the Preset of a Black & White layer as Custom: a Reset that only clears the mark moves no
 /// document revision, so the panel's version holds it to draw the Preset again.
 pub(crate) fn custom_key(app: &PhotocraftApp) -> Option<bool> {
-    black_white_layer(app).map(|(id, _)| custom_mark(app, id))
+    black_white_layer(app).map(|(id, current)| custom_mark(app, id, current))
 }
 
 /// The hint of the Auto-Select rows a Black & White layer greys.
@@ -288,7 +290,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     let vector = super::masks_flyout::vector_mask_layer(app).is_some();
     let levels = super::masks_flyout::levels_layer(app);
     // Reset Black & White is live while the layer's values differ from the defaults or its Preset shows Custom.
-    let black_white = black_white_layer(app).map(|(id, current)| differs_from_default(app, current) || custom_mark(app, id));
+    let black_white = black_white_layer(app).map(|(id, current)| differs_from_default(app, current) || custom_mark(app, id, current));
     let vibrance = vibrance_layer(app).map(|(id, adj)| (id.0, adj.label().to_string()));
     let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
     let color_balance = color_balance_layer(app).map(|(_, _, changed)| changed);
