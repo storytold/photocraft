@@ -291,6 +291,7 @@ const TOOLS_KEY_ORDER: &[&str] = &[
     "showTransformationValues",
     "showTooltips",
     "showHighlightOnRollover",
+    "doubleClickClosesLassoOutlines",
     "layerMaskDoubleClickAnswered",
     "rightClickWithPaintingTools",
     "useTabletPressure",
@@ -1103,9 +1104,10 @@ fn performance_page(rules: &mut BTreeMap<String, SettingRule>) {
 }
 
 /// PhotoCraft's own Tools rows (#18997), in the group under the reference rows.
-const TOOLS_OWN: [&str; 8] = [
+const TOOLS_OWN: [&str; 9] = [
     "showTooltips",
     "showHighlightOnRollover",
+    "doubleClickClosesLassoOutlines",
     "layerMaskDoubleClickAnswered",
     "rightClickWithPaintingTools",
     "useTabletPressure",
@@ -1119,7 +1121,7 @@ const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
     [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
 
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 22] = [
+const TOOLS_HELP: [(&str, &str); 23] = [
     ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
     (
         "useWinTab",
@@ -1142,6 +1144,10 @@ const TOOLS_HELP: [(&str, &str); 22] = [
     ("showReferencePoint", "Shows the point a transform turns and scales around."),
     ("showToolGroupsOnHoverInToolbar", "Opens a toolbar button's group of tools as soon as the pointer is over it."),
     ("showHighlightOnRollover", "With the Move tool's Auto-Select on, outlines the layer a click would pick."),
+    (
+        "doubleClickClosesLassoOutlines",
+        "A double-click closes the outline of the Polygonal Lasso, the Lasso's straight segments and the Magnetic Lasso; off, fast clicks only add points, and Enter or a click on the first point closes it.",
+    ),
     ("overscroll", "Lets the document scroll past the edges of the window."),
     ("doubleClickLayerMaskLaunchesSelectAndMask", "Double-clicking a layer mask thumbnail opens Select and Mask; off, it opens the mask's Properties."),
     ("rightClickWithPaintingTools", "Whether a right-click on the canvas opens the brush picker or erases with the Brush and Eraser."),
@@ -1320,6 +1326,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "alignUiToOsSettings" => "Align UI according to OS settings",
         "simplifiedLayerMenus" => "Show Simplified Right Click And Flyout Menus",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
+        "doubleClickClosesLassoOutlines" => "Double-click closes lasso outlines",
         "springLoadedToolShortcuts" => "Spring-loaded Tool Shortcuts",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
         "showReferencePoint" => "Show Reference Point when using Transform",

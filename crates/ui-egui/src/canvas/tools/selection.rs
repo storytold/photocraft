@@ -582,7 +582,7 @@ fn marquee_tool(kind: MarqueeKind) -> Tool {
 /// The selection family's tool for this pass. Before each run the options bar's operation and style are set on the
 /// tools.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, host: CanvasHost) -> FamilyTool<'a> {
-    let (mut probe, tool, bar, constraint, zoom, canvas) = scope.with_app(|app| {
+    let (mut probe, tool, bar, constraint, zoom, canvas, double_click_closes) = scope.with_app(|app| {
         let tool = app.ui.tool;
         if tool == Tool::MagneticLasso {
             // PLAN: assumed `magnetic_lasso_ui::prepare(app: &mut PhotocraftApp, tool: &mut MagneticLassoTool<PcEdges>)` (tools-w64).
@@ -595,6 +595,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
             app.ui.tool_options.marquee(tool).map_or(Constraint::Free, MarqueeOptions::constraint),
             app.current_zoom(),
             app.session.documents().get(host.idx).map(|state| (state.doc.id, host.window)),
+            app.session.prefs().tools.double_click_closes_lasso_outlines,
         )
     });
     if zoom == 1.0
@@ -611,9 +612,10 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
         state.cancel_rectangle_scan();
     }
     state.marquee.kind(marquee_kind(tool)).operation(bar).constraint(constraint);
-    state.lasso.operation(bar);
-    state.polygon.operation(bar);
-    state.magnetic.operation(bar);
+    // Preferences › Tools › Double-click closes lasso outlines (#36331).
+    state.lasso.operation(bar).double_click_closes(double_click_closes);
+    state.polygon.operation(bar).double_click_closes(double_click_closes);
+    state.magnetic.operation(bar).double_click_closes(double_click_closes);
     state.wand.drag.operation(bar);
     Box::new(SelectionPass { scope, state: RefCell::new(state), probe, which: which(tool), bar, canvas })
 }
@@ -1151,6 +1153,10 @@ mod lasso_past_canvas_tests;
 #[cfg(test)]
 #[path = "lasso_backspace_drag_tests.rs"]
 mod lasso_backspace_drag_tests;
+
+#[cfg(test)]
+#[path = "lasso_double_click_pref_tests.rs"]
+mod lasso_double_click_pref_tests;
 
 /// Turns what the selection tools reported during the run into engine commands, in order. Each tool's events are
 /// taken once, so a second pass in the same frame finds nothing left to run.

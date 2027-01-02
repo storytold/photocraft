@@ -23,6 +23,7 @@ const CONTROLS: &[(Role, &str)] = &[
     (Role::ComboBox, "Show Transformation Values"),
     (Role::CheckBox, "Show Reference Point when using Transform"),
     (Role::CheckBox, "Show highlight on rollover"),
+    (Role::CheckBox, "Double-click closes lasso outlines"),
     (Role::CheckBox, "Overscroll"),
     (Role::CheckBox, "Double Click Layer Mask Launches Select and Mask Workspace"),
     (Role::ComboBox, "Right click with painting tools"),
