@@ -1630,10 +1630,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(_), Some(_)) => return Err(bad(CMD, "use either layer or at for a canvas drop")),
         (Some(value), None) => Some(value.as_u64().map(LayerId).ok_or_else(|| bad(CMD, "layer must be a layer ID"))?),
         (None, Some(at)) => {
-            let point = at.as_array().filter(|xy| xy.len() == 2).ok_or_else(|| bad(CMD, "at must be [x, y]"))?;
-            let pixel =
-                |coord: &Value| coord.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| bad(CMD, "at must contain integer document coordinates"));
-            let (x, y) = (pixel(&point[0])?, pixel(&point[1])?);
+            let (x, y) = drop_point(CMD, at)?;
             let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
             if !doc.bounds().contains(x, y) {
                 return Ok(json!({"layer": null}));
@@ -1724,6 +1721,13 @@ pub(super) fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Lay
     let (parent, slot) = crate::layer_place::insertion_point(doc, Some(target), layer, crate::layer_place::Place::Above);
     let siblings = if parent.is_empty() { doc.layers.as_slice() } else { doc.layer_at(&parent).and_then(Layer::children).unwrap_or_default() };
     siblings.iter().skip(slot).take_while(|above| above.clipped).last().map_or(target, |above| above.id)
+}
+
+/// Parse an `"at": [x, y]` drop coordinate in integer document pixels.
+pub(super) fn drop_point(cmd: &str, at: &Value) -> Result<(i32, i32)> {
+    let point = at.as_array().filter(|xy| xy.len() == 2).ok_or_else(|| bad(cmd, "at must be [x, y]"))?;
+    let pixel = |coord: &Value| coord.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| bad(cmd, "at must contain integer document coordinates"));
+    Ok((pixel(&point[0])?, pixel(&point[1])?))
 }
 
 /// Find the uppermost visible content at the drop point, including the interior of type bounds.

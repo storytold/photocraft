@@ -226,7 +226,7 @@ fn each_panel_uses_a_preset_its_own_way() {
     let drop = canvas_drop_rect(&app).center();
     let c = craft::behavior::kurbo::Point::new(32.0, 24.0);
     let side = (48.0_f64 * 0.3).max(8.0);
-    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "stroke": crate::tools::vector_ui::shapes::stroke_param(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side], "historyName": "Make Shape from Path"});
+    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "stroke": crate::tools::vector_ui::shapes::stroke_param(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side], "at": [32, 24], "historyName": "Make Shape from Path"});
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
 }
 

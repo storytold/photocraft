@@ -812,6 +812,7 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
 /// Line Tool and Custom Shape Tool additions keep the tool's History name. Rectangle, Polygon, Triangle
 /// and Ellipse press additions use `addHistoryName` ([`addition_history_name`]). Other additions use Add Shape.
+/// `above` (an id of an existing layer) inserts the new layer directly above it; anything else is an error.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
     let add_to = p.get("addTo").and_then(Value::as_u64);
@@ -855,13 +856,28 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
         return shape_info(s, id);
     }
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+    // `above` (a layer id) places the new shape directly above that layer; a malformed or unknown id is refused.
+    let above = match p.get("above") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let id = LayerId(v.as_u64().ok_or_else(|| bad(CMD, "`above` must be a layer id"))?);
+            if !s.active().is_some_and(|st| st.doc.layer(id).is_some()) {
+                return Err(bad(CMD, "`above` names no layer"));
+            }
+            Some(id)
+        }
+    };
     let mut sh = ShapeLayer { path, fill, stroke, live, use_aligned_rendering: use_aligned_rendering.unwrap_or(false), ..Default::default() };
     // Several selected layers: above the topmost of them, whichever is active (#33468).
     let top = s.active().and_then(|st| crate::layer_place::selected_siblings_top(&st.doc, st.selected_layers()));
     let id = s.edit(label, |doc, active| {
         refresh_shape(doc, &mut sh);
         let name = name.unwrap_or_else(|| doc.next_layer_name(default_name(kind)));
-        let id = crate::layer_place::insert_new(doc, top.or(*active), Layer::new(name, LayerContent::Shape(sh)), crate::layer_place::Place::AutoEditable);
+        let (anchor, place) = match above {
+            Some(target) => (Some(target), crate::layer_place::Place::Above),
+            None => (top.or(*active), crate::layer_place::Place::AutoEditable),
+        };
+        let id = crate::layer_place::insert_new(doc, anchor, Layer::new(name, LayerContent::Shape(sh)), place);
         *active = Some(id);
         Ok(id)
     })?;
