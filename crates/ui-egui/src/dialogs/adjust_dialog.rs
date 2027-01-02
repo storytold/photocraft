@@ -248,6 +248,8 @@ pub(crate) struct OpenAdjust {
     pub(crate) mode: ColorMode,
     /// The layer and isolated plane the dialog edits.
     pub(crate) target: ToneTarget,
+    /// Session source of the document that supplied the Levels controls. A reopened file can reuse its document id.
+    levels_source: Option<u64>,
     /// A captured Smart Filter's index and target: the dialog edits that filter's settings, in document colour.
     pub(crate) smart_filter: Option<(usize, Value)>,
     /// The target did not resolve at open: the dialog shows defaults and seeds again once it does.
@@ -299,9 +301,18 @@ fn mark_serialized_curves(open: &OpenAdjust, params: &mut Value) {
     }
 }
 
-/// The open dialog's context, while the host still holds that dialog.
+impl OpenAdjust {
+    /// A background open can change the front document between opening Levels and pressing OK (#11612).
+    /// Explicit document addresses still use the command's own resolution, including automation retargets.
+    fn document_matches(&self, app: &PhotocraftApp) -> bool {
+        self.levels_source.is_none_or(|source| app.session.active_tracked().is_some_and(|st| st.source() == source))
+            || self.recorded.get("document").is_some_and(|address| !address.is_null())
+    }
+}
+
+/// The open dialog's context, while the host holds it and its document is active.
 pub(crate) fn open_value(app: &PhotocraftApp) -> Option<&OpenAdjust> {
-    let open = app.adjust_open.as_ref()?;
+    let open = app.adjust_open.as_ref().filter(|open| open.document_matches(app))?;
     app.framework.dialogs.get_by_id::<HostedAdjustDialog>(open.id).map(|_| open)
 }
 
@@ -1072,6 +1083,7 @@ fn open_hosted(
     let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, side, preview_key, alt_p_preview: kind == "levels" });
     app.adjust_open = Some(OpenAdjust {
         id,
+        levels_source: if kind == "levels" && smart.is_none() && !seeded.unresolved { app.session.active_tracked().map(|st| st.source()) } else { None },
         kind,
         command: command.to_owned(),
         mode: seeded.mode,
@@ -1101,7 +1113,7 @@ pub(super) fn feed_gradient_map_reset(app: &PhotocraftApp) {
 /// conversion under the open dialog (the control channel, the CLI) changes the rule the next Auto uses, even when
 /// that Auto comes in the pass right after the conversion.
 pub(super) fn feed_levels_depth(app: &PhotocraftApp) {
-    if let Some(open) = app.adjust_open.as_ref().filter(|open| open.kind == "levels")
+    if let Some(open) = open_value(app).filter(|open| open.kind == "levels")
         && let Some(depth) = app.session.active().map(|st| st.doc.depth)
         && let Ok(mut shared) = open.setup.lock()
         && shared.depth != depth
@@ -1490,6 +1502,12 @@ fn preset_report(app: &mut PhotocraftApp, r: Result<Value, String>) {
 /// what the editor reads (histograms, channels) when the layer or isolated plane changed (automation retargets it).
 fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     let Some(open) = app.adjust_open.as_ref().filter(|open| open.id == id) else { return };
+    if !open.document_matches(app) {
+        if let Ok(mut shared) = open.setup.lock() {
+            shared.stale = true;
+        }
+        return;
+    }
     let resolved = target_context(app, open.smart_filter.as_ref(), &open.recorded);
     // A Smart Filter dialog whose target another document took the front from, or an Action's dialog whose recorded
     // target does not resolve, shows no controls until the target returns.
@@ -1562,6 +1580,9 @@ fn seed_again(app: &mut PhotocraftApp, id: DialogId, seeded: Seeded) {
 /// value, or for a Smart Filter edit the command that replaces the captured filter. OK and the CPU proxy preview
 /// (`canvas::ensure_filter_preview`) both take it from here, so the preview is what OK commits.
 pub(crate) fn confirmed_command(app: &PhotocraftApp, open: &OpenAdjust, value: &DialogValue, edited: bool) -> Result<(String, Value, Value), String> {
+    if !open.document_matches(app) {
+        return Err(target_unavailable());
+    }
     let params = match open.smart_filter {
         Some(_) => smart_filter_params(app, open, value, edited)?,
         None => value.params(edited),

@@ -181,6 +181,37 @@ fn sample_params(kind: &str) -> Value {
     }
 }
 
+/// #11612: a second view becoming active while Levels is open must not redirect the adjustment.
+#[test]
+fn levels_keeps_its_opening_document_when_another_view_becomes_active() {
+    let mut app = app_with_image();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    let original = app.session.documents()[0].doc.clone();
+    let first_steps = app.session.documents()[0].history.past_len();
+    let second_steps = app.session.documents()[1].history.past_len();
+    let id = open(&mut app, "image.adjustments.levels").unwrap();
+    set_field(&mut app, id, "outWhite", json!(128));
+    assert!(crate::adjust_preview::display_doc(&mut app, 1).is_some());
+
+    app.session.set_active(0);
+    take(&mut app, &ctx);
+    assert!(crate::adjust_preview::display_doc(&mut app, 0).is_none());
+    assert!(ok(&mut app, &ctx, id).is_err());
+    assert_eq!(top(&app), id);
+    assert!(std::sync::Arc::ptr_eq(&original, &app.session.documents()[0].doc));
+    assert_eq!(app.session.documents()[0].history.past_len(), first_steps);
+    assert_eq!(app.session.documents()[1].history.past_len(), second_steps);
+
+    app.session.set_active(1);
+    take(&mut app, &ctx);
+    assert_eq!(field(&mut app, id, "outWhite").as_f64(), Some(128.0));
+    ok(&mut app, &ctx, id).unwrap();
+    assert_eq!(app.session.documents()[1].history.past_len(), second_steps + 1);
+    assert_eq!(app.session.documents()[0].history.past_len(), first_steps);
+}
+
 /// Opens each dialog, changes a value, then cancels (document untouched) or confirms (one history step).
 #[test]
 fn dialogs_preview_cancel_and_commit() {
