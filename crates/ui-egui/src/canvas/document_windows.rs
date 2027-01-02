@@ -830,6 +830,15 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
     })
 }
 
+/// A fallback-layer floating document window's canvas shown in the main viewport, for root and web drop routing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FloatingDropCanvas {
+    pub window: u64,
+    pub key: ViewKey,
+    pub layer: egui::LayerId,
+    pub canvas: Rect,
+}
+
 /// Marks `window`, showing `view`, when a tool `sampled` in it and it is drawn inside the main window: it has no focus
 /// of its own to gain there, so its sample is noted here (#20144). A window of its own viewport is marked only as it
 /// gains the focus, and not when the app opened it (#16891).
@@ -893,6 +902,7 @@ fn show_active_tab(app: &mut PhotocraftApp, id: u64) {
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
 pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    app.drop_floating_canvases.clear();
     let raise = ui.ctx().data_mut(|data| {
         let key = raise_request_key();
         let request = data.get_temp::<RaiseRequest>(key)?;
@@ -1012,6 +1022,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             app.framework.windows.note_document(ui);
             layer = ui.layer_id();
+            let dropped = (ui.ctx().viewport_id() != egui::ViewportId::ROOT).then(|| super::window_drop::take(app, ui, ui.max_rect())).flatten();
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
             // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
@@ -1188,6 +1199,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 after.rotation = 0.0;
             }
             view = after;
+            if let Some(files) = dropped {
+                super::window_drop::open_in_document_window(app, ui.ctx(), id, key, layer, canvas, files);
+            }
         });
         let output = inner.output;
         // Not in the body, whose second run in a pass files the same ask as the first.
@@ -2161,6 +2175,9 @@ pub(super) fn document_window_canvas(
         // The host releases ownership during its finishing pass. That pass still belongs to the sample.
         let preserve_active = scoped && (held_sample || super::sampling::inactive_image_press(app, doc, &canvas));
         out = (after, rect, preserve_active);
+        if ui.ctx().viewport_id() == egui::ViewportId::ROOT && rect.is_positive() {
+            app.drop_floating_canvases.push(FloatingDropCanvas { window, key, layer: ui.layer_id(), canvas: rect });
+        }
     });
     out
 }

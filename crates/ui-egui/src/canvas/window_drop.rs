@@ -84,10 +84,31 @@ impl Component for WindowFiles {
     }
 }
 
+/// Records which viewport last saw OS hovered or dropped files and reports whether the running
+/// viewport should register its catch-all [`WindowFiles`] target this pass. A viewport with raw
+/// OS files always claims ownership immediately (so real drops on `ROOT` are never skipped),
+/// while a viewport without raw OS files yields when another viewport owns the active OS drop.
+fn os_drop_for_viewport(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
+    let vp = ctx.viewport_id();
+    let has_raw = ctx.input(|i| !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty());
+    if has_raw {
+        app.os_drop_viewport = Some(vp);
+        return true;
+    }
+    app.os_drop_viewport.is_none_or(|owner| owner == vp)
+}
+
 /// Registers the target over `rect` (the document area, which the drop mark outlines) for this pass and returns the
 /// files dropped on the window that no other target took.
-pub(super) fn take(ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
-    WindowFiles::new(tl!("Drop files to open them")).show_at(ui, rect).dropped
+pub(super) fn take(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
+    if !os_drop_for_viewport(app, ui.ctx()) {
+        return None;
+    }
+    let dropped = WindowFiles::new(tl!("Drop files to open them")).show_at(ui, rect).dropped;
+    if dropped.is_some() {
+        app.os_drop_viewport = None;
+    }
+    dropped
 }
 
 /// Opens or places `files`, by where the pointer is now ([`PhotocraftApp::drop_to`]): on the shown canvas they are
@@ -95,6 +116,14 @@ pub(super) fn take(ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
 /// pass's.
 pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles) {
     let at = app.cursor_pos(ctx);
+    if let Some((window, shown, doc_at)) = app.floating_canvas_drop(ctx, at) {
+        if super::document_windows::active_key(app) != Some(shown) {
+            super::document_windows::activate_view(app, shown);
+        }
+        super::document_windows::raise_in_stacking(ctx, Some(window));
+        app.open_dropped(ctx, files.files, DropTo::Canvas { at: doc_at });
+        return;
+    }
     let mut to = app.drop_to(ctx, at);
     // The files go to the document the canvas shows there, which the drop activates, as a press does: on a pane of
     // Window › Arrange's n-up or Tile arrangement that pane's view; on the single canvas while the active document
@@ -105,6 +134,38 @@ pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles)
     {
         to = app.drop_to(ctx, at);
     }
+    app.open_dropped(ctx, files.files, to);
+}
+
+/// Opens or places `files` dropped onto a native floating document window (`window`, showing `key`),
+/// using `canvas` in the child viewport's points: on the uncovered canvas they are placed in `key`'s
+/// document, anywhere else (title bar, status bar, under a modal) they open as documents.
+pub(super) fn open_in_document_window(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    window: u64,
+    key: crate::state::ViewKey,
+    layer: egui::LayerId,
+    canvas: Rect,
+    files: OsFiles,
+) {
+    let at = app.cursor_pos(ctx);
+    let uncovered = !app.dialog_open() && at.is_some_and(|p| ctx.layer_id_at(p).is_none_or(|l| l == layer || l.order == egui::Order::Background));
+    let to = match (at.filter(|_| uncovered), super::tabs::document_index(app, key.doc)) {
+        (Some(p), Some(idx)) if canvas.contains(p) => {
+            if super::document_windows::active_key(app) != Some(key) {
+                super::document_windows::activate_view(app, key);
+            }
+            super::document_windows::raise_in_stacking(ctx, Some(window));
+            let host = super::document_display::CanvasHost { idx, window: Some(window), view: key.view };
+            let doc_at = craft::ui::canvas::ToolHost::shown_space(ctx, host.canvas_id()).map(|space| {
+                let d = space.view.to_doc(p);
+                [d.x, d.y]
+            });
+            DropTo::Canvas { at: doc_at }
+        }
+        _ => DropTo::Window,
+    };
     app.open_dropped(ctx, files.files, to);
 }
 

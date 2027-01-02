@@ -772,7 +772,9 @@ impl PhotocraftApp {
         // Files dragged in from another app's window bring PhotoCraft to the front and give it the keyboard, as
         // Photoshop does, instead of leaving it behind the source (#5687). A drop on a floating panel's window
         // brings the main window.
-        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        let focus_viewport =
+            if matches!(to, DropTo::Canvas { .. }) && ctx.viewport_id() != egui::ViewportId::ROOT { ctx.viewport_id() } else { egui::ViewportId::ROOT };
+        ctx.send_viewport_cmd_to(focus_viewport, egui::ViewportCommand::Focus);
         let mut files: Vec<(String, OsFile)> = files.into_iter().map(|f| (dropped_name(&f), f)).collect();
         if !matches!(to, DropTo::Canvas { .. }) {
             files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
@@ -794,12 +796,15 @@ impl PhotocraftApp {
             && !self.place_refused()
             && files.iter().any(|(name, _)| to.route(name) == DropRoute::Place)
         {
-            if self.placement_is_live() {
-                // Only the files to place are refused: presets dropped with them still install.
-                self.failed(tl!("Finish placing the current file or cancel before dropping another file.").to_owned());
-                refused = true;
-            } else {
-                crate::transform_tool::commit(self);
+            crate::transform_tool::end_if_left(self);
+            if self.ui.transform.is_some() {
+                if self.placement_is_live() {
+                    // Only the files to place are refused: presets dropped with them still install.
+                    self.failed(tl!("Finish placing the current file or cancel before dropping another file.").to_owned());
+                    refused = true;
+                } else {
+                    crate::transform_tool::commit(self);
+                }
             }
         }
         // Away from the tab strip the files are a set opened together, like File › Open's: a
@@ -870,14 +875,29 @@ impl PhotocraftApp {
     /// canvas shows, so the active document is the one the files are placed in.
     pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> (Vec<CanvasDropFate>, Option<CanvasDropTarget>) {
         let at = self.cursor_pos(ctx);
-        let mut to = self.drop_to(ctx, at);
+        let floating = self.floating_canvas_drop(ctx, at);
+        let mut to = match floating {
+            Some((_, _, doc_at)) => DropTo::Canvas { at: doc_at },
+            None => self.drop_to(ctx, at),
+        };
         // The files go to the document the canvas shows there, which the drop activates, as on the desktop
-        // (`canvas::window_drop::open`): on a pane of an n-up or Tile arrangement that pane's document; on the single
-        // canvas while the active document floats, the docked document it shows (#24251).
-        if matches!(to, DropTo::Canvas { .. })
+        // (`canvas::window_drop::open`): on a fallback floating document window its view; on a pane of an
+        // n-up or Tile arrangement that pane's document; on the single canvas while the active document
+        // floats, the docked document it shows (#24251).
+        if let Some((window, shown, _)) = floating {
+            if crate::canvas::document_windows::active_key(self) != Some(shown) {
+                crate::canvas::document_windows::activate_view(self, shown);
+                // A Free Transform open in the document just left is applied there, with a file placed in it; `commit`
+                // below would take it for another document's box and cancel it, taking the placed layer back.
+                crate::transform_tool::end_if_left(self);
+                to = self.drop_to(ctx, at);
+            }
+            crate::canvas::document_windows::raise_in_stacking(ctx, Some(window));
+        } else if matches!(to, DropTo::Canvas { .. })
             && let Some(p) = at
             && crate::canvas::window_drop::activate_shown(self, p)
         {
+            crate::transform_tool::end_if_left(self);
             to = self.drop_to(ctx, at);
         }
         let canvas = matches!(to, DropTo::Canvas { .. });
@@ -890,14 +910,17 @@ impl PhotocraftApp {
             target => Some(target),
         };
         if places.contains(&CanvasDropFate::Place) && self.ui.transform.is_some() && !self.place_refused() {
-            if self.placement_is_live() {
-                // Only the files to place are refused: presets dropped with them still go on.
-                self.failed(tl!("Finish placing the current file or cancel before dropping another file.").to_owned());
-                for fate in places.iter_mut().filter(|fate| **fate == CanvasDropFate::Place) {
-                    *fate = CanvasDropFate::Refused;
+            crate::transform_tool::end_if_left(self);
+            if self.ui.transform.is_some() {
+                if self.placement_is_live() {
+                    // Only the files to place are refused: presets dropped with them still go on.
+                    self.failed(tl!("Finish placing the current file or cancel before dropping another file.").to_owned());
+                    for fate in places.iter_mut().filter(|fate| **fate == CanvasDropFate::Place) {
+                        *fate = CanvasDropFate::Refused;
+                    }
+                } else {
+                    crate::transform_tool::commit(self);
                 }
-            } else {
-                crate::transform_tool::commit(self);
             }
         }
         (places, destination)
@@ -966,9 +989,37 @@ impl PhotocraftApp {
         Some(why.to_owned())
     }
 
+    /// When `at` lands on the uncovered canvas of a fallback-layer floating document window in the
+    /// root viewport, returns `(window_id, view_key, doc_point)`. `None` when a dialog, menu or
+    /// higher layer covers `at`, when `at` is on the floating window's title/status bar, or when
+    /// no fallback floating document window owns the topmost layer at `at`.
+    pub(crate) fn floating_canvas_drop(&self, ctx: &egui::Context, at: Option<egui::Pos2>) -> Option<(u64, crate::state::ViewKey, Option<[f64; 2]>)> {
+        let p = at?;
+        if self.dialog_open() || crate::canvas::document_windows::full_screen_shows_active(self) || crate::jobs_ui::batch_preview_key(self).is_some() {
+            return None;
+        }
+        let top = ctx.layer_id_at(p)?;
+        let entry = self.drop_floating_canvases.iter().rev().find(|c| c.layer == top)?;
+        let still_shown =
+            self.ui.document_windows.floating.iter().any(|(g, _)| g.id == entry.window && g.shown.or_else(|| g.documents.first().copied()) == Some(entry.key));
+        if !still_shown || !entry.canvas.contains(p) {
+            return None;
+        }
+        let idx = crate::canvas::tabs::document_index(self, entry.key.doc)?;
+        let host = crate::canvas::document_display::CanvasHost { idx, window: Some(entry.window), view: entry.key.view };
+        let doc_at = craft::ui::canvas::ToolHost::shown_space(ctx, host.canvas_id()).map(|space| {
+            let d = space.view.to_doc(p);
+            [d.x, d.y]
+        });
+        Some((entry.window, entry.key, doc_at))
+    }
+
     /// Where a web-build or window-wide drop at `at` lands (`canvas::window_drop`). Over a
     /// window or dialog it's not the canvas. On the canvas it carries the document point under `at`.
     pub(crate) fn drop_to(&self, ctx: &egui::Context, at: Option<egui::Pos2>) -> DropTo {
+        if let Some((_, _, doc_at)) = self.floating_canvas_drop(ctx, at) {
+            return DropTo::Canvas { at: doc_at };
+        }
         let uncovered = at.is_some_and(|p| {
             ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background)
                 && (self.ui.document_windows.arrangement != Some(craft::behavior::dock::Arrangement::Tile)

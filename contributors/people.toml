@@ -398,3 +398,6 @@ consent_source = "https://github.com/storytold/photocraft/commit/588ab84583de4ac
 
 [people.StrajnarFilip]
 real_name = "Filip Strajnar"
+
+[people.technokeys-ai]
+sync_github_name = true

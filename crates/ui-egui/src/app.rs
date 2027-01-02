@@ -140,6 +140,8 @@ impl PhotocraftApp {
             pending_float_placement: Vec::new(),
             ppp: 1.0,
             drop_canvas_rect: None,
+            drop_floating_canvases: Vec::new(),
+            os_drop_viewport: None,
             dock_drop_rect: None,
             ctx,
             frame_preview: None,
