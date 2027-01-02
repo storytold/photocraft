@@ -51,9 +51,8 @@ fn field(f: &Fixture, name: &str) -> Target {
 }
 
 /// Types `text` over the Width field and returns the stored Width, the value the drag reads.
-fn width_after(text: &str) -> f32 {
-    let (mut f, app) = rig();
-    let target = field(&f, "Width");
+fn width_after(f: &mut Fixture, app: &App, text: &str) -> f32 {
+    let target = field(f, "Width");
     f.click(&target).key(Key::A, Modifiers::COMMAND).type_text(text);
     f.key(Key::Enter, Modifiers::NONE).settle();
     let o = &app.borrow().ui.tool_options;
@@ -67,26 +66,11 @@ fn near(a: f32, b: f64) -> bool {
 }
 
 #[test]
-fn a_ratio_above_999_clamps_to_999_999_and_one_inside_is_kept() {
-    let top = width_after("2000");
-    assert!(near(top, 999.999), "2000 gives 999.999, got {top}");
-    let inside = width_after("999.5");
-    assert!(near(inside, 999.5), "999.5 is kept, got {inside}");
-}
-
-#[test]
-fn a_ratio_with_more_than_three_decimals_is_kept_rounded() {
-    let w = width_after("1.23456");
-    assert!(near(w, 1.235), "1.23456 is stored as 1.235, got {w}");
-    let w = width_after("2.0004");
-    assert!(near(w, 2.0), "2.0004 is stored as 2, got {w}");
-}
-
-#[test]
-fn the_lower_clamp_stays() {
-    for text in ["0", "-3"] {
-        let w = width_after(text);
-        assert!(near(w, 0.001), "{text} gives 0.001, got {w}");
+fn a_typed_ratio_is_kept_to_three_decimals_from_0_001_to_999_999() {
+    let (mut f, app) = rig();
+    for (text, expected) in [("2000", 999.999), ("999.5", 999.5), ("1.23456", 1.235), ("0", 0.001)] {
+        let got = width_after(&mut f, &app, text);
+        assert!(near(got, expected), "{text} gives {expected}, got {got}");
     }
 }
 

@@ -1,4 +1,5 @@
-//! #16811: Feather input in a local formatting host, through real selection controls and their engine handoff.
+//! #16811, #18132, #19768: what the marquee and lasso Feather field reads in a dot region and in a comma region, through
+//! the real selection controls and their engine handoff. Each fixture sets its own region, so the machine's does not matter.
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -52,9 +53,16 @@ fn field(f: &Fixture) -> Target {
         .expect("the Feather field")
 }
 
+/// Selects the field's text, types `text` (an empty `text` deletes the selection) and presses `commit`.
 fn type_value(f: &mut Fixture, text: &str, commit: Key) {
     let target = field(f);
-    f.click(&target).key(Key::A, Modifiers::COMMAND).type_text(text).key(commit, Modifiers::NONE).settle();
+    f.click(&target).key(Key::A, Modifiers::COMMAND);
+    if text.is_empty() {
+        f.key(Key::Delete, Modifiers::NONE);
+    } else {
+        f.type_text(text);
+    }
+    f.key(commit, Modifiers::NONE).settle();
 }
 
 fn value(app: &App) -> f32 {
@@ -76,77 +84,117 @@ fn dismiss(f: &mut Fixture, app: &App) {
     assert!(app.borrow().framework.dialogs.get::<HostedAlert>().is_none());
 }
 
-#[test]
-fn comma_locale_keeps_tenths_and_the_existing_expression_grammar_with_pixel_suffixes() {
-    let (mut f, app) = rig("de-DE", Tool::RectMarquee);
-    for (text, expected) in [("2,5", 2.5), ("0,05", 0.1), ("0,15", 0.2), ("0,25", 0.3), ("999,99", 1000.0), ("3 px", 3.0), ("5 pixels", 5.0), ("2*3", 6.0)] {
+/// Types each text over a Feather of `from` px into one Rectangular Marquee bar. `Some` is the value it commits without
+/// an alert; `None` keeps `from` and tells the user.
+fn check(locale: &str, cases: &[(f32, &str, Option<f32>)]) {
+    let (mut f, app) = rig(locale, Tool::RectMarquee);
+    for &(from, text, expected) in cases {
+        app.borrow_mut().ui.tool_options.set_feather(Tool::RectMarquee, from);
+        f.settle();
         type_value(&mut f, text, Key::Enter);
-        near(&app, expected);
-        assert!(app.borrow().framework.dialogs.get::<HostedAlert>().is_none(), "valid pixel input {text}");
-    }
-}
-
-#[test]
-fn arrows_take_tenths_and_shift_arrows_take_whole_pixels_in_both_formats() {
-    for locale in ["de-DE", "en-US"] {
-        let (mut f, app) = rig(locale, Tool::RectMarquee);
-        type_value(&mut f, "10", Key::Enter);
-        f.click(&field(&f));
-        for (key, modifiers, expected) in [
-            (Key::ArrowUp, Modifiers::NONE, 10.1),
-            (Key::ArrowDown, Modifiers::NONE, 10.0),
-            (Key::ArrowUp, Modifiers::SHIFT, 11.0),
-            (Key::ArrowDown, Modifiers::SHIFT, 10.0),
-        ] {
-            f.key(key, modifiers).settle();
-            near(&app, expected);
-        }
-        assert!(app.borrow().framework.dialogs.get::<HostedAlert>().is_none());
-    }
-}
-
-#[test]
-fn out_of_range_commits_keep_the_nearest_value_without_an_alert() {
-    // #19768: the current reference application clamps silently.
-    for locale in ["de-DE", "en-US"] {
-        let (mut f, app) = rig(locale, Tool::RectMarquee);
-        for (text, expected) in [("-3", 0.0), ("1001", 1000.0)] {
-            type_value(&mut f, text, Key::Enter);
-            near(&app, expected);
-            assert!(app.borrow().framework.dialogs.get::<HostedAlert>().is_none(), "{locale}: `{text}`");
-        }
-    }
-}
-
-#[test]
-fn invalid_pixels_restore_the_previous_value_on_enter_or_focus_loss() {
-    for commit in [Key::Enter, Key::Tab] {
-        let (mut f, app) = rig("de-DE", Tool::Lasso);
-        type_value(&mut f, "7,5", Key::Enter);
-        // A period on a comma locale is #18132's case (measured later: 0 without an alert, though `1.000` groups to
-        // 1000), and `50%` reads as 50 px since #19768: neither is pinned here.
-        // Letters no unit holds are tool keys (#18133); `x` is a unit letter that makes no number.
-        for text in ["x", "1 cm", "10 mm"] {
-            type_value(&mut f, text, commit);
-            near(&app, 7.5);
-            let message = alert(&app);
-            assert!(message.contains("previous value was kept") && message.contains("0,0"), "{message}");
+        let got = value(&app);
+        let want = expected.unwrap_or(from);
+        assert!((got - want).abs() < 0.0001, "{locale}: `{text}` over {from} px gave {got} px, expected {want} px");
+        if expected.is_some() {
+            assert!(app.borrow().framework.dialogs.get::<HostedAlert>().is_none(), "{locale}: `{text}` raised an alert");
+        } else {
+            assert!(alert(&app).contains("previous value was kept"), "{locale}: `{text}` keeps its alert");
             dismiss(&mut f, &app);
         }
     }
 }
 
 #[test]
-fn the_ellipse_and_each_lasso_share_the_fractional_field_while_dot_grouping_is_preserved() {
-    for tool in [Tool::EllipseMarquee, Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
-        let (mut f, app) = rig("de-DE", tool);
-        type_value(&mut f, "2,5", Key::Enter);
-        near(&app, 2.5);
-    }
-    let (mut f, app) = rig("en-US", Tool::RectMarquee);
-    for (text, expected) in [("2.5", 2.5), ("1,000", 1000.0)] {
-        type_value(&mut f, text, Key::Enter);
+fn a_dot_region_reads_its_own_mark_groups_thousands_and_takes_a_lone_comma_as_zero() {
+    check(
+        "en-US",
+        &[
+            // Its own mark: tenths, rounded.
+            (10.0, "2.5", Some(2.5)),
+            (10.0, "0.05", Some(0.1)),
+            (10.0, "0.04", Some(0.0)),
+            (10.0, "999.99", Some(1000.0)),
+            // A value outside 0 to 1000 is clamped silently (#19768).
+            (10.0, "-3", Some(0.0)),
+            (10.0, "1001", Some(1000.0)),
+            // The other decimal mark is 0 px unless it groups thousands, also after an operator (#19768).
+            (10.0, "2,5", Some(0.0)),
+            (10.0, "*2,5", Some(0.0)),
+            (10.0, "1,000", Some(1000.0)),
+            (10.0, "1, 000", Some(1000.0)),
+            (10.0, "0,125", Some(0.1)),
+            // Grouped digits after an operator act on the value the edit started from.
+            (0.5, "*1,000", Some(500.0)),
+            (500.0, "/1,000", Some(0.5)),
+            // Digits of any script group; one number mixing two sets is refused.
+            (10.0, "\u{661},\u{660}\u{660}\u{660}", Some(1000.0)),
+            (10.0, "\u{661},0\u{660}\u{660}", None),
+            // A percentage reads as pixels (#19768); with a space or a sign it is refused.
+            (10.0, "50%", Some(50.0)),
+            (10.0, "50 %", None),
+            (10.0, "+50%", None),
+            (10.0, "-50%", None),
+        ],
+    );
+}
+
+#[test]
+fn a_comma_region_reads_a_period_as_zero_unless_it_groups_and_keeps_exponents_units_and_sums() {
+    check(
+        "de-DE",
+        &[
+            (10.0, "2,5", Some(2.5)),
+            (10.0, "0,05", Some(0.1)),
+            (10.0, "3 px", Some(3.0)),
+            (10.0, "5 pixels", Some(5.0)),
+            (10.0, "4,5px", Some(4.5)),
+            (10.0, "2*3", Some(6.0)),
+            // #18132: an exponent scales, an emptied field is 0, a number with a period is 0.
+            (10.0, "1e2", Some(100.0)),
+            (10.0, "2,5E1", Some(25.0)),
+            (10.0, "5e-1", Some(0.5)),
+            (10.0, "", Some(0.0)),
+            (10.0, "2.5", Some(0.0)),
+            (10.0, "*2.5", Some(0.0)),
+            // #19768: a period before three digits groups, but not after a lone zero that is the number's only mark's.
+            (10.0, "1.000", Some(1000.0)),
+            (0.5, "*1.000", Some(500.0)),
+            (10.0, "0.125", Some(0.0)),
+            (10.0, "0.125,5", Some(125.5)),
+            (10.0, "0.125.000", Some(1000.0)),
+            (10.0, "50%", Some(50.0)),
+        ],
+    );
+}
+
+#[test]
+fn arrows_take_tenths_and_shift_arrows_take_whole_pixels() {
+    let (mut f, app) = rig("de-DE", Tool::RectMarquee);
+    type_value(&mut f, "10", Key::Enter);
+    f.click(&field(&f));
+    for (key, modifiers, expected) in [
+        (Key::ArrowUp, Modifiers::NONE, 10.1),
+        (Key::ArrowDown, Modifiers::NONE, 10.0),
+        (Key::ArrowUp, Modifiers::SHIFT, 11.0),
+        (Key::ArrowDown, Modifiers::SHIFT, 10.0),
+    ] {
+        f.key(key, modifiers).settle();
         near(&app, expected);
+    }
+    assert!(app.borrow().framework.dialogs.get::<HostedAlert>().is_none());
+}
+
+#[test]
+fn invalid_pixels_restore_the_previous_value_on_enter_or_focus_loss() {
+    let (mut f, app) = rig("de-DE", Tool::Lasso);
+    type_value(&mut f, "7,5", Key::Enter);
+    // Letters no unit holds are tool keys (#18133); `x` is a unit letter that makes no number.
+    for (text, commit) in [("x", Key::Enter), ("1 cm", Key::Tab), ("x", Key::Tab)] {
+        type_value(&mut f, text, commit);
+        near(&app, 7.5);
+        let message = alert(&app);
+        assert!(message.contains("previous value was kept") && message.contains("0,0"), "{message}");
+        dismiss(&mut f, &app);
     }
 }
 

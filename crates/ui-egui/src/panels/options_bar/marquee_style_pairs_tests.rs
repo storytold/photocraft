@@ -72,26 +72,19 @@ fn type_side(h: &mut H, label: &str, text: &str) {
 }
 
 #[test]
-fn a_ratio_comes_back_after_fixed_size() {
+fn a_ratio_and_a_size_come_back_after_the_other_styles() {
     let mut h = bar(Tool::RectMarquee, "fixedRatio", 3.0, 2.0);
     pick(&mut h, "Fixed Size");
     assert_eq!(pair(&h).0, [64.0, 64.0], "Fixed Size starts at 64 x 64 px");
+    let marquee = h.state_mut().ui.tool_options.marquee_mut(Tool::RectMarquee).unwrap();
+    (marquee.width, marquee.height) = (100.0, 50.0);
     pick(&mut h, "Fixed Ratio");
     let (stored, shown) = pair(&h);
     assert_eq!(stored, [3.0, 2.0], "the ratio entered before");
     assert!(shown.contains(&3.0) && shown.contains(&2.0), "the fields show it: {shown:?}");
-}
-
-#[test]
-fn a_size_comes_back_after_fixed_ratio_and_normal() {
-    let mut h = bar(Tool::RectMarquee, "fixedSize", 100.0, 50.0);
-    pick(&mut h, "Fixed Ratio");
-    assert_eq!(pair(&h).0, [1.0, 1.0], "Fixed Ratio starts at 1 : 1");
-    pick(&mut h, "Fixed Size");
-    assert_eq!(pair(&h).0, [100.0, 50.0], "the size entered before");
     pick(&mut h, "Normal");
     pick(&mut h, "Fixed Size");
-    assert_eq!(pair(&h).0, [100.0, 50.0], "Normal in between keeps it too");
+    assert_eq!(pair(&h).0, [100.0, 50.0], "the size entered before, with Normal in between");
 }
 
 /// The report's steps, both ways round: the size typed for one marquee is not the other's, not even while its field

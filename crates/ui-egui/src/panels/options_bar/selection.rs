@@ -732,10 +732,6 @@ mod feather_tests;
 mod feather_letter_keys_tests;
 
 #[cfg(test)]
-#[path = "../../marquee_feather_text_entry_tests.rs"]
-mod feather_text_entry_tests;
-
-#[cfg(test)]
 #[path = "marquee_held_shift_mode_tests.rs"]
 mod marquee_held_shift_mode_tests;
 
@@ -758,10 +754,6 @@ mod marquee_typed_unit_tests;
 #[cfg(test)]
 #[path = "marquee_ratio_range_tests.rs"]
 mod marquee_ratio_range_tests;
-
-#[cfg(test)]
-#[path = "../../marquee_feather_other_separator_tests.rs"]
-mod feather_other_separator_tests;
 
 #[cfg(test)]
 #[path = "../../marquee_feather_label_drag_tests.rs"]

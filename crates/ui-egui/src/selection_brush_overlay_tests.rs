@@ -17,12 +17,12 @@ use crate::canvas::document_display::{CanvasHost, selection_look};
 use crate::selection_brush_preview::SelectionTint;
 use crate::state::{SelectionOverlayColor, Tool};
 
-/// The desktop shell on an 800 x 600 white document with the Selection Brush picked.
+/// The desktop shell on an 80 x 60 white document with the Selection Brush picked.
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        app.run("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
         app.ui.tool = Tool::SelectionBrush;
         app
     });
@@ -131,13 +131,12 @@ fn the_canvas_draws_the_tint_and_follows_every_selection_change() {
             .as_ref()
             .map(|s| SelectionTint::new(s, [st.doc.size.width, st.doc.size.height], app.ui.tool_options.selection_brush_overlay).revision())
     };
-    h.state_mut().run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 150})).unwrap();
+    h.state_mut().run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 15})).unwrap();
     h.run_steps(3);
     assert!(tint_shown(&h), "a selection shows as the tint");
     let mut last = revision(h.state());
     for step in ["select.all", "edit.undo", "select.inverse"] {
         h.state_mut().run(step, json!({})).unwrap();
-        h.run_steps(2);
         let now = revision(h.state());
         assert_ne!(now, last, "{step} redraws the tint");
         last = now;

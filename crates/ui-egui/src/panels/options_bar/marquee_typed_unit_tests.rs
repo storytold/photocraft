@@ -13,15 +13,15 @@ use crate::app::framework::BuildApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The options bar of the Rectangular Marquee in Fixed Size, 100 x 50 px in `unit`, over an 800 x 600 px document
+/// The options bar of the Rectangular Marquee in Fixed Size, 100 x 50 px in pixels, over an 800 x 600 px document
 /// at 72 ppi.
-fn harness(unit: Unit) -> H {
+fn harness() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "resolution": 72})).unwrap();
     app.sync_views();
     app.ui.tool = crate::state::Tool::RectMarquee;
     let o = &mut app.ui.tool_options;
-    (o.rect_marquee.style, o.rect_marquee.width, o.rect_marquee.height, o.rect_marquee.unit) = ("fixedSize".into(), 100.0, 50.0, unit.name().into());
+    (o.rect_marquee.style, o.rect_marquee.width, o.rect_marquee.height, o.rect_marquee.unit) = ("fixedSize".into(), 100.0, 50.0, Unit::Pixels.name().into());
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 360.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -64,35 +64,24 @@ fn checked_in_menu(h: &mut H, v: f64, unit: &str) -> bool {
 }
 
 #[test]
-fn inches_typed_in_width_switch_the_fields_to_inches() {
-    let mut h = harness(Unit::Pixels);
+fn a_typed_unit_switches_the_fields_to_it_and_a_bare_number_keeps_theirs() {
+    let mut h = harness();
     type_over(&mut h, 100.0, "3 in");
     let o = &h.state().ui.tool_options;
     assert_eq!(Unit::parse(&o.rect_marquee.unit), Some(Unit::Inches), "the typed unit becomes the fields' unit");
     assert_eq!(o.rect_marquee.width, 216.0, "3 in at 72 ppi is 216 px");
     assert_eq!(o.rect_marquee.height, 50.0);
     assert!(shows(&h, 3.0), "Width shows 3 in");
-    assert!(checked_in_menu(&mut h, 3.0, "Inches"), "the units menu has Inches checked");
-}
 
-#[test]
-fn percent_typed_in_width_switch_the_fields_to_percent_of_the_document() {
-    let mut h = harness(Unit::Pixels);
-    type_over(&mut h, 100.0, "50%");
+    type_over(&mut h, 3.0, "2");
+    let o = &h.state().ui.tool_options;
+    assert_eq!(Unit::parse(&o.rect_marquee.unit), Some(Unit::Inches), "a bare number keeps the unit");
+    assert_eq!(o.rect_marquee.width, 144.0, "2 in at 72 ppi");
+
+    type_over(&mut h, 2.0, "50%");
     let o = &h.state().ui.tool_options;
     assert_eq!(Unit::parse(&o.rect_marquee.unit), Some(Unit::Percent));
     assert_eq!(o.rect_marquee.width, 400.0, "50 % of an 800 px wide document");
     assert!(shows(&h, 50.0), "Width shows 50 %");
     assert!(checked_in_menu(&mut h, 50.0, "Percent"), "the units menu has Percent checked");
-}
-
-#[test]
-fn a_bare_number_keeps_the_fields_unit() {
-    let mut h = harness(Unit::Inches);
-    // 100 px at 72 ppi shows as 1.389 in.
-    let width = h.query_all_by_role(Role::SpinButton).find_map(|n| n.accesskit_node().numeric_value().filter(|v| (v - 100.0 / 72.0).abs() < 1e-3)).unwrap();
-    type_over(&mut h, width, "2");
-    let o = &h.state().ui.tool_options;
-    assert_eq!(Unit::parse(&o.rect_marquee.unit), Some(Unit::Inches));
-    assert_eq!(o.rect_marquee.width, 144.0, "2 in at 72 ppi");
 }

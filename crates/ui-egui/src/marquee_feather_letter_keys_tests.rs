@@ -61,38 +61,26 @@ fn type_text(h: &mut Harness<'_, Box<PhotocraftApp>>, text: &str) {
     }
 }
 
+/// A letter no unit holds drops the field's draft and is its tool's key; one no tool has only drops the draft. Nothing
+/// is left behind on the old tool's field: back on it, the first scrub of its label counts. Unit letters are text, which
+/// `feather_tests` checks.
 #[test]
-fn a_letter_no_unit_holds_picks_its_tool_and_keeps_feather() {
-    for (tool, typed) in [(Tool::EllipseMarquee, "12a"), (Tool::RectMarquee, "a"), (Tool::Lasso, "a"), (Tool::PolygonLasso, "a")] {
-        let mut h = harness(tool);
-        h.state_mut().run("select.all", json!({})).unwrap();
+fn a_letter_no_unit_holds_drops_the_draft_and_picks_its_tool() {
+    let mut h = harness(Tool::RectMarquee);
+    h.state_mut().run("select.all", json!({})).unwrap();
+    for (tool, typed, want) in
+        [(Tool::RectMarquee, "12q", Tool::RectMarquee), (Tool::Lasso, "a", Tool::PathSelection), (Tool::RectMarquee, "12a", Tool::PathSelection)]
+    {
+        h.state_mut().ui.tool = tool;
+        h.run_steps(4);
         focus_field(&mut h, "Feather");
         type_text(&mut h, typed);
         h.run_steps(4);
-        assert_eq!(h.state().ui.tool, Tool::PathSelection, "{tool:?}, typed {typed}");
+        assert_eq!(h.state().ui.tool, want, "{tool:?}, typed {typed}");
         assert!(feather_unchanged(&h), "{tool:?}, typed {typed}: Feather unchanged");
         assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the abandoned draft's Escape deselects nothing");
     }
-}
 
-/// A letter no tool has leaves the field on the bar: the commit its focus loss brings is still dropped.
-#[test]
-fn a_letter_with_no_tool_keeps_feather() {
-    let mut h = harness(Tool::RectMarquee);
-    focus_field(&mut h, "Feather");
-    type_text(&mut h, "12q");
-    h.run_steps(4);
-    assert_eq!(h.state().ui.tool, Tool::RectMarquee);
-    assert!(feather_unchanged(&h), "Feather unchanged");
-}
-
-/// A letter that switched the tool leaves nothing behind on the old tool's field: back on it, the first scrub of its
-/// label counts.
-#[test]
-fn the_first_scrub_after_a_tool_letter_counts() {
-    let mut h = harness(Tool::RectMarquee);
-    focus_field(&mut h, "Feather");
-    type_text(&mut h, "12a");
     h.state_mut().ui.tool = Tool::RectMarquee;
     h.run_steps(4);
     assert!(feather_unchanged(&h), "the abandoned draft does not come back");
@@ -114,16 +102,6 @@ fn the_first_scrub_after_a_tool_letter_counts() {
 }
 
 #[test]
-fn unit_letters_stay_text_and_commit() {
-    let mut h = harness(Tool::RectMarquee);
-    focus_field(&mut h, "Feather");
-    type_text(&mut h, "12px");
-    key(&mut h, Key::Enter, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::RectMarquee);
-    assert_eq!(h.state().ui.tool_options.feather(Tool::RectMarquee), 12.0);
-}
-
-#[test]
 fn other_options_bar_fields_keep_their_letters() {
     // The Magic Wand's Tolerance field: the letter stays the field's, and no tool key fires.
     let mut h = harness(Tool::MagicWand);
@@ -133,16 +111,13 @@ fn other_options_bar_fields_keep_their_letters() {
     assert_eq!(h.state().ui.tool, Tool::MagicWand);
 }
 
-/// Gives Q to the three lassos, which Quick Mask gave up (what OK in Edit › Keyboard Shortcuts leaves), and sets
-/// Preferences › Tools › Use Shift Key for Tool Switch.
-fn lassos_on_q(h: &mut Harness<'_, Box<PhotocraftApp>>, shift_switch: bool) {
+/// Gives Q to the three lassos, which Quick Mask gave up (what OK in Edit › Keyboard Shortcuts leaves).
+fn lassos_on_q(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     let app = h.state_mut();
     app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
     for tool in [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso] {
         app.run("prefs.set", json!({"path": format!("shortcuts.{}", crate::tool_shortcuts::id(tool)), "value": "Q"})).unwrap();
     }
-    app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift_switch);
-    h.run_steps(2);
 }
 
 /// Types `c` with Shift held, as a keyboard sends it: Shift down, the key with its text, then Shift up a pass later.
@@ -157,62 +132,50 @@ fn type_shifted(h: &mut Harness<'_, Box<PhotocraftApp>>, c: char) {
     h.run_steps(3);
 }
 
-/// #23820: a letter the user gave several tools is their group in the field too. Shift+letter enters the group and
-/// then steps it in toolbar order, as outside the field, and the field's draft is dropped.
+/// #23820: a letter the user gave several tools is their group in the field too, and the field's draft is dropped.
+/// Shift+letter enters the group and then steps it in toolbar order, as outside the field; with Use Shift Key for Tool
+/// Switch off the plain letter does, past the last tool to the first.
 #[test]
-fn shift_and_a_shared_letter_step_its_tools_from_the_field() {
+fn a_shared_letter_steps_its_tools_from_the_field() {
     let mut h = harness(Tool::RectMarquee);
-    lassos_on_q(&mut h, true);
-    for want in [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::Lasso] {
+    lassos_on_q(&mut h);
+    for (shift, want) in [(true, Tool::Lasso), (true, Tool::PolygonLasso), (false, Tool::MagneticLasso), (false, Tool::Lasso)] {
+        h.state_mut().session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift);
+        h.run_steps(2);
         focus_field(&mut h, "Feather");
-        type_shifted(&mut h, 'q');
+        if shift {
+            type_shifted(&mut h, 'q');
+        } else {
+            type_text(&mut h, "q");
+        }
         h.run_steps(4);
-        assert_eq!(h.state().ui.tool, want);
+        assert_eq!(h.state().ui.tool, want, "Shift: {shift}");
         assert!(feather_unchanged(&h), "Feather unchanged");
     }
 }
 
-/// #23820: with Use Shift Key for Tool Switch off, the plain shared letter typed in the field cycles the group, as
-/// it does outside the field.
+/// K is Move's further key and Frame's main key: K typed in the field picks within the two, as outside it (#21295). The
+/// letter of a tool whose keys are off picks nothing (#12594).
 #[test]
-fn without_the_shift_preference_a_shared_letter_cycles_from_the_field() {
+fn a_further_key_picks_within_its_group_and_a_hidden_tools_letter_picks_nothing() {
     let mut h = harness(Tool::RectMarquee);
-    lassos_on_q(&mut h, false);
-    for want in [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::Lasso] {
-        focus_field(&mut h, "Feather");
-        type_text(&mut h, "q");
+    let typed = |h: &mut Harness<'_, Box<PhotocraftApp>>, letter: &str| {
+        h.state_mut().ui.tool = Tool::RectMarquee;
+        h.run_steps(2);
+        focus_field(h, "Feather");
+        type_text(h, letter);
         h.run_steps(4);
-        assert_eq!(h.state().ui.tool, want);
-        assert!(feather_unchanged(&h), "Feather unchanged");
-    }
-}
-
-/// K is Move's further key and Frame's main key: K typed in the field picks within the two, as outside it (#21295).
-#[test]
-fn a_further_key_typed_in_the_field_picks_within_its_group() {
-    let mut h = harness(Tool::RectMarquee);
+        h.state().ui.tool
+    };
     let id = crate::tool_shortcuts::id(Tool::Move);
     h.state_mut().run("edit.keyboardShortcuts", json!({"alternates": {id: ["K"]}})).unwrap();
     h.state_mut().ui.remember_group_tool(Tool::Frame);
-    h.run_steps(2);
-    focus_field(&mut h, "Feather");
-    type_text(&mut h, "k");
-    h.run_steps(4);
-    assert_eq!(h.state().ui.tool, Tool::Frame, "K's last tool, not one of V's");
-}
+    assert_eq!(typed(&mut h, "k"), Tool::Frame, "K's last tool, not one of V's");
 
-/// The letter of a tool whose keys are off picks nothing from the field either (#12594).
-#[test]
-fn a_hidden_tools_own_letter_typed_in_the_field_picks_nothing() {
+    let id = crate::tool_shortcuts::id(Tool::Blur);
+    h.state_mut().run("edit.keyboardShortcuts", json!({"set": {id: "Q"}})).unwrap();
     for (off, want) in [(false, Tool::Blur), (true, Tool::RectMarquee)] {
-        let mut h = harness(Tool::RectMarquee);
-        let id = crate::tool_shortcuts::id(Tool::Blur);
-        h.state_mut().run("edit.keyboardShortcuts", json!({"set": {id: "Q"}})).unwrap();
         h.state_mut().run("edit.toolbar", json!({"reset": true, "extras": [["Blur"]], "disableHiddenShortcuts": off})).unwrap();
-        h.run_steps(2);
-        focus_field(&mut h, "Feather");
-        type_text(&mut h, "q");
-        h.run_steps(4);
-        assert_eq!(h.state().ui.tool, want, "keys off: {off}");
+        assert_eq!(typed(&mut h, "q"), want, "keys off: {off}");
     }
 }
