@@ -103,7 +103,15 @@ fn float_first(app: &mut PhotocraftApp) {
 #[test]
 fn the_document_asked_about_is_shown_over_an_opening_files_card() {
     let (mut h, first, second) = close_first(true, |app| {
-        let open = crate::jobs_ui::OpenTab { job: JobId(42), name: "opening.psd".into(), path: None, error_source: None, slot: None, order: None };
+        let open = crate::jobs_ui::OpenTab {
+            job: JobId(42),
+            name: "opening.psd".into(),
+            path: None,
+            error_source: None,
+            slot: None,
+            order: None,
+            may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
+        };
         app.jobs.opens.push(open);
         app.jobs.focus = Some(JobId(42));
     });
@@ -118,7 +126,15 @@ fn the_document_asked_about_is_shown_over_an_opening_files_card() {
 /// A file opened while the question was up has its card in front: the earlier card does not take its place.
 #[test]
 fn dont_save_keeps_the_card_of_a_file_opened_meanwhile() {
-    let tab = |job| crate::jobs_ui::OpenTab { job, name: "opening.psd".into(), path: None, error_source: None, slot: None, order: None };
+    let tab = |job| crate::jobs_ui::OpenTab {
+        job,
+        name: "opening.psd".into(),
+        path: None,
+        error_source: None,
+        slot: None,
+        order: None,
+        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
+    };
     let (mut h, _, second) = close_first(true, |app| {
         app.jobs.opens.push(tab(JobId(42)));
         app.jobs.focus = Some(JobId(42));
@@ -134,7 +150,15 @@ fn dont_save_keeps_the_card_of_a_file_opened_meanwhile() {
 #[test]
 fn dont_save_does_not_bring_back_the_card_of_an_open_that_ended() {
     let (mut h, _, second) = close_first(true, |app| {
-        let open = crate::jobs_ui::OpenTab { job: JobId(42), name: "opening.psd".into(), path: None, error_source: None, slot: None, order: None };
+        let open = crate::jobs_ui::OpenTab {
+            job: JobId(42),
+            name: "opening.psd".into(),
+            path: None,
+            error_source: None,
+            slot: None,
+            order: None,
+            may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
+        };
         app.jobs.opens.push(open);
         app.jobs.focus = Some(JobId(42));
     });

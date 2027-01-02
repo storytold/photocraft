@@ -210,6 +210,32 @@ fn block_bounds_cover_float_rounding_and_ties() {
 }
 
 #[test]
+fn over_cap_size_two_tile_matches_pixel_search() {
+    let bounds = Rect::new(0, 0, 3400, 3400);
+    let out = Rect::new(0, 0, 4, 4);
+    let ctx = Ctx { bounds, mode: ColorMode::Grayscale, alpha: false };
+    let spec = ExtrudeSpec {
+        kind: ExtrudeType::Blocks,
+        size: 2.0,
+        depth: 255.0,
+        level_based: false,
+        solid_front: false,
+        mask_incomplete: false,
+        incomplete_bounds: bounds,
+        seed: 42,
+    };
+    let (x0, y0) = extrude_grid_origin(bounds, 2);
+    let reach = extrude_reach(spec.depth);
+    let (cx0, cx1) = extrude_cell_span(out.x0 as f32 + 0.5, (out.x1 - 1) as f32 + 0.5, 1700.0, x0, 2, reach);
+    let (cy0, cy1) = extrude_cell_span(out.y0 as f32 + 0.5, (out.y1 - 1) as f32 + 0.5, 1700.0, y0, 2, reach);
+    let cells = i64::from(cx1.min((bounds.x1 - 1 - x0) / 2) - cx0.max(0) + 1) * i64::from(cy1.min((bounds.y1 - 1 - y0) / 2) - cy0.max(0) + 1);
+    assert!(cells > 262_144, "expected over-cap cell span, got {cells}");
+    let src = image(Rect::new(0, 0, (cx1 + 1) * 2, (cy1 + 1) * 2), 1, 0);
+    let optimized = extrude::blocks(&src, out, &ctx, &spec).expect("over-cap tile stays on raster path");
+    assert_eq!(bits(optimized), bits(extrude_direct(&src, out, &ctx, &spec)));
+}
+
+#[test]
 fn optional_scratch_rejects_large_and_unsupported_geometry() {
     let bounds = Rect::new(0, 0, 1, 1);
     let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };

@@ -248,9 +248,9 @@ fn step_error(line: usize, error: AutomationError) -> CliError {
 }
 
 /// The commands whose cancelled job keeps what it finished, as the engine's job list does for them:
-/// Batch and RAW Develop's Save Images.
+/// Batch, Contact Sheet II and RAW Develop's Save Images.
 fn reports_partial(command: &str) -> bool {
-    command == "file.automate.batch" || command == photocraft_engine::file_cmds::RAW_SAVE_IMAGES
+    matches!(command, "file.automate.batch" | photocraft_engine::automate_cmds::CONTACT_SHEET | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
 }
 
 /// The partial result of a cancelled Batch or Save Images job: only a result the engine marked
@@ -323,6 +323,7 @@ mod tests {
         let partial = json!({"files": ["a.png"], "cancelled": true});
         let entry = json!({"id": 7, "state": "cancelled", "result": partial});
         assert_eq!(cancelled_partial_result("file.automate.batch", &entry), Some(partial.clone()));
+        assert_eq!(cancelled_partial_result(photocraft_engine::automate_cmds::CONTACT_SHEET, &entry), Some(partial.clone()));
         assert_eq!(cancelled_partial_result("filter.blur.gaussianBlur", &entry), None);
         assert_eq!(cancelled_partial_result("file.automate.batch", &json!({"state": "cancelled"})), None);
         assert_eq!(cancelled_partial_result("file.automate.batch", &json!({"result": {"files": ["a.png"]}})), None);
