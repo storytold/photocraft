@@ -1,4 +1,4 @@
-//! #28508: an Eraser click on a type layer or a Smart Object asks with OK, Learn More and Cancel, in that
+//! #28508, #27752: an Eraser click on a type layer, a Smart Object or a shape layer asks with OK, Learn More and Cancel, in that
 //! order; Learn More opens the kind's user guide page and closes the question without touching the document.
 
 use std::sync::{Arc, Mutex};
@@ -12,7 +12,7 @@ use super::*;
 
 #[test]
 fn learn_more_opens_the_layer_kinds_page_and_changes_nothing() {
-    for (kind, page) in [(Kind::Type, "type-layer"), (Kind::SmartObject, "smart-object")] {
+    for (kind, page) in [(Kind::Type, "type-layer"), (Kind::SmartObject, "smart-object"), (Kind::Shape, "shape-layer")] {
         let mut app = app_with(kind);
         let opened: Arc<Mutex<Vec<String>>> = Arc::default();
         let record = opened.clone();
