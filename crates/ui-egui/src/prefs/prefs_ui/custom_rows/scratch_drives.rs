@@ -146,15 +146,18 @@ impl Places {
         self.drives.get(self.shown.get(at)?.drive?)
     }
 
-    /// The stored entries the page shows, in order, without those an untick of the place at `at` turns off besides its
-    /// own: what is enabled here beyond the entry at `at` stays enabled.
+    /// Keep the clicked entry and other visible entries that could still take spills after the click.
+    /// An empty folder from Add disk cannot take spills, but its own checkbox can still be unticked.
     pub(super) fn entries_for_untick(&self, disks: &[Value], at: usize) -> Vec<Value> {
         let drive = self.drive_at(at);
         self.shown
             .iter()
             .enumerate()
             .filter_map(|(i, place)| Some((i, disks.get(place.entry?)?)))
-            .filter(|(i, disk)| *i == at || !drive.is_some_and(|drive| drive.is_named(path_of(disk))))
+            .filter(|(i, disk)| {
+                let path = path_of(disk).trim();
+                *i == at || (!path.is_empty() && !drive.is_some_and(|drive| drive.is_named(path)))
+            })
             .map(|(_, disk)| disk.clone())
             .collect()
     }
@@ -328,4 +331,14 @@ pub(super) fn set_test_drives(drives: &[(&str, photocraft_raster::drives::Drive)
 #[cfg(test)]
 fn survey(_stored: &[&str]) -> (Vec<Drive>, Vec<String>) {
     TEST_DRIVES.with_borrow(Clone::clone)
+}
+
+#[test]
+fn a_ticked_blank_folder_cannot_replace_the_last_scratch_disk() {
+    for blank in ["", " \t"] {
+        let disks = [json!({"enabled": true, "path": super::SYSTEM_TEMP}), json!({"enabled": true, "path": blank})];
+        let places = Places::arrange(&Opened::default(), &disks);
+        assert!(!super::scratch_disk_may_untick(&places.entries_for_untick(&disks, 0)));
+        assert!(super::scratch_disk_may_untick(&places.entries_for_untick(&disks, 1)));
+    }
 }
