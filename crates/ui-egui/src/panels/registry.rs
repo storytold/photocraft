@@ -164,6 +164,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         rows: super::adjustments_menu_ui::panel_rows,
         states: super::adjustments_menu_ui::source_states,
         run: super::adjustments_menu_ui::run_fired,
+        closing_rows_only: true,
         ..panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel))
     },
     PanelEntry {

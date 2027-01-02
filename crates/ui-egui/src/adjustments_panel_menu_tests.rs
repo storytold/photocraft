@@ -174,6 +174,8 @@ fn the_group_shows_the_menu_button_and_the_menu_lists_the_entries_then_the_dock_
         }
     }
     assert!(entry(&h, "Close").is_some_and(|at| at.y > last), "the dock's Close follows the adjustments");
+    assert!(entry(&h, "Close Tab Group").is_some_and(|at| at.y > last), "the dock's Close Tab Group follows the adjustments");
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Minimize").is_none(), "the dock's other rows are not listed");
     assert!(h.query_by_role_and_label(Role::MenuItem, "Light…").is_none(), "no \"…\"");
     // A click makes the layer, as the panel's button does.
     let layers = h.state().session.active().unwrap().doc.layers.len();

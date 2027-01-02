@@ -75,10 +75,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     if *command != fired(&command.id) || !items().flatten().any(|(_, id)| id == command.id) {
         return false;
     }
-    if let Err(e) = app.run(&command.id, json!({})) {
-        app.ui.status = e;
-        app.ui.status_error = true;
-    }
+    // `run` reports a failure itself (the translated status line), as the panel's button relies on.
+    let _ = app.run(&command.id, json!({}));
     true
 }
 
