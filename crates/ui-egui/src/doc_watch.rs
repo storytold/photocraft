@@ -1,7 +1,7 @@
 //! Open documents whose own file another app changes. While Preferences › General › Auto-Update
 //! Open File-based Documents is on (it is off by default, #25927), the desktop app watches each open
 //! document's file with craft's [`FileWatch`]: a document without unsaved changes is reloaded in
-//! place, as File › Revert does (one undoable "Revert" step, same tab and view), and the status
+//! place (one undoable "Update From File" step, same tab and view), and the status
 //! bar says so; one with unsaved changes asks first, once it is in front, and Cancel keeps the
 //! changes until the file changes again.
 //!
@@ -551,6 +551,12 @@ impl PhotocraftApp {
         if !self.still_the_files(change) {
             return;
         }
+        if self.session.documents().iter().any(|d| d.doc.id == doc && d.file_in_question) {
+            self.doc_watch.ask.insert(doc.0, change.clone());
+            self.ui.status = crate::app::files::FILE_IN_QUESTION.into();
+            self.ui.status_error = true;
+            return;
+        }
         let path = change.path.to_string_lossy().into_owned();
         let name = crate::file_open::display_name(&path);
         let reverted = if self.doc_watch.automation.contains_key(&doc.0) {
@@ -562,6 +568,10 @@ impl PhotocraftApp {
         };
         match reverted {
             Ok(loaded) => {
+                // A background reload has already returned to the tab in front.
+                if let Some(st) = self.session.document_mut(doc) {
+                    st.history.set_current_label("Update From File");
+                }
                 // This version is the document's own now (Save no longer asks about it). One written
                 // while it was read is not: the watcher finds it next.
                 self.record_disk_version(doc, &path, change.stamp);
@@ -583,7 +593,8 @@ impl PhotocraftApp {
     /// The document in front has unsaved changes and its file changed: ask whether to read it
     /// again. A document whose changes were undone meanwhile just reloads.
     fn ask_about_changed_file(&mut self) {
-        let Some(st) = self.session.active() else { return };
+        // While the file may hold another document, reading it again could load that one.
+        let Some(st) = self.session.active().filter(|st| !st.file_in_question) else { return };
         let (doc, dirty, name) = (st.doc.id, st.is_dirty(), st.doc.name.clone());
         let Some(change) = self.doc_watch.ask.remove(&doc.0) else { return };
         if !self.still_the_files(&change) {

@@ -197,6 +197,17 @@ fn stage(kernel: Kernel, a: Option<In>, b: Option<In>, p0: [f32; 4], radius: i32
     Stage { kernel, a, b, s: None, lut: None, p0, p1: [0.0; 4], p3: [0.0; 4], p4: [0.0; 4], pattern: None, radius, out: None }
 }
 
+/// How a glow's last step reads its blurred map at each pixel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlowTaps {
+    /// The pixel's own value.
+    Centre,
+    /// The contour averaged over subpixels (`fx::supersample_glow`, #15302).
+    Subpixels,
+    /// The contoured falloff integrated over the pixel (`fx::inner_glow_pixel_area`).
+    PixelArea,
+}
+
 impl B {
     fn push(&mut self, s: Stage) -> In {
         self.stages.push(s);
@@ -247,12 +258,13 @@ impl B {
     }
     /// A glow's last step: its contour over the Range, then (centre-source inner glows) the
     /// inverse, then × the shape when inner.
-    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool, pixel_area: bool) {
-        let mut s =
-            stage(Kernel::MFinish, Some(a), None, [0.0, if center { 2.0 } else { 0.0 }, f32::from(u8::from(lut.is_some())), f32::from(u8::from(inner))], 0);
+    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool, taps: GlowTaps) {
+        // Either antialiased pass reads the next pixels of the map, including across tiles.
+        let contour = if taps == GlowTaps::Subpixels { 2.0 } else { f32::from(u8::from(lut.is_some())) };
+        let radius = i32::from(taps != GlowTaps::Centre);
+        let mut s = stage(Kernel::MFinish, Some(a), None, [0.0, if center { 2.0 } else { 0.0 }, contour, f32::from(u8::from(inner))], radius);
+        s.p1[0] = f32::from(u8::from(taps == GlowTaps::PixelArea));
         s.lut = lut.map(Arc::new);
-        s.p1[0] = f32::from(u8::from(pixel_area));
-        s.radius = i32::from(pixel_area);
         if inner {
             s.s = Some(In::Shape);
         }

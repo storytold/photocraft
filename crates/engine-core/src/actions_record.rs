@@ -9,6 +9,8 @@
 //! - any other `layer` id becomes the layer's name when the name is unique in the document, and
 //!   `layer.select` always does (selecting is choosing a layer by name, as Photoshop records
 //!   it); an ambiguous name keeps the id, which still replays on the recording document;
+//! - each id in the `layers` of an Artboard edit becomes the name, with its `occurrence`
+//!   when several artboards share it;
 //! - a mask drop's destination (`layer.layerMask.moveTo`'s `to`) becomes the layer's name, with
 //!   `toOccurrence` when several layers share it;
 //! - a Calculations source or mask in the active document drops its tab index; its layer id becomes
@@ -75,6 +77,9 @@ impl PartialEq<&str> for PlaybackFrame {
 pub struct ActionRecording {
     /// Journal length when recording started, and the action index being recorded into.
     pub target: Option<(usize, usize)>,
+    /// Journal length at `actions.record`. `target`'s start moves past it each time the recording takes what it has so
+    /// far into the action.
+    pub began: usize,
     /// Painting-tool strokes are recorded only when the user enables them for this session.
     pub record_tools: bool,
     /// Bumped by each `actions.record`, so a background job knows whether the recording it was
@@ -151,7 +156,25 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         object.remove("target");
     }
+    crate::mode_cmds::forget_bitmap_dialog_seed(id, &mut params);
+    // A drop with an artboard active records the board's id, which (like a point on it) means nothing in another document, so
+    // the step places as one without a board does.
+    if matches!(id, "file.placeEmbedded" | "file.placeLinked")
+        && let Some(object) = params.as_object_mut()
+        && object.remove("artboard").is_some_and(|board| !board.is_null())
+    {
+        object.remove("center");
+    }
     let Some(doc) = before.doc.as_deref() else { return params };
+    // The tab menu always names the document by its position; on the active document the step follows whichever is
+    // active at replay (#27779).
+    if id == crate::file_cmds::SET_CONTENT_CREDENTIALS
+        && let Some(index) = params.get("document").and_then(Value::as_u64)
+        && s.documents().iter().position(|st| st.doc.id == doc.id).is_some_and(|active| active as u64 == index)
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("document");
+    }
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()
         && params.get("center").is_none_or(Value::is_null)
@@ -188,6 +211,9 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     }
     if id == "layer.renameLayer" {
         portable_rename_layers(doc, &before.selected, &mut params);
+    }
+    if id == "layer.artboard.set" {
+        portable_artboards(doc, &mut params);
     }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
@@ -266,6 +292,23 @@ fn portable_rename_layers(doc: &Document, selected: &[LayerId], params: &mut Val
         })
         .collect();
     *layers = Value::Array(portable);
+}
+
+/// The boards an Artboard edit lists become their names, so the step finds them on another document. A name
+/// several boards share gets its `occurrence` among the boards of that name, in document order: an id could
+/// be another board there. All of them stay listed: a size or background goes to these boards.
+fn portable_artboards(doc: &Document, params: &mut Value) {
+    let Some(list) = params.get_mut("layers").and_then(Value::as_array_mut) else { return };
+    let layers = doc.walk();
+    for value in list {
+        let Some(layer) = value.as_u64().and_then(|id| doc.layer(LayerId(id))) else { continue };
+        let same: Vec<LayerId> = layers.iter().filter(|(_, _, l)| l.artboard().is_some() && l.name == layer.name).map(|(_, _, l)| l.id).collect();
+        match same.iter().position(|id| *id == layer.id) {
+            Some(_) if same.len() == 1 => *value = json!(layer.name),
+            Some(occurrence) => *value = json!({"name": layer.name, "occurrence": occurrence}),
+            None => {}
+        }
+    }
 }
 
 /// A mask drop's `to` id becomes the layer's name, and `toOccurrence` which of several layers of
@@ -365,16 +408,24 @@ pub fn replayable(id: &str) -> bool {
 }
 
 /// A call that keeps nothing: the Customize Toolbar dialog's preset previews (`edit.toolbar` with
-/// `apply: false`) are not steps of the action being recorded (#23793). Saving to a path still
-/// writes a file, so that call is recorded. Neither is a Filter Gallery catalogue query, which would
-/// also become the filter Last Filter repeats (#30204).
+/// `apply: false`, #23793) and File Info's template operations (`file.fileInfo` with `template`:
+/// list, apply and export) are not steps of the action being recorded. An export that writes a
+/// template file is not a document edit either: replaying it would write that path again without
+/// asking. Only the accepted File Info edit is a step. Saving to a path still writes a file, so
+/// that call is recorded. Neither is a Filter Gallery catalogue query, which would also become the
+/// filter Last Filter repeats (#30204).
 pub fn keeps_nothing(id: &str, params: &Value) -> bool {
     if crate::gallery_cmds::is_catalogue_query(id, params) {
         return true;
     }
-    id == "edit.toolbar"
-        && params.get("apply").and_then(Value::as_bool) == Some(false)
-        && params.get("savePreset").and_then(|save| save.get("path")).and_then(Value::as_str).is_none()
+    match id {
+        "edit.toolbar" => {
+            let writes = params.get("savePreset").and_then(|operation| operation.get("path")).and_then(Value::as_str).is_some();
+            params.get("apply").and_then(Value::as_bool) == Some(false) && !writes
+        }
+        "file.fileInfo" => params.get("template").is_some() || params.as_object().is_none_or(serde_json::Map::is_empty),
+        _ => false,
+    }
 }
 
 /// File › Save, Save As and Save a Copy, and File › Export › Export As, recorded by the desktop
@@ -416,9 +467,25 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 }
 
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
+/// A Make Selection step keeps the feather it ran with.
 /// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
-/// three as the document has them now, after the command (#27409).
+/// three as the document has them now, after the command (#27409). The Variables dialog's `coalesce`
+/// key is left out: it names one open dialog ([`crate::variables_cmds::DIALOG_KEY`]).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
+    // Playback reads a step without a feather as 0, so one that used the remembered feather names it (#29272).
+    if s.recording.target.is_some() && id == "path.toSelection" && p.get("remember") != Some(&Value::Bool(false)) {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
+        let Some(object) = p.as_object_mut() else { return p };
+        object.entry("feather").or_insert_with(|| json!(crate::vector_cmds::make_selection_values(s).0));
+    }
+    if p.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::variables_cmds::DIALOG_KEY))
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("coalesce");
+    }
     if s.recording.target.is_some()
         && id == "view.thirtyTwoBitPreviewOptions"
         && let Some(h) = s.active().and_then(|st| s.color().hdr.get(&st.doc.id))
@@ -428,6 +495,18 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
             "exposure": h.exposure,
             "gamma": h.gamma,
         });
+    }
+    // A vector paste's view centre belongs to the canvas where it was confirmed. Replay uses the
+    // destination's selection or canvas centre, as when the action is saved and loaded again.
+    if s.recording.target.is_some()
+        && id == "edit.paste"
+        && p.get("as").is_some()
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("viewportCenter");
+    }
+    if s.recording.target.is_some() {
+        crate::channel_cmds::note_slot_numbering(id, &mut p);
     }
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
         return p;

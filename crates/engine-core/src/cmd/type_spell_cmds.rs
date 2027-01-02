@@ -10,7 +10,7 @@
 //! #8204) and names the languages it has no dictionary for (`unchecked`).
 //!
 //! `type.insertText` inserts a string (a glyph) into a type layer at a character position or
-//! over a range, optionally in a font and style of its own.
+//! over a range, optionally in a font and with character settings of its own.
 
 use std::collections::HashSet;
 
@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
 use crate::type_cmds::{
-    apply_char_props, check_text_unlocked, edit_text_renaming, follows_text, forget_typed_name, norm_text, refresh_at, replace_text, style_range,
+    apply_char_props, check_char_metrics, check_kerning, check_text_unlocked, edit_text_renaming, follows_text, forget_typed_name, norm_text, refresh_at,
+    replace_text, style_range,
 };
 use crate::{EngineError, Result, Session};
 
@@ -401,9 +402,14 @@ fn check_spelling(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// The `font` and `fontStyle` of a `type.insertText` call, as character properties. `None` without either.
-fn inserted_font(cmd: &str, p: &Value) -> Result<Option<Value>> {
-    let mut props = serde_json::Map::new();
+/// The `font` and `fontStyle` of a `type.insertText` call and the character keys of its `style`, as character properties.
+/// `None` without any of them.
+fn inserted_style(cmd: &str, p: &Value) -> Result<Option<Value>> {
+    let mut props = match p.get("style") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(style)) => style.clone(),
+        Some(_) => return Err(bad(cmd, "`style` must be an object of character keys")),
+    };
     for key in ["font", "fontStyle"] {
         match p.get(key) {
             None | Some(Value::Null) => {}
@@ -413,12 +419,24 @@ fn inserted_font(cmd: &str, p: &Value) -> Result<Option<Value>> {
             Some(_) => return Err(bad(cmd, format!("`{key}` must be a name"))),
         }
     }
-    Ok((!props.is_empty()).then_some(Value::Object(props)))
+    if props.is_empty() {
+        return Ok(None);
+    }
+    let props = Value::Object(props);
+    check_kerning(&props).map_err(|e| bad(cmd, e))?;
+    check_char_metrics(&props).map_err(|e| bad(cmd, e))?;
+    Ok(Some(props))
+}
+
+/// The `check_params` hook: a refused `font`, `fontStyle` or `style` is refused before a floating selection drops, so a
+/// refused `type.insertText` leaves it floating and adds no History step. The command checks it again when it runs.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "type.insertText" { inserted_style(id, p).map(|_| ()) } else { Ok(()) }
 }
 
 fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "type.insertText";
-    let font = inserted_font(cmd, p)?;
+    let style = inserted_style(cmd, p)?;
     let id = layer_param(s, p)?;
     let new = p.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "missing `text`"))?.to_string();
     let new = norm_text(&new);
@@ -444,9 +462,9 @@ fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(l) = doc.layer_mut(id) {
             edit_text_renaming(l, follows, |t| {
                 replace_text(t, ba, bb, &new);
-                if let Some(font) = &font {
-                    style_range(t, ba, ba + new.len(), &|style| {
-                        apply_char_props(style, font);
+                if let Some(props) = &style {
+                    style_range(t, ba, ba + new.len(), &|run| {
+                        apply_char_props(run, props);
                     });
                 }
                 refresh_at(dpi, format, t);
@@ -485,7 +503,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Insert Glyph",
             menu: &[],
             shortcut: None,
-            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"font":str?,"fontStyle":str? (of the inserted text; default: the style at that place),"label":str?} → {"layer","caret"}"#,
+            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"font":str?,"fontStyle":str?,"style":{…type.edit's character keys}? (these three of the inserted text; default: the style at that place),"label":str?} → {"layer","caret"}"#,
             enabled: has_text_layer,
             journal: true,
             run: insert_text,
@@ -679,6 +697,69 @@ mod tests {
         s.execute("type.insertText", json!({"text": "!"})).unwrap();
         assert_eq!(text_of(&s, id), "€b!");
         assert!(s.execute("type.insertText", json!({"text": ""})).is_err());
+    }
+
+    #[test]
+    fn insert_glyph_in_its_own_font_leaves_the_text_around_it() {
+        let (mut s, id) = session("abc");
+        let family_of = |s: &Session, id: u64| -> Vec<(usize, String)> {
+            let t = match &s.active().unwrap().doc.layer(LayerId(id)).unwrap().content {
+                LayerContent::Text(t) => t.clone(),
+                _ => panic!("not text"),
+            };
+            t.char_runs().into_iter().map(|r| (r.len, r.style.font_family)).collect()
+        };
+        let before = family_of(&s, id)[0].1.clone();
+        let steps = s.active().unwrap().history.entries().len();
+        s.execute("type.insertText", json!({"layer": id, "text": "→", "at": 1, "font": "Glyph Family"})).unwrap();
+        let runs = family_of(&s, id);
+        assert_eq!(text_of(&s, id), "a→bc");
+        assert_eq!(runs.len(), 3, "{runs:?}");
+        assert_eq!((runs[0].1.as_str(), runs[1].1.as_str(), runs[2].1.as_str()), (before.as_str(), "Glyph Family", before.as_str()));
+        assert_eq!(runs[1].0, "→".len());
+        assert_eq!(s.active().unwrap().history.entries().len(), steps + 1, "one history step");
+        // A font that is not a name is refused before any edit.
+        for p in [json!({"font": 3}), json!({"font": ""}), json!({"fontStyle": ["Bold"]})] {
+            let mut p = p;
+            p["text"] = json!("x");
+            assert!(s.execute("type.insertText", p).is_err());
+        }
+        assert_eq!(text_of(&s, id), "a→bc");
+    }
+
+    #[test]
+    fn a_refused_font_leaves_a_floating_selection_floating() {
+        let (mut s, id) = session("ab");
+        s.execute("layer.new.layer", json!({})).unwrap();
+        // An empty layer's pixels cannot float (#27188); its mask can.
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+        s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
+        let states = s.active().unwrap().history.entries().len();
+        for params in [json!({"layer": id, "text": "c", "font": " "}), json!({"layer": id, "text": "c", "fontStyle": 5})] {
+            assert!(s.execute("type.insertText", params).is_err());
+            assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+            assert_eq!(s.active().unwrap().history.entries().len(), states);
+            assert_eq!(text_of(&s, id), "ab");
+        }
+    }
+
+    #[test]
+    fn an_inserted_glyph_takes_its_own_character_settings() {
+        let (mut s, id) = session("ab");
+        s.execute("type.insertText", json!({"layer": id, "text": "→", "at": 1, "style": {"size": 30, "baselineShift": 4, "underline": true}})).unwrap();
+        let settings = |s: &Session| -> Vec<(bool, f32, f32)> {
+            let st = s.active().unwrap();
+            let Some(LayerContent::Text(t)) = st.doc.layer(LayerId(id)).map(|l| &l.content) else { panic!("not text") };
+            t.char_runs().iter().map(|r| (r.style.underline, r.style.size_pt, r.style.baseline_shift_pt)).collect()
+        };
+        let runs = settings(&s);
+        assert_eq!(runs.len(), 3, "the glyph is a run of its own: {runs:?}");
+        assert_eq!(runs, [(false, 12.0, 0.0), (true, 30.0, 4.0), (false, 12.0, 0.0)]);
+        for params in [json!({"layer": id, "text": "c", "style": {"size": 0}}), json!({"layer": id, "text": "c", "style": 30})] {
+            assert!(s.execute("type.insertText", params).is_err());
+            assert_eq!(text_of(&s, id), "a→b");
+        }
     }
 }
 

@@ -215,7 +215,7 @@ impl AuthorizedWorkspace {
         let mut not_found = None;
         for root in &self.read {
             let Some(relative) = scoped_path(path, root)? else { continue };
-            match root.dir.open(&relative) {
+            match root.dir.open_with(&relative, &reading()) {
                 Ok(file) => return Ok((file, root)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => not_found = Some(error),
                 Err(error) => return Err(file_error("read", path, error)),
@@ -473,11 +473,9 @@ fn font_stamp(metadata: &cap_std::fs::Metadata) -> photocraft_engine::document_f
     photocraft_engine::document_fonts::Stamp::new(metadata.len(), metadata.modified().ok().map(|t| t.into_std()), id)
 }
 
-/// One regular font file at `path` below `dir`, if the file opened is still the one `stamp`
-/// describes (taken from the handle, so a file replaced after the scan is refused) and it is no
-/// larger than a document font may be. The open does not wait on a FIFO or device that has no
-/// writer; the regular-file check on the opened handle then refuses it.
-fn read_font_in(dir: &Dir, path: &Path, stamp: photocraft_engine::document_fonts::Stamp) -> Option<Vec<u8>> {
+/// How a file is opened for reading: without waiting on a FIFO or device that has no writer, which the regular-file check
+/// on the opened handle then refuses.
+fn reading() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -485,7 +483,15 @@ fn read_font_in(dir: &Dir, path: &Path, stamp: photocraft_engine::document_fonts
         use cap_std::fs::OpenOptionsExt;
         options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
     }
-    let mut file = dir.open_with(path, &options).ok()?;
+    options
+}
+
+/// One regular font file at `path` below `dir`, if the file opened is still the one `stamp`
+/// describes (taken from the handle, so a file replaced after the scan is refused) and it is no
+/// larger than a document font may be. The open does not wait on a FIFO or device that has no
+/// writer; the regular-file check on the opened handle then refuses it.
+fn read_font_in(dir: &Dir, path: &Path, stamp: photocraft_engine::document_fonts::Stamp) -> Option<Vec<u8>> {
+    let mut file = dir.open_with(path, &reading()).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || font_stamp(&metadata) != stamp || metadata.len() > photocraft_engine::document_fonts::MAX_FILE_BYTES {
         return None;
@@ -869,6 +875,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "file.closeAll"
             | "file.closeOthers"
             | "file.fileInfo"
+            | "file.setContentCredentials"
             | "file.automate.fitImage"
             | "file.automate.conditionalModeChange"
             | "file.automate.cropAndStraightenPhotos"
@@ -906,12 +913,13 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             id,
             "pattern.import"
                 | "pattern.export"
-                | "edit.presets.migratePresets"
                 | "layer.videoLayers.newVideoLayerFromFile"
                 | "layer.videoLayers.replaceFootage"
                 | "layer.videoLayers.reloadFrame"
         )
         || (id == "measurementLog.export" && params.get("path").is_some())
+        // Without parameters the menu item opens a message box, and the engine command reads nothing (#30854).
+        || (id == "edit.presets.migratePresets" && !params.is_null() && !params.as_object().is_some_and(|object| object.is_empty()))
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)
@@ -1034,6 +1042,7 @@ fn preference_uses_ambient_filesystem(path: &str, value: Option<&Value>) -> bool
     // judge the first non-empty one; no segment at all is the whole-preferences update.
     let mut segments = path.split('.').filter(|segment| !segment.is_empty());
     let Some(section) = segments.next() else { return true };
+    // History Log names its log file; the Content Credentials group in that section (#16838) holds no path.
     // File Handling's LUT folder (#6558) is listed from disk; the rest of that section is not.
     // Integrations' automation roots are what this policy grants (applied at once): an agent must
     // not widen its own file access.
@@ -1045,7 +1054,8 @@ fn preference_uses_ambient_filesystem(path: &str, value: Option<&Value>) -> bool
     // refused rather than reasoned about.
     let key = segments.next();
     let general_section_leaves_it = value.and_then(Value::as_object).is_some_and(|section| !section.contains_key("autoUpdateOpenDocuments"));
-    matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks")
+    matches!(section, "colorSettings" | "scriptEvents" | "plugIns" | "scratchDisks")
+        || (section == "historyLog" && key != Some("contentCredentials"))
         || (section == "fileHandling" && key.is_none_or(|key| key == "lutFolder"))
         || (section == "general" && key.map_or(!general_section_leaves_it, |key| key == "autoUpdateOpenDocuments"))
         || (section == "integrations" && key.is_none_or(|key| matches!(key, "readRoot" | "writeRoot")))
@@ -1053,6 +1063,10 @@ fn preference_uses_ambient_filesystem(path: &str, value: Option<&Value>) -> bool
 
 fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
     match id {
+        "file.fileInfo" => params.get("template").is_some_and(|operation| {
+            // Native template folders and paths are ambient; packet operations remain in memory.
+            operation.get("action").and_then(Value::as_str) == Some("list") || operation.get("path").is_some()
+        }),
         "actions.load"
         | "actions.replace"
         | "brush.presets.importAbr"
@@ -1063,16 +1077,22 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "style.presets.importAsl"
         | "layer.layerStyle.contours.load"
         | "curves.presets.load"
+        | "levels.presets.load"
         | "shadowsHighlights.presets.load"
         | "tool.presets.load"
-        | "type.characterStyle.load" => {
+        | "type.characterStyle.load"
+        | "type.paragraphStyle.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" | "tool.presets.save" => {
-            params.get("path").is_some()
-        }
+        "actions.save"
+        | "swatches.export"
+        | "style.presets.exportAsl"
+        | "layer.layerStyle.contours.save"
+        | "curves.presets.save"
+        | "levels.presets.save"
+        | "tool.presets.save" => params.get("path").is_some(),
         // ABR, GRD and SHH treat a null path as a request for data, just like an omitted path.
         "brush.presets.exportAbr" | "gradient.presets.exportGrd" | "shadowsHighlights.presets.save" => params.get("path").is_some_and(|path| !path.is_null()),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
@@ -1177,6 +1197,9 @@ mod tests;
 #[cfg(test)]
 #[path = "workspace/stack_mode_allowed_tests.rs"]
 mod stack_mode_allowed_tests;
+
+#[cfg(test)]
+mod file_info_templates_tests;
 
 #[cfg(test)]
 #[path = "workspace/proof_setup_tests.rs"]

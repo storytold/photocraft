@@ -153,6 +153,27 @@ impl Before {
         Self { moving: moving.to_vec(), clipped, groups, left }
     }
 
+    /// [`Before::read`] for layers about to be deleted, with none placed elsewhere: [`settle`] then needs only the layers
+    /// they leave behind (rule 3). Keeping each deleted layer's group would grow with the square of its size.
+    pub(crate) fn deleting(doc: &Document, doomed: &HashSet<LayerId>) -> Self {
+        let mut left = Vec::new();
+        let mut stack: Vec<&[Layer]> = vec![&doc.layers];
+        while let Some(list) = stack.pop() {
+            let mut base_doomed = false;
+            for l in list {
+                if !l.clipped {
+                    base_doomed = doomed.contains(&l.id);
+                } else if base_doomed && !doomed.contains(&l.id) {
+                    left.push(l.id);
+                }
+                if let Some(children) = l.children() {
+                    stack.push(children);
+                }
+            }
+        }
+        Self { left, ..Self::default() }
+    }
+
     /// Map clip groups whose base travels with the copies to their new ids. The originals
     /// stay at the source, so there are no layers left behind to release. Only for copies that
     /// land outside a clip group ([`lands_inside_group`]): copies dropped inside one join it.

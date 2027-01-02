@@ -1,9 +1,11 @@
 //! The path dialogs of the Pen's canvas menu, the Paths panel and the Pen options bar: Make
-//! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
-//! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
+//! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape, New Path
+//! and Make Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
 //! the remembered-values key `photocraft.<command>`. Fill Path remembers every row (#29250) and Stroke
-//! Path its Simulate Pressure (#10527). Clipping Path's Flatness opens at the document's (#29185); every
-//! other row opens at its default.
+//! Path its Tool and Simulate Pressure (#10527, #31554). Make Work Path keeps Tolerance (#29307).
+//! Make Selection's Feather Radius and Anti-aliased open with the
+//! values the engine keeps for `path.toSelection` (#29272) and Clipping Path's Flatness at the document's
+//! (#29185); every other row opens at its default.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
@@ -12,6 +14,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_color::ColorMode;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::pen_pending;
@@ -20,8 +23,8 @@ use crate::dialogs::blend_options::{PRESERVE, forced_preserve_transparency, pres
 use crate::state::Tool;
 
 /// The commands this family's dialogs run.
-const COMMANDS: [&str; 7] =
-    ["edit.defineCustomShape", "path.toSelection", "path.fill", "path.stroke", "path.clippingPath.set", "path.transform", "select.toWorkPath"];
+const COMMANDS: [&str; 8] =
+    ["edit.defineCustomShape", "path.toSelection", "path.fill", "path.stroke", "path.clippingPath.set", "path.transform", "path.set", "select.toWorkPath"];
 
 /// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
 /// whose brush it paints with.
@@ -49,6 +52,22 @@ const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
 const MAKE_SELECTION_OPERATIONS: [(&str, &str); 4] =
     [("replace", "New Selection"), ("add", "Add to Selection"), ("subtract", "Subtract from Selection"), ("intersect", "Intersect with Selection")];
 
+/// The `path.stroke` tool name for the active tool `tool`, when it is one of the dialog's Tool list
+/// (#29327). The other tools are not in the list (Quick Selection and the Art History Brush are not
+/// in our Tool list yet), so a plain click with them keeps the remembered tool.
+pub(crate) fn stroke_tool_name(tool: Tool) -> Option<&'static str> {
+    STROKE_TOOLS.iter().find(|(_, _, t)| *t == tool).map(|(key, _, _)| *key)
+}
+
+/// The Simulate Pressure the Stroke Path dialog remembered last (#10527): the saved value under the
+/// `path.stroke` memory scope, `false` when there is none or the field was never saved (#29327).
+pub(crate) fn remembered_simulate_pressure(ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    saved_value::<Option<DialogFields>>(ctx, &SaveKey::named(crate::dialogs::params::memory_scope("path.stroke")))
+        .and_then(|fields| fields.bool("simulatePressure"))
+        .unwrap_or(false)
+}
+
 /// Does the dialog of `key` belong to this family?
 pub(crate) fn owns(key: &str) -> bool {
     COMMANDS.contains(&key)
@@ -72,14 +91,15 @@ fn define_custom_shape(_: &PhotocraftApp) -> Vec<Param> {
 fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     let has_selection = app.session.active().is_some_and(|st| st.doc.selection.is_some());
     let operations = MAKE_SELECTION_OPERATIONS.iter().map(|(key, label)| (key.to_string(), tl!(label).to_string().into())).collect();
-    let mut mode = plain("mode", "Operation", ParamKind::radio(operations, Some("replace".into())));
+    let mut mode = plain("mode", "Operation", ParamKind::radio(operations, Some("replace".into()))).stacked_options();
     if !has_selection {
         mode = mode.disabled_options(["add", "subtract", "intersect"]);
     }
+    let (feather, anti_alias) = photocraft_engine::vector_cmds::make_selection_values(&app.session);
     vec![
         Param::section(tl!("Rendering").to_string()),
-        number("feather", "Feather Radius (pixels):", (0.0, 250.0), 0.0, 1),
-        plain("antiAlias", "Anti-aliased", ParamKind::bool(true)),
+        number("feather", "Feather Radius:", (0.0, 250.0), feather, 1).unit_label(tl!("pixels")).alert_without_unit(),
+        plain("antiAlias", "Anti-aliased", ParamKind::bool(anti_alias)),
         Param::section(tl!("Operation").to_string()),
         mode,
     ]
@@ -175,10 +195,10 @@ fn fill_memory() -> SaveKey {
 }
 
 /// Photoshop's Stroke Path dialog: the brush-based tool to stroke with (painting with that tool's
-/// current options) and Simulate Pressure, its one remembered row (#2978, #10527).
+/// current options). Both Tool and Simulate Pressure remember a successful stroke.
 fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     let tools = STROKE_TOOLS.iter().map(|(key, label, _)| (key.to_string(), tl!(label).to_string().into())).collect();
-    let mut tool = plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into())));
+    let mut tool = Param::new("tool", tl!("Tool:").to_string(), ParamKind::choice(tools, Some("brush".into())));
     for &(key, _, brush) in &STROKE_TOOLS {
         tool = tool.option_icon(key, IconSpec::svg(crate::icons::tool_icon(brush)));
     }
@@ -210,7 +230,33 @@ fn transform_params(_: &PhotocraftApp) -> Vec<Param> {
 
 /// Photoshop's Make Work Path… asks for the tolerance first.
 fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
-    vec![number("tolerance", "Tolerance:", (0.5, 10.0), 2.0, 1)]
+    vec![Param::new("tolerance", tl!("Tolerance:"), ParamKind::number(Some(0.5), Some(10.0), 2.0, 1.0, 1))]
+}
+
+fn work_path_memory() -> SaveKey {
+    SaveKey::named(crate::dialogs::params::memory_scope("select.toWorkPath"))
+}
+
+/// Plain clicks in Paths follow the last successful choice, including a played action (#29307).
+pub(crate) fn work_path_tolerance(ctx: &egui::Context) -> f64 {
+    saved_value::<Option<DialogFields>>(ctx, &work_path_memory())
+        .and_then(|fields| fields.number("tolerance"))
+        .filter(|value| (0.5..=10.0).contains(value))
+        .unwrap_or(2.0)
+}
+
+/// Stores the tolerance of the last successful Make Work Path run that passed an in-range one; the session leaves out
+/// a run that used the default or had a value the command clamps, which keep the dialog's choice.
+pub(crate) fn remember_work_path(ctx: &egui::Context, tolerance: f64) {
+    let mut fields = DialogFields::new();
+    fields.set("tolerance", tolerance);
+    set_saved_value(ctx, &work_path_memory(), Some(fields));
+}
+
+/// New Path dialog (Alt-click on the Paths panel's Create New Path button, #31553): one Name field,
+/// pre-filled with the next free saved-path name and selected on open.
+fn new_path_params(_: &PhotocraftApp) -> Vec<Param> {
+    vec![plain("name", "Name:", ParamKind::text("Path 1")).select_on_focus()]
 }
 
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke
@@ -248,6 +294,7 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
         "path.stroke" => stroke_params,
         "path.clippingPath.set" => clipping_params,
         "path.transform" => transform_params,
+        "path.set" => new_path_params,
         "select.toWorkPath" => work_path_params,
         _ => return,
     };
@@ -278,23 +325,30 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
         rows.insert(0, crate::filter_dialog::custom_shape_preview_row(app, Some(name)));
     }
     let key = command.to_owned();
-    let title = title(command, subpaths);
+    // Stroke Path is named for one subpath only from Path Selection; Direct Selection keeps the path title (#29331).
+    let stroke_subpath = app.ui.tool == Tool::PathSelection && subpaths.is_some_and(|s| s.len() == 1);
+    let title = title(command, subpaths, stroke_subpath);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
-        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
+        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone())
+            .values(Bind::bound(fields))
+            .opens_on_field(matches!(key.as_str(), "edit.defineCustomShape" | "path.set"))
     });
 }
 
 /// The dialog title, including the dedicated naming form used by Define Custom Shape. Fill Subpath… on one subpath
 /// opens "Fill Subpath", as in the reference (#29254); several subpaths keep "Fill Path" (not measured).
-fn title(command: &str, subpaths: Option<&[usize]>) -> &'static str {
+/// `stroke_subpath` names Stroke Path's dialog for one subpath.
+fn title(command: &str, subpaths: Option<&[usize]>, stroke_subpath: bool) -> &'static str {
     match command {
         "edit.defineCustomShape" => "Shape Name",
         "path.toSelection" => "Make Selection",
         "path.fill" if subpaths.is_some_and(|s| s.len() == 1) => "Fill Subpath",
         "path.fill" => "Fill Path",
+        "path.stroke" if stroke_subpath => "Stroke Subpath",
         "path.stroke" => "Stroke Path",
         "path.clippingPath.set" => "Clipping Path",
         "path.transform" => "Transform Path",
+        "path.set" => "New Path",
         _ => "Make Work Path",
     }
 }
@@ -302,17 +356,31 @@ fn title(command: &str, subpaths: Option<&[usize]>) -> &'static str {
 /// OK in a dialog of this family: runs the command with the confirmed values. A combining Make
 /// Selection mode without a selection runs `replace`. OK in Make Selection deselects and hides the
 /// path, as ⌘↩ does (#6079); a new selection is the History step Selection Change, as in Photoshop
-/// (#12917). Fill Path's settings and Simulate Pressure are remembered only after the command ran.
+/// (#12917). Fill Path's settings and Stroke Path's Tool and Simulate Pressure are remembered only after the
+/// command ran.
 /// [`check`] ran the command and named the step; this runs what follows a passed check. A path of
 /// which only some parts were used stays targeted (#29267).
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     match result.key.as_str() {
         "path.toSelection" if result.fields.text(SUBPATHS).is_none() => {
             let name = result.fields.text("name").unwrap_or_default().to_string();
-            crate::vector_ui::deselect_loaded_path(app, &name);
+            // The dialog's own target decides what "layer" means, not the panel's current selection.
+            let saved = result.fields.bool("saved") == Some(true);
+            crate::vector_ui::deselect_loaded_target(app, &name, saved);
         }
         "path.fill" => remember_fill(app, ctx, &result),
         "path.stroke" => result.remember(ctx),
+        "path.set" => {
+            let name = result.fields.text("name").map(str::trim).unwrap_or_default();
+            if !name.is_empty() {
+                app.ui.selected_path_saved = name == "layer";
+                app.ui.selected_path = Some(name.to_owned());
+                app.ui.direct_selection.escape_hidden = None;
+                app.ui.freeform_enter_ready = None;
+                app.ui.direct_selection.escape_work = None;
+                crate::direct_select::clear_stale_escape(app);
+            }
+        }
         _ => {}
     }
 }
@@ -331,6 +399,18 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         crate::dialogs::alerts::show(app, Alert::new(tl!("Shape Name"), message));
         return Err(Label::from(message));
     }
+    if result.key == "path.set" {
+        let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+        if name.is_empty() {
+            return Err(Label::from(tl!("Enter a name for the new path.")));
+        }
+        if name.eq_ignore_ascii_case("work") || name == "Work Path" {
+            return Err(Label::from(tl!("That name is reserved for the Work Path. Enter another name for the new path.")));
+        }
+        if app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == name)) {
+            return Err(Label::from(tl!("A path with that name already exists.")));
+        }
+    }
     // A second shape of a taken name keys both shapes by group and position: the Shapes panel's selection and the
     // Custom Shape tool's shape get their shapes' new keys, as after a panel rename (#14291).
     let chosen = (result.key == "edit.defineCustomShape").then(|| crate::panels::preset_browser::shapes_before_manager_edit(app, None));
@@ -338,21 +418,30 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if result.key == "path.stroke" {
         return stroke(app, params).map_err(Label::from);
     }
-    app.run(result.key.as_str(), params.clone()).map_err(Label::from)?;
+    app.run(result.key.as_str(), params).map_err(Label::from)?;
     if let Some(chosen) = chosen {
         crate::panels::preset_browser::keep_chosen_shapes(app, chosen);
     }
     if result.key == "path.toSelection" {
-        name_make_selection_step(app, &params, revision);
+        name_make_selection_step(app, revision);
     }
     Ok(())
 }
 
 /// Runs `path.stroke` with the brush of the tool it names, not the live brush (the last brush tool's,
-/// #16182), and puts the live brush back after.
+/// #16182), and puts the live brush back after. Clone Stamp and Healing Brush without a source point
+/// are refused here in the user's words, not the command's (#29338).
 pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), String> {
     let tool = params.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let Some(&(_, _, tool)) = STROKE_TOOLS.iter().find(|(key, _, _)| *key == tool) else { return app.run("path.stroke", params).map(drop) };
+    if matches!(tool, Tool::CloneStamp | Tool::Healing) && app.session.presets().clone.active().source.is_none() {
+        let message = if cfg!(target_os = "macos") {
+            tl!("No source point is set. Option-click the image with the Clone Stamp or Healing Brush to set one.")
+        } else {
+            tl!("No source point is set. Alt-click the image with the Clone Stamp or Healing Brush to set one.")
+        };
+        return Err(message.to_string());
+    }
     // Capture the chosen tool's mode in the command so Action replay keeps it too.
     if tool == Tool::SpotHealing
         && let Some(fields) = params.as_object_mut()
@@ -411,6 +500,14 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
             "scaleY": num("scaleY", 1.0),
             "angle": num("angle", 0.0),
         }),
+        "path.set" => {
+            let trimmed = name.trim();
+            let mut set = json!({"name": trimmed, "path": {"subpaths": []}, "historyName": "New Path"});
+            if trimmed == "layer" {
+                set["saved"] = json!(true);
+            }
+            set
+        }
         "select.toWorkPath" => json!({"tolerance": num("tolerance", 2.0)}),
         _ => return None,
     };
@@ -426,13 +523,9 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
     Some(params)
 }
 
-/// A new selection is the History step Selection Change. The combining operations keep the
-/// engine's Make Selection (not measured). Only a step this run added is renamed: `revision` is from
-/// before it.
-fn name_make_selection_step(app: &mut PhotocraftApp, params: &Value, revision: Option<u64>) {
-    if params.get("mode").and_then(Value::as_str).is_some_and(|m| m != "replace") {
-        return;
-    }
+/// Each of the dialog's four operations is the History step Selection Change (#12917, #29288). Only a
+/// step this run added is renamed: `revision` is from before it.
+pub(crate) fn name_make_selection_step(app: &mut PhotocraftApp, revision: Option<u64>) {
     if let Some(st) = app.session.active_mut().filter(|st| Some(st.revision) != revision) {
         st.history.set_current_label("Selection Change");
     }
@@ -464,3 +557,11 @@ mod define_custom_shape_alert_tests;
 #[cfg(test)]
 #[path = "fill_path_title_tests.rs"]
 mod fill_path_title_tests;
+
+#[cfg(test)]
+#[path = "stroke_subpath_title_tests.rs"]
+mod stroke_subpath_title_tests;
+
+#[cfg(test)]
+#[path = "stroke_path_eyedropper_tests.rs"]
+mod stroke_path_eyedropper_tests;

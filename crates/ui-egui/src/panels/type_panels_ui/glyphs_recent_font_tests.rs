@@ -65,7 +65,8 @@ fn a_recent_glyph_is_a_run_in_its_own_font() {
     // Also where its font is the one picked in the panel.
     let app = h.state_mut();
     app.run("type.insertText", json!({"layer": layer, "text": "a", "at": 0, "font": "Inter", "fontStyle": "Regular"})).unwrap();
-    app.ui.type_panels.glyph_face = Some(("Glyph Probe".into(), "Bold".into()));
+    let session = app.ui.text_edit.as_ref().expect("the edit goes on").session.clone();
+    app.ui.type_panels.glyph_edit_face = Some((session, ("Glyph Probe".into(), "Bold".into())));
     let ed = app.ui.text_edit.as_mut().expect("the edit goes on");
     (ed.anchor, ed.caret) = (0, 2);
     h.run_steps(40);

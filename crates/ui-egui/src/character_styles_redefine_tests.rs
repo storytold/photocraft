@@ -14,7 +14,8 @@ use crate::input::shortcut_dispatch::tests::app_harness;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-const REDEFINE: &str = "Redefine style by current selection";
+/// Redefine on the Character Styles panel and on the Paragraph Styles panel.
+const REDEFINE: [&str; 2] = ["Update the character style with the text's overrides", "Update the paragraph style with the text's overrides"];
 
 /// A document with one type layer that uses the style "Loud" of `kind`, and the panel of `kind` in a window of its own.
 fn harness(kind: &str) -> (AppHarness, u64) {
@@ -54,9 +55,15 @@ fn panel(h: &AppHarness) -> Node<'_> {
     h.query_by_role_and_label(Role::TabPanel, "Character Styles").unwrap_or_else(|| h.get_by_role_and_label(Role::TabPanel, "Paragraph Styles"))
 }
 
+/// The Redefine button of the panel the harness opened.
+fn redefine(h: &AppHarness) -> Node<'_> {
+    let panel = panel(h);
+    panel.query_by_role_and_label(Role::Button, REDEFINE[0]).unwrap_or_else(|| panel.get_by_role_and_label(Role::Button, REDEFINE[1]))
+}
+
 /// Whether Redefine is enabled on the panel's button and in the panel menu.
 fn offered(h: &mut AppHarness) -> (bool, bool) {
-    let button = !panel(h).get_by_role_and_label(Role::Button, REDEFINE).accesskit_node().is_disabled();
+    let button = !redefine(h).accesskit_node().is_disabled();
     panel(h).get_by_role_and_label(Role::Button, "Panel Menu").click();
     h.run_steps(12);
     let menu = !h.get_by_role_and_label(Role::MenuItem, "Redefine Style").accesskit_node().is_disabled();
@@ -79,7 +86,7 @@ fn a_character_style_without_overrides_is_redefined_from_the_panel_menu_alone() 
     h.run_steps(6);
     assert_eq!(offered(&mut h), (true, true), "a type layer with overrides");
 
-    panel(&h).get_by_role_and_label(Role::Button, REDEFINE).click();
+    redefine(&h).click();
     h.run_steps(6);
     assert_eq!(offered(&mut h), (false, true), "Redefine took the overrides into the style");
     let style = &h.state().session.active().unwrap().doc.text_styles.character[0];

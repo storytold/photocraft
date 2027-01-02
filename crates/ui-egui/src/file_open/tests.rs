@@ -280,13 +280,13 @@ fn web_drops_onto_the_canvas_are_placed_from_their_bytes() {
     let ctx = app.ctx().clone();
     let names = vec!["photo.png".to_string(), "brushes.abr".to_string()];
     // No pointer known: nothing is placed.
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [false, false]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [false, false]);
     let at = Rc::new(std::cell::Cell::new(egui::pos2(400.0, 300.0)));
     let reported = at.clone();
     app.services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(reported.get())));
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [true, false]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [true, false]);
     at.set(egui::pos2(20.0, 20.0));
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [false, false], "off the canvas: opened");
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [false, false], "off the canvas: opened");
     let layers = layer_count(&app);
     let doc = app.session.active().unwrap().doc.id;
     app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("photo.png".into(), png_bytes(4, 3))));
@@ -1280,11 +1280,11 @@ fn web_drops_go_to_the_document_they_were_dropped_on() {
     let inbox: crate::PlaceInbox = Default::default();
     app.services.place_inbox = Some(inbox.clone());
     app.services.cursor_pos = Some(Box::new(|_: &egui::Context| Some(egui::pos2(400.0, 300.0))));
-    assert_eq!(app.dropped_on_canvas(&ctx, &["photo.png".to_string()]), [true]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &["photo.png".to_string()]).0, [true]);
     let target = app.session.active().map(|st| st.doc.id).unwrap();
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     let (b_layers, b_steps) = (layer_count(&app), history_steps(&app));
-    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3)));
+    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3), None));
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps), "nothing placed in B");
@@ -1307,7 +1307,7 @@ fn overlapping_web_drop_deliveries_keep_each_target() {
     let inbox: crate::PlaceInbox = Default::default();
     app.services.place_inbox = Some(inbox.clone());
     // B's read finishes before A's, although A was dropped first.
-    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2)), (a, "a.png".into(), png_bytes(4, 3))]);
+    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2), None), (a, "a.png".into(), png_bytes(4, 3), None)]);
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), b_layers + 1);
@@ -1649,7 +1649,7 @@ fn a_set_of_background_opens_keeps_its_order_however_they_finish() {
         jobs_ui::finish_open_tab(&mut app, &tab, &json!({"document": index, "docId": id.0})).unwrap();
     }
     assert_eq!(doc_names(&app), ["existing.psd", "f0.psd", "f1.psd", "f2.psd", "f3.psd"]);
-    assert_eq!(app.session.active().map(|d| d.doc.name.as_str()), Some("f2.psd"), "the one that just opened is active");
+    assert_eq!(app.session.active().map(|d| d.doc.name.as_str()), Some("f3.psd"), "the last of the set is active, though f2 opened after it");
     assert_eq!(app.ui.views.len(), 5, "views follow their documents");
     assert!(app.jobs.batches.is_empty(), "forgotten once every member opened");
     // A tab with a slot (dropped on the tabs) keeps it; one from a forgotten set goes to the end.
@@ -2158,6 +2158,250 @@ fn queued_drop_waits_for_an_external_document_job() {
     assert!(app.drop_places.is_empty());
 }
 
+/// An app whose importer is the real one, so an SVG opens at the size asked for. Its file picks answer with `answers`.
+fn svg_app(answers: Vec<Picked>) -> Box<PhotocraftApp> {
+    let services = Services {
+        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        })),
+        files: Some(Arc::new(ScriptedFiles::answering(answers))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    app
+}
+
+/// The open Open SVG dialog, if any.
+fn svg_dialog(app: &PhotocraftApp) -> Option<craft::ui::dialog::DialogId> {
+    let id = craft::ui::dialog::dialog_id(crate::svg_open_ui::KEY);
+    app.framework.dialogs.stack().contains(id).then_some(id)
+}
+
+/// A number the open Open SVG dialog shows.
+fn svg_field(app: &PhotocraftApp, key: &str) -> Option<f64> {
+    let id = svg_dialog(app)?;
+    app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id)?.fields().number(key)
+}
+
+/// The file the open Open SVG dialog was opened for.
+fn svg_dialog_path(app: &PhotocraftApp) -> Option<String> {
+    svg_dialog(app).and_then(|_| crate::dialogs::params::captured(app, crate::svg_open_ui::KEY).get("path").and_then(|v| v.as_str()).map(str::to_string))
+}
+
+/// Sets Width or Height of the open Open SVG dialog, as automation does.
+fn svg_set(app: &mut PhotocraftApp, key: &str, value: f64) {
+    let id = svg_dialog(app).expect("the Open SVG dialog");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, key, json!(value)).unwrap();
+}
+
+/// #8910: an SVG picked in File › Open asks for its size, Width and Height starting at the
+/// drawing's own size, and opens at the size chosen; `file.open` from a script never asks. With
+/// background jobs the drawing's size is read on a worker, and a dropped SVG keeps its tab slot.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_svg_asks_for_its_size_when_picked_but_not_from_a_script() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect x="5" y="2" width="10" height="6" fill="#f00"/></svg>"##;
+    let (_dir, paths) = files("svg-size", &["icon.svg", "logo.svg", "badge.svg", "drop.svg"], svg);
+    let size = |app: &PhotocraftApp| app.session.active().map(|d| (d.doc.size.width, d.doc.size.height));
+    // Picked in File › Open: a dialog at 20 × 10, nothing open yet.
+    let mut app = svg_app(vec![chosen(&[paths[0].clone()])]);
+    app.open_dialog_file().unwrap();
+    answer(&mut app);
+    assert!(app.session.documents().is_empty(), "nothing opens before the answer");
+    assert_eq!((svg_field(&app, "width"), svg_field(&app, "height")), (Some(20.0), Some(10.0)));
+    // Width and Height keep the drawing's proportions: Height follows Width.
+    svg_set(&mut app, "width", 80.0);
+    assert_eq!(svg_field(&app, "height"), Some(40.0));
+    let id = svg_dialog(&app).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(size(&app), Some((80, 40)), "an 80 × 40 document whose shapes scaled with it");
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(paths[0].as_str()));
+    assert!(svg_dialog(&app).is_none());
+    // A script's `file.open` opens at once: the drawing's own size, or `svgScale` × it.
+    let ctx = egui::Context::default();
+    let mut app = svg_app(Vec::new());
+    menus::invoke(&mut app, &ctx, "file.open", json!({"path": paths[1]})).unwrap();
+    assert!(svg_dialog(&app).is_none());
+    assert_eq!(size(&app), Some((20, 10)));
+    menus::invoke(&mut app, &ctx, "file.open", json!({"path": paths[2], "svgScale": 2.5})).unwrap();
+    assert_eq!(size(&app), Some((50, 25)));
+    for bad in [json!(-1), json!("x"), json!(null), json!(0), json!(1e-50), json!(1e300)] {
+        assert!(menus::invoke(&mut app, &ctx, "file.open", json!({"path": paths[3], "svgScale": bad})).is_err(), "{bad}");
+    }
+    // Dropped on the tabs with background jobs: the size is read on a worker, then the dialog
+    // opens; the document opens at the slot it was dropped on.
+    app.background_jobs = true;
+    app.open_dropped(&ctx, vec![dropped(paths[3].as_str(), Ok(svg.to_vec()))], DropTo::Slot(0));
+    tick_until(&mut app, &ctx, |app| svg_dialog(app).is_some());
+    svg_set(&mut app, "width", 40.0);
+    assert_eq!(svg_field(&app, "height"), Some(20.0));
+    let id = svg_dialog(&app).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    tick_until(&mut app, &ctx, |app| app.session.documents().iter().any(|d| d.doc.name == "drop.svg"));
+    assert_eq!(app.session.documents().first().map(|d| (d.doc.name.as_str(), d.doc.size.width)), Some(("drop.svg", 40)), "at the dropped slot, 2×");
+}
+
+/// #8910 review: a synthetic click on the Open SVG dialog's OK is judged as `file.open` for the
+/// dialog's own file, like `ui.dialog.confirm` is: a denied path opens nothing.
+#[test]
+fn a_denied_automation_cannot_open_a_file_through_the_open_svg_dialog() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    let (_dir, paths) = files("svg-gate", &["icon.svg"], svg);
+    let services = Services {
+        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        })),
+        automation_command: Some(Box::new(
+            |id, _| {
+                if id == "file.open" { Err(photocraft_engine::EngineError::Other("file.open denied".into())) } else { Ok(()) }
+            },
+        )),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    crate::svg_open_ui::ask(&mut app, &paths[0], None).unwrap();
+    let id = svg_dialog(&app).expect("the Open SVG dialog");
+    app.automation_input = true;
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert!(app.session.documents().is_empty(), "a denied open opens nothing");
+    // A person's own click is not judged.
+    app.automation_input = false;
+    let id = svg_dialog(&app).expect("the dialog is still there");
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(app.session.documents().len(), 1);
+}
+
+/// #8910 review: an SVG dropped on the tabs that is already open only shows its tab, so it takes
+/// no slot and the next file dropped with it goes where this one would have.
+#[test]
+fn a_dropped_svg_that_is_already_open_does_not_use_up_a_tab_slot() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    let (_dir, paths) = files("svg-slot", &["a.svg", "b.svg", "c.svg"], svg);
+    let mut app = svg_app(Vec::new());
+    let ctx = egui::Context::default();
+    for p in &paths[..2] {
+        app.open_svg_scaled(p, 1.0, None).unwrap();
+    }
+    assert_eq!(doc_names(&app), ["a.svg", "b.svg"]);
+    // Both on the slot after the first tab: the open one is shown, the new one takes the slot.
+    app.open_dropped(&ctx, vec![dropped(paths[0].as_str(), Ok(svg.to_vec())), dropped(paths[2].as_str(), Ok(svg.to_vec()))], DropTo::Slot(1));
+    let id = svg_dialog(&app).expect("the Open SVG dialog for the new file");
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(doc_names(&app), ["a.svg", "c.svg", "b.svg"]);
+}
+
+#[test]
+fn a_png_dropped_with_an_svg_stays_before_the_right_tab() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    let (dir, paths) = files("svg-mixed-drop", &["first.svg", "second.svg"], svg);
+    let png = png_bytes(4, 3);
+    let png_path = dir.join("photo.png");
+    std::fs::write(&png_path, &png).unwrap();
+    let ctx = egui::Context::default();
+    // Answer the dialogs as they come, one at a time. The PNG can finish while they wait.
+    for background in [false, true] {
+        for (answers, want) in [
+            (vec![(0, true)], vec!["a", "first.svg", "photo.png", "b"]),
+            (vec![(0, false)], vec!["a", "photo.png", "b"]),
+            (vec![(0, true), (1, true)], vec!["a", "first.svg", "photo.png", "second.svg", "b"]),
+            (vec![(0, false), (1, true)], vec!["a", "photo.png", "second.svg", "b"]),
+            (vec![(0, true), (1, false)], vec!["a", "first.svg", "photo.png", "b"]),
+        ] {
+            let mut app = svg_app(Vec::new());
+            app.open_bytes("a", &png).unwrap();
+            app.open_bytes("b", &png).unwrap();
+            app.background_jobs = background;
+            let mut drop = vec![dropped(paths[0].as_str(), Ok(svg.to_vec())), dropped(&png_path, Ok(png.clone()))];
+            if answers.len() == 2 {
+                drop.push(dropped(paths[1].as_str(), Ok(svg.to_vec())));
+            }
+            app.open_dropped(&ctx, drop, DropTo::Slot(1));
+            tick_until(&mut app, &ctx, |app| svg_dialog(app).is_some() && app.jobs.opens.is_empty());
+            assert_eq!(doc_names(&app), ["a", "photo.png", "b"], "background {background}, before answering {answers:?}");
+            for _ in 0..answers.len() {
+                tick_until(&mut app, &ctx, |app| svg_dialog(app).is_some());
+                let path = svg_dialog_path(&app).expect("the dialog's file");
+                let accept = answers.iter().find(|(file, _)| paths[*file] == path).expect("a dialog for a dropped SVG").1;
+                let id = svg_dialog(&app).unwrap();
+                if accept {
+                    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+                } else {
+                    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+                }
+                tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
+            }
+            tick_until(&mut app, &ctx, |app| app.svg_measures.is_empty() && app.svg_waiting.is_empty() && svg_dialog(app).is_none());
+            assert_eq!(doc_names(&app), want, "background {background}");
+            assert!(app.jobs.batches.is_empty(), "the drop has finished");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #8910 review: a dropped SVG stays between the tabs it was dropped on when others close while
+/// its dialog waits, or while the open itself runs.
+#[test]
+fn a_dropped_svg_stays_by_its_neighbours_when_tabs_close_before_it_opens() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    for background in [false, true] {
+        let (_dir, paths) = files(&format!("svg-anchor-{background}"), &["a.svg", "b.svg", "c.svg", "d.svg", "new.svg"], svg);
+        let mut app = svg_app(Vec::new());
+        let ctx = egui::Context::default();
+        for p in &paths[..4] {
+            app.open_svg_scaled(p, 1.0, None).unwrap();
+        }
+        app.background_jobs = background;
+        // Between b and c.
+        app.open_dropped(&ctx, vec![dropped(paths[4].as_str(), Ok(svg.to_vec()))], DropTo::Slot(2));
+        tick_until(&mut app, &ctx, |app| svg_dialog(app).is_some());
+        app.session.close(0).unwrap();
+        let id = svg_dialog(&app).unwrap();
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+        // With a worker, another tab left of the slot closes before the document lands.
+        if background {
+            app.session.close(0).unwrap();
+        }
+        tick_until(&mut app, &ctx, |app| app.session.documents().iter().any(|d| d.doc.name == "new.svg"));
+        let want: &[&str] = if background { &["new.svg", "c.svg", "d.svg"] } else { &["b.svg", "new.svg", "c.svg", "d.svg"] };
+        assert_eq!(doc_names(&app), want, "background {background}");
+        assert!(app.jobs.batches.is_empty());
+    }
+}
+
+/// #8910 review: OK opens the version of the file whose size the dialog showed. A file changed
+/// meanwhile is read again and asks again, and the open itself refuses a later change.
+#[test]
+fn the_open_svg_dialog_opens_only_the_file_it_measured() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    let (_dir, paths) = files("svg-changed", &["icon.svg"], svg);
+    let mut app = svg_app(Vec::new());
+    let ctx = app.ctx().clone();
+    crate::svg_open_ui::ask(&mut app, &paths[0], None).unwrap();
+    std::fs::write(&paths[0], r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"/>"##).unwrap();
+    let id = svg_dialog(&app).unwrap();
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert!(app.session.documents().is_empty(), "the size on show wasn't this file's");
+    // The next frame reads the file again and the dialog asks again, with the new size.
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert_eq!((svg_field(&app, "width"), svg_field(&app, "height")), (Some(300.0), Some(100.0)));
+
+    // A change after OK's own check: the worker's open and the inline one both refuse it.
+    let stale = photocraft_engine::jobs::SourceFingerprint::of(&photocraft_engine::jobs::OpenSource::Path(paths[0].clone())).unwrap();
+    std::fs::write(&paths[0], svg).unwrap();
+    for background in [false, true] {
+        app.background_jobs = background;
+        app.session.svg_open_source = Some(stale.clone());
+        let opened = app.open_svg_scaled(&paths[0], 1.0, None);
+        assert_eq!(opened.is_ok(), background, "{opened:?}");
+        tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
+        assert!(app.session.documents().is_empty(), "background {background}");
+        assert!(app.session.svg_open_source.is_none());
+    }
+}
+
 /// File › Open as Smart Object… (#11678) asks with File › Open's dialog and opens each chosen
 /// file as its own untitled document holding one embedded smart object.
 #[test]
@@ -2182,9 +2426,9 @@ fn open_as_smart_object_dialog_opens_one_document_per_selected_file() {
 }
 
 /// File > Open as Smart Object... runs each file as a tracked background job like File > Open
-/// does: a tab per file, the documents landing in name order, untitled, failures reported.
+/// does: a tab per file, the documents landing in the order picked (#28779), untitled, failures reported.
 #[test]
-fn open_as_smart_object_opens_in_the_background_in_name_order() {
+fn open_as_smart_object_opens_in_the_background_in_the_order_picked() {
     let ctx = egui::Context::default();
     let (dir, paths) = files("open-as-so-bg", &["two.png", "one.png", "bad.png"], &png_bytes(8, 6));
     std::fs::write(&paths[2], b"not an image").unwrap();
@@ -2197,7 +2441,7 @@ fn open_as_smart_object_opens_in_the_background_in_name_order() {
     assert!(app.session.documents().is_empty(), "nothing is on the UI thread's critical path");
 
     tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
-    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["one-1", "two-1"]);
+    assert_eq!(app.session.documents().iter().map(|d| d.doc.name.as_str()).collect::<Vec<_>>(), ["two-1", "one-1"]);
     assert!(app.session.documents().iter().all(|d| d.path.is_none() && d.doc.layers.len() == 1));
     assert_eq!(
         open_error_messages(&app),
@@ -2315,6 +2559,31 @@ fn a_multi_page_pdf_dropped_on_the_canvas_is_placed_page_by_page() {
     assert!(contents.len() == 3 && contents.iter().all(|a| *a < 2.0), "each layer holds its own page, not all three side by side: {contents:?}");
 }
 
+#[test]
+fn every_page_of_a_dropped_pdf_is_centred_on_the_artboard() {
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 1000, "height": 900, "depth": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let result = app.run("layer.new.artboard", json!({"rect":[20,20,800,800],"name":"Target"})).unwrap();
+    let id = photocraft_doc::LayerId(result["layer"].as_u64().unwrap());
+    let target = CanvasDropTarget::Artboard(id);
+    let source = Box::new(DropPlace::Bytes("two.pdf".into(), painted_pdf(&[(80, 60), (60, 80)])));
+    app.drop_places.push_back((doc, DropPlace::At { source, target }));
+    for _ in 0..2 {
+        app.place_next_dropped(&ctx);
+        assert!(app.ui.transform.is_some(), "{}", app.ui.status);
+        let st = app.session.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        assert_eq!(st.doc.artboard_of(layer), Some(id));
+        let b = photocraft_compose::layer_bounds(st.doc.layer(layer).unwrap(), st.doc.bounds());
+        let board = st.doc.layer(id).unwrap().artboard().unwrap().rect;
+        assert!((b.x0 + b.x1 - board.x0 - board.x1).abs() <= 2 && (b.y0 + b.y1 - board.y0 - board.y1).abs() <= 2, "{b:?} on {board:?}");
+        crate::transform_tool::commit(&mut app);
+    }
+    assert!(app.drop_places.is_empty());
+}
+
 /// A PDF of one page is placed as one layer, as before.
 #[test]
 fn a_one_page_pdf_dropped_on_the_canvas_is_placed_as_before() {
@@ -2376,7 +2645,7 @@ fn a_multi_page_pdf_picked_in_place_embedded_is_one_layer() {
     let doc = app.session.active().unwrap().doc.id;
     let layers = layer_count(&app);
     let pick = crate::file_open::DropPlace::Bytes("pres.pdf".into(), painted_pdf(&[(100, 60), (80, 80), (60, 100)]));
-    app.drop_places.push_back((doc, crate::file_open::DropPlace::At { source: Box::new(pick), frame: None }));
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::At { source: Box::new(pick), target: CanvasDropTarget::Canvas }));
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), layers + 1, "{}", app.ui.status);
     crate::transform_tool::commit(&mut app);

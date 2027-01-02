@@ -1,5 +1,5 @@
 //! #29826: Select > Modify > Feather adds one History step named "Feather", as in the reference, also when it changes
-//! nothing. "Feather Selection" is its dialog's title only. Border, Smooth, Expand and Contract keep their names.
+//! nothing. "Feather Selection" is its dialog's title only. Border, Smooth (#32010), Expand and Contract (#26976) have their own labels.
 
 use serde_json::{Value, json};
 
@@ -40,9 +40,9 @@ fn feather_is_named_feather_also_when_it_changes_nothing() {
 fn the_other_modify_commands_keep_their_names() {
     for (command, label) in [
         ("select.modify.border", "Border"),
-        ("select.modify.smooth", "Smooth Selection"),
+        ("select.modify.smooth", "Smooth"),
         ("select.modify.expand", "Expand Selection"),
-        ("select.modify.contract", "Contract Selection"),
+        ("select.modify.contract", "Contract"),
     ] {
         let mut s = session();
         assert_eq!(one_step(&mut s, command, json!({"radius": 2})), label, "{command}");

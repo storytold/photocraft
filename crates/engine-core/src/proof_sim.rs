@@ -2,11 +2,14 @@
 //! Options. Both become the canvas display LUT (`ColorState::display_lut`).
 //!
 //! * Working Cyan/Magenta/Yellow/Black Plate: the composite is separated into the working CMYK
-//!   (proof profile, its intent and BPC) and only that plate is printed, shown as gray ink (the
-//!   plate's value printed with black ink) like Photoshop's grayscale plate preview. Working CMY
-//!   Plate prints cyan, magenta and yellow with the black plate left out.
-//! * Legacy Macintosh RGB: the document's RGB numbers shown on a gamma-1.8 display (numbers
-//!   preserved, sRGB primaries).
+//!   (proof profile, its intent and BPC) and the plate's ink amount is shown as a neutral gray,
+//!   white for no ink to black for full ink, linear in the ink (sRGB-encoded `1 - ink`, then sent
+//!   through the monitor profile like the rest of the canvas). The gray does not depend on the
+//!   profile's black curve; the ink amount still does. Working CMY Plate prints cyan, magenta
+//!   and yellow with the black plate left out.
+//! * Legacy Macintosh RGB: the document's RGB numbers shown on an old Macintosh display (numbers
+//!   preserved, gamma 1.8 and the primaries of Apple RGB, see [`legacy_mac_display`]; 16 and 32-bit documents and
+//!   monitors other than sRGB keep sRGB's primaries).
 //! * Color Blindness (protanopia / deuteranopia): Viénot, Brettel & Mollon (1999), "Digital
 //!   video colourmaps for checking the legibility of displays by dichromats", Color Research &
 //!   Application 24(4): linear RGB → LMS, the missing cone response replaced by its projection
@@ -17,7 +20,7 @@
 //!   to compress.
 
 use crate::color_cmds::ColorExt;
-use craft_cms::{Builtin, Intent, Lut3d, Transform};
+use craft_cms::{Builtin, Curve, Intent, Lut3d, Profile, Transform, math};
 use photocraft_color::SampleType;
 use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
 use photocraft_doc::Document;
@@ -144,6 +147,15 @@ pub fn dichromat(rgb_lin: [f32; 3], protan: bool) -> [f32; 3] {
     mul(&LMS_RGB, lms).map(|c| c.clamp(0.0, 1.0))
 }
 
+/// The display Legacy Macintosh RGB simulates: the published primaries of Apple RGB (those of the Trinitron tube of
+/// the 13" Macintosh monitor), white D65, gamma 1.8 (#32405).
+fn legacy_mac_display() -> std::result::Result<Profile, craft_cms::CmsError> {
+    let white = math::xy_to_xyz(math::D65_XY);
+    let primaries = math::rgb_to_xyz_matrix([0.625, 0.340], [0.280, 0.595], [0.155, 0.070], white);
+    let primaries = primaries.ok_or_else(|| craft_cms::CmsError::InvalidArgument("the primaries are not independent".into()))?;
+    Profile::from_source_matrix(white, primaries, [const { Curve::Gamma(1.8) }; 3])
+}
+
 /// The display LUT when a simulation or 32-bit preview applies (None = plain profile proof).
 pub fn display_lut(c: &ColorState, doc: &Document, size: usize) -> Result<Option<Lut3d>> {
     display_lut_with(c, doc, size, true, c.main_display)
@@ -159,7 +171,8 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
         return Ok(None);
     }
     let err = |e: craft_cms::CmsError| EngineError::Other(format!("colour management: {e}"));
-    let src = c.canvas_display_for(doc, display)?.source.clone();
+    let shown = c.canvas_display_for(doc, display)?;
+    let (src, monitor_is_srgb) = (shown.source.clone(), shown.monitor_is_srgb);
     let mon = c.monitor_for(display);
     let srgb = Builtin::Srgb.profile();
     let setup = &pv.setup;
@@ -180,21 +193,30 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
             }
             let sep = Transform::new(&src, &setup.profile, setup.intent, setup.bpc).map_err(err)?;
             let print = Transform::new(&setup.profile, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
+            let gray_to_mon = Transform::new(srgb, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
             Box::new(move |v| {
                 let mut ink = [0.0f32; 16];
                 // RGB into a separation: never refused; were it, the plate shows no ink.
                 let _ = sep.eval(&v, &mut ink);
-                let shown = match kind {
-                    ProofKind::Plate(p) => [0.0, 0.0, 0.0, ink[usize::from(p.min(3))]],
-                    _ => [ink[0], ink[1], ink[2], 0.0],
-                };
-                eval3(&print, &shown)
+                match kind {
+                    ProofKind::Plate(p) => {
+                        let g = (1.0 - ink[usize::from(p.min(3))]).clamp(0.0, 1.0);
+                        eval3(&gray_to_mon, &[g, g, g])
+                    }
+                    _ => eval3(&print, &[ink[0], ink[1], ink[2], 0.0]),
+                }
             })
         }
         ProofKind::LegacyMacintoshRgb => {
-            let t = Transform::new(srgb, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
-            // Numbers preserved, shown with a 1.8 gamma instead of the sRGB curve.
-            Box::new(move |v| eval3(&t, &v.map(|x| srgb_encode(x.max(0.0).powf(1.8)))))
+            // Numbers preserved: the document's own profile has no say. The primaries were measured for 8-bit documents on
+            // an sRGB monitor (#32405). Elsewhere the numbers keep sRGB's, with a 1.8 gamma instead of its curve.
+            if doc.depth == SampleType::U8 && monitor_is_srgb {
+                let t = Transform::new(&legacy_mac_display().map_err(err)?, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
+                Box::new(move |v| eval3(&t, &v))
+            } else {
+                let t = Transform::new(srgb, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
+                Box::new(move |v| eval3(&t, &v.map(|x| srgb_encode(x.max(0.0).powf(1.8)))))
+            }
         }
         ProofKind::Protanopia | ProofKind::Deuteranopia => {
             let to_srgb = Transform::new(&src, srgb, Intent::RelativeColorimetric, true).map_err(err)?;
@@ -239,12 +261,28 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
-    let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
-    let pv = s.color_mut().proof_mut(id);
-    if let Some(w) = working {
-        pv.setup.profile = w;
-        pv.setup.name = "working-cmyk".into();
-    }
+    let cmyk = photocraft_color::ColorMode::Cmyk;
+    let working = if !plates {
+        None
+    } else if s.authorize.is_some() && s.color().working_reads_file(None, cmyk) {
+        // Automation can't read a working space stored as a profile file (as in `session_proof`): the built-in profile
+        // stands in, and the result names it.
+        Some(crate::color_cmds::ProofSetup::default().profile)
+    } else {
+        Some(s.color().resolve("working-cmyk", Some(&doc), Some(cmyk))?)
+    };
+    let pv = match working {
+        Some(w) => {
+            let pv = s.color_mut().proof_mut_replacing(id);
+            pv.setup.profile = w;
+            pv.setup.name = "working-cmyk".into();
+            pv
+        }
+        None => {
+            crate::color_cmds::settle_proof(s, id);
+            s.color_mut().proof_mut(id)
+        }
+    };
     pv.setup.kind = kind;
     pv.enabled = true;
     Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}))
@@ -373,16 +411,18 @@ mod tests {
 
     #[test]
     fn plates_and_simulations_build_luts() {
-        for depth in [8, 16, 32] {
+        let ids = [
+            "view.proofSetup.workingCyanPlate",
+            "view.proofSetup.legacyMacintoshRgb",
+            "view.proofSetup.workingBlackPlate",
+            "view.proofSetup.colorBlindnessProtanopia",
+            "view.proofSetup.workingCmyPlate",
+            "view.proofSetup.colorBlindnessDeuteranopia",
+        ];
+        // Without a 32-bit preview option the LUTs don't depend on the depth; each id runs at least once, all of them at 32 bit.
+        for (depth, ids) in [(8, &ids[..3]), (16, &ids[3..]), (32, &ids[..])] {
             let mut s = session("rgb", depth);
-            for id in [
-                "view.proofSetup.workingCyanPlate",
-                "view.proofSetup.workingBlackPlate",
-                "view.proofSetup.workingCmyPlate",
-                "view.proofSetup.legacyMacintoshRgb",
-                "view.proofSetup.colorBlindnessProtanopia",
-                "view.proofSetup.colorBlindnessDeuteranopia",
-            ] {
+            for id in ids {
                 let r = s.execute(id, json!({})).unwrap();
                 assert_eq!(r["proofColors"], true);
                 let d = s.active().unwrap().doc.clone();
@@ -416,6 +456,39 @@ mod tests {
         assert_eq!(s.color().proof(d.id).setup.kind, ProofKind::Profile);
     }
 
+    /// A plate shows `1 - ink` as a neutral sRGB gray, whatever the profile's black curve is.
+    #[test]
+    fn plate_gray_is_linear_in_ink_and_neutral() {
+        let mut s = session("rgb", 8);
+        s.execute("view.proofSetup.workingMagentaPlate", json!({})).unwrap();
+        let d = s.active().unwrap().doc.clone();
+        let n = 9;
+        let lut = s.color().display_lut(&d, n).unwrap();
+        // Blue (0,0,255) is full magenta ink: black, not the old dark gray (34/255).
+        let blue = sample(&lut, [0, 0, n - 1]);
+        assert!(blue.iter().all(|c| *c < 0.02), "blue {blue:?}");
+        let white = sample(&lut, [n - 1, n - 1, n - 1]);
+        assert!(white.iter().all(|c| *c > 0.99), "white {white:?}");
+        // Every patch: R = G = B and the gray is the sRGB-encoded 1 - magenta ink.
+        let pv = s.color().proof(d.id);
+        let src = s.color().canvas_display_for(&d, None).unwrap().source.clone();
+        let sep = Transform::new(&src, &pv.setup.profile, pv.setup.intent, pv.setup.bpc).unwrap();
+        let mut mid = 0;
+        for (r, g, b) in [(0, 0, n - 1), (n - 1, 0, n - 1), (n - 1, 0, 0), (4, 4, 4), (n - 1, 4, 4), (2, 6, 3), (6, 2, 7)] {
+            let v = [r, g, b].map(|i| i as f32 / (n - 1) as f32);
+            let mut ink = [0.0f32; 16];
+            sep.eval(&v, &mut ink).unwrap();
+            let got = sample(&lut, [r, g, b]);
+            let want = 1.0 - ink[1];
+            assert!((got[0] - got[1]).abs() < 0.005 && (got[1] - got[2]).abs() < 0.005, "neutral {got:?}");
+            assert!((got[0] - want).abs() < 0.01, "patch {v:?}: ink {} shows {got:?}, want {want}", ink[1]);
+            if (0.4..0.6).contains(&ink[1]) {
+                mid += 1;
+            }
+        }
+        assert!(mid > 0, "no patch near 50 % ink");
+    }
+
     #[test]
     fn legacy_mac_is_darker_in_midtones() {
         let mut s = session("rgb", 8);
@@ -427,6 +500,63 @@ mod tests {
         // 0.5^1.8 = 0.287 linear vs 0.214 for sRGB 0.5: the gamma-1.8 display is brighter.
         assert!(mid[0] > 0.52 && mid[0] < 0.62, "{mid:?}");
         assert!(white[0] > 0.99);
+    }
+
+    /// #32405: a legacy Macintosh display has its own primaries. The sRGB colours it showed for these numbers were
+    /// measured in the reference application, on an sRGB monitor. The document's profile has no influence.
+    #[test]
+    fn legacy_mac_shows_the_numbers_with_its_own_primaries() {
+        let mut s = session("rgb", 8);
+        s.execute("view.proofSetup.legacyMacintoshRgb", json!({})).unwrap();
+        for profile in ["srgb", "prophoto-compat"] {
+            s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+            let d = s.active().unwrap().doc.clone();
+            // What the screen gets: colours outside the monitor's gamut are cut off.
+            let lut = s.color().canvas_lut(&d, 5).unwrap().unwrap();
+            let shows = |[r, g, b]: [usize; 3]| {
+                let at = 4 * (r + 5 * g + 25 * b);
+                [lut[at], lut[at + 1], lut[at + 2]]
+            };
+            for (numbers, shown) in [([4, 0, 0], [255, 43, 6]), ([0, 4, 0], [0, 250, 48]), ([0, 0, 4], [25, 34, 251]), ([0, 4, 4], [0, 252, 255])] {
+                let got = shows(numbers);
+                assert!(got.into_iter().zip(shown).all(|(a, b)| a.abs_diff(b) < 3), "{profile} {numbers:?}: {got:?}, measured {shown:?}");
+            }
+            for i in 0..5 {
+                let [r, g, b] = shows([i, i, i]);
+                assert!(r.abs_diff(g) < 2 && g.abs_diff(b) < 2, "{profile}: greys stay neutral, {:?}", [r, g, b]);
+            }
+        }
+    }
+
+    /// The canvas keeps its LUT until the signature changes: a depth conversion that changes the picture must change it.
+    #[test]
+    fn legacy_mac_is_drawn_anew_after_a_depth_conversion() {
+        let mut s = session("rgb", 8);
+        s.execute("view.proofSetup.legacyMacintoshRgb", json!({})).unwrap();
+        let now = |s: &Session| {
+            let d = s.active().unwrap().doc.clone();
+            (s.color().display_signature(&d), s.color().canvas_lut(&d, 5).unwrap())
+        };
+        let before = now(&s);
+        s.execute("image.mode.bits16", json!({})).unwrap();
+        let after = now(&s);
+        assert!(before.1 != after.1, "the picture changes");
+        assert_ne!(before.0, after.0, "so the canvas builds it again");
+    }
+
+    /// #32405: 16 and 32-bit documents and other monitors weren't measured. They keep the gamma alone, so pure red stays pure.
+    #[test]
+    fn legacy_mac_keeps_the_gamma_alone_where_it_was_not_measured() {
+        for (depth, monitor) in [(8, "display-p3"), (16, "srgb"), (32, "srgb")] {
+            let mut s = session("rgb", depth);
+            s.execute("edit.colorSettings", json!({"monitorProfile": monitor})).unwrap();
+            s.execute("view.proofSetup.legacyMacintoshRgb", json!({})).unwrap();
+            let d = s.active().unwrap().doc.clone();
+            let mon = s.color().monitor_for(None);
+            let red = sample(&s.color().display_lut(&d, 5).unwrap(), [4, 0, 0]);
+            let want = eval3(&Transform::new(Builtin::Srgb.profile(), &mon, Intent::RelativeColorimetric, true).unwrap(), &[1.0, 0.0, 0.0]);
+            assert!(red.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01), "{depth} bit, {monitor}: {red:?}, {want:?}");
+        }
     }
 
     #[test]

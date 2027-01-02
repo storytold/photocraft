@@ -112,6 +112,13 @@ pub fn copy_row(s: &mut Session, row: usize, name: Option<&str>) -> Result<Value
     reidentify_copied_layers(&mut doc);
     let name = doc.name.clone();
     let index = s.add_unsaved_document(doc);
+    // The copy's first state is "Duplicate State", as in Photoshop (#30371); its snapshot keeps the name.
+    // With Automatically Create First Snapshot off the state stays "Open": that case isn't measured.
+    if s.prefs().history_options.automatically_create_first_snapshot
+        && let Some(st) = s.active_mut()
+    {
+        st.history.set_current_label("Duplicate State");
+    }
     Ok(json!({ "document": index, "name": name }))
 }
 
@@ -158,7 +165,16 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     let (doc, layers) = match from {
         "mergedLayers" => {
             let fmt = st.doc.pixel_format();
-            one_layer(&st.doc, Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt))))
+            let mut merged = Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt)));
+            // The Index layer of a conversion with a transparent entry (#28573, #29076) is found by
+            // `background()` too, but it is no real Background: it stays an ordinary layer.
+            let index_layer = st.doc.mode == photocraft_color::ColorMode::Indexed;
+            if st.doc.background().is_some_and(|bg| bg.visible && !(index_layer && bg.locks.artboard)) {
+                merged.name = "Background".into();
+                merged.locks.transparency = true;
+                merged.locks.position = true;
+            }
+            one_layer(&st.doc, merged)
         }
         "currentLayer" => {
             let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| bad(CMD, "no active layer"))?;
@@ -188,11 +204,13 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let snap = s.active().and_then(|st| st.snapshots().get(i).cloned()).ok_or(EngineError::NoDocument)?;
     s.edit(&snap.name, |doc, active| {
-        // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
-        let (id, name) = (doc.id, doc.name.clone());
+        // Keep the identity (colour state, views and caches are keyed by it), the tab name and what
+        // the document's file holds (#28449).
+        let (id, name, merged) = (doc.id, doc.name.clone(), doc.file_encoding.psd_merged_image);
         *doc = (*snap.doc).clone();
         doc.id = id;
         doc.name = name;
+        doc.file_encoding.psd_merged_image = merged;
         *active = snap.layers.active.filter(|l| doc.layer(*l).is_some()).or_else(|| doc.top_layer());
         Ok(())
     })?;
@@ -216,13 +234,69 @@ fn rename_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "snapshot": snap.id, "name": name }))
 }
 
-/// Deleting a snapshot; the document and its history are unchanged.
+/// The snapshot a `history.deleteSnapshot` with `selected` returns the document to before it removes snapshot `id`:
+/// the one above it. `None`, so the delete only takes `id` off the list, for the topmost snapshot, and while Clear
+/// History can still be undone, a later state can be stepped to or legacy ⌘Z holds a state. A click on a snapshot
+/// records a step, which leaves none of those, so the History panel has no selected snapshot while there is one, and
+/// the return's step would forget it. A floating selection is dropped as a step before the delete runs, which forgets
+/// it anyway.
+pub fn delete_returns_to(st: &crate::DocState, id: u64) -> Option<u64> {
+    let history = &st.history;
+    if crate::float_cmds::floating(st).is_none() && (history.is_cleared() || history.can_redo() || history.held_label().is_some()) {
+        return None;
+    }
+    let i = st.snapshots().iter().position(|snap| snap.id == id)?;
+    st.snapshots().get(i.checked_sub(1)?).map(|snap| snap.id)
+}
+
+/// The `selected` of a `history.deleteSnapshot`: false when omitted or null. Dispatch checks it with
+/// the params too, so a value that is no bool is refused before a floating selection drops.
+pub(crate) fn selected_param(p: &Value) -> Result<bool> {
+    match p.get("selected") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad("history.deleteSnapshot", "`selected` must be true or false")),
+    }
+}
+
+/// Deleting a snapshot. With `selected` (it is the History panel's selected snapshot) the snapshot
+/// above it becomes current and the document returns to it, as a click on that row does (#30344).
+/// Otherwise, and where [`delete_returns_to`] names none, the document and its history are unchanged.
+/// The return answers to the session's authorization gate as `history.selectSnapshot`, before anything
+/// changes. It is a step under the normal History States and memory limits, so it can drop the oldest
+/// states, as a click does; it is recorded before `id` is taken off the list, so `id`'s pixels still
+/// count against the memory budget then.
 fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.deleteSnapshot";
     let i = snapshot_index(s, CMD, p)?;
+    let selected = selected_param(p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let id = st.snapshots().get(i).map(|snap| snap.id).ok_or_else(|| bad(CMD, "no such snapshot"))?;
+    let above = if selected { delete_returns_to(st, id) } else { None };
+    // The return comes first: when it can't happen (a background job), nothing is deleted.
+    if let Some(above) = above {
+        // The return is a command of its own: a session that may delete but not restore gets neither effect.
+        let restore = json!({ "snapshot": above });
+        if let Some(gate) = s.authorize {
+            gate("history.selectSnapshot", &restore)?;
+        }
+        select_snapshot(s, &restore)?;
+    }
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let i = st.snapshots().iter().position(|snap| snap.id == id).ok_or_else(|| bad(CMD, format!("no snapshot {id}")))?;
     let snap = st.snapshots_mut().remove(i);
-    Ok(json!({ "snapshot": snap.id, "snapshots": st.snapshots().len() }))
+    Ok(json!({ "snapshot": snap.id, "snapshots": st.snapshots().len(), "selected": above }))
+}
+
+/// The `history.selectSnapshot` request a `history.deleteSnapshot` with `selected` makes first, when it makes one.
+/// Dispatch asks the authorization gate about it with the delete itself, so a refusal comes before anything the
+/// delete's own admission commits (a floating selection). A request `delete_snapshot` refuses itself gives `None`.
+pub(crate) fn return_before_delete(s: &Session, id: &str, p: &Value) -> Option<Value> {
+    if id != "history.deleteSnapshot" || p.get("selected").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let above = delete_returns_to(s.active()?, p.get("snapshot").and_then(Value::as_u64)?)?;
+    Some(json!({ "snapshot": above }))
 }
 
 /// A state other than the oldest exists to delete: a past or the current one, and with Allow
@@ -256,7 +330,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Undo",
             menu: &[],
             shortcut: None,
-            params: "{} (the same action as `edit.undo`)",
+            params: "{} (steps the document history, as `edit.undo` does; in the desktop app an open transform, crop or dropped-patch box takes `edit.undo` for its own step, `history.undo` does not, and it discards that box's uncommitted change)",
             enabled: can_undo,
             run: |s, _| Ok(json!(s.undo())),
             journal: false,
@@ -266,7 +340,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Redo",
             menu: &[],
             shortcut: None,
-            params: "{} (the same action as `edit.redo`)",
+            params: "{} (steps the document history, as `edit.redo` does; in the desktop app an open transform, crop or dropped-patch box takes `edit.redo` for its own step, `history.redo` does not bring back a box that history.undo discarded)",
             enabled: can_redo,
             run: |s, _| Ok(json!(s.redo())),
             journal: false,
@@ -326,10 +400,21 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Snapshot",
             menu: &[],
             shortcut: None,
-            params: r##"{"snapshot":id} → {snapshot,snapshots}: the document and its history are unchanged"##,
+            params: r##"{"snapshot":id,"selected":bool=false (it is the History panel's selected snapshot)} → {snapshot,snapshots,selected}: with `selected` the snapshot above it becomes current (`selected` = its id) and the document returns to it as one state named after it, as clicking it does (under the normal History States and memory limits, so the oldest states can drop off); otherwise (and for the topmost snapshot, or while a later state can be stepped to or Clear History or a legacy ⌘Z can still be taken back) the document and its history are unchanged"##,
             enabled: has_doc,
             run: delete_snapshot,
             journal: true,
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "../history_delete_snapshot_tests.rs"]
+mod history_delete_snapshot_tests;
+#[cfg(test)]
+#[path = "history_merged_snapshot_tests.rs"]
+mod history_merged_snapshot_tests;
+
+#[cfg(test)]
+#[path = "history_new_document_name_tests.rs"]
+mod history_new_document_name_tests;

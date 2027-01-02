@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use photocraft_doc::LayerId;
 
-use super::composite::{composite_stack_at, composite_stack_at_with};
-use super::content::RENDER_TILE;
+use super::composite::{composite_layer_effects_with, composite_stack_at, composite_stack_at_with};
+use super::content::{RENDER_TILE, empty_in};
 use super::ctx::{Ctx, Found, HazeByLayer, RenderVectorMasks, prepare_effects_with, prepare_tones};
 use super::prefix::Prepared;
 use super::{
@@ -31,6 +31,44 @@ pub(crate) fn visible_layers(layers: &[Layer]) -> Vec<&Layer> {
 /// native targets (one after another on wasm and with [`super::set_multithreaded`] off).
 pub fn render(doc: &Document, rect: Rect) -> Buffer {
     render_tiled(doc, rect, RENDER_TILE)
+}
+
+/// Render a single isolated Inner Bevel pass to bake into a clipped pixel layer. The temporary
+/// document holds the source layer with only the pass to bake, at Normal blend and full effect
+/// opacity. The output alpha measures coverage within the source shape. For a Dissolve layer,
+/// pass its intended opacity so rounding the stored alpha preserves the live threshold.
+pub fn render_inner_bevel_layer(doc: &Document, layer: LayerId, rect: Rect, dissolve_opacity: Option<f32>) -> Buffer {
+    let Some(layer) = doc.layer(layer) else { return Buffer::transparent(Rect::EMPTY) };
+    // Use the live bevel's effect source. A mask that hides the finished effect applies through
+    // the clipping base, so it does not enter the baked coverage.
+    let layer = advanced::effects_source(layer);
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx { inner_bevel_layer: Some(&layer), ..Ctx::for_doc(doc, &patterns) };
+    let mut buf = render_tiled_with(doc, rect, RENDER_TILE, &cx);
+    let alpha_levels = match doc.depth {
+        photocraft_color::SampleType::U8 => Some(255.0),
+        photocraft_color::SampleType::U16 => Some(65535.0),
+        photocraft_color::SampleType::F32 => None,
+    };
+    if let (Some(opacity), Some(levels)) = (dissolve_opacity, alpha_levels) {
+        let rect = buf.rect;
+        let width = rect.width().max(1) as usize;
+        for (i, p) in buf.px.iter_mut().enumerate() {
+            let alpha = p[3];
+            if alpha <= 0.0 || alpha >= 1.0 {
+                continue;
+            }
+            let rounded = (alpha * levels + 0.5).floor();
+            let noise = super::dissolve_noise(rect.x0 + (i % width) as i32, rect.y0 + (i / width) as i32);
+            let selected = noise < alpha * opacity;
+            if selected != (noise < (rounded / levels) * opacity) {
+                // Move one stored level when nearest rounding would flip this pixel's Dissolve.
+                let step = if selected { 1.0 } else { -1.0 };
+                p[3] = (rounded + step) / levels;
+            }
+        }
+    }
+    buf
 }
 
 /// Most pixels one [`render`] call will produce (2^30, a 16 GiB buffer; 32768² px). Larger rects
@@ -457,6 +495,13 @@ fn render_tile_in_pass<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<Buffer, A::Error> {
     let area = margin_area(limit, t, margin);
+    if let Some(layer) = cx.inner_bevel_layer {
+        let mut b = alloc.filled(area, [0.0; 4])?;
+        if !empty_in(layer, area) {
+            composite_layer_effects_with(layer, &[], &mut b, cx, alloc, true)?;
+        }
+        return if area == t { Ok(b) } else { crop(&b, t, alloc) };
+    }
     if area != t {
         let mut b = multichannel::backdrop_with(doc, area, alloc)?;
         composite_stack_at_with(&doc.layers, &mut b, cx, advanced::Scope::ROOT, alloc)?;
@@ -754,7 +799,7 @@ pub(crate) fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
     let mut cx = Ctx::for_doc(doc, &patterns);
     if let Some(mode) = alloc.render_mode() {
         cx.mode = mode;
-        cx.transfer = adjust::Transfer::for_document(mode, doc.depth);
+        cx.transfer = adjust::Transfer::for_profile(mode, doc.depth, doc.icc_profile.as_ref());
     }
     let rows = band_rows_for(rect.width(), band_rows);
     let mut y = rect.y0;
@@ -920,6 +965,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             curve_levels: true,
             doc: None,
             proxy_group_stroke_frame: None,
+            inner_bevel_layer: None,
             layer_keys: Default::default(),
             haze: Default::default(),
         },
@@ -941,15 +987,15 @@ pub fn render_layer_in(doc: &Document, layer: &Layer, rect: Rect) -> Buffer {
         return Buffer::transparent(Rect::EMPTY);
     }
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
-    // A lone layer: a deep knockout reveals transparency, not the document's Background.
-    let cx = Ctx { doc: None, ..Ctx::for_doc(doc, &patterns) };
+    // Keep artboard ancestry and isolate knockouts from the document's Background.
+    let cx = Ctx::for_doc(doc, &patterns);
     let lab = doc.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
     let eight_bit = eight_bit_rgb(doc);
     let cmyk = cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         let mut buf = Buffer::transparent(rect);
-        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ROOT));
+        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ISOLATED));
         buf
     })
 }
