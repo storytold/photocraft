@@ -262,7 +262,7 @@ pub(crate) fn profile_name(doc: &Document) -> String {
     let Ok(profile) = photocraft_engine::color_cmds::profile_from_bytes(bytes) else {
         return crate::i18n::fmt(tl!("Invalid {mode} profile"), &[("mode", tl!(mode))]);
     };
-    if profile.color_space != photocraft_engine::color_cmds::mode_space(doc.mode) {
+    if !photocraft_engine::color_cmds::profile_fits_document(doc, &profile) {
         return crate::i18n::fmt(tl!("Invalid {mode} profile"), &[("mode", tl!(mode))]);
     }
     let name: String = profile.description.chars().filter(|c| !c.is_control()).take(128).collect();
