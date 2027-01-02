@@ -1,9 +1,10 @@
 //! Edit › Presets › Preset Manager and Export/Import Presets, as hosted dialogs read back by `take`.
 
+use craft::behavior::GesturePhase;
 use craft::ui::contract::{Bind, Entry};
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetRow};
+use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetReorder, PresetRow};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::{Env, Label};
 use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
@@ -90,9 +91,11 @@ fn load_rows(app: &mut PhotocraftApp, kind: &str) -> Vec<PresetRow<usize>> {
     load_names(app, kind).into_iter().enumerate().map(|(index, name)| PresetRow::item(index, name, 0)).collect()
 }
 
-/// Opens the Preset Manager, on Contours every time ([`show_tools`] then turns it to Tools).
+/// Opens the Preset Manager, on Contours every time ([`show_tools`] then turns it to Tools). A row drags to a new place,
+/// and the list's move shortcut moves the focused row (#26037).
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
     let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "contours".to_string());
+    manager.reorder(Some(PresetReorder::items()));
     manager.rows(load_rows(app, "contours"));
     manager.actions(actions_for("contours"));
     app.framework.dialogs.open(manager)
@@ -166,13 +169,21 @@ fn take_manager(app: &mut PhotocraftApp) {
     }
 }
 
-/// Runs a Preset Manager row's rename or delete of `kind`'s preset at the event's index. For a custom shape, the Shapes
-/// panel's selection and the Custom Shape tool's shape stay on their shapes, as after the panel's own rename or delete
-/// (#14291).
+/// Runs a Preset Manager row's rename, delete or move of `kind`'s preset at the event's index. For a custom shape, the
+/// Shapes panel's selection and the Custom Shape tool's shape stay on their shapes, as after the panel's own rename or
+/// delete (#14291).
 pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<usize>) {
     let (request, deleted) = match event {
         PresetEvent::Rename { key, text, .. } => (json!({"action": "rename", "kind": kind, "index": key, "newName": text}), None),
         PresetEvent::Delete(key) => (json!({"action": "delete", "kind": kind, "index": key}), Some(key)),
+        // A dropped drag or the move shortcut on one preset (#26037). Several presets dragged at once were not measured
+        // and stay where they are.
+        PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(GesturePhase::Commit) | None) => {
+            if let Some(mv) = edit.value().filter(|mv| !mv.copy && mv.keys.len() == 1) {
+                run_move(app, kind, mv.key, mv.to);
+            }
+            return;
+        }
         _ => return,
     };
     let chosen = (kind == "customShapes").then(|| preset_browser::shapes_before_manager_edit(app, deleted));
@@ -189,6 +200,14 @@ pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<
             }
         }
         Err(error) => app.ui.status = error,
+    }
+}
+
+/// Moves `kind`'s preset at `index` to `to`, counted among the presets left once it is taken out, as a drag or the move
+/// shortcut reports it. The new order is the order the Tool Presets panel and the contour pickers show.
+fn run_move(app: &mut PhotocraftApp, kind: &str, index: usize, to: usize) {
+    if let Err(error) = app.run("edit.presets.presetManager", json!({"action": "move", "kind": kind, "index": index, "to": to})) {
+        app.ui.status = error;
     }
 }
 
