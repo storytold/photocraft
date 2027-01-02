@@ -215,14 +215,16 @@ fn bare_caret_leading_keeps_doing_nothing() {
     testing::key(&mut app, Key::ArrowUp, Modifiers::ALT);
     assert!(app.ui.type_insertion_style.is_none(), "leading sets no pending style");
     crate::tools::type_tool::host::type_text(&mut app, "X");
-    super::commit(&mut app);
     assert_eq!(runs(&app, id), vec![("ABCDXEFGH\nIJKLMNOP".into(), 48.0, 0.0, None)], "auto leading stays untouched");
 
-    // The same key does step the leading of a selection, so it did reach the editor above.
-    edit_active(&mut app);
+    // In the same edit both keys do step the leading of a selection, so they reach the editor.
     let ed = app.ui.text_edit.as_mut().expect("the edit is open");
     (ed.anchor, ed.caret) = (0, 4);
     testing::frame(&mut app);
     testing::key(&mut app, Key::ArrowDown, Modifiers::ALT);
-    assert!(runs(&app, id)[0].3.is_some(), "a selection's leading steps");
+    let down = runs(&app, id);
+    assert_eq!((down[0].0.as_str(), down[1].3), ("ABCD", None), "only the selection steps: {down:?}");
+    testing::key(&mut app, Key::ArrowUp, Modifiers::ALT);
+    let up = runs(&app, id);
+    assert!(up[0].3.is_some() && up[0].3 < down[0].3, "the other key steps back: {up:?}");
 }
