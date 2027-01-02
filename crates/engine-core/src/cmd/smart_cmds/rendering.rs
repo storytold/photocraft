@@ -759,6 +759,16 @@ fn authorize_filters(sm: &SmartObject) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_SOURCE_RENDER_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn source_render_count() -> usize {
+    TEST_SOURCE_RENDER_COUNT.get()
+}
+
 fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, bytes: &[u8], is_svg: bool, prepared: Option<&SourceImage>) -> Result<Surface> {
     render_source_with(doc, sm, ctx, &SourceBytes { name, bytes, is_svg }, prepared, true)
 }
@@ -778,6 +788,8 @@ fn render_source_with(
     prepared: Option<&SourceImage>,
     blend_mask: bool,
 ) -> Result<Surface> {
+    #[cfg(test)]
+    TEST_SOURCE_RENDER_COUNT.with(|c| c.set(c.get() + 1));
     let SourceBytes { name, bytes, is_svg } = *source;
     let (fmt, canvas) = (doc.pixel_format(), doc.bounds());
     // Plain SVG and a compressed SVG placed as a vector use the strict vector path; older compressed
@@ -939,7 +951,7 @@ pub fn refresh(doc: &mut Document, id: LayerId) -> Result<bool> {
     refresh_in(doc, id, &JobCtx::new())
 }
 
-fn refresh_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) -> Result<bool> {
+pub(super) fn refresh_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) -> Result<bool> {
     let mut l = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
     if !matches!(l.content, LayerContent::Smart(_)) {
         return Err(other("the layer is not a smart object"));
