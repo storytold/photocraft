@@ -1,5 +1,42 @@
 use super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn raw_preview_wait_has_a_deadline_and_stops_before_mapping_on_timeout() {
+    let health = DeviceHealth::new();
+    for watched in [Some(&health), None] {
+        let mut deadline = None;
+        let result = camera_raw::wait_for_preview(watched, None, |wait| {
+            let wgpu::PollType::Wait { timeout, .. } = wait else { panic!("expected a wait") };
+            deadline = timeout;
+            Err(wgpu::PollError::Timeout)
+        });
+        assert_eq!(deadline, Some(readback::READBACK_WAIT_TIMEOUT));
+        assert!(result.is_err(), "a timed out buffer is not ready to map");
+        assert!(health.is_ok(), "a slow preview alone does not prove device loss");
+        for status in [wgpu::PollStatus::WaitSucceeded, wgpu::PollStatus::QueueEmpty] {
+            assert!(camera_raw::wait_for_preview(watched, None, |_| Ok(status)).is_ok());
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn raw_preview_wait_records_a_lost_device_and_skips_later_polls() {
+    let health = DeviceHealth::new();
+    assert!(camera_raw::wait_for_preview(Some(&health), None, |_| panic!("lost")).is_err());
+    assert!(health.device_lost());
+    let mut polled = false;
+    assert!(
+        camera_raw::wait_for_preview(Some(&health), None, |_| {
+            polled = true;
+            Ok(wgpu::PollStatus::QueueEmpty)
+        })
+        .is_err()
+    );
+    assert!(!polled);
+}
+
 /// A run joins `LayerBlend` passes that only feed each other, at most `BATCH` of them, and
 /// never ends in the slot it reads from.
 fn check_runs(p: &Plan<'_>) -> Vec<usize> {
