@@ -82,7 +82,7 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
 /// name and the remembered boxes.
 pub fn create(app: &mut PhotocraftApp, alt: bool) -> Result<(), String> {
     if !alt {
-        return open(app).map(|_| ()).ok_or_else(|| "no document open".to_owned());
+        return open(app).map(|_| ()).ok_or_else(|| tl!("There is no open document.").to_owned());
     }
     let boxes = recorded(app.ctx());
     let result = app.run(COMMAND, json!({"visibility": boxes.visibility, "position": boxes.position, "appearance": boxes.appearance}))?;
