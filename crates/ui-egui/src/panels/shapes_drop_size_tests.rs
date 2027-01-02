@@ -68,6 +68,16 @@ fn a_shape_dropped_on_a_shape_layer_covers_the_area_of_its_box() {
 }
 
 #[test]
+fn a_shape_dropped_on_a_locked_shape_layer_covers_the_area_of_its_box() {
+    let mut app = app(600, 400);
+    let square: Value = json!({"subpaths": [{"closed": true, "knots": [[200, 100], [400, 100], [400, 300], [200, 300]]}]});
+    app.run("shape.create", json!({"kind": "path", "path": square, "name": "Box", "fill": "#ff0000"})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let (rect, centre) = dropped_rect(&app, "Heart");
+    assert_box(rect, centre, ratio_of(&app, "Heart"), 40_000.0);
+}
+
+#[test]
 fn a_drop_beside_the_shape_layer_uses_the_default_area() {
     let mut app = app(600, 400);
     let square: Value = json!({"subpaths": [{"closed": true, "knots": [[10, 10], [60, 10], [60, 60], [10, 60]]}]});

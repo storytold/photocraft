@@ -1313,7 +1313,7 @@ const SHAPE_DROP_AREA: f64 = 250_000.0;
 
 /// The area of the box of the shape layer under the document point `(x, y)`, when the topmost layer there is one.
 fn shape_layer_box_area(doc: &photocraft_doc::Document, x: f64, y: f64) -> Option<f64> {
-    let id = photocraft_engine::pick_cmds::auto_select_target(doc, x.floor() as i32, y.floor() as i32, false)?;
+    let id = photocraft_engine::pick_cmds::topmost_hit(doc, x.floor() as i32, y.floor() as i32)?;
     let photocraft_doc::LayerContent::Shape(shape) = &doc.layer(id)?.content else { return None };
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
     let area = (x1 - x0) * (y1 - y0);

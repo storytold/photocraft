@@ -245,6 +245,12 @@ pub fn auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> Option
     pick_target(doc, x, y, group, false)
 }
 
+/// The topmost visible layer with content at (x, y), found as Auto-Select finds hits but with no
+/// lock skipped: a layer with Lock All is still the one under the point. It may be an artboard.
+pub fn topmost_hit(doc: &Document, x: i32, y: i32) -> Option<LayerId> {
+    layers_hit(doc, x, y, true, true).into_iter().next()
+}
+
 /// The Move tool's Auto-Select target, matching `layer.pickAt` with `moveAutoSelect` enabled.
 /// Skip layers whose locks prevent the move before resolving the group.
 pub fn move_auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> Option<LayerId> {
