@@ -417,6 +417,14 @@ pub(super) fn non_defaults(p: &CameraRaw) -> Value {
     Value::Object(out)
 }
 
+/// The dialog's original pixels and recipe, before either background step ran.
+#[derive(Clone, Debug)]
+struct RetryOpen {
+    raw: RawOpen,
+    file: Option<photocraft_io::FileIdentity>,
+    original: CameraRaw,
+}
+
 /// The job id of an open-time re-develop (not an engine command: the shell starts it).
 pub const REDEVELOP_JOB: &str = "cameraRaw.redevelop";
 
@@ -433,7 +441,10 @@ pub struct Redevelop {
     defaults: photocraft_engine::prefs::RawDefaults,
     /// The dialog's Open started this, from these settings: if the re-develop fails, the raw goes
     /// back to the filmstrip to be tried again or cancelled.
-    back_to_filmstrip: Option<CameraRaw>,
+    back_to_filmstrip: Option<Box<RetryOpen>>,
+    opening: photocraft_engine::Opening,
+    /// Captured by the apply callback before control returns to other jobs.
+    replacement: std::sync::Arc<std::sync::OnceLock<photocraft_engine::Opening>>,
     /// The raw was the one the dialog showed at Open: once the re-develop lands, its settings are
     /// the ones Apply Previous Settings gives.
     remember: bool,
@@ -450,6 +461,7 @@ pub struct Redevelop {
 ///
 /// The raw becomes a document here. When the open fails it is taken back: the caller's copy still holds it.
 pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, loaded: Option<&CameraRaw>) -> Result<Value, String> {
+    let held = raw;
     let mut raw = raw.clone();
     let before: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
     let opened_now = open_held_document(app, &mut raw)?;
@@ -458,7 +470,13 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         match &reply {
             Ok(reply) => {
                 // One still developing is listed when that lands (`on_redevelop_event`).
-                if reply.get("pending").and_then(Value::as_bool) != Some(true) {
+                if let Some(job) = open_job(reply)
+                    && let Some(pending) = app.raw_redevelop.iter_mut().find(|r| r.job == job)
+                {
+                    // Keep the pre-develop document. Retrying from the replacement would apply the edits twice.
+                    pending.raw.developed.clone_from(&held.developed);
+                    pending.raw.origins.clone_from(&held.origins);
+                } else {
                     list_recent(app, &raw);
                 }
                 // Script events bound to "Open Document".
@@ -534,7 +552,19 @@ fn commit_document(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, l
         }
         .map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
     };
-    let apply = move |s: &mut photocraft_engine::CoreSession, (r, wb): (photocraft_io::ImportResult, bool)| replace_raw_document(s, doc_id, r, wb);
+    let opening = app.session.documents().get(index).ok_or("the raw document was closed")?.opening;
+    let replacement = std::sync::Arc::new(std::sync::OnceLock::new());
+    let applied = replacement.clone();
+    let apply = move |s: &mut photocraft_engine::CoreSession, (r, wb): (photocraft_io::ImportResult, bool)| {
+        if !s.documents().iter().any(|st| st.doc.id == doc_id && st.opening == opening) {
+            return Err(photocraft_engine::EngineError::NoDocument);
+        }
+        let result = replace_raw_document(s, doc_id, r, wb)?;
+        if let Some(st) = s.active() {
+            let _ = applied.set(st.opening);
+        }
+        Ok(result)
+    };
     let label = crate::i18n::fmt(tl!("Developing {name}"), &[("name", &raw.name)]);
     let started = if app.background_jobs {
         app.session.start_job(REDEVELOP_JOB, json!({"name": raw.name}), &label, true, work, apply).map_err(|e| e.to_string())?
@@ -554,6 +584,8 @@ fn commit_document(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, l
                 params: params.clone(),
                 raw: raw.clone(),
                 filter_step: false,
+                opening,
+                replacement,
                 defaults,
                 back_to_filmstrip: None,
                 remember: false,
@@ -566,22 +598,26 @@ fn commit_document(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, l
     }
 }
 
-/// `reply` is [`commit_open_raw`]'s from the dialog's Open: if it started a background re-develop
-/// and that fails, the raw comes back to the filmstrip, its settings having started from `original`.
-/// Keeps `params`, the settings of the raw the dialog showed at Open, for Apply Previous Settings
-/// once the open `reply` answered has succeeded: at once, or when its background re-develop lands.
+/// Either a sensor job or the remaining adjustment started directly by Open.
+fn open_job(reply: &Value) -> Option<photocraft_engine::jobs::JobId> {
+    let step = reply.get("filter").unwrap_or(reply);
+    step.get("job").and_then(Value::as_u64).map(photocraft_engine::jobs::JobId)
+}
+
 pub(super) fn remember_on_success(app: &mut PhotocraftApp, params: &CameraRaw, reply: &Value) {
-    let job = reply.get("job").and_then(Value::as_u64);
-    match app.raw_redevelop.iter_mut().find(|r| Some(r.job.0) == job && !r.filter_step) {
+    let job = open_job(reply);
+    match app.raw_redevelop.iter_mut().find(|r| Some(r.job) == job) {
         Some(pending) => pending.remember = true,
         None => craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), params),
     }
 }
 
 pub(super) fn return_on_failure(app: &mut PhotocraftApp, reply: &Value, original: &CameraRaw) {
-    let job = reply.get("job").and_then(Value::as_u64);
-    if let Some(pending) = app.raw_redevelop.iter_mut().find(|r| Some(r.job.0) == job && !r.filter_step) {
-        pending.back_to_filmstrip = Some(original.clone());
+    let job = open_job(reply);
+    if let Some(pending) = app.raw_redevelop.iter_mut().find(|r| Some(r.job) == job) {
+        let raw = pending.raw.clone();
+        let file = app.raw_shelf.iter().find(|h| h.raw.document == raw.document).and_then(|h| h.file.clone());
+        pending.back_to_filmstrip = Some(Box::new(RetryOpen { raw, file, original: original.clone() }));
     }
 }
 
@@ -695,6 +731,8 @@ fn finish_open_raw(
                 params: rest.clone(),
                 raw: raw.clone(),
                 filter_step: true,
+                opening: app.session.documents().get(index).ok_or("the raw document was closed")?.opening,
+                replacement: Default::default(),
                 defaults: d.clone(),
                 back_to_filmstrip: None,
                 remember: false,
@@ -831,21 +869,61 @@ pub(crate) fn document_ready(app: &mut PhotocraftApp, document: photocraft_doc::
     }
 }
 
+impl Redevelop {
+    /// Only the exact opening admitted by this job may be edited or taken back.
+    fn live_document(&self, app: &PhotocraftApp, outcome: &photocraft_engine::jobs::JobOutcome) -> Option<photocraft_doc::DocId> {
+        let (id, opening) = match outcome {
+            photocraft_engine::jobs::JobOutcome::Done(v) if !self.filter_step => (photocraft_doc::DocId(v.get("docId")?.as_u64()?), *self.replacement.get()?),
+            _ => (self.raw.document, self.opening),
+        };
+        app.session.documents().iter().any(|st| st.doc.id == id && st.opening == opening).then_some(id)
+    }
+
+    fn retry(self, app: &mut PhotocraftApp, admitted: photocraft_doc::DocId) {
+        let Some(retry) = self.back_to_filmstrip else { return };
+        let Some((developed, origins)) = take_document(app, admitted) else { return };
+        let RetryOpen { mut raw, file, original } = *retry;
+        if raw.developed.is_none() {
+            raw.developed = Some(developed);
+            raw.origins = origins;
+        }
+        let (document, slot, order) = (raw.document, raw.slot, raw.order);
+        let mut held = super::filmstrip::HeldRaw::new(app, raw);
+        held.file = file;
+        held.kept = Some((self.params, original));
+        app.raw_shelf.push(held);
+        keep_place(app, document, slot, order);
+        crate::discard_ui::ask_again_to_quit(app);
+    }
+
+    fn succeeded(&self, app: &mut PhotocraftApp) {
+        if self.back_to_filmstrip.is_some() {
+            list_recent(app, &self.raw);
+        }
+        if self.remember {
+            craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &self.params);
+        }
+    }
+}
+
 /// A finished background re-develop ([`REDEVELOP_JOB`]) or open-time Camera Raw step. `true`
 /// when the event was one of those (handled here).
 pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
     let Some(at) = app.raw_redevelop.iter().position(|r| r.job == e.id) else { return false };
     let pending = app.raw_redevelop.remove(at);
-    let notify = pending.notify_open.then(|| match &e.outcome {
-        photocraft_engine::jobs::JobOutcome::Done(v) if !pending.filter_step => {
-            v.get("docId").and_then(Value::as_u64).map(photocraft_doc::DocId).unwrap_or(pending.raw.document)
-        }
-        _ => pending.raw.document,
-    });
+    let Some(admitted) = pending.live_document(app, &e.outcome) else {
+        crate::notices::error(app, format!("{}: the raw document was closed", e.label));
+        return true;
+    };
+    let notify = pending.notify_open.then_some(admitted);
     if pending.filter_step {
+        if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Failed(_)) && pending.back_to_filmstrip.is_some() {
+            pending.retry(app, admitted);
+            return false;
+        }
         // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
         // the document still opens in the workflow's colour space and depth.
-        if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
+        if let Some(index) = document_index(app, admitted) {
             let active = app.session.active_index();
             let used = app.session.use_order();
             if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
@@ -857,6 +935,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             }
             if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
                 mark_unmodified(app, index);
+                pending.succeeded(app);
             }
             app.sync_views();
         }
@@ -866,45 +945,36 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         // The usual filter reporting still applies.
         return false;
     }
-    // From the dialog, the raw is a recent file once it is open to stay, which a stopped develop leaves it too.
-    let stays = match &e.outcome {
-        photocraft_engine::jobs::JobOutcome::Done(_) => true,
-        photocraft_engine::jobs::JobOutcome::Cancelled => document_index(app, pending.raw.document).is_some(),
-        photocraft_engine::jobs::JobOutcome::Failed(_) => false,
-    };
-    if stays && pending.back_to_filmstrip.is_some() {
-        list_recent(app, &pending.raw);
-    }
     match &e.outcome {
         photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
-            Ok(_) => {
-                if pending.remember {
-                    craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+            Ok(reply) => {
+                if let Some(job) = open_job(&reply)
+                    && let Some(step) = app.raw_redevelop.iter_mut().find(|r| r.job == job && r.filter_step)
+                {
+                    step.back_to_filmstrip = pending.back_to_filmstrip;
+                    step.params = pending.params;
+                    step.remember = pending.remember;
+                } else {
+                    pending.succeeded(app);
+                    app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
+                    app.ui.status_error = false;
                 }
-                app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
-                app.ui.status_error = false;
             }
-            Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
+            Err(err) => {
+                pending.retry(app, admitted);
+                crate::notices::error(app, format!("{}: {err}", e.label));
+                return true;
+            }
         },
         photocraft_engine::jobs::JobOutcome::Failed(err) => {
-            // The document stays open, developed with the defaults; from the dialog, it goes back
-            // to the filmstrip with its settings, which may have no sidecar to keep them.
-            if let Some(original) = pending.back_to_filmstrip
-                && let Some((developed, origins)) = take_document(app, pending.raw.document)
-            {
-                let raw = RawOpen { developed: Some(developed), origins, ..pending.raw };
-                let (document, slot, order) = (raw.document, raw.slot, raw.order);
-                let mut held = super::filmstrip::HeldRaw::new(app, raw);
-                held.kept = Some((pending.params, original));
-                app.raw_shelf.push(held);
-                keep_place(app, document, slot, order);
-                // A quit already answered, and waiting for a save, did not ask about it.
-                crate::discard_ui::ask_again_to_quit(app);
-            }
+            pending.retry(app, admitted);
             app.sync_views();
             crate::notices::error(app, format!("{}: {err}", e.label));
         }
         photocraft_engine::jobs::JobOutcome::Cancelled => {
+            if pending.back_to_filmstrip.is_some() {
+                list_recent(app, &pending.raw);
+            }
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
             app.ui.status_error = false;
         }

@@ -1127,3 +1127,8 @@ mod save_images_tests;
 
 #[cfg(test)]
 mod global_default_tests;
+
+/// Raws removed from the tab list until Open. A raw still in the session already counts as a document.
+pub(crate) fn held_tab_count(app: &PhotocraftApp) -> usize {
+    app.raw_shelf.iter().filter(|held| held.raw.developed.is_some()).count()
+}

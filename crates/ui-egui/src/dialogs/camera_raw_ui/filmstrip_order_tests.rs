@@ -123,3 +123,17 @@ fn open_ends_the_set_with_its_last_raw_active() {
     assert_eq!(app.session.active().map(|st| st.doc.name.as_str()), Some("c.dng"));
     assert!(app.jobs.batches.is_empty(), "the set is done");
 }
+
+#[test]
+fn separate_batches_keep_the_tabs_of_earlier_held_raws_ahead_of_later_ones() {
+    let (mut app, dng) = super::tests::raw_app();
+    app.run("file.new", json!({"width": 10, "height": 10, "name": "before"})).unwrap();
+    loaded(&mut app, &dng, &["a.dng", "b.dng"], &[1, 0]);
+    loaded(&mut app, &dng, &["c.dng"], &[0]);
+    loaded(&mut app, &dng, &["d.dng"], &[0]);
+    let ctx = app.ctx().clone();
+    super::take(&mut app, &ctx);
+    super::menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
+    let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.as_str()).collect();
+    assert_eq!(names, ["before", "a.dng", "b.dng", "c.dng", "d.dng"]);
+}

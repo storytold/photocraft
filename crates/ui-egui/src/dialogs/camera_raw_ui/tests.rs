@@ -2439,3 +2439,78 @@ fn cancelling_a_raw_prompt_preserves_a_later_saved_revision_of_the_same_admissio
     let current = app.session.active().unwrap();
     assert_eq!((current.doc.id, current.revision, current.history.past_len()), (id, revision, history));
 }
+
+/// Keep the original, pre-development pixels and the edit recipe if the last step refuses the replacement.
+#[test]
+fn a_background_open_refused_after_development_can_retry_from_the_original() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 10, "height": 10})).unwrap();
+    let control = app.session.active().unwrap().doc.clone();
+    app.open_bytes("retry.dng", &dng).unwrap();
+    let mut raw = take_queued(&mut app).unwrap();
+    raw.slot = Some(0);
+    let mut settings = cr!(exposure: 1.0);
+    settings.point_curve = vec![[0.0, 0.0], [0.5, 200.0]];
+    let original = cr!(contrast: 5.0);
+    app.background_jobs = true;
+    let started = super::open::commit_open_raw(&mut app, &settings, &raw, Some(&original)).unwrap();
+    assert_eq!(started["pending"], true);
+    super::open::return_on_failure(&mut app, &started, &original);
+    for _ in 0..3000 {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.raw_redevelop.is_empty() && !app.session.has_jobs());
+    assert_eq!((app.session.documents().len(), app.raw_shelf.len()), (1, 1), "only the original control remains open");
+    assert!(Arc::ptr_eq(&app.session.documents()[0].doc, &control));
+    let retry = &app.raw_shelf[0];
+    assert_eq!(retry.kept, Some((settings.clone(), original)));
+    assert_eq!(retry.raw.slot, Some(0));
+    assert!(Arc::ptr_eq(retry.raw.developed.as_ref().unwrap(), raw.developed.as_ref().unwrap()));
+    assert_eq!(retry.raw.bytes.as_deref(), Some(&dng));
+    app.background_jobs = false;
+    settings.point_curve.clear();
+    let retry = take_queued(&mut app).unwrap();
+    super::open::commit_open_raw(&mut app, &settings, &retry, None).unwrap();
+    assert_eq!(app.session.documents().len(), 2);
+    assert!(Arc::ptr_eq(&app.session.documents()[1].doc, &control));
+}
+
+#[test]
+fn a_late_develop_callback_cannot_edit_or_remove_a_reopened_document_with_the_same_id() {
+    use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
+    let (mut app, dng) = raw_app();
+    app.open_bytes("retry.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).unwrap();
+    let settings = cr!(exposure: 1.0, contrast: 20.0);
+    app.background_jobs = true;
+    let reply = super::open::commit_open_raw(&mut app, &settings, &raw, None).unwrap();
+    super::open::return_on_failure(&mut app, &reply, &CameraRaw::default());
+    let job = JobId(reply["job"].as_u64().unwrap());
+    let result = app.session.wait_job(job).unwrap();
+    let id = photocraft_doc::DocId(result["docId"].as_u64().unwrap());
+    let index = document_index(&app, id).unwrap();
+    app.session.close(index).unwrap();
+    let mut other = photocraft_io::import("other.dng", &dng).unwrap().document;
+    other.id = id;
+    let new_index = app.session.add_document(other, None);
+    let before = app.session.documents()[new_index].doc.clone();
+    assert_eq!(before.id, id);
+    app.background_jobs = false;
+    let event = JobEvent {
+        id: job,
+        command: "cameraRaw.redevelop".into(),
+        label: "Developing".into(),
+        document: Some(raw.document),
+        outcome: JobOutcome::Done(result),
+        error: None,
+    };
+    super::open::on_redevelop_event(&mut app, &event);
+    assert_eq!(app.session.documents().len(), 1);
+    assert!(Arc::ptr_eq(&app.session.documents()[0].doc, &before));
+    assert!(app.raw_shelf.is_empty(), "a closed document stays closed");
+}
