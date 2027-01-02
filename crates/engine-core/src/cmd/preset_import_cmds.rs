@@ -441,7 +441,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Selected Gradients…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".grd file"?, "presets":[string | [name] | [parent, subgroup, name]]? (legacy names, top-level names, or exact subgroup paths), "groups":[string | [string]]? (exact group names, or [group, subgroup, deeper folders…] paths)} → {count, bytes, path? or data (base64 with no path)}"##,
+            params: r##"{"path":".grd file"?, "presets":[string | [name] | [group, name] | [parent, subgroup, name]]? (legacy names, top-level names, group-qualified top-level paths, or exact subgroup paths), "groups":[string | [string]]? (exact group names, or [group, subgroup, deeper folders…] paths)} → {count, bytes, path? or data (base64 with no path)}"##,
             enabled: always,
             run: export_grd,
             journal: false,
@@ -490,7 +490,7 @@ fn selected_gradient_presets(p: &Value) -> Result<std::collections::BTreeSet<(bo
         .iter()
         .map(|entry| match entry {
             Value::String(name) if !name.trim().is_empty() => Ok((false, vec![name.as_str()])),
-            Value::Array(path) if matches!(path.len(), 1 | 3) => {
+            Value::Array(path) if matches!(path.len(), 1..=3) => {
                 path.iter().map(|part| selection_name(part).ok_or_else(invalid)).collect::<Result<Vec<_>>>().map(|parts| (true, parts))
             }
             _ => Err(invalid()),
@@ -544,7 +544,9 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
             row_path.push(name);
             // Consume each selector at its first match, even when another selector or group also selects this item.
             let legacy = missing_presets.remove(&(false, vec![name]));
-            let exact = if base.len() == 1 { missing_presets.remove(&(true, vec![name])) } else { missing_presets.remove(&(true, row_path)) };
+            let exact_path = missing_presets.remove(&(true, row_path));
+            let exact_top = base.len() == 1 && missing_presets.remove(&(true, vec![name]));
+            let exact = exact_path || exact_top;
             let folder_path: Vec<_> = base.into_iter().chain(preset.folder.iter().map(String::as_str)).collect();
             let mut group_selected = false;
             // Match exact path components. Selecting a folder includes its descendants.

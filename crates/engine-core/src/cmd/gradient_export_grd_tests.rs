@@ -480,6 +480,34 @@ fn a_bare_top_level_path_exports_only_the_first_top_level_match() {
 }
 
 #[test]
+fn a_group_qualified_top_level_path_exports_only_that_groups_preset() {
+    let mut session = crate::session();
+    let mut first =
+        Group::new("First", vec![preset("Shared", &[], vec![(0.0, StopColor::Rgb([1.0, 0.0, 0.0])), (1.0, StopColor::Rgb([1.0, 1.0, 1.0]))], Vec::new())]);
+    first.subgroups = vec![Group::new("Nested", vec![plain("Shared", &[])])];
+    let second =
+        Group::new("Second", vec![preset("Shared", &[], vec![(0.0, StopColor::Rgb([0.0, 0.0, 1.0])), (1.0, StopColor::Rgb([0.0, 1.0, 0.0]))], Vec::new())]);
+    session.presets_mut().gradients = vec![first, second];
+
+    let result = session.execute(EXPORT_GRD, json!({"presets": [["Second", "Shared"]]})).unwrap();
+    assert_eq!(result["count"], 1);
+    let decoded = decode(&result);
+    assert_eq!(names(&decoded), ["Shared"]);
+    assert_eq!(decoded.folders, [vec!["Second"]]);
+    assert_eq!(decoded.gradients[0].stops[0].color, GrdColor::Rgb([0.0, 0.0, 1.0]));
+    assert_eq!(decoded.gradients[0].stops[1].color, GrdColor::Rgb([0.0, 1.0, 0.0]));
+
+    // Combining a bare top-level selector and a group-qualified selector for the first group consumes both once.
+    let combined = session.execute(EXPORT_GRD, json!({"presets": [["Shared"], ["First", "Shared"]]})).unwrap();
+    assert_eq!(combined["count"], 1);
+    assert_eq!(decode(&combined).folders, [vec!["First"]]);
+
+    // A group-qualified path for a group that lacks that top-level preset fails cleanly.
+    assert!(session.execute(EXPORT_GRD, json!({"presets": [["Missing", "Shared"]]})).is_err());
+    assert!(session.execute(EXPORT_GRD, json!({"presets": [["Nested", "Shared"]]})).is_err());
+}
+
+#[test]
 fn moving_a_legacy_gradient_cannot_create_an_ambiguous_top_level_row() {
     let mut session = crate::session();
     let mut legacy = Group::new("Legacy", Vec::new());

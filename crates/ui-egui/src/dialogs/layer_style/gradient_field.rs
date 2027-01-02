@@ -628,11 +628,11 @@ fn require_interactive_save(app: &PhotocraftApp) -> Result<(), String> {
     Ok(())
 }
 
-/// Export Selected Gradients…: `name`'s preset as a `.grd` (`gradient.presets.exportGrd`), written where the save
-/// dialog says, suggested under the preset's name.
-fn export_preset(app: &mut PhotocraftApp, name: &str) -> Result<Value, String> {
+/// Export Selected Gradients…: `name`'s preset in `group` as a `.grd` (`gradient.presets.exportGrd`), written where
+/// the save dialog says, suggested under the preset's name.
+fn export_preset(app: &mut PhotocraftApp, group: &str, name: &str) -> Result<Value, String> {
     require_interactive_save(app)?;
-    let exported = app.run("gradient.presets.exportGrd", json!({"presets": [[name]]}))?;
+    let exported = app.run("gradient.presets.exportGrd", json!({"presets": [[group, name]]}))?;
     let bytes = exported["data"]
         .as_str()
         .and_then(photocraft_engine::paint::tile::b64_decode)
@@ -690,7 +690,7 @@ pub(super) fn preset_action(app: &mut PhotocraftApp, action: GradientAction) {
             None => Err(tl!("That gradient is not a preset").to_string()),
         },
         GradientAction::Export(key) => match preset_at(app, key) {
-            Some((_, name, _)) => export_preset(app, &name),
+            Some((group, name, _)) => export_preset(app, &group, &name),
             None => Err(tl!("That gradient is not a preset").to_string()),
         },
         _ => return,

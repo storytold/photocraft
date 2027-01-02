@@ -929,6 +929,58 @@ fn export_selected_gradients_in_the_gear_menu_writes_a_grd_file() {
     assert!(h.state().ui.status_error, "factory gradient cannot be exported");
 }
 
+/// #25642: when two groups contain same-named presets with different stops (e.g. after Append Default Gradients),
+/// exporting the second group's preset writes that group's stops and folder, not the first group's.
+#[test]
+fn export_gradient_in_second_group_exports_that_groups_stops() {
+    use std::sync::{Arc, Mutex};
+
+    use craft::host::{Picked, ScriptedFiles};
+
+    type Writes = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+    let files = Arc::new(ScriptedFiles::held());
+    let writes: Writes = Arc::default();
+    let sink = writes.clone();
+    let services = crate::Services {
+        files: Some(files.clone()),
+        write: Some(Box::new(move |path: &str, bytes: &[u8]| {
+            sink.lock().map_err(|e| e.to_string())?.push((path.to_string(), bytes.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let first_preset = GradientPreset::new("Shared", &["#000000", "#ffffff"]);
+    let second_preset = GradientPreset::new("Shared", &["#ff0000", "#0000ff"]);
+    app.session.presets_mut().gradients = vec![Group::new("Basics", vec![first_preset]), Group::new("Basics 1", vec![second_preset.clone()])];
+    let _ = open(&mut app, Some(EffectKind::GradientOverlay.key())).unwrap();
+    let mut h = harness(app);
+
+    // Group 0 is the factory gradient, group 1 is "Basics", group 2 is "Basics 1".
+    preset_action(h.state_mut(), GradientAction::Export(GradientKey::preset(2, 0)));
+    let path = std::env::temp_dir().join("photocraft-layer-style-second-group-export.grd");
+    files.answer(Picked::Paths(vec![path])).expect("the save dialog is open");
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    let written = writes.lock().unwrap().clone();
+    assert_eq!(written.len(), 1, "one .grd file is written");
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+
+    let mut reader = photocraft_engine::Session::new();
+    let data = photocraft_engine::paint::tile::b64_encode(&written[0].1);
+    let reply = reader.execute("gradient.presets.importGrd", json!({"data": data, "group": "Exported"})).expect("valid .grd file");
+    assert_eq!(reply["count"], json!(1), "one gradient exported");
+    let imported = reader.presets().gradients.iter().find(|g| g.name == "Exported").expect("Exported group");
+    assert_eq!(imported.subgroups.len(), 1, "exported preset preserves its source group folder");
+    assert_eq!(imported.subgroups[0].name, "Basics 1", "exported folder is the second group");
+    assert_eq!(imported.subgroups[0].items.len(), 1);
+    let item = &imported.subgroups[0].items[0];
+    assert_eq!(item.name, "Shared");
+    assert_eq!((&item.stops, &item.opacity), (&second_preset.stops, &second_preset.opacity), "exported stops match the second group's preset");
+}
+
 /// #25642: the five display modes in the popup's gear menu (Text Only, Small Thumbnail, Large Thumbnail, Small List,
 /// Large List) check their radio item and change the popup's layout.
 #[test]
