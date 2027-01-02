@@ -77,7 +77,7 @@ fn open(h: &mut H) {
 
 /// Properties' W, H, X and Y. In the whole window the options bar's fields of the same names stand at its top.
 fn values(h: &H) -> [f64; 4] {
-    let bar = if h.query_all_by_role_and_label(Role::SpinButton, "Width").any(|node| node.rect().min.x > 600.0) { 100.0 } else { 0.0 };
+    let bar = if h.ctx.content_rect().width() > 1000.0 { 100.0 } else { 0.0 };
     ["Width", "Height", "X position", "Y position"].map(|label| {
         h.query_all_by_role_and_label(Role::SpinButton, label)
             .find(|node| node.rect().min.y > bar)
@@ -258,6 +258,7 @@ fn selected_pixels_and_a_live_shape_keep_the_layers_committed_values() {
         assert_eq!(values(&h), before);
         open(&mut h);
         edit(&mut h, |b| *b = b.scaled_about_pivot(2.0, 2.0));
+        assert!(h.state().ui.transform.as_ref().unwrap().changed_quad().is_some(), "the box is changed");
         assert_eq!(values(&h), before);
         cancel(&mut h);
     }

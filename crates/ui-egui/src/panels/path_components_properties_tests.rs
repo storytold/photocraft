@@ -112,6 +112,7 @@ fn a_selected_component_shows_its_box_and_the_fields_move_or_scale_only_it_in_on
     assert_eq!(h.state().session.active().unwrap().active_layer, layer, "the active layer stays");
     h.state_mut().ui.properties_linked = false;
     type_into(&mut h, "Width", "100");
+    assert_eq!(steps(&h), before_steps + 2, "one more step");
     let scaled = saved(&h);
     let xs: Vec<f64> = scaled.subpaths[0].knots.iter().map(|k| k.anchor.x).collect();
     assert_eq!((xs.iter().copied().fold(f64::MAX, f64::min), xs.iter().copied().fold(f64::MIN, f64::max)), (150.0, 250.0), "W 100 from X 150");
@@ -122,7 +123,7 @@ fn a_selected_component_shows_its_box_and_the_fields_move_or_scale_only_it_in_on
     let xs: Vec<f64> = saved(&h).subpaths[0].knots.iter().map(|k| k.anchor.x).collect();
     let span = xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
     assert!((1.0..100.0).contains(&span), "a typed 0 narrows the square and keeps it a width: {span}");
-    assert!(field(&h, "Width") >= 1.0, "the field shows the kept width");
+    assert!((field(&h, "Width") - span).abs() < 0.1, "the field shows the kept width");
 }
 
 /// A pixel layer whose vector mask is the square and the triangle, the mask targeted, with Path Selection.

@@ -60,9 +60,11 @@ fn a_section_closed_on_one_type_layer_is_closed_on_the_others() {
     assert_eq!(states(&h), [true; 5], "all start open");
     // Each closes on the layer shown, and the other layer shows it closed, alone with those before it.
     for (at, (name, other)) in SECTIONS.into_iter().zip([a, b, a, b, a]).enumerate() {
+        let expected = std::array::from_fn(|i| i > at);
         toggle(&mut h, name);
+        assert_eq!(states(&h), expected, "{name} closes alone");
         select(&mut h, other);
-        assert_eq!(states(&h), std::array::from_fn(|i| i > at), "{name}");
+        assert_eq!(states(&h), expected, "{name} on the other layer");
     }
     for name in SECTIONS {
         toggle(&mut h, name);

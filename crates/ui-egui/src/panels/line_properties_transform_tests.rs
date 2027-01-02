@@ -438,8 +438,8 @@ fn rectangles_and_pixel_layers_keep_their_transform_section() {
 
     h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [200.4, 150.3, 400.7, 300.2], "fill": "#3366cc"})).unwrap();
     h.run_steps(4);
-    // W 400.7, X 200.4 and Y 150.3 read as whole pixels.
-    assert_eq!((shown(&h, "Width"), shown(&h, "X position"), shown(&h, "Y position")), (401.0, 200.0, 150.0));
+    // W 400.7, H 300.2, X 200.4 and Y 150.3 read as whole pixels.
+    assert_eq!((shown(&h, "Width"), shown(&h, "Height"), shown(&h, "X position"), shown(&h, "Y position")), (401.0, 300.0, 200.0, 150.0));
 
     let app = h.state_mut();
     app.run("layer.new.layer", json!({})).unwrap();
