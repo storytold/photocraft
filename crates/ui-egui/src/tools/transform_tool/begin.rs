@@ -235,11 +235,21 @@ pub(crate) fn refuse_locked(app: &mut PhotocraftApp, message: &'static str) -> S
 /// first ink only stands for the composite, so keep the ordinary composite/layer target
 /// (matching `targeted_channel` in `channel_cmds::targeting`).
 fn transform_target(app: &PhotocraftApp) -> serde_json::Value {
-    if app.session.active().is_some_and(|st| st.channel_view.all_inks && st.doc.mode == photocraft_doc::ColorMode::Multichannel) {
+    if all_inks_targeted(app) {
         return json!("pixels");
     }
     crate::canvas::paint_target(app)
 }
+
+/// Every ink of a Multichannel document is targeted: the picture is held in the ink plates, and the
+/// Background layer the box would open on is empty.
+fn all_inks_targeted(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.channel_view.all_inks && st.doc.mode == photocraft_doc::ColorMode::Multichannel)
+}
+
+/// Why Free Transform refuses while every ink is targeted: it moves one plate, so the plates would no
+/// longer line up, and the empty Background would be reported as "the layer is empty".
+const ALL_INKS_UNSUPPORTED: &str = "Free Transform of all inks is not supported yet; target a single ink";
 
 /// The alert that refuses `entry` because of a layer linked to the selected ones (#28317). A mask or channel that opens
 /// a box of its own, and the entries and locks not measured in the reference, give `None`.
@@ -319,6 +329,9 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
     }
     if crate::canvas::multiple_color_target(app) {
         return Err("Move and transforms on several colour channels are not implemented yet".into());
+    }
+    if all_inks_targeted(app) {
+        return Err(ALL_INKS_UNSUPPORTED.into());
     }
     // Refused before the box opens rather than when it is committed (#2585), and before a floating selection drops,
     // which would add a History step.
@@ -834,6 +847,10 @@ fn opening_warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
 /// Free Transform on a copy (⌥⌘T, no menu item): duplicates the active layer (with a selection,
 /// its selected pixels, as Layer via Copy) and transforms the copy (#352).
 pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    // Refused before the copy is made, so no History step is added and taken back.
+    if all_inks_targeted(app) {
+        return Err(ALL_INKS_UNSUPPORTED.into());
+    }
     let selection = app.session.active().is_some_and(|d| d.doc.selection.is_some());
     // A linked layer without a selection: the reference application makes no copy and frames the
     // whole link group, as Free Transform does (measured, #11217). Unlinked layers get the copy,

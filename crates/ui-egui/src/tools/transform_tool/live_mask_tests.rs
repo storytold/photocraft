@@ -579,8 +579,13 @@ fn multichannel_all_inks_does_not_open_first_ink_box() {
     let st = app.session.active().unwrap();
     assert!(st.channel_view.all_inks);
     assert_eq!(st.doc.channels.len(), 3);
-    assert!(begin(&mut app, &gpu_ctx()).is_err(), "all-ink Multichannel composite must not open a lone Cyan transform box");
+    let refused = begin(&mut app, &gpu_ctx()).expect_err("all-ink Multichannel composite must not open a lone Cyan transform box");
+    assert!(refused.contains("all inks") && refused.contains("single ink"), "{refused}");
     assert!(app.ui.transform.is_none());
+    let history = app.session.active().unwrap().history.entries().len();
+    let copy = begin_copy(&mut app, &gpu_ctx()).expect_err("the copy entry refuses too");
+    assert_eq!(copy, refused);
+    assert_eq!(app.session.active().unwrap().history.entries().len(), history, "no layer is duplicated and taken back");
 
     app.run("channel.target", json!({"channel": 1})).unwrap();
     assert!(!app.session.active().unwrap().channel_view.all_inks);
