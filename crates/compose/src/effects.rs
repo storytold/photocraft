@@ -48,10 +48,10 @@ use bevel::{bevel_maps, satin_map};
 use blur::{blur, box_line, dilate, tent, tent_direct};
 pub use blur::{size_one_kernel, tent_kernel};
 pub(crate) use composite::stroke_shape_bounds;
-pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, map_count, stroke_frame_from_bounds};
+pub(crate) use composite::{VectorStroke, build_maps_prepared, composite_with_effects_prepared_with, paint_inner_bevel_layer, stroke_frame_from_bounds};
 pub use composite::{
-    build_maps, build_maps_with_stroke_frame, composite_with_effects, estimates_edge, fill_in_blend, groups_interior, outline_share, premerges_layer,
-    shadow_see_through, stroke_under_interior, stroke_widths,
+    build_maps, build_maps_with_stroke_frame, composite_with_effects, estimates_edge, fill_in_blend, groups_interior, map_count, outline_share,
+    premerges_layer, shadow_see_through, stroke_under_interior, stroke_widths,
 };
 pub use distance::{FieldKind, STROKE_CHAMFER_MAX, bevel_distance_fields, distance_field, stroke_outside_exact};
 #[cfg(test)]
@@ -214,7 +214,9 @@ pub fn output_bounds(layer: &Layer, source: Rect) -> Rect {
     output_bounds_with_light(layer, source, None)
 }
 
-pub(crate) fn output_bounds_with_light(layer: &Layer, source: Rect, light: Option<&GlobalLight>) -> Rect {
+/// [`output_bounds`] with the document light: a distant shadow that follows it reaches only where
+/// the resolved angle puts it, not all around.
+pub fn output_bounds_with_light(layer: &Layer, source: Rect, light: Option<&GlobalLight>) -> Rect {
     if source.is_empty() || !has_effects(layer) {
         return source;
     }

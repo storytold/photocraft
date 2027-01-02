@@ -76,6 +76,8 @@ pub(crate) struct Ctx<'a> {
     /// Raster proxies of plain groups in a temporary transform preview, and their original
     /// canvas frame in work pixels. The rest of the temporary document keeps its own frames.
     pub(crate) proxy_group_stroke_frame: Option<ProxyStrokeFrame<'a>>,
+    /// A temporary render of an isolated Inner Bevel pass for a clipped pixel layer.
+    pub(crate) inner_bevel_layer: Option<&'a Layer>,
     /// Effect-map identities of this render's document layers (see [`LayerKeys`]).
     pub(crate) layer_keys: LayerKeys,
     /// Whether 8-bit RGB Curves put each channel's output on a whole level
@@ -300,6 +302,7 @@ impl<'a> Ctx<'a> {
         Self {
             doc: Some(doc),
             proxy_group_stroke_frame: None,
+            inner_bevel_layer: None,
             canvas: doc.bounds(),
             transfer: adjust::Transfer::for_profile(doc.mode, doc.depth, doc.icc_profile.as_ref()),
             light: doc.global_light,

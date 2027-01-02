@@ -6,14 +6,14 @@
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-use super::{Blend, FieldMap, LEVELS, hat_weight, level_sigmas};
-use crate::fxutil::{gauss_blur_n_par, unpremul_px};
+use super::{FieldMap, LEVELS, disc, level_sigmas, snapped_weight};
+use crate::fxutil::unpremul_px;
 use crate::image::{Image, premultiply};
 use crate::photo_util::{par_map, par_rows};
 use crate::{FilterParams, Halo};
 
-/// Bytes one band may hold: its source window, one blurred level and the column pass's copy of
-/// it, the σ map and the result.
+/// Bytes one band may hold: its source window, one blurred level and the cells it is made from,
+/// the map of amounts and the result.
 pub(crate) const BAND_BUDGET: u64 = 256 << 20;
 
 /// Samples per task when a band's source is read in parallel.
@@ -37,10 +37,10 @@ impl Bands {
         }
         let (w, h, n) = (u64::from(area.width()), u64::from(area.height()), channels as u64);
         let pad = 2 * u64::try_from(halo).ok()?;
-        // f32 samples: window, level and column copy at (w + pad) × (rows + pad) × n; the
-        // result at w × rows × n and the σ map at w × rows.
+        // f32 samples: window and level at (w + pad) × (rows + pad) × n, the level's cells with one
+        // channel more; the result at w × rows × n and the map of amounts at w × rows.
         let bytes = |rows: u64| -> Option<u64> {
-            let window = w.checked_add(pad)?.checked_mul(rows.checked_add(pad)?)?.checked_mul(n)?.checked_mul(3)?;
+            let window = w.checked_add(pad)?.checked_mul(rows.checked_add(pad)?)?.checked_mul(n.checked_mul(3)?.checked_add(1)?)?;
             let output = w.checked_mul(rows)?.checked_mul(n + 1)?;
             // The per-row span table (`spans` in `apply`) is not f32 samples.
             let spans = rows.checked_mul(std::mem::size_of::<[(usize, usize); LEVELS + 1]>() as u64)?;
@@ -60,7 +60,7 @@ impl Bands {
 }
 
 /// The layer a filter reads and writes: its pixels, the selection mixed into the result, and
-/// the extent whose edge pixels repeat beyond it.
+/// the extent of the image. Nothing beyond it counts (#29871).
 #[derive(Clone, Copy)]
 pub(crate) struct Layer<'a> {
     pub(crate) surface: &'a Surface,
@@ -74,9 +74,9 @@ pub(crate) struct Layer<'a> {
 pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rect, ctl: &Interrupt, budget: u64) -> Option<Option<Surface>> {
     let Layer { surface, selection, extent } = layer;
     let FilterParams::FieldBlur { pins } = params else { return None };
-    let map = FieldMap::new(pins, bounds).filter(|m| m.smax >= 0.3)?;
+    let map = FieldMap::new(pins, bounds).filter(|m| !disc::is_sharp(m.most))?;
     let Halo::Radius(halo) = params.halo_for(bounds) else { return None };
-    // A window that misses the extent is read unclamped; keep that case on the tiled path.
+    // Pixels to write beyond the image stay on the tiled path.
     if area.is_empty() || extent.is_some_and(|e| area.intersect(&e) != area) {
         return None;
     }
@@ -84,37 +84,33 @@ pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rec
     let n = fmt.channels();
     let plan = Bands::plan(area, halo, n, budget)?;
     let ctx = crate::Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
-    let lv = level_sigmas(map.smax);
+    let lv = level_sigmas(map.most);
     let bands: Vec<Rect> =
         (area.y0..area.y1).step_by(plan.rows as usize).map(|y| Rect::new(area.x0, y, area.x1, y.saturating_add(plan.rows as i32).min(area.y1))).collect();
-    let read = |r: Rect| match extent {
-        Some(e) => Image::read_clamped(surface, r, e),
-        None => Image::read(surface, r),
-    };
     let mut out = surface.clone();
     let ow = area.width() as usize;
     for (bi, &band) in bands.iter().enumerate() {
         if ctl.cancelled() {
             return Some(None);
         }
-        let win = band.inflate(halo);
-        let ww = win.width() as usize;
+        let win = extent.map_or(band.inflate(halo), |e| band.inflate(halo).intersect(&e));
         let oh = band.height() as usize;
-        let p = read_window(surface, win, extent, n, ctx.alpha);
+        let p = read_window(surface, win, n, ctx.alpha);
         let mut sig = vec![0.0f32; ow * oh];
         par_rows(&mut sig, ow, 1, |row, s| {
             let y = band.y0 + row as i32;
             for (i, s) in s.iter_mut().enumerate() {
-                *s = map.sigma((area.x0 + i as i32) as f32 + 0.5, y as f32 + 0.5).clamp(0.0, map.smax);
+                let amount = map.amount((area.x0 + i as i32) as f32 + 0.5, y as f32 + 0.5);
+                *s = if amount.is_nan() { 0.0 } else { amount.clamp(0.0, map.most) };
             }
         });
         // Per level, the output pixels that weigh it: each level is blurred only over their
-        // bounding box plus the halo (a level covers a ring of the σ map, not the whole band).
+        // bounding box (a level covers a ring of the map, not the whole band).
         let spans: Vec<[(usize, usize); LEVELS + 1]> = par_map(oh, |row| {
             let mut spans = [(usize::MAX, 0); LEVELS + 1];
             for (i, &s) in sig[row * ow..][..ow].iter().enumerate() {
                 for (k, span) in spans.iter_mut().enumerate() {
-                    if hat_weight(&lv, k, s, Blend::Snapped) > 0.0 {
+                    if snapped_weight(&lv, k, s) > 0.0 {
                         *span = (span.0.min(i), i + 1);
                     }
                 }
@@ -131,26 +127,15 @@ pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rec
             })
             .collect();
         let mut acc = vec![0.0f32; ow * oh * n];
-        let mut buf: Vec<f32> = Vec::new();
         for (li, &(k, used)) in needed.iter().enumerate() {
             if ctl.cancelled() {
                 return Some(None);
             }
-            let (level, lr): (&[f32], Rect) = if k == 0 {
-                (&p, win)
-            } else {
-                let lr = used.inflate(halo).intersect(&win);
-                let (lw, lh) = (lr.width() as usize, lr.height() as usize);
-                // A fresh allocation: its pages are first touched by the parallel copy below.
-                buf = vec![0.0; lw * lh * n];
-                let skip = (lr.x0 - win.x0) as usize * n;
-                par_rows(&mut buf, lw, n, |row, dst| {
-                    dst.copy_from_slice(&p[((lr.y0 - win.y0) as usize + row) * ww * n + skip..][..lw * n]);
-                });
-                if !gauss_blur_n_par(&mut buf, lw, lh, n, lv[k], ctl) {
-                    return Some(None);
-                }
-                (&buf, lr)
+            let blurred = if disc::is_sharp(lv[k]) { None } else { Some(disc::blur(&p, win, n, used, lv[k], ctl)) };
+            let (level, lr): (&[f32], Rect) = match &blurred {
+                None => (&p, win),
+                Some(Some(level)) => (level, used),
+                Some(None) => return Some(None),
             };
             let lw = lr.width() as usize;
             let (ux0, uw) = ((used.x0 - band.x0) as usize, used.width() as usize);
@@ -162,7 +147,7 @@ pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rec
                 let y = band.y0 + row as i32;
                 let src = &level[((y - lr.y0) as usize * lw + (used.x0 - lr.x0) as usize) * n..][..uw * n];
                 for ((dst, px), &s) in dst[ux0 * n..][..uw * n].chunks_exact_mut(n).zip(src.chunks_exact(n)).zip(s) {
-                    let wk = hat_weight(&lv, k, s, Blend::Snapped);
+                    let wk = snapped_weight(&lv, k, s);
                     if wk > 0.0 {
                         for (d, v) in dst.iter_mut().zip(px) {
                             *d += v * wk;
@@ -173,7 +158,7 @@ pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rec
             ctl.progress(0.98 * (bi as f32 + (li + 1) as f32 / needed.len() as f32) / bands.len() as f32);
         }
         par_rows(&mut acc, ow, n, |_, dst| dst.chunks_exact_mut(n).for_each(|px| unpremul_px(px, ctx.alpha)));
-        drop((p, buf, sig));
+        drop((p, sig));
         if ctl.cancelled() {
             return Some(None);
         }
@@ -188,7 +173,7 @@ pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rec
                     (Rect::new(band.x0, y0, band.x1, (y0 + rows as i32).min(band.y1)), data)
                 })
                 .collect();
-            for_each_group(groups, |(t, data)| crate::mix_selection(data, t, sel, &read(t), ctx.alpha));
+            for_each_group(groups, |(t, data)| crate::mix_selection(data, t, sel, &Image::read(surface, t), ctx.alpha));
         }
         out.write_region_par(band, &acc);
     }
@@ -197,33 +182,17 @@ pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rec
     Some(Some(out))
 }
 
-/// `win` of `surface`, premultiplied, read in parallel row strips. With an `extent` (which `win`
-/// must meet), samples beyond it repeat its nearest pixel, as [`Image::read_clamped`] does.
-fn read_window(surface: &Surface, win: Rect, extent: Option<Rect>, n: usize, alpha: bool) -> Vec<f32> {
+/// The premultiplied samples of `win`, read in parallel.
+fn read_window(surface: &Surface, win: Rect, n: usize, alpha: bool) -> Vec<f32> {
     let ww = win.width() as usize;
-    let inner = extent.map_or(win, |e| win.intersect(&e));
-    let (left, iw) = ((inner.x0 - win.x0) as usize, inner.width() as usize);
     let rows = (COPY_SAMPLES / (ww * n).max(1)).max(1);
     let mut p = vec![0.0f32; ww * win.height() as usize * n];
     par_rows(&mut p, ww * rows, n, |task, chunk| {
         let y0 = win.y0 + (task * rows) as i32;
         let y1 = y0 + (chunk.len() / (ww * n)) as i32;
-        let clamp = |y: i32| y.clamp(inner.y0, inner.y1 - 1);
-        let (sy0, sy1) = (clamp(y0), clamp(y1 - 1) + 1);
         let mut src = Vec::new();
-        surface.read_region_into(Rect::new(inner.x0, sy0, inner.x1, sy1), &mut src);
-        for (y, row) in (y0..y1).zip(chunk.chunks_exact_mut(ww * n)) {
-            let line = &src[(clamp(y) - sy0) as usize * iw * n..][..iw * n];
-            let (head, rest) = row.split_at_mut(left * n);
-            let (body, tail) = rest.split_at_mut(iw * n);
-            body.copy_from_slice(line);
-            for px in head.chunks_exact_mut(n) {
-                px.copy_from_slice(&line[..n]);
-            }
-            for px in tail.chunks_exact_mut(n) {
-                px.copy_from_slice(&line[(iw - 1) * n..]);
-            }
-        }
+        surface.read_region_into(Rect::new(win.x0, y0, win.x1, y1), &mut src);
+        chunk.copy_from_slice(&src);
         premultiply(chunk, n, alpha);
     });
     p

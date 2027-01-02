@@ -22,6 +22,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::dialogs::contact_sheet_ui::COMMAND as CONTACT_SHEET;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::dialog::{BlockingOverlay, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::display::{Picture, Progress, Shade, Text};
@@ -37,6 +38,9 @@ use photocraft_engine::jobs::{BatchQuestion, CancelRefused, JobCtx, JobEvent, Jo
 use serde_json::{Value, json};
 
 use crate::{ExportSettings, PhotocraftApp, SaveFileFn, notices};
+
+mod raw_guess;
+pub use raw_guess::RawGuess;
 
 /// Delay before the blocking progress overlay appears (quick jobs finish without it).
 pub const DIALOG_DELAY_MS: f64 = 250.0;
@@ -55,6 +59,9 @@ pub struct OpenTab {
     pub slot: Option<usize>,
     /// Its place in a set of files opened together, when it is one of several (see [`OpenOrder`]).
     pub order: Option<OpenOrder>,
+    /// Whether the file could be a camera raw: RAW Develop waits for such opens before showing its filmstrip, so a
+    /// raw that is still opening still gets its tile.
+    pub may_be_raw: RawGuess,
 }
 
 /// A file's place in a set opened together. The tabs follow the set's order even if the files
@@ -139,6 +146,8 @@ struct DropAnchor {
 pub(crate) struct PendingOpen {
     pub(crate) path: String,
     pub(crate) order: Option<OpenOrder>,
+    /// Whether the file could be a camera raw, guessed when it was queued.
+    pub(crate) may_be_raw: RawGuess,
 }
 
 /// The engine's refusal when every background job slot is taken (`engine-core` jobs): the marker
@@ -307,6 +316,8 @@ pub struct JobsUi {
     /// Channel loads started in the Channels panel: they warn when nothing ends up more than half selected (#29168),
     /// if their document is still the one shown.
     pub(crate) panel_channel_loads: Vec<JobId>,
+    /// The Contact Sheet II runs started in its dialog, with the values the dialog keeps once one has succeeded.
+    pub(crate) contact_sheets: Vec<(JobId, crate::dialogs::contact_sheet_ui::Kept)>,
     /// Background brush imports (`brush.presets.importAbr`) that started from a file drop: they report in the status
     /// bar but leave the panels alone. Taken when the job ends, however it ends.
     pub(crate) dropped_brush_imports: Vec<JobId>,
@@ -533,6 +544,20 @@ pub fn start_open(
     slot: Option<usize>,
     order: Option<OpenOrder>,
 ) -> Result<(), String> {
+    start_open_guessed(app, name, path, source, slot, order, None)
+}
+
+/// [`start_open`] for a file that was queued behind the job limit: `guess` is the answer already asked for it then,
+/// which the open keeps instead of reading the file again.
+pub(crate) fn start_open_guessed(
+    app: &mut PhotocraftApp,
+    name: &str,
+    path: Option<String>,
+    source: OpenSource,
+    slot: Option<usize>,
+    order: Option<OpenOrder>,
+    guess: Option<RawGuess>,
+) -> Result<(), String> {
     let source_name = name;
     let name = &app.open_name(source_name);
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
@@ -540,9 +565,14 @@ pub fn start_open(
     app.sync_document_show();
     // Keep the admitted RAW bytes even if the preset changes while the job runs.
     // A supplied path may already name a different photo when the job finishes.
+    let bytes_are_raw = matches!(&source, OpenSource::Bytes(b) if photocraft_io::raw::is_raw(b));
     let kept = match &source {
-        OpenSource::Bytes(b) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
+        OpenSource::Bytes(b) if bytes_are_raw => Some(b.clone()),
         _ => None,
+    };
+    let source_path = match &source {
+        OpenSource::Path(p) => Some(p.clone()),
+        OpenSource::Bytes(_) => None,
     };
     match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
@@ -552,7 +582,22 @@ pub fn start_open(
             if let Some(kept) = kept {
                 app.jobs.open_bytes.insert(job, kept);
             }
-            track_open(app, OpenTab { job, name: name.to_string(), path, error_source, slot, order });
+            // A path is guessed once the engine took the job, so a refusal at the job limit reads nothing.
+            let may_be_raw = match source_path {
+                Some(p) => match guess {
+                    // The open has its job now: a queued TIFF may be read whole, once a raw waits on the answer.
+                    Some(guess) => {
+                        guess.start_whole_read();
+                        guess
+                    }
+                    // Read whole only once RAW Develop has a raw waiting (`RawGuess::ask`), so a plain TIFF opened
+                    // with nothing on the shelf is not read a second time.
+                    None => RawGuess::of_path(&p),
+                },
+                None if bytes_are_raw => RawGuess::maybe_raw(),
+                None => RawGuess::not_raw(),
+            };
+            track_open(app, OpenTab { job, name: name.to_string(), path, error_source, slot, order, may_be_raw });
             Ok(())
         }
     }
@@ -583,7 +628,7 @@ pub(crate) fn start_open_as_smart_object(app: &mut PhotocraftApp, path: &str, or
     match started {
         Started::Done(v) => finish_open(app, &name, None, Some(path), &v, None, order),
         Started::Job(job) => {
-            track_open(app, OpenTab { job, name, path: None, error_source: Some(path.to_string()), slot: None, order });
+            track_open(app, OpenTab { job, name, path: None, error_source: Some(path.to_string()), slot: None, order, may_be_raw: RawGuess::not_raw() });
             Ok(())
         }
     }
@@ -1095,8 +1140,13 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if !keep_polling(app, ctx) {
         return;
     }
-    let job = job_in_view(app);
+    let job = job_for_escape(app);
     escape(app, ctx, job);
+}
+
+/// The job Esc cancels in the main window: the one whose card says so, else the one in view.
+pub(crate) fn job_for_escape(app: &PhotocraftApp) -> Option<JobInfo> {
+    contact_sheet_card(app).or_else(|| job_in_view(app))
 }
 
 /// Esc in the running window cancels `job`, the one that window shows or whose document it shows. Once per frame: Escape is taken from the frame's input, so a second
@@ -1266,11 +1316,24 @@ fn quiet_layer_or_adjustment(command: &str) -> bool {
         || matches!(command, "image.autoTone" | "image.autoContrast" | "image.autoColor" | "layer.flattenImage" | "layer.mergeVisible" | "layer.stampVisible")
 }
 
-/// Whether `e` is a job that reports what it finished when stopped (Batch, RAW Develop's Save Images) ending with that
-/// report after a cancel: a stop the user asked for, not a finished operation.
+/// Whether `e` is a job that reports what it finished when stopped (Batch, Contact Sheet II, RAW Develop's Save Images)
+/// ending with that report after a cancel: a stop the user asked for, not a finished operation.
 fn stopped_with_report(e: &JobEvent) -> bool {
-    matches!(e.command.as_str(), "file.automate.batch" | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
+    matches!(e.command.as_str(), "file.automate.batch" | CONTACT_SHEET | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
         && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true))
+}
+
+/// Tells what the job `command` finished before it was stopped ([`stopped_with_report`]).
+fn tell_stopped(app: &mut PhotocraftApp, command: &str, result: &Value) {
+    match command {
+        "file.automate.batch" => crate::dialogs::batch_result(app, result),
+        CONTACT_SHEET => {
+            // The sheets made so far are open.
+            app.sync_views();
+            crate::dialogs::contact_sheet_ui::landed(app, result);
+        }
+        _ => {}
+    }
 }
 
 /// The weak-selection warning of a channel load that ran as a job, started by key or in the Channels panel.
@@ -1294,6 +1357,15 @@ pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Ve
     }
     for e in events {
         on_event(app, ctx, e);
+    }
+}
+
+/// Keeps the values of the Contact Sheet II dialog that started the job of `e`, once it succeeded.
+fn end_contact_sheet_job(app: &mut PhotocraftApp, ctx: &egui::Context, e: &JobEvent, stopped: bool) {
+    let Some(index) = app.jobs.contact_sheets.iter().position(|(id, _)| *id == e.id) else { return };
+    let (_, kept) = app.jobs.contact_sheets.remove(index);
+    if matches!(e.outcome, JobOutcome::Done(_)) && !stopped {
+        crate::dialogs::contact_sheet_ui::keep(app, ctx, kept);
     }
 }
 
@@ -1329,6 +1401,10 @@ fn job_warnings(app: &mut PhotocraftApp, command: &str, result: &Value) {
     if command == "image.adjustments.gradientMap" {
         crate::notices::io_result_warnings(app, result, tl!("Gradient Map"));
     }
+    if command == CONTACT_SHEET {
+        crate::filter_dialog::report_file_errors(app, command, result);
+        crate::dialogs::contact_sheet_ui::landed(app, result);
+    }
 }
 
 /// Handles one finished job: optional completion beep, waiting control replies, and the
@@ -1337,6 +1413,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::adjust_preview::job_ended(app, e.id);
     let cancelled_batch = stopped_with_report(&e);
     end_batch_folder_job(app, ctx, &e);
+    end_contact_sheet_job(app, ctx, &e, cancelled_batch);
     let loads = app.jobs.panel_channel_loads.len();
     app.jobs.panel_channel_loads.retain(|id| *id != e.id);
     let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
@@ -1483,9 +1560,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             }
         }
         JobOutcome::Done(ref result) if cancelled_batch => {
-            if e.command == "file.automate.batch" {
-                crate::dialogs::batch_result(app, result);
-            }
+            tell_stopped(app, &e.command, result);
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
             app.ui.status_error = false;
         }
@@ -1813,6 +1888,19 @@ pub(crate) fn batch_preview(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool 
     true
 }
 
+/// The running Contact Sheet II whose progress [`dialog`] shows: it holds no document, but is shown like a job that does
+/// (#30910). The card says that Esc cancels, so it takes the key before a file opening in view.
+fn contact_sheet_card(app: &PhotocraftApp) -> Option<JobInfo> {
+    if app.session.opened_batch_question().is_some() || foreground_save(app).is_some() || app.session.active_job().is_some() {
+        return None;
+    }
+    let jobs = app.session.jobs();
+    if jobs.iter().any(|job| app.session.batch_question(job.id).is_some()) {
+        return None;
+    }
+    jobs.into_iter().find(|job| job.command == CONTACT_SHEET && job.elapsed_ms >= DIALOG_DELAY_MS)
+}
+
 /// The modal progress window for a job locking the active document (Photoshop shows one for
 /// long filters): title, status, bar, percentage and elapsed time, Cancel. Appears after
 /// [`DIALOG_DELAY_MS`]; Esc cancels (see [`tick`]). A save shows it only when it runs in the
@@ -1843,7 +1931,7 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let j = match foreground_save(app) {
         Some(j) => j,
         None => {
-            let Some(j) = app.session.active_job() else {
+            let Some(j) = app.session.active_job().or_else(|| contact_sheet_card(app)) else {
                 return;
             };
             // A save shows its progress in the tab and the status bar; so does a place, which
@@ -1866,7 +1954,13 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let percent_text = percent(&j);
     let out = BlockingOverlay::new(tl!(&j.label).to_owned()).opened(Bind::bound(&mut open)).card(true).cancel(tl!("Cancel").to_owned()).show(ui, |ui, _| {
         Text::new(tl!(&j.label).to_owned()).role(TypeRole::BodyStrong).show(ui);
-        let message = if j.message.is_empty() || j.message == j.label { tl!("Working…").to_owned() } else { j.message.clone() };
+        let message = if j.command == CONTACT_SHEET && !j.message.is_empty() {
+            crate::i18n::fmt(tl!("Image {position}"), &[("position", &j.message)])
+        } else if j.message.is_empty() || j.message == j.label {
+            tl!("Working…").to_owned()
+        } else {
+            j.message.clone()
+        };
         Text::new(message).shade(Shade::Muted).show(ui);
         let bar = match shown_fraction(&j) {
             Some(fraction) => Progress::new(fraction),

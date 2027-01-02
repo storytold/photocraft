@@ -34,11 +34,14 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+pub mod asset_library_cmds;
 #[cfg(test)]
 mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 #[cfg(test)]
 mod auto_color_enabled_tests;
+#[cfg(test)]
+mod auto_color_midtones_tests;
 pub mod automate_cmds;
 pub mod background_cmds;
 pub mod before_image_cmds;
@@ -67,6 +70,8 @@ mod count_history_names_tests;
 mod count_record_label_tests;
 #[cfg(test)]
 mod count_resize_tests;
+#[cfg(test)]
+mod create_layer_bevel_tests;
 pub mod cutout_cmds;
 pub mod distort_cmds;
 pub mod document_preset_cmds;
@@ -83,6 +88,8 @@ pub mod file_cmds;
 mod fill_path_empty_tests;
 #[cfg(test)]
 mod fill_path_several_layers_tests;
+#[cfg(test)]
+mod flame_arrangement_tests;
 #[cfg(test)]
 mod flame_history_tests;
 pub mod float_cmds;
@@ -118,6 +125,9 @@ mod hue_saturation_enabled_tests;
 #[cfg(test)]
 mod hue_saturation_layer_enabled_tests;
 pub mod image_cmds;
+pub mod layer_cleanup;
+#[cfg(test)]
+mod layer_cleanup_delete_tests;
 pub mod layer_copy_cmds;
 #[cfg(test)]
 mod layer_duplicate_artboard_canvas_tests;
@@ -190,10 +200,14 @@ pub mod photo_cmds;
 #[cfg(test)]
 mod picture_frame_history_tests;
 #[cfg(test)]
+mod picture_frame_ranges_tests;
+#[cfg(test)]
 mod picture_frame_small_area_tests;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
+#[cfg(test)]
+mod rasterize_fill_content_shape_tests;
 #[cfg(test)]
 mod remove_background_locked_layer_tests;
 #[cfg(test)]
@@ -358,6 +372,9 @@ mod parse_hex_tests {
 
 #[cfg(test)]
 mod color_balance_identity_tests;
+
+#[cfg(test)]
+mod fill_path_mask_tests;
 
 #[cfg(test)]
 mod fill_path_locked_transparency_tests;
