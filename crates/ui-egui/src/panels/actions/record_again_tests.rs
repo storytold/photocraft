@@ -410,3 +410,36 @@ fn warp_text_record_again_shows_the_alert_while_a_selection_floats() {
     assert_eq!(message.as_deref(), Some(photocraft_engine::type_extra_cmds::WARP_TEXT_LOCKED));
     assert!(h.state().session.active().unwrap().floating.is_some());
 }
+
+/// A Pattern Fill step's Record Again editor is the generic step editor, not the menu's New Layer form: OK replaces
+/// the step, and the layer properties it recorded, which the editor has no rows for, stay in it.
+#[test]
+fn record_again_pattern_fill_replaces_the_step_and_keeps_its_layer_properties() {
+    let recorded =
+        json!({"pattern": "Checkerboard", "scale": 150, "name": "Fancy", "labelColor": "blue", "mode": "Multiply", "opacity": 0.5, "clipped": false});
+    let mut h = harness("layer.newFillLayer.pattern", recorded);
+    // The editor sends its Path row's default, the work path, which the step then needs.
+    let outline = json!({"subpaths": [{"closed": true, "knots": [[1, 1], [6, 1], [6, 5]]}]});
+    h.state_mut().run("path.set", json!({"name": "work", "path": outline})).unwrap();
+    let id = open(&mut h);
+    assert_eq!(number(&h, id, "scale"), Some(150.0));
+    for key in ["name", "labelColor", "mode", "opacity", "clipped"] {
+        assert!(
+            h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).is_some_and(|f| f.get(key).is_none()),
+            "{key}"
+        );
+    }
+    assert_eq!(set_field(&mut h, id, "scale", json!(200))["ok"], true);
+    confirm(&mut h, id).unwrap();
+    assert!(!is_open(&h, id));
+    let step = &h.state().session.actions().list.action(0).unwrap().steps[0];
+    assert_eq!(step.params["scale"].as_f64(), Some(200.0), "{}", step.params);
+    assert_eq!(
+        (step.params["name"].as_str(), step.params["labelColor"].as_str(), step.params["mode"].as_str()),
+        (Some("Fancy"), Some("blue"), Some("Multiply"))
+    );
+    assert_eq!(step.params["opacity"].as_f64(), Some(0.5));
+}
+
+#[path = "unchanged_scripted_values_tests.rs"]
+mod unchanged_scripted_values_tests;

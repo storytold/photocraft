@@ -757,6 +757,30 @@ fn gradient_diagonal_thumb(inputs: &PanelInputs<Vec<ResolvedGradient>>, cx: &Con
 
 // ------------------------------------------------------------------ Patterns
 
+/// Panel rows get their labels from the folders. The swatches carry the full hover text.
+fn pattern_panel_rows(inputs: &PanelInputs<Vec<Swatch>>, env: &Env) -> Vec<PresetRow<PresetKey>> {
+    let mut rows = panel_rows(inputs, env);
+    for row in &mut rows {
+        if let PresetKey::Item(key) = &row.key
+            && let Some(swatch) = swatch_of(&inputs.thumbs, key)
+        {
+            row.tooltip = Some(swatch.name.clone());
+        }
+    }
+    rows
+}
+
+fn panel_pattern_swatch(pattern: &Arc<photocraft_doc::Pattern>, library: &PatternLibrary) -> Swatch {
+    let size = library.stored.get(&pattern.id).copied().unwrap_or((pattern.width, pattern.height));
+    let mut swatch = pattern_swatch(pattern);
+    swatch.name = super::options_bar::fill::pattern_tip_at(pattern, size, &swatch.name);
+    swatch
+}
+
+#[cfg(test)]
+#[path = "pattern_tooltip_tests.rs"]
+mod pattern_tooltip_tests;
+
 /// Window › Patterns: the library's patterns in the panel's folders. A click selects, a double click or a drop on
 /// the canvas fills with the pattern.
 pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -782,9 +806,14 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         })
         .collect();
     let names = names_of(&folders);
-    let swatches: Vec<Swatch> =
-        folders.iter().flat_map(|folder| &folder.items).filter_map(|(id, _)| library.iter().find(|pattern| &pattern.id == id)).map(pattern_swatch).collect();
-    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, PATTERNS, folders, swatches), swatch_thumb);
+    let swatches: Vec<Swatch> = folders
+        .iter()
+        .flat_map(|folder| &folder.items)
+        .filter_map(|(id, _)| library.iter().find(|pattern| &pattern.id == id))
+        .map(|pattern| panel_pattern_swatch(pattern, &app.session.patterns))
+        .collect();
+    let inputs = PanelInputs::new(&app.ui.presets_ui, PATTERNS, folders, swatches);
+    let source = PresetSource::new(inputs, PresetFns::new(pattern_panel_rows).thumb(swatch_thumb));
     let zone = canvas_zone(app);
     // A right-click below the patterns opens nothing, as in the reference application (#31575).
     let look = Look { row_menu_needs_row: true, ..Look::default() };
@@ -2422,7 +2451,25 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         "gradients" if at.is_none() => Act::Rename(key.clone()),
         "gradients" => Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": canvas_pixel(app, at?)?}), key)),
         "shapes" if select => Act::CustomShapeTool,
-        "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
+        "shapes" => {
+            if let Some(pos) = at {
+                let doc = &app.session.active()?.doc;
+                if doc.mode == photocraft_color::ColorMode::Indexed {
+                    return None;
+                }
+                // Before the first canvas pass there is no transform. Keep the default placement then.
+                if !doc.has_artboards()
+                    && let Some(view) = crate::canvas::document_display::active_view(app)
+                {
+                    let point = view.to_doc(pos);
+                    if !view.rect.contains(pos) || !doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32) {
+                        // A pasteboard drop still picks the shape for the tool.
+                        return Some(Act::CustomShapeTool);
+                    }
+                }
+            }
+            Act::Run("shape.presets.place".into(), shape_place(app, key, at))
+        }
         "toolPresets" if at.is_some() => return None,
         "toolPresets" => Act::ToolPreset(key.clone()),
         // A drop styles the active layer; a click the selected layers, Shift adding the effects.
@@ -3393,6 +3440,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     picked
 }
 
+#[cfg(test)]
+#[path = "shapes_drop_outside_tests.rs"]
+mod shapes_drop_outside_tests;
 #[cfg(test)]
 #[path = "styles_panel_right_click_tests.rs"]
 mod styles_panel_right_click_tests;

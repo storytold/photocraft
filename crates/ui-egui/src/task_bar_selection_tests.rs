@@ -251,7 +251,7 @@ fn create_mask_stays_greyed_on_an_indexed_background() {
 #[test]
 fn create_mask_stays_greyed_on_a_background_with_lock_all() {
     let mut h = harness();
-    run(&mut h, "layer.lockLayers", json!({"all": true}));
+    run(&mut h, "layer.setProps", json!({"locks": {"all": true}}));
     assert!(h.state().session.active().unwrap().doc.background().is_some_and(|l| l.locks.all), "the Background has Lock All");
     assert!(h.get_by_label("Create mask from selection").accesskit_node().is_disabled(), "the icon is greyed");
     let before = history(&h);

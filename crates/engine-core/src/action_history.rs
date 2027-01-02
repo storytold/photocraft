@@ -309,7 +309,12 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // A sampler replaced by a new one at the same place is a change too.
         let samplers_changed = st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision()
             && (st.color_samplers != before.color_samplers || st.sampler_ids_held() != before.sampler_ids);
-        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
+        // `first_ids` is unsaved bookkeeping, not content: a Background converted to a layer and back is no change.
+        // A video layer's own equality is only its stack shape: frames changed behind an
+        // unchanged display (Reload Frame keeping the edits) are still a change.
+        let unchanged = *st.doc == Document { first_ids: st.doc.first_ids.clone(), ..before.doc.as_ref().clone() }
+            && crate::damage::same_video_frames(&st.doc, &before.doc);
+        if unchanged && !symmetry_step && !samplers_changed {
             // Equal content can still have had its canvas turned (a blank one), which the before image follows.
             let canvas_state = st.doc.canvas_state;
             let mut doc = before.doc.clone();
@@ -758,6 +763,20 @@ mod tests {
                 assert_eq!(s.active().unwrap().doc.as_ref(), after.as_ref());
             }
         }
+    }
+
+    #[test]
+    /// The remembered first ids (#32202) alone are no change: no history state for an action that puts everything back.
+    fn an_action_that_converts_the_background_and_back_adds_no_state() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width":4,"height":4,"background":"white"})).unwrap();
+        s.execute("actions.setHistory", json!({"singleState":true})).unwrap();
+        let states = s.active().unwrap().history.past_len();
+        begin_document_history(&mut s, "Round trip");
+        s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+        s.execute("layer.new.backgroundFromLayer", json!({})).unwrap();
+        finish_document_history(&mut s);
+        assert_eq!(s.active().unwrap().history.past_len(), states);
     }
 
     #[test]

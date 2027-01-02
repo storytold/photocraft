@@ -81,6 +81,8 @@ fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<Str
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .dont_show_again()
         .tag(AlertOnce { pref });
+    // Escape answers OK to the message that announces a transform box (#31596). The other messages close as before.
+    let prompt = if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF { prompt.escape(PromptChoice::Proceed) } else { prompt };
     open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
@@ -155,8 +157,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(delete_layer_prompt::MENU_PREF)
     } else if prompt.tag_as::<delete_layer_comp_prompt::DeleteComp>().is_some() {
         Some(delete_layer_comp_prompt::PREF)
-    } else if prompt.tag_as::<super::delete_character_styles_prompt::DeleteStyles>().is_some() {
-        Some(super::delete_character_styles_prompt::PREF)
+    } else if let Some(asked) = prompt.tag_as::<super::delete_text_styles_prompt::DeleteStyles>() {
+        Some(asked.pref())
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
         Some(live_shape_prompt::PREF)
     } else if prompt.tag_as::<video_transform_prompt::VideoTransform>().is_some() {
@@ -169,6 +171,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(convert_layers_filters_prompt::PREF)
     } else if prompt.tag_as::<super::convert_smart_filters_info::ConvertInfo>().is_some() {
         Some(super::convert_smart_filters_info::PREF)
+    } else if prompt.tag_as::<super::create_layer_warning::CreateLayer>().is_some() {
+        Some(super::create_layer_warning::PREF)
     } else if prompt.tag_as::<super::flatten_hidden_alert::FlattenHidden>().is_some() {
         Some(super::flatten_hidden_alert::PREF)
     } else if prompt.tag_as::<super::purge_prompt::PurgeAsk>().is_some() {
@@ -308,6 +312,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     let Some(AlertOnce { pref }) = answer.take_tag::<AlertOnce>() else { return false };
     if answer.skip {
         remember_skip(app, pref);
+    }
+    // The one of these alerts that something waits for: the box over a new symmetry path (#31596).
+    if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF {
+        crate::symmetry_ui::open_panel_box(app);
     }
     true
 }
