@@ -9,7 +9,7 @@ use photocraft_engine::image_cmds::mode_change_warns_about_adjustments;
 use photocraft_engine::{EngineError, Result as EngineResult};
 use serde_json::{Value, json};
 
-use super::{alerts, grayscale_mode_prompt};
+use super::{alerts, cmyk_profile_notice, grayscale_mode_prompt};
 use crate::PhotocraftApp;
 
 struct ModeChange {
@@ -52,6 +52,11 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     if change.command == grayscale_mode_prompt::COMMAND {
         let flatten = answer.choice == PromptChoice::Alternate;
         grayscale_mode_prompt::after_vibrance(app, change.document, revision, flatten);
+        return true;
+    }
+    // CMYK Color then names its profile (#30429).
+    if change.command == cmyk_profile_notice::COMMAND {
+        cmyk_profile_notice::after_vibrance(app, change.document, revision, params);
         return true;
     }
 
@@ -108,11 +113,13 @@ pub(crate) fn control_answer(app: &mut PhotocraftApp, id: DialogId, fields: &Val
             revision: change.revision.get(),
             command: change.command.clone(),
             params: if choice == PromptChoice::Alternate { json!({"flatten": true}) } else { json!({"flatten": false}) },
-            asks_next: change.command == grayscale_mode_prompt::COMMAND && !alerts::dismissed(app, grayscale_mode_prompt::PREF),
+            asks_next: (change.command == grayscale_mode_prompt::COMMAND && !alerts::dismissed(app, grayscale_mode_prompt::PREF))
+                || (change.command == cmyk_profile_notice::COMMAND && cmyk_profile_notice::asks(app)),
             remember: None,
         }
     } else {
-        grayscale_mode_prompt::accepted(app, id, choice, fields["skip"] == true)?
+        let skip = fields["skip"] == true;
+        grayscale_mode_prompt::accepted(app, id, choice, skip).or_else(|| cmyk_profile_notice::accepted(app, id, choice, skip))?
     };
     if let Err(error) = unchanged(app, accepted.document, accepted.revision) {
         return Some(Err(EngineError::Other(error)));
@@ -136,13 +143,16 @@ fn follow(app: &PhotocraftApp) {
     let Some(revision) = app.session.active().map(|state| state.revision) else { return };
     match alerts::prompt_tag::<ModeChange>(app) {
         Some(change) => change.revision.set(revision),
-        None => grayscale_mode_prompt::follow(app, revision),
+        None => {
+            grayscale_mode_prompt::follow(app, revision);
+            cmyk_profile_notice::follow(app, revision);
+        }
     }
 }
 
 /// The Image › Mode question open now, for the reply to the answer that led to it.
 pub(crate) fn open_question(app: &PhotocraftApp) -> Option<DialogId> {
-    alerts::prompt_tagged::<ModeChange>(app).or_else(|| grayscale_mode_prompt::question(app))
+    alerts::prompt_tagged::<ModeChange>(app).or_else(|| grayscale_mode_prompt::question(app)).or_else(|| cmyk_profile_notice::question(app))
 }
 
 #[cfg(test)]
@@ -242,7 +252,8 @@ mod tests {
 
         assert!(h.state_mut().session.set_active(other));
         let before = h.state().session.active().unwrap().history.past_len();
-        // CMYK and Lab ask as well (#28453).
+        // CMYK and Lab ask as well (#28453). The notice CMYK shows next (#30429) has tests of its own.
+        alerts::remember_skip(h.state_mut(), cmyk_profile_notice::PREF);
         for (command, mode, depth) in [
             ("image.mode.cmyk", ColorMode::Cmyk, SampleType::U8),
             ("image.mode.lab", ColorMode::Lab, SampleType::U8),
@@ -302,6 +313,7 @@ mod tests {
         session.add_document(document("Held box").0, None);
         let mut app = PhotocraftApp::new(session, crate::Services::default());
         app.background_jobs = true;
+        alerts::remember_skip(&mut app, cmyk_profile_notice::PREF);
 
         for command in ["image.mode.cmyk", "image.mode.grayscale"] {
             let created = app.run("type.create", json!({"text": "Box", "x": 1, "y": 1, "box": [0, 0, 6, 4]})).unwrap();
@@ -334,6 +346,7 @@ mod tests {
         session.add_document(document("Control").0, None);
         let mut app = PhotocraftApp::new(session, crate::Services::default());
         let mode = |app: &PhotocraftApp| app.session.active().unwrap().doc.mode;
+        alerts::remember_skip(&mut app, cmyk_profile_notice::PREF);
 
         for (command, converted) in [("image.mode.cmyk", ColorMode::Cmyk), ("image.mode.lab", ColorMode::Lab)] {
             // A conversion that fails is the reply's error, and the same question can be answered again.

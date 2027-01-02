@@ -63,6 +63,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "toolPresets.new.brushPreset",
     "image.mode.grayscale.discard",
     "image.mode.grayscale.discardChannels",
+    "image.mode.cmyk.profile",
     "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
     "edit.menus.switchSet",

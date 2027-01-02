@@ -472,6 +472,14 @@ pub struct ColorState {
 /// setting was replaced, without reading it every frame.
 type FileStamp = (std::time::SystemTime, u64);
 
+/// The profile a conversion names ([`ColorState::working_name`]).
+pub struct WorkingName {
+    /// The profile's name: the built-in's description, or the file name of a working space file that has not answered.
+    pub name: String,
+    /// For a file that has not answered: the name of the built-in profile the conversion uses when the file cannot be read.
+    pub stand_in: Option<String>,
+}
+
 struct WorkingCmyk {
     spec: Option<String>,
     stamp: Option<FileStamp>,
@@ -537,6 +545,19 @@ impl ColorState {
     /// setting does not resolve or cannot be both an RGB source and editing destination).
     pub fn working(&self, mode: ColorMode) -> Arc<Profile> {
         self.working_space_spec(mode).and_then(|spec| self.configured_working_profile(mode, spec)).unwrap_or_else(|| working_profile(mode))
+    }
+
+    /// The name of the profile a conversion to `mode` uses. A file that has not answered yet goes by its file name, and
+    /// not by the name of the built-in profile that [`Self::working`] gives in its place; the conversion waits for the
+    /// file, but uses that built-in profile when the file never turns up or is not a usable profile of the mode's space,
+    /// so the built-in profile's name comes with it in [`WorkingName::stand_in`].
+    pub fn working_name(&self, mode: ColorMode) -> WorkingName {
+        let silent = self.working_space_spec(mode).filter(|spec| !self.working_file_answers(mode_space(mode), spec));
+        let file = silent.and_then(|spec| std::path::Path::new(spec).file_name()).map(|name| name.to_string_lossy().into_owned());
+        match file {
+            Some(name) => WorkingName { name, stand_in: Some(working_profile(mode).description.clone()) },
+            None => WorkingName { name: self.working(mode).description.clone(), stand_in: None },
+        }
     }
 
     /// Whether the working space `spec` of `space` can be read without a long wait (a built-in always can).
