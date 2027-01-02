@@ -822,7 +822,8 @@ impl RasterSource for PictureView {
     }
 }
 
-/// The freeze mask: one texel per field node, white with the frozen amount as alpha.
+/// The freeze mask: each texel is `mask_texel().0` picture pixels and lies inside one field node,
+/// white with the frozen amount as alpha.
 struct MaskView(Arc<Mutex<Engine>>);
 
 impl RasterSource for MaskView {
@@ -1093,7 +1094,7 @@ fn open_on(
 }
 
 /// The bounding box of `selection`'s selected pixels inside `canvas`; the whole canvas when none
-/// is selected there, or when the selection is too large to look at tile by tile.
+/// is selected there, or when `canvas` spans too many tiles to scan.
 fn selected_box(selection: &Surface, canvas: Rect) -> Rect {
     photocraft_compose::bounds::nonzero_bounds(selection, canvas).map(|r| r.intersect(&canvas)).filter(|r| !r.is_empty()).unwrap_or(canvas)
 }
