@@ -1274,21 +1274,49 @@ fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
+    let output = parse_output("select.focusArea", p, "selection", false)?;
     let (range, noise) = (f(p, "range", 0.5).clamp(0.0, 1.0), f(p, "noise", 0.0).clamp(0.0, 1.0));
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let selected = d.doc.selection.is_some();
+    // Every output but the selection lands on the active layer: without one it fails, found area or not.
+    if output != "selection" && !d.active_layer.is_some_and(|id| d.doc.layer(id).is_some()) {
+        return Err(EngineError::Other("no active layer".into()));
+    }
     let empty = || d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());
     // The active layer's own pixels decide, hidden or not (#27012). A targeted layer mask or channel, and an empty layer
     // with a selection, were not measured and keep the composite unless `sampleAllLayers` says otherwise.
     let all_layers = b(p, "sampleAllLayers", !pixels_targeted(s) || (selected && empty()));
     if plain_group_active(s, all_layers) && !selected {
-        // A group has no pixels of its own: the step is added and nothing is selected. With a selection it was not
-        // measured, and the composite is read as before.
-        s.edit("Focus Area", |_, _| Ok(()))?;
-        return Ok(json!({ "selected": false, "changed": false }));
+        // A group has no pixels of its own: for Selection output the step is added and nothing is selected; other
+        // outputs leave the document and history untouched (#27014). With a selection it was not measured, and the
+        // composite is read as before.
+        if output == "selection" {
+            s.edit("Focus Area", |_, _| Ok(()))?;
+            return Ok(json!({ "selected": false, "changed": false }));
+        }
+        return Ok(json!({ "output": output, "selected": false, "changed": false }));
+    }
+    // The new-layer and new-document outputs copy the active layer's own pixels: a layer without any (an adjustment,
+    // fill, artboard, frame or group layer) or an empty one leaves nothing to copy, so they answer like nothing found,
+    // before the focus area is measured.
+    if matches!(output, "newLayer" | "newLayerWithMask" | "newDocument" | "newDocumentWithMask")
+        && d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| l.surface().is_none_or(|surf| surf.content_bounds().is_empty()))
+    {
+        return Ok(json!({ "output": output, "selected": selected, "changed": false }));
     }
     let region = with_sampler(s, all_layers, |smp, doc| focus::focus_area(smp, doc.bounds(), range, noise))?;
-    apply(s, "Focus Area", region.as_ref(), mode(p, "replace"))
+    if output == "selection" {
+        return apply(s, "Focus Area", region.as_ref(), mode(p, "replace"));
+    }
+    let Some(region) = region.filter(|r| !r.bbox.is_empty() && r.mask.iter().any(|&v| v > 0)) else {
+        return Ok(json!({ "output": output, "selected": selected, "changed": false }));
+    };
+    deliver_output(
+        s,
+        output,
+        Some(matting::region_surface(&region)),
+        OutputOptions { history_label: "Focus Area", new_doc_layer_name: Some("Layer 1"), decontaminate: None },
+    )
 }
 
 fn refine_params(p: &Value) -> RefineParams {
@@ -1355,47 +1383,46 @@ fn refine_strokes(p: &Value) -> Result<Vec<matting::EdgeStroke>> {
     Ok(strokes)
 }
 
-/// Select and Mask: applies the workspace's tool `edits` to the selection (or layer mask), refines
-/// its edge, then outputs to the selection, a layer mask on the active layer, a new layer or a new
-/// document (each with or without a mask).
-/// Decontaminating colours needs new pixels, so it upgrades `selection` / `layerMask` output to
-/// `newLayerWithMask` (as Photoshop does). New-layer outputs hide the source layer; new-document
-/// outputs leave the source document untouched.
-fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
-    let params = refine_params(p);
-    let strokes = refine_strokes(p)?;
-    let decontaminate = b(p, "decontaminate", false);
-    let amount = f(p, "amount", 100.0).clamp(0.0, 100.0);
+const OUTPUT_VALUES_ERR: &str = "output must be selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask";
+
+/// The `output` of `p`. A string that is not one of the six values is refused. A non-string, `null` included, is
+/// refused too, unless `non_string_is_default`: `select.refineEdge` has always run such a value with its default
+/// output. Only an absent `output` takes the default otherwise.
+fn parse_output<'a>(cmd: &str, p: &'a Value, default: &'a str, non_string_is_default: bool) -> Result<&'a str> {
+    let output = match p.get("output") {
+        None => default,
+        Some(v) => match v.as_str() {
+            Some(o) => o,
+            None if non_string_is_default => default,
+            None => return Err(bad(cmd, OUTPUT_VALUES_ERR)),
+        },
+    };
+    if !matches!(output, "selection" | "layerMask" | "newLayer" | "newLayerWithMask" | "newDocument" | "newDocumentWithMask") {
+        return Err(bad(cmd, OUTPUT_VALUES_ERR));
+    }
+    Ok(output)
+}
+
+/// The `check_params` hook: an invalid `output` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "select.focusArea" { parse_output(id, p, "selection", false).map(|_| ()) } else { Ok(()) }
+}
+
+struct OutputOptions<'a> {
+    history_label: &'a str,
+    new_doc_layer_name: Option<&'a str>,
+    decontaminate: Option<(f32, f32)>,
+}
+
+/// Delivers a matte `region` to the selection, active layer's mask, a new layer or a new document
+/// (with or without a layer mask). Shared by Select and Mask (`select.refineEdge`) and Focus Area
+/// (`select.focusArea`).
+fn deliver_output(s: &mut Session, output: &str, region: Option<photocraft_raster::Surface>, opts: OutputOptions<'_>) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let active = d.active_layer.filter(|id| d.doc.layer(*id).is_some());
-    let default_output =
-        if d.doc.selection.is_none() && active.and_then(|id| d.doc.layer(id)).and_then(|l| l.mask.as_ref()).is_some() { "layerMask" } else { "selection" };
-    let mut output = p.get("output").and_then(Value::as_str).unwrap_or(default_output).to_string();
-    if !matches!(output.as_str(), "selection" | "layerMask" | "newLayer" | "newLayerWithMask" | "newDocument" | "newDocumentWithMask") {
-        return Err(bad("select.refineEdge", "output must be selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask"));
-    }
-    if decontaminate && matches!(output.as_str(), "selection" | "layerMask") {
-        output = "newLayerWithMask".into();
-    }
-    let edits = select_mask_edits::parse(p)?;
-    // Before anything is painted: a thin stroke across a huge canvas paints few pixels but many tiles.
-    select_mask_edits::check_size(&edits, d.doc.bounds())?;
-    select_mask_edits::check_strokes(&strokes, d.doc.bounds())?;
-    let region = with_sampler(s, b(p, "sampleAllLayers", false), |smp, doc| {
-        let mask_surf = active.and_then(|id| doc.layer(id)).and_then(|l| l.mask.as_ref()).map(|m| &m.surface);
-        let target_mask = p.get("target").and_then(Value::as_str) == Some("mask");
-        let start = if target_mask { mask_surf.or(doc.selection.as_ref()) } else { doc.selection.as_ref().or(mask_surf) };
-        // The workspace's tool edits change the selection before its edge is refined.
-        let edited = if edits.is_empty() { None } else { select_mask_edits::apply(doc, active, start.cloned(), &edits) };
-        let Some(sel) = (if edits.is_empty() { start } else { edited.as_ref() }) else { return Ok(None) };
-        let brush = matting::EdgeBrush::new(&strokes, doc.bounds());
-        matting::refine_surface(smp, sel, doc.bounds(), &params, brush.as_ref()).map_err(|e| EngineError::Other(e.to_string()))
-    })??;
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let active = d.active_layer.filter(|id| d.doc.layer(*id).is_some());
-    match output.as_str() {
+    match output {
         "selection" => {
-            let selected = s.edit("Select and Mask", |doc, _| {
+            let selected = s.edit(opts.history_label, |doc, _| {
                 doc.selection = region.clone();
                 Ok(doc.selection.is_some())
             })?;
@@ -1403,7 +1430,7 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "layerMask" => {
             let id = active.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-            s.edit("Select and Mask", |doc, _| {
+            s.edit(opts.history_label, |doc, _| {
                 let surface = region.clone().unwrap_or_else(|| photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8));
                 crate::extra_cmds::background_to_layer_for_mask(doc, id);
                 let existing = doc.layer(id).and_then(|l| l.mask.as_ref()).cloned().unwrap_or_else(LayerMask::reveal_all);
@@ -1422,8 +1449,11 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
             let name = d.doc.copy_name(&src_layer.name);
             let empty = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
             let reg = region.as_ref().unwrap_or(&empty);
-            let pixels = if decontaminate { matting::decontaminate_surface(src, reg, params.radius, amount) } else { src.clone() };
-            let with_mask = matches!(output.as_str(), "newLayerWithMask" | "newDocumentWithMask");
+            let pixels = match opts.decontaminate {
+                Some((radius, amount)) => matting::decontaminate_surface(src, reg, radius, amount),
+                None => src.clone(),
+            };
+            let with_mask = matches!(output, "newLayerWithMask" | "newDocumentWithMask");
             let (content, mask) = if with_mask {
                 (pixels, Some(LayerMask { surface: reg.clone(), ..LayerMask::reveal_all() }))
             } else {
@@ -1437,17 +1467,18 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
                 doc.icc_profile = d.doc.icc_profile.clone();
                 doc.color_table = d.doc.color_table.clone();
                 doc.duotone = d.doc.duotone.clone();
-                let mut layer = Layer::new(src_layer.name.clone(), LayerContent::Raster(content));
+                let layer_name = opts.new_doc_layer_name.map_or_else(|| src_layer.name.clone(), str::to_owned);
+                let mut layer = Layer::new(layer_name, LayerContent::Raster(content));
                 layer.mask = mask;
                 let layer_id = layer.id;
                 doc.layers.push(layer);
                 let i = s.add_unsaved_document(doc);
                 if let Some(result) = s.active_mut() {
-                    result.history.set_current_label("Select and Mask");
+                    result.history.set_current_label(opts.history_label);
                 }
                 return Ok(json!({ "output": output, "document": i, "layer": layer_id.0, "selected": false }));
             }
-            let new_id = s.edit("Select and Mask", |doc, act| {
+            let new_id = s.edit(opts.history_label, |doc, act| {
                 let mut layer = Layer::new(name, LayerContent::Raster(content));
                 layer.mask = mask;
                 let nid = doc.insert_above(Some(id), layer);
@@ -1461,6 +1492,47 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({ "output": output, "layer": new_id.0, "selected": false }))
         }
     }
+}
+
+/// Select and Mask: applies the workspace's tool `edits` to the selection (or layer mask), refines
+/// its edge, then outputs to the selection, a layer mask on the active layer, a new layer or a new
+/// document (each with or without a mask).
+/// Decontaminating colours needs new pixels, so it upgrades `selection` / `layerMask` output to
+/// `newLayerWithMask` (as Photoshop does). New-layer outputs hide the source layer; new-document
+/// outputs leave the source document untouched.
+fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
+    let params = refine_params(p);
+    let strokes = refine_strokes(p)?;
+    let decontaminate = b(p, "decontaminate", false);
+    let amount = f(p, "amount", 100.0).clamp(0.0, 100.0);
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let active = d.active_layer.filter(|id| d.doc.layer(*id).is_some());
+    let default_output =
+        if d.doc.selection.is_none() && active.and_then(|id| d.doc.layer(id)).and_then(|l| l.mask.as_ref()).is_some() { "layerMask" } else { "selection" };
+    let mut output = parse_output("select.refineEdge", p, default_output, true)?;
+    if decontaminate && matches!(output, "selection" | "layerMask") {
+        output = "newLayerWithMask";
+    }
+    let edits = select_mask_edits::parse(p)?;
+    // Before anything is painted: a thin stroke across a huge canvas paints few pixels but many tiles.
+    select_mask_edits::check_size(&edits, d.doc.bounds())?;
+    select_mask_edits::check_strokes(&strokes, d.doc.bounds())?;
+    let region = with_sampler(s, b(p, "sampleAllLayers", false), |smp, doc| {
+        let mask_surf = active.and_then(|id| doc.layer(id)).and_then(|l| l.mask.as_ref()).map(|m| &m.surface);
+        let target_mask = p.get("target").and_then(Value::as_str) == Some("mask");
+        let start = if target_mask { mask_surf.or(doc.selection.as_ref()) } else { doc.selection.as_ref().or(mask_surf) };
+        // The workspace's tool edits change the selection before its edge is refined.
+        let edited = if edits.is_empty() { None } else { select_mask_edits::apply(doc, active, start.cloned(), &edits) };
+        let Some(sel) = (if edits.is_empty() { start } else { edited.as_ref() }) else { return Ok(None) };
+        let brush = matting::EdgeBrush::new(&strokes, doc.bounds());
+        matting::refine_surface(smp, sel, doc.bounds(), &params, brush.as_ref()).map_err(|e| EngineError::Other(e.to_string()))
+    })??;
+    deliver_output(
+        s,
+        output,
+        region,
+        OutputOptions { history_label: "Select and Mask", new_doc_layer_name: None, decontaminate: decontaminate.then_some((params.radius, amount)) },
+    )
 }
 
 macro_rules! spec {
@@ -1508,7 +1580,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.focusArea",
             "Focus Area…",
             ["Select"],
-            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
+            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace","output":"selection|layerMask|newLayer|newLayerWithMask|newDocument|newDocumentWithMask"="selection"} (mode applies to selection output only: the other outputs use the found area as it is, not combined with or limited to the current selection, and layerMask, newLayer and newLayerWithMask clear that selection. newLayer, newLayerWithMask, newDocument and newDocumentWithMask copy the active layer's pixels: when it has none of its own or is empty they find nothing to copy and leave document, selection and history unchanged, with or without a selection. Every output but selection needs an active layer and fails with none, found area or not. A null or other non-string output is refused. Samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step for selection output, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
             has_focus_area_mode,
             focus_area
         ),
@@ -1519,6 +1591,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod focus_area_active_layer_tests;
 #[cfg(test)]
 mod focus_area_modes_tests;
+#[cfg(test)]
+mod focus_area_output_tests;
 #[cfg(test)]
 mod object_hard_edge_tests;
 #[cfg(test)]
