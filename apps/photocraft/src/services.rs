@@ -570,7 +570,7 @@ fn wayland_clipboard_image() -> Option<(u32, u32, Vec<u8>)> {
 /// upright as RGBA8. SVG and text offers are left for their own readers.
 #[cfg(any(target_os = "linux", test))]
 fn image_from_offers(offers: &[String], mut fetch: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<(u32, u32, Vec<u8>)> {
-    offers.iter().filter(|mime| mime.starts_with("image/") && !mime.eq_ignore_ascii_case(SVG)).find_map(|mime| {
+    offers.iter().filter(|mime| is_image_offer(mime)).find_map(|mime| {
         let bytes = fetch(mime)?;
         // TGA has no magic number (see `image_from_files`), so trust it only when the type says so.
         if photocraft_codecs::detect(&bytes)? == photocraft_codecs::Format::Tga && !mime.contains("tga") {
@@ -579,6 +579,18 @@ fn image_from_offers(offers: &[String], mut fetch: impl FnMut(&str) -> Option<Ve
         let img = photocraft_codecs::decode(&bytes).ok()?;
         Some((img.width(), img.height(), img.to_rgba8()))
     })
+}
+
+/// Whether `mime` is an offer a paste reads as pixels: any `image/*` but SVG, which has its own
+/// reader ([`read_native_svg`]).
+fn is_image_offer(mime: &str) -> bool {
+    mime.starts_with("image/") && !mime.eq_ignore_ascii_case(SVG)
+}
+
+/// Whether the clipboard offers a bitmap, asked of the offered types alone: no image is read
+/// (#36171).
+fn clipboard_offers_image(clipboard: &mut Clipboard) -> bool {
+    clipboard.formats().iter().any(|mime| is_image_offer(mime))
 }
 
 /// Largest SVG markup a paste reads from clipboard text (128 MiB, the size an `.svgz` may inflate
@@ -757,6 +769,7 @@ fn native_svg_answer(request: Request, open: impl FnOnce() -> SystemClipboard) -
         match request {
             Request::Svg => Answer::Svg(read_native_svg(clipboard)),
             Request::HasSvg => Answer::HasSvg(Ok(clipboard.has(&[SVG]))),
+            Request::HasImage => Answer::HasImage(Ok(clipboard_offers_image(clipboard))),
             _ => Answer::failed(request, "the clipboard answered another read".into()),
         }
     })
@@ -795,7 +808,7 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
             Answer::Image(with_windows_dib_fallback(read))
         }
         Request::Text => Answer::Text(clipboard_text(cb.get_text())),
-        Request::Svg | Request::HasSvg => Answer::failed(request, "the clipboard answered another read".into()),
+        Request::Svg | Request::HasSvg | Request::HasImage => Answer::failed(request, "the clipboard answered another read".into()),
     }
 }
 
@@ -908,7 +921,7 @@ impl OsClipboard {
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     fn finish_svg_read(&mut self, answer: &Answer) {
-        if let Answer::Svg(Err(why)) | Answer::HasSvg(Err(why)) = answer {
+        if let Answer::Svg(Err(why)) | Answer::HasSvg(Err(why)) | Answer::HasImage(Err(why)) = answer {
             if why == clipboard_reads::GONE {
                 self.svg_reads = None;
             } else if clipboard_reads::owner_has_not_answered(why) {
@@ -965,7 +978,7 @@ impl OsClipboard {
     /// `request` read as [`clipboard_answer`] reads it. On Linux and the BSDs this opens no
     /// handle on the calling thread.
     fn read(&mut self, request: Request) -> Answer {
-        if matches!(request, Request::Svg | Request::HasSvg) {
+        if matches!(request, Request::Svg | Request::HasSvg | Request::HasImage) {
             return self.read_native_svg(request);
         }
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -1030,6 +1043,7 @@ fn native_clipboard_pixels(os: &mut OsClipboard, read_files: bool, unreadable: &
 
 fn native_clipboard_has_image(os: &mut OsClipboard, read_files: bool) -> bool {
     os.read(Request::HasSvg).has_svg()
+        || os.read(Request::HasImage).has_image()
         || (read_files && os.read(Request::Files).files().ok().flatten().is_some_and(|paths| !paths.is_empty()))
         || os.read(Request::Text).text().ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes()))
 }
@@ -1493,7 +1507,8 @@ pub fn native(
         clipboard_unreadable: Some(Box::new(move || clip_unreadable.get())),
         // Menu enablement probes (#18253). The menu reads them when the window gains focus or the app copies, not
         // every frame (`menus::state::clipboard_kinds`). Text decides type-edit Paste; the image hint names the
-        // content the image getter pastes although the clipboard holds text too: copied files and SVG source.
+        // content the image getter pastes although the clipboard holds text too: a bitmap the clipboard offers,
+        // copied files and SVG source.
         clipboard_has_text: Some({
             let clip = clip.clone();
             Box::new(move || {

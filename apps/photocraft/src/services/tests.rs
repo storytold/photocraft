@@ -555,6 +555,23 @@ fn clipboard_tga_is_trusted_only_by_its_type() {
     assert!(image_from_offers(&["image/x-unknown".to_string()], |_| Some(tga_1x1())).is_none());
 }
 
+/// #36171: Firefox's Copy Image on Wayland offers `text/html` and `image/png` and no
+/// `text/plain`, so the text probe counts the HTML as text and the offered bitmap is the only
+/// sign the menu has that Paste and New from Clipboard can take something.
+#[test]
+fn an_offered_bitmap_is_found_beside_html_text() {
+    use craft::platform::clipboard::{Flavor, HTML, MemoryClipboard, PNG, TEXT};
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let mut offers = |flavors: &[Flavor]| {
+        let _ = clipboard.write(flavors).unwrap();
+        clipboard_offers_image(&mut clipboard)
+    };
+    assert!(offers(&[Flavor::new(HTML, b"<img src='a.png'>".to_vec()), Flavor::new(PNG, red_png(8, 8))]));
+    assert!(offers(&[Flavor::new("image/x-MS-bmp", encoded(photocraft_codecs::Format::Bmp, 3, 2))]), "a bitmap type of the source's own");
+    assert!(!offers(&[Flavor::new(HTML, b"<p>words</p>".to_vec()), Flavor::new(TEXT, b"words".to_vec())]), "text alone is not an image");
+    assert!(!offers(&[Flavor::new(SVG, HALF_RED.as_bytes().to_vec())]), "SVG is left to the SVG reader");
+}
+
 #[test]
 fn tga_is_trusted_only_with_its_extension() {
     let dir = temp("tga");
