@@ -512,6 +512,29 @@ fn close_window(app: &mut PhotocraftApp, id: u64) {
     app.ctx().data_mut(|d| d.remove_temp::<egui::ViewportId>(key));
 }
 
+/// Closes the floating document window `id` for `ui.window.close` (#28877): any view whose document has another view
+/// is closed (as on the window's close button), and any remaining sole view of a document returns to the docked tabs
+/// so no document is discarded. Returns `false` when no floating window has `id`.
+pub(crate) fn close_floating_window(app: &mut PhotocraftApp, id: u64) -> bool {
+    let Some(views) = app.ui.document_windows.floating.iter().find(|(group, _)| group.id == id).map(|(group, _)| group.documents.clone()) else {
+        return false;
+    };
+    app.pending_float_placement.retain(|window| *window != id);
+    for key in views {
+        close_view(app, key);
+    }
+    if app.ui.document_windows.floating.iter().any(|(group, _)| group.id == id) {
+        close_window(app, id);
+    } else {
+        app.canvas_tools.selection.retain_lasso_canvas(|_, window| window != Some(id));
+        app.canvas_tools.outline_fill.retain_canvas(|_, window| window != Some(id));
+        let key = egui::Id::unique(("floating document viewport", id));
+        app.ctx().data_mut(|d| d.remove_temp::<egui::ViewportId>(key));
+    }
+    app.ctx().request_repaint();
+    true
+}
+
 /// The key of document `idx`'s front view: the view `app.ui.views[idx]` holds, which the Navigator, the status bar,
 /// the View menu and the tools work on. `None` with no document `idx`.
 pub(crate) fn front_key(app: &PhotocraftApp, idx: usize) -> Option<ViewKey> {

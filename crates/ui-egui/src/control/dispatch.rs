@@ -380,21 +380,23 @@ fn shell_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
             if app.dialog_open() {
                 return Some(err("ui.window.open is unavailable while a modal dialog is open; close the dialog first"));
             }
-            if let Some(d) = u64_param(p, "document")
-                && !app.session.set_active(d as usize)
-            {
-                return Some(err(format!("no document {d}")));
-            }
-            // A file opened next in the same batch, with no frame in between, starts with this document's Snap To
-            // targets and Pattern Preview (#19610, #32397).
-            crate::view_cmds::sync_snap_to(app);
-            Reply::from_result(crate::menus::invoke(app, ctx, "window.newWindowForDocument", json!({})))
+            let params = match p.get("document") {
+                None | Some(Value::Null) => json!({}),
+                Some(v) => {
+                    let Some(d) = v.as_u64() else {
+                        return Some(err("`document` must be a document index"));
+                    };
+                    let Some(idx) = usize::try_from(d).ok().filter(|&idx| idx < app.session.documents().len()) else {
+                        return Some(err(format!("no document {d}")));
+                    };
+                    json!({"document": idx})
+                }
+            };
+            Reply::from_result(crate::menus::invoke(app, ctx, "window.newWindowForDocument", params))
         }
         "ui.window.close" => {
             let Some(id) = u64_param(p, "window") else { return Some(err("missing `window`")) };
-            let before = app.ui.windows.len();
-            app.ui.windows.retain(|w| w.id != id);
-            if app.ui.windows.len() < before { ok(Value::Null) } else { err(format!("no window {id}")) }
+            if crate::canvas::document_windows::close_floating_window(app, id) { ok(Value::Null) } else { err(format!("no window {id}")) }
         }
         "ui.resize" => {
             let (w, h) = (p.get("width").and_then(Value::as_f64).unwrap_or(1280.0), p.get("height").and_then(Value::as_f64).unwrap_or(800.0));
@@ -439,22 +441,45 @@ fn simulate_gpu_loss(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) ->
     ok(json!({"wasActive": active, "gpuInfo": app.perf.gpu_info}))
 }
 
+enum ScreenshotWindow {
+    Main,
+    Document(u64),
+    Named(String),
+}
+
+fn screenshot_window_param(p: &Value) -> std::result::Result<Option<ScreenshotWindow>, String> {
+    match p.get("window") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s == "main" => Ok(Some(ScreenshotWindow::Main)),
+        Some(Value::String(s)) => Ok(Some(ScreenshotWindow::Named(s.clone()))),
+        Some(Value::Number(n)) => n.as_u64().map(|id| Some(ScreenshotWindow::Document(id))).ok_or_else(|| "expected window id or `main` for `window`".into()),
+        Some(_) => Err("expected window id or `main` for `window`".into()),
+    }
+}
+
 fn screenshot(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
-    let parsed = input_object(p, None, &["path", "focus", "window"]).and_then(|p| {
-        Ok((
-            input_choice(&p, "path", "path", &[])?.map(str::to_string),
-            bool_field(&p, "focus")?,
-            input_choice(&p, "window", "window", &[])?.map(str::to_string),
-        ))
-    });
+    let parsed = input_object(p, None, &["path", "focus", "window"])
+        .and_then(|p| Ok((input_choice(&p, "path", "path", &[])?.map(str::to_string), bool_field(&p, "focus")?, screenshot_window_param(&p)?)));
     let (path, focus, window) = match parsed {
         Ok(parsed) => parsed,
         Err(e) => return err(e),
     };
     let host = WindowHost::of(ctx);
-    let viewport = match window.as_deref() {
-        None | Some("main") => egui::ViewportId::ROOT,
-        Some(id) => match host.viewport_of(egui::Id::unique(id)) {
+    let floating_viewport = |id: u64| {
+        let is_floating =
+            !crate::canvas::document_windows::full_screen_shows_active(app) && app.ui.document_windows.floating.iter().any(|(group, _)| group.id == id);
+        if !is_floating {
+            return None;
+        }
+        host.viewport_of(crate::canvas::document_windows::window_id(id)).or_else(|| (!host.viewports_available()).then_some(egui::ViewportId::ROOT))
+    };
+    let viewport = match window {
+        None | Some(ScreenshotWindow::Main) => egui::ViewportId::ROOT,
+        Some(ScreenshotWindow::Document(id)) => match floating_viewport(id) {
+            Some(viewport) => viewport,
+            None => return err(format!("no open window `{id}`")),
+        },
+        Some(ScreenshotWindow::Named(id)) => match id.parse::<u64>().ok().and_then(floating_viewport).or_else(|| host.viewport_of(egui::Id::unique(&id))) {
             Some(viewport) => viewport,
             None => return err(format!("no open window `{id}`")),
         },

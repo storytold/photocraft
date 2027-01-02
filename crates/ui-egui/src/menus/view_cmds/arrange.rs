@@ -461,6 +461,38 @@ fn new_window(app: &mut PhotocraftApp, k: &str) -> Result<Value, String> {
     Ok(json!({"arrange": k, "view": key.view}))
 }
 
+/// Opens a new floating document window showing a fresh, unmirrored view of `doc` (or the active document when
+/// `None`) (#28877, #8461). Returns the floating window's id, which `ui.window.close` and `ui.screenshot {window}`
+/// accept.
+pub(crate) fn open_floating_window(app: &mut PhotocraftApp, doc: Option<usize>) -> Result<u64, String> {
+    let idx = match doc {
+        Some(idx) => idx,
+        None => app.session.active_index().ok_or("no document")?,
+    };
+    let (doc_id, dimensions) = app.session.documents().get(idx).map(|st| (st.doc.id, st.doc.size)).ok_or("no document")?;
+    let windows = &app.ui.document_windows;
+    // A restored or hand-edited state may hold views numbered past `next`: the new view takes a number none holds.
+    let held: Vec<u32> =
+        windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).flat_map(|group| group.documents.iter().map(|key| key.view)).collect();
+    app.ui.extra_views.reserve(held);
+    let key = app.ui.extra_views.mint(doc_id);
+    let (w, h) = (dimensions.width, dimensions.height);
+    // As in Arrange › New Window, a new window starts unmirrored (#8461), at 100 % and centred.
+    let view = View { zoom: 1.0, center: [w as f32 / 2.0, h as f32 / 2.0], doc_size: [w, h], pending: Vec::new(), ..View::default() };
+    app.ui.extra_views.insert(key, view);
+    let space = space(app);
+    let size = initial_size(dimensions, space.area.size(), app.ctx().pixels_per_point());
+    let min = cascade_rects(space.area, size, app.ui.document_windows.floating.len() + 1, space.step).pop().map_or(space.area.min, |r| r.min);
+    let rect = egui::Rect::from_min_size(min, size);
+    let window = app.ui.document_windows.new_window_for(&key, rect);
+    if app.document_arrange_area.is_none() {
+        app.pending_float_placement.push(window);
+    }
+    crate::canvas::document_windows::activate_view(app, key);
+    app.ctx().request_repaint();
+    Ok(window)
+}
+
 /// Float in Window for a given document (default the active one), view of it (`ViewKey::view`, default its front
 /// view) and screen position (`[x, y]` in points, default the next cascade slot): dragging a tab off the tab strip uses
 /// all three. A view alone in a floating window keeps it.
