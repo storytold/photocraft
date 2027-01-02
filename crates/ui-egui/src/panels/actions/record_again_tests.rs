@@ -440,3 +440,6 @@ fn record_again_pattern_fill_replaces_the_step_and_keeps_its_layer_properties() 
     );
     assert_eq!(step.params["opacity"].as_f64(), Some(0.5));
 }
+
+#[path = "unchanged_scripted_values_tests.rs"]
+mod unchanged_scripted_values_tests;

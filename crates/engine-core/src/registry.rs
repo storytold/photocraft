@@ -111,11 +111,12 @@ pub fn spec(id: &str) -> Result<&'static CommandSpec> {
     INSTALLED.registry()?.get(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))
 }
 
-/// One `command.list` / `engine.commands` row for `c`, given why it can't run now (`None` = it can).
-/// `disabledReason` is that message; `needsDocument` is true when the reason is that no document is
-/// open (#3664), so an agent can tell "open or create a document first" from a precondition that a
-/// document alone won't meet (a selection, an empty clipboard).
+/// One `command.list` / `engine.commands` row for `c`, with the caller's refusal reason or the
+/// slice lock refusal when it applies. `disabledReason` is that message (`None` = enabled).
+/// `needsDocument` is true when the reason is that no document is open (#3664), so an agent can
+/// tell "open or create a document first" from a precondition that a document alone won't meet.
 pub fn list_entry(s: &Session, c: &CommandSpec, reason: Option<String>) -> Value {
+    let reason = reason.or_else(|| crate::slice_cmds::layer_slice_lock_reason(s, c.id).map(String::from));
     let needs_document =
         s.active().is_none() && reason.as_deref().is_some_and(|r| ["no document", "no active document", "no open document"].iter().any(|p| r.starts_with(p)));
     let mut entry = json!({

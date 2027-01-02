@@ -21,6 +21,8 @@ pub(crate) mod adjustment_bottom_row;
 #[cfg(test)]
 mod adjustment_bottom_row_tests;
 #[cfg(test)]
+mod adjustments_panel_alt_click_tests;
+#[cfg(test)]
 mod adjustments_panel_disabled_tests;
 pub mod apply_color;
 pub mod apply_data_set_ui;
@@ -267,6 +269,10 @@ mod adjustment_row_glyph_tests;
 mod layers_footer_new_layer_tests;
 #[cfg(test)]
 mod layers_footer_refused_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_ellipsis_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_order_tests;
 
 #[cfg(test)]
 mod blend_group_glyph_tests;
@@ -344,6 +350,8 @@ mod history_buttons_disabled_tests;
 
 #[cfg(test)]
 mod histogram_compact_source_tests;
+#[cfg(test)]
+mod histogram_float_levels_tests;
 #[cfg(test)]
 mod histogram_readout_clear_tests;
 #[cfg(test)]
