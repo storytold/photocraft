@@ -344,10 +344,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 PathsFooterButton::Stroke => {
                     // #29327: a plain click strokes with the active tool when it is one of the
                     // dialog's Tool list; any other tool strokes with the tool confirmed last in
-                    // the dialog (not remembered on main yet, so the Brush). The remembered
-                    // Simulate Pressure applies in both cases, and neither the active tool nor the
+                    // the dialog (the Brush until one is remembered). The remembered Simulate
+                    // Pressure applies in both cases, and neither the active tool nor the
                     // dialog's remembered tool changes.
-                    let tool = crate::canvas_tool_menu::pen_dialogs::stroke_tool_name(app.ui.tool).map(|name| json!(name)).unwrap_or_else(|| json!("brush"));
+                    if crate::tools::retouch_ui::clone_stamp_without_source(app, app.ui.tool) {
+                        return;
+                    }
+                    let tool = crate::canvas_tool_menu::pen_dialogs::stroke_tool_name(app.ui.tool)
+                        .unwrap_or_else(|| crate::canvas_tool_menu::pen_dialogs::remembered_stroke_tool(app.ctx()));
                     let pressure = crate::canvas_tool_menu::pen_dialogs::remembered_simulate_pressure(app.ctx());
                     let params = with_params(base, json!({"tool": tool, "simulatePressure": pressure}));
                     if let Err(e) = crate::canvas_tool_menu::pen_dialogs::stroke(app, params) {

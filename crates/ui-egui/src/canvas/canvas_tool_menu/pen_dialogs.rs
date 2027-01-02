@@ -1,8 +1,8 @@
 //! The path dialogs of the Pen's canvas menu, the Paths panel and the Pen options bar: Make
 //! Selection, Stroke Path, Fill Path, Clipping Path, Transform Path, Define Custom Shape and Make
 //! Work Path. Each is a `ParamDialog` opened through `dialogs::params::open_param`, which gives it
-//! the remembered-values key `photocraft.<command>`. Only Stroke Path's Simulate Pressure is
-//! remembered (#10527); every other row opens at its default.
+//! the remembered-values key `photocraft.<command>`. Only Stroke Path's Tool and Simulate Pressure
+//! are remembered (#2978, #10527); every other row opens at its default.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::Alert;
@@ -60,6 +60,15 @@ pub(crate) fn remembered_simulate_pressure(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+/// The Tool the Stroke Path dialog remembered last (#2978, #29327): the saved tool when it is in
+/// [`STROKE_TOOLS`], else the Brush.
+pub(crate) fn remembered_stroke_tool(ctx: &egui::Context) -> &'static str {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    let saved = saved_value::<Option<DialogFields>>(ctx, &SaveKey::named(crate::dialogs::params::memory_scope("path.stroke")));
+    let Some(name) = saved.and_then(|fields| fields.text("tool").map(str::to_string)) else { return "brush" };
+    STROKE_TOOLS.iter().find(|(key, _, _)| *key == name).map(|(key, _, _)| *key).unwrap_or("brush")
+}
+
 /// Does the dialog of `key` belong to this family?
 pub(crate) fn owns(key: &str) -> bool {
     COMMANDS.contains(&key)
@@ -111,7 +120,7 @@ fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
 fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     let tools = STROKE_TOOLS.iter().map(|(key, label, _)| (key.to_string(), tl!(label).to_string().into())).collect();
     vec![
-        plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into()))),
+        Param::new("tool", tl!("Tool:").to_string(), ParamKind::choice(tools, Some("brush".into()))),
         Param::new("simulatePressure", tl!("Simulate Pressure").to_string(), ParamKind::bool(false)),
     ]
 }

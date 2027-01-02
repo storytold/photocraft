@@ -1,9 +1,9 @@
 //! #29327: a plain click on the Paths panel's stroke button strokes with the active tool when it is
 //! one of the Stroke Path dialog's Tool list (Eraser, Pencil, Smudge, Clone Stamp, …), and with
-//! the tool confirmed last in the dialog otherwise (the Brush on main, as the dialog remembers no
-//! tool yet). The Simulate Pressure confirmed last in the dialog applies in both cases. The click
-//! changes neither the active tool nor what the dialog shows next time it opens. Alt+click and the
-//! Stroke Path… menu entries work as today, and `path.stroke` called directly keeps its behaviour.
+//! the tool confirmed last in the dialog otherwise (the Brush until a tool is confirmed). The
+//! Simulate Pressure confirmed last in the dialog applies in both cases. The click changes neither
+//! the active tool nor what the dialog remembers. Alt+click and the Stroke Path… menu entries work
+//! as today, and `path.stroke` called directly keeps its behaviour.
 
 use craft::draw::ui::paths::{PathsCommands, PathsEvent, PathsFooterButton};
 use craft::keymap::Mods;
@@ -16,6 +16,7 @@ use crate::canvas_tool_menu::pen_dialogs;
 use crate::canvas_tool_menu::tests::{confirm_hosted, hosted};
 use crate::direct_select::PathRef;
 use crate::state::Tool;
+use crate::tools::brush_refusal::brush_refusal_alert_tests::alerts;
 
 /// A 200×200 document with an opaque red pixel layer and a straight open Work Path across it at
 /// y = 100 from x = 40 to x = 160.
@@ -87,6 +88,34 @@ fn a_tool_outside_the_list_strokes_with_the_remembered_tool_brush() {
         assert_eq!(last_stroke_params(&app)["tool"], "brush", "{tool:?}: the dialog remembers no tool yet, so the Brush");
         assert_eq!(app.ui.tool, tool, "{tool:?}: the active tool stays active");
     }
+}
+
+#[test]
+fn a_tool_outside_the_list_strokes_with_the_tool_confirmed_in_the_dialog() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    pen_dialogs::open(&mut app, "path.stroke", "work");
+    hosted(&mut app).set_field("tool", "pencil".into());
+    confirm_hosted(&mut app, &ctx);
+    pick(&mut app, Tool::Move);
+    stroke_click(&mut app);
+    assert_eq!(last_stroke_params(&app)["tool"], "pencil", "Move is not in the list: the click strokes with the confirmed Pencil");
+    assert_eq!(app.ui.tool, Tool::Move, "the active tool stays active");
+    pen_dialogs::open(&mut app, "path.stroke", "work");
+    assert_eq!(hosted(&mut app).fields().text("tool"), Some("pencil"), "the dialog opens with the confirmed Pencil");
+}
+
+#[test]
+fn a_plain_click_with_clone_stamp_and_no_source_alerts_and_runs_no_stroke() {
+    let mut app = app();
+    pick(&mut app, Tool::CloneStamp);
+    let before = last_stroke_count(&app);
+    apply(&mut app, PathsEvent::footer(PathsFooterButton::Stroke, vec![PathRef::Work], Mods::NONE));
+    assert_eq!(last_stroke_count(&app), before, "no stroke ran without a source");
+    let opened = alerts(&app);
+    assert_eq!(opened.len(), 1, "the Clone Stamp's no-source alert opened: {opened:?}");
+    assert!(opened[0].contains("area to clone has not been defined"), "the Clone Stamp alert: {:?}", opened[0]);
+    assert!(!app.ui.status_error, "the alert replaces the status-bar error: {}", app.ui.status);
 }
 
 /// The Stroke Path dialog's tool field is remembered from a dialog confirmation: opening after a
