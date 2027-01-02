@@ -83,6 +83,21 @@ fn the_two_boxes_hold_the_reference_rows_in_order_and_the_other_rows_follow() {
     assert!(scripts, "the Scripts Folder field is in PhotoCraft's group");
 }
 
+/// #26363: resting on the check box tells both sides of the choice, larger files and faster saves.
+#[test]
+fn disable_compression_explains_its_cost_and_gain_on_hover() {
+    let mut h = page();
+    let row = h.get_by_role_and_label(Role::CheckBox, "Disable Compression of PSD and PSB Files").rect();
+    h.hover_at(row.center());
+    h.step();
+    let now = h.ctx.input(|input| input.time);
+    h.input_mut().time = Some(now + 0.75);
+    h.run_steps(2);
+    let tips: Vec<String> = h.query_all_by_role(Role::Tooltip).filter_map(|node| node.accesskit_node().label()).filter(|label| !label.is_empty()).collect();
+    assert_eq!(tips.len(), 1, "one tooltip: {tips:?}");
+    assert!(tips[0].contains("faster") && tips[0].contains("larger"), "it names the gain and the cost: {tips:?}");
+}
+
 /// The entries of the dropdown at `key`, and its value, as the window builds them from the default preferences.
 fn dropdown(key: &str, prefs: &prefs::Preferences) -> (String, Vec<String>) {
     let ctx = egui::Context::default();
