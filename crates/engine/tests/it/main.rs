@@ -4,6 +4,7 @@ mod actions_duplicate;
 mod actions_panel_menu;
 mod actions_record_again;
 mod actions_single_history;
+mod adjustment_and_merge_jobs;
 mod affinity;
 mod align_edges;
 mod apply_image_scale_rounding;
@@ -231,6 +232,8 @@ mod pencil_grayscale_foreground;
 mod pencil_indexed_opacity_threshold;
 #[path = "../../src/photo_filter_layer_enabled_modes_tests.rs"]
 mod photo_filter_layer_enabled_modes_tests;
+#[path = "../../src/photo_filter_refusals_tests.rs"]
+mod photo_filter_refusals_tests;
 mod photoshop_oracles;
 mod pixel_lock_edits;
 mod place_steps_measure;
@@ -243,6 +246,7 @@ mod quick_mask_swatch_pair_fill;
 mod rasterize_psd_reopen;
 mod rasterize_selected_layers;
 mod raw_develop_layer;
+mod recent_scripted_documents;
 mod rendering_preferences;
 mod ruler_origin_history;
 mod save_keeps_encoding;

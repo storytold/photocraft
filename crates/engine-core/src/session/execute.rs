@@ -50,6 +50,14 @@ impl Session {
         if id == "slice.combine" {
             crate::slice_cmds::precheck_combine(params)?;
         }
+        // Refuse a missing saved path before a floating selection drops (#30270).
+        if id == "filter.render.flame" && self.active().is_some() {
+            crate::render_cmds::flame_path(self, params)?;
+        }
+        crate::slice_cmds::precheck_position(self, id, params)?;
+        if id == "history.deleteSnapshot" {
+            crate::history_cmds::selected_param(params)?;
+        }
         // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
         // `precheck` both come through here.
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
@@ -97,7 +105,8 @@ impl Session {
         {
             return Err(EngineError::BadParams { cmd: id.to_string(), msg: format!("no layer {}", l.0) });
         }
-        self.admit(id, spec, params).map(|_| ())
+        let run_params = self.admit(id, spec, params)?;
+        crate::type_dynamic_cmds::check_release(self, id, &run_params)
     }
 
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a
@@ -154,27 +163,32 @@ impl Session {
         if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
-        // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
-        if id == "filter.render.tree" {
-            crate::render_cmds::smart_object_refusal(self, &run_params)?;
+        // Refuse a locked slice edit before dropping a floating selection and adding a History step.
+        if let Some(why) = crate::slice_cmds::layer_slice_lock_reason(self, id) {
+            return Err(EngineError::Disabled(id.into(), why.into()));
         }
-        // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
-        if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
-            crate::filters::box_blur_empty_refusal(self, &run_params)?;
-        }
+        // Refuse Flame and Tree before dispatch drops a floating selection (#30316, #32299).
+        crate::render_cmds::smart_object_refusal(self, id, &run_params)?;
+        // Box Blur, Minimum and Offset refuse empty targets before dispatch drops a floating selection (#27243, #30898, #31300).
+        crate::filters::pre_drop_empty_refusal(self, id, &run_params)?;
         // An empty Black & White target stays enabled, but must refuse before dispatch drops a
         // floating selection: dropping it would move the selection and add a History step.
         // Shadows/Highlights likewise (#26564).
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
-        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760).
-        if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
+        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760). A catalogue query
+        // reads no pixels and edits nothing, so it answers whatever layer it names (#30212).
+        if crate::filters::requires_pixels(id) && !crate::gallery_cmds::is_catalogue_query(id, &run_params) && crate::float_cmds::drops_for(self, id) {
             crate::filters::empty_layer_refusal(self, &run_params)?;
         }
         // A Color Halftone radius a smart object refuses likewise (#27337).
         if id == "filter.pixelate.colorHalftone" && crate::float_cmds::drops_for(self, id) {
             crate::filters::smart_halftone_refusal(self, id, &run_params)?;
+        }
+        // Motion Blur on an empty layer likewise (#31166).
+        if id == "filter.blur.motionBlur" && crate::float_cmds::drops_for(self, id) {
+            crate::filters::motion_blur_refusal(self, &run_params)?;
         }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
@@ -198,6 +212,10 @@ impl Session {
         // Crop and Straighten Photos with several layers selected likewise (#29953).
         if id == "file.automate.cropAndStraightenPhotos" && crate::float_cmds::drops_for(self, id) {
             crate::photo_cmds::several_layers_refusal(self)?;
+        }
+        // Refuse Vibrance on empty pixels before placing a floating selection (#26733).
+        if id == crate::adjust_cmds::VIBRANCE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::adjust_cmds::vibrance_empty_refusal(self, &run_params)?;
         }
         // Threshold on an empty pixel layer likewise (#26665).
         if id == crate::adjust_cmds::THRESHOLD_ID && crate::float_cmds::drops_for(self, id) {
@@ -257,9 +275,9 @@ impl Session {
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
         }
-        // Bitmap with a seed that is no unsigned 32-bit integer likewise.
+        // Bitmap that the conversion refuses (a bad seed or method, an output or off-canvas pixels too large to resample) likewise.
         if id == "image.mode.bitmap" && crate::float_cmds::drops_for(self, id) {
-            crate::mode_cmds::bitmap_seed_refusal(params)?;
+            crate::mode_cmds::bitmap_refusal(self, params)?;
         }
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
@@ -327,7 +345,7 @@ impl Session {
         filter_mode_refusal(self, id, params).is_some()
     }
 
-    /// Is the command currently runnable? (drives menu enablement)
+    /// Is the command currently available in the menu? Some commands explain a refusal when invoked.
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
     }
@@ -339,8 +357,8 @@ impl Session {
         commands::find(id).is_some_and(|spec| self.spec_disabled_reason(spec, id, params).is_none())
     }
 
-    /// Why the command can't run now (None = it can): a hidden target layer (#10476, #27088), its own
-    /// precondition, or a background job running on the active document.
+    /// Why the command is unavailable in the menu, if it is. This includes a hidden target layer
+    /// (#10476, #27088), a failed precondition, or a background job on the active document.
     pub fn disabled_reason(&self, id: &str) -> Option<String> {
         self.disabled_reason_with(id, &Value::Null)
     }
@@ -358,14 +376,14 @@ impl Session {
     pub(crate) fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         hidden_target::menu_refusal(self, id, params)
             .map(String::from)
-            // A default Tree call on a smart object is refused (#32299); `newLayer: true` opts out.
             .or_else(|| {
-                (id == "filter.render.tree")
-                    .then(|| crate::render_cmds::smart_object_refusal_reason(self, &channel_cmds::inject_target(self, id, params.clone())).ok().flatten())
+                let target = channel_cmds::inject_target(self, id, params.clone());
+                crate::render_cmds::smart_object_refusal_reason(self, id, &target)
+                    .ok()
                     .flatten()
                     .map(String::from)
+                    .or_else(|| self.precondition(spec, &target).err())
             })
-            .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
             .or_else(|| self.job_conflict(id, spec.journal))
     }
 
@@ -545,7 +563,7 @@ impl Session {
         // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
         // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
         if spec.id == "select.refineEdge" && makes_selection(params) {
-            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+            return crate::smartselect_cmds::select_mask_document(self);
         }
         // A warp that names its layer (an open warp session's commit) runs whatever else is
         // selected; the menu (no params) is greyed with several layers selected.
@@ -588,6 +606,10 @@ impl Session {
         {
             return crate::layer_multi_cmds::can_group_named_layer(self, target);
         }
+        // A named layer replaces the whole selection, even if it is itself selected (#30852).
+        if spec.id == "view.newGuidesFromShape" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::file_cmds::has_shape(self, commands::explicit_layer(self, params).map_err(|e| e.to_string())?);
+        }
         // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
         // or selected.
         if spec.id == "layer.copyShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
@@ -602,6 +624,9 @@ impl Session {
         // Delete Layer naming its layer is judged on that layer's locks, not on the selection's (#30489).
         if spec.id == "layer.delete" {
             return commands::delete_refusal(self, params);
+        }
+        if spec.id == "layer.createClippingMask" {
+            return crate::cmd::table::model::layer_menu::create_clip_refusal(self, params);
         }
         // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
         // the menu reads (#26177).
@@ -636,7 +661,8 @@ impl Session {
     /// when `params` name an existing layer of the active document: checked on that layer rather
     /// than on the active one, which stays active (#466). A script, action or agent can then
     /// Replace Contents, Rasterize or Merge Down a layer without selecting it first. `None` for
-    /// other commands, or without such a layer.
+    /// other commands, or without such a layer; layer styles and New Guides From Shape refuse a
+    /// missing one here with [`EngineError::UnknownLayer`].
     pub(crate) fn explicit_layer_enabled(&mut self, spec: &commands::CommandSpec, params: &Value) -> Result<Option<std::result::Result<(), String>>> {
         if !spec.params.contains("\"layer\":id") {
             return Ok(None);
@@ -660,7 +686,8 @@ impl Session {
         };
         let Some(d) = self.active_mut() else { return Ok(None) };
         if d.doc.layer(target).is_none() {
-            if commands::layer_style_rejects_background(spec.id) {
+            // New Guides From Shape likewise names the layers there are (#30852).
+            if commands::layer_style_rejects_background(spec.id) || spec.id == "view.newGuidesFromShape" {
                 return Err(EngineError::UnknownLayer { id: target, known: commands::layer_listing(&d.doc) });
             }
             return Ok(None);
@@ -766,6 +793,11 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
+        // Without an artboard there is no shown position to keep, so the first one made later counts from the
+        // canvas corner: growth with no board (Auto-Align Layers) or deleting the last one leaves no shift (#31362).
+        if !doc.has_artboards() {
+            doc.artboard_origin = [0, 0];
+        }
         if !prepared {
             Self::prepare_edit_document(&before, &mut doc, restrict, filter_mask_layer, &ctx)?;
         }

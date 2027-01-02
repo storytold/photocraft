@@ -49,10 +49,10 @@ fn close_alerts(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 /// Types `entry` into the status bar's Zoom field, over its whole text, and presses Enter; returns the view's zoom
 /// (1.0 is 100 %) and the alerts that opened.
 fn enter(h: &mut Harness<'static, Box<PhotocraftApp>>, entry: &str) -> (f64, Vec<String>) {
-    let bottom = crate::canvas::document_display::active_view(h.state()).expect("the document is shown").rect.bottom();
+    let status = h.get_by_role_and_label(Role::Group, "Status").rect();
     let field = h
         .query_all_by_role(Role::SpinButton)
-        .find(|node| node.rect().center().y > bottom && node.accesskit_node().label().as_deref() == Some("Zoom"))
+        .find(|node| status.contains(node.rect().center()) && node.accesskit_node().label().as_deref() == Some("Zoom"))
         .expect("the status bar has its Zoom field");
     field.click();
     h.run_steps(2);
