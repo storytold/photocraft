@@ -4578,6 +4578,24 @@ fn lab_flatten_keeps_the_stored_values() {
     }
 }
 
+#[test]
+fn lab_layer_without_alpha_keeps_its_opaque_default() {
+    let lab = [0.6, 218.0 / 255.0, 38.0 / 255.0];
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = lab_stack(lab, depth, vec![Adjustment::Invert]);
+        let flatten = |d: &Document| flatten_to_surface(d, d.pixel_format(), None).pixel(2, 2);
+        let (stored, displayed) = (flatten(&doc), px(&doc, 2, 2));
+        // The same colour in a surface without alpha or any allocated tiles.
+        let fmt = PixelFormat::new(ColorMode::Lab, depth, false);
+        doc.layers[0].content = LayerContent::Raster(Surface::with_default(fmt, &lab));
+        assert_eq!(flatten(&doc), stored, "{depth:?}");
+        assert_eq!(px(&doc, 2, 2), displayed, "{depth:?}");
+        // With an explicit zero alpha the adjustment still leaves the layer transparent.
+        doc.layers[0].content = LayerContent::Raster(Surface::new(doc.pixel_format()));
+        assert_eq!(flatten(&doc)[3], 0.0);
+    }
+}
+
 // Anything the stored values can't carry exactly keeps the RGB compositor.
 #[test]
 fn lab_stacks_with_other_layers_keep_the_rgb_compositor() {
