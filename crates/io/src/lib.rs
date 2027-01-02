@@ -73,6 +73,8 @@ pub mod pdf;
 mod pdf_editable;
 mod pdf_import;
 mod pdn;
+#[cfg(test)]
+mod postscript_import_tests;
 pub use pcraft_cache::PcraftExportCache;
 pub mod photoshop_raw;
 pub mod pixels;
@@ -686,6 +688,7 @@ pub fn import_preflight(name: &str, bytes: &[u8]) -> ImportPreflight {
             | photocraft_formats::Format::Svgz
             | photocraft_formats::Format::Pdf
             | photocraft_formats::Format::Eps
+            | photocraft_formats::Format::PostScript
             | photocraft_formats::Format::Illustrator,
         ) => ImportPreflight::Unbounded,
         _ => ImportPreflight::Flat,
@@ -1290,7 +1293,7 @@ fn import_stages(
     let selected = if let Some(ext) = as_ext {
         let ext = ext.trim_start_matches('.').to_ascii_lowercase();
         // An `.ai` saved without PDF compatibility is PostScript: it takes the EPS importer.
-        if ext == "eps" || (ext == "ai" && !bytes.starts_with(b"%PDF-")) {
+        if matches!(ext.as_str(), "eps" | "ps") || (ext == "ai" && !bytes.starts_with(b"%PDF-")) {
             return eps_import::import(name, bytes, opts, ctl);
         }
         if matches!(ext.as_str(), "pdf" | "ai") {
@@ -1310,7 +1313,9 @@ fn import_stages(
         match photocraft_formats::detect(name, bytes) {
             Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
             Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
-            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => return eps_import::import(name, bytes, opts, ctl),
+            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::PostScript | photocraft_formats::Format::Illustrator) => {
+                return eps_import::import(name, bytes, opts, ctl);
+            }
             _ => {}
         }
         route(name, bytes)

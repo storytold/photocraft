@@ -340,7 +340,7 @@ pub fn open_bytes_as_with_options(
 /// the document and vector formats `photocraft_io::import` handles, and `raw`, the Open As type
 /// for any camera raw.
 const OPEN_AS_EXTRA: &[&str] =
-    &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai", "eps"];
+    &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai", "eps", "ps"];
 
 /// Whether `ext` (the `as` value of Open As) names a format PhotoCraft reads.
 pub(crate) fn is_open_as_format(ext: &str) -> bool {

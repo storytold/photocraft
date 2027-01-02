@@ -2169,6 +2169,15 @@ fn all_formats_lists_every_readable_codec_raw_and_preset_extension() {
     assert!(!listed, "File › Open lists .srf, which the raw reader does not decode");
 }
 
+/// #30996: a plain PostScript `.ps` file opens like an EPS, so File › Open lists it under All
+/// Formats and the EPS type.
+#[test]
+fn open_lists_plain_postscript_files() {
+    assert!(filters::OPEN_EXTS.contains(&"ps"), ".ps is missing from All Formats");
+    let eps = filters::OPEN_FILTERS.iter().find(|(name, _)| *name == "EPS").expect("an EPS type");
+    assert!(eps.1.contains(&"ps") && eps.1.contains(&"eps"));
+}
+
 /// #15532: a dropped PDF opened, but File › Open hid .pdf files. The picker now lists them under
 /// All Formats and their own PDF type, and a PDF picked there opens like a dropped one.
 #[test]
