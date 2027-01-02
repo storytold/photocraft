@@ -729,7 +729,9 @@ pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: Option<Chan
     let history = &st.history;
     // While an action plays that makes one state, its steps that fell off the list stay for that.
     let acting = history.captured_visibility().is_some();
-    st.undo_channel_views.retain(|(_, kept_to, ..)| *kept_to != to && (acting || history.row_of(*kept_to).is_some()));
+    // A state a rollback can still bring back (an evicted or discarded one) keeps its entry.
+    let held: std::collections::HashSet<u64> = history.kept_ids().collect();
+    st.undo_channel_views.retain(|(_, kept_to, ..)| *kept_to != to && (acting || held.contains(kept_to)));
     st.undo_channel_views.push((from, to, view, redo.into_iter().collect()));
 }
 

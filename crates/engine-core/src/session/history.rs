@@ -579,4 +579,21 @@ mod color_sampler_step_tests {
         assert_eq!(s.active().unwrap().doc.layers.len(), 3);
         assert_eq!(s.active().unwrap().doc.layers.last().map(|l| l.name.as_str()), Some("Two"));
     }
+
+    /// A state a rollback brings back into the redo list keeps the channel view its step saved: redoing it
+    /// targets the alpha channel it made again, although the step that was rolled back recorded in between.
+    #[test]
+    fn linear_rollback_keeps_the_saved_view_of_restored_redo_states() {
+        let mut s = session();
+        s.execute("channel.new", json!({"name": "B"})).unwrap();
+        assert!(s.undo());
+        s.execute("channel.new", json!({"name": "D"})).unwrap();
+        assert!(s.rollback());
+        assert!(s.active().unwrap().history.can_redo(), "rollback restores the discarded redo state");
+        assert!(s.redo());
+        let st = s.active().unwrap();
+        assert_eq!(st.doc.channels.len(), 1);
+        assert_eq!(st.doc.channels[0].name, "B");
+        assert_eq!(st.channel_view.target, crate::channel_cmds::ChannelTarget::Alpha(0), "redo targets the channel again");
+    }
 }

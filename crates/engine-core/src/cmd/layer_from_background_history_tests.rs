@@ -129,6 +129,28 @@ fn undo_and_redo_of_background_from_layer_keep_the_saved_solo_state_on_the_layer
     assert!(!layer_visible(&s, hidden), "⌥-click again restores the layer that was hidden before the solo");
 }
 
+/// A step a rollback brings back into the redo list keeps the saved solo state it recorded: the next step was
+/// recorded and rolled back in between, and redoing the first still finds its entry.
+#[test]
+fn rollback_keeps_the_saved_solo_state_of_a_restored_redo_state() {
+    let mut s = document_with_background();
+    let background = s.active().unwrap().doc.background().map(|l| l.id).unwrap();
+    s.execute("layer.showOnly", json!({"layer": background.0})).unwrap();
+    s.execute(CMD, json!({})).unwrap();
+    let made = {
+        let st = s.active().unwrap();
+        st.history.row_id(st.history.past_len()).unwrap()
+    };
+    assert!(s.undo());
+    s.execute(CMD, json!({})).unwrap();
+    assert!(s.rollback());
+    assert!(s.active().unwrap().history.can_redo(), "rollback restores the discarded redo state");
+    assert!(s.active().unwrap().undo_show_only.iter().any(|step| step.end == made), "the restored state keeps its saved solo state");
+    assert!(s.redo());
+    let st = s.active().unwrap();
+    assert_eq!(st.history.row_id(st.history.past_len()), Some(made));
+}
+
 /// A document with Background O, layers X and Y shown and a hidden layer H, with visibility changes not undoable
 /// (so a solo is no history step). Returns the session and the ids of X, Y and H.
 fn solo_document_without_visibility_history() -> (Session, u64, u64, u64) {
