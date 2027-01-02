@@ -34,7 +34,9 @@ use crate::PhotocraftApp;
 pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) mod emboss_angle;
+pub(crate) mod filter_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
+pub(crate) use filter_presets::reconcile as reconcile_filter_presets;
 pub(crate) mod rows;
 pub(crate) mod warp_text_styles;
 pub(crate) use color_settings_presets::{
@@ -853,6 +855,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             _ => p,
         }
     }
+    // The command the dialog opens under: a New Filter Layer dialog has its filter's rows, under an id of its own.
     let opened = command;
     let filter = filter_of(command);
     let command = filter.as_ref();
@@ -1117,6 +1120,12 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 *param = param.clone().enabled_when(CONVERT_FLATTEN_ENABLED, true).disabled_value(false);
             }
         }
+    }
+    // The Preset menu of the filters in `filter_presets::COMMANDS` stands above every other row (#30308, #31602, #32284,
+    // #32025). Its picks are applied to the dialog under the filter's own id, so the New Filter Layer dialog of the
+    // same filter, which opens under another id, has no menu.
+    if opened == command && filter_presets::offers(command) {
+        list.insert(0, filter_presets::row(command));
     }
     list
 }
