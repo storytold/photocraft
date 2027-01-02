@@ -162,6 +162,10 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     }
     // The file has the canvas it was saved with.
     fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
+    let (scale_before, saved_scale) = s
+        .active()
+        .map(|d| (d.resample_scale, d.saved_resample_scale))
+        .unwrap_or((crate::doc_state::IDENTITY_SCALE_MATRIX, crate::doc_state::IDENTITY_SCALE_MATRIX));
     // Always a step of its own, whatever `coalesce` key the caller gave: folded into the edit before it, Undo could not
     // bring back the document as it was when Revert ran.
     s.coalesce_request = None;
@@ -182,6 +186,8 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
     st.saved_channels = crate::doc_state::channels_by_name(&st.doc);
+    st.resample_scale = saved_scale;
+    st.record_resample_scale(st.edit_from, scale_before);
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 

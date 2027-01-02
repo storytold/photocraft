@@ -200,6 +200,7 @@ pub struct Checkpoint {
     sampler_ids: Vec<u32>,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    resample_scale: [f64; 4],
     provisional_names: std::collections::HashSet<LayerId>,
 }
 
@@ -226,6 +227,7 @@ impl Checkpoint {
             sampler_ids: st.sampler_ids_held(),
             symmetry: st.symmetry.clone(),
             last_symmetry: st.last_symmetry.clone(),
+            resample_scale: st.resample_scale,
             // A convert or commit among the steps ends a type layer's provisional name (#12047):
             // taken back with it, or the layer would follow its text in the middle of its first edit.
             provisional_names: st.provisional_names.clone(),
@@ -246,6 +248,7 @@ impl Checkpoint {
         st.set_samplers(self.samplers, self.sampler_ids);
         st.symmetry = self.symmetry;
         st.last_symmetry = self.last_symmetry;
+        st.resample_scale = self.resample_scale;
         st.provisional_names = self.provisional_names;
         st.revision += 1;
         st.record_unknown_damage();
@@ -277,7 +280,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             return Err(e);
         }
     };
-    let Checkpoint { before, history, prior, symmetry, samplers, sampler_ids, .. } = checkpoint;
+    let Checkpoint { before, history, prior, symmetry, samplers, sampler_ids, resample_scale, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
@@ -291,6 +294,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     // The inner steps' states are gone: the one step keeps the samplers and the symmetry they left.
     st.note_dropped_samplers(&samplers, &sampler_ids);
     crate::symmetry_cmds::state_made(st, from, symmetry);
+    st.record_resample_scale(from, resample_scale);
     Ok(v)
 }
 

@@ -427,6 +427,7 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
         }
     }
     drop(sources);
+    let updated_ids: Vec<LayerId> = replacements.iter().map(|l| l.id).collect();
     s.edit(if native { "Update Vector Contents" } else { "Update SVG Contents" }, |doc, _| {
         for replacement in replacements {
             let id = replacement.id;
@@ -434,6 +435,9 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
         }
         Ok(())
     })?;
+    for id in updated_ids {
+        crate::smart_cmds::clear_layer_source_scale(s, id);
+    }
     Ok(json!({"layer":id.0,"contentsId":contents.0,"fingerprint":blake3::hash(&replacement_bytes).to_hex().to_string(),"updated":true,"warnings":warnings}))
 }
 

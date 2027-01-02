@@ -63,6 +63,8 @@ impl Unrasterize {
             history.non_linear = st.history.non_linear;
             st.history = history;
             st.state_symmetry = self.before.state_symmetry.clone();
+            st.resample_scale = self.before.resample_scale;
+            st.state_resample_scale = self.before.state_resample_scale.clone();
             st.coalesce = self.before.coalesce.clone();
             st.type_steps = self.before.type_steps.clone();
         }
@@ -89,5 +91,37 @@ impl Unrasterize {
                 let _ = s.actions_mut().list.set_automation(index, automation);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn restore_preserves_resample_scale_and_state_scales() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+        let before = s.active().unwrap().clone();
+        assert_eq!(before.resample_scale, [2.0, 0.0, 0.0, 2.0]);
+        assert!(!before.state_resample_scale.is_empty());
+
+        // Simulate a rasterize step recorded for a Last Filter job, followed by losing scale state.
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let st = s.active_mut().unwrap();
+        let rasterized = st.doc.clone();
+        let history_state = st.history.current_id();
+        st.resample_scale = crate::doc_state::IDENTITY_SCALE_MATRIX;
+        st.state_resample_scale.clear();
+
+        let unrasterize =
+            Unrasterize { before: before.clone(), rasterized, history_state, journal: s.journal.len(), typed_layer: None, provenance: None, list_revision: 0 };
+        unrasterize.restore(&mut s);
+
+        let after = s.active().unwrap();
+        assert_eq!(after.resample_scale, before.resample_scale);
+        assert_eq!(after.state_resample_scale, before.state_resample_scale);
     }
 }

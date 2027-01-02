@@ -181,6 +181,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
         crate::symmetry_cmds::restore_state_symmetry(st);
+        st.restore_resample_scale();
         first_plate |= crate::channel_cmds::pass_quick_mask_row(st, &doc, left, undoing, quick_mask_before != doc.quick_mask.is_some());
         // A layer mask targeted by a change made above is dropped where the state passed has none on its active layer,
         // as `fix_view` does at each Redo: the jump installs only its last document.

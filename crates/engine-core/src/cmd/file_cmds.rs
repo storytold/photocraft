@@ -230,6 +230,7 @@ impl crate::DocState {
         self.own_file_writes += 1;
         self.file_in_question = false;
         self.before.saved = self.doc.canvas_state;
+        self.saved_resample_scale = self.resample_scale;
         renamed
     }
 
@@ -263,6 +264,7 @@ impl crate::DocState {
     pub fn own_file_rewritten(&mut self, written: photocraft_doc::CanvasState) {
         self.own_file_writes += 1;
         self.before.saved = written;
+        self.saved_resample_scale = self.resample_scale;
     }
 
     /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] and
