@@ -88,6 +88,8 @@ fn edit_toolbar_opens_customize_toolbar_on_the_stored_layout_with_no_document() 
 #[test]
 fn clear_tools_moves_every_group_to_extra_tools_and_done_allows_an_empty_toolbar() {
     let mut app = app();
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
     let id = open(&mut app);
     let before = lists(&app, id).toolbar;
     edit(&mut app, id, ToolLists::clear_tools);
@@ -98,6 +100,7 @@ fn clear_tools_moves_every_group_to_extra_tools_and_done_allows_an_empty_toolbar
     let layout = stored(&app);
     assert!(layout.toolbar.is_empty(), "Done with an empty Toolbar list is allowed");
     assert_eq!(layout.extras, before);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history state is added");
 }
 
 #[test]
@@ -124,17 +127,6 @@ fn restore_defaults_and_cancel_only_change_the_dialog() {
 }
 
 #[test]
-fn no_history_state_is_added() {
-    let mut app = app();
-    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
-    let steps = app.session.active().unwrap().history.past_len();
-    let id = open(&mut app);
-    edit(&mut app, id, ToolLists::clear_tools);
-    confirm(&mut app, id).unwrap();
-    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
-}
-
-#[test]
 fn the_dialog_is_read_and_set_over_the_control_channel() {
     let mut app = app();
     let id = open(&mut app);
@@ -142,6 +134,15 @@ fn the_dialog_is_read_and_set_over_the_control_channel() {
     let listed =
         inspect["result"]["dialogs"].as_array().unwrap().iter().find(|d| d["id"].as_str() == Some(id.value().to_string().as_str())).cloned().expect("listed");
     assert_eq!(listed["fields"]["toolbar"][0], json!(["Move", "Artboard"]));
+    // CodeRabbit on #14811: a malformed list is refused when it is set, not stored as an empty layout at Done.
+    let before = lists(&app, id);
+    for (key, bad) in [("toolbar", json!("Move")), ("extras", json!({"a": 1})), ("toolbar", json!([["Move"], 3]))] {
+        assert!(set(&mut app, id, key, bad.clone()).is_err(), "{key} = {bad} is refused");
+    }
+    assert_eq!(lists(&app, id), before, "the refused values left the lists alone");
+    // `null` is no groups.
+    set(&mut app, id, "toolbar", Value::Null).unwrap();
+    assert!(lists(&app, id).toolbar.is_empty());
     for (k, v) in [("toolbar", json!([["Brush", "Pencil"], ["Move"]])), ("extras", json!([["Zoom"]]))] {
         let r = call(&mut app, "ui.dialog.set", json!({"dialog": id.value().to_string(), "field": k, "value": v}));
         assert_eq!(r["ok"], true, "{k}: {r}");
@@ -179,30 +180,14 @@ fn the_pending_restore_is_read_and_set_over_the_control_channel() {
     assert_eq!(flag(&app), Some(json!(true)), "set over the channel, Done turns the flag on");
 }
 
-/// CodeRabbit on #14811: a malformed list is refused when it is set, not stored as an empty layout at Done.
-#[test]
-fn a_malformed_list_is_refused_and_the_stored_layout_kept() {
-    let mut app = app();
-    let before = stored(&app);
-    let id = open(&mut app);
-    for (key, bad) in [("toolbar", json!("Move")), ("extras", json!({"a": 1})), ("toolbar", json!([["Move"], 3]))] {
-        assert!(set(&mut app, id, key, bad.clone()).is_err(), "{key} = {bad} is refused");
-    }
-    assert_eq!(lists(&app, id).toolbar, before.toolbar, "the refused values left the lists alone");
-    // `null` is no groups.
-    set(&mut app, id, "extras", Value::Null).unwrap();
-    set(&mut app, id, "toolbar", json!([["Move"]])).unwrap();
-    confirm(&mut app, id).unwrap();
-    assert_eq!(stored(&app).toolbar, vec![vec!["Move".to_string()]]);
-}
-
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-fn harness(height: f32) -> (H, DialogId) {
+/// The dialog in a window 600 points high.
+fn harness() -> (H, DialogId) {
     let mut app = app();
     let id = open(&mut app);
     let h = Harness::builder()
-        .with_size(egui::vec2(1100.0, height))
+        .with_size(egui::vec2(1100.0, 600.0))
         .with_max_steps(64)
         .with_context(app.ctx().clone())
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
@@ -210,15 +195,17 @@ fn harness(height: f32) -> (H, DialogId) {
     (h, id)
 }
 
+/// CodeRabbit on #14811: in a window about 600 points high the lists shrink so the buttons stay on screen.
 #[test]
-fn the_dialog_shows_its_lists_and_buttons_and_its_buttons_work() {
-    let (mut h, id) = harness(900.0);
-    h.run_steps(4);
+fn the_dialog_shows_its_lists_and_its_buttons_fit_a_short_window_and_work() {
+    let (mut h, id) = harness();
+    h.run_steps(5);
     for label in [HELP, "Toolbar", "Extra Tools", "Move", "Rectangular Marquee"] {
         assert!(h.query_all_by_label(label).next().is_some(), "{label} is shown");
     }
-    for label in ["Done", "Cancel", "Restore Defaults", "Clear Tools"] {
-        assert!(h.query_by_role_and_label(Role::Button, label).is_some(), "the {label} button is shown");
+    for label in ["Done", "Cancel", "Restore Defaults", "Clear Tools", "Save Preset…", "Load Preset…"] {
+        let bottom = h.get_by_role_and_label(Role::Button, label).rect().bottom();
+        assert!(bottom <= 600.0, "{label} ends at {bottom}, inside the 600-point window");
     }
     h.get_by_role_and_label(Role::Button, "Clear Tools").click();
     h.run_steps(4);
@@ -234,16 +221,4 @@ fn the_dialog_shows_its_lists_and_buttons_and_its_buttons_work() {
     h.run_steps(4);
     assert!(!is_open(h.state(), id), "Done closed it");
     assert!(stored(h.state()).toolbar.is_empty(), "and committed it");
-}
-
-/// CodeRabbit on #14811: in a window about 600 points high the lists shrink so the buttons stay
-/// on screen.
-#[test]
-fn the_buttons_stay_on_screen_in_a_short_window() {
-    let (mut h, _id) = harness(600.0);
-    h.run_steps(5);
-    for label in ["Done", "Cancel", "Restore Defaults", "Clear Tools"] {
-        let bottom = h.get_by_role_and_label(Role::Button, label).rect().bottom();
-        assert!(bottom <= 600.0, "{label} ends at {bottom}, inside the 600-point window");
-    }
 }

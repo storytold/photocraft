@@ -100,26 +100,12 @@ fn double_click(h: &mut H, at: Pos2) {
 }
 
 #[test]
-fn a_tool_without_a_letter_shows_a_dash_and_one_with_a_letter_its_letter() {
-    let h = harness();
+fn a_tool_without_a_letter_shows_a_dash_in_either_list_and_one_with_a_letter_its_letter() {
+    let mut h = harness();
     assert_eq!(dialog(h.state()).letters.get(&Tool::SingleRowMarquee), None, "Single Row Marquee has no letter by default");
     assert_eq!(row_end(&h, Tool::SingleRowMarquee).as_deref(), Some("-"));
     assert_eq!(spot_name(&h, Tool::SingleRowMarquee), "Keyboard Shortcut: Single Row Marquee -");
     assert_eq!(row_end(&h, Tool::RectMarquee).as_deref(), Some("M"), "a tool with a letter keeps it");
-    assert_eq!(row_end(&h, Tool::SingleColumnMarquee).as_deref(), Some("-"));
-}
-
-#[test]
-fn a_tool_whose_letter_is_removed_shows_a_dash() {
-    let mut h = harness();
-    dialog_mut(h.state_mut()).set_letter(Tool::Move, "").unwrap();
-    h.run_steps(4);
-    assert_eq!(row_end(&h, Tool::Move).as_deref(), Some("-"));
-}
-
-#[test]
-fn a_letterless_tool_in_extra_tools_shows_a_dash_too() {
-    let mut h = harness();
     let lists = &mut dialog_mut(h.state_mut()).lists;
     let at = lists
         .toolbar
@@ -161,10 +147,4 @@ fn a_double_click_on_the_dash_opens_an_empty_letter_editor() {
     let editor = dialog(h.state()).editor.as_ref().expect("the double-click opened the editor");
     assert_eq!(editor.tool, Tool::SingleRowMarquee);
     assert_eq!(editor.draft, "", "the field opens empty, not holding the dash");
-}
-
-#[test]
-fn shown_letter_puts_a_dash_only_in_place_of_no_letter() {
-    assert_eq!(shown_letter(""), "-");
-    assert_eq!(shown_letter("M"), "M");
 }

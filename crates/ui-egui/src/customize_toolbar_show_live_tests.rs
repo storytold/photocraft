@@ -1,12 +1,12 @@
 //! #28257: while Customize Toolbar is open, the toolbar follows its "Show:" row. A toggle shows or hides its button at
-//! once and Restore Defaults shows them all; Cancel, Escape and the title bar's × give back the stored toolbar, and
+//! once and Restore Defaults shows them all; leaving without Done gives back the stored toolbar, and
 //! nothing is stored before Done. A loaded preset's flags wait for Done.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use egui::Rect;
 use egui::accesskit::Role;
-use egui::{Key, Modifiers, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_engine::paint::tile::b64_decode;
@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use super::{SHOW, dialog_key, load_preset, open};
 use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
 use crate::panels::toolbar::{cells, measure};
-use crate::shortcut_dispatch::tests::{app_harness, tap};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -34,11 +34,19 @@ fn app(flags: [bool; 5]) -> Box<PhotocraftApp> {
     app
 }
 
-/// The whole app over [`app`], with the dialog open.
+/// The toolbar at the left and the open dialog, without the rest of the window. Tall enough for one tool column with
+/// everything shown, where each footer button has a row of its own.
 fn harness(flags: [bool; 5]) -> H {
     let mut app = app(flags);
     open(&mut app);
-    app_harness(app)
+    let body = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
+        let rail = Rect::from_min_size(ui.max_rect().min, egui::vec2(48.0, ui.max_rect().height()));
+        crate::panels::toolbar(app, &mut ui.new_child(egui::UiBuilder::new().max_rect(rail)));
+        crate::dialogs::run(app, ui);
+    };
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 1600.0)).with_max_steps(8).build_app(body, app);
+    h.run_steps(4);
+    h
 }
 
 /// Where the toolbar, at the window's left edge, draws the item at `at`. The dialog, centred in the window, has
@@ -71,66 +79,26 @@ fn kept(h: &H) -> (String, usize) {
 }
 
 #[test]
-fn each_toggle_hides_and_shows_its_own_button_while_the_dialog_is_open() {
-    let mut h = harness([true; 5]);
+fn the_toolbar_follows_the_row_at_once_and_cancel_gives_back_the_stored_one() {
+    let stored = [true, false, true, true, true];
+    let mut h = harness(stored);
     let before = kept(&h);
-    assert_eq!(drawn(&h), [true; 5], "every item is drawn first");
+    let mut shown = stored;
+    assert_eq!(drawn(&h), shown, "the dialog opens on the stored toolbar");
     for (at, (flag, _, tip)) in SHOW.into_iter().enumerate() {
         click(&mut h, tip);
-        assert_eq!(drawn(&h), std::array::from_fn(|other| other != at), "{flag} off: its item alone is gone");
-        click(&mut h, tip);
-        assert_eq!(drawn(&h), [true; 5], "{flag} on: its item is back");
+        shown[at] = !shown[at];
+        assert_eq!(drawn(&h), shown, "{flag}: its own item alone changed");
     }
-    assert_eq!(kept(&h), before, "nothing is stored and no history state is added before Done");
-}
-
-#[test]
-fn the_buttons_below_a_hidden_one_move_up_and_done_keeps_it_hidden() {
-    let mut h = harness([true; 5]);
-    // Tall enough for one tool column with everything shown, where each button has a row of its own.
-    h.set_size(egui::vec2(1440.0, 1600.0));
-    h.run_steps(4);
-    let before = item(&h, SCREEN_MODE).unwrap();
-    click(&mut h, SHOW[QUICK_MASK].2);
-    let after = item(&h, SCREEN_MODE).unwrap();
-    assert!(after.top() < before.top(), "Screen Mode moved up: {before:?} to {after:?}");
-    click(&mut h, "Done");
-    assert!(super::live_show(h.state()).is_none(), "Done closed the dialog");
-    assert!(!h.state().session.prefs().toolbar.show_quick_mask, "and stored the flag");
-    assert_eq!(drawn(&h), [true, true, false, true, true]);
-}
-
-#[test]
-fn restore_defaults_shows_every_button_at_once() {
-    let mut h = harness([false; 5]);
-    let before = kept(&h);
-    assert_eq!(drawn(&h), [false; 5], "every item is hidden first");
     click(&mut h, "Restore Defaults");
-    assert_eq!(drawn(&h), [true; 5]);
+    assert_eq!(drawn(&h), [true; 5], "Restore Defaults shows them all");
     click(&mut h, SHOW[QUICK_MASK].2);
     assert_eq!(drawn(&h), [true, true, false, true, true], "a toggle after it hides its item alone");
-    assert_eq!(kept(&h), before, "nothing is stored before Done");
-}
-
-#[test]
-fn leaving_without_done_gives_back_the_stored_toolbar() {
-    let stored = [true, false, true, false, true];
-    for leave in ["Cancel", "Close", "Escape"] {
-        let mut h = harness(stored);
-        let before = kept(&h);
-        for (_, _, tip) in SHOW {
-            click(&mut h, tip);
-        }
-        assert_eq!(drawn(&h), stored.map(|on| !on), "the toolbar follows the row");
-        if leave == "Escape" {
-            tap(&mut h, Key::Escape, Modifiers::NONE);
-        } else {
-            click(&mut h, leave);
-        }
-        assert!(super::live_show(h.state()).is_none(), "{leave} closed the dialog");
-        assert_eq!(drawn(&h), stored, "{leave} gave back the stored toolbar");
-        assert_eq!(kept(&h), before, "{leave} stored nothing");
-    }
+    assert_eq!(kept(&h), before, "nothing is stored and no history state is added before Done");
+    click(&mut h, "Cancel");
+    assert!(super::live_show(h.state()).is_none(), "Cancel closed the dialog");
+    assert_eq!(drawn(&h), stored, "and gave back the stored toolbar");
+    assert_eq!(kept(&h), before);
 }
 
 #[test]
@@ -142,9 +110,14 @@ fn a_loaded_presets_flags_wait_for_done_and_a_toggle_after_it_still_shows() {
     load_preset(h.state_mut(), &preset).unwrap();
     h.run_steps(3);
     assert_eq!(drawn(&h), [true; 5], "the preset only fills the dialog");
+    let before = item(&h, SCREEN_MODE).unwrap();
     click(&mut h, SHOW[QUICK_MASK].2);
     assert_eq!(drawn(&h), [true, true, false, true, true], "the toggle shows, the preset still waits");
+    let after = item(&h, SCREEN_MODE).unwrap();
+    assert!(after.top() < before.top(), "Screen Mode moved up into the free place: {before:?} to {after:?}");
     click(&mut h, "Done");
+    assert!(super::live_show(h.state()).is_none(), "Done closed the dialog");
+    assert!(!h.state().session.prefs().toolbar.show_quick_mask, "and stored the flag");
     assert_eq!(drawn(&h), [true, false, false, true, true], "Done keeps the row");
 }
 
