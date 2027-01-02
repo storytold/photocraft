@@ -927,7 +927,9 @@ pub fn change_bounds_in(layers: &[Layer], k: usize, ancestors: &Ancestors, depth
             let mut acc = composite_bounds(layer, canvas)?;
             let mut inner = ancestors.to_vec();
             inner.push((layers, k));
-            for (j, c) in g.children.iter().enumerate() {
+            // Toggling this group leaves hidden children hidden (#6533). Keep
+            // the original indices for the backdrop and clip-base lookups.
+            for (j, c) in g.children.iter().enumerate().filter(|(_, child)| child.visible) {
                 if matches!(c.content, LayerContent::Adjustment(_)) || matches!(c.content, LayerContent::Group(_)) && c.blend == BlendMode::PassThrough {
                     acc = join(acc, change_bounds_in(&g.children, j, &inner, depth, canvas)?);
                 }
