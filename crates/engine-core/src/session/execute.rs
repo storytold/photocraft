@@ -283,9 +283,9 @@ impl Session {
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
         }
-        // A `layer.translate` step name other than Free Transform likewise (#31368).
+        // A `layer.translate` step name the move can't have likewise (#31368, #31393).
         if id == "layer.translate" && crate::float_cmds::drops_for(self, id) {
-            crate::layer_multi_cmds::translate_step_name(params)?;
+            crate::layer_multi_cmds::translate_step_name(self, params)?;
         }
         // Copy and Cut of an area that is empty once the floating piece is placed likewise (#29664).
         if crate::float_cmds::drops_for(self, id) {

@@ -425,7 +425,7 @@ fn selected_shape_style_is_available_when_absent_and_dismissal_does_not_enable_i
 }
 
 #[test]
-fn selected_shape_swatch_clicks_are_one_undo_step_each_and_keep_tool_defaults() {
+fn selected_shape_swatch_clicks_in_one_popup_are_one_undo_step_and_keep_tool_defaults() {
     let mut app = app("rgb", 32);
     app.run("shape.create", json!({"rect": [20,20,80,60], "fill": [0.2, 0.4, 0.6, 0.5], "stroke": {"width": 5, "color": "#ee3355"}})).unwrap();
     let original = shape(&app).clone();
@@ -438,13 +438,12 @@ fn selected_shape_swatch_clicks_are_one_undo_step_each_and_keep_tool_defaults() 
     click_swatch(&mut h, "RGB Green");
     assert_eq!(shape(h.state()).fill, Some(solid_paint([0.0, 1.0, 0.0, 0.5])), "the fill's alpha stays");
     click_swatch(&mut h, "RGB Blue");
-    assert_eq!(history(h.state()), before + 2);
+    assert_eq!(shape(h.state()).fill, Some(solid_paint([0.0, 0.0, 1.0, 0.5])), "the second pick is on the shape");
+    assert_eq!(history(h.state()), before + 1, "picks in one open popup are one step (#31393)");
     assert_eq!(shape(h.state()).stroke, original.stroke);
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert_eq!((h.state().session.tools.foreground, h.state().session.tools.background, h.state().ui.tool_options.clone()), defaults);
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(shape(h.state()).fill, Some(solid_paint([0.0, 1.0, 0.0, 0.5])));
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(shape(h.state()).fill, original.fill);
 }

@@ -709,6 +709,69 @@ fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients:
     }
 }
 
+/// The History step the reference names an edit of `field` in Properties after (#31393). `None` leaves the name to
+/// `shape.edit`, which knows a regular polygon's, a triangle's and an arrowhead's.
+fn panel_step(field: &str, sh: &photocraft_doc::ShapeLayer) -> Option<&'static str> {
+    use photocraft_engine::vector_cmds::panel_steps as steps;
+    let star = matches!(sh.live, Some(photocraft_doc::vector::LiveShape::Polygon { star_ratio, .. }) if star_ratio < 1.0);
+    match field {
+        "fill" => Some(steps::FILL),
+        "stroke" | "stroke-w" | "style" => Some(steps::STROKE),
+        "wh" => Some(steps::SIZE),
+        "radii" => Some(steps::RADII),
+        "star" => Some(steps::STAR_RATIO),
+        "sides" if star => Some(steps::SIDES),
+        "corner-radius" if star => Some(steps::CORNER_RADIUS),
+        _ => None,
+    }
+}
+
+/// The opening of a Fill or Stroke popup whose picks share one History step (#31393), kept until that popup closes.
+#[derive(Clone, Default)]
+struct PaintPopup {
+    /// The pass of its first pick.
+    first: Option<u64>,
+    /// The popups open at that pick, the chip's and any list opened in it, that are still open.
+    open: Vec<egui::Id>,
+}
+
+impl PaintPopup {
+    fn id() -> egui::Id {
+        egui::Id::unique("photocraft-shape-paint-popup")
+    }
+
+    /// The coalesce key of a pick under `prefix` in the popup open now.
+    fn key(ctx: &egui::Context, prefix: &str) -> String {
+        let (pass, open) = (ctx.cumulative_pass_nr(), Self::open_now(ctx));
+        let first = ctx.data_mut(|d| {
+            let run = d.get_temp_mut_or_default::<Self>(Self::id());
+            if run.first.is_none() {
+                *run = Self { first: Some(pass), open };
+            }
+            run.first.unwrap_or(pass)
+        });
+        format!("{prefix}:popup-{first}")
+    }
+
+    /// Ends the run of picks once its popup was closed in the last frame, so the next opening starts a step of its own,
+    /// also when another chip's popup took its place. After the pass's events: a pick of No Color closes the popup and
+    /// still belongs to it.
+    fn end_if_closed(ctx: &egui::Context) {
+        let now = Self::open_now(ctx);
+        ctx.data_mut(|d| {
+            let run = d.get_temp_mut_or_default::<Self>(Self::id());
+            run.open.retain(|id| now.contains(id));
+            if run.open.is_empty() {
+                run.first = None;
+            }
+        });
+    }
+
+    fn open_now(ctx: &egui::Context) -> Vec<egui::Id> {
+        craft::ui::runtime::overlay::open_popups(ctx).into_iter().map(|(id, ..)| id).collect()
+    }
+}
+
 /// Properties panel for a shape layer: Appearance (fill, stroke) and live shape geometry.
 ///
 /// Each pass reads the layer fresh and applies only the events the panel reports in that pass, so a
@@ -719,6 +782,8 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let locks = st.doc.effective_locks(id);
     let locked = locks.all || locks.pixels;
     let ppi = f64::from(st.doc.resolution_dpi);
+    // The step names for several selected shapes were not measured (#31393): they stay as they are.
+    let alone = st.selected_layers().len() < 2;
     let Some(sh) = st.doc.layer(id).and_then(|l| match &l.content {
         LayerContent::Shape(sh) => Some(sh.clone()),
         _ => None,
@@ -773,8 +838,15 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         };
         let mut patch = edit.patch;
         patch["layer"] = json!(id.0);
-        if let Some(key) = history_keys::coalesce(&prefix(edit.field), event) {
+        let key = match edit.field {
+            "fill" | "stroke" if alone => Some(PaintPopup::key(ui.ctx(), &prefix(edit.field))),
+            field => history_keys::coalesce(&prefix(field), event),
+        };
+        if let Some(key) = key {
             patch["coalesce"] = json!(key);
+        }
+        if alone && let Some(step) = panel_step(edit.field, &sh) {
+            patch["stepName"] = json!(step);
         }
         match app.run("shape.edit", patch) {
             Ok(_) => {
@@ -790,6 +862,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
             }
         }
     }
+    PaintPopup::end_if_closed(ui.ctx());
     if applied && let Some(rgb) = recent {
         // A colour picked in a Fill/Stroke popover joins the Recently Used Colors once the edit took it.
         crate::paint_picker::remember(app, rgb);

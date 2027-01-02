@@ -1018,6 +1018,46 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
 /// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
 pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
 
+/// The History names of a shape's edits in Properties (#31393): `shape.edit` takes one as `stepName` with the parameter
+/// it is named after ([`panel_step`]).
+pub mod panel_steps {
+    pub const FILL: &str = "Set Shape Layer Fill";
+    pub const STROKE: &str = "Set Shape Layer Stroke";
+    pub const RADII: &str = "Change Rounded Rectangle";
+    pub const STAR_RATIO: &str = "Change Polygon Sides Indent";
+    pub const SIDES: &str = "Change Polygon Sides";
+    pub const CORNER_RADIUS: &str = "Change Rounded Polygon";
+    pub const SIZE: &str = crate::transform_cmds::CHANGE_BOUNDING_BOX;
+}
+
+/// The [`panel_steps`] name `step` is, when `p` sets what that name goes with on a shape of the kind `kind`: a value the
+/// edit ignores, such as `null` radii or the sides of a rectangle, names no step.
+fn panel_step(step: &Value, p: &Value, kind: Option<&str>) -> Option<&'static str> {
+    let is = |kinds: &[&str]| kind.is_some_and(|kind| kinds.contains(&kind));
+    let polygon = is(&["polygon", "star"]);
+    [
+        // `null` removes the paint.
+        (panel_steps::FILL, p.get("fill").is_some()),
+        (panel_steps::STROKE, p.get("stroke").is_some()),
+        (panel_steps::RADII, is(&["rect", "rectangle", "roundedRect", "roundRect"]) && p.get("radii").is_some() && radii(p).is_some()),
+        (panel_steps::STAR_RATIO, polygon && f64p(p, "starRatio").is_some()),
+        (panel_steps::SIDES, polygon && f64p(p, "sides").is_some()),
+        (panel_steps::CORNER_RADIUS, polygon && f64p(p, "cornerRadius").is_some()),
+        (panel_steps::SIZE, kind.is_some() && !is(&["line"]) && nums::<4>(p, "rect").is_some()),
+    ]
+    .into_iter()
+    .find_map(|(name, set)| (set && step.as_str() == Some(name)).then_some(name))
+}
+
+/// The kind of live shape an edit with `p` leaves in the layer `id`.
+fn edited_kind<'a>(s: &Session, id: LayerId, p: &'a Value) -> Option<&'a str> {
+    let current = || match &s.active()?.doc.layer(id)?.content {
+        LayerContent::Shape(shape) => shape.live.as_ref().map(live_kind),
+        _ => None,
+    };
+    p.get("kind").and_then(Value::as_str).or_else(current)
+}
+
 /// The History name of a Freeform Pen stroke, also one that continues a shape.
 const FREEFORM_PEN: &str = "Freeform Pen";
 
@@ -1041,12 +1081,12 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(FREEFORM_PEN) && p.get("path").is_some() => FREEFORM_PEN,
         // The Line tool's end and side handles (#33235, #33981).
         Some(v) if resizes && v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => crate::transform_cmds::TRANSFORM_PATH,
-        // The Curvature Pen's clicks on the shape layer it is drawing (#12752).
-        Some(v) => super::paths::PEN_STEP_NAMES.into_iter().find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
+        // Properties' own edits (#31393), and the Curvature Pen's clicks on the shape layer it is drawing (#12752).
+        Some(v) => panel_step(v, p, edited_kind(s, id, p)).or_else(|| super::paths::PEN_STEP_NAMES.into_iter().find(|&n| v.as_str() == Some(n))).ok_or_else(|| {
             bad(
                 CMD,
                 format!(
-                    "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, \"Freeform Pen\" with `path`, or a Pen step name: \"{}\"",
+                    "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" or \"Set Shape Layer Fill\" with `fill`, \"Freeform Pen\" with `path`, \"Set Shape Layer Stroke\" with `stroke`, \"Change Rounded Rectangle\" with `radii`, \"Change Polygon Sides Indent\" with `starRatio`, \"Change Polygon Sides\" with `sides`, \"Change Rounded Polygon\" with `cornerRadius`, \"Change Bounding Box\" with `rect`, or a Pen step name: \"{}\"",
                     super::paths::PEN_STEP_NAMES.join("\", \"")
                 ),
             )

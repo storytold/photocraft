@@ -29,7 +29,11 @@ pub const FLIP_HORIZONTAL: &str = "Flip Horizontal";
 pub const FLIP_VERTICAL: &str = "Flip Vertical";
 pub const ROTATE: &str = "Rotate";
 
-const STEP_NAMES: [&str; 5] = [TRANSFORM_PATH, TRANSFORM_AGAIN, FLIP_HORIZONTAL, FLIP_VERTICAL, ROTATE];
+/// The History step name of W, H, X and Y typed in Properties for a shape layer (`edit.transform`, `layer.translate` and
+/// `shape.edit` `stepName`, #31393).
+pub const CHANGE_BOUNDING_BOX: &str = "Change Bounding Box";
+
+const STEP_NAMES: [&str; 6] = [TRANSFORM_PATH, TRANSFORM_AGAIN, FLIP_HORIZONTAL, FLIP_VERTICAL, ROTATE, CHANGE_BOUNDING_BOX];
 
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: "edit.transform".into(), msg: msg.into() }
@@ -1933,10 +1937,9 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     // step as the reference does. Passed in, not renamed after: the edit may land later as a job.
     let step_name = match p.get("stepName") {
         None | Some(Value::Null) => "Free Transform",
-        Some(v) => STEP_NAMES
-            .into_iter()
-            .find(|name| v.as_str() == Some(name))
-            .ok_or_else(|| bad("`stepName` must be \"Transform Path\", \"Transform Again\", \"Flip Horizontal\", \"Flip Vertical\" or \"Rotate\""))?,
+        Some(v) => STEP_NAMES.into_iter().find(|name| v.as_str() == Some(name)).ok_or_else(|| {
+            bad("`stepName` must be \"Transform Path\", \"Transform Again\", \"Flip Horizontal\", \"Flip Vertical\", \"Rotate\" or \"Change Bounding Box\"")
+        })?,
     };
     let with_background = match p.get("withBackground") {
         None | Some(Value::Null) => false,
@@ -1986,6 +1989,10 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     };
     if let Some(missing) = ids.iter().find(|id| st.doc.layer(**id).is_none()) {
         return Err(EngineError::NoLayer(*missing));
+    }
+    // The layers asked for, before those linked to them join.
+    if step_name == CHANGE_BOUNDING_BOX && (lone.is_some() || !crate::layer_multi_cmds::all_shapes(&st.doc, &ids)) {
+        return Err(bad("`stepName` \"Change Bounding Box\" needs shape layers"));
     }
     // The named layer or the selection takes its linked layers along, as the Move tool does: in
     // Photoshop transforming one linked layer transforms the whole link group (#11217), but not a
@@ -2218,7 +2225,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB and Grayscale draw every smooth method as Bilinear; does not apply to smart objects or to their linked masks and filter masks: they are always drawn with the preference (Smoother, Sharper and Automatic in 8 and 16-bit RGB only, elsewhere as Bicubic), unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB and Grayscale draw every smooth method as Bilinear; does not apply to smart objects or to their linked masks and filter masks: they are always drawn with the preference (Smoother, Sharper and Automatic in 8 and 16-bit RGB only, elsewhere as Bicubic), unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate|Change Bounding Box"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs, Properties Change Bounding Box, for shape layers only; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
