@@ -87,3 +87,24 @@ fn picking_a_bucket_pattern_leaves_the_active_pattern_fill_layer_alone() {
     assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.display_name().to_owned()).as_deref(), Some("Dots"));
     assert_eq!(app.session.active().unwrap().history.entries().len(), steps, "the document is not edited");
 }
+
+/// #36338: Delete from a pattern row's context menu in the top Options bar pattern dropdown must
+/// remove the pattern from the library, just like the Patterns panel does.
+#[test]
+fn deleting_from_options_bar_pattern_dropdown_removes_pattern() {
+    let mut h = bar(true);
+    assert!(h.state().session.patterns.items.iter().any(|p| p.display_name() == "Swatchy"));
+    let swatch = h.query_all_by_label("Patterns").find(|n| n.accesskit_node().role() != Role::Label).expect("pattern swatch");
+    swatch.click();
+    h.run_steps(4);
+    let row = h.query_all_by_label("Swatchy").next().expect("Swatchy row in dropdown");
+    let pos = row.rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(4);
+    let delete = h.query_all_by_label("Delete").next().expect("Delete context menu item");
+    delete.click();
+    h.run_steps(4);
+    assert!(!h.state().session.patterns.items.iter().any(|p| p.display_name() == "Swatchy"), "Swatchy must be deleted from the pattern library");
+}
