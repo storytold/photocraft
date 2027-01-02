@@ -719,7 +719,8 @@ pub(crate) struct Overlay {
     screen: Screen,
     /// View › Pixel Art Preview, as the canvas picture under the view reads it.
     sampled: bool,
-    /// Changes with the view, its look and, for printed spot inks, the display transform.
+    /// Changes with the view, its look, Pixel Art Preview and, for printed spot inks and a Quick Mask mixed in linear
+    /// light, the display transform.
     pub(crate) key: u64,
 }
 

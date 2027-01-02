@@ -361,6 +361,14 @@ mod tests {
         delta.clear();
         let canvas = crate::channel_view::Overlay::of(&app, idx, doc, None).and_then(|o| o.render(doc, doc.bounds(), 1)).unwrap();
         assert_eq!(pixels[7], canvas[7], "a masked pixel reads as on the canvas");
+        assert!(pixels[7].a() < 255, "with Desaturate Monitor Colors By on the masked pixel is the translucent tint: {:?}", pixels[7]);
+        app.session.color_mut().settings.desaturate_monitor_colors_on = false;
+        let doc = &app.session.active().unwrap().doc;
+        let texture = upload(&ctx, &app, "quick-mask-preview-off", doc, None);
+        let mut delta = ctx.tex_manager().write().take_delta();
+        let egui::ImageData::Color(image) = &delta.set.get(&texture.id()).unwrap()[0].image;
+        assert_eq!(image.pixels[7].a(), 255, "with it off the masked pixel is the opaque mix: {:?}", image.pixels[7]);
+        delta.clear();
     }
 
     #[test]
