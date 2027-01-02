@@ -713,8 +713,24 @@ fn has_shape(groups: &[Group<ShapePreset>], name: &str) -> bool {
 }
 
 /// Whether a preset group, or one inside it, is named `name`.
-pub(crate) fn has_group(groups: &[Group<ShapePreset>], name: &str) -> bool {
+fn has_group(groups: &[Group<ShapePreset>], name: &str) -> bool {
     library(groups).iter().any(|g| g.name == name)
+}
+
+/// The `incoming` groups whose name no group of the library has, at any level. A group inside one of them gets a free name when
+/// its own is taken, so that a name still means one group.
+pub(crate) fn new_groups_of(library_now: &[Group<ShapePreset>], incoming: Vec<Group<ShapePreset>>) -> Vec<Group<ShapePreset>> {
+    fn free_inner(g: &mut Group<ShapePreset>, taken: &mut std::collections::HashSet<String>) {
+        for inner in &mut g.subgroups {
+            inner.name = super::unique_group(&inner.name, |n| taken.contains(n));
+            taken.insert(inner.name.clone());
+            free_inner(inner, taken);
+        }
+    }
+    let mut taken: std::collections::HashSet<String> = library(library_now).into_iter().map(|g| g.name.clone()).collect();
+    let mut fresh: Vec<_> = incoming.into_iter().filter(|g| taken.insert(g.name.clone())).collect();
+    fresh.iter_mut().for_each(|g| free_inner(g, &mut taken));
+    fresh
 }
 
 /// `name`, or `name 1`, `name 2`… so that a command that names a group means one.

@@ -48,9 +48,7 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     let ps: &PresetState = s.presets();
     let gradients = new_groups(&ps.gradients, groups(&v, "gradients"));
     let styles = new_groups(&ps.styles, crate::presets::styles::upgrade_saved(groups(&v, "styles"), v.get("styles_version").and_then(Value::as_u64)));
-    // A shape group inside another one has its name to itself too (#30950).
-    let mut shapes = new_groups(&ps.shapes, groups(&v, "shapes"));
-    shapes.retain(|g: &Group<_>| !crate::presets::shapes::has_group(&ps.shapes, &g.name));
+    let shapes = crate::presets::shapes::new_groups_of(&ps.shapes, groups(&v, "shapes"));
     let pattern_groups = new_groups(&ps.pattern_groups, groups(&v, "pattern_groups"));
     // Tool presets are a flat list. Read them like the launch loader does (entry by entry, checked
     // names), and keep the library within its cap, so what we import survives a restart.

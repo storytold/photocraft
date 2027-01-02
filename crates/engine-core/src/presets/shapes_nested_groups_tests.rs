@@ -128,6 +128,17 @@ fn a_group_is_found_by_its_exact_name_and_never_among_the_custom_shapes() {
     assert_eq!(edit(&mut s, json!({"action": "move", "preset": " Two ", "to": " Set "}))["group"], " Set ", "the group it went to");
 }
 
+/// Migrate Presets adds the groups the library does not have at any level, and a name inside them that is taken gets a number.
+#[test]
+fn migrated_groups_keep_every_name_to_one_group() {
+    let s = session();
+    let mut outer = Group::new("Fresh", Vec::new());
+    outer.subgroups = ["Inner", "Own"].map(|name| Group::new(name, Vec::new())).into();
+    let added = super::new_groups_of(&s.presets().shapes, vec![Group::new("Deepest", Vec::new()), outer]);
+    let names: Vec<_> = super::library(&added).iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["Fresh", "Inner 1", "Own"]);
+}
+
 #[test]
 fn a_shape_moved_onto_its_own_place_leaves_the_group_beside_it() {
     let mut s = session();
