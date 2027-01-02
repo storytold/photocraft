@@ -300,3 +300,23 @@ fn a_sort_by_a_column_deleted_through_automation_is_forgotten() {
     h.run_steps(4);
     assert_eq!(shown(&h), LABELS, "back in record order, not sorted by Area again");
 }
+
+/// The same when the panel is not drawn between the delete and the restore: the sort was made before the column was
+/// deleted, so it stays gone.
+#[test]
+fn a_sort_by_a_column_deleted_and_restored_between_two_frames_is_forgotten() {
+    let mut h = panel(app());
+    header_menu(&mut h, "Area", "Sort Ascending");
+    assert_ne!(shown(&h), LABELS, "sorted by Area");
+    h.state_mut().run("measurementLog.removeColumns", json!({"columns": ["area"]})).unwrap();
+    h.state_mut().run("measurementLog.restoreColumns", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(shown(&h), LABELS, "back in record order, not sorted by Area again");
+    // A new sort after the restore is kept.
+    header_menu(&mut h, "Area", "Sort Ascending");
+    assert_ne!(shown(&h), LABELS);
+    // Deleting another column does not cancel the sort.
+    h.state_mut().run("measurementLog.removeColumns", json!({"columns": ["height"]})).unwrap();
+    h.run_steps(4);
+    assert_ne!(shown(&h), LABELS, "still sorted by Area");
+}

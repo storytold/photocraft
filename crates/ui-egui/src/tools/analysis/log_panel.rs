@@ -182,9 +182,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
         SORT_ASCENDING | SORT_DESCENDING => {
             let ctx = app.ctx().clone();
             let shown = shown_columns(app);
+            let removals = |key: &str| app.session.analysis.column_removals.get(key).copied().unwrap_or(0);
             edit_view(&ctx, |view| {
                 if let Some(key) = sort_target(view).filter(|key| shown.contains(key)) {
                     view.sort = Some(ColumnSort::new(ColumnKey::new(key), id == SORT_DESCENDING));
+                    view.sort_removals = removals(key);
                 }
             });
             Ok(())
@@ -220,6 +222,9 @@ type DragStart = (Vec<&'static str>, Option<&'static str>, Option<&'static str>,
 struct LogView {
     /// The column the rows are sorted by, and the direction; `None` keeps the record order.
     sort: Option<ColumnSort>,
+    /// How often the sorted column had been deleted when the sort was made: a sort from before a delete does not
+    /// come back with the restored column, whether or not the panel was drawn in between.
+    sort_removals: u64,
     /// The selected columns, in display order.
     columns: Vec<&'static str>,
     /// Where a Shift-click range of columns starts.
@@ -333,11 +338,13 @@ pub(super) fn shown_columns(app: &PhotocraftApp) -> Vec<&'static str> {
     analysis_cmds::shown_log_columns(&analysis.log, &analysis.data_points, &analysis_cmds::removed_columns(app.session.prefs()))
 }
 
-/// The sort in force: the kept one while its column shows. A deleted column sorts nothing, nor does a log without
-/// rows (it has no columns).
+/// The sort in force: the kept one while its column shows and was not deleted since the sort was made. A deleted
+/// column sorts nothing, nor does a log without rows (it has no columns).
 fn active_sort(app: &PhotocraftApp) -> Option<ColumnSort> {
     let shown = shown_columns(app);
-    view(app.ctx()).sort.filter(|sort| static_key(&sort.key).is_some_and(|key| shown.contains(&key)))
+    let view = view(app.ctx());
+    let removals = |key: &str| app.session.analysis.column_removals.get(key).copied().unwrap_or(0);
+    view.sort.filter(|sort| static_key(&sort.key).is_some_and(|key| shown.contains(&key) && removals(key) == view.sort_removals))
 }
 
 /// The ids of the log's rows in the order the panel shows them.

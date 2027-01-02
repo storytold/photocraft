@@ -286,6 +286,9 @@ pub struct AnalysisState {
     pub(crate) next_ruler: u64,
     pub(crate) next_count: u64,
     pub data_points: DataPoints,
+    /// How often each Measurement Log column was deleted in this session. A panel that keeps a sort by a column
+    /// compares it with the count the sort was made at, so the sort does not come back with a restored column.
+    pub column_removals: std::collections::BTreeMap<&'static str, u64>,
 }
 
 // ---------------------------------------------------------------------------------------------

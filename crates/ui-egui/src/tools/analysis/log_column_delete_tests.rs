@@ -14,7 +14,6 @@ use crate::theme::AppTheme;
 use crate::tools::analysis::log_panel::{self, DELETE_COLUMNS_PREF, DeleteColumns};
 use crate::{PhotocraftApp, Services};
 use craft::ui::dialog::StandardPrompt;
-use photocraft_engine::analysis_cmds::REMOVED_COLUMNS_PREF;
 
 const RECORD: &str = "image.analysis.recordMeasurements";
 /// The trash button's name while columns are selected.
@@ -99,7 +98,7 @@ fn question(h: &H) -> Option<egui::Id> {
 }
 
 fn removed(app: &PhotocraftApp) -> Value {
-    app.session.prefs().dialogs.get(REMOVED_COLUMNS_PREF).cloned().unwrap_or(Value::Null)
+    json!(app.session.prefs().measurement_log.removed_columns)
 }
 
 #[test]
@@ -207,7 +206,7 @@ fn a_removed_column_stays_hidden_for_new_rows_after_a_restart_and_in_the_export(
     next.framework.move_memories(&mut next.session);
     let h = panel(next);
     assert!(!headers(&h).contains(&"Area".to_string()), "still deleted after a restart: {:?}", headers(&h));
-    assert_eq!(removed(h.state()), json!({"columns": ["area"]}));
+    assert_eq!(removed(h.state()), json!(["area"]));
 }
 
 #[test]
@@ -225,7 +224,7 @@ fn restore_deleted_columns_brings_them_back() {
     h.get_by_role_and_label(Role::MenuItem, "Restore Deleted Columns").click();
     h.run_steps(6);
     assert_eq!(headers(&h), ["Label", "Area", "Perimeter", "Circularity", "Height", "Length", "Angle"]);
-    assert_eq!(removed(h.state()), Value::Null);
+    assert_eq!(removed(h.state()), json!([]));
 }
 
 /// Not measured: what the checkbox does afterwards. As with the rows' question, "Don't show again" deletes at once the
@@ -260,7 +259,7 @@ fn remove_and_restore_columns_refuse_bad_params() {
     for bad in [json!({"columns": "area"}), json!({"columns": ["nope"]}), json!({"columns": [true]})] {
         assert!(app.run("measurementLog.restoreColumns", bad.clone()).is_err(), "{bad}");
     }
-    assert_eq!(removed(&app), Value::Null, "nothing changed");
+    assert_eq!(removed(&app), json!([]), "nothing changed");
     assert_eq!(app.run("measurementLog.removeColumns", json!({"columns": ["height", "area", "area"]})).unwrap(), json!({"removed": ["area", "height"]}));
     assert_eq!(app.run("measurementLog.restoreColumns", json!({"columns": ["area"]})).unwrap(), json!({"removed": ["height"]}));
     assert_eq!(app.run("measurementLog.restoreColumns", json!({})).unwrap(), json!({"removed": []}));
@@ -347,4 +346,14 @@ fn the_trash_button_keeps_focus_when_its_name_changes() {
     super::log_panel::select_columns_for_test(&h.ctx, &["area"]);
     h.run_steps(3);
     assert!(h.get_by_role_and_label(Role::Button, TRASH).accesskit_node().is_focused(), "the renamed button still has the focus");
+}
+
+#[test]
+fn a_column_key_from_a_newer_build_stays_in_the_preferences() {
+    let mut app = app();
+    app.session.edit_prefs(|prefs| prefs.measurement_log.removed_columns = vec!["futureColumn".into()]);
+    app.run("measurementLog.removeColumns", json!({"columns": ["area"]})).unwrap();
+    assert_eq!(removed(&app), json!(["futureColumn", "area"]));
+    app.run("measurementLog.restoreColumns", json!({})).unwrap();
+    assert_eq!(removed(&app), json!(["futureColumn"]), "restoring brings back the columns it knows and leaves the other key");
 }

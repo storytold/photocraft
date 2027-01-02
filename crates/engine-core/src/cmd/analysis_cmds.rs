@@ -1731,16 +1731,11 @@ pub fn log_columns(rows: &[LogRow], points: &DataPoints) -> Vec<&'static str> {
     COLUMNS.iter().map(|c| c.0).filter(|k| points.contains(k) || rows.iter().any(|r| r.values.contains_key(*k))).collect()
 }
 
-/// Where the columns the user deleted from the Measurement Log are kept: in the remembered-dialog map of the
-/// preferences, as `{"columns": [key, …]}`, so they stay deleted after a restart and every frontend saves them.
-pub const REMOVED_COLUMNS_PREF: &str = "measurementLog.removedColumns";
-
-/// The columns deleted from the Measurement Log, as `COLUMNS` keys in `COLUMNS` order. A key the log does not know
-/// is left out.
+/// The columns deleted from the Measurement Log (`Preferences::measurement_log`), as `COLUMNS` keys in `COLUMNS`
+/// order. A key the log does not know is left out.
 pub fn removed_columns(prefs: &crate::prefs::Preferences) -> Vec<&'static str> {
-    let held = prefs.dialogs.get(REMOVED_COLUMNS_PREF).and_then(|v| v.get("columns")).and_then(Value::as_array);
-    let Some(held) = held else { return Vec::new() };
-    COLUMNS.iter().map(|c| c.0).filter(|k| held.iter().any(|v| v.as_str() == Some(*k))).collect()
+    let held = &prefs.measurement_log.removed_columns;
+    COLUMNS.iter().map(|c| c.0).filter(|k| held.iter().any(|h| h == k)).collect()
 }
 
 /// The columns the log shows and exports: [`log_columns`] without the deleted ones. Select Data Points is not
@@ -1772,12 +1767,11 @@ fn columns_param(cmd: &str, p: &Value, required: bool) -> Result<Option<Vec<&'st
 }
 
 fn store_removed(s: &mut Session, removed: &[&'static str]) {
+    // A key this build does not know (written by a newer one) stays where it is.
     s.edit_prefs(|prefs| {
-        if removed.is_empty() {
-            prefs.dialogs.remove(REMOVED_COLUMNS_PREF);
-        } else {
-            prefs.dialogs.insert(REMOVED_COLUMNS_PREF.into(), json!({"columns": removed}));
-        }
+        let held = &mut prefs.measurement_log.removed_columns;
+        held.retain(|h| !COLUMNS.iter().any(|c| c.0 == h));
+        held.extend(removed.iter().map(|k| (*k).to_string()));
     });
 }
 
@@ -1787,6 +1781,11 @@ fn store_removed(s: &mut Session, removed: &[&'static str]) {
 fn log_remove_columns(s: &mut Session, p: &Value) -> Result<Value> {
     let keys = columns_param("measurementLog.removeColumns", p, true)?.unwrap_or_default();
     let mut removed = removed_columns(s.prefs());
+    for key in &keys {
+        if !removed.contains(key) {
+            *s.analysis.column_removals.entry(key).or_default() += 1;
+        }
+    }
     removed.extend(keys);
     let removed: Vec<&'static str> = COLUMNS.iter().map(|c| c.0).filter(|k| removed.contains(k)).collect();
     store_removed(s, &removed);
