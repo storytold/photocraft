@@ -271,6 +271,7 @@ fn apply_while_previewing_applies_once_and_a_later_preview_is_reverted() {
     assert_eq!(history(&h), applied, "the preview after Apply adds none");
     click(&mut h, "Cancel");
     assert_ne!(shown(&h, &l).1, "Beta", "the set that was only previewed is gone");
+    assert!(!dirty(&h), "Cancel takes back the Apply, and a document that was clean is clean again");
 }
 
 #[test]

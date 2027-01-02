@@ -1264,6 +1264,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     let pending = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.apply.take().map(|index| (index, d.state.clone())));
     if let Some((index, state)) = pending {
+        // The step records the document's own revisions, never the preview's: `save` would move them when it puts
+        // the document back, and Cancel would then take the unsaved change for the user's.
+        shown_set::end_edited(app);
         let mut step = next_step(app);
         match save(app, &state, Some(index), step.as_mut()) {
             Ok(()) => {
