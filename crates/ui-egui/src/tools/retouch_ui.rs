@@ -68,17 +68,23 @@ pub(crate) fn clone_params(app: &PhotocraftApp) -> Option<Value> {
 // A release can arrive after a tool switch; Aligned and Behind follow the stroke's press tool
 // (#12100, #12602).
 fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
+    clone_params_with(app, stroke_tool, app.ui.tool)
+}
+
+/// [`clone_params_for`] with the session's brush taken as `brush_tool`'s: Stroke Path asks for a tool
+/// that is not active (#29319).
+pub(crate) fn clone_params_with(app: &PhotocraftApp, stroke_tool: Tool, brush_tool: Tool) -> Option<Value> {
     // Refused there (`healing_refused`): no live preview either.
-    if healing_in_indexed(app, app.ui.tool) {
+    if healing_in_indexed(app, brush_tool) {
         return None;
     }
     let o = &app.ui.tool_options;
     // The options bar's Mode is the tool's own brush's; a Healing stroke released after switching to
     // the Clone Stamp must not send Behind to `paint.healingBrush`, which has no such mode.
-    let behind = stroke_tool == Tool::CloneStamp && app.ui.tool == Tool::CloneStamp && app.session.tools.brush.behind;
-    let mode = if behind { "Behind" } else { crate::blend_keys::brush_tool_mode(app.ui.tool, app.session.tools.brush.mode).label() };
+    let behind = stroke_tool == Tool::CloneStamp && brush_tool == Tool::CloneStamp && app.session.tools.brush.behind;
+    let mode = if behind { "Behind" } else { crate::blend_keys::brush_tool_mode(brush_tool, app.session.tools.brush.mode).label() };
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
-    let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
+    let sample = if clone_stamp_in_indexed(app, brush_tool) { "current" } else { o.clone_sample.as_str() };
     let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
     let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": crate::view_cmds::pattern_preview_on(app)});
     if stroke_tool == Tool::Healing {
@@ -86,7 +92,7 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     }
     // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
     // params in place of the brush's blend mode. The Clone Stamp never sends it.
-    if app.ui.tool == Tool::Healing && o.healing_replace {
+    if brush_tool == Tool::Healing && o.healing_replace {
         p["mode"] = json!("replace");
     }
     // The Healing Brush's Source: Pattern (#12104). The control alone decides: an Alt-click puts
@@ -109,7 +115,7 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
             p["pattern"] = json!(id);
         }
     }
-    if app.ui.tool == Tool::CloneStamp {
+    if brush_tool == Tool::CloneStamp {
         p["opacity"] = json!(app.session.tools.brush.opacity * 100.0);
         p["flow"] = json!(app.session.tools.brush.flow * 100.0);
     }
@@ -134,25 +140,30 @@ pub(crate) fn spot_healing_indexed(app: &PhotocraftApp) -> bool {
 /// The Clone Stamp in an Indexed Color document, where the reference greys Sample at Current Layer
 /// and names the Normal Mode "Threshold" (#12613).
 pub(crate) fn clone_stamp_indexed(app: &PhotocraftApp) -> bool {
-    app.ui.tool == Tool::CloneStamp && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
+    clone_stamp_in_indexed(app, app.ui.tool)
+}
+
+fn clone_stamp_in_indexed(app: &PhotocraftApp, tool: Tool) -> bool {
+    tool == Tool::CloneStamp && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
 }
 
 /// History Brush params for the live preview and the commit (without `points` and `target`): the
 /// options bar's Mode and the tool's own brush. For an Eraser with Erase to History they also
 /// carry `eraseToHistory` and the Eraser's Pencil or Block tip.
 pub(crate) fn history_brush_params(app: &PhotocraftApp) -> Value {
-    history_brush_params_with(app, app.ui.tool_options.erase_to_history)
+    history_brush_params_with(app, app.ui.tool, app.ui.tool_options.erase_to_history)
 }
 
 /// [`history_brush_params`], with Erase to History on whatever the option says: ⌥ reverses the
-/// option for one stroke.
-fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Value {
+/// option for one stroke. The session's brush is taken as `brush_tool`'s: Stroke Path asks for the
+/// History Brush while another tool is active (#29319).
+pub(crate) fn history_brush_params_with(app: &PhotocraftApp, brush_tool: Tool, erase_to_history: bool) -> Value {
     // The tool's tip goes in the params: the session's brush changes with the tool, if a tool key
     // is pressed mid-stroke.
     let brush = &*app.session.tools.brush;
     let mut p = json!({
         // Behind is a mode of the History Brush's list (#12849), as of the Pattern Stamp's.
-        "mode": if brush.behind && app.ui.tool == Tool::HistoryBrush { "Behind" } else { brush.mode.label() },
+        "mode": if brush.behind && brush_tool == Tool::HistoryBrush { "Behind" } else { brush.mode.label() },
         "opacity": brush.opacity * 100.0,
         "flow": brush.flow * 100.0,
         "size": brush.size,
@@ -169,7 +180,7 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
         o.insert("square".into(), json!(brush.square));
         p["brush"] = whole;
     }
-    if app.ui.tool == Tool::Eraser && erase_to_history {
+    if brush_tool == Tool::Eraser && erase_to_history {
         p["eraseToHistory"] = json!(true);
         // The Eraser's Pencil and Block tips (as `strokes::stroke_params`).
         if crate::eraser_ui::pencil_mode(app, Tool::Eraser) {
@@ -188,7 +199,7 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
 
 /// The options a stroke of `tool` keeps from its press (`canvas::Drag::history_params`).
 pub(crate) fn history_params_at_press(app: &PhotocraftApp, tool: Tool, alt: bool) -> Option<Value> {
-    (tool == Tool::HistoryBrush).then(|| history_brush_params_with(app, alt != app.ui.tool_options.erase_to_history))
+    (tool == Tool::HistoryBrush).then(|| history_brush_params_with(app, app.ui.tool, alt != app.ui.tool_options.erase_to_history))
 }
 
 /// The command and options-bar params (without `points` and `target`) of a sequential-dab tool:
