@@ -86,7 +86,8 @@ pub(crate) fn vary_ink_noise(id: &str, nth: usize, p: &mut Value) {
     if id != "filter.noise.addNoise" || b(p, "monochromatic", false) {
         return;
     }
-    let run = Some(seed(p)).filter(|seed| *seed != 0).or_else(|| drawn_seed(p)).unwrap_or(0);
+    // The seed as Add Noise reads it, so the first ink looks the same alone as in a run on all of them.
+    let run = Some(crate::filters::seed(p)).filter(|seed| *seed != 0).or_else(|| drawn_seed(p)).unwrap_or(0);
     // Seed 0 would draw a new pattern.
     let own = run.wrapping_add((nth as u32).wrapping_mul(0x9E37_79B9)).max(1);
     p["seed"] = json!(own);

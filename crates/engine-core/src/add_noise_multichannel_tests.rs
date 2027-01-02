@@ -86,13 +86,16 @@ fn an_explicit_seed_repeats_and_a_run_without_one_does_not() {
 #[test]
 fn one_targeted_channel_changes_alone_with_the_pattern_of_its_seed() {
     for channel in [0, 1, 3] {
-        let mut s = gray(8);
-        s.execute("channel.target", json!({"channel": channel})).unwrap();
-        let noise = added(&mut s, json!({"amount": 20, "seed": 7}));
-        let changed: Vec<usize> = (0..4).filter(|&i| noise[i].iter().any(|v| *v != 0.0)).collect();
-        assert_eq!(changed, [channel]);
-        // The first ink has the same pattern alone as in a run on every ink.
-        assert_eq!(noise[channel], added(&mut gray(8), json!({"amount": 20, "seed": 7}))[0]);
+        // A whole number above 2147483647 reads differently as 3000000000 and as 3000000000.0.
+        for seed in [json!(7), json!(3_000_000_000_u32), json!(3e9)] {
+            let mut s = gray(8);
+            s.execute("channel.target", json!({"channel": channel})).unwrap();
+            let noise = added(&mut s, json!({"amount": 20, "seed": seed}));
+            let changed: Vec<usize> = (0..4).filter(|&i| noise[i].iter().any(|v| *v != 0.0)).collect();
+            assert_eq!(changed, [channel], "seed {seed}");
+            // The first ink has the same pattern alone as in a run on every ink.
+            assert_eq!(noise[channel], added(&mut gray(8), json!({"amount": 20, "seed": seed}))[0], "seed {seed}");
+        }
     }
 }
 
