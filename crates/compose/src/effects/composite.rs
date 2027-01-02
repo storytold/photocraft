@@ -79,7 +79,7 @@ pub fn estimates_edge(layer: &Layer) -> bool {
     !masked && matches!(&layer.content, photocraft_doc::LayerContent::Shape(sh) if sh.fill.is_none() && !sh.has_soft_mask())
 }
 
-pub(crate) fn map_count(layer: &Layer) -> usize {
+pub fn map_count(layer: &Layer) -> usize {
     let items: Vec<&Effect> = layer.effects.items.iter().filter(|e| e.enabled()).collect();
     let per: usize = items
         .iter()

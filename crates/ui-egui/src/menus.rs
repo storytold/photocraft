@@ -301,6 +301,9 @@ mod view_show_mesh_edit_pins_tests;
 mod type_point_overflow_prompt_tests;
 
 #[cfg(test)]
+mod video_frames_limit_prompt_tests;
+
+#[cfg(test)]
 mod type_work_path_ends_edit_tests;
 
 #[cfg(test)]

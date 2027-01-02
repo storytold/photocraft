@@ -1096,15 +1096,27 @@ pub fn edit_job_then<R: Send + 'static>(
     f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
     finish: impl FnOnce(&mut Session, R) -> Result<Value> + Send + 'static,
 ) -> Result<Value> {
+    edit_job_named(s, label, label, f, finish)
+}
+
+/// [`edit_job_then`] whose undo step is named `state_name`, while the job (the progress UI and status
+/// text) keeps `label`.
+pub(crate) fn edit_job_named<R: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    state_name: &str,
+    f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
+    finish: impl FnOnce(&mut Session, R) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     if !s.jobs.threaded() {
         // Inline: exactly `Session::edit`, as before jobs existed.
         let ctx = s.jobs.inline.clone().unwrap_or_default();
-        let r = s.edit(label, |doc, active| f(doc, active, &ctx))?;
+        let r = s.edit(state_name, |doc, active| f(doc, active, &ctx))?;
         return finish(s, r);
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (base, active) = (st.doc.clone(), st.active_layer);
-    let label_owned = label.to_string();
+    let state_name = state_name.to_string();
     let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
     // Meant for this edit: held until it lands, or another document's next edit would use it up.
     let (sampler_map, symmetry_map, canvas_step) = (s.sampler_map.take(), s.symmetry_map.take(), s.canvas_step.take());
@@ -1121,7 +1133,7 @@ pub fn edit_job_then<R: Send + 'static>(
         },
         move |s, (doc, new_active, r)| {
             (s.sampler_map, s.symmetry_map, s.canvas_step) = (sampler_map, symmetry_map, canvas_step);
-            s.edit_after_calibration(&label_owned, move |d, active| {
+            s.edit_after_calibration(&state_name, move |d, active| {
                 *d = doc;
                 *active = new_active;
                 Ok(())
@@ -2799,6 +2811,11 @@ impl Session {
         if crate::smart_cmds::clear_does_nothing(self, id, &params) && before.kept(self) {
             return;
         }
+        // Video Frames to Layers that only asked about its frame limit imported nothing: a recorded step would import
+        // footage that is within the limit at playback, also after Cancel (#26747).
+        if id == "file.import.videoFramesToLayers" && params.get("askOverLimit") == Some(&Value::Bool(true)) && before.kept(self) {
+            return;
+        }
         crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
@@ -2807,7 +2824,7 @@ impl Session {
         let params = crate::actions_record::without_secrets(id, params);
         // The edit is committed, so a panic in the journal steps is logged and the step is still
         // journaled with the params the command ran with, not reported as a failed command (#8604).
-        let ran_with = params.clone();
+        let ran_with = crate::actions_record::without_ask_over_limit(id, params.clone());
         let journaled_from = self.journal.len();
         let journaled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]

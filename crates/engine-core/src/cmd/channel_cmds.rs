@@ -150,9 +150,11 @@ fn has_spot(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_split(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    // A single non-Background layer also yields a Transparency document (spot::split).
+    let transparency = matches!(d.doc.layers.as_slice(), [layer] if !d.doc.is_background(layer.id));
     if !is_flat(&d.doc) {
         Err(spot::NOT_FLAT.into())
-    } else if color_count(&d.doc) + d.doc.channels.len() < 2 {
+    } else if color_count(&d.doc) + d.doc.channels.len() + usize::from(transparency) < 2 {
         Err("only one channel to split".into())
     } else {
         Ok(())

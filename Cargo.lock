@@ -7260,6 +7260,7 @@ dependencies = [
  "encoding_rs",
  "exr",
  "flate2",
+ "percent-encoding",
  "photocraft-algo",
  "photocraft-color",
  "photocraft-compose",
