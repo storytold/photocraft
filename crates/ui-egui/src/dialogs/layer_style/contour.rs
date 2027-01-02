@@ -16,7 +16,40 @@ use crate::PhotocraftApp;
 /// The levels of the contour editor's curve (it plots `0..=LEVELS` on both axes).
 const LEVELS: f32 = 255.0;
 
+/// `c` in the framework. The engine's built-in is the framework's preset of that name, so the picker recognises it
+/// even when the two tables' points differ. A saved curve that only the framework still has as its preset gets a mark,
+/// else it would go back by name and become the engine's built-in.
 fn from_doc(c: &DocContour) -> Contour {
+    let curve = curve_of(c);
+    if builtin_contour(&curve.name).as_ref() == Some(c)
+        && let Some(preset) = Contour::preset(&curve.name)
+    {
+        return preset;
+    }
+    if is_outdated(&curve) { with_mark_flipped(curve) } else { curve }
+}
+
+/// Whether `curve` is a framework preset whose points the engine's built-in of that name doesn't have.
+fn is_outdated(curve: &Contour) -> bool {
+    curve.is_preset() && builtin_contour(&curve.name).is_some_and(|built_in| curve_of(&built_in) != *curve)
+}
+
+/// `curve` with the corner of its first point, the mark of [`from_doc`], on or off. That corner changes nothing in the
+/// curve drawn.
+fn with_mark_flipped(mut curve: Contour) -> Contour {
+    if let Some(first) = curve.points.first_mut() {
+        first.corner = !first.corner;
+    }
+    curve
+}
+
+/// `curve` without the mark of [`from_doc`].
+fn unmarked(curve: &Contour) -> Contour {
+    let plain = with_mark_flipped(curve.clone());
+    if is_outdated(&plain) { plain } else { curve.clone() }
+}
+
+fn curve_of(c: &DocContour) -> Contour {
     match c {
         DocContour::Linear => Contour::linear(),
         DocContour::Custom { name, points, .. } => Contour {
@@ -27,11 +60,12 @@ fn from_doc(c: &DocContour) -> Contour {
 }
 
 fn to_doc(c: &Contour) -> DocContour {
-    if *c == Contour::linear() {
+    let c = unmarked(c);
+    if c == Contour::linear() {
         return DocContour::Linear;
     }
     DocContour::Custom {
-        name: c.name.clone(),
+        name: c.name,
         points: c.points.iter().map(|p| CurvePoint { input: p.input, output: p.output }).collect(),
         corners: c.points.iter().map(|p| p.corner).collect(),
     }
@@ -44,22 +78,13 @@ fn name_of(c: &DocContour) -> String {
     }
 }
 
-/// The contour a command parameter names (a preset's name or a curve object). A contour that is the
-/// engine's built-in of that name comes back as the framework's preset of that name, so the picker
-/// recognises it even when the two tables' points differ.
+/// The contour a command parameter names (a preset's name or a curve object).
 pub(super) fn from_param(v: &Value) -> Option<Contour> {
-    let c = contour_from_param(v)?;
-    if let DocContour::Custom { name, .. } = &c
-        && builtin_contour(name).as_ref() == Some(&c)
-        && let Some(preset) = Contour::preset(name)
-    {
-        return Some(preset);
-    }
-    Some(from_doc(&c))
+    contour_from_param(v).map(|c| from_doc(&c))
 }
 
-/// The command parameter for `c`: a preset's name when it is an unchanged framework preset, else the
-/// curve itself, so the engine applies its own curve of that name.
+/// The command parameter for `c`: the name of an unchanged framework preset, so the engine applies its own curve of
+/// that name, else the curve itself.
 pub(super) fn to_param(c: &Contour) -> Value {
     if c.is_preset() {
         return json!(c.name);
@@ -184,7 +209,7 @@ const SAVED_FILE: &str = "Untitled.shc";
 
 /// The Contour Editor's Save…: the contour as an `.shc` file.
 fn contour_file(c: &Contour) -> Result<Vec<u8>, String> {
-    let named = Contour { name: SAVED_NAME.into(), points: c.points.clone() };
+    let named = Contour { name: SAVED_NAME.into(), points: unmarked(c).points };
     contour_to_shc(&to_doc(&named)).map_err(|e| e.to_string())
 }
 

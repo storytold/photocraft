@@ -2148,4 +2148,6 @@ mod inner_glow_groups_tests;
 #[cfg(test)]
 mod inner_glow_last_values_tests;
 #[cfg(test)]
+mod saved_contour_tests;
+#[cfg(test)]
 mod style_thumbnail_saved_pattern_tests;
