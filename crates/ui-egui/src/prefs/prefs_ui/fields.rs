@@ -294,6 +294,7 @@ const TOOLS_KEY_ORDER: &[&str] = &[
     "layerMaskDoubleClickAnswered",
     "rightClickWithPaintingTools",
     "useTabletPressure",
+    "disableTouchDrawing",
     "pressureCurve",
     "bundleNudges",
     "nudgeBundlePauseMs",
@@ -684,6 +685,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The browser presents frames itself: Low-Latency Drawing does nothing there.
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
+    }
+    // eframe sends the press of a browser touch before its touch event, so the canvas cannot tell it from the mouse's.
+    if cfg!(target_arch = "wasm32") {
+        tweak(&mut rules, "tools.disableTouchDrawing", |r| r.hidden());
     }
     tweak(&mut rules, "performance.multithreadedCompositing", |r| {
         r.label("Multithreaded compositing")
@@ -1103,12 +1108,13 @@ fn performance_page(rules: &mut BTreeMap<String, SettingRule>) {
 }
 
 /// PhotoCraft's own Tools rows (#18997), in the group under the reference rows.
-const TOOLS_OWN: [&str; 8] = [
+const TOOLS_OWN: [&str; 9] = [
     "showTooltips",
     "showHighlightOnRollover",
     "layerMaskDoubleClickAnswered",
     "rightClickWithPaintingTools",
     "useTabletPressure",
+    "disableTouchDrawing",
     "pressureCurve",
     "bundleNudges",
     "nudgeBundlePauseMs",
@@ -1119,7 +1125,7 @@ const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
     [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
 
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 22] = [
+const TOOLS_HELP: [(&str, &str); 23] = [
     ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
     (
         "useWinTab",
@@ -1146,6 +1152,7 @@ const TOOLS_HELP: [(&str, &str); 22] = [
     ("doubleClickLayerMaskLaunchesSelectAndMask", "Double-clicking a layer mask thumbnail opens Select and Mask; off, it opens the mask's Properties."),
     ("rightClickWithPaintingTools", "Whether a right-click on the canvas opens the brush picker or erases with the Brush and Eraser."),
     ("useTabletPressure", "A pen's pressure, tilt and rotation shape the stroke; off, a pen paints like a mouse."),
+    ("disableTouchDrawing", "Fingers no longer use tools on the canvas; the pen and the mouse still do. Two fingers still zoom, pan or rotate the view."),
     ("bundleNudges", "Arrow-key nudges made in quick succession become one History step."),
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
 ];

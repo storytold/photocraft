@@ -51,6 +51,7 @@ impl PhotocraftApp {
         // PLAN: dialogs-w59 adds `Services::files` (assumed `Option<Arc<dyn craft::host::Files>>`).
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);
+        let touch_windows = stylus::touch_drawing::TouchWindows::of(&ctx);
         let mut app = Self {
             session,
             ui: UiState::default(),
@@ -327,7 +328,7 @@ impl PhotocraftApp {
             // Off until `prefs_ui::load` sets the saved interval.
             autosave: craft::platform::autosave::Autosave::new(None),
             // The feed the runtime was installed with: each pointer the canvas takes carries the pen's reading.
-            stylus: stylus::Stylus::over(pen_feed),
+            stylus: stylus::Stylus::over(pen_feed, touch_windows),
             background_jobs: false,
             min_frame_ms: None,
             last_frame_start_ms: 0.0,
@@ -466,9 +467,10 @@ impl eframe::App for PhotocraftApp {
         // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084). After the hand
         // back, which may have just moved the keys to the editor.
         crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
-        // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
-        let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
-        stylus::pen_hold_is_no_right_click(ctx, pen_down);
+        // The touches themselves are followed when a pass takes them (`touch_drawing::WindowTouches`).
+        let pens = self.services.pen_touches.as_ref().map(|touches| touches());
+        let disabled = cfg!(not(target_arch = "wasm32")) && self.session.prefs().tools.disable_touch_drawing;
+        self.stylus.touch_drawing.begin_frame(disabled, pens);
         // The OS's moves.
         let moves = raw_input.events.iter().filter(|e| matches!(e, egui::Event::PointerMoved(_))).count();
         self.perf.stage.start(frame_start, moves);
