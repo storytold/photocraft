@@ -442,7 +442,12 @@ mod tests_2 {
             let mut s = session(depth);
             s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
             s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
-            s.execute("image.adjustments.invert", json!({})).unwrap();
+            // Invert is greyed in 32-bit RGB (#30388): a darker Fill inside the selection there.
+            if depth == 32 {
+                s.execute("edit.fill", json!({"color": "#404040"})).unwrap();
+            } else {
+                s.execute("image.adjustments.invert", json!({})).unwrap();
+            }
             let (inside, outside) = (px(&s, 5, 5)[0], px(&s, 30, 30)[0]);
             let p = json!({"opacity": 100, "mode": "multiply"});
             let id = s.active().unwrap().active_layer.unwrap();
@@ -450,7 +455,7 @@ mod tests_2 {
             s.execute("edit.fade", p).unwrap();
             assert!((px(&s, 30, 30)[0] - outside).abs() < 1e-6, "depth {depth}: outside the selection stays {outside}, got {}", px(&s, 30, 30)[0]);
             assert!((shown - outside).abs() < 1e-6, "depth {depth}: the preview agrees, got {shown}");
-            // Inside, Multiply of the grey and its inverse, as before.
+            // Inside, Multiply of the grey and the step's result, as before.
             let want = outside * inside;
             assert!((px(&s, 5, 5)[0] - want).abs() < 0.01, "depth {depth}: inside {} want {want}", px(&s, 5, 5)[0]);
         }

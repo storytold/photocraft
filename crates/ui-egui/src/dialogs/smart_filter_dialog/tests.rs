@@ -257,6 +257,22 @@ fn blending_does_not_follow_layer_selection_or_the_layer_mask_target() {
     assert_eq!(app.session.active().unwrap().doc.layer(selected).unwrap().mask.as_ref().unwrap().surface.generation(), mask.generation());
 }
 
+/// Adds an Invert smart filter to the smart object `layer`: run as the command at 8 and 16 bits, and stored directly
+/// at 32 bits, where Invert is greyed (#30388) but a document can still hold the filter.
+pub(super) fn add_invert_filter(s: &mut photocraft_engine::Session, layer: photocraft_doc::LayerId) {
+    if s.active().unwrap().doc.depth != photocraft_color::SampleType::F32 {
+        s.execute("image.adjustments.invert", json!({})).unwrap();
+        return;
+    }
+    s.edit("Invert", |doc, _| {
+        let photocraft_doc::LayerContent::Smart(sm) = &mut doc.layer_mut(layer).unwrap().content else { panic!("not a smart object") };
+        let blend = photocraft_color::BlendMode::Normal;
+        sm.smart_filters.push(SmartFilter { command: "image.adjustments.invert".into(), params: json!({}), blend, opacity: 1.0, visible: true });
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// Blending an Invert smart filter keeps the translucent pixels' alpha at 8, 16 and 32 bits.
 #[test]
 fn invert_blending_keeps_transparency_at_every_depth() {
@@ -273,7 +289,7 @@ fn invert_blending_keeps_transparency_at_every_depth() {
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         let layer = s.active().unwrap().active_layer.unwrap();
         let before = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().pixel(3, 3);
-        s.execute("image.adjustments.invert", json!({})).unwrap();
+        add_invert_filter(&mut s, layer);
         let mut app = PhotocraftApp::new(s, Default::default());
         app.background_jobs = false;
         let id = open(&mut app, layer, 0).unwrap();

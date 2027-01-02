@@ -700,7 +700,8 @@ fn equalize_entire_image_based_on_the_selected_area() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
         s
     };
-    for depth in [8, 16, 32] {
+    // Equalize is greyed in 32-bit RGB (#30388).
+    for depth in [8, 16] {
         for params in [json!({}), json!({"selectedAreaOnly": true})] {
             let mut s = setup(depth);
             s.execute("image.adjustments.equalize", params.clone()).unwrap();
