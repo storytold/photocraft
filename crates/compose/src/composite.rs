@@ -23,10 +23,11 @@ pub(crate) fn composite_stack_at_with<A: BufferAlloc>(
     scope: advanced::Scope,
     alloc: &A,
 ) -> Result<(), A::Error> {
+    if filter_layer::root_filter(layers) && !backdrop.rect.is_empty() {
+        return composite_stack_with_filters(layers, backdrop, cx, scope, alloc);
+    }
     // Shallow knockouts stop at the bottom of this stack: the backdrop it starts from.
     let floor = if !scope.root && advanced::needs_floor(layers) { Some(alloc.clone(backdrop)?) } else { None };
-    // A filter layer reads the stack beneath it past this tile, recomposited from this backdrop.
-    let start = if filter_layer::root_filter(layers) { Some(alloc.clone(backdrop)?) } else { None };
     let mut i = 0;
     while i < layers.len() {
         let base = &layers[i];
@@ -37,35 +38,139 @@ pub(crate) fn composite_stack_at_with<A: BufferAlloc>(
         }
         let clipped = &layers[i + 1..j];
         if base.visible {
-            match (&base.content, &start) {
-                (LayerContent::Filter(_), Some(start)) => {
-                    let stack = filter_layer::Stack { below: &layers[..i], start, scope };
-                    // Channel restrictions and Blend If hold back the filter's result as they
-                    // hold back a pixel layer's (`composite_layer_with`).
-                    let w = channel_weights(base, cx.mode);
-                    let blend_if = blend_if_active(base, cx.mode);
-                    let before = if w.is_some() || blend_if { Some(alloc.clone(backdrop)?) } else { None };
-                    let own = filter_layer::composite_with(base, clipped, stack, backdrop, cx, blend_if, alloc)?;
-                    if let Some(before) = &before {
-                        if let Some(w) = w {
-                            restore_channels(backdrop, before, w);
-                        }
-                        if blend_if {
-                            blend_if_mix(base, cx, own.as_ref(), before, backdrop);
-                        }
-                    }
-                }
-                _ => {
-                    let ko = advanced::knockout_target_with(base, floor.as_ref(), backdrop.rect, cx, scope, alloc)?;
-                    composite_layer_with(base, clipped, backdrop, cx, ko.as_deref(), scope, alloc)?;
-                }
-            }
-            if let (LayerContent::Adjustment(_) | LayerContent::Filter(_), Some(q)) = (&base.content, adjustment_quantum(cx.depth)) {
+            let ko = advanced::knockout_target_with(base, floor.as_ref(), backdrop.rect, cx, scope, alloc)?;
+            composite_layer_with(base, clipped, backdrop, cx, ko.as_deref(), scope, alloc)?;
+            if let (LayerContent::Adjustment(_), Some(q)) = (&base.content, adjustment_quantum(cx.depth)) {
                 quantize(backdrop, q);
             }
         }
         i = j.max(i + 1);
     }
+    Ok(())
+}
+
+/// Composite a stack that contains one or more visible root filter layers in a single forward pass:
+/// computes the expanded rect each layer needs backwards from `backdrop.rect`, composites each
+/// layer once, and shrinks the working buffer down at each filter layer.
+fn composite_stack_with_filters<A: BufferAlloc>(layers: &[Layer], backdrop: &mut Buffer, cx: &Ctx, scope: advanced::Scope, alloc: &A) -> Result<(), A::Error> {
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < layers.len() {
+        let base = &layers[i];
+        let mut j = i + 1;
+        while j < layers.len() && layers[j].clipped && !base.clipped {
+            j += 1;
+        }
+        groups.push((i, j));
+        i = j.max(i + 1);
+    }
+
+    let mut needed = vec![backdrop.rect; groups.len() + 1];
+    let mut plans: Vec<Option<filter_layer::FilterPlan>> = Vec::with_capacity(groups.len());
+    plans.resize_with(groups.len(), || None);
+    for k in (0..groups.len()).rev() {
+        alloc.check()?;
+        let (idx, _) = groups[k];
+        let base = &layers[idx];
+        needed[k] = if base.visible
+            && let LayerContent::Filter(filter) = &base.content
+        {
+            let plan = filter_layer::plan(base, needed[k + 1], cx);
+            let rect = match &plan {
+                filter_layer::FilterPlan::Skip => needed[k + 1],
+                filter_layer::FilterPlan::Apply(_) => filter_layer::input_rect(filter, needed[k + 1], cx.canvas),
+            };
+            plans[k] = Some(plan);
+            rect
+        } else {
+            needed[k + 1]
+        };
+    }
+
+    let mut work = if needed[0] != backdrop.rect {
+        let mut buf = alloc.filled(needed[0], [0.0; 4])?;
+        filter_layer::extend_from(backdrop, &mut buf);
+        buf
+    } else {
+        std::mem::replace(backdrop, Buffer { rect: Rect::EMPTY, px: Vec::new() })
+    };
+
+    // Shallow knockouts stop at the bottom of this stack: keep `floor` matched to `work.rect`.
+    let mut floor = if !scope.root && advanced::needs_floor(layers) { Some(alloc.clone(&work)?) } else { None };
+
+    for (k, ((idx, end), plan)) in groups.into_iter().zip(plans).enumerate() {
+        alloc.check()?;
+        let base = &layers[idx];
+        if !base.visible {
+            continue;
+        }
+        let clipped = &layers[idx + 1..end];
+        let out_rect = needed[k + 1];
+        match &base.content {
+            LayerContent::Filter(_) => {
+                let plan = plan.unwrap_or(filter_layer::FilterPlan::Skip);
+                let filter_layer::Prepared { backdrop: mut next, filtered, mask: mv } =
+                    filter_layer::prepare_with(base, clipped, work, out_rect, plan, cx, alloc)?;
+                if let Some(filtered) = filtered {
+                    // Channel restrictions and Blend If hold back the filter's result as they
+                    // hold back a pixel layer's (`composite_layer_with`).
+                    let w = channel_weights(base, cx.mode);
+                    let blend_if = blend_if_active(base, cx.mode);
+                    let before = if w.is_some() || blend_if {
+                        match alloc.clone(&next) {
+                            Ok(b) => Some(b),
+                            Err(e) => {
+                                recycle_mask(mv);
+                                return Err(e);
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let own = if blend_if {
+                        match alloc.clone(&filtered) {
+                            Ok(o) => Some(o),
+                            Err(e) => {
+                                recycle_mask(mv);
+                                return Err(e);
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    blend_adjusted_with(base, clipped, filtered, mv, &mut next, cx, alloc)?;
+                    if let Some(before) = &before {
+                        if let Some(w) = w {
+                            restore_channels(&mut next, before, w);
+                        }
+                        if blend_if {
+                            blend_if_mix(base, cx, own.as_ref(), before, &mut next);
+                        }
+                    }
+                } else {
+                    recycle_mask(mv);
+                }
+                if let Some(q) = adjustment_quantum(cx.depth) {
+                    quantize(&mut next, q);
+                }
+                if let Some(f) = &mut floor
+                    && f.rect != out_rect
+                {
+                    *f = filter_layer::crop_with(f, out_rect, alloc)?;
+                }
+                work = next;
+            }
+            _ => {
+                let ko = advanced::knockout_target_with(base, floor.as_ref(), work.rect, cx, scope, alloc)?;
+                composite_layer_with(base, clipped, &mut work, cx, ko.as_deref(), scope, alloc)?;
+                if let (LayerContent::Adjustment(_), Some(q)) = (&base.content, adjustment_quantum(cx.depth)) {
+                    quantize(&mut work, q);
+                }
+            }
+        }
+    }
+
+    *backdrop = work;
     Ok(())
 }
 

@@ -48,12 +48,13 @@ Blur, Average) or other files (Displace) are not offered yet.
 
 ## Rendering
 
-The CPU compositor renders filter layers at 8, 16 and 32 bits per channel. A render tile
-recomposites the layers beneath the filter layer over the tile grown by the filter's reach, so a
-tiled render matches a whole-canvas one, up to four filter layers inside one another's input
-(see the limits). A document with a visible filter layer composites on the
-CPU (the GPU compositor reports it as unsupported and the CPU path takes over), and any edit of its
-pixels redraws the whole canvas, since a filter spreads a change beneath it.
+The CPU compositor renders filter layers at 8, 16 and 32 bits per channel. When a stack holds
+visible filter layers, each render tile computes the expanded area needed beneath each filter
+layer (clamped to the canvas) and composites the stack in a single forward pass, shrinking the
+working buffer as each filter finishes, so a tiled render matches a whole-canvas one for any
+number of stacked filter layers in linear work. A document with a visible filter layer composites
+on the CPU (the GPU compositor reports it as unsupported and the CPU path takes over), and any edit
+of its pixels redraws the whole canvas, since a filter spreads a change beneath it.
 
 ## Files
 
@@ -73,10 +74,6 @@ pixels redraws the whole canvas, since a filter spreads a change beneath it.
 - A filter layer can't be clipped to the layer below it: Create Clipping Mask refuses it,
   and so does `layer.setProps` with `"clipped": true`.
 - Layer effects and knockout on a filter layer are not applied.
-- Each filter layer inside another's input composites the layers beneath it again for every
-  tile, so the work doubles with each level. Past four levels (five or more filter layers stacked
-  above one another's content) the deepest filters read only the stack's starting backdrop beyond
-  a tile, and pixels within their reach of a tile edge can differ from a whole-canvas render.
 - A filter layer's filter runs to the end once started: cancelling a render or export waits for
   it. A filter that fails leaves the backdrop unchanged without a message.
 - Thumbnails and proxies of a document with a filter layer are rendered at full size, then reduced.
