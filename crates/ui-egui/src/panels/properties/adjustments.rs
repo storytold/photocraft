@@ -127,6 +127,12 @@ fn no_auto_select() -> &'static str {
     tl!("Auto-Select Parameter is not available for Gradient Map layers yet.")
 }
 
+/// Why a command of this menu is refused when it is invoked anyway, which a control client gets as its error.
+pub(crate) fn refusal(app: &PhotocraftApp, id: &str) -> Option<&'static str> {
+    let auto_select = CommandRef::from(PropertiesCommand::AutoSelectParameter);
+    (id == auto_select.id && gradient_map_layer(app).is_some()).then(no_auto_select)
+}
+
 /// As on the bottom row, Preserve Luminosity alone never enables Reset.
 fn color_balance_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment, bool)> {
     let (id, current) = shown_adjustment(app)?;

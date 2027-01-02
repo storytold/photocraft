@@ -597,6 +597,9 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         }
         return Some(tl!(&why).to_owned());
     }
+    if let Some(why) = crate::panels::properties_refusal(app, id) {
+        return Some(why.into());
+    }
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
     }

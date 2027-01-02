@@ -126,6 +126,32 @@ fn auto_select_parameter_is_greyed_with_a_reason_and_says_it_when_fired() {
 }
 
 #[test]
+fn a_control_client_gets_the_reason_auto_select_parameter_is_refused() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut app, _, _) = gradient_map_app();
+    let ctx = app.ctx().clone();
+    let call = |app: &mut PhotocraftApp, method: &str| {
+        let (request, _reply) = crate::control::ControlRequest::new(method, json!({"command": AUTO_SELECT}));
+        match crate::control::handle(app, &ctx, &request) {
+            crate::control::Reply::Done(reply) => reply,
+            _ => panic!("{method}: expected an immediate reply"),
+        }
+    };
+    let before = history(&app);
+    for method in ["ui.menu.invoke", "engine.execute"] {
+        let reply = call(&mut app, method);
+        assert_eq!((&reply["ok"], &reply["errorCode"]), (&json!(false), &json!("command_disabled")), "{method}: {reply}");
+        assert!(reply["error"].as_str().is_some_and(|error| error.contains(NO_AUTO_SELECT)), "{method}: {reply}");
+    }
+    assert_eq!(state(&app, AUTO_SELECT).is_checked(), Some(false), "it did not turn on");
+    assert_eq!(history(&app), before);
+
+    // A Photo Filter layer's menu has the option, and a client can still turn it on.
+    app.run("layer.newAdjustmentLayer.photoFilter", json!({})).unwrap();
+    assert_eq!(call(&mut app, "ui.menu.invoke")["ok"], true);
+}
+
+#[test]
 fn reset_gradient_map_follows_the_panels_reset_button() {
     let (app, _, map) = gradient_map_app();
     let mut h = harness(app);
