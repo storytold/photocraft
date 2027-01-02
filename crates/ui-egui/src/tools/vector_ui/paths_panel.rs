@@ -449,12 +449,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                         .or_else(|| remembered.as_ref().and_then(|fields| fields.text("tool")))
                         .unwrap_or("brush");
                     let pressure = crate::canvas_tool_menu::pen_dialogs::remembered_simulate_pressure(app.ctx());
-                    let params = with_selected_subpaths(
-                        app,
-                        with_params(base, json!({"tool": tool, "simulatePressure": pressure})),
-                        &name,
-                        is_saved_layer(&doc, &selected),
-                    );
+                    let mut params = with_params(base, json!({"tool": tool, "simulatePressure": pressure}));
+                    if let Some(subpaths) = crate::canvas_tool_menu::subpaths_selected_on(app, &name, is_saved_layer(&doc, &selected)) {
+                        params["subpaths"] = json!(subpaths);
+                    }
                     if let Err(e) = crate::canvas_tool_menu::pen_dialogs::stroke(app, params) {
                         app.ui.status = e;
                         app.ui.status_error = true;
