@@ -226,8 +226,15 @@ fn the_border_fades_as_the_reference_draws_it() {
 /// Convert to Layers keeps the pixels the object was drawn with, as in the reference application.
 #[test]
 fn converting_to_layers_keeps_the_pixels() {
-    for (method, scale) in [(Pref::Nearest, 57), (Pref::Bicubic, 173), (Pref::BicubicAutomatic, 57), (Pref::BicubicAutomatic, 173), (Pref::BicubicSharper, 173)]
-    {
+    let cases = [
+        (Pref::Nearest, 57),
+        (Pref::Bicubic, 57),
+        (Pref::Bicubic, 173),
+        (Pref::BicubicAutomatic, 57),
+        (Pref::BicubicAutomatic, 173),
+        (Pref::BicubicSharper, 173),
+    ];
+    for (method, scale) in cases {
         let mut s = smart_lined("rgb", 8);
         prefer(&mut s, method);
         s.execute("edit.transform", json!({"scaleX": scale, "scaleY": scale})).unwrap();
