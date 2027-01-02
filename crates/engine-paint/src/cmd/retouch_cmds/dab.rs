@@ -2,7 +2,7 @@ use super::sampling::{AllLayers, sample_all_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, IntoParallelRefMutIterator, LayerId, ParallelIterator,
     ParallelSliceMut, PixelFormat, PointBounds, Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index,
-    apply_dab_stroke, bad, damage_json, dodge_burn, flag, from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed,
+    apply_dab_stroke_at_press, bad, damage_json, dodge_burn, flag, from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed,
     reject_huge_stroke, run_stroke, sponge, string, targets_pixels, to_rgba,
 };
 // `smudge_mode_tests` builds a stroke through the entry point that takes no times.
@@ -809,7 +809,17 @@ impl DabTool {
                 let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
                 let mode = painting_mode(p, cmd)?;
                 let decay = smudge_decay_bounds(s, p, stroke, strength, mode);
-                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode, decay, hard_finger_start: stroke.brush.hardness == 1.0 }, "Smudge Tool")
+                (
+                    Self::Smudge {
+                        strength,
+                        finger,
+                        max_size: stroke.brush.size * stroke.brush.tip.reach(),
+                        mode,
+                        decay,
+                        hard_finger_start: stroke.brush.hardness == 1.0,
+                    },
+                    "Smudge Tool",
+                )
             }
             o => return Err(bad(o, "not a sequential-dab tool")),
         })
@@ -1274,7 +1284,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
     reject_huge_stroke(cmd, &stroke)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
-    super::reject_huge_extent(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
+    super::reject_huge_extent_at_press(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
     // take its pixels instead of running every dab again (the hitch on release).
@@ -1288,7 +1298,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         let fmt = surf.format();
         let mut effect = on_target_tone(&tool, pre, p, tool.effect(fmt, stroke.brush.spacing, airbrush));
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
-        apply_dab_stroke(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
+        apply_dab_stroke_at_press(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
             Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
             None => effect(work, fp),
         })
@@ -1441,6 +1451,11 @@ fn commit_reads_tilt(cmd: &str) -> bool {
     matches!(cmd, "paint.colorReplacement" | "paint.backgroundEraser")
 }
 
+/// Whether the commit of `cmd` lays the stroke's first dab at the press, as the dab tools do.
+fn commit_lays_first_dab_at_press(cmd: &str) -> bool {
+    matches!(cmd, "paint.dodge" | "paint.burn" | "paint.sponge" | "paint.blur" | "paint.sharpen" | "paint.smudge")
+}
+
 /// Whether the commit of `cmd` refuses a stroke by its rendered extent (`reject_huge_extent`).
 fn commit_admits_extent(cmd: &str) -> bool {
     commit_reads_tilt(cmd) || matches!(cmd, "paint.dodge" | "paint.burn" | "paint.sponge" | "paint.blur" | "paint.sharpen" | "paint.smudge")
@@ -1545,6 +1560,9 @@ impl LiveDab {
         // its accumulated coverage isn't used here, and each effect rasterizes its own footprint.
         let ctx = photocraft_paint::BrushContext::new(&stroke.brush);
         let generator = photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0);
+        // The retouching tools' commit lays the first dab at the press (`apply_dab_stroke_at_press`): their live
+        // stroke has no finishing preview to show a first dab held for the stroke's direction.
+        let generator = if commit_lays_first_dab_at_press(cmd) { generator.at_press() } else { generator };
         // The commit's spacing rule: half a tip apart with Limits Contiguous only (#18099).
         let limits = p.get("limits").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(photocraft_paint::replace::Limits::Contiguous);
         let half_tip = cmd == "paint.backgroundEraser" && photocraft_paint::retouch::background_eraser_half_tip(limits);

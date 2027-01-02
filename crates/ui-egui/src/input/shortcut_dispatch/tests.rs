@@ -4,6 +4,7 @@
 //! of key and route is pressed from the places focus usually is (#15678).
 
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::presets::PresetsExt;
 use std::collections::HashSet;
 
 use craft::behavior::{geometry::CropBox, kurbo::Rect};
@@ -43,7 +44,7 @@ fn a_permanent_eyedropper_letter_choice_owns_the_tool_over_the_color_picker() {
             app.ui.tool = Tool::Count;
             super::PickStep::Next
         };
-        super::pick_tool(&mut app, Tool::Eyedropper.key(), step, plain, 0.0);
+        super::pick_tool(&mut app, Tool::Eyedropper.key(), step, plain, 0.0, super::FireSource::Key);
         assert_eq!(app.ui.tool, Tool::Eyedropper);
         assert!(app.ui.spring.is_none());
         assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"), "plain={plain}");
@@ -196,6 +197,54 @@ fn brush_bracket_repeats_step_size_and_hardness() {
     send(&mut h, Key::CloseBracket, Modifiers::NONE, true, true);
     send(&mut h, Key::CloseBracket, Modifiers::NONE, false, false);
     assert_eq!(h.state().ui.tool_options.magnetic.width, width);
+}
+
+/// #32956: with the Gradient tool the Next Brush key steps the active gradient layer's preset and leaves the brush alone.
+#[test]
+fn period_with_the_gradient_tool_steps_the_layer_preset_not_the_brush() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("gradient.fill.create", json!({"from": [2, 5], "to": [20, 5]})).unwrap();
+    app.run("tools.firstBrush", json!({})).unwrap();
+    app.ui.tool = Tool::Gradient;
+    h.run_steps(2);
+    let state = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let session = &h.state().session;
+        (session.active().unwrap().history.past_len(), session.tools.current_preset.clone())
+    };
+    let (steps, brush) = state(&h);
+    h.key_press(Key::Period);
+    h.run_steps(3);
+    assert_eq!(state(&h), (steps + 1, brush));
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Change gradient preset"));
+}
+
+/// #32956: the key steps through the folders in the order the user dragged them into in the Gradients panel.
+#[test]
+fn period_with_the_gradient_tool_follows_the_folder_order_of_the_gradients_panel() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("gradient.fill.create", json!({"from": [2, 5], "to": [20, 5]})).unwrap();
+    let groups = app.session.presets().gradients.clone();
+    let names: Vec<String> = groups.iter().map(|group| group.name.clone()).collect();
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    let last_of_second = groups[1].all_items().last().unwrap().name.clone();
+    app.run("gradient.presets.select", json!({"preset": last_of_second})).unwrap();
+    // The second folder moves above the first: the first now follows it.
+    app.ui.presets_ui.move_group("gradients", &names, &names[1], Some(&names[0]));
+    app.ui.tool = Tool::Gradient;
+    h.run_steps(2);
+    h.key_press(Key::Period);
+    h.run_steps(3);
+    let app = h.state();
+    let st = app.session.active().unwrap();
+    let Some(photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { stops, .. })) =
+        st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content)
+    else {
+        panic!("a gradient layer")
+    };
+    let first = groups[0].all_items()[0].fill_stops(fg, bg).0;
+    assert_eq!(stops, &first, "the layer takes the first preset of the folder the panel draws next");
 }
 
 fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
@@ -788,7 +837,10 @@ fn content_aware_scale_keeps_locked_background_reason() {
         assert!(st.doc.is_background(st.active_layer.unwrap()));
         assert_eq!(st.revision, revision, "the shortcut must not change the locked document");
 
-        app.session.execute("layer.lockLayers", json!({"pixels": false, "all": false})).unwrap();
+        app.session.execute("layer.setProps", json!({"locks": {"pixels": false, "all": false}})).unwrap();
+        let st = app.session.active().unwrap();
+        let locks = st.doc.layer(st.active_layer.unwrap()).unwrap().locks;
+        assert!(!locks.pixels && !locks.all, "the locks are off");
         super::dispatch(&mut app, &ctx, id);
         assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
     }
@@ -1491,7 +1543,7 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
             &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+5", "channel.target.slot7"), ("Cmd+`", "channel.target.composite")],
         ),
         ("lab", &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+`", "channel.target.composite")]),
-        ("grayscale", &[("Cmd+1", "channel.target.composite"), ("Cmd+2", "channel.target.slot3"), ("Cmd+`", "channel.target.composite")]),
+        ("grayscale", &[("Cmd+1", "channel.target.composite"), ("Cmd+2", "channel.target.slot4"), ("Cmd+`", "channel.target.composite")]),
     ];
     for (mode, keys) in cases {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
@@ -1591,6 +1643,83 @@ fn the_channel_load_keys_give_way_to_a_chord_the_user_assigned_elsewhere() {
     assert_eq!(fired[0], ["channel.load.slot3"], "a workspace's key takes nothing away");
 }
 
+/// #31075: File New's further key, ⌥⌘N, gives way to a chord the user saved for File Open, as a main or a further key,
+/// although New comes first in the catalog. New keeps ⌘N, and a list the user saved for New is its own.
+#[test]
+fn the_file_new_alternate_gives_way_to_a_chord_the_user_assigned_to_file_open() {
+    let fired = |main: &[(&str, &str)], further: &[(&str, &str)], keys: &[&str]| {
+        let mut session = photocraft_engine::Session::new();
+        session.prefs.edit(|prefs| {
+            for (id, key) in main {
+                prefs.shortcuts.insert((*id).into(), (*key).into());
+            }
+            for (id, key) in further {
+                prefs.alternate_shortcuts.insert((*id).into(), vec![(*key).into()]);
+            }
+        });
+        let mut h = app_harness(PhotocraftApp::new(session, services()));
+        put_focus(&mut h, Place::Canvas);
+        set_dry_run(&h.ctx, true);
+        keys.iter()
+            .map(|key| {
+                press(&mut h, key);
+                logged(&h)
+            })
+            .collect::<Vec<_>>()
+    };
+    let main = fired(&[("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N", "Cmd+N"]);
+    assert_eq!(main[0], ["file.open"], "the user's main key runs File Open");
+    assert_eq!(main[1], ["file.new"], "New keeps its own key");
+    let further = fired(&[], &[("file.open", "Cmd+Alt+N")], &["Cmd+Alt+N"]);
+    assert_eq!(further[0], ["file.open"], "the user's further key runs File Open");
+    let own = fired(&[("file.open", "Cmd+Alt+N")], &[("file.new", "Cmd+Alt+N")], &["Cmd+Alt+N"]);
+    assert_eq!(own[0], ["file.new"], "a list the user saved for New is kept");
+    let default = fired(&[], &[], &["Cmd+Alt+N"]);
+    assert_eq!(default[0], ["file.new"], "with nothing assigned the alternate stays");
+    let own_main = fired(&[("file.new", "Alt+Cmd+N"), ("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N"]);
+    assert_eq!(own_main[0], ["file.new"], "New keeps a saved main key with a different spelling");
+    let cleared_main = fired(&[("file.new", ""), ("file.open", "Cmd+Alt+N")], &[], &["Cmd+Alt+N", "Cmd+N"]);
+    assert_eq!(cleared_main[0], ["file.open"], "the remaining default alternate gives way");
+    assert!(cleared_main[1].is_empty(), "the cleared primary key stays cleared");
+    // A spaced spelling binds nothing to File Open, so New has nothing to give way to.
+    let unbound_main = fired(&[("file.open", "Ctrl + Alt + N")], &[], &["Cmd+Alt+N"]);
+    assert_eq!(unbound_main[0], ["file.new"], "an unbound main key takes nothing from New");
+    let unbound_further = fired(&[], &[("file.open", "Cmd + Alt + N")], &["Cmd+Alt+N"]);
+    assert_eq!(unbound_further[0], ["file.new"], "an unbound further key takes nothing from New");
+    // The runtime's own commands get their main key as saved, so the same spelling binds there.
+    let mut session = realistic();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("view.zoomIn".into(), "Cmd + Alt + N".into());
+    });
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    put_focus(&mut h, Place::Canvas);
+    set_dry_run(&h.ctx, true);
+    press(&mut h, "Cmd+Alt+N");
+    assert_eq!(logged(&h), ["view.zoomIn"], "a runtime command's key is bound as saved");
+}
+
+#[test]
+fn file_new_uses_the_runtime_platform_to_compare_its_alternate_with_saved_keys() {
+    use craft::keymap::Platform;
+
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|prefs| {
+        prefs.shortcuts.insert("file.open".into(), "Ctrl+Alt+N".into());
+    });
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    set_dry_run(&h.ctx, true);
+
+    let alternate = Chord::parse("Cmd+Alt+N").unwrap();
+    // Use the same window so each platform change must invalidate its overrides.
+    for (platform, expected) in [(Platform::Linux, "file.open"), (Platform::Mac, "file.new"), (Platform::Windows, "file.open")] {
+        craft::ui::testing::windows::set_os(&h.ctx, platform);
+        put_focus(&mut h, Place::Canvas);
+        h.key_press_modifiers(alternate.mods.to_egui(platform), Key::N);
+        h.run_steps(3);
+        assert_eq!(logged(&h), [expected], "{platform:?}");
+    }
+}
+
 /// #27554: a command with parameters is saved under its whole key. Its chord is the user's as well.
 #[test]
 fn the_channel_load_keys_give_way_to_a_command_with_parameters() {
@@ -1678,4 +1807,36 @@ fn a_greyed_shortcut_says_why_it_did_nothing() {
     assert!(app.ui.status_error);
     assert_eq!(app.session.active().unwrap().revision, revision);
     assert!(matches!(take_log(app.ctx()).as_slice(), [(id, Outcome::Disabled(_))] if id == "layer.new.layer"));
+}
+
+/// #32777: picking a tool in Edit › Search or a menu (FireSource::Palette / Menu) selects exactly
+/// that tool, whichever tool of its group was used last. A shared letter key still picks within
+/// its group as before.
+#[test]
+fn a_search_or_menu_pick_selects_exactly_the_named_tool() {
+    use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, id: &str, source: FireSource| {
+        super::run_fired(h.state_mut(), &ctx, &[Fired::new(CommandRef::new(id), source, FirePhase::Press, 0.0)]);
+        h.state().ui.tool
+    };
+    // Start from the Move tool, with the Crop group's last-used tool set to Crop.
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.group_tools.retain(|t| *t != Tool::PerspectiveCrop && *t != Tool::Crop);
+    h.state_mut().ui.group_tools.insert(0, Tool::Crop);
+    for source in [FireSource::Palette, FireSource::Menu] {
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::PerspectiveCrop), source), Tool::PerspectiveCrop, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::EllipseMarquee), source), Tool::EllipseMarquee, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::PolygonLasso), source), Tool::PolygonLasso, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+    }
+    // A shared letter key still picks within its group: C goes to the group's last-used tool.
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.group_tools.retain(|t| *t != Tool::Crop && *t != Tool::PerspectiveCrop);
+    h.state_mut().ui.group_tools.insert(0, Tool::PerspectiveCrop);
+    let picked = pick(&mut h, &crate::tool_shortcuts::id(Tool::Crop), FireSource::Key);
+    assert!(matches!(picked, Tool::Crop | Tool::PerspectiveCrop), "a key picks in the Crop group: {picked:?}");
 }

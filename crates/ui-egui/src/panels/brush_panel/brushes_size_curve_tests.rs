@@ -5,6 +5,7 @@ use crate::app::framework::BuildApp;
 use egui::{Event, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::paint::MAX_BRUSH_SIZE;
 
 use super::*;
 
