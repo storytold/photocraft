@@ -352,14 +352,15 @@ pub(crate) fn is_open_as_format(ext: &str) -> bool {
         || photocraft_codecs::from_extension(ext).is_some_and(|f| f.caps().read)
 }
 
-/// The Raw Options fields `file.openAs` takes with `"as": "raw"` (#14051).
-pub const RAW_LAYOUT_KEYS: &[&str] = &["width", "height", "channels", "depth", "byteOrder", "interleaved", "header"];
+/// The Raw Options fields `file.openAs` takes with `"as": "raw"` (#14051, #29358).
+pub const RAW_LAYOUT_KEYS: &[&str] = &["width", "height", "channels", "depth", "byteOrder", "interleaved", "transparency", "header"];
 
 /// Photoshop Raw's layout from `file.openAs`'s params (#14051): `None` unless `as` is `raw` and
 /// at least one of [`RAW_LAYOUT_KEYS`] is given, so a bare `raw` stays the camera raw type it was.
-/// `width` and `height` are required; the rest start at Raw Options' values (1 interleaved
-/// channel at 8 bits, Mac byte order, no header). Only the value types are checked here: what a
-/// file can hold is [`photocraft_io::photoshop_raw::RawLayout::check`]'s to say.
+/// `width` and `height` are required; the rest default to 1 channel at 8 bits, Interleaved on
+/// (what Raw Options ticks once Count is 2 or more), Mac byte order, no transparency, no header.
+/// `transparency` needs at least 2 channels and is refused at 1. Only the value types are checked
+/// here: what a file can hold is [`photocraft_io::photoshop_raw::RawLayout::check`]'s to say.
 pub fn raw_layout_param(p: &Value) -> Result<Option<photocraft_io::photoshop_raw::RawLayout>> {
     use photocraft_io::photoshop_raw::{ByteOrder, RawLayout};
     let as_raw = p.get("as").or_else(|| p.get("format")).and_then(Value::as_str).is_some_and(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case("raw"));
@@ -390,6 +391,10 @@ pub fn raw_layout_param(p: &Value) -> Result<Option<photocraft_io::photoshop_raw
         None => true,
         Some(v) => v.as_bool().ok_or_else(|| bad("expected boolean for \"interleaved\"".into()))?,
     };
+    let transparency = match given("transparency") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("expected boolean for \"transparency\"".into()))?,
+    };
     Ok(Some(RawLayout {
         width: small("width", None)?,
         height: small("height", None)?,
@@ -397,6 +402,7 @@ pub fn raw_layout_param(p: &Value) -> Result<Option<photocraft_io::photoshop_raw
         depth: small("depth", Some(8))?,
         byte_order,
         interleaved,
+        transparency,
         header: whole("header", Some(0))?,
     }))
 }

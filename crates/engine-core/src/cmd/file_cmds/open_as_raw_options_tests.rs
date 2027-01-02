@@ -136,18 +136,40 @@ fn sizes_the_file_cannot_fill_are_refused_without_a_document() {
 
 #[test]
 fn layouts_whose_result_was_not_measured_are_refused_even_when_they_fit() {
-    // 16 bytes fit 2 × 4 at 16 bits, 2 × 2 with 4 channels and 2 × 2 at 32 bits exactly.
+    // 16 bytes fit 2 × 4 at 16 bits, 2 × 2 at 32 bits, 2 × 2 × 2 at 16 bits, and 1 × 1 × 16 with transparency.
     let path = notes_file("unmeasured", NOTES);
     let mut s = crate::session();
-    for fields in [
-        json!({"width": 2, "height": 4, "depth": 16, "byteOrder": "ibm"}),
-        json!({"width": 2, "height": 2, "channels": 4}),
-        json!({"width": 2, "height": 2, "depth": 32}),
-        json!({"width": 2, "height": 4, "channels": 2, "interleaved": false}),
+    for (fields, says) in [
+        (json!({"width": 2, "height": 4, "depth": 16, "byteOrder": "ibm"}), "only 8-bit Photoshop Raw files can be read so far"),
+        (json!({"width": 2, "height": 2, "depth": 32}), "only 8-bit Photoshop Raw files can be read so far"),
+        (json!({"width": 2, "height": 2, "channels": 2, "depth": 16}), "only 8-bit Photoshop Raw files can be read so far"),
+        (json!({"width": 1, "height": 1, "channels": 16, "transparency": true}), "16 channels with Last Channel is Transparency cannot be read so far"),
+        (json!({"width": 4, "height": 4, "transparency": true}), "Last Channel is Transparency needs at least 2 channels"),
     ] {
         let msg = refused(&mut s, &path, fields.clone());
-        assert!(msg.contains("only 1 channel at 8 bits can be read so far"), "{fields}: {msg}");
+        assert!(msg.contains(says), "{fields}: {msg}");
     }
+    // 5..=15 and > 16 channels stay refused.
+    let five = notes_file("unmeasured-5", &[0; 5]);
+    let msg = refused(&mut s, &five, json!({"width": 1, "height": 1, "channels": 5}));
+    assert!(msg.contains("only 1, 2, 3, 4 or 16 channels at 8 bits can be read so far"), "{msg}");
+    let seventeen = notes_file("unmeasured-17", &[0; 17]);
+    let msg = refused(&mut s, &seventeen, json!({"width": 1, "height": 1, "channels": 17}));
+    assert!(msg.contains("only 1, 2, 3, 4 or 16 channels at 8 bits can be read so far"), "{msg}");
+}
+
+#[test]
+fn file_open_as_passes_transparency_for_multi_channel_raw() {
+    let bytes: Vec<u8> = [255u8, 0, 0, 128].repeat(4);
+    let path = notes_file("rgba-vs-cmyk", &bytes);
+    let mut s = crate::session();
+    open_raw(&mut s, &path, json!({"width": 2, "height": 2, "channels": 4, "interleaved": true, "transparency": true})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.mode, photocraft_color::ColorMode::Rgb);
+    assert_eq!(doc.layers[0].name, "Layer 0");
+    let px = doc.layers[0].surface().unwrap().pixel(0, 0);
+    let rgba: Vec<u8> = px.iter().map(|v| (v * 255.0).round() as u8).collect();
+    assert_eq!(rgba, [255, 0, 0, 128]);
 }
 
 #[test]
@@ -165,6 +187,7 @@ fn malformed_raw_options_are_parameter_errors() {
         (json!({"width": 4_294_967_296u64, "height": 4}), "\"width\" is too large"),
         (json!({"width": 4, "height": 4, "byteOrder": "motorola"}), "expected \"mac\" or \"ibm\" for \"byteOrder\""),
         (json!({"width": 4, "height": 4, "interleaved": "yes"}), "expected boolean for \"interleaved\""),
+        (json!({"width": 4, "height": 4, "transparency": "yes"}), "expected boolean for \"transparency\""),
     ] {
         match open_raw(&mut s, &path, fields.clone()) {
             Err(EngineError::BadParams { cmd, msg }) => {
@@ -196,7 +219,7 @@ fn raw_options_fields_only_apply_to_the_raw_type() {
 
 #[test]
 fn raw_options_start_at_a_square_guess_one_channel_8_bits_and_no_header() {
-    let measured = RawLayout { width: 4, height: 4, channels: 1, depth: 8, byte_order: ByteOrder::Mac, interleaved: true, header: 0 };
+    let measured = RawLayout { width: 4, height: 4, channels: 1, depth: 8, byte_order: ByteOrder::Mac, interleaved: false, transparency: false, header: 0 };
     assert_eq!(RawLayout::defaults_for(16), measured);
     assert_eq!(RawLayout::defaults_for(16).check(16).ok(), Some(()));
     for (len, side) in [(1, 1), (9, 3), (1 << 20, 1 << 10), (90_000_000_000, 300_000)] {

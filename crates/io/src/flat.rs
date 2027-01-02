@@ -1052,6 +1052,25 @@ fn check_layer_fits(w: u32, h: u32, target_layout: ChannelLayout, csample: CSamp
     crate::memory::check_fits(w, h, needed, available)
 }
 
+/// The bytes of the layer tiles [`image_to_document`] builds for a `w` × `h` image of 8-bit `layout`
+/// pixels.
+pub(crate) fn layer_tile_bytes_u8(w: u32, h: u32, layout: ChannelLayout) -> u64 {
+    let (_, target_layout, _, csample) = flat_target(layout, CSample::U8);
+    tile_bytes(w, h, surface_format(target_layout, csample).bytes_per_pixel() as u64)
+}
+
+/// Refuses `planes` extra one-byte-per-pixel channel surfaces of a `w` × `h` image built beside
+/// pixels that are still live, when the machine can't hold their tiles and the `beside` bytes that
+/// are live with them (see [`check_layer_fits`] for why, and for the small images that keep
+/// opening as they did). `available` is the reading taken before any of them was allocated.
+pub(crate) fn check_planes_fit(w: u32, h: u32, planes: u64, beside: u64, available: Option<u64>) -> Result<(), IoError> {
+    let needed = tile_bytes(w, h, 1).saturating_mul(planes).saturating_add(beside);
+    if needed < STREAM_MIN_BYTES {
+        return Ok(());
+    }
+    crate::memory::check_fits(w, h, needed, available)
+}
+
 /// Bytes a `w` × `h` px document surface of `fmt` allocates: whole tiles, including the padding
 /// of a partly covered edge tile, as [`Surface`] holds them.
 fn surface_bytes(w: u32, h: u32, fmt: PixelFormat) -> u64 {
@@ -1671,7 +1690,7 @@ impl RowConverter {
 /// The error an out-of-memory or oversized surface allocation for a `w`×`h` image is reported as.
 /// The failed reservation is usually one tile or row band, not the image, so the message names
 /// the image by its pixel size rather than by the bytes that could not be reserved.
-fn alloc_error(e: AllocationError, w: u32, h: u32) -> IoError {
+pub(crate) fn alloc_error(e: AllocationError, w: u32, h: u32) -> IoError {
     match e {
         AllocationError::ScratchRead(e) => IoError::Unsupported(format!("could not read scratch pixels: {e}")),
         AllocationError::LengthMismatch { .. } => IoError::Unsupported("the decoded image does not match its size".into()),
