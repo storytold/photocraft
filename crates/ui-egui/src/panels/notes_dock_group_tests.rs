@@ -226,3 +226,22 @@ fn legacy_collapse_leaves_the_group_a_reopened_panel_returns_to_with_its_legacy_
     let place = layout.place(&"history".to_owned()).expect("History is docked");
     assert!(layout.group(&place).expect("History is in a dock group").minimized, "History group is minimized");
 }
+
+#[test]
+fn legacy_collapse_of_a_dock_group_shared_by_two_legacy_groups_is_the_same_on_every_request() {
+    let mut app = app();
+    // Swatches (Color) and Layer Comps (History) are neither the first shown panel of their legacy group.
+    crate::panel_docking::apply(&mut app, vec![Action::move_beside("swatches".to_owned(), "layerComps".to_owned(), DockPlacement::tab(None))]).unwrap();
+    assert_eq!(probe::group_of(&app, "layerComps"), ["layerComps", "swatches"]);
+    let minimized = |app: &PhotocraftApp| {
+        let layout = app.ui.docking.layout();
+        let place = layout.place(&"layerComps".to_owned()).expect("Layer Comps is docked");
+        layout.group(&place).expect("Layer Comps is in a dock group").minimized
+    };
+    for request in [json!({"collapsed": ["history"]}), json!({"collapsed": ["history"]}), json!({"collapsed": []}), json!({"collapsed": []})] {
+        let collapsed = request["collapsed"].as_array().is_some_and(|names| !names.is_empty());
+        let actions = crate::panel_docking::legacy_actions(&app, None, None, Some(&request)).unwrap();
+        crate::panel_docking::apply(&mut app, actions).unwrap();
+        assert_eq!(minimized(&app), collapsed, "{request}");
+    }
+}

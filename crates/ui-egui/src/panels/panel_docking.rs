@@ -1571,9 +1571,13 @@ fn one_panel(app: &mut PhotocraftApp, params: &Value, action: fn(String) -> Acti
     run(app, vec![action(panel)])
 }
 
-/// Whether the group holding `panel` is minimized.
+/// Whether the group holding `panel` is minimized, or its accordion entry is closed.
 fn minimized(layout: &Layout<String>, panel: &String) -> bool {
-    layout.place(panel).is_some_and(|place| layout.group(&place).is_some_and(|group| group.minimized))
+    let Some(place) = layout.place(panel) else { return false };
+    match layout.group(&place) {
+        Some(group) => group.minimized,
+        None => matches!(layout.node_of(&place), Some(Node::Stack { entries, .. }) if entries.iter().any(|entry| &entry.panel == panel && !entry.open)),
+    }
 }
 
 /// Whether the place has a minimized state: a group of a column or window, or an accordion entry.
@@ -2005,26 +2009,32 @@ fn legacy_on(workspace: &Workspace, panels: Option<&Value>, dock_tabs: Option<&V
         // state (a tab frame beside the documents) is left as it is.
         let firsts: Vec<(&str, Option<String>)> = LEGACY_GROUPS.iter().map(|(key, members)| (*key, shown_member(after, members))).collect();
         let first_places: Vec<(&str, PanelPlace)> = firsts.iter().filter_map(|(key, first)| Some((*key, after.place(first.as_ref()?)?))).collect();
-        let mut minimizing = Vec::new();
+        // A dock group that several legacy groups claim (their first panels, or their other panels when no first panel
+        // is there) is minimized when any of them is collapsed, so the same request always leaves it in the same state.
+        let mut wanted: Vec<(PanelPlace, String, bool)> = Vec::new();
         for ((key, members), (_, first)) in LEGACY_GROUPS.iter().zip(&firsts) {
             let minimize = collapsed.contains(key);
-            let mut seen = Vec::new();
             for panel in members.iter().map(|panel| (*panel).to_owned()) {
                 let Some(place) = after.place(&panel) else { continue };
                 let own_first = first.as_ref() == Some(&panel);
                 if !own_first && first_places.iter().any(|(other, at)| other != key && *at == place) {
                     continue;
                 }
-                if !minimizable(after, &place) || seen.contains(&place) {
+                if !minimizable(after, &place) {
                     continue;
                 }
-                seen.push(place);
-                if minimize != minimized(after, &panel) {
-                    minimizing.push(Action::set_minimized(panel, minimize));
+                match wanted.iter_mut().find(|(at, ..)| *at == place) {
+                    Some((_, _, state)) => *state |= minimize,
+                    None => wanted.push((place, panel, minimize)),
                 }
             }
         }
-        actions.extend(minimizing);
+        actions.extend(
+            wanted
+                .into_iter()
+                .filter(|(_, panel, minimize)| *minimize != minimized(after, panel))
+                .map(|(_, panel, minimize)| Action::set_minimized(panel, minimize)),
+        );
     }
     Ok(actions)
 }

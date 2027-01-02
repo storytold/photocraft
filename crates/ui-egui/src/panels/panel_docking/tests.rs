@@ -538,3 +538,15 @@ fn the_short_actions_panel_menu_opens_the_atn_picker() {
     }
     panic!("Load Actions is outside the short window after scrolling");
 }
+
+#[test]
+fn an_accordion_entry_is_minimized_when_it_is_closed() {
+    use craft::behavior::dock::StackEntry;
+    let mut closed = StackEntry::new("layerComps".to_owned());
+    closed.open = false;
+    let layout = Layout::new(Some(Node::stack(vec![StackEntry::new("history".to_owned()), closed])), Vec::new());
+    assert!(super::minimizable(&layout, &layout.place(&"layerComps".to_owned()).unwrap()));
+    assert!(super::minimized(&layout, &"layerComps".to_owned()), "a closed entry reads as minimized");
+    assert!(!super::minimized(&layout, &"history".to_owned()), "an open entry does not");
+    assert!(!super::minimized(&layout, &"notes".to_owned()), "a panel that is not laid out does not");
+}
