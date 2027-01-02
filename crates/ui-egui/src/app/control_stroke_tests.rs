@@ -167,6 +167,40 @@ fn a_press_sharing_its_frame_with_injected_input_begins_the_persons_stroke() {
     assert!(refused(&reply).contains("stroke"));
 }
 
+/// #36109: pointer steps already queued when the person presses are withdrawn, so they neither join nor end the
+/// person's stroke.
+#[test]
+fn queued_pointer_steps_do_not_join_or_end_the_persons_stroke() {
+    let (mut h, tx, layer, _) = harness();
+    let (a, b) = ends(&h);
+    // Focus the canvas first so the next press does not change focus and trigger craft-libs' focus-change retarget;
+    // the withdrawal must come from recording the person's stroke itself.
+    let warm = a - vec2(0.0, 60.0);
+    h.event(egui::Event::PointerMoved(warm));
+    h.run_steps(1);
+    button(&mut h, warm, true);
+    button(&mut h, warm, false);
+    assert!(crate::canvas::paint_tool::stroking(h.state()).is_none());
+
+    h.event(egui::Event::PointerMoved(a));
+    h.run_steps(1);
+    let reply = send(
+        &mut h,
+        &tx,
+        "ui.pointer",
+        json!({"events": [{"kind": "down", "x": 20, "y": 250}, {"kind": "move", "x": 200, "y": 250}, {"kind": "up", "x": 380, "y": 250}]}),
+    );
+    assert_eq!(reply.try_recv().unwrap()["ok"], json!(true));
+    assert!(!craft::ui::runtime::windows::WindowHost::of(&h.ctx).injected_idle(), "the pointer steps wait for the press's frame");
+    button(&mut h, a, true);
+    h.run_steps(6);
+    assert!(h.state().canvas_tools.person_stroking(), "the injected up did not end the person's stroke");
+    assert!(craft::ui::runtime::windows::WindowHost::of(&h.ctx).injected_idle(), "the queued pointer steps were withdrawn");
+    finish(&mut h, a, b);
+    assert_eq!(alpha(&h, layer, (200, 250)), 0.0, "nothing is painted at the injected points");
+    assert!(alpha(&h, layer, doc_at(&h, a + (b - a) * 0.8)) > 0.9, "the person's stroke paints to release");
+}
+
 /// #17593: `ui.pointer` (and the other synthetic pointer methods) are refused while the person holds the stroke: the
 /// injected points neither join nor end it.
 #[test]
