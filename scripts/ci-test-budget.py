@@ -103,7 +103,7 @@ def parse_nextest_json(text: str) -> list[TestCase]:
     cases: list[TestCase] = []
     started: dict[str, None] = {}
     finished: set[str] = set()
-    suites_started = suites_closed = announced = 0
+    suites_started = suites_closed = announced = summarized = 0
 
     def split_name(raw_name: str) -> tuple[str, str]:
         if "$" in raw_name:
@@ -134,6 +134,11 @@ def parse_nextest_json(text: str) -> list[TestCase]:
                     pass
             elif obj.get("event") in ("ok", "failed"):
                 suites_closed += 1
+                # Filtered-out tests have no result event.
+                for field in ("passed", "failed", "ignored"):
+                    count = obj.get(field)
+                    if type(count) is int and count > 0:
+                        summarized += count
             continue
         if not isinstance(obj, dict) or obj.get("type") != "test":
             continue
@@ -160,9 +165,10 @@ def parse_nextest_json(text: str) -> list[TestCase]:
         if raw_name not in finished:
             suite, name = split_name(raw_name)
             cases.append(TestCase(suite=suite, name=name, seconds=0.0, status="unfinished", timing=False))
-    # A suite announces its test count when it starts and reports a closing event when it ends. Fewer
-    # results than announced, or a suite that never closed, means the report was cut short.
-    missing = announced - len(cases_with_result(cases)) - sum(1 for c in cases if c.status == "unfinished")
+    # A truncated report can lose a suite's start or its summary. Both count the same tests,
+    # so the larger total is a lower bound on the number of results we should have received.
+    expected = max(announced, summarized)
+    missing = expected - len(cases_with_result(cases)) - sum(1 for c in cases if c.status == "unfinished")
     if missing > 0:
         cases.append(TestCase(suite="", name=f"<{missing} test(s) announced by the report but not reported>",
                               seconds=0.0, status="missing", timing=False))
