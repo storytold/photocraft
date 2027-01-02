@@ -6,7 +6,7 @@
 
 use craft_psd::{
     Compression, PsdFile,
-    layer::{CHANNEL_REAL_USER_MASK, CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK, ChannelData, Rect},
+    layer::{CHANNEL_TRANSPARENCY, ChannelData, Rect},
 };
 use photocraft_geom::TILE_SIZE;
 
@@ -287,31 +287,28 @@ fn estimate_with_storage(file: &PsdFile, assume_stored: bool) -> Result<PsdMemor
                 // RLE row indexes live beside decoded planes.
                 budget.scratch(workspace.checked_add(mul(hh as u64 + 1, (cc + 1) * 8)?).ok_or_else(overflow)?);
             }
-            if let Some(mask) = rec.layer_mask() {
-                for (id, rect) in [(CHANNEL_USER_MASK, mask.rect), (CHANNEL_REAL_USER_MASK, mask.real.map_or(mask.rect, |m| m.rect))] {
-                    if rec.channel(id).is_none() || rect.is_empty() {
-                        continue;
-                    }
-                    let (w, hh) = rect.size()?;
-                    budget.surface(rect, 1, sample)?;
-                    // The layer's ZIP decoders have been dropped before record_mask runs.
-                    let pixels = mul(w as u64, hh as u64)?;
-                    let band_rows = (hh as u64).min(TILE_SIZE as u64);
-                    let band = mul(mul(w as u64, band_rows)?, sample * 3 + 4)?
-                        .checked_add(band_input_bytes(rec.channel(id), band_rows, w as u64 * sample, psb, assume_stored, widened(hh)))
-                        .ok_or_else(overflow)?;
-                    let plane = mul(pixels, sample)?;
-                    // A ZIP mask is inflated whole, with the inflate scratch beside it; an RLE one
-                    // keeps its row index (the layer's RLE row indexes are charged likewise).
-                    let extra = match rec.channel(id) {
-                        Some(c) if is_zip(c) => inflate_scratch(plane, 1)?,
-                        Some(c) if c.compression == Some(Compression::Rle) => mul(hh as u64 + 1, 8)?,
-                        _ => 0,
-                    };
-                    budget.scratch(
-                        band.checked_add(whole_plane_bytes(rec.channel(id), plane, assume_stored)).and_then(|b| b.checked_add(extra)).ok_or_else(overflow)?,
-                    );
-                }
+            if let Some((id, rect, _, _)) = super::psd_import::selected_mask(rec)
+                && !rect.is_empty()
+            {
+                let (w, hh) = rect.size()?;
+                budget.surface(rect, 1, sample)?;
+                // The layer's ZIP decoders have been dropped before record_mask runs.
+                let pixels = mul(w as u64, hh as u64)?;
+                let band_rows = (hh as u64).min(TILE_SIZE as u64);
+                let band = mul(mul(w as u64, band_rows)?, sample * 3 + 4)?
+                    .checked_add(band_input_bytes(rec.channel(id), band_rows, w as u64 * sample, psb, assume_stored, widened(hh)))
+                    .ok_or_else(overflow)?;
+                let plane = mul(pixels, sample)?;
+                // A ZIP mask is inflated whole, with the inflate scratch beside it; an RLE one
+                // keeps its row index (the layer's RLE row indexes are charged likewise).
+                let extra = match rec.channel(id) {
+                    Some(c) if is_zip(c) => inflate_scratch(plane, 1)?,
+                    Some(c) if c.compression == Some(Compression::Rle) => mul(hh as u64 + 1, 8)?,
+                    _ => 0,
+                };
+                budget.scratch(
+                    band.checked_add(whole_plane_bytes(rec.channel(id), plane, assume_stored)).and_then(|b| b.checked_add(extra)).ok_or_else(overflow)?,
+                );
             }
             if let Some(block) = rec.block(&crate::generative_map::PSD_KEY) {
                 generative_variations(&mut budget, &block.data, layer_format)?;

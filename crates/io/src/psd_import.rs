@@ -159,6 +159,17 @@ fn selected_real_mask(rec: &LayerRecord) -> Option<craft_psd::RealMask> {
     rec.layer_mask()?.real
 }
 
+/// The one mask channel, bounds, default and flags the importer uses. The combined mask
+/// needs no decoded storage when the real user mask has both metadata and a channel.
+pub(super) fn selected_mask(rec: &LayerRecord) -> Option<(i16, craft_psd::Rect, u8, u8)> {
+    if let Some(real) = selected_real_mask(rec) {
+        return Some((CHANNEL_REAL_USER_MASK, real.rect, real.background, real.flags));
+    }
+    let m = rec.layer_mask()?;
+    rec.channel(CHANNEL_USER_MASK)?;
+    Some((CHANNEL_USER_MASK, m.rect, m.default_color, m.flags))
+}
+
 /// The (density, feather) a shape layer's mask parameters give its path, which is its vector
 /// mask: (1, 0) without them.
 fn shape_mask_params(rec: &LayerRecord) -> (f32, f32) {
@@ -394,14 +405,7 @@ impl Ctx<'_> {
     /// Restores the selected user mask from its channel and metadata, recording an
     /// integrity failure if the mask channel cannot be decoded.
     fn record_mask(&mut self, rec: &LayerRecord, name: &str) -> Option<LayerMask> {
-        let m = rec.layer_mask()?;
-        let (id, rect, default, flags) = match selected_real_mask(rec) {
-            Some(real) => (CHANNEL_REAL_USER_MASK, real.rect, real.background, real.flags),
-            _ => {
-                rec.channel(CHANNEL_USER_MASK)?;
-                (CHANNEL_USER_MASK, m.rect, m.default_color, m.flags)
-            }
-        };
+        let (id, rect, default, flags) = selected_mask(rec)?;
         let mut surface = Surface::with_default(self.mask_fmt, &[f32::from(default) / 255.0]);
         if !rect.is_empty()
             && self.fatal_error.is_none()
@@ -441,7 +445,7 @@ impl Ctx<'_> {
                 }
             }
         }
-        let params = m.parameters;
+        let params = rec.layer_mask()?.parameters;
         Some(LayerMask {
             surface,
             enabled: flags & 2 == 0,
