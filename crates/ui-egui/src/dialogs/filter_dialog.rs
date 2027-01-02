@@ -1776,7 +1776,8 @@ fn builder(
             .layout(layout_of(&key))
             .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
-            .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
+            // Flame and Picture Frame have a Reset button of their own, which Alt must not name a second time (#30309, #31603).
+            .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim") && !render_layout::owns(&key))
             // Trace Contour's range alert goes under the filter's name, as in the reference application (#32272).
             .alert_title(if words_range_alerts(&key) {
                 title.clone()
