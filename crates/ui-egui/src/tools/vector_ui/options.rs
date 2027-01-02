@@ -231,17 +231,17 @@ fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, ta
             Divider::vertical().show(ui);
         }
         crate::shape_options::options_bar(app, ui, tool, true);
-        // W, link and H after the shape's cells, before the Path operations button (#22745).
+        // W, link and H after the shape's cells, before the Path operations button (#22745, #29273).
         if !crate::shape_options::path_selection_size_fields(app, ui, tool) && direct {
             // A shape layer whose path is empty has no size.
-            greyed_size_cells(ui, direct);
+            greyed_size_cells(ui, true);
         }
     } else {
         if direct {
             Row::new().enabled(false).show(ui, |ui, _| crate::shape_options::pen_paint_swatches(app, ui, false));
         }
         greyed_stroke_cells(ui);
-        greyed_size_cells(ui, direct);
+        greyed_size_cells(ui, true);
     }
     // Direct Selection's anchors may be on a layer that is not active: the menu acts on those too.
     let has_path = !crate::direct_select::active_paths(app).is_empty() || (direct && crate::path_components::operated(app).is_some());
@@ -277,8 +277,7 @@ fn greyed_stroke_cells(ui: &mut egui::Ui) {
     });
 }
 
-/// W and H with no shape to show: greyed and empty (#22745). `link` draws the link between them: measured for Direct
-/// Selection (#33507), not for Path Selection.
+/// W, link and H with no shape to show: greyed and empty (#22745, #29273, #33507).
 fn greyed_size_cells(ui: &mut egui::Ui, link: bool) {
     Divider::vertical().show(ui);
     Row::new().enabled(false).show(ui, |ui, _| {

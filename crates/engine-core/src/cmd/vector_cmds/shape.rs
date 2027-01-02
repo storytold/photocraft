@@ -1020,6 +1020,8 @@ pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
 
 /// The History name of a Freeform Pen stroke, also one that continues a shape.
 const FREEFORM_PEN: &str = "Freeform Pen";
+/// The History name of Path Selection / Direct Selection W and H scaling (#29273).
+const SCALE_PATHS: &str = "Scale Paths";
 
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
@@ -1041,12 +1043,14 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(FREEFORM_PEN) && p.get("path").is_some() => FREEFORM_PEN,
         // The Line tool's end and side handles (#33235, #33981).
         Some(v) if resizes && v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => crate::transform_cmds::TRANSFORM_PATH,
+        // Path Selection's / Direct Selection's W and H fields (#29273).
+        Some(v) if v.as_str() == Some(SCALE_PATHS) && (p.get("transform").is_some() || p.get("rect").is_some()) => SCALE_PATHS,
         // The Curvature Pen's clicks on the shape layer it is drawing (#12752).
         Some(v) => super::paths::PEN_STEP_NAMES.into_iter().find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
             bad(
                 CMD,
                 format!(
-                    "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, \"Freeform Pen\" with `path`, or a Pen step name: \"{}\"",
+                    "`stepName` must be \"Drag Paths\", \"Scale Paths\" with `transform` or `rect`, \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, \"Freeform Pen\" with `path`, or a Pen step name: \"{}\"",
                     super::paths::PEN_STEP_NAMES.join("\", \"")
                 ),
             )
