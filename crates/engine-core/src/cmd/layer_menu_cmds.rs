@@ -57,12 +57,28 @@ fn has_raster(s: &Session) -> Enabled {
     }
 }
 
-/// The Layer › Matting commands: a pixel layer that isn't the Background (#30578), as their menu entries have it.
+/// Layer › Matting: a pixel layer that isn't the Background (#30578) and is visible, with no selection active, its
+/// pixels (not its mask) targeted, in an 8 or 16 bit document (#30537). A layer hidden only through its group, a single
+/// targeted colour channel, an alpha or vector mask target and Quick Mask were not measured and keep today's state.
 fn can_matte(s: &Session) -> Enabled {
     has_raster(s)?;
     let layer = active_layer(s)?;
-    if s.active().is_some_and(|d| d.doc.is_background(layer.id)) {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.is_background(layer.id) {
         return Err("the Background layer has no transparent edge to matte (Layer › New › Layer from Background makes it a normal layer)".into());
+    }
+    if d.doc.selection.is_some() {
+        return Err("a selection is active: deselect first".into());
+    }
+    if !layer.visible {
+        return Err("the layer is hidden".into());
+    }
+    // A layer without a mask has none to target, whatever the tools' flag still says.
+    if layer.mask.is_some() && (s.tools_target_layer_mask() || d.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask) {
+        return Err("the layer mask is targeted, not the layer's pixels".into());
+    }
+    if d.doc.depth == photocraft_color::SampleType::F32 {
+        return Err("not available in a 32 bit/channel document".into());
     }
     Ok(())
 }
@@ -1757,6 +1773,9 @@ mod layer_mask_from_transparency_history_tests;
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_pixels_tests.rs"]
 mod layer_mask_from_transparency_pixels_tests;
+#[cfg(test)]
+#[path = "matting_enabled_tests.rs"]
+mod matting_enabled_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]

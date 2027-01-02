@@ -290,9 +290,12 @@ impl Session {
             && st.active_layer != layer
         {
             st.set_active_layer(layer);
+            // A mask target of the layer before goes, as with `select_layer`.
+            channel_cmds::fix_view(st);
             st.bump_selection_revision();
         }
         self.note_layer_change(before);
+        self.note_left_over_mask_target();
     }
 
     pub fn set_active(&mut self, index: usize) -> bool {
@@ -341,16 +344,36 @@ impl Session {
 
     /// Synchronize the swatches with the mask target supplied by the canvas and the active document's targeted channels.
     pub fn set_tools_mask_target(&mut self, mask: bool) {
+        self.tools.mask_target_left_over = false;
+        self.sync_tools_swatches(mask);
+    }
+
+    fn sync_tools_swatches(&mut self, mask: bool) {
         let alpha = self.active().is_some_and(|st| st.channel_view.targets_alpha_swatches(&st.doc));
         let several = !mask && self.active().is_some_and(|st| st.channel_view.several_inks(&st.doc));
         self.tools.target_mask_with_alpha(mask, alpha);
         self.tools.several_channels(several);
     }
 
+    /// Note a mask target ([`ToolState::mask_targeted`](crate::ToolState::mask_targeted)) that stayed on while the
+    /// active layer has no mask: it was left by another layer or by a deleted or applied mask, and names no later mask
+    /// until one is targeted again ([`Self::set_tools_mask_target`]). The swatches stay as they are.
+    pub(crate) fn note_left_over_mask_target(&mut self) {
+        if self.tools.mask_targeted && self.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_none_or(|l| l.mask.is_none())) {
+            self.tools.mask_target_left_over = true;
+        }
+    }
+
+    /// Whether the tools' mask target names the active layer's mask ([`Self::note_left_over_mask_target`]).
+    pub(crate) fn tools_target_layer_mask(&self) -> bool {
+        self.tools.mask_targeted && !self.tools.mask_target_left_over
+    }
+
     /// Refresh the underlying alpha-channel swatches, then show the independent Quick Mask pair
     /// while Quick Mask is active ([`ToolState::quick_mask`](crate::ToolState::quick_mask)).
     pub fn sync_tools_quick_mask(&mut self) {
-        self.set_tools_mask_target(self.tools.mask_targeted);
+        self.sync_tools_swatches(self.tools.mask_targeted);
+        self.note_left_over_mask_target();
         let on = self.active().is_some_and(|st| st.doc.quick_mask.is_some());
         self.tools.quick_mask(on);
     }

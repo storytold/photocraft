@@ -85,7 +85,8 @@ fn mask_apply_from_transparency_hide_selection() {
 
 #[test]
 fn matting_commands_fix_dark_fringes() {
-    for depth in DEPTHS {
+    // At 32 bit the Matting entries are greyed and refuse (#30537), so only 8 and 16 bit run them.
+    for depth in DEPTHS.into_iter().filter(|&d| d != 32) {
         let mut s = session(depth, "rgb");
         paint(&mut s, disc);
         let edge = (0..40).find(|&x| {

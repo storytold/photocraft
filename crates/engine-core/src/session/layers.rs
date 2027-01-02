@@ -16,6 +16,7 @@ impl Session {
         channel_cmds::fix_view(st);
         st.bump_selection_revision();
         self.note_layer_change(before);
+        self.note_left_over_mask_target();
         Ok(())
     }
 
@@ -28,6 +29,7 @@ impl Session {
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         restore_selection(st, active, selected, anchor)?;
         self.note_layer_change(before);
+        self.note_left_over_mask_target();
         Ok(())
     }
 
