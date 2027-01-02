@@ -661,6 +661,7 @@ pub(crate) mod params {
             } else if let Some(alert) = range.take() {
                 range = cell_size_alert(app, ctx, id, key.as_deref(), alert);
             }
+            range = filter_dialog::take_twirl_alert_of(ctx, key.as_deref()).or(range);
             // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
             if let Some(alert) = range.filter(|_| key.as_deref() != Some("layer.matting.defringe")) {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
@@ -702,6 +703,16 @@ pub(crate) mod params {
             if key.as_deref() == Some(image_processor_ui::COMMAND) {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
+        }
+        // Discard any Twirl alert left by a dialog that was cancelled or closed in this pass so it cannot leak to the next open (#32305).
+        discard_twirl_leftovers(app, ctx);
+    }
+
+    /// Drops the Twirl alert left unclaimed in this pass, and the deferred emptied one once no Twirl dialog is open.
+    fn discard_twirl_leftovers(app: &PhotocraftApp, ctx: &egui::Context) {
+        let _ = filter_dialog::take_twirl_alert(ctx);
+        if !hosted(app).into_iter().any(|id| key_of(app, id).as_deref().is_some_and(filter_dialog::is_twirl)) {
+            filter_dialog::clear_twirl_pending_alert(ctx);
         }
     }
 

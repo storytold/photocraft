@@ -1946,6 +1946,8 @@ mod polygon_lasso_tests;
 #[cfg(test)]
 mod polygon_sides_typed_text_tests;
 #[cfg(test)]
+mod twirl_empty_angle_alert_tests;
+#[cfg(test)]
 mod twirl_mnemonic_tests;
 
 #[cfg(test)]
