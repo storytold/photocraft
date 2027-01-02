@@ -132,7 +132,7 @@ pub(crate) fn add_smart_filter_in(
     let masked = sm.filter_mask.as_ref().is_some_and(super::rendering::mask_limits);
     let out = super::rendering::adjusted(&sf, &sf.params, cache, masked, icc.as_ref())
         .unwrap_or_else(|| {
-            // Custom divides and rounds by the document's colour mode, which the cache's RGB format does not tell.
+            // Custom and Blur More go by the document's colour mode, which the cache's RGB format does not tell.
             photocraft_algo::paint::in_document_mode(Some(doc_mode), || {
                 crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)
             })

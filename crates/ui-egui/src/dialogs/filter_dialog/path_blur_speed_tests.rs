@@ -71,7 +71,7 @@ fn a_reduced_preview_shortens_every_streak() {
     let lengths = |mut params: Value, k: u32| -> Vec<f32> {
         super::scale_preview_params(PATH_BLUR, &mut params, k);
         match photocraft_engine::filters::params_for(PATH_BLUR, &params) {
-            Some(photocraft_algo::FilterParams::PathBlur { paths }) => paths.iter().map(|path| path.speed).collect(),
+            Some(photocraft_algo::FilterParams::PathBlur { paths, .. }) => paths.iter().map(|path| path.speed).collect(),
             other => panic!("{other:?}"),
         }
     };

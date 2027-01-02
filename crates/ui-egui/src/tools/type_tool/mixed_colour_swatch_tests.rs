@@ -124,6 +124,7 @@ fn one_color_in_an_edit_selection_keeps_the_picker_start() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let mut h = bar_harness(app);
     click_well(&mut h);
@@ -204,6 +205,7 @@ fn session(app: &mut PhotocraftApp, id: LayerId, caret: usize, anchor: usize) {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     app.ui.panels.context_task_bar = true;
     app.sync_views();
