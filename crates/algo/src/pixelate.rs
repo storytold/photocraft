@@ -7,6 +7,8 @@ use photocraft_geom::Rect;
 
 pub(crate) mod cells;
 #[cfg(test)]
+mod crystallize_antialias_tests;
+#[cfg(test)]
 mod crystallize_cell_count_tests;
 #[cfg(test)]
 mod crystallize_edge_cells_tests;
@@ -121,44 +123,75 @@ fn crystallize_spacing(cell_size: f32) -> f32 {
 }
 
 /// Crystallize: Voronoi cells around jittered points, each filled with the colour at its
-/// point. Cells stay solid, so a black-and-white image (a layer mask
-/// being distressed) keeps hard edges and its weight instead of greying where cells straddle
-/// an edge. A point outside the image takes the colour of the nearest pixel inside it.
+/// point and anti-aliased across a 1 px band along cell borders. A point outside the image
+/// takes the colour of the nearest pixel inside it.
 fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let cell = crystallize_spacing(cell_size);
     let b = ctx.bounds;
     let origin = (b.x0 as f32, b.y0 as f32);
-    let owner = |x: i32, y: i32| -> (i32, i32) {
-        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-        let (cx, cy) = (((fx - origin.0) / cell).floor() as i32, ((fy - origin.1) / cell).floor() as i32);
-        let mut best = (f32::MAX, (cx, cy));
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let (px, py) = cell_point(cx + dx, cy + dy, cell, seed, origin);
-                let d = (px - fx).powi(2) + (py - fy).powi(2);
-                if d < best.0 {
-                    best = (d, (cx + dx, cy + dy));
-                }
-            }
-        }
-        best.1
-    };
     // Pixels of `out` outside the bounds keep their own value.
     let mut res = src.crop(out);
+    let mut c1 = vec![0.0f32; n];
+    let mut c2 = vec![0.0f32; n];
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         if !b.contains(x, y) {
             continue;
         }
-        let (cx, cy) = owner(x, y);
-        let (sx, sy) = cell_point(cx, cy, cell, seed, origin);
-        let (sx, sy) = cells::onto(b, sx.floor() as i32, sy.floor() as i32);
-        if src.rect.contains(sx, sy) {
-            for (c, v) in px.iter_mut().enumerate() {
-                *v = src.get(sx, sy, c);
+        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+        let (cx, cy) = (((fx - origin.0) / cell).floor() as i32, ((fy - origin.1) / cell).floor() as i32);
+        let mut pts = [(0.0f32, 0.0f32); 9];
+        let mut dists = [f32::MAX; 9];
+        let mut best_d = f32::MAX;
+        let mut best_k = 4usize;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let k = ((dy + 1) * 3 + (dx + 1)) as usize;
+                let p = cell_point(cx + dx, cy + dy, cell, seed, origin);
+                let d = (p.0 - fx).powi(2) + (p.1 - fy).powi(2);
+                pts[k] = p;
+                dists[k] = d;
+                if d < best_d {
+                    best_d = d;
+                    best_k = k;
+                }
             }
         }
+        let p1 = pts[best_k];
+        let d1 = dists[best_k];
+        let mut best_h = 0.5f32;
+        let mut other_k: Option<usize> = None;
+        for k in 0..9 {
+            if k == best_k {
+                continue;
+            }
+            let h = cells::bisector_distance(p1, pts[k], d1, dists[k]);
+            if h < best_h {
+                best_h = h;
+                other_k = Some(k);
+            }
+        }
+        let (sx1, sy1) = cells::onto(b, p1.0.floor() as i32, p1.1.floor() as i32);
+        if !src.rect.contains(sx1, sy1) {
+            continue;
+        }
+        for (c, v) in c1.iter_mut().enumerate() {
+            *v = src.get(sx1, sy1, c);
+        }
+        if let Some(ok) = other_k {
+            let p2 = pts[ok];
+            let (sx2, sy2) = cells::onto(b, p2.0.floor() as i32, p2.1.floor() as i32);
+            if src.rect.contains(sx2, sy2) {
+                for (c, v) in c2.iter_mut().enumerate() {
+                    *v = src.get(sx2, sy2, c);
+                }
+                let weight = (0.5 - best_h).clamp(0.0, 0.5);
+                cells::mix_cells(px, &c1, &c2, weight, ctx.alpha);
+                continue;
+            }
+        }
+        px.copy_from_slice(&c1);
     }
     res
 }

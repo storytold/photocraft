@@ -228,7 +228,7 @@ fn field_bands_match_the_tiled_kernel_across_band_seams() {
             for x in (area.x0..area.x1).step_by(tile) {
                 let t = Rect::new(x, y, (x + tile as i32).min(area.x1), (y + tile as i32).min(area.y1));
                 let src = match extent {
-                    Some(e) => Image::read_clamped(&surface, t.inflate(radius), e),
+                    Some(e) => Image::read(&surface, t.inflate(radius).intersect(&e)),
                     None => Image::read(&surface, t.inflate(radius)),
                 };
                 let mut data = field(&src, t, &ctx, &pins);

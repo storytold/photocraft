@@ -202,3 +202,22 @@ fn undo_of_layer_from_background_keeps_a_later_visibility_of_the_converted_layer
     s.execute("layer.showOnly", json!({"layer": background})).unwrap();
     assert!(!layer_visible(&s, hidden), "⌥-click on the Background restores the visibilities from before");
 }
+
+/// With History States at 1 the state before the step is held out of the list, so the visibility the step started from
+/// has to come from there: a hidden Background converted and shown, undone and redone, is shown again (#31119).
+#[test]
+fn redo_of_layer_from_background_at_limit_one_shows_the_layer_it_showed() {
+    for hidden_background in [true, false] {
+        let mut s = document_with_background();
+        s.execute("history.options", json!({"makeLayerVisibilityChangesUndoable": false})).unwrap();
+        let background = s.active().unwrap().doc.background().map(|l| l.id.0).unwrap();
+        s.execute("layer.setProps", json!({"layer": background, "visible": !hidden_background})).unwrap();
+        s.active_mut().unwrap().history.max_states = 1;
+        let converted = s.execute(CMD, json!({"show": true})).unwrap()["layer"].as_u64().unwrap();
+        assert!(layer_visible(&s, converted), "hidden {hidden_background}: the step shows the converted layer");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(layer_visible(&s, background), !hidden_background, "hidden {hidden_background}: undo brings the Background back as it was");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert!(layer_visible(&s, converted), "hidden {hidden_background}: redo shows the converted layer again");
+    }
+}

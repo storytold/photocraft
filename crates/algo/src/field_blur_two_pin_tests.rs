@@ -12,7 +12,7 @@ fn pin(x: f32, y: f32, blur: f32) -> FieldPin {
 /// How much is blurred at a pixel, 255 being the largest pin's amount, as in the mask that was measured.
 fn mask(pins: &[FieldPin], x: usize, y: usize) -> f32 {
     let map = FieldMap::new(pins, B).unwrap();
-    map.sigma(x as f32 + 0.5, y as f32 + 0.5) / map.smax * 255.0
+    map.amount(x as f32 + 0.5, y as f32 + 0.5) / map.most * 255.0
 }
 
 #[test]
