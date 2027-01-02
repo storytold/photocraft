@@ -100,6 +100,7 @@ pub use cmd::actions_edit_cmds;
 pub use cmd::adjust_cmds;
 pub use cmd::analysis_cmds;
 pub use cmd::artboard_cmds;
+pub use cmd::asset_library_cmds;
 pub use cmd::atn_cmds;
 pub use cmd::automate_cmds;
 pub use cmd::background_cmds;
@@ -133,6 +134,7 @@ pub use cmd::history_options_cmds;
 pub use cmd::history_select_cmds;
 pub use cmd::history_source_cmds;
 pub use cmd::image_cmds;
+pub use cmd::layer_cleanup;
 pub use cmd::layer_copy_cmds;
 pub use cmd::layer_label_cmds;
 pub use cmd::layer_list_cmds;
@@ -295,6 +297,8 @@ pub struct Session {
     filtering_all_inks: bool,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
+    /// The dialog whose OK is being run (#30820).
+    pub(crate) dialog_run: filters::DialogRun,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
@@ -361,10 +365,10 @@ pub struct Session {
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// The file each embedded smart object's contents were placed from (File › Place Embedded,
-    /// Open as Smart Object), by document and contents (ids can repeat across documents): the folder Edit Contents resolves their relative
-    /// links against (#12239). Session state only. The entry also points at the embedded bytes it was
-    /// recorded for, without keeping them in memory: Edit Contents uses it only while the object
-    /// still holds those very bytes, so Replace Contents, Relink and Convert to Linked end it, and
+    /// Open as Smart Object), by document and contents (ids can repeat across documents). Edit Contents
+    /// and contents exports resolve relative links against this file (#12239). Session state only.
+    /// The entry weakly holds the embedded bytes it was recorded for and applies only while the
+    /// object still holds those bytes. Replace Contents, Relink and Convert to Linked end it, and
     /// Undo of that step (the history holds the bytes) brings it back.
     pub smart_origins: Vec<state::SmartOrigin>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
@@ -529,6 +533,8 @@ mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
 mod filter_document_modes_tests;
 #[cfg(test)]
+mod filter_gallery_layer_state_tests;
+#[cfg(test)]
 mod filters_adjustment_mask_tests;
 #[cfg(test)]
 mod filters_empty_layer_tests;
@@ -555,6 +561,8 @@ mod image_assets_invalid_values_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
 #[cfg(test)]
+mod last_filter_dialog_values_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
 mod minimum_empty_layer_tests;
@@ -563,6 +571,8 @@ mod minimum_lock_transparency_tests;
 #[cfg(test)]
 mod minimum_radius_limits_tests;
 #[cfg(test)]
+mod motion_blur_empty_layer_tests;
+#[cfg(test)]
 mod new_group_name_counter_tests;
 #[cfg(test)]
 mod new_group_open_group_tests;
@@ -570,6 +580,8 @@ mod new_group_open_group_tests;
 mod new_layer_name_counter_tests;
 #[cfg(test)]
 mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_empty_layer_tests;
 #[cfg(test)]
 mod offset_lock_transparency_tests;
 #[cfg(test)]
@@ -660,6 +672,8 @@ mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod maximum_radius_clamp_tests;
 #[cfg(test)]
+mod mezzotint_seed_tests;
+#[cfg(test)]
 mod smart_blur_bit_depth_tests;
 #[cfg(test)]
 mod unsharp_mask_script_values_tests;
@@ -690,3 +704,6 @@ mod median_lock_transparency_tests;
 
 #[cfg(test)]
 mod wind_modes_tests;
+
+#[cfg(test)]
+mod smart_sharpen_zero_tests;

@@ -238,6 +238,8 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         guides: _,
         ruler_origin: _,
         artboard_origin: _,
+        artboard_auto_size_canvas: _,
+        artboard_shrinkwrap_on_save: _,
         selection: _,
         metadata: _,
         global_light,
@@ -433,6 +435,9 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         guides,
         ruler_origin,
         artboard_origin,
+        // Kept outside history: switching Auto-size Canvas or Shrinkwrap adds no history step.
+        artboard_auto_size_canvas: _,
+        artboard_shrinkwrap_on_save: _,
         selection: _,
         metadata,
         global_light: _,

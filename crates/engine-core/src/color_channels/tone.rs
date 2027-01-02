@@ -283,6 +283,7 @@ mod tests {
                 per_channel: Default::default(),
                 black: Vec::new(),
                 pencil: false,
+                gray_pick_midpoints: None,
                 space: ToneSpace::Lab,
             },
         ];

@@ -49,8 +49,8 @@ pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
 pub(crate) use invoke::{
-    dialog_reply, draft_before_save, drop_unchanged_frame_size, frame_convert_row, invoke_typed, invoke_unguarded, keep_frame_opened_size, panel_alias,
-    paste_clipboard_text_into_type_edit, seed_frame_size,
+    dialog_reply, draft_before_save, drop_unchanged_frame_size, frame_convert_row, held_by_mode, invoke_typed, invoke_unguarded, keep_frame_opened_size,
+    panel_alias, paste_clipboard_text_into_type_edit, seed_frame_size,
 };
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
@@ -587,3 +587,6 @@ mod new_video_layer_panel_tests;
 
 #[cfg(test)]
 mod proof_setup_checks_tests;
+
+#[cfg(test)]
+pub(crate) mod restore_all_frames_confirm_tests;

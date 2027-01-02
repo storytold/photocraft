@@ -164,9 +164,12 @@ const GRAY_COLOUR: [&str; 7] = ["vibrance", "colorBalance", "blackWhite", "photo
 const GRAY_REFUSED: [&str; 1] = ["hueSaturation"];
 
 /// Whether the command itself refuses `kind` in such a document: [`GRAY_REFUSED`], and Threshold (#26665) and
-/// Posterize (#25893) at 32 bits.
+/// Posterize (#25893) at 32 bits. Vibrance accepts only the 8- and 16-bit RGB cases here (#26732).
 fn command_refuses(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
     let float = depth == SampleType::F32;
+    if kind == "vibrance" {
+        return mode != ColorMode::Rgb || float;
+    }
     (mode == ColorMode::Grayscale && !float && GRAY_REFUSED.contains(&kind)) || (matches!(kind, "threshold" | "posterize") && float)
 }
 
@@ -212,7 +215,7 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
                     if !full_sweep && selection != (kind_index + depth_index).is_multiple_of(2) {
                         continue;
                     }
-                    if command_refuses(kind, mode, depth) {
+                    if kind != "vibrance" && command_refuses(kind, mode, depth) {
                         continue;
                     }
                     let params = sample(kind);
@@ -238,7 +241,13 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
                     let mut s = photocraft_engine::Session::new();
                     s.add_document(doc.clone(), None);
                     s.select_layer(target).unwrap();
-                    s.execute(&format!("image.adjustments.{kind}"), params).unwrap();
+                    let result = s.execute(&format!("image.adjustments.{kind}"), params);
+                    // Keep the GPU/CPU preview comparison even when the pixel command is no longer available.
+                    if command_refuses(kind, mode, depth) {
+                        assert!(result.is_err(), "{what}: the command should refuse it");
+                        continue;
+                    }
+                    result.unwrap();
                     let cmd = photocraft_compose::render(&s.active().unwrap().doc, b).into_px();
                     let d = max_diff(&on_gpu, &cmd, skip);
                     worst = worst.max(d);
