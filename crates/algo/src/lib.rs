@@ -1060,7 +1060,8 @@ pub fn with_alpha_kept<R>(f: impl FnOnce() -> R) -> R {
 /// the halo, or the bounds for global filters). Returns interleaved samples.
 /// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
 /// `apply` functions correct except inside [`with_one_channel`]. Emboss likewise assumes 32-bit float
-/// (centre `0.5`); the tile code passes the real depth.
+/// (centre `0.5`, and the gray of a flat area as a float layer stores it for transparent pixels);
+/// the tile code passes the real depth.
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
         FilterParams::Average => average::kernel(src, out, ctx),
@@ -2384,6 +2385,8 @@ mod dust_and_scratches_feather_tests;
 mod dust_and_scratches_threshold_tests;
 #[cfg(test)]
 mod dust_and_scratches_whole_pixel_tests;
+#[cfg(test)]
+mod emboss_transparency_tests;
 #[cfg(test)]
 mod extrude_grid_tests;
 #[cfg(test)]

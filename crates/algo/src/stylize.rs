@@ -9,7 +9,7 @@ use crate::fxutil::subtractive;
 use crate::image::Image;
 
 fn fmt(ctx: &Ctx) -> PixelFormat {
-    PixelFormat::new(ctx.mode, photocraft_color::SampleType::F32, ctx.alpha)
+    PixelFormat::new(ctx.mode, SampleType::F32, ctx.alpha)
 }
 
 fn luma(ctx: &Ctx, px: &[f32]) -> f32 {
@@ -154,6 +154,19 @@ fn mosaic_sum4(src: &Image, r: Rect, alpha: bool) -> Option<([f32; 4], f32)> {
     Some((sum, count))
 }
 
+/// The brightness of the gray that Emboss gives a flat area, as a layer of `sample` depth stores it: 128 of 255 in 8 bit.
+/// A float layer stores it unrounded, but still through the layer's colour model (CMYK inks).
+fn flat_relief_luma(ctx: &Ctx, sample: SampleType) -> f32 {
+    let stored = from_rgba(&fmt(ctx), [0.5, 0.5, 0.5, 1.0]);
+    let steps = match sample {
+        SampleType::U8 => 255.0,
+        SampleType::U16 => 65535.0,
+        _ => return luma(ctx, &stored),
+    };
+    let stored: Vec<f32> = stored.iter().map(|v| (v * steps).round() / steps).collect();
+    luma(ctx, &stored)
+}
+
 /// Emboss: gray relief from luminance differences along the light angle.
 ///
 /// The two compared points lie half `height` away on each side, bilinearly sampled
@@ -162,8 +175,12 @@ fn mosaic_sum4(src: &Image, r: Rect, alpha: bool) -> Option<([f32; 4], f32)> {
 /// `128 / 255` with a tiny nudge toward 128 so exact 8-bit halves round toward 128; at other
 /// depths (`sample` is 16-bit or 32-bit float) the result is `0.5 + difference`, continuous
 /// through flat areas and keeping the sign of faint slopes.
+///
+/// A fully transparent pixel counts as the gray of a flat area (see [`flat_relief_luma`]), whatever
+/// colour is stored under it (#29753).
 pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32, amount: f32, sample: SampleType) -> Vec<f32> {
     let n = src.ch;
+    let empty = flat_relief_luma(ctx, sample) as f64;
     let w = out.width() as usize;
     if w == 0 || out.height() == 0 || n == 0 {
         return Vec::new();
@@ -198,7 +215,8 @@ pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32,
         if let (Ok(x), Ok(y)) = (i32::try_from(ix), i32::try_from(iy))
             && src.rect.contains(x, y)
         {
-            luma(ctx, src.px(x, y)) as f64
+            let px = src.px(x, y);
+            if ctx.alpha && px[n - 1] <= 0.0 { empty } else { luma(ctx, px) as f64 }
         } else {
             outside_lum
         }
