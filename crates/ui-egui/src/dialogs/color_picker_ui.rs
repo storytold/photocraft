@@ -845,8 +845,9 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         PickTarget::Foreground => set_tool_color(app, "foreground", picked, profile),
         PickTarget::Background => set_tool_color(app, "background", picked, profile),
         PickTarget::Command { command, params, document, domain } => {
-            // The Count swatch's OK can make a first group (#33358), so it stays on its document at any depth.
-            let bound = *domain != PickerDomain::Legacy || command == "count.setGroup";
+            // The Count swatch's OK can make a first group (#33358), and the Fill swatch's fills a Background: both stay on
+            // their document at any depth, so one that became active meanwhile (an OS Open event) is not changed.
+            let bound = *domain != PickerDomain::Legacy || command == "count.setGroup" || command == photocraft_engine::background_cmds::REPLACE;
             if bound && *document != app.session.active().map(|st| st.doc.id) {
                 return Err(tl!("The Color Picker's document is no longer active.").to_string());
             }

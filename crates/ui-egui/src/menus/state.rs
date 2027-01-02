@@ -639,7 +639,7 @@ fn dynamic_layout(name: &str) -> Option<photocraft_doc::text::DynamicLayout> {
 }
 
 /// Is a UI-level toggle currently on (for checkmarks)?
-pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
+pub(crate) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
     // Plugins › Plugins Panel opens and closes its panel without a check mark, unlike the Window menu's panels (#30805).
     if id == super::plugin_ui::PANEL_COMMAND {
