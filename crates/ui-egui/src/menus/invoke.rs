@@ -1010,6 +1010,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
         return result.map_err(EngineError::Other);
     }
+    if let Some(result) = select_menu_item(app, id, &params) {
+        return result;
+    }
     if id == "layer.selectUnderCursor" {
         return select_layer_under_cursor(app, ctx).map_err(EngineError::Other);
     }
@@ -1192,12 +1195,6 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         }
         // Select › Find Layers: the Layers panel's Name filter (#10884).
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params).map_err(EngineError::Other),
-        // Select › Subject from the menu replaces a selection only after the question (#31850); the options bar, the
-        // task bar, scripts and actions run the command as before.
-        "select.subject" if subject_asks(app, &params) => ask_subject_from_menu(app, id),
-        // Select › Inverse from the menu or its shortcut warns when nothing is left selected (#31843); a script gets the
-        // `noPixels` reply without a dialog (`engine.execute` doesn't come here).
-        "select.inverse" if params.as_object().is_none_or(|o| o.is_empty()) => run_inverse(app, id, params),
         "select.sky" if params.as_object().is_none_or(|o| o.is_empty()) => {
             let result = app.run_typed(id, params)?;
             let no_sky = tl!("No sky was detected");
@@ -1439,6 +1436,18 @@ fn ask_before_subject(app: &PhotocraftApp) -> bool {
 /// A playing action's step asks nothing: it runs unattended, as the delete questions' steps do.
 fn subject_asks(app: &PhotocraftApp, params: &Value) -> bool {
     (params.is_null() || params.as_object().is_some_and(|o| o.is_empty())) && !app.programmatic_playback && ask_before_subject(app)
+}
+
+/// The Select items the menu treats apart: Subject replaces a selection only after the question (#31850), and the
+/// options bar, the task bar, scripts and actions run the command as before; Inverse from the menu or its shortcut
+/// warns when nothing is left selected (#31843), a script getting the `noPixels` reply without a dialog
+/// (`engine.execute` doesn't come here). `None` for any other call.
+fn select_menu_item(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
+    match id {
+        "select.subject" if subject_asks(app, params) => Some(ask_subject_from_menu(app, id)),
+        "select.inverse" if params.as_object().is_none_or(|o| o.is_empty()) => Some(run_inverse(app, id, params.clone())),
+        _ => None,
+    }
 }
 
 /// The menu's Select › Subject with a selection: opens the question unless the command is disabled.
