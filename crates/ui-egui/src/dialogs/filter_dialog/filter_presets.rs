@@ -800,7 +800,11 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         AskKind::Delete { name } => {
             let mut list = stored(app.ctx(), &command);
             let held = list.len();
-            list.retain(|preset| !same_name(&preset.name, &name));
+            // Only the chosen preset: a list written elsewhere may hold another whose name differs in case alone.
+            match list.iter().position(|preset| preset.name == name) {
+                Some(at) => drop(list.remove(at)),
+                None => list.retain(|preset| !same_name(&preset.name, &name)),
+            }
             let Some(key) = list_key(&command).filter(|_| list.len() < held) else {
                 // Removed elsewhere while the question was open: nothing is deleted and the fields keep their values.
                 tell(app, dialog, &command, gone(&name));

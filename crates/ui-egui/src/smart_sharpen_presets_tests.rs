@@ -221,6 +221,21 @@ fn delete_chooses_a_preset_asks_yes_no_and_removes_only_that_one() {
     assert!(said.iter().any(|text| text.contains("“B”") && text.contains("Default")), "announced: {said:?}");
 }
 
+/// A list written elsewhere can hold two names that differ in case alone: Yes removes the chosen one only.
+#[test]
+fn delete_removes_only_the_chosen_name_when_another_differs_in_case() {
+    let mut o = testing::open(&case());
+    let both = vec![super::Saved { name: "Soft".into(), values: Map::new() }, super::Saved { name: "soft".into(), values: Map::new() }];
+    craft::ui::runtime::memory::set_saved_value(&o.h.ctx, super::list_key(SMART_SHARPEN).unwrap(), both);
+    assert_eq!(testing::names(&o.h, &case()).len(), 2, "both are listed");
+    testing::set(&mut o.h, o.id, KEY, json!("delete"));
+    let chooser = testing::chooser(&o.h).expect("the chooser opens");
+    testing::set(&mut o.h, chooser, "preset", json!("Soft"));
+    confirm(&mut o.h, chooser);
+    testing::answer_question(&mut o.h, true);
+    assert_eq!(testing::names(&o.h, &case()), ["soft"], "only the chosen name left");
+}
+
 /// A New Filter Layer dialog of Smart Sharpen has its rows but opens under an id of its own, where the menu's picks
 /// would never be applied: it has no Preset row.
 #[test]
