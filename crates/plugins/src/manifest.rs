@@ -185,8 +185,10 @@ impl Manifest {
             .params
             .iter()
             .map(|(k, spec)| match spec {
-                ParamSpec::Number { min, max, default, .. } => format!("\"{k}\":{min}..{max}={default}"),
-                ParamSpec::Int { default, .. } => format!("\"{k}\":int={default}"),
+                // Defaults are clamped as `resolve_params` clamps them, so the dialog opens on the
+                // value a run with no params uses, never outside the declared range.
+                ParamSpec::Number { min, max, default, .. } => format!("\"{k}\":{min}..{max}={}", if min <= max { default.clamp(*min, *max) } else { *default }),
+                ParamSpec::Int { min, max, default, .. } => format!("\"{k}\":int={}", if min <= max { (*default).clamp(*min, *max) } else { *default }),
                 ParamSpec::Bool { default } => format!("\"{k}\":bool={default}"),
                 ParamSpec::Choice { options, default } => {
                     // The dialog's default is the first option, so list the default first.
@@ -540,6 +542,8 @@ mod tests {
                           "count":{"type":"int","min":3,"max":9}}}"#,
         )
         .unwrap();
+        // The dialog notation shows the same clamped defaults, not 0..100=1000 / int=1000.
+        assert_eq!(m.params_notation(), r#"{"amount":0..100=100,"steps":int=16,"low":-1..1=-1,"count":int=3}"#);
         let resolved = json!({"amount": 100.0, "steps": 16, "low": -1.0, "count": 3});
         assert_eq!(Value::Object(m.resolve_params(&json!({})).unwrap()), resolved);
         assert_eq!(Value::Object(m.resolve_params(&Value::Null).unwrap()), resolved);
