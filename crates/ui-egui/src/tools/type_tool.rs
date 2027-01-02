@@ -74,7 +74,7 @@ pub(crate) use fonts::{FontSourceState, families_unless_scanning, finish_font_st
 pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
-pub(crate) use keyboard_return::return_keyboard;
+pub(crate) use keyboard_return::{WindowReturnKeyboard, WindowTabWatch, return_keyboard};
 pub use layout::layout;
 pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
 pub use options_bar::options_bar;

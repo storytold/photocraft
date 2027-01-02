@@ -95,6 +95,22 @@ pub(crate) fn note_editor_keyboard(ctx: &egui::Context, has: bool) {
     });
 }
 
+fn editor_viewport_key() -> egui::Id {
+    egui::Id::unique("photocraft.type-editor-viewport")
+}
+
+/// Notes the viewport showing the open type editor (`controls::editor`), so a click in another window can return
+/// both widget focus and OS window focus to it.
+pub(crate) fn note_editor_viewport(ctx: &egui::Context) {
+    let viewport = ctx.viewport_id();
+    ctx.data_mut(|d| d.insert_temp(editor_viewport_key(), viewport));
+}
+
+/// The viewport last drawn with the open type editor, if any.
+pub(crate) fn editor_viewport(ctx: &egui::Context) -> Option<egui::ViewportId> {
+    ctx.data(|d| d.get_temp::<egui::ViewportId>(editor_viewport_key()))
+}
+
 fn text_edit_open_key() -> egui::Id {
     egui::Id::unique("photocraft.type-edit-open")
 }
@@ -107,6 +123,10 @@ fn text_edit_open_key() -> egui::Id {
 /// the pass goes: `PhotocraftApp::ui_frame` as it starts (after the logic tick), `panel_docking::show` before the dock and
 /// `panel_docking::body` after each panel, and `canvas::extra_windows` right before it shows each document window.
 pub(crate) fn note_text_edit_open(app: &PhotocraftApp, ctx: &egui::Context) {
+    if app.ui.text_edit.is_none() {
+        ctx.data_mut(|d| d.remove_temp::<egui::ViewportId>(editor_viewport_key()));
+    }
+    super::keyboard_return::note_shared(app, ctx);
     record_text_edit_open(ctx, app.ui.text_edit.is_some() && !app.dialog_open());
 }
 
@@ -121,7 +141,10 @@ pub(crate) fn text_edit_open(ctx: &egui::Context) -> bool {
 
 /// Drops the record of [`note_editor_keyboard`]: the edit has ended, in whatever window it had the keyboard.
 pub(crate) fn clear_editor_keyboard(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove_temp::<egui::ViewportId>(editor_keyboard_key()));
+    ctx.data_mut(|d| {
+        d.remove_temp::<egui::ViewportId>(editor_keyboard_key());
+        d.remove_temp::<egui::ViewportId>(editor_viewport_key());
+    });
 }
 
 /// [`keypad_enter_commits`] (while the editor has the keyboard) and [`drop_ctrl_shift_deletes`] (while a type edit is

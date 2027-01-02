@@ -294,6 +294,7 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     if app.canvas_tools.type_tool.editor.replace(out.response.id).is_some_and(|last| last != out.response.id) {
         super::editing::focus_editor(ui.ctx());
     }
+    super::editing::note_editor_viewport(ui.ctx());
     super::editing::take_editor_focus(ui.ctx());
     super::editing::note_editor_keyboard(ui.ctx(), craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.id));
     if let Some(ed) = app.ui.text_edit.as_mut() {
@@ -344,6 +345,7 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     // The editor that ended has no keyboard left, though this pass noted it before the end.
     if out.ended.is_some() {
         super::editing::clear_editor_keyboard(ui.ctx());
+        super::editing::note_text_edit_open(app, ui.ctx());
     }
 }
 

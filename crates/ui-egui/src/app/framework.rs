@@ -112,6 +112,7 @@ pub(crate) fn install(
     ctx.add_plugin(crate::canvas::tools::PersonPress);
     ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
     ctx.add_plugin(crate::shortcut_dispatch::NoteKeyPress);
+    ctx.add_plugin(crate::type_tool::WindowTabWatch);
     ctx.add_plugin(crate::shortcuts::WakeMainWindow);
     ctx.add_plugin(crate::panels::preset_browser::TabAfterClick);
     match embed::install(ctx, spec, fonts) {
@@ -125,6 +126,7 @@ pub(crate) fn install(
         Err(InstallError::AlreadyInstalled) => {}
         Err(error) => log::error!("the craft runtime could not be installed: {error}"),
     }
+    ctx.add_plugin(crate::type_tool::WindowReturnKeyboard);
 }
 
 #[cfg(test)]

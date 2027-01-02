@@ -75,13 +75,18 @@ impl Host {
         if let (Some(update), Some(window)) = (full.platform_output.accesskit_update.take(), host.windows.get_mut(&id)) {
             window.nodes.extend(update.nodes);
         }
-        for command in full.viewport_output.get(&id).map(|output| output.commands.as_slice()).unwrap_or_default() {
-            let Some(window) = host.windows.get_mut(&id) else { continue };
-            match command {
-                egui::ViewportCommand::OuterPosition(pos) => window.rect = Rect::from_min_size(*pos, window.rect.size()),
-                egui::ViewportCommand::InnerSize(size) => window.rect = Rect::from_min_size(window.rect.min, *size),
-                egui::ViewportCommand::RequestPaste => window.paste_requested = true,
-                _ => {}
+        for (target, output) in &full.viewport_output {
+            if output.commands.contains(&egui::ViewportCommand::Focus) && host.focus.is_none_or(|f| host.windows.contains_key(&f)) {
+                host.focus = (*target != ViewportId::ROOT).then_some(*target);
+            }
+            let Some(window) = host.windows.get_mut(target) else { continue };
+            for command in &output.commands {
+                match command {
+                    egui::ViewportCommand::OuterPosition(pos) => window.rect = Rect::from_min_size(*pos, window.rect.size()),
+                    egui::ViewportCommand::InnerSize(size) => window.rect = Rect::from_min_size(window.rect.min, *size),
+                    egui::ViewportCommand::RequestPaste => window.paste_requested = true,
+                    _ => {}
+                }
             }
         }
     }
@@ -146,6 +151,9 @@ impl Desktop {
             // one sent from the window's own pass is in that pass's output (`Host::render`).
             let mut host = self.host.borrow_mut();
             for (id, output) in &self.h.output().viewport_output {
+                if output.commands.contains(&egui::ViewportCommand::Focus) && host.focus.is_none_or(|f| host.windows.contains_key(&f)) {
+                    host.focus = (*id != ViewportId::ROOT).then_some(*id);
+                }
                 if let Some(window) = host.windows.get_mut(id) {
                     window.paste_requested |= output.commands.contains(&egui::ViewportCommand::RequestPaste);
                     for command in &output.commands {
@@ -700,6 +708,229 @@ fn the_info_hand_hint_in_its_own_window_follows_the_canvas_windows_keys_and_pres
     assert!(crate::panels::info::hover_pixel(desktop.h.state()).is_none(), "the pointer is off the image");
     assert!(window_shows(&mut desktop, info, HAND), "the drag keeps the line of its press");
     assert!(!window_shows(&mut desktop, info, "Zoom out"));
+}
+
+/// Finds a node in `viewport`'s last access tree by `role` and `label` and returns its centre in window points.
+fn window_node_center(desktop: &Desktop, viewport: ViewportId, role: egui::accesskit::Role, label: &str) -> Pos2 {
+    let host = desktop.host.borrow();
+    let bounds = host.windows[&viewport]
+        .nodes
+        .values()
+        .find(|node| node.role() == role && node.label() == Some(label))
+        .unwrap_or_else(|| panic!("no {role:?} {label:?} in floating window"))
+        .bounds()
+        .unwrap_or_else(|| panic!("{label:?} has bounds"));
+    pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)
+}
+
+/// Sends a key tap to whichever OS window currently holds `host.focus`.
+fn tap_focused(desktop: &mut Desktop, key: Key, modifiers: Modifiers) {
+    let modifiers = Modifiers {
+        ctrl: modifiers.ctrl || (modifiers.command && cfg!(not(target_os = "macos"))),
+        mac_cmd: modifiers.mac_cmd || (modifiers.command && cfg!(target_os = "macos")),
+        ..modifiers
+    };
+    let focus = desktop.host.borrow().focus;
+    match focus {
+        Some(viewport) => desktop.send(
+            viewport,
+            vec![
+                Event::ModifiersChanged(modifiers),
+                Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers },
+                Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers },
+                Event::ModifiersChanged(Modifiers::NONE),
+            ],
+        ),
+        None => {
+            desktop.h.event(Event::ModifiersChanged(modifiers));
+            for pressed in [true, false] {
+                desktop.h.event(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+            }
+            desktop.h.event(Event::ModifiersChanged(Modifiers::NONE));
+            desktop.steps(3);
+        }
+    }
+}
+
+/// Types `ch` into whichever OS window currently holds `host.focus`.
+fn type_char_focused(desktop: &mut Desktop, key: Key, ch: &str) {
+    let events = vec![
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+        Event::Text(ch.into()),
+        Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+    ];
+    let focus = desktop.host.borrow().focus;
+    match focus {
+        Some(viewport) => desktop.send(viewport, events),
+        None => {
+            for event in events {
+                desktop.h.event(event);
+            }
+            desktop.steps(3);
+        }
+    }
+}
+
+/// #33844: after clicking an alignment button in a Paragraph panel floated in its own OS window during a type edit,
+/// typing goes into the text at the caret and Ctrl+Enter commits the edit; a control reached with Tab in the floating
+/// panel keeps the keys.
+#[test]
+fn typing_and_ctrl_enter_reach_text_after_floating_paragraph_panel_click_and_tab_keeps_keys() {
+    use crate::state::Tool;
+    use egui::accesskit::Role;
+    use photocraft_doc::{LayerContent, LayerId, text::TextAlign};
+
+    let mut desktop = Desktop::built(
+        move |ctx| {
+            let mut app = PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+            app.ui.tool = Tool::Type;
+            app
+        },
+        None,
+    );
+    desktop.steps(4);
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "window.panel.paragraph", json!({"show": true})).unwrap();
+    desktop.h.state_mut().run("window.panel.window", json!({"panel": "paragraph"})).unwrap();
+    desktop.steps(3);
+    let viewport = desktop.window("paragraph").expect("Paragraph floats in its own OS window");
+
+    // Start a type edit on the main canvas and select all of "ab".
+    desktop.host.borrow_mut().focus = None;
+    let canvas = desktop.h.state().last_canvas_rect.center();
+    desktop.h.hover_at(canvas);
+    desktop.steps(1);
+    for pressed in [true, false] {
+        desktop.h.event(Event::PointerButton { pos: canvas, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        desktop.steps(2);
+    }
+    assert!(desktop.h.state().ui.text_edit.is_some(), "canvas click opens type edit (tool={:?}, canvas={canvas:?})", desktop.h.state().ui.tool);
+    let layer = LayerId(desktop.h.state().ui.text_edit.as_ref().unwrap().layer);
+    desktop.h.event(Event::Text("ab".into()));
+    desktop.steps(2);
+    tap_focused(&mut desktop, Key::A, Modifiers::COMMAND);
+    assert!(desktop.h.state().ui.text_edit.is_some(), "type edit stays open");
+
+    let text_para = |desktop: &Desktop| match &desktop.h.state().session.active().unwrap().doc.layer(layer).unwrap().content {
+        LayerContent::Text(t) => t.paragraph_runs().first().map(|r| (r.style.align, r.style.hyphenate, r.style.space_after_pt)).unwrap(),
+        other => panic!("{}", other.kind_name()),
+    };
+
+    // Click an alignment button in the floating Paragraph window: OS focus moves there for the click, then returns.
+    let center_btn = window_node_center(&desktop, viewport, Role::Button, "Center text");
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.click(viewport, center_btn);
+    desktop.steps(2);
+    assert_eq!(text_para(&desktop).0, TextAlign::Center, "Center text aligned the paragraph");
+    assert_eq!(desktop.host.borrow().focus, None, "OS focus returns to the editor window after clicking the button");
+
+    type_char_focused(&mut desktop, Key::M, "m");
+    assert!(desktop.h.state().ui.text_edit.is_some(), "typing keeps the edit open");
+    assert_eq!(desktop.h.state().ui.tool, Tool::Type, "letter does not pick a tool");
+    assert_eq!(desktop.h.state_mut().run("type.info", json!({})).unwrap()["text"], "m", "letter replaces selection in text");
+
+    tap_focused(&mut desktop, Key::Enter, Modifiers::COMMAND);
+    assert!(desktop.h.state().ui.text_edit.is_none(), "Ctrl+Enter commits the edit");
+
+    // Reopen the edit and verify fields & Tab keep keys in the floating panel, while a button click returns them.
+    let ctx = desktop.h.ctx.clone();
+    crate::type_tool::edit_active(desktop.h.state_mut(), &ctx).unwrap();
+    desktop.steps(3);
+    assert!(desktop.h.state().ui.text_edit.is_some(), "second type edit is open");
+
+    let space_after = window_node_center(&desktop, viewport, Role::SpinButton, "Add space after paragraph");
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.click(viewport, space_after);
+    desktop.steps(2);
+    assert_eq!(desktop.host.borrow().focus, Some(viewport), "clicking a field keeps focus in the floating panel");
+    tap_focused(&mut desktop, Key::A, Modifiers::COMMAND);
+    desktop.send(viewport, vec![Event::Text("12".into())]);
+    desktop.key(viewport, Key::Enter, Modifiers::NONE);
+    assert_eq!(text_para(&desktop).2, 12.0, "space after field applied 12 pt on Enter");
+    assert_eq!(desktop.host.borrow().focus, Some(viewport), "Paragraph field uses NumberKeys::Plain so Enter keeps focus");
+
+    let hyphenate_before = text_para(&desktop).1;
+    // Tab from the last field lands on Hyphenate (a checkbox, not a text field), which must keep focus.
+    desktop.key(viewport, Key::Tab, Modifiers::NONE);
+    assert_eq!(desktop.host.borrow().focus, Some(viewport), "Tab to a control in the floating panel keeps OS focus there");
+    // Space toggles the Hyphenate checkbox in the floating panel instead of typing into the canvas text.
+    desktop.key(viewport, Key::Space, Modifiers::NONE);
+    assert_ne!(text_para(&desktop).1, hyphenate_before, "Space toggled Hyphenate in the floating panel");
+    assert_eq!(desktop.h.state_mut().run("type.info", json!({})).unwrap()["text"], "m", "Space did not type into the text");
+
+    // Clicking a button after Tab/field use returns focus to the editor again.
+    desktop.click(viewport, center_btn);
+    desktop.steps(2);
+    assert_eq!(desktop.host.borrow().focus, None, "OS focus returns to the editor window after clicking the button");
+    type_char_focused(&mut desktop, Key::N, "n");
+    assert_eq!(desktop.h.state_mut().run("type.info", json!({})).unwrap()["text"], "n", "typing after second click replaces selection");
+
+    // Pressing Tab while the pointer is held in the floating panel does not re-arm click return on release.
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.send(
+        viewport,
+        vec![
+            Event::PointerMoved(space_after),
+            Event::PointerButton { pos: space_after, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ],
+    );
+    let hyphenate_before = text_para(&desktop).1;
+    desktop.send(
+        viewport,
+        vec![
+            Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: Key::Tab, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        ],
+    );
+    desktop.send(viewport, vec![Event::PointerButton { pos: space_after, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    assert_eq!(desktop.host.borrow().focus, Some(viewport), "releasing pointer after Tab keeps OS focus in floating panel");
+    desktop.key(viewport, Key::Space, Modifiers::NONE);
+    assert_ne!(text_para(&desktop).1, hyphenate_before, "Space after Tab+release toggled Hyphenate in floating panel");
+
+    // Refocus the main editor window and commit.
+    desktop.click(viewport, center_btn);
+    desktop.steps(2);
+    tap_focused(&mut desktop, Key::Enter, Modifiers::COMMAND);
+    assert!(desktop.h.state().ui.text_edit.is_none(), "second Ctrl+Enter commits the edit");
+}
+
+#[test]
+fn committing_type_edit_by_clicking_background_in_floating_document_window_keeps_os_focus() {
+    use crate::state::Tool;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let mut desktop = Desktop::new(app);
+    let floated = desktop.h.state().session.documents()[0].doc.id.0;
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": floated, "position": [600.0, 200.0]})).unwrap();
+    desktop.h.state_mut().session.set_active(0);
+    desktop.h.state_mut().ui.tool = Tool::Type;
+    desktop.h.state_mut().run("type.create", json!({"text": "ONE", "x": 10, "y": 40, "size": 20, "color": "#000000"})).unwrap();
+    crate::type_tool::edit_active(desktop.h.state_mut(), &ctx).unwrap();
+    desktop.steps(4);
+    let [viewport] = desktop.host.borrow().windows.keys().copied().collect::<Vec<_>>()[..] else {
+        panic!("expected floated document window");
+    };
+    assert!(desktop.h.state().ui.text_edit.is_some(), "type edit opened in floating document window");
+
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.steps(2);
+    let win_rect = desktop.host.borrow().windows[&viewport].rect;
+    // Click background outside the text in a single press+release pass to commit.
+    let commit_pt = pos2(win_rect.width() * 0.75, win_rect.height() * 0.75);
+    desktop.send(viewport, vec![Event::PointerMoved(commit_pt)]);
+    desktop.send(
+        viewport,
+        vec![
+            Event::PointerButton { pos: commit_pt, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            Event::PointerButton { pos: commit_pt, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ],
+    );
+    assert!(desktop.h.state().ui.text_edit.is_none(), "background click committed type edit");
+    assert_eq!(desktop.host.borrow().focus, Some(viewport), "committing in floating document window does not pull OS focus to main window");
 }
 
 /// #31323: another program may have changed the libraries, also when the user comes back to the panel's own window.
