@@ -599,6 +599,7 @@ pub fn shape_blocks(sh: &ShapeLayer, raw: &mut Vec<([u8; 4], Vec<u8>)>, w: u32, 
     let pos = find(raw, b"vsms").or_else(|| find(raw, b"vmsk"));
     let from_raw = |d: &[u8]| path_from_vmsk(d, w, h).map(|(p, _)| p);
     let keep = |d: &[u8]| from_raw(d).as_ref() == Some(&sh.path);
+    let path_changed = pos.is_some_and(|i| !keep(&raw[i].1));
     match pos {
         Some(i) if keep(&raw[i].1) => {}
         _ => {
@@ -650,9 +651,13 @@ pub fn shape_blocks(sh: &ShapeLayer, raw: &mut Vec<([u8; 4], Vec<u8>)>, w: u32, 
         None => {}
     }
     // Live shape origination.
+    // A preserved `vogk` that does not decode to a `LiveShape` (e.g. a rotated shape,
+    // transformed line, or multi-subpath shape) stays byte-identical while the path is untouched,
+    // but must be dropped once `vmsk`/`vsms` changes so Photoshop does not snap the shape back
+    // to its stale origination bounds.
     let pos = find(raw, b"vogk");
     let current = pos.and_then(|i| live_from_vogk(&raw[i].1));
-    if current != sh.live || (pos.is_none() && sh.live.is_some()) {
+    if current != sh.live || (pos.is_none() && sh.live.is_some()) || (pos.is_some() && path_changed && sh.live.is_none()) {
         let generated = sh.live.as_ref().and_then(|l| vogk_bytes(l, dpi));
         match (pos, generated) {
             (Some(i), Some(g)) => raw[i].1 = g,
