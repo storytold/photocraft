@@ -446,7 +446,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Installed Profiles",
             menu: &[],
             shortcut: None,
-            params: r##"{"class":"any|input|display|output|deviceLink|colorSpace|abstract|namedColor"="any","colorSpace":"any|rgb|cmyk|gray|ncolor"="any"} → {profiles: [{path, description, class, colorSpace}], dirs} (`ncolor` is every n-colour data space, 2CLR to FCLR; with `"class":"output"` these are the profiles of Convert to Profile's Multichannel row; the OS profile folders and the app's Profiles folder; pass a path as any command's "profile")"##,
+            params: r##"{"class":"any|input|display|output|deviceLink|colorSpace|abstract|namedColor"="any","colorSpace":"any|rgb|cmyk|gray|ncolor"="any"} → {profiles: [{path, description, class, colorSpace}], dirs} (`ncolor` is every n-colour data space, 2CLR to FCLR; with `"class":"output"` these are the profiles of Convert to Profile's Multichannel row, and also n-colour profiles it refuses for now (a colorant count other than five, ink names, tables in one direction only); the OS profile folders and the app's Profiles folder; pass a path as any command's "profile")"##,
             enabled: |_| Ok(()),
             run: list,
             journal: false,

@@ -563,21 +563,27 @@ fn junk_profiles_are_errors_not_panics() {
     }
 }
 
-/// Opening a converted document again (policies on, a working RGB that is not the default) leaves its n-colour tag:
-/// it is neither replaced by the working profile nor asked about as a missing profile.
+/// Opening a saved converted document again (policies on, a working RGB that is not the default) leaves its n-colour tag:
+/// it is neither replaced by the working profile nor asked about as a missing profile. A tag that no longer fits the inks
+/// is no RGB tag either, so it is left alone too.
 #[test]
 fn reopening_keeps_the_n_colour_tag_whatever_the_rgb_policy() {
     let (dir, path) = profile_file("reopen", &five_colour_profile());
     let mut s = three_patches(8);
     s.execute("edit.convertToProfile", json!({"profile": path})).unwrap();
-    let mut reopened = doc(&s).clone();
-    let tag = reopened.icc_profile.clone();
+    let saved = photocraft_format::save_to_bytes(doc(&s), &Default::default()).unwrap();
     s.execute("edit.colorSettings", json!({"workingRgb": "adobe-rgb-compat", "policyRgb": "convert", "askOnMissing": true, "askOnMismatch": true})).unwrap();
+    let mut reopened = photocraft_format::load_from_bytes(&saved).unwrap();
+    let tag = reopened.icc_profile.clone();
+    assert!(tag.is_some());
     assert!(s.color().open_question(&reopened).is_none());
+    let report = s.color().open_policy(&mut reopened, false);
+    assert_eq!(report["action"], "kept");
+    assert!(report["embedded"].as_str().is_some_and(|name| name.contains("5CLR")), "{report}");
+    assert_eq!((reopened.mode, reopened.icc_profile.clone()), (ColorMode::Multichannel, tag.clone()));
+    reopened.channels.pop();
+    assert!(s.color().open_question(&reopened).is_none(), "a tag that no longer fits is left alone");
     assert_eq!(s.color().open_policy(&mut reopened, false)["action"], "kept");
     assert_eq!(reopened.icc_profile, tag);
-    // A tag that does not fit the inks is no n-colour tag of this document: the policy treats it as before.
-    reopened.channels.pop();
-    assert!(s.color().open_question(&reopened).is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
