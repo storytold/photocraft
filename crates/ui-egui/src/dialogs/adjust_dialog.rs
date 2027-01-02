@@ -1255,8 +1255,8 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
             AdjustAsk::PickColor(request) => {
                 crate::color_picker_ui::open_for_request(app, id, request);
             }
-            // The dialog shows no White balance button.
-            AdjustAsk::WhiteBalance(_) => {}
+            // The dialog shows no White balance button, and its fields report no range alert.
+            AdjustAsk::WhiteBalance(_) | AdjustAsk::OutOfRange(_) => {}
             AdjustAsk::AutoRan => clear_auto_error(app),
             AdjustAsk::AutoOptions => {
                 // The request can come in the pass right after a conversion, before the dialog followed it: the

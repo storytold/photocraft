@@ -36,6 +36,8 @@ mod levels_auto_brightness_contrast_ui_tests;
 mod levels_auto_history_tests;
 #[path = "light_ui_tests.rs"]
 mod light_ui_tests;
+#[path = "photo_filter_layer_density_input_tests.rs"]
+mod photo_filter_layer_density_input_tests;
 #[path = "photo_filter_layer_history_merge_tests.rs"]
 mod photo_filter_layer_history_merge_tests;
 #[path = "photo_filter_preset_dropdown_tests.rs"]
