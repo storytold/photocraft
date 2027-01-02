@@ -567,6 +567,13 @@ fn press_at(
     if picked && in_selection {
         pixels_now = crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
     }
+    // A pixel-targeted selection on a generative layer cannot float: refuse instead of silently
+    // moving or duplicating the whole layer (#28186).
+    if (inside || (picked && in_selection)) && !pixels_now && crate::move_ui::generative_selection_refused(app) {
+        app.ui.status = photocraft_engine::generative_cmds::PAINT_REFUSAL.into();
+        app.ui.status_error = true;
+        return (ToolAction::Done, None);
+    }
     // A locked layer: no drag, and the message once the pointer moves, or on release for the drag of one locked layer,
     // which still snaps and reads its offset where Smart Guides would show it (#19855).
     // Outside the selection the drag moves whole layers, so only their own locks count.
