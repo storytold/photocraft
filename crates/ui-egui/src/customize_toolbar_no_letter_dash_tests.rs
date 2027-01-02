@@ -105,6 +105,7 @@ fn a_tool_without_a_letter_shows_a_dash_in_either_list_and_one_with_a_letter_its
     assert_eq!(dialog(h.state()).letters.get(&Tool::SingleRowMarquee), None, "Single Row Marquee has no letter by default");
     assert_eq!(row_end(&h, Tool::SingleRowMarquee).as_deref(), Some("-"));
     assert_eq!(spot_name(&h, Tool::SingleRowMarquee), "Keyboard Shortcut: Single Row Marquee -");
+    assert_eq!(row_end(&h, Tool::SingleColumnMarquee).as_deref(), Some("-"));
     assert_eq!(row_end(&h, Tool::RectMarquee).as_deref(), Some("M"), "a tool with a letter keeps it");
     let lists = &mut dialog_mut(h.state_mut()).lists;
     let at = lists

@@ -80,7 +80,7 @@ fn kept(h: &H) -> (String, usize) {
 
 #[test]
 fn the_toolbar_follows_the_row_at_once_and_cancel_gives_back_the_stored_one() {
-    let stored = [true, false, true, true, true];
+    let stored = [true, false, true, false, true];
     let mut h = harness(stored);
     let before = kept(&h);
     let mut shown = stored;

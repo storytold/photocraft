@@ -93,6 +93,7 @@ fn clear_tools_moves_every_group_to_extra_tools_and_done_allows_an_empty_toolbar
     let id = open(&mut app);
     let before = lists(&app, id).toolbar;
     edit(&mut app, id, ToolLists::clear_tools);
+    edit(&mut app, id, |lists| lists.set_shown(1, false));
     assert!(lists(&app, id).toolbar.is_empty());
     assert_eq!(lists(&app, id).extras, before, "every group, in order");
     confirm(&mut app, id).unwrap();
@@ -141,8 +142,10 @@ fn the_dialog_is_read_and_set_over_the_control_channel() {
     }
     assert_eq!(lists(&app, id), before, "the refused values left the lists alone");
     // `null` is no groups.
-    set(&mut app, id, "toolbar", Value::Null).unwrap();
-    assert!(lists(&app, id).toolbar.is_empty());
+    for key in ["toolbar", "extras"] {
+        set(&mut app, id, key, Value::Null).unwrap();
+    }
+    assert!(lists(&app, id).toolbar.is_empty() && lists(&app, id).extras.is_empty());
     for (k, v) in [("toolbar", json!([["Brush", "Pencil"], ["Move"]])), ("extras", json!([["Zoom"]]))] {
         let r = call(&mut app, "ui.dialog.set", json!({"dialog": id.value().to_string(), "field": k, "value": v}));
         assert_eq!(r["ok"], true, "{k}: {r}");

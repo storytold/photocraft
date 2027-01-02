@@ -189,9 +189,11 @@ fn restore_defaults_turns_the_toggles_on_and_escape_and_the_close_button_keep_th
     let flags = [true, false, true, false, true];
     let mut app = app();
     store(&mut app, flags);
-    let (mut h, mut id) = harness(app);
+    let (mut h, first) = harness(app);
     let shown = |h: &H| TIPS.map(|tip| toggle(h, tip).0 == Some(Toggled::True));
     for close in ["Escape", "Close"] {
+        let id = if close == "Escape" { first } else { open(h.state_mut()) };
+        h.run_steps(4);
         assert_eq!(shown(&h), flags, "the toggles show the stored flags");
         h.get_by_role_and_label(Role::Button, "Restore Defaults").click();
         h.run_steps(4);
@@ -207,8 +209,6 @@ fn restore_defaults_turns_the_toggles_on_and_escape_and_the_close_button_keep_th
         h.run_steps(4);
         assert!(!is_open(h.state(), id), "{close} closed the dialog");
         assert_eq!(stored(h.state()), flags, "{close} kept the stored flags");
-        id = open(h.state_mut());
-        h.run_steps(4);
     }
 }
 

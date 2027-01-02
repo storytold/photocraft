@@ -123,6 +123,9 @@ fn foot(h: &H, last_tool: &str) -> Pos2 {
 fn a_tool_dropped_in_or_right_under_a_group_joins_it_and_between_groups_becomes_its_own_group() {
     let mut h = harness();
     open(&mut h);
+    let default = stored(&h);
+    let letter = |h: &H| h.state().framework.dialogs.get::<CustomizeToolbarDialog>().unwrap().letters.get(&Tool::EllipseMarquee).cloned();
+    let before = letter(&h).expect("Elliptical Marquee has a letter");
     let at = |lists: &ToolLists, tool: &str| lists.toolbar.iter().position(|tools| tools.iter().any(|name| name == tool)).unwrap();
     // Elliptical Marquee onto the line between Lasso and Polygonal Lasso: it joins the Lasso group there.
     let (from, to) = (rect(&h, "EllipseMarquee").center(), below(&h, "Lasso"));
@@ -130,6 +133,8 @@ fn a_tool_dropped_in_or_right_under_a_group_joins_it_and_between_groups_becomes_
     let after = lists(&h);
     assert!(after.toolbar.contains(&group(&["SelectionBrush", "Lasso", "EllipseMarquee", "PolygonLasso", "MagneticLasso"])), "{:?}", after.toolbar);
     assert!(after.toolbar.contains(&group(&["RectMarquee", "SingleRowMarquee", "SingleColumnMarquee"])), "it left its own group");
+    assert_eq!(letter(&h), Some(before), "it keeps its own letter inside the Lasso group");
+    assert_eq!(stored(&h), default, "nothing is stored before Done");
     // Single Row Marquee onto the rule under the Lasso group: a group of its own between Lasso and Object Selection.
     let groups = after.toolbar.len();
     let (from, to) = (rect(&h, "SingleRowMarquee").center(), foot(&h, "MagneticLasso"));
@@ -223,6 +228,7 @@ fn a_list_edited_during_a_drag_does_not_move_another_tool() {
     // Lasso is picked up and held over the line under Brush, the group's foot.
     let (from, to) = (rect(&h, "Lasso").center(), foot(&h, "Brush"));
     hold_drag(&mut h, from, to);
+    assert_eq!(h.query_all_by_label(name(Tool::Lasso)).count(), 2, "the drag is under way: the row and its copy");
     // Meanwhile the list changes under it: Brush now sits where Lasso was.
     set(&mut h, json!([["Brush", "Lasso"]]));
     h.run_steps(2);

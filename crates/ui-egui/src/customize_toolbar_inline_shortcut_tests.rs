@@ -110,6 +110,8 @@ fn past_double_click(h: &mut H) {
     let now = h.ctx.input(|input| input.time);
     h.input_mut().time = Some(now + 1.0);
     h.run_steps(1);
+    // From here each frame moves the clock again.
+    h.input_mut().time = None;
 }
 
 fn type_text(h: &mut H, text: &str) {
@@ -187,7 +189,10 @@ fn the_letter_has_the_tooltip_and_a_double_click_on_it_opens_the_editor() {
 
 #[test]
 fn enter_and_tab_commit_one_character_in_uppercase_and_escape_ends_the_edit_then_the_dialog() {
-    let mut h = harness(app());
+    let mut app = app();
+    app.run("edit.keyboardShortcuts", json!({"set": {crate::tool_shortcuts::id(Tool::Lasso): "J"}})).unwrap();
+    let mut h = harness(app);
+    assert!(h.query_all_by_label("Keyboard Shortcut: Lasso J").next().is_some(), "the Lasso row opens on the stored J, not its default L");
     let at = letter_point(&h, Tool::Move);
     double_click(&mut h, at);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -248,7 +253,7 @@ fn a_letter_other_tools_use_is_taken_silently_and_an_empty_field_removes_the_let
 }
 
 #[test]
-fn done_stores_the_letters_and_cancel_drops_them() {
+fn done_stores_the_letters_so_the_new_one_selects_the_tool_and_cancel_drops_them() {
     let mut app = app();
     // Cancel drops an edit.
     let id = open_dialog(&mut app);
@@ -265,6 +270,14 @@ fn done_stores_the_letters_and_cancel_drops_them() {
     dialog_mut(&mut app).set_letter(Tool::Crop, "").unwrap();
     confirm(&mut app, id).unwrap();
     assert_eq!(stored(&app, Tool::Crop), None);
+    // The new letter selects the tool and the old one no longer does.
+    app.run("file.new", json!({"width": 20, "height": 10})).unwrap();
+    app.ui.tool = Tool::Brush;
+    crate::canvas::testing::key(&mut app, Key::Y, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Move, "Y selects Move");
+    app.ui.tool = Tool::Brush;
+    crate::canvas::testing::key(&mut app, Key::V, Modifiers::NONE);
+    assert_ne!(app.ui.tool, Tool::Move, "V no longer does");
 }
 
 #[test]

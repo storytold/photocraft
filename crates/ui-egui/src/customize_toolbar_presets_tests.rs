@@ -93,7 +93,7 @@ fn done_keeps_a_loaded_preset_with_its_letters_and_show_flags_and_a_letter_edite
     assert_eq!(prefs.shortcut(MOVE, Some("V")), Some("Q"));
     assert!(!prefs.toolbar.show_colors, "the preset's Show flags are kept");
 
-    app.run("edit.toolbar", json!({"reset": true})).unwrap();
+    let mut app = self::app();
     let id = open(&mut app);
     load_preset(&mut app, &preset()).unwrap();
     app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Move, "J").unwrap();
@@ -114,6 +114,7 @@ fn a_damaged_preset_changes_nothing_in_the_dialog_and_gives_an_alert() {
         assert_eq!(lists(&app, id), before, "the lists stay as they were");
         assert_eq!(row_letter(&app, id, Tool::Move), "V");
     }
+    assert!(crate::dialogs::alerts::alerts(&app).is_empty());
     // Picked with Load Preset…: the file comes after the pump that asked for it, as from the system dialog.
     app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().ask = Some(PresetAsk::Load);
     let ctx = app.ctx().clone();
@@ -146,10 +147,12 @@ fn save_preset_writes_what_the_dialog_shows_and_leaves_out_a_key_that_is_not_a_l
     });
     let id = open(&mut app);
     let shown = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap();
-    shown.lists.clear_tools();
     shown.set_letter(Tool::Move, "J").unwrap();
     let stored = app.session.prefs().clone();
+    // Once with every tool in Toolbar, once after Clear Tools.
     save_preset(&mut app, "My Tools.tbr").expect("a tool on F2 doesn't stop the save");
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().lists.clear_tools();
+    save_preset(&mut app, "My Tools.tbr").unwrap();
     assert_eq!(*app.session.prefs(), stored, "saving keeps nothing");
 
     let (path, bytes) = written.borrow_mut().take().expect("the preset was written");
@@ -158,6 +161,7 @@ fn save_preset_writes_what_the_dialog_shows_and_leaves_out_a_key_that_is_not_a_l
     let r = fresh.execute("edit.toolbar", json!({"loadPreset": {"data": photocraft_engine::paint::tile::b64_encode(&bytes)}})).unwrap();
     assert_eq!(r["toolbar"], json!([]), "the dialog's cleared Toolbar list, not the stored one");
     assert_eq!(r["letters"]["Move"], "J", "and the letter edited in the dialog");
+    assert_eq!(r["letters"]["Zoom"].as_str().unwrap_or_default(), "", "no letter for the tool on F2");
 }
 
 /// A hand-made preset that names one tool, with its letter, and nothing else.
