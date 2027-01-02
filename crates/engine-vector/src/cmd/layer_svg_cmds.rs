@@ -455,14 +455,11 @@ impl Writer<'_> {
         let color = style.map_or(t.color, |s| s.color);
         let paragraph = matches!(t.shape, TextShape::Box { .. });
         let layout = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner).layout(t, dpi);
-        let with_marker = |marker: Option<&str>, text: &str, rtl: bool| -> String {
+        let with_marker = |marker: Option<&ParagraphMarker>, text: &str| -> String {
             let trimmed = if paragraph { text.trim_end_matches([' ', '\r', '\n']) } else { text.trim_end_matches(['\r', '\n']) };
-            let line = match (marker, trimmed.is_empty()) {
-                (Some(m), true) => m.to_string(),
-                (Some(m), false) => format!("{m} {trimmed}"),
-                (None, _) => trimmed.to_string(),
-            };
-            if rtl && marker.is_some() { format!("\u{202B}{line}\u{202C}") } else { line }
+            let Some(m) = marker else { return trimmed.to_string() };
+            let line = if trimmed.is_empty() { m.text.clone() } else { format!("{} {trimmed}", m.text) };
+            if m.rtl { format!("\u{202B}{line}\u{202C}") } else { line }
         };
         let mut prev_paragraph = None;
         let lines: Vec<(String, Point)> = if layout.lines.is_empty() {
@@ -472,13 +469,13 @@ impl Writer<'_> {
                     .enumerate()
                     .filter_map(|(i, range)| {
                         let text = t.text.get(range)?;
-                        let marker = markers.get(i).and_then(Option::as_deref);
-                        Some((with_marker(marker, text, paragraph_is_rtl(t, i)), t.transform.apply(Point::new(0.0, 0.0))))
+                        let marker = markers.get(i).and_then(Option::as_ref);
+                        Some((with_marker(marker, text), t.transform.apply(Point::new(0.0, 0.0))))
                     })
                     .collect()
             } else {
-                let marker = markers.first().and_then(Option::as_deref);
-                vec![(with_marker(marker, &t.text, paragraph_is_rtl(t, 0)), t.transform.apply(Point::new(0.0, 0.0)))]
+                let marker = markers.first().and_then(Option::as_ref);
+                vec![(with_marker(marker, &t.text), t.transform.apply(Point::new(0.0, 0.0)))]
             }
         } else {
             layout
@@ -487,11 +484,8 @@ impl Writer<'_> {
                 .filter_map(|line| {
                     let text = t.text.get(line.range.clone())?;
                     let first_in_para = prev_paragraph.replace(line.paragraph) != Some(line.paragraph);
-                    let marker = first_in_para.then(|| markers.get(line.paragraph).and_then(Option::as_deref)).flatten();
-                    Some((
-                        with_marker(marker, text, paragraph_is_rtl(t, line.paragraph)),
-                        t.transform.apply(Point::new(f64::from(line.x0), f64::from(line.baseline))),
-                    ))
+                    let marker = first_in_para.then(|| markers.get(line.paragraph).and_then(Option::as_ref)).flatten();
+                    Some((with_marker(marker, text), t.transform.apply(Point::new(f64::from(line.x0), f64::from(line.baseline)))))
                 })
                 .collect()
         };
@@ -522,27 +516,16 @@ impl Writer<'_> {
     }
 }
 
-fn paragraph_is_rtl(t: &TextLayer, paragraph: usize) -> bool {
-    let ranges = photocraft_text::layout::split_paragraphs(&t.text);
-    let Some(range) = ranges.get(paragraph) else { return false };
-    let paragraphs = t.paragraph_runs();
-    let run_ends: Vec<usize> = paragraphs
-        .iter()
-        .scan(0usize, |end, run| {
-            *end = end.saturating_add(run.len);
-            Some(*end)
-        })
-        .collect();
-    let run = run_ends.partition_point(|&end| end <= range.start).min(paragraphs.len().saturating_sub(1));
-    match paragraphs.get(run).map(|p| p.style.direction).unwrap_or_default() {
-        TextDirection::Ltr => false,
-        TextDirection::Rtl => true,
-        TextDirection::Auto => t.orientation == Orientation::Horizontal && photocraft_text::starts_rtl(t.text.get(range.clone()).unwrap_or_default()),
-    }
+/// A paragraph's list marker (stripped of control/line-break characters as layout does) and whether its line is
+/// laid out right to left.
+struct ParagraphMarker {
+    text: String,
+    rtl: bool,
 }
 
-/// List marker string for each laid-out paragraph of `t` (stripped of control/line-break characters as layout does).
-fn paragraph_markers(t: &TextLayer) -> Vec<Option<String>> {
+/// The list marker of each paragraph of `t`, computed once per text layer; `None` for a paragraph without one.
+/// The direction is worked out only for paragraphs that have a marker.
+fn paragraph_markers(t: &TextLayer) -> Vec<Option<ParagraphMarker>> {
     let paras = t.paragraph_runs();
     let run_ends: Vec<usize> = paras
         .iter()
@@ -559,11 +542,19 @@ fn paragraph_markers(t: &TextLayer) -> Vec<Option<String>> {
     pstyles
         .into_iter()
         .zip(numbers)
-        .map(|(ps, n)| {
-            ps.list.as_ref().and_then(|list| {
-                let marker: String = list.marker_text(n).chars().filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')).collect();
-                (!marker.is_empty()).then_some(marker)
-            })
+        .zip(&pranges)
+        .map(|((ps, n), range)| {
+            let list = ps.list.as_ref()?;
+            let text: String = list.marker_text(n).chars().filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')).collect();
+            if text.is_empty() {
+                return None;
+            }
+            let rtl = match ps.direction {
+                TextDirection::Ltr => false,
+                TextDirection::Rtl => true,
+                TextDirection::Auto => t.orientation == Orientation::Horizontal && photocraft_text::starts_rtl(t.text.get(range.clone()).unwrap_or_default()),
+            };
+            Some(ParagraphMarker { text, rtl })
         })
         .collect()
 }
