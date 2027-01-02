@@ -420,7 +420,8 @@ fn a_refused_second_save_as_leaves_the_running_save_as_ending_the_pin() {
 
 /// Review of #35000: whether a Save As ends the pin is decided as it starts. One that started while the link still
 /// led to the pinned folder, and finished after the link was pointed elsewhere, keeps the pin: a File › Save is then
-/// refused, as the path leads to another folder than the one written.
+/// refused, as the path leads to another folder than the one pinned. The stand-in worker writes no file, so the test
+/// does not say where the bytes went.
 #[test]
 fn a_save_as_started_before_the_link_moved_keeps_the_pin() {
     let roots = Roots::new();
