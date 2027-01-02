@@ -340,7 +340,12 @@ fn use_dither_spreads_a_value_between_two_levels() {
             let pixels = row(&s, &name);
             if dither {
                 varied |= pixels.iter().any(|p| p != &pixels[0]);
-                assert!(near(&pixels[0], plain.as_ref().unwrap()), "{colour}: within a level of the plain result");
+                let plain = plain.as_ref().unwrap();
+                assert!(near(&pixels[0], plain), "{colour}: within a level of the plain result");
+                for channel in 0..3 {
+                    let mean = pixels.iter().map(|p| f64::from(p[channel])).sum::<f64>() / pixels.len() as f64;
+                    assert!((mean - f64::from(plain[channel])).abs() <= 1.0, "{colour}: the row averages to the plain value within a level");
+                }
             } else {
                 assert!(pixels.iter().all(|p| p == &pixels[0]), "{colour}: flat without dither");
                 plain = Some(pixels[0].clone());

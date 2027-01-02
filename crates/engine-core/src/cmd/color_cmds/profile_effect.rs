@@ -140,7 +140,7 @@ fn abstract_table<'a>(doc: &Document, effect: &'a Profile, intent: Intent) -> Re
     // does not fit the mode, would silently become the working space while the broken tag stays;
     // the ordinary conversion replaces such a tag, this route cannot.
     if doc.icc_profile.is_some() && super::embedded_profile(doc).is_none() {
-        return refuse("the document's own profile cannot be read; assign a profile first".into());
+        return refuse("the document's own profile cannot be read or does not fit its colour mode; assign a profile first".into());
     }
     match lut_for(&effect.a2b, intent) {
         Some(lut) if lut.inputs == 3 && lut.outputs == 3 => Ok(lut),
@@ -157,7 +157,7 @@ pub(super) fn admit(doc: &Document, doc_profile: &Profile, dst: &Profile, target
 }
 
 /// The first Smart Object of `doc`, hidden and nested ones included.
-fn first_placed(doc: &Document) -> Option<&Layer> {
+pub(super) fn first_placed(doc: &Document) -> Option<&Layer> {
     let mut pending: Vec<&Layer> = doc.layers.iter().collect();
     while let Some(layer) = pending.pop() {
         if matches!(layer.content, LayerContent::Smart(_)) {

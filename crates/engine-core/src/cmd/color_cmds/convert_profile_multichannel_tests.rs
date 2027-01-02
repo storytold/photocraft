@@ -60,7 +60,7 @@ pub(crate) fn profile(spec: Spec, description: &str) -> Vec<u8> {
         let sum: u32 = inks.iter().map(|i| u32::from(*i)).sum();
         vec![(f64::from(0xFF00u16) * (1.0 - f64::from(sum) / f64::from(n))).round() as u16, 0x8000, 0x8000]
     });
-    // Lab to device: every ink = 1 - L, whatever a and b are.
+    // Lab to device: every ink = 1 - L, whatever a and b are; with `distinct_inks`, ink i is (i + 1) / (n + 1) of that at the dark grid point.
     let b2a = lut16(3, n, |lab| {
         let dark = lab[0] == 0;
         (0..n)

@@ -205,6 +205,7 @@ fn a_same_mode_link_runs_every_colour_through_the_link_and_keeps_the_document() 
         (Some(true), Some("Rgb"), Some("deviceLink"), Some(SWAP)),
         "{r}"
     );
+    assert_eq!(r["bpc"], json!(false), "neither effect route applies Black Point Compensation: {r}");
     let d = doc(&s);
     assert_eq!((d.mode, d.depth), (ColorMode::Rgb, SampleType::U8));
     assert_eq!(d.icc_profile, tag, "the document keeps its own profile, byte for byte");
@@ -478,6 +479,10 @@ fn an_action_step_naming_an_installed_link_runs_it() {
         s.execute("actions.stop", json!({})).unwrap();
         let saved = s.execute("actions.save", json!({"action": "Swap again"})).unwrap();
         assert_eq!(saved["skipped"], json!([]), "{saved}");
+        let file = atn::parse(&b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+        let d = file.actions[0].items[0].descriptor.as_ref().unwrap();
+        assert!(matches!(d.get("T   "), Some(D::Text(t)) if t.to_string_lossy() == SWAP), "{d:?}");
+        assert!(matches!(d.get("sdwM"), Some(D::Integer(6))), "{d:?}");
     });
 }
 
@@ -650,6 +655,12 @@ fn a_link_is_refused_while_a_smart_object_would_lose_it() {
         let err = crate::color_cmds::admit_profile_command(&s, "edit.convertToProfile", &params).expect_err("refused before the drop").to_string();
         assert!(err.contains("Smart Object `Patch 1`"), "{params}: {err}");
     }
+
+    // The Convert to Profile dialog asks for any Smart Object of such a route, and for none on another profile.
+    let link = crate::color_cmds::profile_from_bytes(&std::sync::Arc::new(swap_link())).unwrap();
+    assert!(crate::color_cmds::effect_needs_rasterized_placed(doc(&s), &link));
+    assert!(!crate::color_cmds::effect_needs_rasterized_placed(doc(&patches(8)), &link), "no Smart Object, nothing to rasterize");
+    assert!(!crate::color_cmds::effect_needs_rasterized_placed(doc(&s), Builtin::Srgb.profile()), "an ordinary profile has its own question");
 
     // Rasterized first: the object is pixels, and they go through the link.
     let r = s.execute("edit.convertToProfile", json!({"profile": path, "rasterizePlaced": true})).unwrap();
