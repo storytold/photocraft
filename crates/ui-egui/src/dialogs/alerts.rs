@@ -193,6 +193,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         trash.pref()
     } else if prompt.tag_as::<crate::menus::invoke::PointOverflowAsk>().is_some() {
         Some(crate::menus::invoke::POINT_OVERFLOW_PREF)
+    } else if prompt.tag_as::<crate::menus::invoke::SubjectAsk>().is_some() {
+        Some(crate::menus::invoke::SUBJECT_PREF)
     } else {
         None
     }

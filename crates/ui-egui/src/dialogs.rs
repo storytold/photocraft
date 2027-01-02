@@ -879,6 +879,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     warp_text_faux_bold_prompt::answer,
     crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
+    crate::menus::invoke::answer_subject,
     move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,

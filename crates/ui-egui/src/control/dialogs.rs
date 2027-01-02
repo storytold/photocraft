@@ -421,6 +421,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // So is OK on Select › Subject's question.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::menus::invoke::subject_command_of(app, id)
+    {
+        return Some(command);
+    }
     // So is Discard on Restore All Frames' question (#30677).
     if !answers_cancel(app, id)
         && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
@@ -698,11 +704,12 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     }
     // OK on the Warp Grid question applies its grid when it is answered: a warp edited since it was asked leaves the
     // question open with the refusal as the reply, as a command that fails does. So does Yes on the Layer Comps
-    // question for a document that changed. Yes on the delete question does the same once its workspace is the current
+    // question for a document that changed; OK on Select › Subject's does the same for a changed document and for a pending Perspective Crop, comparison or Remove strokes. Yes on the delete question does the same once its workspace is the current
     // one or deleted.
     if !answers_cancel(app, id)
         && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id)
             .or_else(|| crate::dialogs::delete_layer_comp_prompt::refusal(app, id))
+            .or_else(|| crate::menus::invoke::subject_refusal(app, id))
             .or_else(|| crate::workspace_ui::delete_question_refusal(app, id))
     {
         return err(refusal);
@@ -766,7 +773,9 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
     // Yes on the replace or the delete question was judged above (`command_of`), so its answer is not judged again as
     // synthetic input.
-    let already_judged = (is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace) || (asks_delete && !declines_delete);
+    // OK on Select › Subject's question was judged there too.
+    let asks_subject = crate::menus::invoke::subject_command_of(app, id).is_some() && !answers_cancel(app, id);
+    let already_judged = (is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace) || (asks_delete && !declines_delete) || asks_subject;
     // Convert to Profile's smart object question: a confirm that opens it, answers it or is refused replies with that.
     let asking = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk>(app);
     app.convert_smart_reply = None;

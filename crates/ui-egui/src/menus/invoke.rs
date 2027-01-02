@@ -160,11 +160,12 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
-    // Flatten Image's, Purge's and Restore All Frames' questions come first, so that their Cancel leaves the box alone.
+    // Flatten Image's, Purge's, Restore All Frames' and Select › Subject's questions come first, so that their Cancel leaves the box alone.
     if !keeps_box_drag(id)
         && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params)
         && crate::dialogs::purge_prompt::asks(app, id, &params).is_none()
         && !crate::dialogs::restore_all_frames_prompt::asks(app, id, &params)
+        && !(id == "select.subject" && subject_asks(app, &params))
     {
         crate::type_box_preview::end_drag(app);
     }
@@ -194,6 +195,8 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     }
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
+    // Select › Subject's question only opens here: the palette notes the command when OK has run it.
+    let subject_question = id == "select.subject" && subject_asks(app, &params);
     let result = match origin {
         Origin::LockShortcut => app.run_typed(id, params),
         Origin::Menu | Origin::LayersPanel => invoke_unguarded_typed(app, ctx, id, params, matches!(origin, Origin::LayersPanel)),
@@ -205,7 +208,7 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
         crate::type_tool::remember_opentype_result(app, &r);
     }
     // The palette's empty-query list (UI-217-7); opening the palette isn't a command to recall.
-    if !matches!(id, "edit.search" | "updates.status") {
+    if !matches!(id, "edit.search" | "updates.status") && !subject_question {
         crate::palette::note_recent(app, id);
     }
     Ok(r)
@@ -1007,6 +1010,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
         return result.map_err(EngineError::Other);
     }
+    if let Some(result) = select_menu_item(app, id, &params) {
+        return result;
+    }
     if id == "layer.selectUnderCursor" {
         return select_layer_under_cursor(app, ctx).map_err(EngineError::Other);
     }
@@ -1393,6 +1399,154 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
         _ => None,
     };
     Ok(result)
+}
+
+/// Select › Inverse, warning when it leaves nothing selected (#31843).
+fn run_inverse(app: &mut PhotocraftApp, id: &str, params: Value) -> EngineResult<Value> {
+    let result = app.run_typed(id, params)?;
+    // A control client, synthetic input or a playing action gets the reply flag and no dialog (#31843).
+    let by_automation = app.control_invoked || app.automation_input || app.programmatic_playback;
+    if result.get("noPixels").and_then(Value::as_bool) == Some(true) && !by_automation {
+        let _ = crate::dialogs::alerts::warning_once(app, tl!("No pixels are selected."), INVERSE_NO_PIXELS_PREF);
+    }
+    Ok(result)
+}
+
+/// Preference key for the warning after Select › Inverse leaves nothing selected (#31843).
+pub(crate) const INVERSE_NO_PIXELS_PREF: &str = "select.inverse.noPixelsSelected";
+
+/// Preference key for the Select › Subject question about the current selection (#31850).
+pub(crate) const SUBJECT_PREF: &str = "select.subject.discardSelection";
+
+/// Held while the question is open, with the document and the state of it the question was about, and whether it
+/// stopped a playing timeline (which is played again after the answer).
+pub(crate) struct SubjectAsk {
+    document: photocraft_doc::DocId,
+    revision: u64,
+    playing: bool,
+}
+
+/// Whether Select › Subject has a selection to discard and the question was not switched off.
+fn ask_before_subject(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.selection.is_some()) && !crate::dialogs::alerts::dismissed(app, SUBJECT_PREF)
+}
+
+/// Whether the menu's Select › Subject with `params` asks first: no params or empty ones (as the mode-change guard
+/// takes them; other params run the command, which judges them) and [`ask_before_subject`].
+/// A playing action's step asks nothing: it runs unattended, as the delete questions' steps do.
+fn subject_asks(app: &PhotocraftApp, params: &Value) -> bool {
+    (params.is_null() || params.as_object().is_some_and(|o| o.is_empty())) && !app.programmatic_playback && ask_before_subject(app)
+}
+
+/// The Select items the menu treats apart: Subject replaces a selection only after the question (#31850), and the
+/// options bar, the task bar, scripts and actions run the command as before; Inverse from the menu or its shortcut
+/// warns when nothing is left selected (#31843), a script getting the `noPixels` reply without a dialog
+/// (`engine.execute` doesn't come here). `None` for any other call.
+fn select_menu_item(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
+    match id {
+        "select.subject" if subject_asks(app, params) => Some(ask_subject_from_menu(app, id)),
+        "select.inverse" if params.as_object().is_none_or(|o| o.is_empty()) => Some(run_inverse(app, id, params.clone())),
+        _ => None,
+    }
+}
+
+/// The menu's Select › Subject with a selection: opens the question unless the command is disabled.
+fn ask_subject_from_menu(app: &mut PhotocraftApp, id: &str) -> EngineResult<Value> {
+    if let Some(why) = app.session.disabled_reason(id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: why });
+    }
+    ask_subject(app).map(dialog_reply).map_err(EngineError::Other)
+}
+
+/// Opens the question; the engine runs `select.subject` only on OK. A playing timeline is stopped while it is open:
+/// playback sets the document's frame all the time, which moves the revision that OK is judged against.
+fn ask_subject(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    use craft::behavior::IconId;
+    use craft::ui::dialog::{PromptChoice, StandardPrompt};
+    let (document, revision) = app.session.active().map(|st| (st.doc.id, st.revision)).ok_or_else(|| tl!("No document is open.").to_owned())?;
+    let playing = app.ui.timeline.playing();
+    let prompt = StandardPrompt::custom(tl!("Your current selection will be discarded. Do you want to continue?").to_owned())
+        .title(tl!("Select Subject").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .dont_show_again()
+        .tag(SubjectAsk { document, revision, playing });
+    let id = crate::dialogs::alerts::open_prompt(app, prompt).map_err(|_| tl!("Answer the open question first.").to_owned())?;
+    if playing {
+        crate::panels::timeline_ui::stop(app);
+    }
+    Ok(id)
+}
+
+/// Why OK on the question cannot select the subject now: another document or an edit since it was asked, or a mode that
+/// holds the command (a pending Perspective Crop, the comparison with the original, Remove strokes).
+fn subject_refusal_of(app: &PhotocraftApp, ask: &SubjectAsk) -> Option<String> {
+    // The question was about one document as it was then; another one or an edit since would replace a different selection.
+    if app.session.active().is_none_or(|st| st.doc.id != ask.document || st.revision != ask.revision) {
+        return Some(tl!("The document changed. Choose Select > Subject again.").into());
+    }
+    held_by_mode(app, "select.subject")
+}
+
+/// The command OK on the open question `id` runs, which the automation policy judges it as; `None` for another dialog.
+pub(crate) fn subject_command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    crate::dialogs::alerts::prompt_tag::<SubjectAsk>(app).filter(|_| crate::dialogs::alerts::prompt_tagged::<SubjectAsk>(app) == Some(id))?;
+    Some(("select.subject".to_owned(), json!({})))
+}
+
+/// Why OK on the open question `id` would select nothing, for the control channel, which then leaves the question open
+/// with the refusal as the reply. `None` for another dialog or an OK that can run.
+pub(crate) fn subject_refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
+    let ask = crate::dialogs::alerts::prompt_tag::<SubjectAsk>(app).filter(|_| crate::dialogs::alerts::prompt_tagged::<SubjectAsk>(app) == Some(id))?;
+    subject_refusal_of(app, ask)
+}
+
+/// `PROMPTS` row for the Select › Subject question: OK selects the subject and keeps a ticked "Don't show again";
+/// Cancel changes nothing. A timeline the question stopped plays again after either answer, if its document is still
+/// the active one. `false` for another family's answer.
+pub(crate) fn answer_subject(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    use craft::ui::dialog::PromptChoice;
+    let Some(ask) = answer.take_tag::<SubjectAsk>() else { return false };
+    // Only in the document the playback was stopped in: another one has its own playhead.
+    let resume = |app: &mut PhotocraftApp| {
+        if ask.playing && app.session.active().is_some_and(|st| st.doc.id == ask.document) {
+            crate::panels::timeline_ui::resume(app, ctx.input(|i| i.time));
+        }
+    };
+    if answer.choice != PromptChoice::Proceed {
+        resume(app);
+        return true;
+    }
+    if let Some(why) = subject_refusal_of(app, &ask) {
+        crate::dialogs::alerts::report_error(app, why);
+        resume(app);
+        return true;
+    }
+    // Injected Enter and a click on the drawn OK close the question without `dialogs::confirm`: it is judged here.
+    if let Err(error) = crate::dialogs::purge_prompt::authorized(app, "select.subject") {
+        crate::dialogs::alerts::report_error(app, error);
+        resume(app);
+        return true;
+    }
+    // As from the menu without the question: a held Type box drag is applied first, so Select Subject doesn't make it
+    // stale. Checked after the revision, which applying it changes.
+    crate::type_box_preview::end_drag(app);
+    // The History panel scrolls to the new state, as for the menu run without the question.
+    let history = crate::panels::history::mark(app);
+    let result = app.run_typed("select.subject", json!({}));
+    crate::panels::history::file(app, history);
+    match result {
+        Ok(_) => {
+            if answer.skip {
+                crate::dialogs::alerts::remember_skip(app, SUBJECT_PREF);
+            }
+            crate::palette::note_recent(app, "select.subject");
+        }
+        Err(error) => crate::dialogs::alerts::report_error(app, error.to_string()),
+    }
+    resume(app);
+    true
 }
 
 /// Preference key for the Convert to Point Text overflow warning (#18341).
@@ -2069,6 +2223,14 @@ fn boundary_step(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value, u
 #[cfg(test)]
 #[path = "select_sky_status_tests.rs"]
 mod select_sky_status_tests;
+
+#[cfg(test)]
+#[path = "inverse_empty_warning_tests.rs"]
+mod inverse_empty_warning_tests;
+
+#[cfg(test)]
+#[path = "subject_confirm_tests.rs"]
+mod subject_confirm_tests;
 #[cfg(test)]
 #[path = "view_extras_off_grid_tests.rs"]
 mod view_extras_off_grid_tests;
