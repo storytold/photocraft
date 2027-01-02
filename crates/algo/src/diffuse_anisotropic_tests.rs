@@ -129,6 +129,20 @@ fn coordinates_next_to_the_i32_limits_do_not_overflow() {
     }
 }
 
+/// Large finite 32-bit samples stay finite: the weights are divided before they are summed.
+#[test]
+fn large_float_samples_do_not_overflow_the_blurs() {
+    let area = Rect::new(0, 0, 32, 32);
+    let mut s = Surface::new(PixelFormat::RGBA32F);
+    let data: Vec<f32> = pixels(area).flat_map(|(x, y)| [if (x + y) % 2 == 0 { 1e35 } else { 2e35 }, 1e35, 1e35, 1.0]).collect();
+    s.write_region(area, &data);
+    let out = run(&s, &aniso(1));
+    for (x, y) in pixels(Rect::new(8, 8, 24, 24)) {
+        let v = out.pixel(x, y)[0];
+        assert!(v.is_finite() && (1.4e35..=1.6e35).contains(&v), "{x},{y}: {v}");
+    }
+}
+
 #[test]
 fn flat_areas_do_not_change_in_any_depth() {
     for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {

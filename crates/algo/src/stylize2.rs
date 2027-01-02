@@ -89,7 +89,8 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
 /// Pixels Anisotropic Diffuse reads around an output pixel: the radius of its wide blur.
 pub(crate) const ANISOTROPIC_REACH: i32 = 6;
 
-/// Weights of the wide blur of [`anisotropic`]: binomial, 12th order (sum 4096).
+/// Weights of the wide blur of [`anisotropic`]: binomial, 12th order (sum 4096). Each is divided
+/// by 4096 before it multiplies a sample, so a large finite sample cannot overflow the sum.
 const WIDE: [f32; 13] = [1.0, 12.0, 66.0, 220.0, 495.0, 792.0, 924.0, 792.0, 495.0, 220.0, 66.0, 12.0, 1.0];
 
 /// Anisotropic Diffuse, every colour channel on its own; alpha and the seed play no part.
@@ -159,7 +160,7 @@ pub(crate) fn anisotropic(src: &Image, out: Rect, ctx: &Ctx, extent: Option<Rect
         // Narrow blur: v + (mean of the two neighbours - v) / 2 keeps flat areas exact. On the
         // border of `extent` the missing neighbour continues the ramp (2v - the inner one), which
         // leaves v as it is.
-        let soft = |a: f32, v: f32, b: f32, border: bool| if border { v } else { v + 0.5 * (0.5 * (a + b) - v) };
+        let soft = |a: f32, v: f32, b: f32, border: bool| if border { v } else { v + 0.5 * (0.5 * a + 0.5 * b - v) };
         let on_x_border = |gx: i32| extent.is_some_and(|e| gx <= e.x0 || gx >= e.x1 - 1);
         let on_y_border = |gy: i32| extent.is_some_and(|e| gy <= e.y0 || gy >= e.y1 - 1);
         for y in r - 1..r + h + 1 {
@@ -181,14 +182,14 @@ pub(crate) fn anisotropic(src: &Image, out: Rect, ctx: &Ctx, extent: Option<Rect
         // Wide blur where the channel is noisy: rows first (in `tmp`), then columns.
         for y in 0..ph {
             for x in r..r + w {
-                tmp[at(x, y)] = WIDE.iter().enumerate().map(|(k, wt)| wt * plane[at(x + k - r, y)]).sum::<f32>() / 4096.0;
+                tmp[at(x, y)] = WIDE.iter().enumerate().map(|(k, wt)| wt / 4096.0 * plane[at(x + k - r, y)]).sum::<f32>();
             }
         }
         for y in 0..h {
             for x in 0..w {
                 let t = weight[y * w + x];
                 if t > 0.0 {
-                    let wide = WIDE.iter().enumerate().map(|(k, wt)| wt * tmp[at(x + r, y + k)]).sum::<f32>() / 4096.0;
+                    let wide = WIDE.iter().enumerate().map(|(k, wt)| wt / 4096.0 * tmp[at(x + r, y + k)]).sum::<f32>();
                     let v = &mut res[(y * w + x) * n + c];
                     *v += t * (wide - *v);
                 }
