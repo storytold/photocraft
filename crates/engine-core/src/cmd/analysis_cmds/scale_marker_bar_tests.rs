@@ -8,7 +8,7 @@ fn marker(extra: Value) -> Vec<i64> {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 160, "height": 120, "resolution": 72, "background": "white"})).unwrap();
     s.execute("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 20, "logicalLength": 5, "units": "mm"})).unwrap();
-    let mut p = json!({"length": 5, "font": "Times New Roman", "fontSize": 4, "color": "black"});
+    let mut p = json!({"length": 1, "font": "Times New Roman", "fontSize": 4, "color": "black"});
     p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     let r = s.execute("image.analysis.placeScaleMarker", p).unwrap();
     r["barRect"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect()
@@ -35,7 +35,7 @@ fn bar_never_exceeds_a_quarter_of_a_short_image() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 160, "height": 12, "resolution": 72, "background": "white"})).unwrap();
     s.execute("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 20, "logicalLength": 5, "units": "mm"})).unwrap();
-    let r = s.execute("image.analysis.placeScaleMarker", json!({"length": 5, "fontSize": 4, "displayText": false, "color": "black"})).unwrap();
+    let r = s.execute("image.analysis.placeScaleMarker", json!({"length": 1, "fontSize": 4, "displayText": false, "color": "black"})).unwrap();
     let rect: Vec<i64> = r["barRect"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
     assert!(rect[3] - rect[1] <= 3, "a quarter of 12 px, not the 4 px floor: {rect:?}");
     assert!(rect[3] > rect[1], "the bar still has a height");
@@ -48,7 +48,7 @@ fn a_caption_under_a_clamped_bar_stays_on_the_canvas() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100, "resolution": 300, "background": "white"})).unwrap();
     s.execute("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 20, "logicalLength": 5, "units": "mm"})).unwrap();
-    let r = s.execute("image.analysis.placeScaleMarker", json!({"length": 5, "fontSize": 12, "color": "black"})).unwrap();
+    let r = s.execute("image.analysis.placeScaleMarker", json!({"length": 1, "fontSize": 12, "color": "black"})).unwrap();
     let rect: Vec<i64> = r["barRect"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
     assert_eq!(rect[1], 0, "the bar is pulled up to the top: {rect:?}");
     let id = r["text"].as_u64().unwrap_or_else(|| panic!("a text layer: {r}"));

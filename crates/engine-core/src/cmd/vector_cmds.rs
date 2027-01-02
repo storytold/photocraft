@@ -299,7 +299,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.fill",
             "Fill Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (pixel layer, default active),"contents":"foreground|background|color|history|black|gray|white"="color","color":"#rrggbb"=foreground (contents color),"state":int? (contents history: a History panel row),"snapshot":int? (contents history: a snapshot; else the History panel's source),"opacity":0..100=100,"mode":"normal|multiply|…"="normal","preserveTransparency":bool=false,"feather":px=0,"antiAlias":bool=true}"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","subpaths":[int]? (fill only these subpaths of the path, by index; default all),"layer":id? (defaults to the active layer. Use a pixel layer for pixels or any layer with a mask for a mask target),"target":"pixels"|"mask"? (mask fills that layer's mask. When omitted, uses the current target if it is a layer mask, otherwise pixels),"contents":"foreground|background|color|history|black|gray|white"="color" (history is for pixels only),"color":"#rrggbb"=foreground (contents color),"state":int? (contents history: a History panel row),"snapshot":int? (contents history: a snapshot; else the History panel's source),"opacity":0..100=100 (Dissolve on a mask rounds to a whole percent),"mode":"normal|multiply|…"="normal" (a mask uses Edit Fill's mode restrictions),"preserveTransparency":bool=false (pixels only),"feather":px=0,"antiAlias":bool=true}"##,
             has_layer,
             path_fill
         ),

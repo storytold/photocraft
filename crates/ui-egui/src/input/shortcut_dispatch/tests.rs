@@ -43,7 +43,7 @@ fn a_permanent_eyedropper_letter_choice_owns_the_tool_over_the_color_picker() {
             app.ui.tool = Tool::Count;
             super::PickStep::Next
         };
-        super::pick_tool(&mut app, Tool::Eyedropper.key(), step, plain, 0.0);
+        super::pick_tool(&mut app, Tool::Eyedropper.key(), step, plain, 0.0, super::FireSource::Key);
         assert_eq!(app.ui.tool, Tool::Eyedropper);
         assert!(app.ui.spring.is_none());
         assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"), "plain={plain}");
@@ -1494,7 +1494,7 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
             &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+5", "channel.target.slot7"), ("Cmd+`", "channel.target.composite")],
         ),
         ("lab", &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+`", "channel.target.composite")]),
-        ("grayscale", &[("Cmd+1", "channel.target.composite"), ("Cmd+2", "channel.target.slot3"), ("Cmd+`", "channel.target.composite")]),
+        ("grayscale", &[("Cmd+1", "channel.target.composite"), ("Cmd+2", "channel.target.slot4"), ("Cmd+`", "channel.target.composite")]),
     ];
     for (mode, keys) in cases {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();

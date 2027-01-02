@@ -32,7 +32,11 @@ pub fn show(app: &mut PhotocraftApp, alert: Alert<'static>) -> DialogId {
 
 /// [`show`] with the alert opened as a child of `parent`: over a dialog in a window of its own it shows in that window.
 pub(crate) fn show_under(app: &mut PhotocraftApp, alert: Alert<'static>, parent: Option<DialogId>) -> DialogId {
-    let dialog = HostedAlert::new(alert);
+    show_hosted_under(app, HostedAlert::new(alert), parent)
+}
+
+/// The same one-per-message rule for an alert the caller has already wrapped to inspect its message.
+pub(super) fn show_hosted_under(app: &mut PhotocraftApp, dialog: HostedAlert, parent: Option<DialogId>) -> DialogId {
     let message = |dialog: &HostedAlert| dialog.json_fields().and_then(|fields| fields.get("message").and_then(Value::as_str).map(str::to_owned));
     let host = &mut app.framework.dialogs;
     if let Some(open) = host.get::<HostedAlert>()
@@ -81,6 +85,8 @@ fn alert_once_under(app: &mut PhotocraftApp, title: &str, message: impl Into<Str
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
         .dont_show_again()
         .tag(AlertOnce { pref });
+    // Escape answers OK to the message that announces a transform box (#31596). The other messages close as before.
+    let prompt = if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF { prompt.escape(PromptChoice::Proceed) } else { prompt };
     open_prompt_under(app, prompt, parent).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
@@ -310,6 +316,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     let Some(AlertOnce { pref }) = answer.take_tag::<AlertOnce>() else { return false };
     if answer.skip {
         remember_skip(app, pref);
+    }
+    // The one of these alerts that something waits for: the box over a new symmetry path (#31596).
+    if pref == crate::symmetry_ui::UNSUPPORTED_PATH_PREF {
+        crate::symmetry_ui::open_panel_box(app);
     }
     true
 }

@@ -82,6 +82,7 @@ const TABLES: &[Table] = &[
     ("adjust_cmds", crate::adjust_cmds::specs),
     ("layer_menu_cmds", crate::layer_menu_cmds::specs),
     ("layer_label_cmds", crate::layer_label_cmds::specs),
+    ("layer_cleanup", crate::layer_cleanup::specs),
     ("mode_cmds", crate::mode_cmds::specs),
     ("multichannel_cmds", crate::multichannel_cmds::specs),
     ("pattern_cmds", crate::pattern_cmds::specs),
@@ -180,6 +181,10 @@ pub fn register(install: &mut Install) {
         Some(crate::gradient_fill_cmds::recorded_new_layer(s, crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
     }));
     hooks.recorded_steps.push(("edit.checkSpelling", |_, _, p, _| crate::type_spell_cmds::records(p).then(|| crate::type_spell_cmds::recorded_step(p))));
+    hooks.recorded_steps.push(("layer.newFillLayer.solidColor", |s, id, p, pre_selected| {
+        Some(crate::cmd::table::model::layer_menu::recorded_solid_color(crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
+    }));
+    hooks.check_params.push(crate::cmd::table::model::layer_menu::check_solid_color_options);
     hooks.check_params.push(crate::transform_cmds::check_params);
     hooks.check_params.push(crate::vector_cmds::check_params);
     hooks.check_params.push(crate::type_dynamic_cmds::check_params);
