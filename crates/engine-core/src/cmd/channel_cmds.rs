@@ -42,6 +42,8 @@ mod alpha_target_quick_mask_eye_tests;
 #[cfg(test)]
 mod bitmap_name_tests;
 #[cfg(test)]
+mod calculations_enabled_tests;
+#[cfg(test)]
 mod calculations_new_document_tests;
 #[cfg(test)]
 mod duplicate_new_unsaved_tests;
@@ -169,6 +171,20 @@ fn can_merge(s: &Session) -> std::result::Result<(), String> {
         Ok(())
     } else {
         Err("Merge Channels needs at least three open flat grayscale documents of the same size and bit depth".into())
+    }
+}
+/// Calculations is unavailable when a single layer group is selected; with several layers selected it keeps its
+/// earlier behaviour (not measured).
+fn can_calculate(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() <= 1
+        && d.active_layer
+            .and_then(|id| d.doc.layer(id))
+            .is_some_and(|l| l.frame.is_none() && matches!(&l.content, LayerContent::Group(g) if g.artboard.is_none()))
+    {
+        Err("Calculations is not available for a layer group".into())
+    } else {
+        Ok(())
     }
 }
 
@@ -349,7 +365,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Image"],
             None,
             r##"{"source1":{"document","layer","channel","invert"},"source2":{…},"blending":"multiply|…"="multiply","opacity":0..100=100,"scale":1..2=1,"offset":-255..255=0,"mask":{…}?,"result":"newChannel|newDocument|selection"="newChannel","name":str?,"source1Document"?,"source1Layer"?,"source1Channel"?,"source1Invert"?,"source2Document"?,"source2Layer"?,"source2Channel"?,"source2Invert"?,"maskDocument":doc?,"maskLayer"?,"maskChannel"?,"maskInvert"?} (flat form of source1/source2/mask; source channel: {"targeted":true} for one targeted colour/alpha, {"name":text} for a literal alpha name, {"color":text} for a colour component; source and mask layer: {"active":true} for the active layer, {"name":text} for a literal layer name)"##,
-            has_doc,
+            can_calculate,
             calculations
         ),
         spec!(
