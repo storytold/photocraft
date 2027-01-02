@@ -224,12 +224,20 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The frame readout's text: `current` counts from 0, the text from 1.
+pub(crate) fn frame_readout(current: usize, duration: usize) -> String {
+    crate::i18n::fmt(crate::i18n::t("Frame {current} / {total}"), &[("current", &(current + 1).to_string()), ("total", &duration.to_string())])
+}
+
 /// Whether the second press of a double click went down in `rect` in this pass. The framework's press state is
 /// a tracked input: reading it makes the dock's memoized body run on a press.
 fn double_pressed(ui: &egui::Ui, rect: egui::Rect) -> bool {
     let ctx = ui.ctx();
     pointer::press_state(ctx).press.is_some_and(|press| {
-        press.button == PointerButton::Primary && press.clicks == 2 && rect.contains(press.origin) && ctx.layer_id_at(press.origin) == Some(ui.layer_id())
+        press.button == PointerButton::Primary
+            && press.clicks == 2
+            && rect.intersect(ui.clip_rect()).contains(press.origin)
+            && ctx.layer_id_at(press.origin) == Some(ui.layer_id())
     }) && !craft::ui::runtime::measure::active(ctx)
 }
 
@@ -321,9 +329,11 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // Neither painted nor in the accessibility tree; the space stays.
                 ui.set_invisible();
             }
-            let shown =
-                crate::i18n::fmt(crate::i18n::t("Frame {current} / {total}"), &[("current", &(current + 1).to_string()), ("total", &tl.duration.to_string())]);
-            let readout = Text::new(shown).role(TypeRole::Mono).tooltip(tl!("Double-click to go to a frame")).show(ui);
+            let mut readout = Text::new(frame_readout(current.max(0) as usize, tl.duration)).role(TypeRole::Mono);
+            if created {
+                readout = readout.tooltip(tl!("Double-click to go to a frame"));
+            }
+            let readout = readout.show(ui);
             go_to_frame = created && double_pressed(ui, readout.rect);
             Text::new(format!("{:.2}s", tl.time())).role(TypeRole::Mono).shade(Shade::Muted).show(ui);
         });

@@ -126,3 +126,10 @@ The word is the common one for such a collection: VectorCraft's panel has the sa
 assets.
 
 No trademark list or register was searched for this word. This is a naming record, not a legal determination.
+
+## Go to Frame (Timeline panel)
+
+Go to Frame… in the Timeline panel's menu moves the playhead to a typed frame number. The name says what the command does,
+and the engine's `timeline.setFrame` already had it as its title.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.

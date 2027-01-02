@@ -8,6 +8,7 @@ use egui_kittest::{
 };
 use serde_json::json;
 
+use super::timeline_go_to_frame::{KEY, available, open};
 use crate::PhotocraftApp;
 
 type App = Harness<'static, Box<PhotocraftApp>>;
@@ -61,7 +62,8 @@ fn a_double_click_on_the_readout_goes_to_the_typed_frame() {
     // The number opens selected: typing replaces it.
     answer(&mut h, "61", egui::Key::Enter);
     assert!(!h.state().dialog_open());
-    assert!(h.query_by_label("Frame 61 / 150").is_some(), "the readout shows the typed number");
+    assert_eq!(current(&h), 60);
+    assert_eq!(h.query_all_by_label("Frame 61 / 150").count(), 2, "the readout shows the typed number and a live region says it");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
 }
 
@@ -96,12 +98,82 @@ fn going_to_a_frame_stops_playback() {
     h.get_by_label(craft::timeline::ui::TransportWords::default().play_stop.as_str()).click();
     h.run_steps(2);
     assert!(h.state().ui.timeline.playing());
-    super::timeline_go_to_frame::open(h.state_mut()).unwrap();
+    open(h.state_mut());
     h.run_steps(4);
     answer(&mut h, "100", egui::Key::Enter);
     h.run_steps(20);
     assert!(!h.state().ui.timeline.playing());
     assert_eq!(current(&h), 99);
+}
+
+#[test]
+fn an_emptied_field_moves_nothing() {
+    let mut h = app();
+    click_readout(&mut h, 2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(current(&h), 10);
+}
+
+/// A moved playhead makes the document another one, and the running job's result is discarded.
+#[test]
+fn a_running_job_keeps_the_playhead() {
+    use photocraft_engine::jobs::{JobCtx, Started};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut h = app();
+    open(h.state_mut());
+    h.run_steps(4);
+    assert!(h.state().dialog_open());
+    let gate = Arc::new(AtomicBool::new(false));
+    let held = Arc::clone(&gate);
+    let work = move |job: &JobCtx| {
+        while !held.load(Ordering::Relaxed) {
+            job.check()?;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Ok(())
+    };
+    let started = h.state_mut().session.start_job("test.hold", json!({}), "Held Job", true, work, |_, ()| Ok(json!({"applied": true}))).unwrap();
+    let Started::Job(job) = started else { panic!("the job ran inline") };
+
+    answer(&mut h, "61", egui::Key::Enter);
+    assert!(h.state().dialog_open(), "OK is refused while the job runs");
+    assert_eq!(current(&h), 10);
+    // Not Escape: that cancels the job.
+    let id = h.state().top_dialog().unwrap();
+    h.state_mut().framework.dialogs.close_by_id(id);
+    h.run_steps(4);
+    assert!(!available(h.state()));
+    open(h.state_mut());
+    assert!(!h.state().dialog_open());
+    assert!(h.state().ui.status_error, "the refusal is said");
+
+    gate.store(true, Ordering::Relaxed);
+    assert_eq!(h.state_mut().session.wait_job(job).unwrap()["applied"], true, "the job's result applies");
+}
+
+#[test]
+fn a_timeline_of_another_length_refuses_the_number_typed_for_the_old_one() {
+    let mut h = app();
+    open(h.state_mut());
+    h.run_steps(4);
+    h.state_mut().run("timeline.setProps", json!({"duration": 300})).unwrap();
+    answer(&mut h, "250", egui::Key::Enter);
+    assert!(h.state().dialog_open());
+    assert_eq!(current(&h), 10);
+}
+
+/// Automation confirms the dialog as the command its OK runs, whose frames count from 0.
+#[test]
+fn automation_judges_ok_as_the_playhead_move() {
+    let mut h = app();
+    open(h.state_mut());
+    let id = h.state().top_dialog().unwrap();
+    assert_eq!(crate::control::dialogs::hosted_command(h.state(), id), Some(("timeline.setFrame".to_owned(), json!({"frame": 10}))), "{KEY}");
 }
 
 #[test]

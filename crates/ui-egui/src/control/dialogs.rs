@@ -493,6 +493,11 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     {
         return Some(command);
     }
+    // Go to Frame is no command: it is judged as the playhead move its OK runs.
+    if crate::panels::timeline_go_to_frame::owns(&key) {
+        let (command, params) = crate::panels::timeline_go_to_frame::command(fields_of(app, id).get("frame").and_then(Value::as_f64)?);
+        return Some((command.to_owned(), params));
+    }
     // Custom Grid Size is judged as the grid change its OK runs, with the columns and rows it gives.
     if crate::transform_tool::owns_custom_grid(&key) {
         return crate::transform_tool::custom_grid_command(fields_of(app, id));
