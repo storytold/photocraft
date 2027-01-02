@@ -557,6 +557,18 @@ pub struct UiState {
     /// gradient line edit the opacity stops. It stays on across tools and layers; not restored at launch.
     #[serde(skip)]
     pub gradient_opacity_stops: bool,
+    /// The Brushes panel's own selection, and the current preset it was made beside; without one the current preset is
+    /// the selected row.
+    #[serde(skip)]
+    pub(crate) brushes_selection: Option<(Option<BrushKey>, craft::behavior::Selection<BrushKey>)>,
+    /// The group and folder rows of that selection that a Shift range ending on a header held (that header and those it
+    /// crossed): the user did not pick them as such, so the next range from a preset to a preset takes them out again.
+    #[serde(skip)]
+    pub(crate) brushes_ranged: Vec<BrushKey>,
+    /// The Brushes panel's browser keeps its own outline while the current preset's key stays the same. Set, the panel
+    /// runs one pass with no current preset, so the browser drops that outline and takes the current preset's again.
+    #[serde(skip)]
+    pub(crate) brushes_reselect: bool,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip, default = "brush_picker_start")]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
@@ -938,6 +950,9 @@ impl Default for UiState {
             properties_layer: None,
             brush_picker: None,
             brush_picker_state: brush_picker_start(),
+            brushes_selection: None,
+            brushes_ranged: Vec::new(),
+            brushes_reselect: false,
             brush_namesakes: None,
             tool_preset_picker: false,
             gradient_picker: None,
