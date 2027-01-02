@@ -355,9 +355,11 @@ fn unscaled_frame(shape: &TextShape, to_text: &Affine, scale: f64) -> Option<(Af
 /// OpenType settings of a `Txt2` style that are on/off flags, by style key, as Photoshop
 /// writes them (each turned on alone in the Character panel's OpenType settings and read back):
 /// `/20` Contextual Alternates, `/23` Fractions, `/24` Ordinals, `/25` Swash, `/26` Titling
-/// Alternates, `/28` Stylistic Alternates, `/29` Ornaments. (`/18` and `/19` are the standard and
-/// discretionary ligatures, which EngineData carries too; `/27` is Arabic connection forms.)
-pub const TXT2_FEATURES: [(&str, &str); 7] = [("20", "calt"), ("23", "frac"), ("24", "ordn"), ("25", "swsh"), ("26", "titl"), ("28", "salt"), ("29", "ornm")];
+/// Alternates, `/28` Stylistic Alternates, `/29` Ornaments, `/32` Kana, `/33` Roman Italics.
+/// (`/18` and `/19` are the standard and discretionary ligatures, which EngineData carries too;
+/// `/27` is Arabic connection forms.)
+pub const TXT2_FEATURES: [(&str, &str); 9] =
+    [("20", "calt"), ("23", "frac"), ("24", "ordn"), ("25", "swsh"), ("26", "titl"), ("28", "salt"), ("29", "ornm"), ("32", "hkna"), ("33", "ital")];
 
 /// The `Txt2` style key holding the Stylistic Sets as a bit mask: bit n is set n + 1
 /// (`ss01`..`ss20`).
@@ -1091,7 +1093,7 @@ pub(crate) fn postscript_for(s: &CharStyle) -> String {
 
 /// EngineData style keys for the Type › OpenType toggles and the OpenType feature each one turns
 /// on (the standard and discretionary ligature keys map to dedicated [`CharStyle`] fields).
-pub const OPENTYPE_KEYS: [(&str, &str); 8] = [
+pub const OPENTYPE_KEYS: [(&str, &str); 10] = [
     ("ContextualLigatures", "calt"),
     ("Swash", "swsh"),
     ("OldStyle", "onum"),
@@ -1100,4 +1102,6 @@ pub const OPENTYPE_KEYS: [(&str, &str); 8] = [
     ("Ornaments", "ornm"),
     ("Ordinals", "ordn"),
     ("Fractions", "frac"),
+    ("Kana", "hkna"),
+    ("Italics", "ital"),
 ];

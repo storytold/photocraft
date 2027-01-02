@@ -243,8 +243,8 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
     // back would keep the file's old style runs, so the edit would not reach the saved file.
     let compacted;
     // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
-    const TXT2_ADDED_KEYS: usize = 19;
-    const TXT2_ADDED_KEY_BYTES: usize = 32;
+    const TXT2_ADDED_KEYS: usize = 21;
+    const TXT2_ADDED_KEY_BYTES: usize = 36;
     let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
         base
     } else {
@@ -451,7 +451,7 @@ fn baseline_code(s: &CharStyle) -> i64 {
 
 /// The OpenType flags of a legacy style (`Features`), by key, and the feature each turns on: the
 /// named keys of [`TXT2_FEATURES`].
-const TD_FEATURES: [(&str, &str); 7] = [
+const TD_FEATURES: [(&str, &str); 9] = [
     ("ContextualLigatures", "calt"),
     ("Fractions", "frac"),
     ("Ordinals", "ordn"),
@@ -459,6 +459,8 @@ const TD_FEATURES: [(&str, &str); 7] = [
     ("Titling", "titl"),
     ("StylisticAlternates", "salt"),
     ("Ornaments", "ornm"),
+    ("Kana", "hkna"),
+    ("Italics", "ital"),
 ];
 
 /// The legacy key of the Stylistic Sets bit mask, as [`TXT2_STYLISTIC_SETS`] is for `Txt2`'s own.
@@ -587,7 +589,7 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
     // As in `txt2_style_runs`: compact a template too large to copy per run, so the edit still
     // reaches this copy instead of the entry keeping its old style.
     let compacted;
-    // Each run can gain the `Features` keys set below (18 + 7 option flags + the style-set mask), the run
+    // Each run can gain the `Features` keys set below (18 + 9 option flags + the style-set mask), the run
     // `Length`, and the paint `Type`/`Values`; a bound on their nodes and key bytes (longest key 21 bytes).
     const TD_ADDED_KEYS: usize = 40;
     const TD_ADDED_KEY_BYTES: usize = 1024;
@@ -1764,6 +1766,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         at += c.len_utf16() as i64;
     }
     // Each output run is a model run piece: its model data and the template run it keeps keys from.
+    let inherited_opentype = inherited_opentype_flags(&e);
     let mut datas = Vec::new();
     let mut pieces = Vec::new();
     let mut at16 = 0i64;
@@ -1771,6 +1774,11 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         let Some(r) = runs.get(ri) else { continue };
         let fi = font_index(postscript_for(&r.style));
         let mut data = style_sheet_data(&r.style, fi, k);
+        for (&inherited, (key, tag)) in inherited_opentype.iter().zip(OPENTYPE_KEYS) {
+            if inherited && flag_feature(&r.style, tag) != Some(true) {
+                data.set(key, E::Bool(false));
+            }
+        }
         data.set("AutoKerning", E::Bool(pair.0));
         data.set("Kerning", E::Int(pair.1));
         // Keys the model doesn't hold (language, stroke, no-break, ...) stay as the run at the
@@ -1932,7 +1940,10 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         rd.set("FontSet", fontset);
         sets.store(rd);
         if rd.get("StyleSheetSet").is_none() {
-            let base = runs.first().map(|r| r.style.clone()).unwrap_or_default();
+            let mut base = runs.first().map(|r| r.style.clone()).unwrap_or_default();
+            // OpenType keys are omitted when off, so keeping run 0's features on the normal sheet
+            // would leak them onto every other run that omits them.
+            base.features.clear();
             rd.set(
                 "StyleSheetSet",
                 E::Array(vec![E::Dict(vec![("Name".into(), E::String("Normal RGB".into())), ("StyleSheetData".into(), style_sheet_data(&base, 0, k))])]),
@@ -1955,6 +1966,26 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         }
     }
     e
+}
+
+/// Which [`OPENTYPE_KEYS`] flags are enabled on a template style sheet that output runs inherit
+/// from (`DefaultStyleSheet` 0 or `TheNormalStyleSheet` in `ResourceDict` / `DocumentResources`).
+/// Any flag that is `true` there must be written explicitly as `false` on runs that turn it off,
+/// or reopening falls back to the sheet and turns the flag back on.
+fn inherited_opentype_flags(e: &E) -> [bool; OPENTYPE_KEYS.len()] {
+    let mut inherited = [false; OPENTYPE_KEYS.len()];
+    for res_key in ["ResourceDict", "DocumentResources"] {
+        let Some(res) = e.get(res_key) else { continue };
+        let Some(style_set) = res.get("StyleSheetSet").and_then(E::as_array) else { continue };
+        let normal_idx = res.get("TheNormalStyleSheet").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok());
+        let sheets = [style_set.first(), normal_idx.and_then(|i| style_set.get(i))];
+        for (slot, (key, _)) in inherited.iter_mut().zip(OPENTYPE_KEYS) {
+            if sheets.into_iter().flatten().any(|s| s.path(&["StyleSheetData", key]).and_then(E::as_bool) == Some(true)) {
+                *slot = true;
+            }
+        }
+    }
+    inherited
 }
 
 /// The template's runs of `EngineDict/<key>`, each with its UTF-16 start offset. A template
