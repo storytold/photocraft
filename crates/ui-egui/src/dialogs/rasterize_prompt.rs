@@ -23,7 +23,7 @@
 //! On a painting tool's prompt, Alternate is Learn More (the adapter's `learnMore`).
 //!
 //! The pin warp (`edit.puppetWarp`) chosen on a type layer asks too, with OK and Cancel (#29675): the layer is
-//! rasterized, then the warp's session opens on it.
+//! rasterized, then the warp's session opens on it. Perspective Warp (`edit.perspectiveWarp`) asks the same (#31109).
 //!
 //! The Classic gradient asks nothing on a type layer or a Smart Object: it shows the reference's
 //! alert and paints nothing (#12016). The Smart Object's alert also has Learn More, which opens the
@@ -33,7 +33,7 @@
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use std::sync::Mutex;
 
-use photocraft_engine::distort_cmds::PUPPET;
+use photocraft_engine::distort_cmds::{PERSPECTIVE, PUPPET};
 use serde_json::{Value, json};
 
 use super::alerts;
@@ -487,12 +487,17 @@ pub fn intercept_filter(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     Some(Ok(json!({"dialog": dialog.value()})))
 }
 
-/// The active type layer when `id` is the pin warp and only needs it rasterized (#29675): nothing is selected, and the
+/// The active type layer when `id` is the pin warp or Perspective Warp and only needs it rasterized (#29675): nothing is selected, and the
 /// layer itself is the target, shown and free of locks. A hidden or locked type layer, one whose mask or path is
 /// targeted and one whose text is being edited were not measured and stay greyed, as the engine greys them. Waiting
 /// Remove strokes, a pending crop and a running job grey it too, so OK's re-check refuses them before anything is written.
 pub fn pin_warp_needs(app: &PhotocraftApp, id: &str) -> Option<photocraft_doc::LayerId> {
-    if id != PUPPET || app.ui.transform.is_some() || app.ui.text_edit.is_some() || app.distort.puppet.is_some() || app.distort.perspective.is_some() {
+    if !matches!(id, PUPPET | PERSPECTIVE)
+        || app.ui.transform.is_some()
+        || app.ui.text_edit.is_some()
+        || app.distort.puppet.is_some()
+        || app.distort.perspective.is_some()
+    {
         return None;
     }
     let (Kind::Type, layer) = target(app)? else { return None };
@@ -677,11 +682,20 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
     Ok(json!({ "rasterized": rasterized, "painted": painted }))
 }
 
+/// What each warp's session refuses about the pixels of the text it is about to get: the pin warp the empty layer and one
+/// without opaque pixels to mesh, Perspective Warp the empty layer (its `begin` reads the content bounds).
+fn check_warp_pixels(warp: &str, pixels: &photocraft_raster::Surface) -> Result<(), String> {
+    if warp == PERSPECTIVE {
+        return if pixels.content_bounds().is_empty() { Err("Could not use Perspective Warp: the layer is empty".into()) } else { Ok(()) };
+    }
+    crate::puppet_ui::check_pixels(pixels)
+}
+
 /// OK on the pin warp's prompt (#29675): rasterize the layer, then open the warp's session on it. The menu's rule is
 /// asked again first, as the active layer, the selection or a lock may have changed since, and text the warp has no mesh
 /// for (no opaque pixels) is refused before anything is written, so it stays editable.
-fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params: Value, layer: u64) -> Result<Value, String> {
-    if pin_warp_needs(app, PUPPET).map(|id| id.0) != Some(layer) {
+fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, warp: &str, params: Value, layer: u64) -> Result<Value, String> {
+    if pin_warp_needs(app, warp).map(|id| id.0) != Some(layer) {
         return Err(
             "nothing was rasterized: the layer, the selection or the target changed, or a job, a crop, waiting Remove strokes or another edit is open".into()
         );
@@ -690,13 +704,13 @@ fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params:
         && let Some(photocraft_doc::LayerContent::Text(text)) = doc.layer(photocraft_doc::LayerId(layer)).map(|l| &l.content)
     {
         match &text.cache {
-            Some(pixels) => crate::puppet_ui::check_pixels(pixels)?,
+            Some(pixels) => check_warp_pixels(warp, pixels)?,
             // Not rendered yet: the pixels the rasterize command would make.
             None => {
                 let mut text = text.clone();
                 photocraft_engine::type_cmds::refresh(doc, &mut text);
                 if let Some(pixels) = &text.cache {
-                    crate::puppet_ui::check_pixels(pixels)?;
+                    check_warp_pixels(warp, pixels)?;
                 }
             }
         }
@@ -705,14 +719,15 @@ fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params:
     // recorded, which a rollback of that step cannot bring back.
     let checkpoint = photocraft_engine::analysis_cmds::Checkpoint::of(&app.session).map_err(|e| e.to_string())?;
     let rasterized = app.run(Kind::Type.command(), json!({ "layer": layer }))?;
-    let session = match crate::menus::invoke(app, ctx, PUPPET, params) {
+    let session = match crate::menus::invoke(app, ctx, warp, params) {
         Ok(session) => session,
         Err(err) => {
             // A refusal the re-check above cannot see (an automation policy, say) must not leave the text rasterized
             // with no session. The checkpoint puts the document and its history back whole: the list reads as before
             // the step, with its redo states (linear history too) and the states the History States limit dropped for
             // it, and Toggle Last State as it was.
-            if app.distort.puppet.is_none() {
+            let no_session = if warp == PERSPECTIVE { app.distort.perspective.is_none() } else { app.distort.puppet.is_none() };
+            if no_session {
                 let before = app.ui.status.clone();
                 let before_error = app.ui.status_error;
                 if let Err(why) = checkpoint.restore(&mut app.session) {
@@ -732,8 +747,8 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
     if let Some(why) = stale_document(app, doc) {
         return Err(why);
     }
-    if filter == PUPPET {
-        return rasterize_then_pin_warp(app, ctx, params, layer);
+    if matches!(filter, PUPPET | PERSPECTIVE) {
+        return rasterize_then_pin_warp(app, ctx, filter, params, layer);
     }
     // The document can change while the question is open (a control client switching its bit depth or mode): the filter
     // must still be refused for nothing but the type layer, or the layer would be changed for a filter that then fails.
@@ -777,6 +792,10 @@ mod tests;
 #[cfg(test)]
 #[path = "../puppet_type_layer_tests.rs"]
 mod puppet_type_layer_tests;
+
+#[cfg(test)]
+#[path = "../perspective_warp_type_prompt_tests.rs"]
+mod perspective_warp_type_prompt_tests;
 
 #[cfg(test)]
 #[path = "../cam_rasterize_prompt_tests.rs"]
