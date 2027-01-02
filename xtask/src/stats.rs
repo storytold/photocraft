@@ -80,19 +80,27 @@ pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
 
+    print_stats(&rows, exact)
+}
+
+fn print_stats(rows: &[(String, Counts, Option<usize>)], exact: bool) -> Result<(), String> {
     let exact_col = if exact { format!(" {:>8}", "harness") } else { String::new() };
     println!("{:<26} {:>6} {:>8} {:>7} {:>10}{exact_col}", "crate", "files", "lines", "#[test]", "proptest!");
     println!("{}", "-".repeat(62 + if exact { 9 } else { 0 }));
     let mut total = Counts::default();
     let mut total_exact = 0;
-    for (name, c, ex) in &rows {
+    let mut failed = Vec::new();
+    for (name, c, ex) in rows {
         let ex_s = match (exact, ex) {
             (false, _) => String::new(),
             (true, Some(n)) => {
                 total_exact += n;
                 format!(" {n:>8}")
             }
-            (true, None) => format!(" {:>8}", "error"),
+            (true, None) => {
+                failed.push(name.as_str());
+                format!(" {:>8}", "error")
+            }
         };
         println!("{name:<26} {:>6} {:>8} {:>7} {:>10}{ex_s}", c.files, c.lines, c.tests, c.proptests);
         total.files += c.files;
@@ -101,8 +109,17 @@ pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
         total.proptests += c.proptests;
     }
     println!("{}", "-".repeat(62 + if exact { 9 } else { 0 }));
-    let ex_s = if exact { format!(" {total_exact:>8}") } else { String::new() };
+    let ex_s = if !exact {
+        String::new()
+    } else if failed.is_empty() {
+        format!(" {total_exact:>8}")
+    } else {
+        format!(" {:>8}", "error")
+    };
     println!("{:<26} {:>6} {:>8} {:>7} {:>10}{ex_s}", "TOTAL", total.files, total.lines, total.tests, total.proptests);
+    if !failed.is_empty() {
+        return Err(format!("could not list tests for {}", failed.join(", ")));
+    }
     if !exact {
         println!("\n(#[test] counts source attributes; macro-generated tests count once. Use --exact for harness counts.)");
     }
@@ -167,6 +184,15 @@ mod tests {
         let mut counts = Counts::default();
         walk(&fixture.0.join("project"), &mut counts);
         assert_eq!((counts.files, counts.lines, counts.tests, counts.proptests), (1, 2, 1, 0));
+    }
+
+    #[test]
+    fn exact_stats_require_every_crate_to_list_its_tests() {
+        let mut rows = [("first".into(), Counts::default(), Some(7)), ("middle".into(), Counts::default(), None), ("last".into(), Counts::default(), Some(5))];
+        assert!(super::print_stats(&rows, true).unwrap_err().contains("middle"));
+        assert!(super::print_stats(&rows, false).is_ok());
+        rows[1].2 = Some(0);
+        assert!(super::print_stats(&rows, true).is_ok());
     }
 
     #[test]
