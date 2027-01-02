@@ -16,7 +16,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The entries in the reference order: its four groups.
 const GROUPS: [&[&str]; 4] = [
-    &["Light", "Brightness/Contrast", "Color and vibrance", "Clarity and dehaze", "Grain"],
+    &["Light", "Color and vibrance", "Clarity and dehaze", "Grain"],
     &["Levels", "Curves", "Exposure"],
     &["Hue/Saturation", "Color Balance", "Black & White", "Photo Filter", "Channel Mixer", "Color Lookup", "Selective Color"],
     &["Invert", "Posterize", "Threshold", "Gradient Map"],
@@ -96,24 +96,48 @@ fn control(app: &mut PhotocraftApp, method: &str, params: serde_json::Value) -> 
     result
 }
 
+/// The row `id` of the panel menu as `ui.inspect` lists it: its `params`.
+fn listed_params(app: &mut PhotocraftApp, id: &str) -> serde_json::Value {
+    let reply = control(app, "ui.inspect", json!({}));
+    let rows = reply["result"]["panelMenus"]["adjustments"].as_array().expect("ui.inspect lists the panel menu").clone();
+    rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("{id} is listed: {rows:?}"))["params"].clone()
+}
+
 #[test]
 fn a_row_runs_through_ui_menu_invoke_with_the_params_ui_inspect_lists_for_it() {
     let mut app = app(true);
-    let listed = adjustments_menu_ui::command_states(&app).into_iter().find(|(c, _)| c.id.ends_with(".invert")).unwrap().0;
-    assert_eq!(listed.params, json!({"from": "adjustmentsPanel"}), "the row advertises the marker");
+    let id = "layer.newAdjustmentLayer.invert";
+    let params = listed_params(&mut app, id);
+    assert_eq!(params, json!({"from": "adjustmentsPanel"}), "the row advertises the marker");
     let before = app.session.active().unwrap().doc.layers.len();
-    let result = control(&mut app, "ui.menu.invoke", json!({"id": listed.id.as_str(), "params": listed.params}));
+    let result = control(&mut app, "ui.menu.invoke", json!({"id": id, "params": params}));
     assert_eq!(result["ok"], true, "the advertised params run the row: {result}");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), before + 1, "the layer is made at once, as the row does");
 }
 
+/// A row the menu greys is refused with the menu's reason and adds nothing, although the engine would run the command:
+/// while type is edited the Layer menu greys the adjustments (#30411's neighbour rule), a direct call runs as before.
 #[test]
 fn a_marked_row_the_menu_greys_is_refused_through_ui_menu_invoke() {
-    let mut app = app(false);
+    let mut app = app(true);
+    let layer = app.run("type.create", json!({"text": "Hello", "size": 24, "x": 10, "y": 40})).unwrap()["layer"].as_u64().unwrap();
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer,
+        document: None,
+        caret: 3,
+        anchor: 3,
+        session: "adjustments-greyed".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     let id = "layer.newAdjustmentLayer.invert";
-    assert!(!crate::menus::is_enabled(&app, id), "the row is greyed with no document");
-    let result = control(&mut app, "ui.menu.invoke", json!({"id": id, "params": {"from": "adjustmentsPanel"}}));
-    assert_ne!(result["ok"], true, "{result}");
+    assert!(!crate::menus::is_enabled(&app, id), "the row is greyed while type is edited");
+    let params = listed_params(&mut app, id);
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let result = control(&mut app, "ui.menu.invoke", json!({"id": id, "params": params}));
+    assert_eq!((&result["ok"], &result["errorCode"]), (&json!(false), &json!("command_disabled")), "{result}");
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "the refused row made no layer");
 }
 
 fn click(h: &mut H, at: Pos2) {

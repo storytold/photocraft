@@ -106,6 +106,10 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     if crate::retouch_ui::wait::blocks(app, id) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
     }
+    // A row of the Adjustments panel's menu that the menu greys is refused before anything changes (#27421).
+    if let Some(message) = crate::panels::adjustments_menu_ui::marked_refusal(app, id, &params) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {

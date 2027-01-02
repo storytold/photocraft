@@ -26,9 +26,16 @@ fn fired(id: &str) -> CommandRef {
 /// The label the catalogue gives a separator.
 const SEPARATOR: &str = "---";
 
+/// Brightness/Contrast keeps Light's place in the Layer menu until the Light layer exists; it does, so the panel's menu
+/// lists only Light (#27421).
+const LEFT_OUT: &str = "layer.newAdjustmentLayer.brightnessContrast";
+
 /// The catalogue's entries of the submenu, in its order: `(label, command id)`, `None` for a separator.
 fn items() -> impl Iterator<Item = Option<(&'static str, &'static str)>> {
-    crate::menu_catalog::CATALOG.iter().filter(|(path, ..)| *path == SUBMENU.as_slice()).map(|&(_, label, _, id)| (label != SEPARATOR).then_some((label, id)))
+    crate::menu_catalog::CATALOG
+        .iter()
+        .filter(|(path, _, _, id)| *path == SUBMENU.as_slice() && *id != LEFT_OUT)
+        .map(|&(_, label, _, id)| (label != SEPARATOR).then_some((label, id)))
 }
 
 /// The entry's name in the frame's language, without the "…" the Layer menu's entry ends with.
@@ -76,16 +83,21 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     true
 }
 
-/// `ui.menu.invoke` of a row with the params `ui.inspect` lists for it (`{"from": ...}` alone): the marker is the panel's,
-/// not the engine's, so the command runs with no params, a layer at once, as the panel's button runs it (`menus::invoke`
-/// adds its usual marks around the call), and a row the menu greys is refused as it is there. `None` for any other call.
+/// Whether `ui.menu.invoke` of `id` with `params` is a call of a row of this menu: the params `ui.inspect` lists for it
+/// (`{"from": ...}` alone).
+fn marked(id: &str, params: &Value) -> bool {
+    *params == json!({ "from": FROM }) && items().flatten().any(|(_, row)| row == id)
+}
+
+/// Why a marked call of a row the menu greys is refused, as it is there. `None` for any other call or a row that runs. Asked
+/// before `menus::invoke` changes anything (a held Type box drag, the counters), so a refusal changes nothing.
+pub(crate) fn marked_refusal(app: &PhotocraftApp, id: &str, params: &Value) -> Option<String> {
+    (marked(id, params) && !crate::menus::is_enabled(app, id)).then(|| crate::shortcut_dispatch::disabled_reason(app, id))
+}
+
+/// `ui.menu.invoke` of a row with the params `ui.inspect` lists for it: the marker is the panel's, not the engine's, so
+/// the command runs with no params, a layer at once, as the panel's button runs it (`menus::invoke` adds its usual marks
+/// around the call). `None` for any other call.
 pub(crate) fn run_marked(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
-    if *params != json!({ "from": FROM }) || !items().flatten().any(|(_, row)| row == id) {
-        return None;
-    }
-    if !crate::menus::is_enabled(app, id) {
-        let message = crate::shortcut_dispatch::disabled_reason(app, id);
-        return Some(Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message }));
-    }
-    Some(app.run_typed(id, json!({})))
+    marked(id, params).then(|| app.run_typed(id, json!({})))
 }
