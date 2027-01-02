@@ -184,6 +184,36 @@ fn on_a_smart_object_with_a_channel_targeted_the_drawing_uses_the_selection() {
     assert_eq!(zigzag_bounds(&mut app), Rect::new(4, 6, 24, 16));
 }
 
+/// The dialog of a saved ZigZag smart filter draws over the canvas, whatever the selection or the targeted channel: its
+/// one drawing row stays where the new-filter dialog puts it, and the dialog shows it once.
+#[test]
+fn a_saved_smart_filter_dialog_keeps_its_one_drawing_row_over_the_canvas() {
+    use crate::dialogs::filter_dialog::rows::distortion_grid::{ZIGZAG_GRID, over_canvas};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "transparent"})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+    app.run("edit.fill", json!({"color": "#336699"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("channel.new", json!({"name": "Depth Map", "fill": "black"})).unwrap();
+    // The selection is smaller than the canvas, and the new filter's drawing follows it.
+    assert_eq!(zigzag_bounds(&mut app), Rect::new(8, 8, 24, 24));
+    let spec = photocraft_engine::commands::find(ZIGZAG).unwrap();
+    let mut rows = filter_dialog::params(&mut app, ZIGZAG, spec.params);
+    let keys = |rows: &[craft::ui::patterns::form_dialogs::Param]| rows.iter().map(|p| p.key.clone()).collect::<Vec<_>>();
+    let before = keys(&rows);
+    over_canvas(&app, &mut rows);
+    assert_eq!(keys(&rows), before, "the row is replaced in place");
+    assert_eq!(before.iter().filter(|k| k.as_str() == ZIGZAG_GRID).count(), 1);
+    filter_dialog::open_smart_edit(&mut app, ZIGZAG, &Map::new(), Value::Null).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1000.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Image, NAME);
+}
+
 /// The drawing reads Amount and Ridges as the command does: a fraction is the whole number the fields show.
 #[test]
 fn the_values_are_read_as_the_command_reads_them() {

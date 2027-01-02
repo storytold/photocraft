@@ -290,6 +290,21 @@ pub(crate) const ZIGZAG_GRID: &str = "__zigZagGrid";
 /// mapping over the area the filter will ripple (Pond Ripples and Out From Center push by pixels).
 pub(crate) fn add_zigzag(app: &mut crate::PhotocraftApp, params: &mut Vec<Param>) {
     let bounds = zigzag_bounds(app);
+    add_zigzag_over(bounds, params);
+}
+
+/// The dialog of a saved ZigZag smart filter: its row draws over the canvas, whatever the selection or the targeted
+/// channel, because the engine re-renders a smart filter over the canvas alone. The row `add_zigzag` put in `params`
+/// is replaced; without a document it stays as it is.
+pub(crate) fn over_canvas(app: &crate::PhotocraftApp, params: &mut Vec<Param>) {
+    let Some(canvas) = app.session.active().map(|st| st.doc.bounds()).filter(|b| !b.is_empty()) else { return };
+    if params.iter().any(|p| p.key == ZIGZAG_GRID) {
+        params.retain(|p| p.key != ZIGZAG_GRID);
+        add_zigzag_over(canvas, params);
+    }
+}
+
+fn add_zigzag_over(bounds: photocraft_geom::Rect, params: &mut Vec<Param>) {
     let grid = Param::custom(ZIGZAG_GRID, Label::Empty, move |ui, fields, _| {
         let (amount, ridges) = zigzag_values(fields.number("amount"), fields.number("ridges"));
         let style = zigzag_style(fields.text("style"));
@@ -308,8 +323,8 @@ pub(crate) fn zigzag_values(amount: Option<f64>, ridges: Option<f64>) -> (f32, f
     (whole(amount, 10.0), whole(ridges, 5.0))
 }
 
-/// The area a new ZigZag filter ripples: the selection's bounds, else the canvas, or the square's own size without a
-/// document. On a Smart Object the engine renders ZigZag over the canvas, not the object's own bounds and not the
+/// The area a new ZigZag filter ripples (a saved smart filter's dialog uses [`over_canvas`] instead): the selection's
+/// bounds, else the canvas, or the square's own size without a document. On a Smart Object the engine renders ZigZag over the canvas, not the object's own bounds and not the
 /// selection; but with the object's mask, an alpha channel or the Quick Mask targeted the filter edits that channel
 /// directly, over the selection's bounds (else the canvas), as on any other layer.
 pub(crate) fn zigzag_bounds(app: &mut crate::PhotocraftApp) -> photocraft_geom::Rect {
