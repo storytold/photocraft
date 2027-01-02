@@ -169,8 +169,8 @@ fn forced_colors(f: Forced) -> Vec<Rgb8> {
     }
 }
 
-/// The colours of an image's opaque pixels, counted part by part as [`build_palette`] counts them, up to one more than
-/// Exact holds.
+/// The colours of an image's fully opaque pixels, counted part by part up to one more than Exact holds. [`build_palette`]
+/// also counts pixels that are at least half opaque, so an image with transparency can have more.
 #[derive(Default)]
 pub struct ImageColors(std::collections::HashSet<Rgb8>);
 

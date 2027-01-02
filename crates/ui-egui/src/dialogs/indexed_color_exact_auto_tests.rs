@@ -234,8 +234,8 @@ fn a_remembered_exact_survives_an_image_that_greys_it() {
     }
 }
 
-/// Whether Exact can be picked in the Palette list of an image with `colors` colours.
-fn exact_enabled(colors: usize) -> bool {
+/// Whether Exact can be picked in the Palette list of an image with `colors` colours, and what its entry says besides.
+fn exact_entry(colors: usize) -> (bool, Option<String>) {
     let app = app();
     let mut h = egui_kittest::Harness::builder()
         .with_context(app.ctx().clone())
@@ -249,13 +249,16 @@ fn exact_enabled(colors: usize) -> bool {
     list("Exact").or_else(|| list("Local (Selective)")).expect("the Palette list").click();
     h.run_steps(3);
     let exact = h.query_all_by_role(Role::ListBoxOption).find(|n| n.accesskit_node().label().as_deref() == Some("Exact")).expect("Exact is listed");
-    !exact.accesskit_node().is_disabled()
+    let node = exact.accesskit_node();
+    (!node.is_disabled(), node.description())
 }
 
 #[test]
 fn exact_is_greyed_above_256_colours() {
-    for (colors, enabled) in [(4, true), (256, true), (257, false), (300, false)] {
-        assert_eq!(exact_enabled(colors), enabled, "{colors} colours");
+    let why = "The image has more than 256 colors";
+    for (colors, entry) in [(4, (true, None)), (256, (true, None)), (257, (false, Some(why))), (300, (false, Some(why)))] {
+        let (enabled, said) = exact_entry(colors);
+        assert_eq!((enabled, said.as_deref()), entry, "{colors} colours");
     }
     let mut app = app();
     image(&mut app, 257);

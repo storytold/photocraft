@@ -2493,7 +2493,8 @@ fn grey_exact(params: Vec<Param>, opening: Option<&IndexedOpening>) -> Vec<Param
     if !opening.is_some_and(|opening| opening.exact_greyed) {
         return params;
     }
-    params.into_iter().map(|p| if p.key == "palette" { p.disabled_options([EXACT]) } else { p }).collect()
+    let why = tl!("The image has more than 256 colors");
+    params.into_iter().map(|p| if p.key == "palette" { p.disabled_option(EXACT, why) } else { p }).collect()
 }
 
 /// What the Indexed Color dialog remembered for the values it opened on instead: those `result` left as they were set, an
