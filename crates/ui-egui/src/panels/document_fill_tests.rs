@@ -498,17 +498,36 @@ fn other_modes_and_depths_keep_the_greyed_fill_row() {
     }
 }
 
-/// The panel asks every frame; the engine reads the pixels once per change of them.
+/// The panel asks every frame, and the answer is kept for one state of the pixels: each state gets its own answer, and
+/// asking about the first again after the other gives the first's.
 #[test]
-fn the_colour_is_read_from_the_pixels_once() {
-    let app = app("white");
-    let doc = app.session.active().unwrap().doc.clone();
-    let first = photocraft_engine::background_cmds::background_fill(&doc);
+fn the_kept_colour_follows_the_pixels_not_the_last_question() {
+    use photocraft_engine::background_cmds::background_fill;
+    let mut app = app("white");
+    let unpainted = app.session.active().unwrap().doc.clone();
+    let first = background_fill(&unpainted);
     assert_eq!(first, Some([1.0; 4]));
-    let started = std::time::Instant::now();
-    for _ in 0..100_000 {
-        assert_eq!(photocraft_engine::background_cmds::background_fill(&doc), first);
-    }
-    // 100 000 scans of an 800 x 600 canvas would take seconds; the kept answer takes a few milliseconds.
-    assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+    assert_eq!(background_fill(&unpainted), first, "asked again");
+    paint(&mut app);
+    let painted = app.session.active().unwrap().doc.clone();
+    assert_eq!(background_fill(&painted), None, "the painted pixels are not one colour");
+    assert_eq!(background_fill(&unpainted), first, "the unpainted state still has its own answer");
+    assert_eq!(background_fill(&painted), None);
+}
+
+/// A picker opened on one document does not fill another that became active while it was open (an OS Open event).
+#[test]
+fn ok_after_another_document_became_active_changes_neither() {
+    let mut h = harness();
+    let first = doc(&h);
+    pick(&mut h, "Custom…");
+    let id = picker(&h).unwrap();
+    crate::color_picker_ui::testing::set_color(h.state_mut(), id, "#ff0000");
+    h.state_mut().run("file.new", json!({"width": 800, "height": 600, "resolution": 72, "background": "white"})).unwrap();
+    let second = doc(&h);
+    let past = steps(&h);
+    let _ = crate::dialogs::testing::confirm(h.state_mut(), id);
+    h.run_steps(4);
+    assert_eq!((doc(&h), steps(&h)), (second, past), "the active document is left alone");
+    assert_eq!(h.state().session.documents().iter().find(|st| st.doc.id == first.id).map(|st| st.doc.clone()), Some(first), "and so is the first");
 }

@@ -219,26 +219,30 @@ const REPLACE_PAINTED: &str = "the Background has been painted on; Replace Backg
 /// The answer is kept for the pixels it was read from ([`Surface::generation`]), so asking again while they are
 /// unchanged (a panel does, every frame) reads no pixel. A first read after a change compares whole tiles that share
 /// their storage by pointer, which is all of a new document's but the ones on its right and bottom edges, and stops
-/// at the first pixel of another colour.
+/// at the first pixel of another colour. A tile that fails to read back gives `None` for now only: the scratch read-error
+/// generation is part of what the answer is kept for, so it is asked again once the tile reads.
 pub fn background_fill(doc: &Document) -> Option<[f32; 4]> {
     /// An answer, with the pixels' generation and the canvas size it is for.
     #[derive(Clone, Copy, PartialEq)]
     struct Kept {
         pixels: u64,
         canvas: (u32, u32),
+        read_errors: u64,
         fill: Option<[f32; 4]>,
     }
     static LAST: Mutex<Option<Kept>> = Mutex::new(None);
     let bg = doc.background().filter(|bg| bg.generative.is_none())?;
     let LayerContent::Raster(surf) = &bg.content else { return None };
+    // Taken before the read: a tile that fails or recovers while it runs moves it, so that answer is not reused.
+    let read_errors = photocraft_raster::spill::read_error_generation();
     let (pixels, canvas) = (surf.generation(), (doc.size.width, doc.size.height));
     if let Some(kept) = *LAST.lock().unwrap_or_else(PoisonError::into_inner)
-        && (kept.pixels, kept.canvas) == (pixels, canvas)
+        && (kept.pixels, kept.canvas, kept.read_errors) == (pixels, canvas, read_errors)
     {
         return kept.fill;
     }
     let fill = one_opaque_colour(surf, doc.bounds());
-    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept { pixels, canvas, fill });
+    *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept { pixels, canvas, read_errors, fill });
     fill
 }
 
