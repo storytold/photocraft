@@ -311,10 +311,6 @@ fn a_locked_fill_shape_or_adjustment_layer_keeps_its_alert() {
     };
     for (command, words) in CONTENT_LAYERS.into_iter().zip(["layer is locked", "layer is locked", "not directly editable"]) {
         assert_refused(locked(command, "all"), words);
-        // Lock Image Pixels has no alert of its own for the Brush.
-        let mut pixels = locked(command, "pixels");
-        let before = stack(&pixels);
-        stroke(&mut pixels);
-        assert_eq!(stack(&pixels), before, "{command}: no layer added");
+        assert_refused(locked(command, "pixels"), words);
     }
 }
