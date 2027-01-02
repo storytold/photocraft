@@ -72,6 +72,17 @@ use preview::{covering, preview_image};
 pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
+#[cfg(test)]
+pub(crate) fn land(app: &mut PhotocraftApp) {
+    sharp_type::land(app);
+}
+#[cfg(test)]
+pub(crate) fn painted_scale(app: &PhotocraftApp) -> f32 {
+    let t = app.ui.transform.as_ref().expect("painted_scale needs an open transform");
+    let pv = app.transform_preview.as_ref().expect("painted_scale needs a transform preview");
+    let map = craft::imaging::ui::transform_preview::PreviewMap::quad(draw::texture_quad(t, pv));
+    map.source_scale(pv.textures.size())
+}
 pub(crate) use warp::{cylinder_values, flat_warp_grid, nudge_step, nudge_warp};
 pub use warp::{edit_session_warp, picked_inner_anchor, picked_split_point, split};
 

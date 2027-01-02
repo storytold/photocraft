@@ -367,14 +367,18 @@ fn scaled_text_preview_paints_over_the_document() {
     begin(&mut h);
     let t = h.state_mut().ui.transform.as_mut().unwrap();
     t.edit_box(|b| *b = b.scaled_about_pivot(1.8582, 1.8582));
-    h.run_steps(2);
+    h.run_steps(1);
+    crate::tools::transform_tool::land(h.state_mut());
+    h.run_steps(1);
 
     let [a, _, c, _] = quad(&h);
     let center = screen(&mut h, [(a[0] + c[0]) * 0.5, (a[1] + c[1]) * 0.5]);
     let preview = h.state().transform_preview.as_ref().unwrap();
     let texels = preview.textures.level_image(0).unwrap().0;
     assert!(texels.pixels.iter().any(|p| p.a() != 0), "the text preview contains ink");
-    let (texture, _) = preview.textures.pick(&h.ctx, PreviewTextures::choose(4.825, 1.8582, false), None).unwrap();
+    // The landed sharpened texels are at the painted scale, not the box's 1.8582 edit scale.
+    let scale = crate::tools::transform_tool::painted_scale(h.state());
+    let (texture, _) = preview.textures.pick(&h.ctx, PreviewTextures::choose(4.825, scale, false), None).unwrap();
     let pictures = pictures_at(&h, center);
     assert_ne!(document, texture);
     assert!(pictures.contains(&document), "the document covers the same point as the preview: {pictures:?}");
