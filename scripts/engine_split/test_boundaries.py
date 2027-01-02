@@ -47,6 +47,18 @@ class Boundaries(unittest.TestCase):
         self.assertIsNone(rust_source.git_show('HEAD','absent.rs'))
         self.assertEqual([('sample.rs','fn one')],rust_source.edited_definitions('HEAD~1','HEAD',[('sample.rs','fn one')],[]))
 
+    def test_body_edit_after_array_parameter(self):
+        self.git('init', '-q')
+        source = 'pub fn first(rgb: [u8; 3]) -> u8 {\n    rgb[0]\n}\nfn other() {}\n'
+        path = Path('sample.rs')
+        path.write_text(source, encoding='utf-8')
+        self.git('add', 'sample.rs')
+        self.git('commit', '-qm', 'Baseline')
+        path.write_text(source.replace('rgb[0]', 'rgb[1]'), encoding='utf-8')
+        self.git('commit', '-qam', 'Change only the function body')
+        items = [('sample.rs', 'fn first'), ('sample.rs', 'fn other')]
+        self.assertEqual([items[0]], rust_source.edited_definitions('HEAD~1', 'HEAD', items, []))
+
     def test_list_reads_checkout_file_or_explicit_stdin(self):
         Path('list.tsv').write_text('example\tentry\n', encoding='utf-8')
         self.assertEqual('example\tentry\n', move_tests.read_list('list.tsv'))
