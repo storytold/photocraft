@@ -261,7 +261,10 @@ fn clip_color(c: vec3<f32>, top: f32) -> vec3<f32> {
     }
     return out;
 }
-fn set_lum(c: vec3<f32>, l: f32, top: f32) -> vec3<f32> { return clip_color(c + (l - lum(c)), top); }
+fn set_lum(c: vec3<f32>, l: f32, top: f32) -> vec3<f32> {
+    if (top == F32_MAX && (l == 0.0 || (c.r == c.g && c.g == c.b))) { return vec3(l); }
+    return clip_color(c + (l - lum(c)), top);
+}
 fn sat(c: vec3<f32>) -> f32 { return max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b); }
 fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
     let mx = max(max(c.r, c.g), c.b);
