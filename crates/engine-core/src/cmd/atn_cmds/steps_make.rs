@@ -152,12 +152,19 @@ fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
         let D::Descriptor(s) = s else { return None };
         let color = match get_enum(s, "Type").as_deref() {
             None | Some("UsrS") => json!(color_hex(get_obj(s, "Clr ")?)?),
-            Some("FrgC") => json!("foreground"),
-            Some("BckC") => json!("background"),
+            // Smooth takes the nearest stop's alpha. A toolbox colour's alpha is unknown until playback.
+            Some("FrgC") if !smooth => json!("foreground"),
+            Some("BckC") if !smooth => json!("background"),
             Some(_) => return None,
         };
         let at = get_num(s, "Lctn")?;
         if !(previous..=4096.0).contains(&at) {
+            return None;
+        }
+        if smooth
+            && (at - previous) / 4096.0 < f64::from(crate::gradient_fill_cmds::SMOOTH_SAMPLE_STEP)
+            && stops.last().is_some_and(|stop: &Value| stop.get(1) != Some(&color))
+        {
             return None;
         }
         previous = at;
@@ -350,7 +357,12 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         let [x, y] = o.as_array()?.as_slice() else { return None };
         t = t.with("Ofst", D::Descriptor(desc("Pnt ").with("Hrzn", pct(x.as_f64()?)).with("Vrtc", pct(y.as_f64()?))));
     }
-    Some(t.with("Grad", D::Descriptor(grad)))
+    let t = t.with("Grad", D::Descriptor(grad));
+    if method == Some("Smoo") {
+        // Strict save must not write a Smooth Make that loads back as an unsupported step.
+        gradient_params(&t)?;
+    }
+    Some(t)
 }
 
 /// `layer.newFillLayer.gradient` as a Make of a `contentLayer`. The two-colour form (`from`,
