@@ -553,6 +553,11 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> vec3<f32> {
 
 fn posterize(v: f32, n: f32) -> f32 {
     let x = round_half_up(clamp(v, 0.0, 1.0) * 255.0);
+    // The byte path expands the five-bit bin by repeating its top bits (#25892).
+    if (n == 32.0 && (op.flags & F_HDR) == 0u) {
+        let k = u32(x) >> 3u;
+        return f32((k << 3u) | (k >> 2u)) / 255.0;
+    }
     let bin = min(floor(x * n / 256.0), n - 1.0);
     return floor(bin * 255.0 / (n - 1.0)) / 255.0;
 }
@@ -1454,8 +1459,8 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     let y0 = floor(v);
     let fx = u - x0;
     let fy = v - y0;
-    let tw = i32(op.p4.y);
-    let th = i32(op.p4.z);
+    let tw = abs(i32(op.p4.y));
+    let th = abs(i32(op.p4.z));
     let ix = i32(x0);
     let iy = i32(y0);
     var acc = vec4(0.0);
@@ -1472,9 +1477,18 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     return acc;
 }
 
+// compose::pattern::lowered_axis: tile coordinate `t` on an axis of `n` texels that a
+// quarter-turned Pattern Fill reads one texel lower. Every texel but the first reads its lower
+// neighbour, so a period shows the first texel twice and never the last one.
+fn pattern_lowered_axis(t: f32, n: i32) -> f32 {
+    if (wrap(i32(floor(t)), n) > 0) { return t - 1.0; }
+    return t;
+}
+
 // compose::pattern::Tile::sample_area through Placement::map. p3 = (origin, cos, sin),
 // p4 = (1 / scale, tile w, tile h); `pat_tex` holds premultiplied RGBA. Below 100 % a pixel
 // averages n x n taps over its footprint (n = ceil(1 / scale), at most 8), like the CPU.
+// A negative tile w or h marks the axis a quarter-turned Pattern Fill reads one texel lower.
 fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
     var n = 1;
     if (op.p4.x > 1.0) { n = i32(min(ceil(op.p4.x), 8.0)); }
@@ -1487,7 +1501,11 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
             let oy = (f32(j) + 0.5) / f32(n) - 0.5;
             let dx = f32(d.x) + 0.5 + ox - op.p3.x;
             let dy = f32(d.y) + 0.5 + oy - op.p3.y;
-            acc += pattern_tap((dx * c - dy * s) * op.p4.x, (dx * s + dy * c) * op.p4.x);
+            var u = (dx * c - dy * s) * op.p4.x;
+            var v = (dx * s + dy * c) * op.p4.x;
+            if (op.p4.y < 0.0) { u = pattern_lowered_axis(u, i32(-op.p4.y)); }
+            if (op.p4.z < 0.0) { v = pattern_lowered_axis(v, i32(-op.p4.z)); }
+            acc += pattern_tap(u, v);
         }
     }
     acc = acc / f32(n * n);
@@ -2044,6 +2062,58 @@ fn fs_mbevelh(in: VOut) -> @location(0) vec4<f32> {
     return mout(h);
 }
 
+// Shape coverage at `q` for `irregular_shape`, 0 off the region (as `Map::get` reads off the map).
+fn shape_cover(q: vec2<i32>) -> f32 {
+    if (inside(q, chunk.size)) { return textureLoad(tex_a, q, 0).r; }
+    return 0.0;
+}
+
+fn partial_cover(v: f32) -> bool { return v > INSIDE_EPS && v < 1.0 - INSIDE_EPS; }
+
+// `effects::bevel::is_irregular` at `q` (shape in A): a partially covered pixel, or a 2x2 block
+// at `q` without one that has three covered pixels or two diagonal ones (a bend of a curved or
+// diagonal edge).
+fn irregular_shape(q: vec2<i32>, v: f32) -> bool {
+    if (partial_cover(v)) { return true; }
+    let vb = shape_cover(q + vec2(1, 0));
+    let vc = shape_cover(q + vec2(0, 1));
+    let vd = shape_cover(q + vec2(1, 1));
+    if (partial_cover(vb) || partial_cover(vc) || partial_cover(vd)) { return false; }
+    let a = v > 0.5;
+    let b = vb > 0.5;
+    let c = vc > 0.5;
+    let d = vd > 0.5;
+    let covered = i32(a) + i32(b) + i32(c) + i32(d);
+    return covered == 3 || (covered == 2 && a == d);
+}
+
+// One pass of `effects::bevel::partial_within` over a square window of p0.y px: p0.x = 0 marks
+// the pixels with an irregular shape pixel (A; partially covered, or a bend of a curved or
+// diagonal edge) within reach along the row, p0.x = 1 those with a pixel that pass (A) marked
+// within reach down the column. Off the region reads unmarked.
+@fragment
+fn fs_mpartial(in: VOut) -> @location(0) vec4<f32> {
+    let p = local(in.pos);
+    let r = i32(op.p0.y);
+    let columns = op.p0.x > 0.5;
+    var dir = vec2(1, 0);
+    if (columns) { dir = vec2(0, 1); }
+    var found = 0.0;
+    for (var k = -r; k <= r; k++) {
+        let q = p + dir * k;
+        if (inside(q, chunk.size)) {
+            let v = textureLoad(tex_a, q, 0).r;
+            var hit = false;
+            if (columns) { hit = v > 0.5; } else { hit = irregular_shape(q, v); }
+            if (hit) {
+                found = 1.0;
+                break;
+            }
+        }
+    }
+    return mout(found);
+}
+
 // Bevel shading of the blurred height map A over shape S (`layer_tex`): p0 = light vector,
 // sin(altitude); p1 = (depth, outer, shadow (else highlight), contour (LUT row 0)).
 @fragment
@@ -2052,10 +2122,16 @@ fn fs_mbevelshade(in: VOut) -> @location(0) vec4<f32> {
     let s = textureLoad(layer_tex, p, 0).r;
     // effects::bevel_maps' on_bevel: the height above BEVEL_H_EPS (emboss styles: or a
     // 4-neighbour's).
-    var hmax = ra(p);
-    // p3.x: an outer chisel bevel, which also reaches one pixel past its ramp.
+    let own = ra(p);
+    var hmax = own;
+    // p3.x: an outer bevel, which also reaches one pixel past its ramp or blur.
     if (op.p1.y > 1.5 || op.p3.x > 0.5) {
         hmax = max(max(hmax, max(ra(p + vec2(1, 0)), ra(p - vec2(1, 0)))), max(ra(p + vec2(0, 1)), ra(p - vec2(0, 1))));
+    }
+    // p3.w: that reach is withheld where B marks an irregular shape pixel (anti-aliased, curved
+    // or diagonal edge) within `BevelGeom::reach_hard_radius` (`fs_mpartial`).
+    if (op.p3.w > 0.5 && own <= 1e-5 && hmax > 1e-5 && textureLoad(tex_b, p, 0).r > 0.5) {
+        hmax = own;
     }
     let outside = select(0.0, 1.0, s < 1.0 - INSIDE_EPS && hmax > 1e-5);
     // p1.y: 0 inside (× alpha), 1 under the edge and outside (outer bevel), 2 / 3 emboss / pillow
@@ -2071,8 +2147,16 @@ fn fs_mbevelshade(in: VOut) -> @location(0) vec4<f32> {
 // One bevel shading value (`bevel_maps`' shade_into): highlight (p1.z = 0) or shadow amount for
 // height-gradient scale `depth`, times `region`, with the shading through the gloss contour.
 fn bevel_part(p: vec2<i32>, depth: f32, region: f32) -> f32 {
-    let gx = (ra(p + vec2(1, 0)) - ra(p - vec2(1, 0))) * 0.5 * depth;
-    let gy = (ra(p + vec2(0, 1)) - ra(p - vec2(0, 1))) * 0.5 * depth;
+    var gx = (ra(p + vec2(1, 0)) - ra(p - vec2(1, 0))) * 0.5 * depth;
+    var gy = (ra(p + vec2(0, 1)) - ra(p - vec2(0, 1))) * 0.5 * depth;
+    // p3.y: a measured textured bevel (#14841) takes each difference of the height averaged over
+    // the three pixels across it (`bevel_maps`' smooth_gradient).
+    if (op.p3.y > 0.5) {
+        let up = vec2(0, 1);
+        let rt = vec2(1, 0);
+        gx = (ra(p + rt - up) + ra(p + rt) + ra(p + rt + up) - ra(p - rt - up) - ra(p - rt) - ra(p - rt + up)) * (0.5 / 3.0) * depth;
+        gy = (ra(p + up - rt) + ra(p + up) + ra(p + up + rt) - ra(p - up - rt) - ra(p - up) - ra(p - up + rt)) * (0.5 / 3.0) * depth;
+    }
     let n = vec3(-gx, -gy, 1.0);
     let len = sqrt(n.x * n.x + n.y * n.y + 1.0);
     let shade = (n.x * op.p0.x + n.y * op.p0.y + n.z * op.p0.z) / len;
@@ -2083,7 +2167,8 @@ fn bevel_part(p: vec2<i32>, depth: f32, region: f32) -> f32 {
     if (op.p1.w > 0.5) { k = lut(0, shade) - se; }
     var v = 0.0;
     if (op.p1.z > 0.5) {
-        if (k <= 0.0) { v = clamp(-k / max(se, 1e-3), 0.0, 1.0) * region; }
+        // effects::bevel_maps: an inner bevel lit from the horizon (p3.z) casts no shadow.
+        if (k <= 0.0 && op.p3.z < 0.5) { v = clamp(-k / max(se, 1e-3), 0.0, 1.0) * region; }
     } else if (k > 0.0) {
         v = clamp(k / max(1.0 - se, 1e-3), 0.0, 1.0) * region;
     }

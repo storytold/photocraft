@@ -192,3 +192,35 @@ fn direct_selection_shift_handle_drag_keeps_todays_turn() {
     assert!(close(k.out_ctrl, p(700.0, 450.0)), "the retracted other handle stays put: {k:?}");
     assert!(k.smooth, "and the point stays smooth: {k:?}");
 }
+
+/// Space held during the Convert Point drag moves the anchor with its handles, and the result is what the preview showed:
+/// the anchor stays where Space took it, `out` is where the pointer ended and the in handle mirrors it through the moved
+/// anchor, in one history step. Without the move passed on, the anchor went back to the press point.
+#[test]
+fn space_during_the_drag_moves_the_anchor_with_its_handles() {
+    use craft::keymap::{Key, Mods};
+    use craft::ui::runtime::windows::{Released, WindowHost};
+
+    const NONE: Modifiers = Modifiers::NONE;
+    let mut app = app(Tool::ConvertPoint);
+    let (before, n) = (work(&app), steps(&app));
+    testing::press(&mut app, [300.0, 300.0], NONE);
+    testing::move_to(&mut app, [350.0, 330.0], NONE);
+    let window = WindowHost::of(&testing::ctx(&app));
+    window.inject_key(egui::ViewportId::ROOT, Key::Space, Mods::NONE, true);
+    testing::frame(&mut app);
+    testing::move_to(&mut app, [350.0, 370.0], NONE);
+    window.inject_release(egui::ViewportId::ROOT, None, Released::Key(Key::Space));
+    testing::frame(&mut app);
+    testing::move_to(&mut app, [360.0, 370.0], NONE);
+    testing::release(&mut app, [360.0, 370.0], NONE);
+    window.end_injection();
+    let made = knot(&app, 0, 1);
+    assert!(close(made.anchor, p(300.0, 340.0)), "the anchor moved with Space: {made:?}");
+    assert!(close(made.out_ctrl, p(360.0, 370.0)), "the out handle is where the pointer ended: {made:?}");
+    assert!(close(made.in_ctrl, p(240.0, 310.0)), "the in handle mirrors it through the moved anchor: {made:?}");
+    assert!(made.smooth, "the drag makes a smooth point: {made:?}");
+    assert_eq!(steps(&app), n + 1, "one history step");
+    assert!(app.session.undo());
+    assert_eq!(work(&app), before);
+}

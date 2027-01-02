@@ -5,16 +5,17 @@ use super::{Target, report, select, stroke, target};
 use crate::PhotocraftApp;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel};
+use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
+use craft::ui::menu::Menu;
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::Section;
 use craft::ui::text::NumberField;
 use egui::Ui;
-use photocraft_doc::Layer;
-use serde_json::json;
+use photocraft_doc::{Layer, LayerId};
+use serde_json::{Value, json};
 use std::ops::RangeInclusive;
 
 /// The range of W and H, in pixels.
@@ -23,15 +24,84 @@ const SIZE: RangeInclusive<f64> = 1.0..=300_000.0;
 const OFFSET: RangeInclusive<f64> = -300_000.0..=300_000.0;
 
 /// A glyph-labelled pixel field whose scrubbing label edits the value. Returns the landed value and its change.
-fn field(ui: &mut Ui, glyph: &'static str, name: &'static str, value: f64, range: &RangeInclusive<f64>, key: &str) -> Option<(f64, stroke::Change)> {
+fn field(
+    ui: &mut Ui,
+    glyph: &'static str,
+    name: &'static str,
+    tip: &'static str,
+    value: f64,
+    range: &RangeInclusive<f64>,
+    key: &str,
+) -> Option<(f64, stroke::Change)> {
     let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(glyph))).scrub(true);
     let events = Field::new(name)
         .side(side)
-        .show(ui, |ui, _| NumberField::new(name, Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels).show(ui).edit.events)
+        .show(ui, |ui, _| NumberField::new(name, Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels).tooltip(tip).show(ui).edit.events)
         .inner
         .unwrap_or_default();
     let (v, change) = stroke::land(key, &events)?;
     Some((v?, change))
+}
+
+/// Where the Inset Image menu keeps which entry was used last, for every frame: the linked one or the embedded one.
+fn last_linked_id() -> egui::Id {
+    egui::Id::unique("photocraft.frame.inset_image.linked")
+}
+
+/// The Inset Image section (#31355): a menu that places a file from disk into the frame. It shows the entry used last and
+/// returns the one picked, `true` for the linked one, which is greyed for the reason `no_link`: on the web a file has no
+/// place on a disk to link to.
+fn inset_image(ui: &mut Ui, open: bool, no_link: Option<String>) -> Option<bool> {
+    let label = |linked: bool| if linked { tl!("Place from Local Disk - Linked") } else { tl!("Place from Local Disk - Embedded") };
+    let last = ui.ctx().data(|data| data.get_temp(last_linked_id())).unwrap_or(false);
+    let linked = Entry::new(true, label(true));
+    let entries = [
+        Entry::new(false, label(false)),
+        match no_link {
+            Some(reason) => linked.disabled_reason(crate::i18n::t(&reason).to_owned()),
+            None => linked,
+        },
+    ];
+    Section::new(tl!("Inset Image"))
+        .show(ui, |ui, _| {
+            let button = Button::new(label(last)).popup(PopupKind::Menu).enabled(open).show(ui);
+            Menu::new(tl!("Inset Image")).opened_by(&button, Trigger::Press).pick(ui, &entries).picked
+        })
+        .inner
+        .flatten()
+}
+
+/// Why the menu places nothing now, as File › Place Embedded and Place Linked say it.
+fn held_back(app: &PhotocraftApp, linked: bool) -> Option<String> {
+    let command = if linked { "file.placeLinked" } else { "file.placeEmbedded" };
+    crate::menus::held_by_mode(app, command).or_else(|| crate::enable_rules::refusal(app, command, &json!({})))
+}
+
+/// Asks for a file and places it into `frame`, whose rectangle stays. The step is named as a place also when the frame had
+/// content.
+fn place_into(app: &mut PhotocraftApp, frame: LayerId, linked: bool) -> Result<Value, String> {
+    if let Some(why) = held_back(app, linked).or_else(|| app.refuse_place()) {
+        return Err(why);
+    }
+    if app.ui.transform.is_some() {
+        return Err("Commit or cancel the transform first".into());
+    }
+    let document = app.active_doc_id()?;
+    app.pick_file_bytes(move |app, name, bytes| {
+        if app.ui.transform.is_some() {
+            return Err("Commit or cancel the transform first".into());
+        }
+        app.refocus(document)?;
+        // One of them can have begun while the file was chosen.
+        if let Some(why) = held_back(app, linked) {
+            return Err(why);
+        }
+        let link = linked.then(|| name.clone());
+        let result = app.place_bytes_with(&name, bytes, link, &json!({"frame": frame.0, "placeStep": true}))?;
+        crate::jobs_ui::track_place(app, &name, &result);
+        app.ctx().data_mut(|data| data.insert_temp(last_linked_id(), linked));
+        Ok(result)
+    })
 }
 
 /// Frame-aware Properties: W/H/X/Y edit the container; the content can be selected, fitted or replaced.
@@ -57,7 +127,6 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
     let mut stroke_change = None;
     let mut pick_stroke = false;
     let mut picked_target = None;
-    let mut import = false;
     let mut fit: Vec<&'static str> = Vec::new();
 
     Section::fixed(tl!("Frame")).enabled(!locked).show(ui, |ui, _| {
@@ -65,16 +134,21 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             let mut values = [w, h, x, y];
             let mut edited = None;
             Row::new().fill_width().show(ui, |ui, _| {
-                for (i, glyph, name, range, key) in [(0, "W", tl!("Width"), &SIZE, "w"), (1, "H", tl!("Height"), &SIZE, "h")] {
-                    if let Some((v, ch)) = field(ui, glyph, name, values[i], range, &format!("frame:{}:{key}", id.0)) {
+                for (i, glyph, name, tip, range, key) in [
+                    (0, "W", tl!("Width"), tl!("Set the width of the frame"), &SIZE, "w"),
+                    (1, "H", tl!("Height"), tl!("Set the height of the frame"), &SIZE, "h"),
+                ] {
+                    if let Some((v, ch)) = field(ui, glyph, name, tip, values[i], range, &format!("frame:{}:{key}", id.0)) {
                         values[i] = v;
                         edited = Some(ch);
                     }
                 }
             });
             Row::new().fill_width().show(ui, |ui, _| {
-                for (i, glyph, key) in [(2, "X", "x"), (3, "Y", "y")] {
-                    if let Some((v, ch)) = field(ui, glyph, glyph, values[i], &OFFSET, &format!("frame:{}:{key}", id.0)) {
+                for (i, glyph, tip, key) in
+                    [(2, "X", tl!("Set the horizontal position of the frame"), "x"), (3, "Y", tl!("Set the vertical position of the frame"), "y")]
+                {
+                    if let Some((v, ch)) = field(ui, glyph, glyph, tip, values[i], &OFFSET, &format!("frame:{}:{key}", id.0)) {
                         values[i] = v;
                         edited = Some(ch);
                     }
@@ -91,7 +165,6 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             if let Some(t) = pick.landed() {
                 picked_target = Some(*t);
             }
-            import |= Button::new(if filled { tl!("Replace Image…") } else { tl!("Import Image…") }).show(ui).clicks > 0;
             if filled {
                 for (mode, label) in [("contentToFrame", tl!("Fit Content to Frame")), ("frameToContent", tl!("Fit Frame to Content"))] {
                     if Button::new(label).show(ui).clicks > 0 {
@@ -106,11 +179,14 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
         && w > 0.
         && h > 0.
     {
-        let r = app.run("layer.frame.set", json!({"layer":id.0,"transform":[a*nw/w,b*nw/w,c*nh/h,d*nh/h,nx,ny],"coalesce":ch.coalesce}));
+        let r = app.run("layer.frame.set", json!({"layer":id.0,"transform":[a*nw/w,b*nw/w,c*nh/h,d*nh/h,nx,ny],"coalesce":ch.coalesce,"historyName":photocraft_engine::frame_cmds::EDIT_FRAME}));
         report(app, r);
     }
     if let Some(ch) = stroke_change {
-        let r = app.run("layer.frame.set", json!({"layer":id.0,"stroke":stroke::param(&stroke_value),"coalesce":ch.coalesce}));
+        let r = app.run(
+            "layer.frame.set",
+            json!({"layer":id.0,"stroke":stroke::param(&stroke_value),"coalesce":ch.coalesce,"historyName":photocraft_engine::frame_cmds::SET_FRAME_STROKE}),
+        );
         report(app, r);
     }
     // The well opens the app's Color Picker, as every other colour well does (#2144).
@@ -121,10 +197,16 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
     if let Some(t) = picked_target {
         select(app, id, t);
     }
-    if import {
-        select(app, id, Target::Frame);
-        let ctx = ui.ctx().clone();
-        let r = crate::menus::invoke(app, &ctx, "file.placeEmbedded", json!({}));
+    // Lock All greys this menu, as measured. So does Lock Position, under which the engine places nothing into the frame, and
+    // a mode that holds the File menu's place commands.
+    let open = crate::menus::held_by_mode(app, "file.placeEmbedded").is_none()
+        && app.session.active().is_some_and(|st| {
+            let locks = st.doc.effective_locks(id);
+            !locks.all && !locks.position
+        });
+    let no_link = app.session.disabled_reason("file.placeLinked");
+    if let Some(linked) = inset_image(ui, open, no_link) {
+        let r = place_into(app, id, linked);
         report(app, r);
     }
     for mode in fit {

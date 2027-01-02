@@ -163,12 +163,25 @@ pub struct ImportDataSetsParams {
     /// Document index from `session_list` (default: the active document).
     #[serde(default)]
     pub index: Option<usize>,
-    /// Field delimiter (default `,`).
+    /// Field delimiter. Without it, a tab in the header line selects tab-separated and anything else a comma.
     #[serde(default)]
     pub delimiter: Option<String>,
+    /// Name each data set after its first column (default false).
+    #[serde(default, rename = "useFirstColumnForNames", deserialize_with = "bool_not_null")]
+    #[schemars(with = "bool")]
+    pub use_first_column_for_names: Option<bool>,
+    /// Replace the document's existing data sets with the file's (default true); false appends.
+    #[serde(default, deserialize_with = "bool_not_null")]
+    #[schemars(with = "bool")]
+    pub replace: Option<bool>,
     /// Text encoding: `auto` (default), `latin1`, `macRoman`, `utf8` or `utf16` (little-endian).
     #[serde(default, deserialize_with = "present_string")]
     pub encoding: Option<String>,
+}
+
+/// An optional boolean that may be left out but not set to `null`: a present value must be a boolean.
+fn bool_not_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
 }
 
 /// An optional string that, once given, is a string: an explicit `null` is refused, as `file.import.variableDataSets`
@@ -206,8 +219,8 @@ pub struct NewParams {
 pub struct SaveParams {
     /// Target beneath the configured automation write root: relative (forward slashes) or absolute.
     /// The extension selects the format. Omit to write back to the document's own file, which
-    /// works only for a PSD, PSB or .pcraft file kept in its own format; any other save needs
-    /// `path`, so a flattened or converted copy never replaces the opened file.
+    /// works only for a PSD, PSB or .pcraft file kept in its own format (with Content
+    /// Credentials on, only a .pcraft file); any other save needs `path`, so a flattened or converted copy never replaces the opened file.
     /// A document opened from a different read capability needs an explicit path first.
     #[serde(default)]
     pub path: Option<String>,
@@ -256,8 +269,10 @@ pub struct SaveParams {
     /// PSD/PSB: write the real merged image (Photoshop's Maximize Compatibility). false writes
     /// Photoshop's white placeholder instead: a smaller file and a faster save, but readers that
     /// show only the merged image see white. Bitmap, Indexed Color and Duotone documents still
-    /// write the real image. Unset: the real image (in bridge mode, the app's
-    /// Preferences › File Handling decides).
+    /// write the real image. Unset: the real image (in bridge mode, `doc_save` without `path`
+    /// keeps the merged image the document's PSD has or lacks, and the app's
+    /// Preferences › File Handling decides only for a save with a `path`, a PSB, or a PSD whose
+    /// state is unknown).
     #[serde(default, rename = "maximizeCompatibility")]
     pub maximize_compatibility: Option<bool>,
     #[serde(default)]
@@ -459,7 +474,7 @@ pub struct UiSetParams {
     /// presetBrowsers (an object keyed by preset panel, each patching view ("grid" or "list") and
     /// zoom of its browser), toolbarColumns (1 up to the toolbar's cells, its width in tool columns), recentView
     /// ("grid" or "list", the Home screen's recent files), pathSelectLayers ("active" or "all", the Path
-    /// Selection tool's Select: choice) and toolPresetPicker (true opens the tool preset picker under
+    /// Selection and Direct Selection tools' Select: choice) and toolPresetPicker (true opens the tool preset picker under
     /// the options bar's tool icon, false closes it; `ui.inspect` reports it). true is refused while
     /// the options bar is off, the Home screen is up, a drawn or changed crop is pending, text is being
     /// typed or a transform box is open: commit or cancel that edit first. The edit is checked as it
@@ -1009,6 +1024,12 @@ impl PhotocraftMcp {
         if let Some(v) = p.delimiter {
             opts.insert("delimiter".into(), json!(v));
         }
+        if let Some(v) = p.use_first_column_for_names {
+            opts.insert("useFirstColumnForNames".into(), json!(v));
+        }
+        if let Some(v) = p.replace {
+            opts.insert("replace".into(), json!(v));
+        }
         if let Some(v) = p.encoding {
             opts.insert("encoding".into(), json!(v));
         }
@@ -1049,16 +1070,17 @@ impl PhotocraftMcp {
         The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode. \
         `pcraftFullComposite` requests `composite/full.png`, which may be omitted; check the manifest's `full_composite` member. Returns warnings about anything the format cannot hold.")]
     async fn doc_save(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
-        self.save_impl(p).await
+        self.save_impl(p, true).await
     }
 
     #[tool(description = "Export the document to an explicit path. The extension selects the format unless overridden with `format` in headless mode. \
-        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode.")]
+        The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode. \
+        Unlike doc_save this is an export: it gives no Content Credentials warning.")]
     async fn doc_export(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         if p.path.is_none() {
             return Ok(invalid_parameters("doc_export needs `path`"));
         }
-        self.save_impl(p).await
+        self.save_impl(p, false).await
     }
 
     #[tool(description = "Document state as JSON: layer tree (top to bottom), history, selection, active layer.")]
@@ -1236,7 +1258,9 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "Bridge mode: activate a menu item by id.")]
+    #[tool(
+        description = "Bridge mode: activate a menu item by id. Layer > Delete > Layer and Delete Hidden Layers (layer.delete, layer.delete.hiddenLayers) may reply confirmationPending with a dialog id and delete nothing yet: answer it with control_call ui.dialog.confirm {dialog} (Yes) or ui.dialog.cancel {dialog} (No), then check the layers are gone before going on. A single group with layers in it asks a different question: read its text and choices from ui_inspect first, and confirm with choice groupAndContents (deletes the group and its layers, the default) or groupOnly (keeps the layers)."
+    )]
     async fn ui_menu_invoke(&self, Parameters(p): Parameters<MenuParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call("ui.menu.invoke", json!({"id": p.id})).await),
@@ -1392,7 +1416,9 @@ impl PhotocraftMcp {
         if read { to_result(b.call_read(method, params).await) } else { to_result(b.call(method, params).await) }
     }
 
-    async fn save_impl(&self, p: SaveParams) -> Result<CallToolResult, McpError> {
+    /// `document_save`: `doc_save`, a document save that says when Content Credentials could not be attached (#16838);
+    /// `doc_export` is an export and says nothing.
+    async fn save_impl(&self, p: SaveParams, document_save: bool) -> Result<CallToolResult, McpError> {
         let tga_bits = match p.tga_bits.map(|b| (b, photocraft_io::TgaBits::from_bits(u64::from(b)))) {
             None => None,
             Some((_, Some(bits))) => Some(bits),
@@ -1462,6 +1488,11 @@ impl PhotocraftMcp {
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
             }
+            // `app.save` is a document save unless told otherwise: `doc_export` says it is an export, so the app
+            // reports nothing about Content Credentials, as headless `doc_export` does (#16838).
+            if !document_save {
+                params["documentSave"] = json!(false);
+            }
             return to_result(b.call("app.save", params).await);
         }
         let Some(r) = self
@@ -1472,6 +1503,7 @@ impl PhotocraftMcp {
                     tga_bits,
                     pdf_spot_plates: p.pdf_spot_plates.unwrap_or(true),
                     pcraft_full_composite: p.pcraft_full_composite.unwrap_or(false),
+                    document_save,
                     ..Default::default()
                 };
                 opts.encode.dpx_bits = dpx_bits;

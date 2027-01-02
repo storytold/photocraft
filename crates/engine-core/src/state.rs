@@ -54,6 +54,10 @@ pub struct Clip {
     /// from one: Paste into another board of the same document keeps their place on the board
     /// ([`board_shift`](crate::edit_cmds::board_shift), #8788). None outside boards, across several, or for a copied board.
     pub board: Option<(LayerId, Rect)>,
+    /// The canvas the pixels were copied from: Paste in Place into a canvas of another size keeps
+    /// their relative position (#29679). None from another app, a mask, a channel or a document
+    /// with artboards.
+    pub canvas: Option<Rect>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -116,6 +120,10 @@ pub struct FadeSource {
     /// The Fade applied to this step: its history id and the document revision right after it.
     /// Fading again right after it replaces it (#13804).
     pub faded: Option<(u64, u64)>,
+    /// The step changed the whole layer whatever was selected (Lens Correction and Adaptive Wide
+    /// Angle on a pixel layer, with no set of colour channels targeted): Fade then blends without
+    /// the selection's weight, which the step never had.
+    pub ignored_selection: bool,
 }
 
 /// What the faded command changed, and so what Fade blends back.
@@ -170,6 +178,11 @@ pub struct FindSelection {
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
     pub fade: Option<FadeSource>,
+    /// Per document, whether its latest Lens Correction or Adaptive Wide Angle run was started with no set of colour
+    /// channels targeted, as it was when it started: a background job commits later, the Channels view may have changed
+    /// meanwhile, and another document can run the same commands in between. Each entry is read once, by Fade's
+    /// bookkeeping of that document ([`FadeSource::ignored_selection`]).
+    pub(crate) whole_layer_hints: Vec<(DocId, bool)>,
     /// Last Preserve Luminosity edit on a Photo Filter layer, for new layers in this session.
     pub photo_filter_preserve_luminosity: Option<bool>,
     /// Custom shape library (the vector tools read it).
@@ -252,9 +265,16 @@ impl DataPoints {
 /// One Measurement Log row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LogRow {
+    /// Unique in the session: a number in the first column can come again, an id does not.
     pub id: u64,
+    /// The row number the log shows (#30792). It stays with the row and starts at 1 again once the log is empty.
+    #[serde(default)]
+    pub number: u64,
     /// Data point values by key (see [`COLUMNS`](crate::analysis_cmds::COLUMNS)).
     pub values: Map<String, Value>,
+    /// Whether an RGB document was measured, whose histogram the text export writes to a file of its own (#30804).
+    #[serde(skip)]
+    pub rgb: bool,
 }
 
 /// Session-wide analysis state (`Session::analysis`).
@@ -262,6 +282,8 @@ pub struct LogRow {
 pub struct AnalysisState {
     pub log: Vec<LogRow>,
     pub(crate) next_row: u64,
+    /// The number of the last row recorded since the log was empty.
+    pub(crate) last_number: u64,
     /// Independent per-source counters for "Measurement N", "Ruler N", and "Count N" labels.
     pub(crate) next_measurement: u64,
     pub(crate) next_ruler: u64,
@@ -275,8 +297,8 @@ pub struct AnalysisState {
 /// Session state of the File-menu commands (not saved, not history).
 #[derive(Clone, Debug, Default)]
 pub struct FileMenuState {
-    /// View › Lock Slices.
-    pub slices_locked: bool,
+    /// Documents with View › Lock Slices on; [`Session::slices_locked`](crate::Session::slices_locked) reads the active one.
+    pub(crate) slices_locked: craft_tracked::Tracked<Vec<DocId>>,
     /// Documents with File › Generate › Image Assets on.
     pub image_assets: craft_tracked::Tracked<Vec<DocId>>,
     /// File › Print settings used last (Print One Copy repeats them).
@@ -418,6 +440,29 @@ impl PatternLibrary {
             None => self.items.push(pat),
         }
     }
+
+    /// [`upsert`](Self::upsert) each of `pats`, finding the ids through one index rather than a
+    /// scan of the library per pattern (a `.pat` of many patterns made the import quadratic).
+    pub fn upsert_all(&mut self, pats: impl IntoIterator<Item = Pattern>) {
+        let mut by_id = std::collections::HashMap::with_capacity(self.items.len());
+        for (i, pattern) in self.items.iter().enumerate() {
+            // Sequential upsert replaces the first matching ID, even in a legacy library with duplicates.
+            by_id.entry(pattern.id.clone()).or_insert(i);
+        }
+        for pat in pats {
+            self.stored.remove(&pat.id);
+            match by_id.get(&pat.id) {
+                Some(&i) => {
+                    self.items[i] = pat;
+                    self.pixels_rev += 1;
+                }
+                None => {
+                    by_id.insert(pat.id.clone(), self.items.len());
+                    self.items.push(pat);
+                }
+            }
+        }
+    }
 }
 
 fn hash01(x: u32, y: u32, seed: u32) -> f32 {
@@ -498,3 +543,50 @@ pub type Stamp = (u64, u128);
 /// Stamps of a document's linked files taken on a worker thread: (document id, [(stored path,
 /// the file it resolved to, layer ids, stamp)]).
 pub type LinkScan = Arc<Mutex<Option<(u64, Vec<(String, Option<std::path::PathBuf>, Vec<u64>, Option<Stamp>)>)>>>;
+
+#[cfg(test)]
+mod pattern_library_tests {
+    use super::*;
+
+    #[test]
+    fn batch_upsert_replaces_the_same_duplicate_as_sequential_upsert() {
+        let mut first = builtin().remove(0);
+        first.name = "First".into();
+        let mut duplicate = first.clone();
+        duplicate.name = "Duplicate".into();
+        let mut replacement = first.clone();
+        replacement.name = "Replacement".into();
+        let mut actual = PatternLibrary { items: vec![first, duplicate], pixels_rev: 0, stored: Default::default() };
+        let mut expected = actual.clone();
+        expected.upsert(replacement.clone());
+        actual.upsert_all([replacement]);
+        let names = |library: &PatternLibrary| library.items.iter().map(|pattern| pattern.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&actual), names(&expected));
+        assert_eq!(actual.pixels_rev, expected.pixels_rev);
+    }
+
+    #[test]
+    fn batch_upsert_of_a_repeated_id_ends_as_sequential_upserts_do() {
+        let mut stored = builtin().remove(0);
+        stored.name = "Stored preview".into();
+        let versions: Vec<Pattern> = ["Import 1", "Import 2"]
+            .into_iter()
+            .map(|name| {
+                let mut p = stored.clone();
+                p.name = name.into();
+                p
+            })
+            .collect();
+        let library = PatternLibrary { items: vec![stored.clone()], pixels_rev: 0, stored: [(stored.id.clone(), (512, 512))].into() };
+        let mut expected = library.clone();
+        for p in versions.clone() {
+            expected.upsert(p);
+        }
+        let mut actual = library.clone();
+        actual.upsert_all(versions);
+        assert_eq!(actual.items.iter().map(|p| &p.name).collect::<Vec<_>>(), ["Import 2"], "the last import of the id wins, in place");
+        assert!(actual.pixels_rev > library.pixels_rev + 1, "each replacement marks the pixels changed");
+        assert_eq!(actual.pixels_rev, expected.pixels_rev);
+        assert!(!actual.stored.contains_key(&stored.id), "the stored preview is gone: the imported pixels are the pattern");
+    }
+}

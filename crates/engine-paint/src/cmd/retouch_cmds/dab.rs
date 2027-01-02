@@ -2,15 +2,15 @@ use super::sampling::{AllLayers, sample_all_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, IntoParallelRefMutIterator, LayerId, ParallelIterator,
     ParallelSliceMut, PixelFormat, PointBounds, Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index,
-    apply_dab_stroke, bad, damage_json, dodge_burn, flag, from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed,
-    reject_huge_stroke, run_stroke, sponge, string, to_rgba,
+    apply_dab_stroke_at_press, bad, damage_json, dodge_burn, flag, from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed,
+    reject_huge_stroke, run_stroke, sponge, string, targets_pixels, to_rgba,
 };
 // `smudge_mode_tests` builds a stroke through the entry point that takes no times.
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain,
-    sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, dodge_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_dodge,
+    single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -233,8 +233,10 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 /// The dabs the airbrush's clock lays while the pointer is held still ([`photocraft_paint::Dab::timed`],
 /// #12665) build up in the same way. Any other dab on the centre of the one before (the second dab
 /// an airbrush press starts with, the stamps of Scattering's Count with Scatter 0) only adds the
-/// coverage the stroke doesn't have there yet, so where the tip covers a pixel fully a click tones
-/// the same with Airbrush on or off.
+/// coverage the dabs of its own centre don't have there yet (not the coverage other centres of the
+/// stroke gave the pixel), at the share the pixel's dab before it used (the first dab's, for a
+/// click), so where the tip covers a pixel fully a click tones the same with
+/// Airbrush on or off, and a channel the first dab leaves alone stays alone on the rest of the tip.
 ///
 /// `later`, when given, is the curve that sets the share of the dabs after a pixel's first, where it
 /// is more than `toned` gives: `toned` may leave a channel (almost) alone that the limit moves, and
@@ -263,33 +265,40 @@ fn build_up_stroke(
         cov: f32,
         now: [f32; 3],
         limit: [f32; 3],
+        /// The share of the dabs after the pixel's first.
         step: [f32; 3],
+        /// The share the pixel's latest dab used, which a repeat dab on the same centre carries on.
+        last: [f32; 3],
+        /// The coverage of the same-centre group of dabs the pixel's latest dab was in, and the id
+        /// of that group.
+        group: f32,
+        gid: u32,
+        /// Whether a later group than the pixel's first has reached it.
+        again: bool,
         /// The colour the stroke began with, and what `held_bound` made of it.
         start: [f32; 3],
         bound: [f32; 3],
     }
     /// A row of cells (its y in cells, first working row, cells by x) and the working rows it covers.
     type Band<'a> = (i32, i32, Vec<(i32, Vec<Px>)>, &'a mut [f32]);
-    const UNTOUCHED: Px = Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3], start: [0.0; 3], bound: [0.0; 3] };
+    const UNTOUCHED: Px =
+        Px { cov: -1.0, now: [0.0; 3], limit: [0.0; 3], step: [0.0; 3], last: [0.0; 3], group: 0.0, gid: 0, again: false, start: [0.0; 3], bound: [0.0; 3] };
     let mut cells: std::collections::HashMap<(i32, i32), Vec<Px>> = std::collections::HashMap::new();
     // Closer to the limit than this is at the limit, so later dabs have nothing to do there: less
     // than a 16-bit level, and nothing in a float document, which stores finer steps.
     let done = if fmt.sample == SampleType::F32 { 0.0 } else { 1e-5 };
     let n = fmt.channels();
-    // The previous call's centre, dab index, rect and whether it was a repeat.
-    let mut last: Option<(photocraft_geom::Point, usize, Rect, bool)> = None;
+    let mut last_center: Option<photocraft_geom::Point> = None;
+    let mut groups = 0u32;
     Box::new(move |work, fp| {
-        // A call on the same dab (index and centre) as the one before that covers none of its pixels
-        // is another piece of that dab laid apart (the large-dab rows tests do): it is a repeat of
-        // the centre just as that piece was. A whole dab on the same centre always overlaps the one
-        // before it.
-        let piece = last.is_some_and(|(c, i, r, _)| c == fp.dab.center && i == fp.index && r.intersect(&fp.rect).is_empty());
-        let repeat = match last {
-            Some((_, _, _, repeat)) if piece => repeat,
-            Some((c, ..)) => c == fp.dab.center && !fp.dab.timed,
-            None => false,
-        };
-        last = Some((fp.dab.center, fp.index, fp.rect, repeat));
+        let repeat = last_center.replace(fp.dab.center) == Some(fp.dab.center) && !fp.dab.timed;
+        // A dab that is not a repeat starts a new group of same-centre dabs; a repeat joins the
+        // group of the dab before it (also a piece of a dab laid apart, which covers other pixels).
+        // Id 0 is no group, which a fresh pixel carries.
+        if !repeat {
+            groups = groups.checked_add(1).unwrap_or(1);
+        }
+        let gid = groups.max(1);
         let r = fp.rect.intersect(&work.rect);
         if r.is_empty() {
             return;
@@ -337,7 +346,21 @@ fn build_up_stroke(
                         }
                         let cov = p.cov;
                         p.cov += add * (1.0 - cov);
+                        // The coverage of the same-centre group the dab belongs to, before and after it:
+                        // a dab that starts a group on this pixel (a pixel the group has not touched yet,
+                        // also when the stroke's earlier centres have) has none before it.
+                        let before = if p.gid == gid { p.group } else { 0.0 };
+                        p.again |= cov > 0.0 && p.gid != gid;
+                        p.group = before + add * (1.0 - before);
+                        p.gid = gid;
                         let from = p.now;
+                        // A repeat dab goes on with the share the pixel's dab before it used (the first
+                        // dab's, where that was its first), so the two together are one dab of their
+                        // combined coverage.
+                        if before == 0.0 {
+                            p.last = step;
+                        }
+                        let used = p.last;
                         let held = (past_limit && fp.dab.timed && !first).then(|| toned(from));
                         for c in 0..3 {
                             if let Some(t) = held {
@@ -354,13 +377,17 @@ fn build_up_stroke(
                                 }
                                 continue;
                             }
-                            // Also keeps an infinite channel of a float document as it is.
-                            if from[c] == p.limit[c] {
+                            // Also keeps a non-finite channel of a float document as it is, whatever the
+                            // limit is (a colour scaled past f32::MAX gives an infinite limit or NaN).
+                            if from[c] == p.limit[c] || !from[c].is_finite() || !p.limit[c].is_finite() {
                                 continue;
                             }
-                            let share = if repeat { step[c] * (p.cov - cov) / (1.0 - step[c] * cov).max(1e-6) } else { step[c] * add };
+                            let share = if before > 0.0 { used[c] * (p.group - before) / (1.0 - used[c] * before).max(1e-6) } else { step[c] * add };
                             p.now[c] = from[c] + (p.limit[c] - from[c]) * share;
-                            if share >= 1.0 || (p.limit[c] - p.now[c]).abs() < done {
+                            // The pixel's first same-centre group (a click, also with Airbrush on) keeps
+                            // the curve's result, and a dab that adds nothing changes nothing: snapping
+                            // to a limit within a 16-bit level could round to another level.
+                            if share >= 1.0 || (p.again && share > 0.0 && (p.limit[c] - p.now[c]).abs() < done) {
                                 p.now[c] = p.limit[c];
                             }
                         }
@@ -429,24 +456,106 @@ fn linear_midtones(v: f32, e: f32, burn: bool) -> f32 {
     if burn { v - d } else { v + d }
 }
 
-/// The Grayscale and layer-mask reference was measured at Exposure 50 % only (#12675, #12689);
-/// other exposures keep the luma curve.
+/// The Dodge curve for one linear value of a 32-bit RGB document at exposure `e` (0..1), each channel
+/// on its own: the reference greys Protect Tones out there. Our own fits to its results at 50 % and
+/// 100 % Exposure (#33513), each within 2 levels of the measured greys read as 8-bit RGB:
+///
+/// - Shadows: `v + 0.95·e·v^1.15·(1 − v)^3.5`;
+/// - Midtones: [`linear_midtones`];
+/// - Highlights: `v·(1 + e/2·(1 − exp(−13·v^3.3)))`, which stops at white.
+///
+/// Other exposures scale these fits linearly and were not measured. Black and white stay put, values
+/// outside 0..1 (light above white) are kept as they are, and tones stay in order at every exposure.
+#[inline]
+fn linear_dodge(v: f32, e: f32, range: ToneRange) -> f32 {
+    if !(v > 0.0 && v < 1.0) {
+        return v;
+    }
+    let e = e.clamp(0.0, 1.0);
+    match range {
+        ToneRange::Shadows => v + 0.95 * e * v.powf(1.15) * (1.0 - v).powf(3.5),
+        ToneRange::Midtones => linear_midtones(v, e, false),
+        ToneRange::Highlights => (v * (1.0 + 0.5 * e * (1.0 - (-13.0 * v.powf(3.3)).exp()))).min(1.0),
+    }
+}
+
+/// The single-channel reference was measured at Exposure 50 % only (#12675, #12689, #33247). At other
+/// exposures Burn keeps the luma curve in 8-bit Grayscale and on layer masks, and Dodge takes
+/// [`single_channel_dodge`] (#33510); see [`single_channel_tone`] for the other targets.
 const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 
-/// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
+/// The 32-bit Burn reference was measured at Exposure 50 % only (#12674); other exposures keep the
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
+
+/// What a Dodge or Burn stroke tones, as far as the reference's measured curves tell targets apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ToneTarget {
+    Pixels,
+    LayerMask,
+    /// An alpha channel or the Quick Mask.
+    AlphaOrQuickMask,
+    /// One colour channel of an RGB document.
+    OneColorChannel,
+    /// A target that wasn't measured (a filter mask, a spot channel or an ink): it keeps the RGB curve.
+    Other,
+}
+
+impl ToneTarget {
+    fn of(s: &Session, p: &Value) -> Result<Self> {
+        use crate::channel_cmds::{Target, is_spot_target, target_of};
+        let doc = s.active().map(|st| &st.doc);
+        Ok(match target_of(p) {
+            Target::Pixels => {
+                let one = crate::color_channels::target(s, p)?.is_some_and(|c| c.len() == 1);
+                if one && doc.is_some_and(|d| d.mode == ColorMode::Rgb) { Self::OneColorChannel } else { Self::Pixels }
+            }
+            Target::Mask => Self::LayerMask,
+            Target::Alpha(_) if doc.is_some_and(|d| is_spot_target(d, p)) => Self::Other,
+            Target::Alpha(_) | Target::QuickMask => Self::AlphaOrQuickMask,
+            Target::FilterMask => Self::Other,
+        })
+    }
+
+    /// 8-bit Grayscale pixels and layer masks (#12675, #12689).
+    fn grayscale_or_mask(self, fmt: PixelFormat) -> bool {
+        matches!((self, fmt.mode, fmt.sample), (Self::Pixels | Self::LayerMask, ColorMode::Grayscale, SampleType::U8))
+    }
+
+    /// The other targets that take the single-channel curve (#33247, #33508).
+    fn other_single_channel(self, fmt: PixelFormat) -> bool {
+        matches!(
+            (self, fmt.mode, fmt.sample),
+            (Self::Pixels, ColorMode::Grayscale, SampleType::U16)
+                | (Self::AlphaOrQuickMask, ColorMode::Grayscale, SampleType::U8)
+                | (Self::OneColorChannel, ColorMode::Rgb, SampleType::U8)
+        )
+    }
+}
+
+/// [`single_channel_midtones`] at any exposure `e`: measured at 50 %, and growing linearly with
+/// Exposure as the reference's RGB Dodge and Burn with Protect Tones off do (#12679, #12659). The reference has no
+/// Protect Tones on these targets: they give its results with it off.
+fn single_channel_tone(c: [f32; 3], e: f32, burn: bool) -> [f32; 3] {
+    c.map(|v| v + (single_channel_midtones(v, burn) - v) * (e / MEASURED_SINGLE_CHANNEL_EXPOSURE))
+}
 
 /// A tone curve of [`build_up_stroke`]: the limit of a stroke, or what sets the share of its later dabs.
 type BoxedTone = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send + Sync>;
 
 /// What one Dodge or Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of a stroke's
 /// build-up, dragged (#12681, #12664) or, for Burn, held with Airbrush on (#12665). At 100 % the
-/// measured-exposure curves of [`DabTool::effect`] don't apply (but for a ⌥-swapped Shadows Dodge, which
-/// brings its own limit), so this is the curve that effect itself uses there.
-fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool) -> BoxedTone {
-    if fmt.sample == SampleType::F32 {
+/// measured-exposure curves of [`DabTool::effect`] don't apply (but for a ⌥-swapped Shadows Dodge and
+/// Dodge in 32-bit RGB, which bring their own limit, and the targets that take [`single_channel_tone`]),
+/// so this is the curve that effect itself uses there (an 8-bit RGB Dodge with Protect Tones off takes
+/// [`dodge_curve`], #12679).
+fn full_exposure(fmt: PixelFormat, range: ToneRange, burn: bool, protect: bool, target: ToneTarget) -> BoxedTone {
+    if protect && range == ToneRange::Midtones && target.other_single_channel(fmt) {
+        Box::new(move |c| single_channel_tone(c, 1.0, burn))
+    } else if fmt.sample == SampleType::F32 {
         Box::new(move |c| dodge_burn_float(c, 1.0, range, burn, protect))
+    } else if !burn && !protect && fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 {
+        Box::new(move |c| c.map(|v| dodge_curve(v, 1.0, range)))
     } else {
         Box::new(move |c| dodge_burn_in(fmt.mode, c, 1.0, range, burn, protect))
     }
@@ -470,8 +579,9 @@ fn dodge_burn_in(mode: ColorMode, c: [f32; 3], e: f32, range: ToneRange, burn: b
     if protect && mode != ColorMode::Rgb { dodge_burn_by_luma(c, e, range, burn) } else { dodge_burn(c, e, range, burn, protect) }
 }
 
-/// Dodge or Burn of a 32-bit colour with the gamma curve, moving luma for Protect Tones: the
-/// reference's Protect Tones curves for Dodge (#12680) and Burn (#12663) weren't measured in 32 bits. Light above
+/// Burn of a 32-bit colour, or Dodge outside RGB (there it is [`linear_dodge`]), with the gamma curve,
+/// moving luma for Protect Tones: the reference's Protect Tones curves (#12680, #12663) weren't
+/// measured there. Light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
 /// compression, which would pull it back to 1.0 (#12687, #12674). Such a colour whose luma isn't
 /// positive (a negative channel outweighs it) can't be scaled by luma, so it takes the per-channel
@@ -529,13 +639,13 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 /// turned into its per-dab effect, for the commit and the live preview alike.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DabTool {
-    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool, alt_swap: bool },
+    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, target: ToneTarget, alt_swap: bool },
     // Dodge with Protect Tones on where its curves (#12680) weren't measured: anything but the
     // layer's colour in an RGB document with every colour channel targeted. It keeps moving luma.
-    DodgeByLuma { range: ToneRange, exposure: f32, single: bool, alt_swap: bool },
+    DodgeByLuma { range: ToneRange, exposure: f32, target: ToneTarget, alt_swap: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
     Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode, cmyk: DocCmyk },
-    Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
+    Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode, decay: Option<Rect>, hard_finger_start: bool },
 }
 
 /// The document's own CMYK profile (`None`: none, or the built-in coated CMYK), for a Sharpen
@@ -570,20 +680,20 @@ pub(crate) type DabEffect = Box<dyn FnMut(&mut Region, &Footprint) + Send>;
 #[derive(Clone, Copy)]
 enum DabNeighborhood {
     Halo(i32),
-    Smudge(i32),
+    Smudge { radius: i32, decay: Option<Rect> },
 }
 
 impl DabNeighborhood {
     fn halo(self) -> i32 {
         match self {
-            Self::Halo(radius) | Self::Smudge(radius) => radius,
+            Self::Halo(radius) | Self::Smudge { radius, .. } => radius,
         }
     }
 
     fn read_rect(self, rect: Rect, dab: &photocraft_paint::Dab) -> Rect {
         match self {
             Self::Halo(radius) => rect.inflate(radius),
-            Self::Smudge(radius) => {
+            Self::Smudge { radius, .. } => {
                 let (x, y) = (dab.center.x.floor() as i32, dab.center.y.floor() as i32);
                 rect.union(&Rect::new(
                     x.saturating_sub(radius),
@@ -594,6 +704,51 @@ impl DabNeighborhood {
             }
         }
     }
+
+    fn for_format(self, format: PixelFormat) -> Self {
+        match self {
+            Self::Smudge { radius, decay } => {
+                Self::Smudge { radius, decay: decay.filter(|_| format.mode == ColorMode::Rgb && format.sample == SampleType::U8) }
+            }
+            other => other,
+        }
+    }
+}
+
+/// Keep unmeasured targets and brush dynamics on the original Smudge path.
+fn smudge_decay_bounds(s: &Session, p: &Value, stroke: &Stroke, strength: f32, mode: BlendMode) -> Option<Rect> {
+    if !(0.0..1.0).contains(&strength)
+        || mode != BlendMode::Normal
+        || !targets_pixels(p)
+        || sample_all_layers(p)
+        || crate::color_channels::target(s, p).ok()?.is_some()
+    {
+        return None;
+    }
+    let b = &stroke.brush;
+    if b.pressure_size
+        || b.pressure_opacity
+        || b.shape_dynamics.enabled
+        || b.color_dynamics.enabled
+        || b.transfer.enabled
+        || b.pose.enabled
+        || b.scattering.enabled
+        || b.texture.enabled
+        || b.dual_brush.enabled
+        || b.noise
+        || b.wet_edges
+        || b.build_up
+        || b.roundness != 1.0
+        || b.angle != 0.0
+        || b.square
+        || b.aliased
+        || b.flow != 1.0
+        || b.opacity != 1.0
+        || !matches!(&*b.tip, photocraft_paint::TipShape::Round)
+    {
+        return None;
+    }
+    s.active().map(|st| st.doc.bounds())
 }
 
 impl DabTool {
@@ -605,10 +760,7 @@ impl DabTool {
                 let range = tone_range(p, cmd)?;
                 let exposure = num(p, "exposure", 50.0).clamp(1.0, 100.0) / 100.0;
                 let protect = flag(p, "protectTones", true);
-                // The layer's pixels or its layer mask: there a Grayscale surface takes the
-                // reference's single-channel curve. An alpha channel, the Quick Mask and a
-                // filter mask weren't measured.
-                let single = matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask);
+                let target = ToneTarget::of(s, p)?;
                 // The layer's colour in an RGB document, every colour channel targeted: the
                 // only target Dodge's Protect Tones curves were measured on (#12680).
                 let rgb_colour = matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels)
@@ -617,9 +769,9 @@ impl DabTool {
                 // A stroke the other tool swapped to with ⌥ held (#12676).
                 let alt_swap = flag(p, "altSwap", false);
                 let tool = if !burn && protect && !rgb_colour {
-                    Self::DodgeByLuma { range, exposure, single, alt_swap }
+                    Self::DodgeByLuma { range, exposure, target, alt_swap }
                 } else {
-                    Self::Tone { burn, range, exposure, protect, single, alt_swap }
+                    Self::Tone { burn, range, exposure, protect, target, alt_swap }
                 };
                 (tool, if burn { "Burn Tool" } else { "Dodge Tool" })
             }
@@ -655,7 +807,9 @@ impl DabTool {
             "paint.smudge" => {
                 let finger = flag(p, "fingerPainting", false).then_some(s.tools.foreground);
                 let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
-                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: painting_mode(p, cmd)? }, "Smudge Tool")
+                let mode = painting_mode(p, cmd)?;
+                let decay = smudge_decay_bounds(s, p, stroke, strength, mode);
+                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode, decay, hard_finger_start: stroke.brush.hardness == 1.0 }, "Smudge Tool")
             }
             o => return Err(bad(o, "not a sequential-dab tool")),
         })
@@ -669,7 +823,7 @@ impl DabTool {
             // Blur's 3x3 step (#12640) and Sharpen's without Protect Detail (#12939) read one pixel
             // around the dab.
             Self::Focus { .. } => DabNeighborhood::Halo(1),
-            Self::Smudge { max_size, .. } => DabNeighborhood::Smudge(Smudge::sampling_radius(*max_size)),
+            Self::Smudge { max_size, decay, .. } => DabNeighborhood::Smudge { radius: Smudge::sampling_radius(*max_size), decay: *decay },
             _ => DabNeighborhood::Halo(0),
         }
     }
@@ -683,71 +837,93 @@ impl DabTool {
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         match self.clone() {
+            // Dodge in 8-bit Grayscale and on a layer mask has its own curve at every range and
+            // exposure (#12675, #12689, #33510).
+            Self::DodgeByLuma { range, exposure, target, .. } if target.grayscale_or_mask(fmt) => {
+                let limit: BoxedTone = Box::new(move |c| c.map(|v| single_channel_dodge(v, 1.0, range)));
+                build_up_stroke(fmt, limit, None, 0.0, airbrush, None, move |c| c.map(|v| single_channel_dodge(v, exposure, range)))
+            }
             // Dodge's Protect Tones curves weren't measured in other colour modes, on masks and
-            // channels or on single colour channels (#12680): those keep moving luma. The 8-bit
-            // Grayscale default and the 32-bit curves below are what they used before (#12675,
-            // #12689, #12687), so those two cases go the same way as a `Tone`.
-            Self::DodgeByLuma { range, exposure, single, alt_swap } => {
-                let grey_default = range == ToneRange::Midtones
-                    && single
-                    && fmt.mode == ColorMode::Grayscale
-                    && fmt.sample == SampleType::U8
-                    && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4;
-                if grey_default || fmt.sample == SampleType::F32 {
-                    Self::Tone { burn: false, range, exposure, protect: true, single, alt_swap }.effect(fmt, spacing, airbrush)
+            // channels or on single colour channels (#12680): those keep moving luma. The 32-bit
+            // curves below are what they used before (#12687) and the other single-channel
+            // targets' (#33508), so those cases go the same way as a `Tone`.
+            Self::DodgeByLuma { range, exposure, target, alt_swap } => {
+                let single_channel = range == ToneRange::Midtones && target.other_single_channel(fmt);
+                if single_channel || fmt.sample == SampleType::F32 {
+                    Self::Tone { burn: false, range, exposure, protect: true, target, alt_swap }.effect(fmt, spacing, airbrush)
                 } else {
                     let limit: BoxedTone = Box::new(move |c| dodge_burn_by_luma(c, 1.0, range, false));
                     build_up_stroke(fmt, limit, None, exposure, airbrush, None, move |c| dodge_burn_by_luma(c, exposure, range, false))
                 }
             }
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
-            // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
-            // single-channel targets weren't measured there and keep the luma curve.
-            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
-                if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
+            // (#12675, #12689). Other ranges, exposures and Protect Tones off weren't measured and
+            // keep the RGB curve.
+            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, target, .. }
+                if target.grayscale_or_mask(fmt) && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
-                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), None, 0.0, airbrush && !burn, None, move |c| {
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true, target), None, 0.0, airbrush && !burn, None, move |c| {
                     c.map(|v| single_channel_midtones(v, burn))
                 })
             }
-            // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
-            // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
-            // exposures weren't measured there and keep the gamma curve, without clipping light
-            // above white.
+            // The other single-channel targets take that curve too (#33247, #33508). Other ranges and
+            // Protect Tones off weren't measured there and keep the RGB curve.
+            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, target, .. } if target.other_single_channel(fmt) => {
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true, target), None, 0.0, airbrush && !burn, None, move |c| {
+                    single_channel_tone(c, exposure, burn)
+                })
+            }
+            // A 32-bit RGB document holds linear values, which the reference's Dodge tones with its own
+            // curves, whatever Protect Tones says (#12687, #33513). A stroke on some of the colour
+            // channels or swapped to with ⌥ wasn't measured and takes them too; 32-bit Grayscale
+            // wasn't either and keeps the gamma curve. A stroke's limit is the same curve at 100 %.
+            Self::Tone { burn: false, range, exposure, .. } if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb => {
+                let limit: BoxedTone = Box::new(move |c| c.map(|v| linear_dodge(v, 1.0, range)));
+                build_up_stroke(fmt, limit, None, 0.0, airbrush, None, move |c| c.map(|v| linear_dodge(v, exposure, range)))
+            }
+            // The reference's default Burn has a linear curve of its own there too. Grayscale, the
+            // other ranges, Protect Tones off and the other exposures weren't measured and keep the
+            // gamma curve, without clipping light above white.
             //
             // That curve leaves each channel at 0, at 1 and above white as it is, while the
             // stroke's limit, the 100 % Protect Tones curve, scales them by luma: the dabs after the
             // first take their share from that curve at the stroke's exposure where it is more, so a
-            // drag, or a held Burn, reaches the limit there too (#12681, #12664, #12665).
-            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
+            // drag, or a held Burn, reaches the limit there too (#12664, #12665).
+            Self::Tone { burn: true, range: ToneRange::Midtones, exposure, protect: true, target, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
-                let least = if burn { 0.0 } else { exposure };
-                let later: BoxedTone = Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, burn, true));
-                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, burn, true), Some(later), least, airbrush && !burn, None, move |c| {
-                    c.map(|v| linear_midtones(v, exposure, burn))
+                let later: BoxedTone = Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, true, true));
+                build_up_stroke(fmt, full_exposure(fmt, ToneRange::Midtones, true, true, target), Some(later), 0.0, false, None, move |c| {
+                    c.map(|v| linear_midtones(v, exposure, true))
                 })
             }
             // A ⌥-swapped stroke with Protect Tones off tones much more strongly in the reference
-            // (#12676). Measured in 8-bit RGB only, at the ranges and exposures
-            // `alt_swap_tone_curve` knows; the rest keep the tool's own curve.
-            Self::Tone { burn, range, exposure, protect: false, alt_swap: true, .. }
+            // (#12676). Measured in 8-bit RGB only: there Dodge takes `alt_swap_tone_curve` at every
+            // exposure and Burn where it was measured; the rest keep the tool's own curve.
+            Self::Tone { burn, range, exposure, protect: false, alt_swap: true, target }
                 if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 && alt_swap_tone_curve(0.5, exposure, range, burn).is_some() =>
             {
-                // Shadows Dodge was measured at 100 % as well, and that is its stroke's limit.
+                // Where the curve is used at every exposure, the same curve at 100 % is the stroke's limit.
                 let limit: BoxedTone = if alt_swap_tone_curve(0.5, 1.0, range, burn).is_some() {
                     Box::new(move |c| c.map(|v| alt_swap_tone_curve(v, 1.0, range, burn).unwrap_or(v)))
                 } else {
-                    full_exposure(fmt, range, burn, false)
+                    full_exposure(fmt, range, burn, false, target)
                 };
                 build_up_stroke(fmt, limit, None, 0.0, airbrush && !burn, None, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
             }
-            Self::Tone { burn, range, exposure, protect, .. } => {
+            // A Dodge with Protect Tones off tones each channel by the reference's measured curve
+            // (#12679), measured in 8-bit RGB only; the other formats keep the tool's own curve.
+            Self::Tone { burn: false, range, exposure, protect: false, target, .. } if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 => {
+                build_up_stroke(fmt, full_exposure(fmt, range, false, false, target), None, 0.0, airbrush, None, move |c| {
+                    c.map(|v| dodge_curve(v, exposure, range))
+                })
+            }
+            Self::Tone { burn, range, exposure, protect, target, .. } => {
                 // The measured rule of Dodge with Protect Tones on: a dab goes Exposure's share of the way.
                 let least = if protect && !burn { exposure } else { 0.0 };
                 // A held Highlights Dodge on RGB colour stays within `held_highlights_dodge`'s bound.
                 let held_dodge = airbrush && !burn && protect && range == ToneRange::Highlights && fmt.sample != SampleType::F32;
-                let limit = full_exposure(fmt, range, burn, protect);
+                let limit = full_exposure(fmt, range, burn, protect, target);
                 let held_bound = held_dodge.then(held_highlights_dodge);
                 if fmt.sample == SampleType::F32 {
                     build_up_stroke(fmt, limit, None, least, airbrush && !burn, held_bound, move |c| dodge_burn_float(c, exposure, range, burn, protect))
@@ -840,13 +1016,16 @@ impl DabTool {
                     });
                 })
             }
-            Self::Smudge { strength, finger, max_size, mode } => {
+            Self::Smudge { strength, finger, max_size, mode, decay, hard_finger_start } => {
                 let finger_px = finger.map(|fg| photocraft_raster::from_rgba(&fmt, fg));
                 // The Mode was measured in 8-bit RGB (#12959); other colour modes and depths smudge as Normal.
                 let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8;
                 let mode = if measured { mode } else { BlendMode::Normal };
                 // Premultiplied mixing: transparent pixels carry no colour, so no dark fringes.
-                let mut sm = Smudge::new(strength, finger_px, max_size).with_alpha(alpha_index(&fmt)).with_mode(mode);
+                let mut sm = Smudge::new(strength, finger_px, max_size)
+                    .with_alpha(alpha_index(&fmt))
+                    .with_mode(mode)
+                    .with_stroke_decay(decay.filter(|_| measured), hard_finger_start);
                 Box::new(move |work, fp| sm.dab(work, fp))
             }
         }
@@ -1095,7 +1274,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
     reject_huge_stroke(cmd, &stroke)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
-    super::reject_huge_extent(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
+    super::reject_huge_extent_at_press(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
     // take its pixels instead of running every dab again (the hitch on release).
@@ -1109,7 +1288,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         let fmt = surf.format();
         let mut effect = on_target_tone(&tool, pre, p, tool.effect(fmt, stroke.brush.spacing, airbrush));
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
-        apply_dab_stroke(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
+        apply_dab_stroke_at_press(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
             Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
             None => effect(work, fp),
         })
@@ -1215,6 +1394,8 @@ pub struct LiveDab {
     done: usize,
     effect: DabEffect,
     neighborhood: DabNeighborhood,
+    /// Only admitted Smudge transport may write the preceding footprint's trailing pixels.
+    previous_smudge: Option<(photocraft_geom::Point, Rect)>,
     pre_surf: Surface,
     colors: Option<crate::color_channels::ColorChannels>,
     work: WorkTiles,
@@ -1258,6 +1439,11 @@ pub struct LiveDab {
 /// Whether the commit of `cmd` reads the pen's tilt from its points, so its preview must too.
 fn commit_reads_tilt(cmd: &str) -> bool {
     matches!(cmd, "paint.colorReplacement" | "paint.backgroundEraser")
+}
+
+/// Whether the commit of `cmd` lays the stroke's first dab at the press, as the dab tools do.
+fn commit_lays_first_dab_at_press(cmd: &str) -> bool {
+    matches!(cmd, "paint.dodge" | "paint.burn" | "paint.sponge" | "paint.blur" | "paint.sharpen" | "paint.smudge")
 }
 
 /// Whether the commit of `cmd` refuses a stroke by its rendered extent (`reject_huge_extent`).
@@ -1359,10 +1545,14 @@ impl LiveDab {
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
         let effect = effect(&pre_surf);
+        let neighborhood = neighborhood.for_format(pre_surf.format());
         // Generate the same dabs as `apply_dab_stroke` (zoom 1), without a StrokeRenderer:
         // its accumulated coverage isn't used here, and each effect rasterizes its own footprint.
         let ctx = photocraft_paint::BrushContext::new(&stroke.brush);
         let generator = photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0);
+        // The retouching tools' commit lays the first dab at the press (`apply_dab_stroke_at_press`): their live
+        // stroke has no finishing preview to show a first dab held for the stroke's direction.
+        let generator = if commit_lays_first_dab_at_press(cmd) { generator.at_press() } else { generator };
         // The commit's spacing rule: half a tip apart with Limits Contiguous only (#18099).
         let limits = p.get("limits").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(photocraft_paint::replace::Limits::Contiguous);
         let half_tip = cmd == "paint.backgroundEraser" && photocraft_paint::retouch::background_eraser_half_tip(limits);
@@ -1387,6 +1577,7 @@ impl LiveDab {
             done: 0,
             effect,
             neighborhood,
+            previous_smudge: None,
             work: WorkTiles::new(pre_surf.channels()),
             pre_surf,
             colors,
@@ -1461,11 +1652,18 @@ impl LiveDab {
             if r.is_empty() {
                 continue;
             }
-            let mut region = self.work.read(&self.pre_surf, self.neighborhood.read_rect(r, d));
+            let written = match self.neighborhood {
+                DabNeighborhood::Smudge { radius, decay: Some(bounds) } => {
+                    let previous = self.previous_smudge.replace((d.center, r));
+                    Smudge::transport_rect(previous, d.center, r, radius, bounds).unwrap_or(r)
+                }
+                _ => r,
+            };
+            let mut region = self.work.read(&self.pre_surf, self.neighborhood.read_rect(written, d));
             let fp = if self.footprint_mods { ctx.footprint_with_mods(d, self.done.saturating_add(k)) } else { ctx.footprint(d, self.done.saturating_add(k)) };
             (self.effect)(&mut region, &fp);
-            self.work.write(&self.pre_surf, &region.crop(r));
-            dmg = dmg.union(&r);
+            self.work.write(&self.pre_surf, &region.crop(written));
+            dmg = dmg.union(&written);
         }
         self.done = self.done.saturating_add(new.len());
         new.clear();
@@ -1701,6 +1899,10 @@ mod blur_32bit_linear_tests;
 #[cfg(test)]
 #[path = "sharpen_mode_tests.rs"]
 mod sharpen_mode_tests;
+
+#[cfg(test)]
+#[path = "smudge_decay_live_tests.rs"]
+mod smudge_decay_live_tests;
 
 #[cfg(test)]
 #[path = "large_dab_rows_tests.rs"]

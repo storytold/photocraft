@@ -404,11 +404,18 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             BrushesEvent::Picks(picks, keys) => {
-                // The bin names the selected presets, so the bare event means that none is selected (#27488).
+                // The bin names the selected presets the list shows, so the bare event means that none of those is
+                // selected (#27488). The browser does not say whether it left out one in a closed group or outside the
+                // search.
                 let none_selected = picks.iter().any(|pick| matches!(pick, BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete))));
                 run_picks(app, picks, &keys);
                 if none_selected {
-                    app.ui.status = tl!("Select the brush to delete first.").to_string();
+                    let state = &app.ui.brushes_panel;
+                    app.ui.status = if state.filtering() || !closed_groups(state).is_empty() {
+                        tl!("No brush shown in the list is selected. Show the brush to delete and select it first.").to_string()
+                    } else {
+                        tl!("Select the brush to delete first.").to_string()
+                    };
                 }
             }
             BrushesEvent::OutOfRange(alert) => crate::tools::option_cells::range_alert(app, ui, &alert),

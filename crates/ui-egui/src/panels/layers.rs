@@ -29,6 +29,10 @@ pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<cr
     Some(craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
 }
 
+/// The UTF-16 units the name field takes; the rest of a longer text is dropped without a message, as in the reference
+/// application (#28441). `layer.renameLayer` sets no limit.
+const NAME_FIELD_UNITS: usize = 255;
+
 /// The Layers panel. Its Opacity and Fill fields take the options bar's keys: Enter commits and Escape puts back the
 /// value, and both leave the field, so the next single-key shortcut reaches the app (#19861). Tab still moves between
 /// the two fields.
@@ -40,7 +44,7 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    use craft::layers::ui::panel::LayersPanel;
+    use craft::layers::ui::panel::{LayersPanel, document_hash};
     use craft::layers::ui::thumbs::LayerThumb;
     use craft::ui::contract::Bind;
     use craft::ui::primitives::textures::{ThumbnailOptions, Thumbnails};
@@ -51,10 +55,19 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let reveal = app.pending_reveal;
     let ctx = ui.ctx().clone();
     // A press here commits a pending crop before the rows are built, so it acts on the cropped document (#17660).
+    let shown_doc = app.session.active().map(|st| st.doc.id);
     let holds_menu = crate::crop_ui::commit_on_panel_press(app, ui);
+    // A paused action the commit resumed can make another document active: this press stops here, not on that one.
+    if app.session.active().map(|st| st.doc.id) != shown_doc {
+        ctx.request_repaint();
+        return;
+    }
+    let compared = crate::canvas::compare_split::holds_panel(app, ui);
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
-    let Some(st) = app.session.active_tracked() else {
+    // A new Solid Color fill's open picker lists its layer already (#26629).
+    crate::solid_fill_ui::prepare_creation(app);
+    let Some(st) = crate::solid_fill_ui::listed(app) else {
         layers_tree::no_model(app);
         static TREE: LazyLock<Tracked<EmptyLayers>> = LazyLock::new(|| Tracked::new(EmptyLayers));
         with_env(
@@ -92,7 +105,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let model = layers_tree::model(app, st, crate::layer_filter_ui::listing(&app.ui), foreign, picked);
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
-    let source = PhotoThumbs::new(app, &st.doc);
+    // The rows' document: a new Pattern Fill layer's thumbnails come from the dialog's listing (#25825).
+    let source = PhotoThumbs::new(app, tree.doc());
     let hold = transform_hold(app);
     // Hover layer bounds › Panel Color tints the hovered row, from the row and from the canvas rollover (#18994).
     let tint = craft::ui::style::DataColor::new(crate::move_hover::hover_panel_tint(app));
@@ -105,6 +119,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .no_matches_message(tl!("No layers match the filter."))
         .document(st.doc.id)
         .hover_tint(tint)
+        .rename_max_utf16_units(NAME_FIELD_UNITS)
+        .rename_first_line(true) // As in the reference application (#28442).
         // Tab in the name field selects the layer it moves to and passes hidden ones (#28444).
         .rename_tab_selects(true)
         // Shift+Enter and Ctrl+Enter do nothing in the name field, as in the reference application (#28443).
@@ -130,7 +146,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if app.find_layers_focus {
         panel = panel.focus_filter_name();
     }
-    if let Some(id) = app.layers_rename {
+    let renamed = super::panel_docking::renamed_layer(app);
+    if let Some(id) = renamed {
         panel = panel.start_rename(LayerRowKey::Layer(id));
     }
     if app.dock_model.layers_name.commit {
@@ -141,7 +158,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // all strokes answers them (#12545). `panel`'s version in `region_versions` holds this state,
     // or the memoized body would replay the other look.
     // A Type Mask keeps the original row selected, but takes no Layers-panel interaction.
-    let waiting = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
+    let waiting = compared || crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
+    // The id LayersPanel gives its list of rows.
+    let rows = ui.scope_id().with(("layers-rows", document_hash(st.doc.id)));
     // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
     // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
     let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };
@@ -155,6 +174,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     // A measuring run or a replay reports no focus: only the real run's says where the keys go.
     if out.requests_taken {
+        super::panel_docking::release_renamed_rows(app, &ctx, renamed.is_some(), rows, out.focused);
         let field = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused()).and_then(|id| ctx.read_response(id));
         let editing = field.is_some_and(|field| panel.contains(field.rect.center()));
         app.layers_rows_clicked = pressed_here || (app.layers_rows_clicked && (out.focused || pointer_busy || editing));
@@ -167,7 +187,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if out.requests_taken {
         crate::layer_reveal::take(app);
         app.find_layers_focus = false;
-        app.layers_rename = None;
+        if renamed.is_some() {
+            app.layers_rename = None;
+        }
         app.dock_model.layers_name.editing = ctx.text_edit_focused().then_some(doc);
     }
     if filter != before || on == app.ui.layer_filter_off {
@@ -294,17 +316,20 @@ fn escape_to_canvas(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInp
 
 /// The arrow keys of rows a click focused go to the tool, as they do with the canvas focused: the Move tool nudges the
 /// selected layers, a selection tool moves the outline (`move_mods::arrow_key`). A click on a row does not take the
-/// arrows from the canvas in the reference application. A key the tool does not use stays for the rows, and rows
-/// reached with Tab keep their arrows. Runs on the frame's raw input, before the rows' key focus takes the keys.
+/// arrows from the canvas in the reference application. A key the tool does not use stays for the rows, an arrow with
+/// Ctrl, Cmd or Alt bound to a command of the canvas or the app runs it ([`canvas_shortcut`]), and rows reached with
+/// Tab keep their arrows. Runs on the frame's raw input, before the rows' key focus takes the keys.
 ///
 /// The rows must still hold the focus the panel's last drawn pass saw, so another control that took the focus keeps
 /// its keys. An open Free Transform or symmetry box leaves the rows their arrows: the box's own keys belong to the
-/// canvas, and a nudge would move the layer outside the box. Arrows after a press on the panel in the same batch wait,
+/// canvas, and a nudge would move the layer outside the box. An open Perspective Warp does the same: its arrows,
+/// with any modifier, belong to the warp, and a nudge would edit the document under its preview. Arrows after a press on the panel in the same batch wait,
 /// in order, until the panel has taken the press: it may select another row, whose layers they then move. While the
 /// rows take the arrows, so do arrows after a press anywhere else (a canvas click may select other layers first).
 /// Escape waits with them, and so does every key after a held one, so a later key (F2 opens a name field) cannot
 /// overtake the Escape and meet it as a cancel.
 pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    crate::symmetry_ui::keys_to_box(app, ctx, raw);
     // Rows reached with Tab keep their keys, also from a field of the panel that a click focused. Ctrl+Tab (Next
     // Document) and F6 (Window > Color) are no focus moves here.
     let leaves = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.ctrl && !modifiers.alt);
@@ -313,7 +338,7 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
     }
     let rows_focus = app.layers_rows_focus;
     let focused = rows_focus.is_some() && ctx.memory(|m| m.focused()) == rows_focus;
-    let canvas_box = app.ui.transform.is_some() || app.ui.symmetry_transform.is_some();
+    let canvas_box = app.ui.transform.is_some() || app.ui.symmetry_transform.is_some() || app.distort.perspective.is_some();
     let routed = app.layers_rows_clicked && focused && !canvas_box && !ctx.text_edit_focused();
     let held = &mut app.layers_held_arrows;
     if !held.events.is_empty() {
@@ -347,6 +372,7 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
     let platform = craft::keymap::Platform::current();
     let time = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
     let outline_open = app.canvas_tools.selection.outline_open();
+    let mut shortcut = false;
     raw.events.retain(|event| {
         let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
         let direction = match key {
@@ -357,8 +383,34 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
             _ => return true,
         };
         let mods = craft::keymap::Mods::from_egui(modifiers, platform);
-        !crate::move_mods::arrow_key(app, direction, mods, time, outline_open)
+        let bound = canvas_shortcut(ctx, *key, mods);
+        shortcut |= bound;
+        bound || !crate::move_mods::arrow_key(app, direction, mods, time, outline_open)
     });
+    // The rows would take the arrow as a move of their own: the canvas gets the keys back, as for Escape.
+    if let Some(rows) = rows_focus.filter(|_| shortcut) {
+        ctx.memory_mut(|m| m.surrender_focus(rows));
+    }
+}
+
+/// Whether the keymap binds an arrow with Ctrl, Cmd or Alt to an app command or one of the canvas's, enabled or not: the
+/// focused canvas leaves such an arrow to its command (#27028). A key only a panel binds stays the tool's.
+fn canvas_shortcut(ctx: &egui::Context, key: egui::Key, mods: craft::keymap::Mods) -> bool {
+    use craft::ui::canvas::ViewCommands;
+    use craft::ui::runtime::commands::{CommandSet as _, keymap};
+    if !(mods.cmd || mods.ctrl || mods.alt) {
+        return false;
+    }
+    let (Some(keymap), Some(key)) = (keymap(ctx), craft::keymap::Key::from_egui(key)) else { return false };
+    let platform = keymap.platform();
+    let want = craft::keymap::Chord::new(mods, key).effective(platform);
+    keymap.catalog().iter().any(|def| {
+        keymap.bindings(&def.command).iter().any(|binding| {
+            let scope = binding.scope.as_ref().unwrap_or(&def.scope);
+            let of_canvas = *scope == craft::keymap::Scope::app() || scope.as_str() == ViewCommands::SCOPE.name();
+            of_canvas && binding.trigger.single_chord().is_some_and(|chord| chord.effective(platform) == want)
+        })
+    })
 }
 
 /// A Layers panel with no document, selection or rows.
@@ -484,6 +536,10 @@ mod background_lock_hint_tests;
 mod shape_transform_greyed_tests;
 
 #[cfg(test)]
+#[path = "layers_rename_context_menu_tests.rs"]
+mod rename_context_menu_tests;
+
+#[cfg(test)]
 #[path = "layers_transform_greyed_after_change_tests.rs"]
 mod transform_greyed_after_change_tests;
 
@@ -500,12 +556,24 @@ mod rename_arrow_tests;
 mod long_name_row_tests;
 
 #[cfg(test)]
+#[path = "layers_rename_length_tests.rs"]
+mod rename_length_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_line_break_tests.rs"]
+mod rename_line_break_tests;
+
+#[cfg(test)]
 #[path = "layers_rename_spaces_tests.rs"]
 mod rename_spaces_tests;
 
 #[cfg(test)]
 #[path = "layers_name_middle_ellipsis_tests.rs"]
 mod name_middle_ellipsis_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_show_panel_tests.rs"]
+mod rename_show_panel_tests;
 
 #[cfg(test)]
 #[path = "layers_rename_tab_click_tests.rs"]
