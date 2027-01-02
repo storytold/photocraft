@@ -91,6 +91,18 @@ impl TextEngine {
         Self { fonts: FontDb::new(), layouter: layout::Layouter::new() }
     }
 
+    /// The four bundled faces alone, without the craft-fonts of the build: a search that compares every face
+    /// (`match_font`) is quick in it. For tests.
+    #[doc(hidden)]
+    pub fn with_bundled_faces_only() -> Self {
+        let mut engine = Self::new();
+        engine.fonts.fcx.collection.clear();
+        for (_, bytes) in fonts::BUNDLED {
+            engine.fonts.register_font_data(bytes.to_vec());
+        }
+        engine
+    }
+
     /// Bundled plus installed system fonts (native desktop).
     pub fn with_system_fonts() -> Self {
         Self { fonts: FontDb::with_system_fonts(), layouter: layout::Layouter::new() }

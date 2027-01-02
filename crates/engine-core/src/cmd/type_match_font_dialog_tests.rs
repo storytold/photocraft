@@ -1,4 +1,4 @@
-//! Type › Match Font… (#17510) through its command: the box searches the visible composite, a
+//! Type › Match Font… (#17510) through its command (the ranking test gives it a few faces to search): the box searches the visible composite, a
 //! chosen result gives the selected type layers its face as one "Set Character Style" state, a
 //! pixel layer leaves the document alone, the rows read the font favourites, and bad params are
 //! refused instead of panicking.
@@ -7,11 +7,11 @@ use photocraft_doc::{LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::type_match_font_cmds::{COMMAND, default_box};
+use crate::type_match_font_cmds::{COMMAND, default_box, run_in};
 
 const MONO: &str = "JetBrains Mono";
-/// The name of its result row, given where a test applies a face: a real search compares every
-/// installed face and takes seconds, so only the ranking test runs one.
+/// The name of its result row, given where a test applies a face: a search among every
+/// installed face takes seconds, so the ranking test runs its one among a few.
 const MONO_ROW: &str = "JetBrains Mono Regular";
 
 /// A 1000×500 white document with one line of `family` type inside the default box.
@@ -44,10 +44,15 @@ fn results(reply: &Value) -> Vec<Value> {
 fn the_default_box_ranks_the_face_of_the_text_inside_it_first_and_marks_favourites() {
     let (mut s, _) = session_with(MONO);
     s.execute("type.font.favorite", json!({"family": MONO, "on": true})).unwrap();
+    let mut engine = photocraft_text::TextEngine::with_bundled_faces_only();
+    for i in 0..10 {
+        engine.register_font_data(probe_face(&photocraft_text::fonts::INTER_REGULAR, &format!("Match Extra {i}"), &format!("MatchExtra{i}-Regular"), &[]));
+    }
+    let engine = std::sync::Mutex::new(engine);
     let before = past(&s);
-    let reply = s.execute(COMMAND, json!({})).unwrap();
+    let reply = run_in(&mut s, &engine, &json!({})).unwrap();
     let rows = results(&reply);
-    assert!(!rows.is_empty() && rows.len() <= 10, "{reply}");
+    assert_eq!(rows.len(), 10, "more faces match, ten are listed: {reply}");
     assert_eq!(rows[0]["family"], MONO, "{reply}");
     assert_eq!(rows[0]["name"], format!("{} {}", rows[0]["family"].as_str().unwrap(), rows[0]["style"].as_str().unwrap()), "rows are named \"Family Style\"");
     assert!(rows.iter().all(|r| r["favorite"] == (r["family"] == MONO)), "{reply}");
@@ -59,8 +64,10 @@ fn the_default_box_ranks_the_face_of_the_text_inside_it_first_and_marks_favourit
 #[test]
 fn a_box_without_text_finds_nothing() {
     let (mut s, id) = session_with(MONO);
+    let before = past(&s);
     // Beside the text.
     let reply = s.execute(COMMAND, json!({"box": [0, 0, 150, 100]})).unwrap();
+    assert_eq!(past(&s), before, "a search adds no History state");
     assert_eq!(reply["found"], false, "{reply}");
     assert!(results(&reply).is_empty());
     // A hidden layer is not searched, as it is not on screen.

@@ -288,13 +288,16 @@ fn a_layer_on_an_artboard_activated_while_the_copy_is_made_does_not_change_the_r
     }
 }
 
-/// What a mask shows of the layer decides, linked or not: the whole layer is so large that no board takes a tenth of it.
+/// What a mask shows of the layer decides, linked or not: the whole layer is so wide, or so
+/// high, that no board takes a tenth of it.
 #[test]
 fn the_part_a_mask_shows_picks_the_artboard() {
-    for (linked, vector) in [(true, false), (false, false), (true, true), (false, true)] {
+    let (wide, high) = (Rect::from_xywh(0, 0, 2100, 200), Rect::from_xywh(0, 0, 400, 2100));
+    let masks = [(true, false), (false, false), (true, true), (false, true)];
+    for ((linked, vector), whole) in masks.into_iter().flat_map(|m| [(m, wide), (m, high)]) {
         let mut scene = scene();
         scene.s.set_active(0);
-        let layer = add(&mut scene.s, "Copy", Rect::from_xywh(0, 0, 4000, 4000));
+        let layer = add(&mut scene.s, "Copy", whole);
         let shown = Rect::from_xywh(350, 150, 20, 20);
         scene
             .s

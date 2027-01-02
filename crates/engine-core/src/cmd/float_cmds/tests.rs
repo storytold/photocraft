@@ -885,7 +885,6 @@ fn two_distant_selected_pixels_of_a_huge_opaque_layer_are_cut_without_scanning_b
 
 #[test]
 fn a_cut_is_charged_for_the_destination_tiles_a_drag_can_touch() {
-    use crate::allocation::MAX_DENSE_BYTES;
     let rgba16 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::U16, true);
     let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
     // Eight two-pixel strips 256 pixels apart, each 490 tile rows tall: 3920 source tiles that a shift by 128 pixels
@@ -905,15 +904,14 @@ fn a_cut_is_charged_for_the_destination_tiles_a_drag_can_touch() {
     let tile = photocraft_raster::stored_tiles_bytes(1, &rgba16);
     let tiles = MAX_DENSE_BYTES / tile;
     let one_tile = Rect::new(0, 0, 1, 1);
-    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, tiles, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 })).is_err());
+    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, tiles, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 }), MAX_DENSE_BYTES).is_err());
     let fit = (MAX_DENSE_BYTES / (tile + photocraft_raster::stored_tiles_bytes(1, &gray8))).min(tiles);
-    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, fit, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 })).is_ok());
-    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, fit + 1, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 })).is_err());
+    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, fit, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 }), MAX_DENSE_BYTES).is_ok());
+    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, fit + 1, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 }), MAX_DENSE_BYTES).is_err());
 }
 
 #[test]
 fn a_transfer_is_not_charged_for_a_drag_preview() {
-    use crate::allocation::MAX_DENSE_BYTES;
     let rgba8 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::U8, true);
     let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
     // 23040 px a side: 90 × 90 tiles, fully selected.
@@ -926,45 +924,55 @@ fn a_transfer_is_not_charged_for_a_drag_preview() {
     assert!(cut_memory_bytes(huge, huge.tile_count(), &rgba8, &gray8, true, CutUse::Transfer { shared: 0 }) > MAX_DENSE_BYTES);
 }
 
+/// A fully stored, fully selected layer of 4 × 4 tiles in `depth` bits, its area and the bytes `use_` charges for it.
+fn stored_session(depth: u32, use_: impl Fn(u64) -> CutUse) -> (Session, LayerId, Rect, impl Fn(u64, bool) -> u64) {
+    let area = Rect::new(0, 0, 1024, 1024);
+    let (mut s, id, _) = red_default_session(1024, depth, |sel| sel.fill_rect(area, &[1.0]));
+    s.edit("fill", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(area, &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let doc = &s.active().unwrap().doc;
+    let (pixels, outline) = (doc.layer(id).unwrap().surface().unwrap().format(), doc.selection.as_ref().unwrap().format());
+    (s, id, area, move |shared, copy| cut_memory_bytes(area, area.tile_count(), &pixels, &outline, copy, use_(shared)))
+}
+
 #[test]
-fn a_large_fully_selected_opaque_layer_copies_to_another_document() {
-    // The layer's own tiles are shared by the piece, so deeper pixels are not charged a copy of each.
+fn a_fully_selected_opaque_layer_copies_to_another_document_within_the_limit_of_its_outline() {
     for depth in [8, 32] {
-        let (mut s, id, _) = red_default_session(23040, depth, |sel| sel.fill_rect(Rect::new(0, 0, 23040, 23040), &[1.0]));
-        s.edit("fill", |doc, _| {
-            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 23040, 23040), &[0.0, 0.0, 1.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
+        let (s, id, area, bytes) = stored_session(depth, |shared| CutUse::Transfer { shared });
         let doc = &s.active().unwrap().doc;
-        let parts = CutParts::for_transfer(doc, id, [1.0; 4]).unwrap();
-        assert!(!parts.selected_pixels().content_bounds().is_empty(), "depth {depth}");
-        assert!(CutParts::new(doc, id, false, [1.0; 4], false).unwrap_err().to_string().contains("working memory"), "depth {depth}");
+        let transfer = |limit| CutParts::cut(doc, id, true, [1.0; 4], false, CutUse::Transfer { shared: 0 }, limit);
+        // The layer's own tiles are shared by the piece, so they are not charged a copy of each.
+        let limit = bytes(area.tile_count(), true);
+        assert!(limit < bytes(0, true), "depth {depth}");
+        assert_eq!(transfer(limit).unwrap().selected_pixels().content_bounds(), area, "depth {depth}");
+        assert!(transfer(limit - 1).unwrap_err().to_string().contains("working memory"), "depth {depth}");
     }
 }
 
 #[test]
 fn a_transfer_is_charged_for_the_tiles_it_copies() {
-    use crate::allocation::MAX_DENSE_BYTES;
     let rgba32 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::F32, true);
-    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
-    let area = Rect::new(0, 0, 23040, 23040);
-    let tiles = area.tile_count();
-    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Transfer { shared: 0 }) > MAX_DENSE_BYTES);
-    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Transfer { shared: tiles }) <= MAX_DENSE_BYTES);
+    let large = Rect::new(0, 0, 23040, 23040);
+    let charged = |shared| cut_memory_bytes(large, large.tile_count(), &rgba32, &PixelFormat::GRAY8, true, CutUse::Transfer { shared });
+    assert!(charged(0) > MAX_DENSE_BYTES && charged(large.tile_count()) <= MAX_DENSE_BYTES);
     // Tiles the selection covers only in part are copied: the layer is not shared there.
-    let (mut s, id, _) = red_default_session(23040, 32, |sel| sel.fill_rect(Rect::new(0, 0, 23040, 23040), &[1.0]));
-    s.edit("fill", |doc, _| {
-        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
-        surface.fill_rect(Rect::new(0, 0, 23040, 23040), &[0.0, 0.0, 1.0, 1.0]);
-        let sel = doc.selection.as_mut().unwrap();
-        sel.fill_rect(Rect::new(10, 10, 11, 11), &[0.0]);
+    let (mut s, id, area, bytes) = stored_session(32, |shared| CutUse::Transfer { shared });
+    s.edit("deselect a pixel", |doc, _| {
+        doc.selection.as_mut().unwrap().fill_rect(Rect::new(10, 10, 11, 11), &[0.0]);
         Ok(())
     })
     .unwrap();
-    let st = s.active().unwrap();
-    let (base, sel) = (st.doc.layer(id).unwrap().surface().unwrap(), st.doc.selection.as_ref().unwrap());
+    let doc = &s.active().unwrap().doc;
+    let (base, sel) = (doc.layer(id).unwrap().surface().unwrap(), doc.selection.as_ref().unwrap());
+    let tiles = area.tile_count();
     assert_eq!(shared_tile_count(base, sel, area).unwrap(), tiles - 1);
+    let transfer = |limit| CutParts::cut(doc, id, true, [1.0; 4], false, CutUse::Transfer { shared: 0 }, limit);
+    let limit = bytes(tiles - 1, true);
+    assert!(transfer(limit).is_ok());
+    assert!(transfer(limit - 1).is_err());
 }
 
 #[test]
@@ -1078,7 +1086,6 @@ fn an_oversized_mask_cut_under_a_half_selection_is_refused_before_cutting() {
 
 #[test]
 fn a_mask_cut_under_a_whole_selection_is_charged_for_the_tiles_that_differ() {
-    use crate::allocation::MAX_DENSE_BYTES;
     // A selection that is whole by default: the background colour that fills the hole is one shared tile, so only the
     // piece and the drag's buffers count. Under half coverage every tile of the remainder is its own.
     let gray8 = PixelFormat::GRAY8;
@@ -1094,24 +1101,23 @@ fn a_mask_cut_under_a_whole_selection_is_charged_for_the_tiles_that_differ() {
 
 #[test]
 fn a_fully_stored_fully_selected_layer_floats_a_duplicate_that_shares_its_tiles() {
-    use crate::allocation::MAX_DENSE_BYTES;
     let rgba32 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::F32, true);
-    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
-    // 54 × 54 tiles of 1 MiB: charging the piece as a copy too is over the limit, sharing it is not.
-    let size = 13824;
-    let area = Rect::new(0, 0, size, size);
-    let tiles = area.tile_count();
-    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Float { shared: 0 }) > MAX_DENSE_BYTES);
-    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Float { shared: tiles }) <= MAX_DENSE_BYTES);
-    let (mut s, id, _) = red_default_session(size as u32, 32, |sel| sel.fill_rect(area, &[1.0]));
-    s.edit("fill", |doc, _| {
-        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(area, &[0.0, 0.0, 1.0, 1.0]);
-        Ok(())
-    })
-    .unwrap();
+    let large = Rect::new(0, 0, 13824, 13824);
+    let charged = |shared| cut_memory_bytes(large, large.tile_count(), &rgba32, &PixelFormat::GRAY8, true, CutUse::Float { shared });
+    assert!(charged(0) > MAX_DENSE_BYTES && charged(large.tile_count()) <= MAX_DENSE_BYTES);
+    let (s, id, area, bytes) = stored_session(32, |shared| CutUse::Float { shared });
     let doc = &s.active().unwrap().doc;
-    let copy = CutParts::new(doc, id, true, [1.0; 4], false).unwrap();
-    assert_eq!(copy.selected_pixels().tile_count() as u64, tiles);
+    let float = |copy, limit| CutParts::cut(doc, id, copy, [1.0; 4], false, CutUse::Float { shared: 0 }, limit);
+    // Charging the piece as a copy too is over the limit, sharing it is not.
+    let limit = bytes(area.tile_count(), true);
+    assert!(limit < bytes(0, true));
+    let copy = float(true, limit).unwrap();
+    assert_eq!(copy.selected_pixels().tile_count() as u64, area.tile_count());
+    let layer = doc.layer(id).unwrap().surface().unwrap();
+    assert!(copy.selected_pixels().tiles().all(|(c, tile)| layer.tile(*c).is_some_and(|own| Arc::ptr_eq(own, tile))));
+    assert!(float(true, limit - 1).is_err());
     // A cut edits those tiles, and is still charged for each.
-    assert!(CutParts::new(doc, id, false, [1.0; 4], false).unwrap_err().to_string().contains("working memory"));
+    let whole = bytes(0, false);
+    assert!(float(false, whole - 1).unwrap_err().to_string().contains("working memory"));
+    assert!(float(false, whole).is_ok());
 }
