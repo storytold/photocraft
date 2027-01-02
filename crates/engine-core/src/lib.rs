@@ -656,6 +656,8 @@ mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod blur_gallery_history_name_tests;
+#[cfg(test)]
 mod color_halftone_last_values_tests;
 #[cfg(test)]
 mod color_halftone_script_radius_tests;
@@ -705,7 +707,13 @@ mod vector_mask_lock_all_tests;
 mod median_lock_transparency_tests;
 
 #[cfg(test)]
+mod blur_more_transparency_tests;
+
+#[cfg(test)]
 mod wind_modes_tests;
+
+#[cfg(test)]
+mod raw_filter_selection_area_tests;
 
 #[cfg(test)]
 mod smart_sharpen_zero_tests;
