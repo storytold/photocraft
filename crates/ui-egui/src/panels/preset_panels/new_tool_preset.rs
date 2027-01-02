@@ -66,7 +66,7 @@ pub fn suggested_name(taken: &[String], tool: &str, tip: Option<(&str, f32)>) ->
         let kept: String = base.chars().take(room).collect();
         format!("{}{suffix}", kept.trim_end())
     };
-    (1..).map(named).find(|name| !taken.iter().any(|t| t.eq_ignore_ascii_case(name))).unwrap_or_else(|| base.chars().take(limit).collect())
+    (1..).map(named).find(|name| !is_taken(taken.iter().map(String::as_str), name)).unwrap_or_else(|| base.chars().take(limit).collect())
 }
 
 /// Whether the engine's `tool.presets.new` stores the current brush in a preset of `tool`: the brush tools except Pattern
@@ -203,28 +203,54 @@ fn name(f: &DialogFields) -> &str {
     f.text("name").unwrap_or("").trim()
 }
 
-/// Why OK is greyed out, if it is: no name, a name another tool preset has, or no room for one more.
+/// Why OK is greyed out, if it is: no name, or no room for one more preset.
 fn problem(names: &[String], typed: &str) -> Option<&'static str> {
     let typed = typed.trim();
     if typed.is_empty() {
         Some(tl!("Enter a name for the tool preset"))
     } else if names.len() >= photocraft_engine::presets::tools::MAX_PRESETS {
         Some(tl!("The tool preset list is full. Delete some presets first."))
-    } else if names.iter().any(|n| n.eq_ignore_ascii_case(typed)) {
-        Some(tl!("A tool preset with this name already exists"))
     } else {
         None
     }
 }
 
+/// Whether one of `names` is `name` but for its case, also outside ASCII.
+fn is_taken<'a>(mut names: impl Iterator<Item = &'a str>, name: &str) -> bool {
+    let lower = name.to_lowercase();
+    names.any(|n| n.to_lowercase() == lower)
+}
+
+/// Whether another tool preset has the name the engine would store for `typed`: it cuts a long one, and numbers it when
+/// the cut name is taken.
+fn stored_name_taken(app: &PhotocraftApp, typed: &str) -> bool {
+    let cut: String = typed.chars().take(photocraft_engine::presets::tools::MAX_TOOL_PRESET_NAME).collect();
+    is_taken(app.session.presets().tool_presets.iter().map(|p| p.name.as_str()), cut.trim_end())
+}
+
+/// Judges OK before the dialog closes: a name another tool preset has, whatever its case, is refused with an alert. A
+/// name too long for the engine is compared as it would be stored, cut.
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let names: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
+    let typed = name(&result.fields);
+    if let Some(why) = problem(&names, typed) {
+        return Err(Label::from(why));
+    }
+    if stored_name_taken(app, typed) {
+        return Err(super::super::preset_browser::refuse_taken_tool_preset_name(app, None));
+    }
+    Ok(())
+}
+
 /// OK: add the preset of the tool the dialog was opened for, under the typed name, and select it.
 pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
-    let names: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
-    if let Some(why) = problem(&names, name(f)) {
-        return alerts::report_error(app, why);
-    }
     let Some(tool) = params::captured(app, KEY)["tool"].as_str().and_then(Tool::from_id) else { return };
+    // A command can have taken the name since `check` let the dialog close.
+    if stored_name_taken(app, name(f)) {
+        super::super::preset_browser::refuse_taken_tool_preset_name(app, None);
+        return;
+    }
     let mut p = tool_presets::new_params(app, tool);
     p["name"] = json!(name(f));
     let color = brush_tool(tool).then(|| f.bool("includeColor").unwrap_or(false));
