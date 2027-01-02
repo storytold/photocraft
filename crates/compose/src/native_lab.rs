@@ -129,7 +129,11 @@ impl<'a> LabStack<'a> {
             match item {
                 Item::Layer(surf, opacity, mask) => {
                     let opacity = *opacity;
-                    if opacity <= 0.0 || (surf.content_bounds().intersect(&rect).is_empty() && surf.default_pixel().get(LAB).is_none_or(|a| *a <= 0.0)) {
+                    if opacity <= 0.0 {
+                        continue;
+                    }
+                    let clear = surf.format().alpha && surf.default_pixel().get(LAB).is_some_and(|a| *a <= 0.0);
+                    if clear && surf.content_bounds().intersect(&rect).is_empty() {
                         continue;
                     }
                     let sf = surf.format();
@@ -258,4 +262,57 @@ pub(crate) fn render_lab_with<A: crate::BufferAlloc + Sync>(doc: &Document, rect
     let chunk_len = w.saturating_mul(rows).min(out.px.len()).max(1);
     crate::par::try_for_each_chunk(&mut out.px, chunk_len, band)?;
     Ok(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_doc::{Adjustment, Size};
+
+    #[test]
+    fn opaque_no_alpha_lab_layer_keeps_default_pixel_on_unpainted_tiles() {
+        let dark_lab = [0.0, adjust::LAB_NEUTRAL, adjust::LAB_NEUTRAL];
+        for depth in [SampleType::U8, SampleType::U16] {
+            let fmt = PixelFormat::new(ColorMode::Lab, depth, false);
+            let mut doc = Document::new("lab.psd", Size::new(8, 8), ColorMode::Lab, depth);
+            let surf = Surface::with_default(fmt, &dark_lab);
+            assert!(surf.content_bounds().is_empty(), "precondition: no allocated tiles");
+            doc.layers.push(Layer::new("Background", LayerContent::Raster(surf)));
+
+            // Flattening without white matte must preserve the opaque default colour.
+            let out_fmt = PixelFormat::new(ColorMode::Lab, depth, true);
+            let flat = flatten_lab(&doc, doc.bounds(), out_fmt, false).expect("Lab stack flattens natively");
+            let px = flat.read_region(doc.bounds());
+            for p in px.as_chunks::<4>().0 {
+                assert!(p[0].abs() < 1e-4, "{depth:?} L: {p:?}");
+                assert!((p[1] - adjust::LAB_NEUTRAL).abs() < 1e-4, "{depth:?} a: {p:?}");
+                assert!((p[2] - adjust::LAB_NEUTRAL).abs() < 1e-4, "{depth:?} b: {p:?}");
+                assert!((p[3] - 1.0).abs() < 1e-4, "{depth:?} alpha must stay opaque: {p:?}");
+            }
+
+            // Flattening onto white matte must keep opaque black rather than letting paper show through.
+            let flat_white = flatten_lab(&doc, doc.bounds(), out_fmt, true).expect("Lab stack flattens onto white natively");
+            for p in flat_white.read_region(doc.bounds()).as_chunks::<4>().0 {
+                assert!(p[0].abs() < 1e-4, "{depth:?} white-matte L must stay dark: {p:?}");
+                assert!((p[3] - 1.0).abs() < 1e-4, "{depth:?} white-matte alpha: {p:?}");
+            }
+
+            // With a Lab adjustment above it, render_lab must also composite the opaque default
+            // pixel (inverted black -> opaque white, completely distinct from transparent black).
+            doc.layers.push(Layer::new("Invert", LayerContent::Adjustment(Adjustment::Invert)));
+            let rendered = render_lab(&doc, doc.bounds(), 8).expect("Lab stack with Invert renders natively");
+            for p in &rendered.px {
+                assert!(p[0] > 0.95 && p[1] > 0.95 && p[2] > 0.95, "{depth:?} inverted black should be bright white: {p:?}");
+                assert!((p[3] - 1.0).abs() < 1e-4, "{depth:?} rendered alpha must stay opaque: {p:?}");
+            }
+        }
+
+        // Control: an unpainted alpha-enabled Lab layer with default alpha 0 still stays clear.
+        let mut clear_doc = Document::new("clear.psd", Size::new(4, 4), ColorMode::Lab, SampleType::U8);
+        clear_doc.layers.push(Layer::raster("Empty", PixelFormat::new(ColorMode::Lab, SampleType::U8, true)));
+        let flat = flatten_lab(&clear_doc, clear_doc.bounds(), PixelFormat::new(ColorMode::Lab, SampleType::U8, true), false).unwrap();
+        for p in flat.read_region(clear_doc.bounds()).as_chunks::<4>().0 {
+            assert_eq!(p[3], 0.0, "empty transparent Lab layer must stay clear: {p:?}");
+        }
+    }
 }
