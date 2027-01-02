@@ -183,6 +183,10 @@ fn a_selection_does_not_change_which_locks_stop_a_video_transform() {
         let mut app = video_app();
         app.run("select.rect", json!({"x": 8, "y": 4, "width": 14, "height": 12})).unwrap();
         app.run("layer.lockLayers", json!({"position": true})).unwrap();
+        assert!(crate::enable_rules::disabled(&app, command), "{command}");
+        if command == "edit.freeTransform" {
+            assert!(crate::enable_rules::selection_menu_layer_blocks(&app, crate::state::Tool::RectMarquee, command));
+        }
         let before = history(&app);
         let ctx = app.ctx().clone();
         assert!(crate::menus::invoke(&mut app, &ctx, command, json!({})).is_err(), "{command}");
@@ -193,6 +197,10 @@ fn a_selection_does_not_change_which_locks_stop_a_video_transform() {
         let mut app = video_app();
         app.run("select.rect", json!({"x": 8, "y": 4, "width": 14, "height": 12})).unwrap();
         app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
+        assert!(!crate::enable_rules::disabled(&app, command), "{command}");
+        if command == "edit.freeTransform" {
+            assert!(!crate::enable_rules::selection_menu_layer_blocks(&app, crate::state::Tool::RectMarquee, command));
+        }
         invoke(&mut app, command);
         answer(&mut app, "proceed", false);
         assert!(matches!(active_layer(&app).content, LayerContent::Smart(_)), "{command}");

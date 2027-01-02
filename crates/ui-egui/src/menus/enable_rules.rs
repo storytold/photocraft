@@ -89,7 +89,9 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 /// - a hidden pixel layer: Select and Mask, Free Transform, Fill, Stroke, Content-Aware Fill and the
 ///   filters;
 /// - a pixel layer with its own Lock All or lock pixels: Free Transform (the filters already grey
-///   through [`locked_layer_blocks`]);
+///   through [`locked_layer_blocks`]); a single video layer is judged as the smart object Free Transform
+///   converts it to ([`photocraft_engine::transform_cmds::locked_once_converted`]), so Lock image pixels
+///   keeps the row and Lock position greys it;
 /// - a targeted layer mask: Layer Via Cut and Delete and Fill Selection.
 ///
 /// The hidden, locked and kind rules apply while the layer's own pixels are the target. States not
@@ -129,6 +131,10 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crat
         LayerContent::Text(_) | LayerContent::Smart(_) => id == "edit.freeTransform",
         LayerContent::Raster(_) if !layer.visible => {
             filter || matches!(id, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill")
+        }
+        // Free Transform converts a lone video layer to a smart object first, so that layer is judged as the smart object.
+        LayerContent::Raster(_) if layer.video.is_some() && selected.len() == 1 => {
+            id == "edit.freeTransform" && photocraft_engine::transform_cmds::locked_once_converted(&st.doc, layer.id)
         }
         LayerContent::Raster(_) => (layer.locks.all || layer.locks.pixels) && id == "edit.freeTransform",
         LayerContent::Shape(_) => {
