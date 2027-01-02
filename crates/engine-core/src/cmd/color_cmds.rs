@@ -694,7 +694,7 @@ impl ColorState {
     /// EXIF Profile Tag) treats it as untagged instead. The report then has `exif: true`.
     pub fn open_policy(&self, doc: &mut Document, ignore_exif: bool) -> Value {
         if let Some(tag) = n_colour_tag(doc) {
-            return json!({"action": "kept", "embedded": tag.description, "policy": self.settings.policy(doc.mode).id()});
+            return json!({"action": "kept", "embedded": tag.description});
         }
         let space = mode_space(doc.mode);
         if !matches!(space, ColorSpace::Rgb | ColorSpace::Cmyk | ColorSpace::Gray) {
@@ -2307,13 +2307,6 @@ pub(crate) fn admit_profile_command(s: &Session, id: &str, p: &Value) -> Result<
     }
 }
 
-/// Whether converting `doc` to `dst` is a device link or abstract profile route that refuses a document with a Smart
-/// Object (hidden or nested ones too) unless Rasterize Smart Objects or Flatten is on. The Convert to Profile dialog asks
-/// about rasterizing for it, with no way to keep the Smart Objects.
-pub fn effect_needs_rasterized_placed(doc: &Document, dst: &Profile) -> bool {
-    profile_effect::Target::of(dst).effect_id().is_some() && profile_effect::first_placed(doc).is_some()
-}
-
 /// Optionally discard measured adjustment layers, freeze placed pixels or flatten, in one edit.
 fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = p
@@ -2763,7 +2756,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.convertToProfile",
             "Convert to Profile…",
             ["Edit"],
-            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file; a five-colour output profile gives a flattened Multichannel document with one spot channel per colorant, from an 8-bit RGB document without channels only; a device link whose input and output are the document's mode, RGB or CMYK, runs the colours of an 8-bit document through the link, and an abstract Lab profile applies its effect to an 8-bit RGB document: both keep the document's mode and profile, and the reply names the `effect`, `deviceLink` or `abstract`, with `bpc` false; `intent` picks the table of such a profile, and a profile with only one table uses it whatever the intent, which the reply still names as asked; a document with a Smart Object needs `rasterizePlaced` or `flatten` for these two),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence),"adjustmentLayers":"keep|discard"="keep" (discard Hue/Saturation, Color Balance, Vibrance and Black & White layers for RGB8-to-Gray; flatten takes precedence)}"##,
+            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file; a five-colour output profile gives a flattened Multichannel document with one spot channel per colorant, from an 8-bit RGB document without channels only; a device link whose input and output are the document's mode, RGB or CMYK, runs the colours of an 8-bit document through the link, and an abstract Lab profile applies its effect to an 8-bit RGB document: both keep the document's mode and profile, and the reply names the `effect`, `deviceLink` or `abstract`, with `bpc` false; `intent` picks the table of such a profile, and a profile without that intent's table uses its first one, which the reply still names as asked; a document with a Smart Object needs `rasterizePlaced` or `flatten` for these two),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence),"adjustmentLayers":"keep|discard"="keep" (discard Hue/Saturation, Color Balance, Vibrance and Black & White layers for RGB8-to-Gray; flatten takes precedence)}"##,
             convert_profile_enabled,
             convert_to_profile,
             true

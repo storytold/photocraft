@@ -32,22 +32,12 @@ pub(crate) struct ConvertSmartAsk {
 }
 
 /// Whether OK of the dialog with `params` asks: Flatten is off and a visible smart object sits at the top level of the
-/// document. Hidden and nested smart objects were not measured and keep running without a question, except for a device
-/// link or abstract profile, which the command refuses for any smart object unless it is rasterized.
+/// document. Hidden and nested smart objects were not measured and keep running without a question.
 pub(crate) fn asks(app: &PhotocraftApp, params: &Value) -> bool {
     if params.get("flatten").and_then(Value::as_bool) == Some(true) || params.get("rasterizePlaced").is_some() {
         return false;
     }
-    effect_route(app, params)
-        || app.session.active().is_some_and(|st| st.doc.layers.iter().any(|layer| layer.visible && matches!(layer.content, LayerContent::Smart(_))))
-}
-
-/// Whether the destination profile `params` names is a device link or abstract profile and the active document has a
-/// smart object: the command keeps neither, so the question offers only Rasterize and Cancel.
-fn effect_route(app: &PhotocraftApp, params: &Value) -> bool {
-    let Some(st) = app.session.active() else { return false };
-    let Some(spec) = params.get("profile").and_then(Value::as_str) else { return false };
-    app.session.color().resolve(spec, Some(&st.doc), None).is_ok_and(|profile| photocraft_engine::color_cmds::effect_needs_rasterized_placed(&st.doc, &profile))
+    app.session.active().is_some_and(|st| st.doc.layers.iter().any(|layer| layer.visible && matches!(layer.content, LayerContent::Smart(_))))
 }
 
 /// Keeps the `rasterizePlaced` of a recorded step in the captured state of the open Convert to Profile editor `command`,
@@ -73,12 +63,8 @@ pub(crate) fn with_recorded(app: &PhotocraftApp, command: &str, mut params: Valu
     params
 }
 
-/// Whether the destination profile `params` names is of another colour mode than the active document's. A device link
-/// or abstract profile keeps the mode.
+/// Whether the destination profile `params` names is of another colour mode than the active document's.
 fn changes_mode(app: &PhotocraftApp, params: &Value) -> bool {
-    if effect_route(app, params) {
-        return false;
-    }
     let Some(st) = app.session.active() else { return false };
     let Some(spec) = params.get("profile").and_then(Value::as_str) else { return false };
     app.session.color().resolve(spec, Some(&st.doc), None).is_ok_and(|profile| profile.color_space != photocraft_engine::color_cmds::mode_space(st.doc.mode))
@@ -104,16 +90,13 @@ pub(crate) fn open(app: &mut PhotocraftApp, params: Value) -> Result<DialogId, S
 fn open_question(app: &mut PhotocraftApp, params: Value) -> Result<DialogId, String> {
     let st = app.session.active().ok_or_else(|| tl!("There is no open document.").to_owned())?;
     let (document, revision) = (st.doc.id, st.revision);
-    let mut prompt = StandardPrompt::custom(tl!(question(app, &params)))
+    let prompt = StandardPrompt::custom(tl!(question(app, &params)))
         .title(tl!("Convert to Profile"))
         .icon(IconId::new("warning"))
         .button(PromptChoice::Proceed, tl!("Rasterize"))
-        .button(PromptChoice::Cancel, tl!("Cancel"));
-    // The command refuses a device link or abstract profile for a kept smart object, so there is nothing to choose.
-    if !effect_route(app, &params) {
-        prompt = prompt.button(PromptChoice::Alternate, tl!("Don't Rasterize"));
-    }
-    let prompt = prompt.tag(ConvertSmartAsk { document, revision, params });
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .button(PromptChoice::Alternate, tl!("Don't Rasterize"))
+        .tag(ConvertSmartAsk { document, revision, params });
     alerts::open_prompt(app, prompt).map_err(|_| tl!("Another question is open. Answer it first, then choose Convert to Profile again.").to_owned())
 }
 

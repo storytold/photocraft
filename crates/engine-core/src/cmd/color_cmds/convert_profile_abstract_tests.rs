@@ -321,9 +321,27 @@ fn a_document_whose_own_profile_is_unreadable_is_refused_unchanged() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A readable profile of another colour mode on the document (a CMYK tag on an RGB document) cannot describe its pixels
+/// either: refused, as an unreadable one is.
+#[test]
+fn a_document_tagged_with_another_mode_is_refused_unchanged() {
+    let (dir, path) = profile_file("abstract-wrong-mode", &halving_profile());
+    let mut s = patches(8);
+    s.edit("cmyk tag", |doc, _| {
+        doc.icc_profile = Some(Arc::new(Builtin::CoatedCmyk.profile().to_bytes().to_vec()));
+        Ok(())
+    })
+    .unwrap();
+    let before = state(&s);
+    let err = s.execute("edit.convertToProfile", json!({"profile": path})).expect_err("refused").to_string();
+    assert!(err.contains("abstract profile `") && err.contains("does not fit its colour mode"), "{err}");
+    assert_eq!(state(&s), before, "unchanged");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A flat colour that the effect moves to between two levels: without Use Dither every pixel gets
 /// the same level; with it, the rounding error is spread, so the levels differ from pixel to pixel
-/// and average to the exact value. Colours are tried until one lands between levels.
+/// and stay within a level of the plain result, also on average. Colours are tried until one lands between levels.
 #[test]
 fn use_dither_spreads_a_value_between_two_levels() {
     let (dir, path) = profile_file("abstract-dither", &halving_profile());
@@ -344,7 +362,7 @@ fn use_dither_spreads_a_value_between_two_levels() {
                 assert!(near(&pixels[0], plain), "{colour}: within a level of the plain result");
                 for channel in 0..3 {
                     let mean = pixels.iter().map(|p| f64::from(p[channel])).sum::<f64>() / pixels.len() as f64;
-                    assert!((mean - f64::from(plain[channel])).abs() <= 1.0, "{colour}: the row averages to the plain value within a level");
+                    assert!((mean - f64::from(plain[channel])).abs() <= 1.0, "{colour}: the row stays within a level of the plain value on average");
                 }
             } else {
                 assert!(pixels.iter().all(|p| p == &pixels[0]), "{colour}: flat without dither");

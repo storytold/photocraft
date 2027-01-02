@@ -157,7 +157,7 @@ pub(super) fn admit(doc: &Document, doc_profile: &Profile, dst: &Profile, target
 }
 
 /// The first Smart Object of `doc`, hidden and nested ones included.
-pub(super) fn first_placed(doc: &Document) -> Option<&Layer> {
+fn first_placed(doc: &Document) -> Option<&Layer> {
     let mut pending: Vec<&Layer> = doc.layers.iter().collect();
     while let Some(layer) = pending.pop() {
         if matches!(layer.content, LayerContent::Smart(_)) {
