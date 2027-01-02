@@ -98,12 +98,13 @@ fn the_copy_is_only_the_selected_pixels() {
     // A blue dot between two selected pieces, inside their bounds but not selected, stays where it is.
     app.run("select.deselect", json!({})).unwrap();
     app.run("paint.pencil", json!({"points": [[32, 18]], "size": 6, "hardness": 100, "color": "#0000ff"})).unwrap();
+    app.run("paint.pencil", json!({"points": [[39, 18]], "size": 4, "hardness": 100, "color": "#0000ff"})).unwrap();
     app.run("select.rect", json!({"x": 10, "y": 10, "width": 16, "height": 16})).unwrap();
     app.run("select.rect", json!({"x": 38, "y": 10, "width": 2, "height": 16, "mode": "add"})).unwrap();
     press(&mut app);
     tool_event(&mut app, ToolEvent::Move { x: 76.0, y: 16.0, pressure: 1.0 }, egui::Modifiers::NONE);
     let (shown, _) = drag_doc(&mut app).expect("the canvas shows the copy");
-    assert!(blue(&shown, 78, 18), "the selected dot is copied");
+    assert!(blue(&shown, 78, 18) && blue(&shown, 99, 18), "the dots in both selected pieces are copied");
     assert!(blue(&shown, 32, 18) && !blue(&shown, 92, 18), "the unselected dot stays and is not copied");
 }
 
@@ -196,7 +197,8 @@ fn a_drag_under_a_layer_mask_shows_what_release_leaves() {
             assert_eq!(blue_shown(&shown, 78, 48), shows, "dragging: {case}, sample all layers: {sample_all}");
             let before = app.session.active().unwrap().history.past_len();
             tool_event(&mut app, ToolEvent::Up { x: 76.0, y: 46.0 }, egui::Modifiers::NONE);
-            assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "release runs the move");
+            assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "release records one step");
+            assert_eq!(app.session.journal.last().unwrap().0, "paint.contentAwareMove");
             assert_eq!(blue_shown(&doc(&app), 78, 48), shows, "released: {case}, sample all layers: {sample_all}");
             app.run("edit.undo", json!({})).unwrap();
         }

@@ -1064,7 +1064,8 @@ const PREVIEW_MARGIN: i32 = 48;
 
 /// A live preview of `paint.contentAwareMove` that can run on any thread: the document as of
 /// [`preview`], with the move's params. Cheaper than the command: a small sampling margin, and a
-/// selection larger than [`PREVIEW_MAX_PIXELS`] is solved scaled down and enlarged back (coarse).
+/// selection larger than the pixel budget ([`PREVIEW_MAX_PIXELS`] for [`preview`]) is solved scaled
+/// down and enlarged back (coarse).
 /// The result is close to, not the same as, what the command makes; [`Self::refine`] gives the
 /// command's own result for a coarse one.
 pub struct ContentAwarePreview {
@@ -1131,7 +1132,8 @@ pub fn preview(s: &Session, p: &Value) -> Result<ContentAwarePreview> {
     preview_with_pixel_budget(s, p, PREVIEW_MAX_PIXELS)
 }
 
-/// Prepare a preview with a bound on the number of pixels solved at full resolution.
+/// Prepare a preview with a bound (at least 1) on the number of pixels solved at full resolution: a
+/// larger selection gives a coarse one ([`ContentAwarePreview::is_coarse`]).
 pub fn preview_with_pixel_budget(s: &Session, p: &Value, max_pixels: u64) -> Result<ContentAwarePreview> {
     let captured = crate::channel_cmds::inject_target(s, CMD, p.clone());
     let p = &captured;
