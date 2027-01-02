@@ -2,6 +2,11 @@ use super::planes::{color_count, edit_mode, luminosity, read_plane, tone};
 use super::view::{color_names, composite_name, duotone_channel_name};
 use super::{BlendMode, ColorMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, from_rgba, sel, to_rgba};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TRANSPARENCY_PLANE_SAMPLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Channel references
 
@@ -472,6 +477,16 @@ impl ResolvedSource {
         Ok(())
     }
 
+    /// A layer whose missing tiles have zero coverage, so they need not be sampled.
+    pub(super) fn transparency_layer(&self) -> Option<&super::Surface> {
+        if self.r != ChanRef::Transparency || self.merged_transparency || self.invert {
+            return None;
+        }
+        let s = self.doc.layer(self.layer.or(self.active)?)?.surface()?;
+        let fmt = s.format();
+        (fmt.alpha && s.default_pixel().get(fmt.mode.color_channels()) == Some(&0.0)).then_some(s)
+    }
+
     /// A layer's transparency over only the part of the canvas it can cover, as `(band, plane)`:
     /// the plane is the layer's alpha inside `band` and the layer is transparent outside it.
     /// `None` when the source is not one layer's own transparency with a transparent default
@@ -485,26 +500,16 @@ impl ResolvedSource {
     /// `canceled` is asked between batches of rows: once it says so the rest are left unread
     /// (the caller then drops the result).
     pub(super) fn transparency_band(&self, canceled: &dyn Fn() -> bool) -> Option<(photocraft_geom::Rect, Vec<f32>)> {
-        if self.r != ChanRef::Transparency || self.merged_transparency || self.invert {
-            return None;
-        }
-        let doc = &*self.doc;
-        let s = doc.layer(self.layer.or(self.active)?)?.surface()?;
-        let fmt = s.format();
-        if !fmt.alpha {
-            return None;
-        }
-        let a = fmt.mode.color_channels();
-        // Untiled pixels read as the default pixel: it must be transparent for them to be skipped.
-        if s.default_pixel().get(a).is_none_or(|v| *v != 0.0) {
-            return None;
-        }
-        let band = s.tile_bounds().intersect(&doc.bounds());
+        let s = self.transparency_layer()?;
+        let a = s.format().mode.color_channels();
+        let band = s.tile_bounds().intersect(&self.doc.bounds());
         if band.is_empty() {
             return Some((photocraft_geom::Rect::EMPTY, Vec::new()));
         }
         let w = band.width() as usize;
         let mut plane = vec![0.0f32; w * band.height() as usize];
+        #[cfg(test)]
+        TRANSPARENCY_PLANE_SAMPLES.set(plane.len());
         // Rows in parallel, a batch at a time, checking for cancellation between batches.
         const BATCH_ROWS: usize = 256;
         for (k, batch) in plane.chunks_mut(w * BATCH_ROWS).enumerate() {
@@ -536,6 +541,10 @@ impl ResolvedSource {
         // Guard every caller (`.remove(0)` / `src[0]`) against an empty source.
         if planes.is_empty() {
             return Err(bad(cmd, "the source has no channels"));
+        }
+        #[cfg(test)]
+        if self.r == ChanRef::Transparency {
+            TRANSPARENCY_PLANE_SAMPLES.set(planes[0].len());
         }
         if self.invert {
             for pl in &mut planes {

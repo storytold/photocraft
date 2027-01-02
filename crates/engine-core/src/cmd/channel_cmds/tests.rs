@@ -1040,6 +1040,36 @@ fn a_groups_transparency_leaves_a_floating_selection_floating() {
     assert_eq!(selection_bounds(&s), Some((15, 10, 20, 20)), "it loads the pixels where the piece dropped");
 }
 
+/// #12289: a Ctrl-click loads the two painted corners without a float plane spanning the gap.
+#[test]
+fn sparse_transparency_skips_the_plane_between_distant_tiles() {
+    use super::refs::TRANSPARENCY_PLANE_SAMPLES;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2050, "height": 1030, "depth": 16, "background": "transparent"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("corners", |doc, _| {
+        let pixels = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        pixels.fill_rect(Rect::new(-4, -4, 5, 5), &[0.0, 0.0, 0.0, 0.25]);
+        pixels.fill_rect(Rect::new(2048, 1024, 2054, 1035), &[0.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    rect(&mut s, 400, 300, 30, 20, "new");
+    TRANSPARENCY_PLANE_SAMPLES.set(0);
+    s.execute("select.loadSelection", json!({"channel": "transparency", "layer": id.0})).unwrap();
+    let mask = doc(&s).selection.as_ref().unwrap();
+    assert_eq!(mask.content_bounds(), doc(&s).bounds());
+    assert_eq!(mask.tile_count(), 2);
+    assert!((sel_at(&s, 0, 0) - 64.0 / 255.0).abs() < 1e-5);
+    assert_eq!(sel_at(&s, 410, 310), 0.0);
+    assert_eq!(sel_at(&s, 2049, 1029), 1.0);
+    assert_eq!(TRANSPARENCY_PLANE_SAMPLES.get(), 0, "the gap must not allocate a plane");
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("select.loadSelection", json!({"channel": "transparency", "layer": id.0, "operation": "add"})).unwrap();
+    assert_eq!(sel_at(&s, 2049, 1029), 1.0);
+    assert_eq!(TRANSPARENCY_PLANE_SAMPLES.get(), 0, "adding to no selection also starts from the layer");
+}
+
 #[test]
 fn loading_a_layers_transparency_reads_only_its_tiles_with_the_same_result() {
     // A layer's own transparency is read from its tiles alone (`transparency_band`); the

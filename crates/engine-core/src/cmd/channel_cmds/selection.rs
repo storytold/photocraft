@@ -177,6 +177,38 @@ impl Luminosity {
     }
 }
 
+/// Replace needs only the layer's own alpha. For widely separated tiles, reuse
+/// one tile of samples instead of allocating floats for every gap (#12289).
+fn sparse_transparency(src: &Surface, canvas: Rect, ctx: &crate::jobs::JobCtx) -> Result<Option<Surface>> {
+    let alpha = src.format().mode.color_channels();
+    let mut mask = Surface::new(PixelFormat::GRAY8);
+    let full = mask.try_solid_tile(&[1.0])?;
+    let mut samples = Vec::new();
+    for (coord, _) in src.tiles() {
+        ctx.check()?;
+        let r = coord.rect().intersect(&canvas);
+        if r.is_empty() {
+            continue;
+        }
+        let width = r.width() as usize;
+        samples.resize(width * r.height() as usize, 0.0);
+        for (y, row) in (r.y0..r.y1).zip(samples.chunks_exact_mut(width)) {
+            src.sample_row_strided(y, r.x0, 1, alpha, row);
+        }
+        // Match the GRAY8 builder: drop empty tiles and share opaque ones.
+        let (lo, hi) = samples.iter().fold((u8::MAX, 0u8), |(lo, hi), &v| {
+            let byte = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            (lo.min(byte), hi.max(byte))
+        });
+        if lo == u8::MAX && r == coord.rect() {
+            mask.put_tiles([(*coord, full.clone())]);
+        } else if hi > 0 {
+            mask.try_write_region(r, &samples)?;
+        }
+    }
+    Ok((mask.tile_count() > 0).then_some(mask))
+}
+
 pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     load_channel(s, p, false)
 }
@@ -252,16 +284,6 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
     // Loading into no selection starts one, including Subtract and Intersect thumbnail clicks.
     // A stored selection (even a full tileless surface) keeps its original channel arithmetic.
     let mode = if old.is_none() && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect) { SelectionMode::Replace } else { mode };
-    // Add and Subtract keep the old selection outside the band, while the full-canvas path
-    // keeps only the canvas: take the band path only when that is the same thing (the old
-    // selection lies within the canvas, as it does unless a transform moved it past an edge,
-    // and is unselected where it has no tiles).
-    let keeps_outside = matches!(mode, SelectionMode::Add | SelectionMode::Subtract);
-    // An imported selection may not be GRAY8: the full-canvas path quantizes it as before.
-    let band_matches = !keeps_outside
-        || old.as_ref().is_none_or(|m| {
-            m.format() == PixelFormat::GRAY8 && m.default_pixel().first().is_none_or(|v| *v == 0.0) && m.content_bounds().intersect(&area) == m.content_bounds()
-        });
     let label_owned = label.to_string();
     // Nothing more than half selected: the reference application warns that the edges won't show, after
     // recording the step (#18436); the shell shows that warning. This walks the mask, so the job does it.
@@ -275,6 +297,24 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
         true,
         move |ctx| {
             ctx.progress(0.0, "Reading channel");
+            // Keep parallel row reads for dense layers. When most of the band's tiles
+            // are missing, avoid visiting the empty space between them.
+            if (mode == SelectionMode::Replace || (mode == SelectionMode::Add && old.is_none()))
+                && let Some(layer) = src.transparency_layer()
+                && layer.tile_bounds().intersect(&area).tile_count() > 4 * layer.tile_count() as u64
+            {
+                return Ok(with_weak(sparse_transparency(layer, area, ctx)?));
+            }
+            // Add/Subtract retain old coverage outside the band. Verify it lies on
+            // the canvas in the worker: scanning the old mask can read scratch tiles.
+            let band_matches = !matches!(mode, SelectionMode::Add | SelectionMode::Subtract)
+                || old.as_ref().is_none_or(|m| {
+                    if m.format() != PixelFormat::GRAY8 || m.default_pixel().first().is_some_and(|v| *v != 0.0) {
+                        return false;
+                    }
+                    let bounds = m.content_bounds();
+                    bounds.intersect(&area) == bounds
+                });
             // A layer's transparency (⌘-click its thumbnail): only the part the layer covers,
             // combined as a band, never a canvas-sized plane (see `transparency_band`). Neither
             // the luminosity nor an alpha's strength applies to a transparency source.
