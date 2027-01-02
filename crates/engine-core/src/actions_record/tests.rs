@@ -385,6 +385,9 @@ fn a_place_recorded_from_an_artboard_plays_in_another_document() {
     // A centre given without a board is the caller's own.
     let centred = json!({"path": "a.png", "center": [9.0, 9.0]});
     assert_eq!(super::portable(&s, "file.placeEmbedded", centred.clone(), &before), centred);
+    // The part in view when the file was dropped is not (#30959).
+    let dropped = json!({"path": "a.png", "frame": false, "viewportCenter": [185.0, 115.0]});
+    assert_eq!(super::portable(&s, "file.placeEmbedded", dropped, &before), json!({"path": "a.png", "frame": false}));
 }
 
 #[test]

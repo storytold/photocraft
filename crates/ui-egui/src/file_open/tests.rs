@@ -2466,7 +2466,7 @@ fn synchronous_svg_place_displays_omitted_image_warning() {
 }
 
 /// A PDF with one page per `(width, height)` in points, each painted black all over.
-fn painted_pdf(pages: &[(u32, u32)]) -> Vec<u8> {
+pub(super) fn painted_pdf(pages: &[(u32, u32)]) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     let mut object = |out: &mut Vec<u8>, n: usize, body: String| {

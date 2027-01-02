@@ -200,11 +200,17 @@ impl PlaceSteps {
             None if self.input.fit && (w * base > cw || h * base > ch) => (cw / w).min(ch / h),
             None => base,
         };
-        let center = match (self.input.on_selection, p.get("center").and_then(Value::as_array)) {
-            (Some(c), _) => c,
-            (None, Some(c)) if c.len() == 2 => (c[0].as_f64().unwrap_or(cw / 2.0), c[1].as_f64().unwrap_or(ch / 2.0)),
-            _ => self.input.artboard.map_or((cw / 2.0, ch / 2.0), |(_, centre)| centre),
+        let point = |key: &str| match p.get(key).and_then(Value::as_array).map(Vec::as_slice) {
+            Some([x, y]) => Some((x.as_f64().unwrap_or(cw / 2.0), y.as_f64().unwrap_or(ch / 2.0))),
+            _ => None,
         };
+        let center = self
+            .input
+            .on_selection
+            .or_else(|| point("center"))
+            .or(self.input.artboard.map(|(_, centre)| centre))
+            .or_else(|| point("viewportCenter"))
+            .unwrap_or((cw / 2.0, ch / 2.0));
         // `scale` is the caller's: bound the resampled size before allocating it (a frame's image
         // renders through its smart object, which has its own budget). Resampling rounds the far
         // output edges outward; an unresampled placement keeps its size.
