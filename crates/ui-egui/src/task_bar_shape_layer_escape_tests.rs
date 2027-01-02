@@ -109,6 +109,29 @@ fn escape_on_a_stroke_width_drag_restores_the_first_width_in_one_step() {
     assert_eq!(history(&h), before + 1, "the drag and its cancel stay one history step");
 }
 
+/// Escape on a Stroke colour drag that began on a width-0 stroke brings the width back to 0 too, although the
+/// first edit made it 3 and the bar rebuilt its target from the shape before the cancel.
+#[test]
+fn escape_on_a_stroke_colour_drag_restores_a_zero_width() {
+    let (mut h, id) = harness();
+    h.state_mut().run("shape.edit", json!({"layer": id.0, "stroke": {"color": "#000000", "width": 0.0}})).unwrap();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let black = photocraft_doc::Fill::Solid(Color::rgba(0.0, 0.0, 0.0, 1.0));
+    let gradients = [black.clone(), black];
+    let before = history(&h);
+    let id0 = GestureId::new(5);
+    let t = super::target(h.state()).unwrap();
+    let first = vec![EditEvent::<Paint>::begin(id0, Mixed::Same(red()), std::sync::Arc::from("Stroke"), None), EditEvent::update(id0, blue())];
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], first.into_iter().map(super::Change::Stroke).collect());
+    assert_eq!(shape(&h, id).stroke.map(|s| s.width), Some(3.0), "the drag made the stroke visible");
+    let t = super::target(h.state()).unwrap();
+    let cancel = EditEvent::<Paint>::cancel(id0, CancelReason::Dismissed, Some(Mixed::Same(red())));
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], vec![super::Change::Stroke(cancel)]);
+    assert_eq!(shape(&h, id).stroke.map(|s| s.width), Some(0.0), "the width comes back to 0");
+    assert_eq!(history(&h), before + 1, "the drag and its cancel stay one history step");
+}
+
 /// Escape on a radius drag restores the radius the drag began with.
 #[test]
 fn escape_on_a_radius_drag_restores_the_first_radius_in_one_step() {

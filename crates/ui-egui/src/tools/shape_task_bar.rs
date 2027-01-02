@@ -57,6 +57,15 @@ struct ShownRect {
     rect: [f32; 4],
 }
 
+/// The stroke width a Stroke colour drag began with, for the gesture, document and layer it runs on.
+#[derive(Clone, Copy)]
+struct StrokeStart {
+    gesture: u64,
+    doc: u64,
+    layer: u64,
+    width: f32,
+}
+
 fn shown_id() -> egui::Id {
     egui::Id::unique("shape-layer-task-bar-rect")
 }
@@ -373,14 +382,21 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
                 (json!({"fill": fill_param(paint, &gradients[0], inks[0].filter(|_| committed(event)))}), coalesce(t, "fill", event))
             }
             Change::Stroke(event) => {
+                // Read first: a cancel with no start colour still ends the gesture's remembered width.
+                let start_width = stroke_start_width(ctx, t, event);
                 let Some(paint) = event.landed() else { continue };
                 if committed(event) {
                     recent = solid_rgb(paint).or(recent);
                     remembered.extend(picked_gradient(paint, &gradients[1]));
                 }
                 let color = fill_param(paint, &gradients[1], inks[1].filter(|_| committed(event)));
-                let width = t.shape.stroke.as_ref().map_or(0.0, |s| s.width);
-                let stroke = if color.is_null() { Value::Null } else { json!({"color": color, "width": crate::vector_ui::enabled_stroke_width(width)}) };
+                // A cancel puts back the width the drag began with (a width-0 stroke stays invisible);
+                // every other event turns a 0 width into the visible default.
+                let width = match event {
+                    EditEvent::Cancel { .. } => start_width,
+                    _ => crate::vector_ui::enabled_stroke_width(t.shape.stroke.as_ref().map_or(0.0, |s| s.width)),
+                };
+                let stroke = if color.is_null() { Value::Null } else { json!({"color": color, "width": width}) };
                 (json!({"stroke": stroke}), coalesce(t, "stroke", event))
             }
             Change::Cells(event) => {
@@ -412,6 +428,25 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
     for g in &remembered {
         crate::shape_gradient_ui::remember_recent(&mut app.ui.recent_gradients, g);
     }
+}
+
+/// The stroke width a Stroke colour drag began with, before its first edit turned a 0 width into
+/// the visible default. `t` is rebuilt from the shape every frame, so the width is kept per
+/// gesture, document and layer across frames and forgotten when the gesture commits or cancels.
+/// An event of no gesture (`Set`) has no start: the shape's current width.
+fn stroke_start_width<T>(ctx: &egui::Context, t: &Target, event: &EditEvent<T>) -> f32 {
+    let now = t.shape.stroke.as_ref().map_or(0.0, |s| s.width);
+    let Some(gesture) = event.id() else { return now };
+    let key = egui::Id::unique("shape-task-bar-stroke-start");
+    let kept = ctx.data(|data| data.get_temp::<StrokeStart>(key)).filter(|s| s.gesture == gesture.0 && s.doc == t.doc && s.layer == t.layer.0);
+    ctx.data_mut(|data| {
+        if matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }) {
+            data.remove::<StrokeStart>(key);
+        } else if kept.is_none() {
+            data.insert_temp(key, StrokeStart { gesture: gesture.0, doc: t.doc, layer: t.layer.0, width: now });
+        }
+    });
+    kept.map_or(now, |s| s.width)
 }
 
 /// Whether `event` ends an edit (not a step of a running gesture or its cancel).
