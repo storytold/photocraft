@@ -1,18 +1,22 @@
 //! Paragraph Text Size: Alt+drag with the Type tool sizes the new paragraph box in a hosted
 //! parameter dialog instead of committing the drag (#12044). Width and Height open in document
-//! pixels with the size of the rectangle the drag drew, decimals kept (99.5), from the press point as
+//! pixels with the size of the rectangle the drag drew, rounded to one decimal (99.5), from the press point as
 //! its centre or its corner, as the tool's `box_drag` decides (#29444). The box keeps that
 //! rectangle's top-left, also when the size is changed here. OK runs the same `type.create` a plain
 //! drag does, so the placeholder text lands selected exactly as it does there; Cancel closes the
 //! dialog and creates nothing.
 //!
-//! Both fields take 0 to 300000 px and say so in an alert when a typed value is past that range or
+//! The arrow keys step a field by 100 from the value as it is, by 1000 with Shift, and stop at 0
+//! (#29457). Both fields take 0 to 300000 px and say so in an alert when a typed value is past that range or
 //! is not a number (#29450); [`size_row`] has the rule for each case. While a field still holds
 //! an entry that is not a number, `ui.dialog.confirm` is refused by [`check`] and names the field.
-//! There is no unit menu. The
-//! engine still refuses a box it cannot make (a size of 0). A drag upwards or to the left of its
-//! start keeps today's rule (the box is the rectangle between the two points), and Cancel beyond
-//! closing the dialog is not specified.
+//! There is no unit menu. The engine still refuses a box it cannot make (a size of 0), with one
+//! measured exception (#29454): with the Horizontal Type tool, a 0 in Width or Height (the other
+//! side not negative) makes point text at the drag's release point instead of a box, when the drag
+//! went down and to the right; every other size still goes to `type.create` as a box. A drag
+//! upwards or to the left of its start keeps today's rule whatever the size (the box is the
+//! rectangle between the two points, a 0 is refused), and Cancel beyond closing the dialog is not
+//! specified.
 //!
 //! The Vertical Type Mask tool reuses this dialog (#12090).
 //!
@@ -21,7 +25,8 @@
 //!
 //! The dialog is a hosted parameter dialog with a key of its own, so `ui.inspect`, `ui.dialog.set`
 //! and `ui.dialog.confirm` drive it like the other parameter dialogs. The rectangle's
-//! top-left, the document it was made in and the tool, type
+//! top-left, the drag's release point (where point text is placed), the document it was made in
+//! and the tool, type
 //! options and placeholder preference the new layer is built from are not fields: they are the
 //! family's captured value, read by [`run`]. The last of those is taken when the dialog opens rather
 //! than at OK, because the reference application's dialog is modal — the layer keeps what was active
@@ -79,7 +84,8 @@ fn size_row(key: &'static str, label: impl Into<Label>, opening: f64) -> Param {
 /// or Enter commits it, and each one that fails leaves an alert for [`take_alert`] and keeps the dialog open:
 /// a number past [`SIZE_PX`] takes the closest end; text that is no number puts the value from before the edit back;
 /// so does the wrong decimal mark under a decimal comma; `50%` keeps the 50; an emptied field shows the range alert
-/// and keeps its value.
+/// and keeps its value. An arrow key adds or takes away 100 from the value as it is, 1000 with Shift (#29457), and stops
+/// at the range's ends.
 fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext, key: &str, name: &Label, opening: f64) -> egui::Response {
     let env = Env::of(ui);
     let stored = fields.number(key).filter(|v| v.is_finite()).unwrap_or(opening);
@@ -102,7 +108,12 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     });
     // Under a decimal point the comma was not measured and keeps its reading as a group mark.
     let codec = if comma { codec.strict_decimal() } else { codec };
-    let mut field = NumberField::new(name.clone(), Bind::given(Some(stored)).reset(Some(opening))).codec(codec).range(SIZE_PX).step(1.0).invalid_entries();
+    let mut field = NumberField::new(name.clone(), Bind::given(Some(stored)).reset(Some(opening)))
+        .codec(codec)
+        .range(SIZE_PX)
+        .step(100.0)
+        .step_keeps_decimals()
+        .invalid_entries();
     if let Some(key) = cx.part_key(key) {
         field = field.automation_key(key);
     }
@@ -218,22 +229,32 @@ fn set_size(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), St
 }
 
 /// Open the dialog on the rectangle an Alt+drag drew: top-left `(x, y)`, size `w` × `h`, in document
-/// pixels and exactly as drawn (the fields keep the decimals). The top-left, the document the drag
-/// was made in and the settings the new layer is built from are captured for [`run`]: OK creates the
-/// text only while that document is still the active one, and with the tool and options that were
-/// active at the drag.
+/// pixels, rounded to the one decimal the fields show and held to their range of 0 to 300000.
+/// The top-left, the drag's release point `release` (where a size of 0 makes point text, #29454),
+/// the document the drag was made in and the settings the new layer is built from are captured for
+/// [`run`]: OK creates the text only while that document is still the active one, and with the tool
+/// and options that were active at the drag.
 ///
 /// The settings are snapshotted at the drag's release and carried here rather than read at OK,
 /// because the reference application's dialog is modal: nothing can change the tool (horizontal or
 /// vertical) or its options between the Alt+drag and OK, so the box always uses what was active at
 /// the drag. A control that changes them while the dialog happens to be open therefore cannot leak
 /// into the new layer (#12044, and #12508 for its mask mode).
-pub(crate) fn open(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, s: &crate::type_tool::TypeSnapshot) -> DialogId {
+pub(crate) fn open(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, release: [f64; 2], s: &crate::type_tool::TypeSnapshot) -> DialogId {
+    // A drag down and to the right ends past its top-left on both axes (a box drag is at least a few
+    // pixels each way), so the release point is strictly beyond `at`; an upward or leftward drag ends
+    // on the top-left's own row or column. Point text is only measured for the former (#29454).
+    let forward = release[0] > at[0] && release[1] > at[1];
     let captured = json!({
         "at": [at[0], at[1]],
+        "release": [release[0], release[1]],
+        "forward": forward,
         "document": app.session.active().map(|st| json!(st.doc.id)).unwrap_or(Value::Null),
         "settings": s,
     });
+    // The fields show one decimal, and OK makes the box with the numbers shown. They also hold
+    // 0 to 300000 px, and a stored value outside that range would show and be used as it is.
+    let [w, h] = [w, h].map(|px| ((px * 10.0).round() / 10.0).clamp(SIZE_PX.start().max(0.0), *SIZE_PX.end()));
     // An alert the last dialog closed on is not this one's.
     let _ = take_alert(app.ctx());
     let fields = DialogFields::from_pairs([(WIDTH, FieldValue::Number(w)), (HEIGHT, FieldValue::Number(h))]);
@@ -241,7 +262,9 @@ pub(crate) fn open(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, s: &cr
 }
 
 /// OK: create the paragraph text the dialog sized, the same layer a plain drag of the same box
-/// would have made, and hand the keyboard to its editor as the drag's release does.
+/// would have made, and hand the keyboard to its editor as the drag's release does. The exception
+/// is the Horizontal Type tool's drag down and to the right with a 0 in Width or Height (the other
+/// side not negative): that makes point text at the captured release point instead (#29454).
 pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let captured = params::captured(app, &result.key);
     // The box was dragged in one document: never put the text into another one that became active since.
@@ -261,12 +284,34 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     // The settings are the ones the drag had, not the ones the app has now: the reference dialog is
     // modal, so a control that switched the tool or edited the options while it was open has no say
     // in this layer (#12044).
-    let Ok(settings) = serde_json::from_value(captured.get("settings").cloned().unwrap_or(Value::Null)) else {
+    let Ok(settings) = serde_json::from_value::<crate::type_tool::TypeSnapshot>(captured.get("settings").cloned().unwrap_or(Value::Null)) else {
         crate::dialogs::alerts::report_error(app, "the Paragraph Text Size dialog has no settings snapshot");
         return;
     };
-    let mut p = crate::type_tool::create_params(app, true, &settings);
-    p["box"] = json!([x, y, w, h]);
+    // #29454: with a width or height of 0, the reference application's Horizontal Type tool dialog
+    // makes point text, placed where the mouse was released instead of a box. The vertical type and
+    // mask tools' behavior with 0 was not measured and keeps today's rule (`type.create` refuses a
+    // box of size 0). A negative size was not measured either and keeps today's refusal, and so
+    // does a drag up or to the left of its start.
+    let forward = captured.get("forward").and_then(Value::as_bool).unwrap_or(false);
+    let point = forward && settings.tool == crate::state::Tool::Type && ((w == 0.0 && h >= 0.0) || (h == 0.0 && w >= 0.0));
+    let p = if point {
+        let release = captured.get("release").and_then(Value::as_array);
+        let (Some(rx), Some(ry)) =
+            (release.as_ref().and_then(|a| a.first()).and_then(Value::as_f64), release.as_ref().and_then(|a| a.get(1)).and_then(Value::as_f64))
+        else {
+            crate::dialogs::alerts::report_error(app, "the Paragraph Text Size dialog has no release point");
+            return;
+        };
+        let mut p = crate::type_tool::create_params(app, false, &settings);
+        p["x"] = json!(rx);
+        p["y"] = json!(ry);
+        p
+    } else {
+        let mut p = crate::type_tool::create_params(app, true, &settings);
+        p["box"] = json!([x, y, w, h]);
+        p
+    };
     // A refused create already said why in the status bar, as the gesture's own create does.
     if crate::type_tool::create_layer(app, p, None, &settings).is_ok() {
         crate::type_tool::focus_editor(ctx);
@@ -278,3 +323,10 @@ mod tests;
 
 #[cfg(test)]
 mod entry_alerts_tests;
+
+#[cfg(test)]
+mod arrow_step_tests;
+
+#[cfg(test)]
+#[path = "paragraph_text_size/zero_size_tests.rs"]
+mod zero_size_tests;
