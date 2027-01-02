@@ -63,7 +63,10 @@ fn the_three_entries_follow_the_mode_and_depth_table() {
                 } else {
                     "32-bit"
                 };
-                assert!(matches!(&result, Err(crate::EngineError::Disabled(_, why)) if why.contains(needle)), "{name}: {id} is refused with a reason naming {needle:?}: {result:?}");
+                assert!(
+                    matches!(&result, Err(crate::EngineError::Disabled(_, why)) if why.contains(needle)),
+                    "{name}: {id} is refused with a reason naming {needle:?}: {result:?}"
+                );
                 let after = s.active().unwrap();
                 assert_eq!(after.doc, doc, "{name}: {id} changes nothing");
                 assert_eq!(after.history.past_len(), steps, "{name}: {id} adds no history state");
