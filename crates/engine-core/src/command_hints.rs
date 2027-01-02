@@ -4,9 +4,16 @@
 
 use crate::commands;
 
-/// Names that are documented elsewhere and can't be found by spelling alone: a protocol method
-/// mistaken for the engine command that does the same thing.
-const ALIASES: &[(&str, &str)] = &[("engine.commands", "command.list"), ("document.undo", "edit.undo"), ("document.redo", "edit.redo")];
+/// Names people expect that can't be found by spelling alone, each with the command that does it
+/// and, where the command alone doesn't say how, the parameter to give it.
+const ALIASES: &[(&str, &str, &str)] = &[
+    ("engine.commands", "command.list", ""),
+    ("document.undo", "edit.undo", ""),
+    ("document.redo", "edit.redo", ""),
+    ("document.new", "file.new", ""),
+    ("document.info", "document.inspect", ""),
+    ("select.ellipse", "select.rect", r#""ellipse":true with x, y, width and height"#),
+];
 
 /// At most this many suggestions per error.
 const MAX_SUGGESTIONS: usize = 3;
@@ -62,7 +69,10 @@ pub fn did_you_mean(names: &[&str]) -> String {
 
 /// The hint appended to "unknown command `id`": registered ids close to `id`, or `""`.
 pub fn unknown_command_hint(id: &str) -> String {
-    let mut names: Vec<&str> = ALIASES.iter().filter(|(from, _)| *from == id).map(|(_, to)| *to).collect();
+    if let Some((_, to, params)) = ALIASES.iter().find(|(from, ..)| *from == id).filter(|(.., params)| !params.is_empty()) {
+        return format!("{} Give it {params}", did_you_mean(&[to]));
+    }
+    let mut names: Vec<&str> = ALIASES.iter().filter(|(from, ..)| *from == id).map(|(_, to, _)| *to).collect();
     for n in near_matches(id, commands::command_specs().iter().map(|s| s.id)) {
         if names.len() < MAX_SUGGESTIONS && !names.contains(&n) {
             names.push(n);
@@ -124,6 +134,21 @@ mod tests {
         // Nothing close: the plain error.
         assert_eq!(unknown("zzzz.qqqq"), "unknown command `zzzz.qqqq`");
         assert_eq!(unknown(""), "unknown command ``");
+    }
+
+    #[test]
+    fn expected_names_point_at_the_command_that_does_it() {
+        crate::install().unwrap();
+        assert_eq!(
+            unknown("select.ellipse"),
+            r#"unknown command `select.ellipse`; did you mean `select.rect`? Give it "ellipse":true with x, y, width and height"#
+        );
+        assert!(unknown("document.new").contains("`file.new`"), "{}", unknown("document.new"));
+        assert!(unknown("document.info").contains("`document.inspect`"), "{}", unknown("document.info"));
+        for (from, to, _) in ALIASES {
+            assert!(commands::find(from).is_none(), "{from} is a command, not an alias");
+            assert!(commands::find(to).is_some(), "{to} is not registered");
+        }
     }
 
     #[test]

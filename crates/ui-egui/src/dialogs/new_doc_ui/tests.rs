@@ -81,7 +81,14 @@ fn preset_sets_size_resolution_and_create_params_drop_ui_keys() {
     ];
     for (settings, expected) in table {
         let params = create_params(&settings);
-        assert_eq!(params, expected);
+        // The display units ride along for the Recent card; the rest is what `file.new` creates from.
+        let mut creating = params.clone();
+        let units = [creating.as_object_mut().unwrap().remove("unit"), creating.as_object_mut().unwrap().remove("resolutionUnit")];
+        assert_eq!(creating, expected);
+        assert_eq!(
+            units,
+            [Some(json!(unit_key(settings.unit))), Some(json!(if settings.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" }))]
+        );
         let mut s = photocraft_engine::Session::new();
         s.execute("file.new", params).unwrap_or_else(|e| panic!("{expected}: {e}"));
         let d = &s.active().unwrap().doc;
@@ -107,6 +114,21 @@ fn preset_sets_size_resolution_and_create_params_drop_ui_keys() {
     assert_eq!(to_options(&captured).background, BackgroundContents::Custom([0.1, 0.2, 0.3]));
     let following = DocumentSettings { background: "backgroundColor".into(), background_color: None, ..read };
     assert_eq!(to_options(&following).background, BackgroundContents::BackgroundColor);
+}
+
+/// `file.new` accepts `#rrggbbaa`, so a scripted creation can leave such a card in Recent: it opens on that colour's RGB, not White.
+#[test]
+fn a_recent_card_with_an_eight_digit_background_keeps_its_rgb() {
+    let base: DocumentSettings = serde_json::from_value(to_settings(&DocumentOptions::default())).unwrap();
+    let card = |background: &str| DocumentSettings { background: background.into(), ..base.clone() };
+    let custom = |background: &str| to_options(&card(background)).background;
+    let red = BackgroundContents::Custom([1.0, 0.0, 0.0]);
+    assert_eq!(custom("#ff0000"), red);
+    assert_eq!(custom("#ff000080"), red);
+    assert_eq!(custom("ff000080"), red);
+    assert_eq!(custom("#ff00008"), BackgroundContents::White, "seven digits are no colour");
+    assert_eq!(custom("#ff0000+0"), BackgroundContents::White, "a sign is no hex digit");
+    assert_eq!(custom("#ff0000é"), BackgroundContents::White, "a split character is no colour");
 }
 
 /// #4789: the swatch beside Background Contents opens the Color Picker; its colour becomes the new document's
@@ -208,7 +230,7 @@ fn create_makes_a_bitmap_document() {
 #[test]
 fn create_gives_the_new_document_the_picked_pixel_aspect() {
     let mut app = app();
-    app.ui.shell.custom_pars.push(crate::workspace_ui::CustomPar { name: "Cinema".into(), ratio: 1.25 });
+    app.ui.shell.custom_pars.push(crate::workspace_ui::CustomPar { name: "Cinema".into(), ratio: 1.25, id: None });
     assert_eq!(custom_pixel_aspects(&app), [("custom:1.25:Cinema".to_owned(), "Cinema".to_owned())], "saved ratios follow the presets");
     let mut h = harness(app);
     create_with(&mut h, |o| o.pixel_aspect = "d1DvNtsc".into());
@@ -224,22 +246,27 @@ fn create_gives_the_new_document_the_picked_pixel_aspect() {
     assert_eq!(h.state().ui.view.pixel_aspect, SQUARE_PIXELS);
 }
 
-/// #14040: on the installed dialog, the Art & Illustration grids keep their pixels and take the Print Resolution
-/// preference, while a print card there keeps its inches at that resolution.
+/// #14040, #26008: on the installed dialog, the Art & Illustration cards keep their pixels and their own resolution, while
+/// a Photo card keeps its inches at the Print Resolution preference.
 #[test]
-fn a_pixel_grid_creates_its_pixels_at_the_print_resolution() {
+fn only_a_photo_card_takes_the_print_resolution() {
     let mut app = app();
     app.session.edit_prefs(|prefs| prefs.units_and_rulers.print_resolution = 200.0);
     let mut h = harness(app);
-    for (card, size) in [("1000 pixel grid", (1000, 1000)), ("Postcard", (800, 1200))] {
+    let cards = [
+        ("Art & Illustration", "1000 pixel grid", (1000, 1000), 300.0),
+        ("Art & Illustration", "Postcard", (1200, 1800), 300.0),
+        ("Photo", "Portrait, 4 x 6", (800, 1200), 200.0),
+    ];
+    for (tab, card, size, ppi) in cards {
         let id = open(&mut h);
-        h.get_by_label("Art & Illustration").click();
+        h.get_by_label(tab).click();
         h.run_steps(3);
         h.get_by_label_contains(card).click();
         h.run_steps(3);
         assert!(press_create(&mut h, id), "{card}: Create is enabled");
         let doc = &h.state().session.active().expect("a document was created").doc;
-        assert_eq!(((doc.size.width, doc.size.height), doc.resolution_dpi), (size, 200.0), "{card}");
+        assert_eq!(((doc.size.width, doc.size.height), doc.resolution_dpi), (size, ppi), "{card}");
     }
 }
 
@@ -284,4 +311,29 @@ fn advanced_options_follows_background_contents_and_the_float_depth_reads_32_bit
     h.run_steps(3);
     assert!(h.query_by_label("32 bit").is_some(), "the float depth reads 32 bit");
     assert!(h.query_by_label("32 bit (float)").is_none());
+}
+
+/// The hosted controls show English metric names for the existing serialized units (#31078).
+#[test]
+fn metric_unit_names_follow_the_units_set_through_the_host() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness(app());
+    let id = open(&mut h);
+    let heights = [(UnitKind::Centimetres, "Centimeters"), (UnitKind::Millimetres, "Millimeters")].map(|(unit, name)| {
+        let options = options(|o| {
+            o.unit = unit;
+            o.resolution_unit = UnitKind::PixelsPerCentimetre;
+        });
+        crate::new_doc_remember_tests::set_options(&mut h, id, &options);
+        h.run_steps(2);
+        for (label, expected) in [("Width Unit", name), ("Resolution Unit", "Pixels/Centimeter")] {
+            let shown = h.get_by_role_and_label(Role::ComboBox, label).accesskit_node().value();
+            assert_eq!(shown.as_deref(), Some(expected), "{label}");
+        }
+        h.get_by_role_and_label(Role::SpinButton, "Height").accesskit_node().numeric_value().unwrap()
+    });
+    // The width selector sets the unit of both dimensions.
+    assert!((heights[0] * 10.0 - heights[1]).abs() < 0.1, "{heights:?}");
 }

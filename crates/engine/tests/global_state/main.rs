@@ -3,17 +3,24 @@
 //! `it` so plain `cargo test` runs them without the rest of the suite.
 
 mod artboard_export_scratch;
+mod before_image_scratch;
 mod color_settings_presets;
 mod color_settings_text_gamma;
+mod content_aware_scale_selection_scratch;
 mod define_brush_scratch;
+mod delete_snapshot_scratch;
+mod haze_release;
 mod image_assets_scratch;
 mod lut_row_cache_purge;
 mod mask_cache_purge;
 mod memory_gate;
+mod minimum_scratch;
 mod render_video_scratch;
 mod scratch_disk;
 mod scratch_pause;
 mod scratch_release;
+#[cfg(not(target_arch = "wasm32"))]
+mod scratch_resize_noise;
 mod shape_kernel_budget;
 mod smart_source_cache;
 mod smart_source_peak;

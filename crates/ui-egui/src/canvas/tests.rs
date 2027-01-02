@@ -5,6 +5,7 @@ use craft::behavior::kurbo::Size;
 use craft::keymap::Mods;
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
+use craft::ui::runtime::env::Env;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::presets::PresetsExt;
 
@@ -115,6 +116,28 @@ fn selection_edge_scroll_keeps_the_pace_of_other_gestures() {
     assert!((modified - normal).abs() < 0.01, "Shift preserves the temporary Move speed");
 }
 
+/// #23923: the scroll bars take the hover, but an open outline keeps scrolling while the pointer is over them, as it
+/// does just inside and just past them.
+#[test]
+fn polygon_outline_scrolls_while_the_pointer_is_over_the_scroll_bars() {
+    let mut app = edge_scroll_app(Tool::PolygonLasso);
+    let canvas = testing::view(&app).unwrap().rect;
+    let bars = Env::of_root(&testing::ctx(&app)).tokens.tokens().size.icon.md;
+    let over = egui::pos2(canvas.right() - bars / 2.0, canvas.center().y + 20.0);
+    let before = edge_scroll(&mut app, over, Mods::NONE, 8);
+    assert_eq!(before, 0.0, "with no outline open, hovering the scroll bar scrolls nothing");
+    testing::click(&mut app, [800.0, 450.0], egui::Modifiers::NONE);
+    let moved = edge_scroll(&mut app, over, Mods::NONE, 8);
+    assert!(moved > 1.0, "right bar: the open outline scrolls toward the pointer, moved {moved}");
+    let host = craft::ui::runtime::windows::WindowHost::of(&testing::ctx(&app));
+    let top = app.ui.views[0].center[1];
+    host.inject_move(egui::ViewportId::ROOT, egui::pos2(canvas.center().x, canvas.bottom() - bars / 2.0), Mods::NONE, 0.0);
+    for _ in 0..8 {
+        testing::frame(&mut app);
+    }
+    assert!(app.ui.views[0].center[1] > top + 1.0, "bottom bar: the view scrolls down");
+}
+
 #[test]
 fn display_image_matches_egui_unmultiplied_conversion() {
     // Several parallel pieces and a ragged one; translucent, out-of-range and NaN values.
@@ -178,6 +201,27 @@ fn closed_documents_release_navigator_and_canvas_records() {
     assert!(app.raster_logs.keys().all(|(id, _)| *id == other), "the closed document's canvas records go");
     assert!(!app.raster_logs.is_empty(), "the open document's stay");
     assert!(app.navigator_textures.is_empty());
+}
+
+/// #17186: the Navigator's texture for the layers over an open transform box goes with its document.
+#[test]
+fn a_closed_document_releases_the_navigators_covering_texture() {
+    let mut app = app_on_two_displays();
+    let ctx = app.ctx().clone();
+    let first = app.session.active().unwrap().doc.id;
+    // The texture lasts as long as a box is open on the document.
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(app.transform_preview.is_some(), "a box is open");
+    let tex = ctx.load_texture("navigator-above-test", egui::ColorImage::filled([8, 8], egui::Color32::WHITE), TextureOptions::LINEAR);
+    let id = tex.id();
+    ctx.data_mut(|d| d.insert_temp(crate::transform_tool::navigator_above_key(first), ((0u64, 0u64, 0u64), tex)));
+    app.run("file.new", json!({"width":32,"height":32})).unwrap();
+    app.sync_views();
+    assert!(ctx.tex_manager().read().meta(id).is_some(), "an open document keeps its texture");
+    drop(app.session.close(0));
+    app.sync_views();
+    assert!(ctx.tex_manager().read().meta(id).is_none(), "the closed document's covering texture goes");
+    let _: Option<crate::transform_tool::NavigatorAbove> = None;
 }
 
 /// The revision of document `idx`'s canvas composite on `output` this pass, recorded as shown, as a display draws it.
@@ -987,6 +1031,65 @@ fn damage_grows_by_nested_effect_reach() {
     assert_eq!(effect_reach(&[group.clone()]), 2 * m);
     group.visible = false;
     assert_eq!(effect_reach(&[group]), 0);
+}
+
+#[test]
+fn damage_grows_by_every_clarity_layer_past_the_tile_margin_cap() {
+    // Eight Clarity layers reach further together than the margin a tile renders with: a stroke
+    // under them still changes the composite that far out (#22746).
+    use photocraft_doc::{Adjustment, Layer, LayerContent};
+    let adj = Adjustment::ClarityDehaze { clarity: 60.0, dehaze: 0.0 };
+    let mut layers: Vec<Layer> = (0..8).map(|i| Layer::new(format!("clarity {i}"), LayerContent::Adjustment(adj.clone()))).collect();
+    let summed = 8 * photocraft_compose::adjust::spatial_reach(&adj);
+    assert!(summed > photocraft_compose::MAX_SPATIAL_MARGIN, "the fixture reaches {summed} px");
+    assert!(effect_reach(&layers) >= summed, "{} < {summed}", effect_reach(&layers));
+    // Dehaze takes its haze colour from the whole image: a stroke anywhere can change all of it.
+    layers.push(Layer::new("dehaze", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 40.0 })));
+    assert!(effect_reach(&layers) >= photocraft_compose::adjust::WHOLE_IMAGE_REACH);
+}
+
+/// A Light layer reads the whole image (#6543): a dab beneath it can change all of the canvas, a dab into its own
+/// mask or on a layer above it only what the dab covers.
+#[test]
+fn a_stroke_reaches_through_the_light_layers_above_it_only() {
+    use photocraft_doc::{Adjustment, ColorMode, Layer, LayerContent, SampleType};
+    let mut doc = Document::new("light", photocraft_geom::Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+    let light = Adjustment::Light { exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 50.0, whites: 0.0, blacks: 0.0 };
+    let (below, above) = (Layer::raster("below", doc.pixel_format()), Layer::raster("above", doc.pixel_format()));
+    let light = Layer::new("Light 1", LayerContent::Adjustment(light));
+    let (below_id, light_id, above_id) = (below.id, light.id, above.id);
+    let group = Layer::group("group", vec![below, light]);
+    let group_id = group.id;
+    doc.layers.extend([group, above]);
+    let reach = |id| super::textures::stroke_reach(&doc, id);
+    let whole = photocraft_compose::adjust::WHOLE_IMAGE_REACH;
+    assert!(reach(Some(below_id)) >= whole && reach(None) >= whole, "beneath the layer, or on an unknown one");
+    for id in [light_id, above_id, group_id] {
+        assert_eq!(reach(Some(id)), 0);
+    }
+}
+
+/// What the canvases redraw for a committed dab: into a Light layer's mask, or above the layer, a part of the canvas;
+/// beneath it, all of it.
+#[test]
+fn a_committed_dab_redraws_the_whole_canvas_only_beneath_a_light_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 1024, "height": 768, "background": "white"})).unwrap();
+    let below = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.newAdjustmentLayer.light", json!({"shadows": 60})).unwrap();
+    let light = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let above = app.session.active().unwrap().active_layer.unwrap();
+    for (layer, target, whole) in [(light, "mask", false), (above, "pixels", false), (below, "pixels", true)] {
+        app.run("layer.select", json!({"layer": layer.0})).unwrap();
+        let seen = app.session.active().unwrap().revision;
+        app.run("paint.stroke", json!({"points": [[20, 20, 1.0]], "size": 10, "hardness": 1.0, "color": "#000000", "target": target})).unwrap();
+        let st = app.session.active().unwrap();
+        let (now, bounds) = (st.revision, st.doc.bounds());
+        let redraw = damage_since(&app, 0, (seen, 0), (now, 0), 0, super::textures::committed_damage(st)).unwrap_or(bounds);
+        assert!(!redraw.is_empty());
+        assert_eq!(redraw.contains_rect(&bounds), whole, "{target}: {redraw:?}");
+    }
 }
 
 /// #11351: the canvas redraws a live Brush stroke step by step, each step's dab rect grown by

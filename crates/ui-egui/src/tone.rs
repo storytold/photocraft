@@ -2,13 +2,14 @@
 //!
 //! The adjustment editors themselves live in `adjust_editors` and the panel in `histogram_panel`;
 //! this module computes and caches the histograms they draw, in the channels of the adjustment's
-//! space (RGB, CMYK ink brightness, Lab). Photoshop keeps the two audiences apart
-//! (see [`HistScope`]): the panel follows the selection, the editors' dialogs do not.
+//! space (RGB, CMYK ink brightness, Lab). The Histogram panel and the Threshold dialog's
+//! layer histogram follow the selection. Levels and Curves show the whole input.
 
 use std::sync::Arc;
+use std::sync::mpsc::TryRecvError;
 
 use photocraft_doc::adjust::ToneSpace;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 
 use crate::PhotocraftApp;
 
@@ -28,9 +29,8 @@ pub struct Histograms {
     /// Photoshop's histogram cache level of a composite histogram: 1 when every document pixel
     /// was counted, `n` when a proxy 2^(n-1) times smaller stood in; 0 for a gray plane's.
     pub level: u32,
-    /// Every pixel the count kept — with a selection, those the mask covers ≥ ½ — regardless of
-    /// transparency, at the counted resolution (exact at level 1). This is what the panel's
-    /// Pixels statistic reports; the bins hold only the visible pixels.
+    /// The panel's Pixels statistic at the counted resolution (exact at level 1). Selected Layer
+    /// counts only visible pixels. Entire Image includes transparent ones too.
     pub pixel_count: u64,
 }
 
@@ -64,16 +64,22 @@ pub enum HistSource {
     UpTo(LayerId),
 }
 
-/// Whether a histogram counts the whole input or only the selected pixels. Photoshop's Histogram
-/// panel follows the selection ("to display histogram data for a portion of the image, first
-/// select that portion" — Adobe), while its Levels/Curves/Threshold dialogs show the
-/// adjustment's whole input: with a selection active the histogram behind the curve is of the
-/// entire image, not just the selected pixels.
+impl HistSource {
+    /// The layer the source is about.
+    fn layer(self) -> LayerId {
+        match self {
+            Self::BelowLayer(l) | Self::Layer(l) | Self::UpTo(l) => l,
+            Self::Channel { layer, .. } | Self::Colors { layer, .. } => layer,
+        }
+    }
+}
+
+/// Whether a composite histogram counts the whole input or only the selected pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistScope {
-    /// The whole input, unmasked by any selection (the tone editors' histograms).
+    /// The whole input, unmasked by any selection (Levels and Curves).
     WholeInput,
-    /// Only the selected pixels, partial coverage counting from ½ up (the Histogram panel).
+    /// Only selected pixels, partial coverage counting from ½ up, or the whole input without a selection.
     Selection,
 }
 
@@ -162,10 +168,8 @@ fn hide_above(layers: &mut [Layer], id: LayerId) -> bool {
 }
 
 /// Histograms of `doc` as seen by `source`, in the channels of `space`, at whatever cache level
-/// the document's size calls for (up to [`MAX_CACHE_LEVEL`]). [`HistScope::Selection`] counts
-/// only the selected pixels (the Histogram panel; partial coverage counts from ½ up);
-/// [`HistScope::WholeInput`] ignores the selection, like Photoshop's Levels/Curves/Threshold
-/// dialogs, which show the adjustment's whole input.
+/// the document's size calls for (up to [`MAX_CACHE_LEVEL`]). [`HistScope`] controls whether
+/// composite counts follow the pixel selection.
 pub fn compute_histograms(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope) -> Histograms {
     compute_histograms_at(doc, source, space, scope, MAX_CACHE_LEVEL)
 }
@@ -173,6 +177,14 @@ pub fn compute_histograms(doc: &Document, source: HistSource, space: ToneSpace, 
 /// [`compute_histograms`] at cache level `max_level` or below (Preferences › Performance › Cache
 /// Levels; 1 counts every pixel, the Histogram panel's Uncached Refresh).
 pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32) -> Histograms {
+    compute_histograms_at_with(doc, source, space, scope, max_level, true)
+}
+
+fn compute_histograms_raw(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope) -> Histograms {
+    compute_histograms_at_with(doc, source, space, scope, MAX_CACHE_LEVEL, false)
+}
+
+fn compute_histograms_at_with(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, srgb_f32: bool) -> Histograms {
     let (mut level, mut pixels) = (0, 0u64);
     let mut lum = [0u32; 256];
     let mut h = vec![
@@ -231,7 +243,7 @@ pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpac
         HistSource::BelowLayer(_) | HistSource::Layer(_) | HistSource::UpTo(_) => {
             // Luminosity rides along as one more histogram after the space's channels.
             h.push([0; 256]);
-            level = composite_bins(doc, source, space, scope, max_level, &mut h, &mut pixels);
+            (level, pixels) = composite_bins(doc, source, space, scope, max_level, srgb_f32, &mut h);
             if let Some(l) = h.pop() {
                 lum = l;
             }
@@ -267,12 +279,10 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 
 /// Bins of the composited image below (`BelowLayer`), up to (`UpTo`) or of one layer alone
 /// (`Layer`), in `space`, then luminosity in the last of `h`, counting the whole input or only
-/// the selected pixels per `scope`; `pixels` counts every pixel the count kept, transparent ones
-/// included. Returns the cache level counted (see [`cache_level`]): 1 when every document pixel
+/// the selected pixels per `scope`. Only Selected Layer excludes transparent pixels from the
+/// total. Returns the cache level counted (see [`cache_level`]): 1 when every document pixel
 /// was counted, higher when a downsampled proxy stood in (like Photoshop's histogram cache
-/// levels). The proxy only stands in while there is no selection mask to sample (the editors
-/// always, the panel while nothing is selected): a masked count samples the mask in document
-/// space and stays exact (level 1).
+/// levels). A masked count samples the mask in document space and stays exact (level 1).
 ///
 /// The pixels are counted as they are, never blended: an area-averaged thumbnail invented greys
 /// that aren't in the image wherever an edge fell inside one of its cells (#6538). Documents up to
@@ -280,7 +290,9 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 /// composited in bands and counted exactly, which costs what the thumbnail did (it reduced the
 /// same full composite). Larger ones count a nearest-neighbour proxy composite of about the old
 /// thumbnail's work: it only holds values the layers have.
-fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, h: &mut [[u32; 256]], pixels: &mut u64) -> u32 {
+fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, srgb_f32: bool, h: &mut [[u32; 256]]) -> (u32, u64) {
+    let mut pixels = 0u64;
+    let encode_srgb = srgb_f32 && encodes_srgb(doc);
     let mut d = doc.clone();
     match source {
         HistSource::BelowLayer(hide) => {
@@ -300,9 +312,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         HistScope::WholeInput => None,
         HistScope::Selection => d.selection.clone(),
     };
-    // The proxy stands in only while there is no selection mask to sample: the editors never
-    // have one, and the panel has none while nothing is selected — either way the count is the
-    // whole input. A masked count samples the mask in document space and stays exact (level 1).
+    // A proxy can stand in only when there is no selection mask to sample.
     let level = if sel.is_some() { 1 } else { cache_level(&d, max_level) };
     let d = if level > 1 { photocraft_compose::proxy::proxy_document(&d, proxy_factor(&d, level)) } else { d };
     // A selection whose default reads as unselected (marquee/lasso masks) can only pass the
@@ -314,8 +324,9 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         _ => d.bounds(),
     };
     if region.is_empty() {
-        return level;
+        return (level, pixels);
     }
+    let visible_only = matches!((source, scope), (HistSource::Layer(_), HistScope::Selection));
     let _ = photocraft_compose::render_bands(&d, region, 0, |band| -> Result<(), ()> {
         // Selection coverage per band pixel (≥ ½ counts), sampled from the mask in document
         // coordinates: each band pixel is one document pixel at `rect` + index (a masked
@@ -330,7 +341,7 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
             let count = |px: &[[f32; 4]], mask: Option<&[bool]>| {
                 let mut part = vec![[0u32; 256]; h.len()];
                 let mut n = 0u64;
-                count_pixels(px, mask, space, &mut part, &mut n);
+                count_pixels(px, mask, space, encode_srgb, visible_only, &mut part, &mut n);
                 (part, n)
             };
             match sel_pass.as_deref() {
@@ -347,10 +358,10 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         let (part, n) = {
             let mut part = vec![[0u32; 256]; h.len()];
             let mut n = 0u64;
-            count_pixels(&band.px, sel_pass.as_deref(), space, &mut part, &mut n);
+            count_pixels(&band.px, sel_pass.as_deref(), space, encode_srgb, visible_only, &mut part, &mut n);
             (part, n)
         };
-        *pixels = pixels.saturating_add(n);
+        pixels = pixels.saturating_add(n);
         for (dst, src) in h.iter_mut().zip(&part) {
             for (a, b) in dst.iter_mut().zip(src) {
                 *a = a.saturating_add(*b);
@@ -358,7 +369,18 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         }
         Ok(())
     });
-    level
+    (level, pixels)
+}
+
+/// Whether the Histogram panel counts `doc` as sRGB-encoded levels: a 32-bit RGB document, whose composite is linear.
+pub(crate) fn encodes_srgb(doc: &Document) -> bool {
+    doc.depth == photocraft_color::SampleType::F32 && doc.mode == photocraft_color::ColorMode::Rgb
+}
+
+/// A 32-bit RGB composite channel `v` as the Histogram panel counts it: clamped to 0..1 (NaN reads 0) and
+/// sRGB-encoded. The Color Sampler markers use it too, so a marker sits on its histogram bin.
+pub(crate) fn srgb_level(v: f32) -> f32 {
+    photocraft_color::convert::linear_to_srgb(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) })
 }
 
 /// Bin- and pixel-wise sum of two partial counts (saturating: a hostile canvas can exceed
@@ -380,9 +402,9 @@ pub const LUMINOSITY: [f32; 3] = [0.30, 0.59, 0.11];
 /// Counts straight-alpha composite pixels into `h` (one histogram per channel of `space`, then
 /// luminosity when `h` has room for it); transparent pixels stay out of the bins. `sel`, when
 /// given, keeps only the pixels whose mask coverage is ≥ ½ (the Histogram panel's
-/// [`HistScope::Selection`]); `n` counts every kept pixel — the transparent ones too, which is
-/// what the panel's Pixels statistic reports.
-fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, h: &mut [[u32; 256]], n: &mut u64) {
+/// [`HistScope::Selection`]). Only the total depends on `visible_only`, never the bins.
+fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, encode_srgb: bool, visible_only: bool, h: &mut [[u32; 256]], n: &mut u64) {
+    let encode = |v: f32| if encode_srgb { srgb_level(v) } else { v.clamp(0.0, 1.0) };
     let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
     let lum_at = match space {
         ToneSpace::Rgb => 4,
@@ -398,30 +420,32 @@ fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, h: &mut
         if sel.is_some_and(|s| !s.get(i).copied().unwrap_or(true)) {
             continue;
         }
-        *n = n.saturating_add(1);
+        if !visible_only || p[3] > 0.0 {
+            *n = n.saturating_add(1);
+        }
         // Skips NaN alpha too.
         if p[3].is_nan() || p[3] <= 0.0 {
             continue;
         }
-        let rgb = [p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0));
+        let rgb = [p[0], p[1], p[2]].map(encode);
         add(lum_at, bin(rgb.iter().zip(LUMINOSITY).map(|(v, w)| v * w).sum()));
         match space {
             ToneSpace::Rgb => {
-                let q = [p[0], p[1], p[2]].map(bin);
+                let q = rgb.map(bin);
                 for (c, v) in q.iter().enumerate() {
                     add(c + 1, *v);
                 }
                 add(0, (q[0] + q[1] + q[2]) / 3);
             }
             ToneSpace::Cmyk => {
-                let ink = photocraft_color::convert::rgb_to_cmyk([p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0)));
+                let ink = photocraft_color::convert::rgb_to_cmyk(rgb);
                 for (c, v) in ink.iter().enumerate() {
                     add(c + 1, bin(1.0 - v));
                 }
                 add(0, bin(1.0 - ink.iter().sum::<f32>() / 4.0));
             }
             ToneSpace::Lab => {
-                let l = photocraft_color::convert::srgb_to_lab([p[0], p[1], p[2]].map(|v| v.clamp(0.0, 1.0)));
+                let l = photocraft_color::convert::srgb_to_lab(rgb);
                 add(0, bin(l[0] / 100.0));
                 add(1, bin((l[1] + 128.0) / 255.0));
                 add(2, bin((l[2] + 128.0) / 255.0));
@@ -478,32 +502,93 @@ fn gray_bins(surf: &photocraft_raster::Surface, area: photocraft_geom::Rect) -> 
     h
 }
 
-/// Cached histograms for a tone editor; recomputed only when something other than the editor's
-/// own commits changed the document (see [`keep_after_commit`]). The editors' histograms show the
-/// whole input ([`HistScope::WholeInput`]), so a selection change — view-only, no pixels moved —
-/// keeps the cache (#125); only the panel's masked histogram tracks the selection.
+/// Adjustment-layer editors show their whole input, even with a selection.
 pub fn histograms(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace) -> Arc<Histograms> {
+    histograms_with_scope(app, source, space, HistScope::WholeInput)
+}
+
+/// Selection changes keep the pixels (#125), so a masked histogram must also match the
+/// current selection before it can be reused across revisions.
+pub(crate) fn histograms_with_scope(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace, scope: HistScope) -> Arc<Histograms> {
+    if let Some(h) = cached(app, source, space, scope) {
+        return h;
+    }
     let Some(st) = app.session.active() else { return Arc::new(Histograms::default()) };
     let (doc_id, rev) = (st.doc.id, st.revision);
-    let want = tag(source, space, HistScope::WholeInput, 0);
-    let layer = match source {
-        HistSource::BelowLayer(l) | HistSource::Layer(l) | HistSource::UpTo(l) => l,
-        HistSource::Channel { layer, .. } | HistSource::Colors { layer, .. } => layer,
-    };
+    let t0 = crate::gpu_canvas::now_ms();
+    let h = Arc::new(compute_histograms_raw(&st.doc, source, space, scope));
+    app.perf.span("histogram", crate::gpu_canvas::now_ms() - t0);
+    app.tone_hist = Some((doc_id, source.layer(), rev, h.clone()));
+    h
+}
+
+/// The kept histograms, when they are the ones asked for and no pixel changed since.
+fn cached(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace, scope: HistScope) -> Option<Arc<Histograms>> {
+    let st = app.session.active()?;
+    let (doc_id, rev) = (st.doc.id, st.revision);
+    let sel = if scope == HistScope::Selection { selection_key(&st.doc) } else { 0 };
+    let want = tag(source, space, scope, sel);
     if let Some((d, l, r, h)) = app.tone_hist.as_mut()
         && *d == doc_id
-        && *l == layer
+        && *l == source.layer()
         && (*r == rev || pixels_kept_since(st, *r))
         && h.tag == want
     {
         *r = rev;
-        return h.clone();
+        return Some(h.clone());
     }
-    let t0 = crate::gpu_canvas::now_ms();
-    let h = Arc::new(compute_histograms(&st.doc, source, space, HistScope::WholeInput));
-    app.perf.span("histogram", crate::gpu_canvas::now_ms() - t0);
-    app.tone_hist = Some((doc_id, layer, rev, h.clone()));
-    h
+    None
+}
+
+/// A count on a worker thread: its document, layer and revision, and the histograms with the
+/// milliseconds they took.
+pub(crate) type ToneJob = (DocId, LayerId, u64, std::sync::mpsc::Receiver<(Arc<Histograms>, f64)>);
+
+/// [`histograms`] of what `layer` receives, for a panel that is drawn all the time: counted on a
+/// worker thread, so a large document doesn't stop the window (#11559). Also returns whether they
+/// are current: until the count lands they are the last ones of this layer, or empty.
+pub fn input_histograms(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, space: ToneSpace) -> (Arc<Histograms>, bool) {
+    let source = HistSource::BelowLayer(layer);
+    let landed = app.tone_hist_job.as_ref().map(|job| job.3.try_recv());
+    match landed {
+        Some(Ok((h, ms))) => {
+            app.perf.span("histogram", ms);
+            app.tone_hist = app.tone_hist_job.take().map(|(doc, layer, rev, _)| (doc, layer, rev, h));
+        }
+        // The worker died: count here, so that its failure shows as it would without a worker.
+        Some(Err(TryRecvError::Disconnected)) => {
+            app.tone_hist_job = None;
+            return (histograms(app, source, space), true);
+        }
+        _ => {}
+    }
+    if let Some(h) = cached(app, source, space, HistScope::WholeInput) {
+        return (h, true);
+    }
+    // One count at a time, whichever layer it is for: quick changes don't pile up.
+    if app.tone_hist_job.is_none() {
+        let job = app.session.active().filter(|_| app.background_jobs).and_then(|st| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let doc = st.doc.clone();
+            let count = move || {
+                let t0 = crate::gpu_canvas::now_ms();
+                let h = Arc::new(compute_histograms_raw(&doc, source, space, HistScope::WholeInput));
+                let _ = tx.send((h, crate::gpu_canvas::now_ms() - t0));
+            };
+            std::thread::Builder::new().name("tone-histogram".into()).spawn(count).ok()?;
+            Some((st.doc.id, layer, st.revision, rx))
+        });
+        if job.is_none() {
+            return (histograms(app, source, space), true);
+        }
+        app.tone_hist_job = job;
+    }
+    // As in the Histogram panel: a worker thread cannot wake one settled region.
+    craft::ui::runtime::frame::request_repaint_after(ctx, 0.03);
+    let doc = app.session.active().map(|st| st.doc.id);
+    let want = tag(source, space, HistScope::WholeInput, 0);
+    let last = app.tone_hist.as_ref().filter(|(d, _, _, h)| Some(*d) == doc && h.tag == want);
+    (last.map(|(.., h)| h.clone()).unwrap_or_default(), false)
 }
 
 /// Whether no pixels changed since revision `seen` (selecting a layer, say): cached histograms of
@@ -515,14 +600,19 @@ pub(crate) fn pixels_kept_since(st: &photocraft_engine::DocState, seen: u64) -> 
 /// After an editor commits its own adjustment layer, the image below it is unchanged: keep the
 /// cached histogram valid for the new revision. Call with the revision seen before the commit.
 pub fn keep_after_commit(app: &mut PhotocraftApp, layer: LayerId, before: Option<u64>) {
-    let now = app.session.active().map(|s| s.revision);
-    if let (Some((_, l, r, _)), Some(before), Some(now)) = (app.tone_hist.as_mut(), before, now)
-        && *l == layer
-        && *r == before
-    {
-        *r = now;
+    let (Some(before), Some(now)) = (before, app.session.active().map(|s| s.revision)) else { return };
+    let kept = app.tone_hist.as_mut().map(|(_, l, r, _)| (l, r));
+    let counting = app.tone_hist_job.as_mut().map(|(_, l, r, _)| (l, r));
+    for (l, r) in kept.into_iter().chain(counting) {
+        if *l == layer && *r == before {
+            *r = now;
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "panels/histogram_layer_pixels_tests.rs"]
+mod histogram_layer_pixels_tests;
 
 #[cfg(test)]
 mod tests {
@@ -553,6 +643,40 @@ mod tests {
         let h = compute_histograms(&st.doc, HistSource::BelowLayer(st.active_layer.unwrap()), ToneSpace::Rgb, HistScope::WholeInput);
         assert!(h[0][255] > 0 && h[0][0] == 0, "sees the white image, not the inverted result");
         assert_eq!(h[9], [0; 256], "out-of-range channels are empty, not a panic");
+    }
+
+    /// #11559: Properties gets the last histogram, marked as not current, while a worker counts,
+    /// and a count that an edit overtook never passes for current.
+    #[test]
+    fn a_panels_histogram_is_counted_off_the_ui_thread_and_follows_the_pixels() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = true;
+        let ctx = egui::Context::default();
+        app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap(); // white
+        app.session.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+        let st = app.session.active().unwrap();
+        let (background, levels) = (st.doc.layers[0].id, st.active_layer.unwrap());
+        app.session.execute("layer.select", json!({"layer": background.0})).unwrap();
+        let landed = |app: &mut PhotocraftApp| {
+            for _ in 0..2000 {
+                if let (h, true) = input_histograms(app, &ctx, levels, ToneSpace::Rgb) {
+                    return h;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the count never landed");
+        };
+        let (first, current) = input_histograms(&mut app, &ctx, levels, ToneSpace::Rgb);
+        assert!(!current && first.ch.is_empty(), "nothing counted yet");
+        let white = landed(&mut app);
+        assert!(white[0][255] > 0 && white[0][0] == 0);
+
+        app.session.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+        let (meanwhile, current) = input_histograms(&mut app, &ctx, levels, ToneSpace::Rgb);
+        assert!(!current && Arc::ptr_eq(&meanwhile, &white), "the last one shows while the gray image is counted");
+        app.session.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+        let black = landed(&mut app);
+        assert!(black[0][0] > 0 && black[0][128] == 0, "the overtaken count of the gray image is not current");
     }
 
     #[test]

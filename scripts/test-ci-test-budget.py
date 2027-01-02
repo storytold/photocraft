@@ -41,6 +41,11 @@ def _without_github_actions() -> dict[str, str]:
 
 
 class TestCiTestBudget(unittest.TestCase):
+    def setUp(self):
+        # Reports must lie under the current directory; the tests write theirs to temp folders.
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(tempfile.gettempdir())
+
     def test_parses_junit_xml_and_orders_slowest_first(self):
         cases = budget.parse_report(JUNIT_SAMPLE)
         res = budget.evaluate_budget(cases, top=2, warn_secs=10.0, fail_secs=30.0)
@@ -315,6 +320,19 @@ class TestCiTestBudget(unittest.TestCase):
         rc, _, err, _ = self._run_main([], content=good + "\n" + cut + "\n")
         self.assertEqual(rc, 0)
         self.assertIn("malformed", err)
+
+    def test_report_outside_the_current_directory_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inside = Path(tmp) / "inside"
+            inside.mkdir()
+            (Path(tmp) / "junit.xml").write_text(JUNIT_SAMPLE, encoding="utf-8")
+            os.chdir(inside)
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                rc = budget.main([str(Path("..") / "junit.xml")])
+            os.chdir(tempfile.gettempdir())
+        self.assertEqual(rc, 2)
+        self.assertIn("outside the current directory", err.getvalue())
 
     def test_invalid_thresholds_are_rejected(self):
         for opt in ("--fail-secs", "--warn-secs", "--max-total-secs"):

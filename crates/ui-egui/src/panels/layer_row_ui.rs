@@ -102,7 +102,7 @@ impl LayerTree for CropRows {
         false
     }
 
-    fn effects_open(&self, _id: &LayerId) -> bool {
+    fn sub_rows_open(&self, _id: &LayerId, _group: SubRowGroup) -> bool {
         false
     }
 

@@ -64,6 +64,47 @@ fn selected_layer_name_is_visible_during_recording_and_after_stop() {
     h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "Select Layer (Background)");
 }
 
+/// #27409: OK in 32-bit Preview Options records one step, named with a capital B, whatever was
+/// changed in the dialog before; Cancel and Escape record none.
+#[test]
+fn thirty_two_bit_preview_options_records_one_step_on_ok_only() {
+    use egui::accesskit::Role;
+    const CMD: &str = "view.thirtyTwoBitPreviewOptions";
+    let mut app = new_app();
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 8, "height": 8, "depth": 32})).unwrap();
+    app.run("actions.record", json!({"name": "Preview"})).unwrap();
+    let mut h =
+        Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 700.0)).build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    for answer in ["Cancel", "Escape", "OK"] {
+        crate::menus::invoke(h.state_mut(), &ctx, CMD, json!({})).unwrap();
+        h.run_steps(4);
+        let id = h.state().framework.dialogs.open_dialogs().last().expect("the dialog is open").id;
+        for (field, value) in [("exposure", 1.0), ("exposure", 2.0), ("gamma", 1.5)] {
+            h.state_mut().framework.dialogs.set_json_field(&ctx, id, field, json!(value)).unwrap();
+            h.run_steps(2);
+        }
+        assert!(PhotoActions::new(&h.state().session, false).pending_steps(0).is_empty(), "nothing is recorded before {answer}");
+        match answer {
+            "Escape" => h.key_press(egui::Key::Escape),
+            _ => h.get_by_role_and_label(Role::Button, answer).click(),
+        }
+        h.run_steps(4);
+        assert!(!h.state().dialog_open(), "{answer} closes the dialog");
+        let host = PhotoActions::new(&h.state().session, false);
+        let steps = host.pending_steps(0);
+        if answer == "OK" {
+            assert_eq!(steps, [step(CMD, json!({"method": "exposureGamma", "exposure": 2.0, "gamma": 1.5}))]);
+            assert_eq!(host.step_label(&steps[0]), "32-Bit Preview Options");
+        } else {
+            assert!(steps.is_empty(), "{answer} records nothing");
+        }
+    }
+}
+
 /// #7646: an action's function key can take Shift and Command, as in Photoshop's Action
 /// Options, and only that combination plays it.
 #[test]
@@ -78,7 +119,7 @@ fn a_function_key_with_shift_and_command_plays_its_action() {
         .unwrap();
     let key = photocraft_engine::atn_cmds::function_key_name(2, true, true);
     assert_eq!(key, "Cmd+Shift+F2");
-    assign_shortcut(&mut app, "Action 1", &key).unwrap();
+    assign_shortcut(&mut app, 0, &key).unwrap();
     let press = |app: &mut PhotocraftApp, modifiers| crate::canvas::testing::key(app, Key::F2, modifiers);
     let layers = |app: &PhotocraftApp| app.session.active().unwrap().doc.layers.len();
     let before = layers(&app);
@@ -97,16 +138,16 @@ fn assigning_an_action_key_clears_it_only_from_other_actions() {
     push(&mut app, "First", None, vec![]);
     push(&mut app, "Second", None, vec![]);
     app.session.edit_prefs(|prefs| {
-        prefs.shortcuts.insert(shortcut_id("First"), "f6".into());
+        prefs.shortcuts.insert(format!("{SHORTCUT_PREFIX}First"), "f6".into());
         prefs.shortcuts.insert("file.save".into(), "f6".into());
-        prefs.alternate_shortcuts.insert(shortcut_id("First"), vec!["F6".into(), "F7".into()]);
+        prefs.alternate_shortcuts.insert(format!("{SHORTCUT_PREFIX}First"), vec!["F6".into(), "F7".into()]);
         prefs.alternate_shortcuts.insert("file.save".into(), vec!["F6".into(), "F8".into()]);
     });
-    assign_shortcut(&mut app, "Second", "F6").unwrap();
+    assign_shortcut(&mut app, 1, "F6").unwrap();
     let prefs = app.session.prefs();
-    assert_eq!(prefs.shortcuts[&shortcut_id("Second")], "F6");
-    assert_eq!(prefs.shortcuts[&shortcut_id("First")], "");
-    assert_eq!(prefs.alternate_shortcuts[&shortcut_id("First")], ["F7"]);
+    assert_eq!(prefs.shortcuts[&format!("{SHORTCUT_PREFIX}Second")], "F6");
+    assert_eq!(prefs.shortcuts[&format!("{SHORTCUT_PREFIX}First")], "");
+    assert_eq!(prefs.alternate_shortcuts[&format!("{SHORTCUT_PREFIX}First")], ["F7"]);
     assert_eq!(prefs.shortcuts["file.save"], "f6");
     assert_eq!(prefs.alternate_shortcuts["file.save"], ["F6", "F8"]);
 }
@@ -117,11 +158,11 @@ fn the_host_reads_the_shortcut_text_the_engine_writes() {
     let mut app = new_app();
     push(&mut app, "Keyed", None, vec![]);
     let key = photocraft_engine::atn_cmds::function_key_name(2, true, true);
-    assign_shortcut(&mut app, "Keyed", &key).unwrap();
+    assign_shortcut(&mut app, 0, &key).unwrap();
     let action = app.session.actions().list.action(0).unwrap();
     let choice = PhotoActions::new(&app.session, false).shortcut(action);
     assert_eq!(choice, Some(craft::automation::ui::actions::ShortcutChoice::new(2, true, true)));
-    assign_shortcut(&mut app, "Keyed", "Alt+F2").unwrap();
+    assign_shortcut(&mut app, 0, "Alt+F2").unwrap();
     let action = app.session.actions().list.action(0).unwrap();
     assert_eq!(PhotoActions::new(&app.session, false).shortcut(action), None);
 }
@@ -318,4 +359,28 @@ fn record_again_define_pattern_over_nothing_reports_the_error() {
     let alert = h.state().framework.dialogs.get::<HostedAlert>().expect("the empty area opens an alert");
     assert_eq!(alert.json_fields().unwrap()["message"], photocraft_engine::pattern_cmds::EMPTY_AREA_ERROR);
     assert_eq!(h.state().session.patterns.items.len(), before);
+}
+
+/// Two actions named Twin, in sets C and D, each have their own function key, which the panel shows on its own row and
+/// which plays that action (#26172).
+#[test]
+fn same_named_actions_each_play_on_their_own_function_key() {
+    use egui::{Key, Modifiers};
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    push(&mut app, "Twin", Some("C"), vec![step("layer.new.layer", json!({"name": "from C"}))]);
+    push(&mut app, "Twin", Some("D"), vec![step("layer.new.layer", json!({"name": "from D"}))]);
+    assign_shortcut(&mut app, 1, "F6").unwrap();
+    assign_shortcut(&mut app, 0, "F7").unwrap();
+    let list = app.session.actions().list.actions();
+    let host = PhotoActions::new(&app.session, false);
+    let shown = |row: usize| host.shortcut(&list[row]);
+    let choice = craft::automation::ui::actions::ShortcutChoice::new;
+    assert_eq!((shown(0), shown(1)), (Some(choice(7, false, false)), Some(choice(6, false, false))));
+    crate::canvas::testing::key(&mut app, Key::F6, Modifiers::NONE);
+    assert_eq!(layer_names(&app), ["from D"], "F6 plays D's Twin");
+    crate::canvas::testing::key(&mut app, Key::F7, Modifiers::NONE);
+    let mut names = layer_names(&app);
+    names.sort();
+    assert_eq!(names, ["from C", "from D"], "F7 plays C's Twin");
 }

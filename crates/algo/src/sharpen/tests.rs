@@ -38,7 +38,11 @@ pub(super) fn apply_reference(
     extent: Option<Rect>,
     tile: i32,
 ) -> Surface {
-    let crate::FilterParams::UnsharpMask { amount, radius, threshold } = *p else { panic!("unsharp params") };
+    let (amount, radius, threshold, gaussian) = match *p {
+        crate::FilterParams::UnsharpMask { amount, radius, threshold } => (amount, radius, threshold, false),
+        crate::FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => (amount, radius, threshold, true),
+        _ => panic!("unsharp params"),
+    };
     let crate::Halo::Radius(halo) = p.halo_for(bounds) else { panic!("radius halo") };
     let fmt = s.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
@@ -54,7 +58,11 @@ pub(super) fn apply_reference(
             Some(e) => Image::read_clamped(s, t.inflate(halo), e),
             None => Image::read(s, t.inflate(halo)),
         };
-        let mut data = reference::unsharp(&src, *t, &ctx, amount, radius, threshold);
+        let mut data = if gaussian {
+            reference::unsharp_gaussian(&src, *t, &ctx, amount, radius, threshold)
+        } else {
+            reference::unsharp(&src, *t, &ctx, amount, radius, threshold)
+        };
         if let Some(sel) = sel {
             crate::mix_selection(&mut data, *t, sel, &src, fmt.alpha);
         }
@@ -161,12 +169,13 @@ fn exact_threshold_boundary_and_degenerate_images() {
         let ctx = Ctx { bounds: out, mode: ColorMode::Rgb, alpha: n % 2 == 0 };
         let src = Image { rect: out, ch: n, data: (0..w * h * n as i32).map(|i| if i % 7 == 0 { -0.0 } else { (i % 17) as f32 / 16.0 }).collect() };
         for radius in [0.0, 0.1, 0.75, 8.5, 64.0] {
-            let k = reference::gaussian_kernel(radius);
+            let k = crate::blur::unsharp_kernel(radius);
             let blurred = reference::conv_sep(&src, out, &k, &k, ctx.alpha);
             for (&o, &b) in src.data.iter().zip(&blurred).take(8) {
                 let boundary = ((o - b).abs() + 1e-6) * 255.0;
                 for threshold in [boundary, f32::from_bits(boundary.to_bits().saturating_sub(1)), f32::from_bits(boundary.to_bits() + 1)] {
-                    same_bits(&unsharp(&src, out, &ctx, 500.0, radius, threshold), &reference::unsharp(&src, out, &ctx, 500.0, radius, threshold));
+                    let expected = reference::unsharp_from_blur(&src, out, &ctx, 500.0, threshold, &blurred);
+                    same_bits(&unsharp(&src, out, &ctx, 500.0, radius, threshold), &expected);
                 }
             }
         }
@@ -210,7 +219,7 @@ fn exact_tiled_selected_outputs_and_cancellation() {
 }
 
 #[test]
-fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
+fn smart_sharpen_matches_the_reference_convolution_for_colour_and_coverage() {
     let area = Rect::new(-9, -3, 501, 20);
     let mut selection = Surface::new(PixelFormat::GRAY8);
     selection.fill_rect(Rect::new(-9, -3, 475, 20), &[0.4]);
@@ -229,10 +238,15 @@ fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
                 if format.alpha && pixel[channels - 1] <= 0.0 {
                     continue;
                 }
-                for (original, blurred) in pixel.iter_mut().zip(blurred).take(format.mode.color_channels()) {
+                for (i, (original, blurred)) in pixel.iter_mut().zip(blurred).enumerate() {
+                    // Coverage above 1 is only rounding of the weights' sum.
+                    let blurred = if format.alpha && i == channels - 1 { blurred.min(1.0) } else { *blurred };
                     let delta = *original - blurred;
                     let keep = 1.0 - reduce_noise / 100.0 * (-(delta.abs() * 40.0)).exp();
                     *original += 5.0 * delta * keep;
+                }
+                if format.alpha {
+                    pixel[channels - 1] = pixel[channels - 1].clamp(0.0, 1.0);
                 }
             }
             same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &expected);
@@ -280,8 +294,8 @@ fn fast_smart_sharpen_keeps_full_resolution_detail_and_matches_the_exact_preview
         assert_ne!(fast, original);
         assert_eq!(fast.len(), exact.len());
         for ((fast, exact), original) in fast.as_chunks::<4>().0.iter().zip(exact.as_chunks::<4>().0).zip(original.as_chunks::<4>().0) {
-            assert_eq!(fast[3], exact[3]);
-            for channel in 0..3 {
+            // The preview interpolates blurred coverage on the same coarse grid as the colours.
+            for channel in 0..4 {
                 assert!(fast[channel].abs_diff(exact[channel]) <= 2, "radius {radius}: {fast:?} vs {exact:?}");
             }
             if exact[0].abs_diff(exact[1]) > original[0].abs_diff(original[1]) + 2 {
@@ -318,7 +332,7 @@ fn preserve_details_resampling_keeps_the_same_sharpening() {
         for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
             let s = source(src, PixelFormat::new(mode, depth, true));
             let resized = resize_surface(&s, sx, sy, Resample::Lanczos);
-            let p = crate::FilterParams::UnsharpMask { amount: 30.0, radius: 0.6 * sx.max(sy) as f32, threshold: 0.0 };
+            let p = crate::FilterParams::UnsharpMaskGaussian { amount: 30.0, radius: 0.6 * sx.max(sy) as f32, threshold: 0.0 };
             let area = crate::output_area(&p, resized.content_bounds(), dst, None);
             let expected = apply_reference(&resized, &p, area, dst, None, None, crate::auto_tile(&p, dst));
             let actual = resize_surface(&s, sx, sy, Resample::PreserveDetails);

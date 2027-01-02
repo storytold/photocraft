@@ -265,6 +265,40 @@ fn shutdown_removes_the_instance_file_but_not_the_next_ones() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #29434: a reset must not run beside a PhotoCraft that holds the settings, also from a launch
+/// that keeps its own process, and no launch may become the primary during the question.
+#[test]
+fn a_process_of_its_own_locks_only_while_no_instance_runs() {
+    let _no_spawns = crate::no_child_spawns();
+    let dir = temp_dir("lock-alone");
+    let running = primary(&dir);
+    assert!(matches!(lock_alone(&dir), Err(std::fs::TryLockError::WouldBlock)));
+    running.shutdown();
+    let lock = lock_alone(&dir).expect("nothing runs any more");
+    assert!(!matches!(claim_with(&dir, &[], FAST), Launch::Primary(_)));
+    drop(lock);
+    drop(primary(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #29434: files opened during the reset question are kept for the restart.
+#[test]
+fn a_primary_without_a_ui_takes_files() {
+    let dir = temp_dir("take-files");
+    let first = primary(&dir);
+    let later = launch(&dir, &["/a.psd"], FAST);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut files = Vec::new();
+    while files.is_empty() && Instant::now() < deadline {
+        files = first.take_files();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(files, ["/a.psd"]);
+    assert!(matches!(later.join().unwrap(), Launch::Forwarded));
+    drop(first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Follow-up to #3755, point 2: the CPU-compatibility relaunch takes part in single-instance;
 /// `--safe-gpu` given by a person still gets its own process.
 #[test]
@@ -362,7 +396,12 @@ fn a_lost_receipt_stops_the_launch_after_the_other_instance_received_the_paths()
 #[test]
 fn a_launch_out_of_time_keeps_its_files_and_retries() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let contact = Contact { endpoint: Endpoint::Port(listener.local_addr().unwrap().port()), token: generate_token().unwrap(), prepares_open: true };
+    let contact = Contact {
+        endpoint: Endpoint::Port(listener.local_addr().unwrap().port()),
+        token: generate_token().unwrap(),
+        prepares_open: true,
+        whole_requests: true,
+    };
     let sender = std::thread::spawn(move || send(&contact, &["a.psd".into()], Instant::now() + REPLY_MARGIN));
     let (stream, _) = listener.accept().unwrap();
     let mut stream = Stream::Tcp(stream);
@@ -371,6 +410,43 @@ fn a_launch_out_of_time_keeps_its_files_and_retries() {
     write_message(&mut stream, &json!({"ready": true}), deadline).unwrap();
     assert!(matches!(sender.join().unwrap(), Err(SendError::Retry(_))));
     assert!(read_request(&stream, deadline).is_none(), "no files were sent");
+}
+
+/// A request cut off before its newline is one whose write failed: that launch keeps its files, so
+/// the primary must not take them too, even when what arrived is complete JSON.
+#[test]
+fn a_request_without_its_newline_is_not_taken() {
+    let dir = temp_dir("cut-off");
+    let primary = primary(&dir);
+    let mut ui = primary.connect(&egui::Context::default());
+    let token = read_info(&dir).unwrap().token;
+    let mut sender = TcpStream::connect((Ipv4Addr::LOCALHOST, port_of(&dir))).unwrap();
+    write!(sender, "{}", open_request(&token, &["a.psd".into()], 100)).unwrap();
+    sender.shutdown(std::net::Shutdown::Write).unwrap();
+    sender.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut reply = String::new();
+    sender.read_to_string(&mut reply).unwrap();
+    assert!(reply.is_empty(), "{reply}");
+    assert!(ui().is_empty());
+    drop(primary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file list the primary would drop unanswered (over one request line) must not read as a lost
+/// receipt: the launch keeps its files and opens them itself.
+#[test]
+fn a_file_list_over_the_request_limit_is_not_sent_and_falls_back_to_standalone() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let contact = Contact {
+        endpoint: Endpoint::Port(listener.local_addr().unwrap().port()),
+        token: generate_token().unwrap(),
+        prepares_open: true,
+        whole_requests: true,
+    };
+    let paths: Vec<String> = (0..MAX_PATHS).map(|i| format!("/{i}/{}", "x".repeat(300))).collect();
+    assert!(matches!(send(&contact, &paths, Instant::now() + Duration::from_secs(5)), Err(SendError::TooLarge(_))));
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "nothing was sent");
 }
 
 /// Review of #3755, point 2 and the smaller points: who takes part in single-instance.

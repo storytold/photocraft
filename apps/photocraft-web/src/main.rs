@@ -31,6 +31,9 @@ mod paste_queue;
 mod preset_bridge;
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod raw_preferences;
+
+#[cfg(any(target_arch = "wasm32", test))]
 mod recovery_bridge;
 
 #[cfg(target_arch = "wasm32")]

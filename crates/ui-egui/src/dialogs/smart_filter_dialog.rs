@@ -1,10 +1,15 @@
 //! Per-filter blending and shared target validation for Smart Filter editors.
 //! Preview and commit dispatch the existing engine commands against the captured filter.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use craft::behavior::{NumberCodec, Reader};
+use craft::i18n::Format;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label};
 use craft::ui::value_drag::SliderScale;
 use photocraft_color::BlendMode;
 use photocraft_doc::{DocId, LayerContent, LayerId};
@@ -16,6 +21,16 @@ use crate::dialogs::params::{captured, open_param};
 
 /// The command of the Blending Options dialog, which is also its dialog key.
 pub const COMMAND: &str = "layer.smartFilter.blendingOptions";
+
+/// The "Don't show again" preference of the notice about the filters above the edited one.
+pub(crate) const FILTERS_ABOVE_PREF: &str = "layer.smartFilter.blendingOptions.filtersAbove";
+
+#[cfg(test)]
+mod modes_by_document_tests;
+#[cfg(test)]
+mod opacity_field_tests;
+#[cfg(test)]
+mod stacked_preview_tests;
 
 /// Identify the Smart Filter at `layer`/`index` (document, revision, filter) so a stale dialog can be told apart from a current one.
 fn snapshot(app: &PhotocraftApp, layer: LayerId, index: usize) -> Result<Value, String> {
@@ -60,25 +75,88 @@ pub(crate) fn validate_target(app: &PhotocraftApp, target: &Value) -> Result<(La
     Ok((layer, index))
 }
 
-/// Open the Blending Options dialog for one Smart Filter, starting from its recorded mode and opacity (shown as a percentage).
+/// The Opacity row's codec with no Opacity held yet: relative text is no value.
+#[cfg(test)]
+fn opacity_codec(reader: Reader, format: &Format) -> NumberCodec {
+    opacity_codec_from(reader, format, Arc::new(AtomicU64::new(f64::NAN.to_bits())))
+}
+
+/// The Opacity row's codec: whole percents, typed or pasted as digits, minus, the relative signs `+ * /` and the decimal
+/// mark of `format`, the app's own number format; letters are dropped. The root env's `reader` alone is not enough: a
+/// dialog opened before the first frame reads the fallback env, which knows no region. The mark comes from the
+/// format's separators, as a region's own digits are no marks. A leading `+`, `*` or `/` applies to the Opacity the
+/// dialog held (`+10` over 50 is 60), as the inline slider row's number field did: `start` holds that value as `f64`
+/// bits, which the dialog's builder refreshes each frame; while it is NaN, relative text is no value. The codec filters
+/// the whole draft, so pasted text meets the same set as typed keys: the decimal mark the format does not write, `%` and
+/// parentheses are dropped from a paste (`2,5` reads 25 where the mark is `.`), as in the Fill and Stroke Opacity row.
+/// Keeping pasted text whole needs a typed-keys-only filter on the form dialog's row, which craft-libs does not offer.
+fn opacity_codec_from(reader: Reader, format: &Format, start: Arc<AtomicU64>) -> NumberCodec {
+    let read = NumberCodec::new(reader.decimal(format.separators().0), 0);
+    // A fraction can only be pasted, which was not measured: inside the range it rounds without the alert, as before.
+    read.clone().refuse_letters().parse_with(move |text| {
+        let start = Some(f64::from_bits(start.load(Ordering::Relaxed))).filter(|start| start.is_finite());
+        let number = read.reader().read(text, start).ok()?;
+        Some(if (0.0..=100.0).contains(&number) { number.round() } else { number })
+    })
+}
+
+/// Open on the filter's recorded mode (Normal if unavailable) and opacity (shown as a percentage). A filter with
+/// others above it first says, with OK and "Don't show again", that those do not preview while it is edited (#26617).
 pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<DialogId, String> {
+    use photocraft_color::{BlendMode::Normal, ColorMode, SampleType};
+
     let target = self::target(app, layer, index)?;
     let st = app.session.active().ok_or("no document open")?;
     let Some(LayerContent::Smart(sm)) = st.doc.layer(layer).map(|l| &l.content) else { return Err("the layer is not a Smart Object".into()) };
     let filter = sm.smart_filters.get(index).ok_or("Smart Filter no longer exists")?;
+    // Only these Smart Filter lists were measured to match Fill. The captured target keeps the original mode.
+    let greyed = match (st.doc.mode, st.doc.depth) {
+        (ColorMode::Lab | ColorMode::Grayscale, SampleType::U8) | (ColorMode::Rgb, SampleType::F32) => {
+            photocraft_engine::pixel_fill::greyed_modes(st.doc.mode, st.doc.depth)
+        }
+        _ => &[],
+    };
+    let blend = if greyed.contains(&filter.blend) { Normal } else { filter.blend };
+    let stacked_under = sm.smart_filters.len() > index.saturating_add(1);
     let name = crate::smart_ui::filter_label(filter).to_string();
     let title = Label::from(crate::i18n::fmt(tl!("Blending Options ({filter})"), &[("filter", name.as_str())]));
+    let reader = Env::of_root(app.ctx()).units().reader(None);
+    let start = Arc::new(AtomicU64::new((f64::from(filter.opacity) * 100.0).to_bits()));
+    let opacity_codec = opacity_codec_from(reader, &crate::i18n::framework_i18n().format(), start.clone());
     let params = vec![
-        blend_param("blend", tl!("Mode"), false, filter.blend),
+        blend_param("blend", tl!("Mode"), false, blend).disabled_options(greyed.iter().map(|m| m.key())),
         Param::read_only_text("blendNote", "", tl!("Dissolve is approximated: it blends without Photoshop's dither."))
             .visible_when("blend", BlendMode::Dissolve.key().to_string()),
-        Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)),
+        // Whole percents (#26620): the field refuses a typed decimal mark, so a typed `37.6` reads 376, and a value
+        // typed past 0..100 commits as the nearest end with the range alert, titled as this dialog, which stays open.
+        Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+            .popup_slider()
+            .whole_only()
+            .refuse_typed_decimal()
+            .codec(opacity_codec),
     ];
     let mut fields = DialogFields::new();
-    fields.set("blend", filter.blend.key().to_string());
+    fields.set("blend", blend.key().to_string());
     fields.set("opacity", f64::from(filter.opacity) * 100.0);
     app.filter_preview = None;
-    Ok(open_param(app, COMMAND, fields, target, move |f| ParamDialog::new(COMMAND, title.clone(), params.clone()).values(Bind::bound(f)).previews(true)))
+    let id = open_param(app, COMMAND, fields, target, move |f| {
+        // The value an edit of the Opacity field starts from, for a pasted relative value.
+        let held = f.number("opacity").unwrap_or(f64::NAN);
+        start.store(held.to_bits(), Ordering::Relaxed);
+        ParamDialog::new(COMMAND, title.clone(), params.clone()).values(Bind::bound(f)).previews(true)
+    });
+    if stacked_under {
+        // A child of the dialog: answered before the dialog's own OK, and closed with it.
+        let _ = crate::dialogs::alerts::info_once_in(
+            app,
+            tl!(
+                "Smart filters stacked on top of this filter will not preview while this filter is being edited. They will be applied after committing the filter parameters dialog."
+            ),
+            FILTERS_ABOVE_PREF,
+            id,
+        );
+    }
+    Ok(id)
 }
 
 /// Whether the dialog `key` is the Blending Options dialog rather than another Smart Filter editor.
@@ -115,9 +193,9 @@ pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, command: &str,
             json!({
                 "layer": layer.0, "index": index,
                 "params": {
-                    "__mockupMode": params["surface"], "__mockupDepth": params["depth"], "__mockupPerspective": params["perspective"],
+                    "__mockupDepth": params["depth"],
                     "__mockupLighting": params["environmentLighting"],
-                                        "__mockupTexture": params["fineTexture"],
+                    "__mockupTexture": params["fineTexture"],
                     "__mockupAccent": params["accentHighlightsAndShadows"],
                     "__mockupNormals": params["surfaceNormals"],
                     "__mockupSegmentation": params["colorSegmentation"],
