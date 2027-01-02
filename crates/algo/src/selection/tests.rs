@@ -621,6 +621,17 @@ fn old_combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMo
 }
 
 #[test]
+fn selection_below_half_a_level_stays_empty() {
+    let area = Rect::new(0, 0, 1, 1);
+    let half = 0.5_f32 / 255.0;
+    let below = 0.5_f32 - 127.0 / 255.0;
+    assert!(below * 255.0 < 0.5);
+    assert!(combine(None, &[below], area, SelectionMode::Replace).is_none());
+    let selected = combine(None, &[half], area, SelectionMode::Replace).unwrap();
+    assert_eq!(selected.to_interleaved(area), [1]);
+}
+
+#[test]
 fn tiled_conversions_match_per_sample_ones() {
     let mut rng = crate::photo_util::Rng(7);
     let mut u = move || (rng.next() >> 11) as f32 / (1u64 << 53) as f32;

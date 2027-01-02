@@ -112,7 +112,8 @@ pub fn try_mask_from_surface(s: Option<&Surface>, area: Rect) -> Result<Vec<f32>
 /// 8-bit selection value of a coverage (clamped and rounded, as GRAY8 surfaces store it; NaN → 0).
 #[inline]
 fn coverage8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+    // Adding 0.5 first can round the float just below half a level up to 1.
+    (f64::from(v.clamp(0.0, 1.0) * 255.0) + 0.5) as u8
 }
 
 /// Builds a GRAY8 selection surface over `area` (masks row-major over it) whose coverage at
