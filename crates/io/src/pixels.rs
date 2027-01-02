@@ -57,13 +57,22 @@ pub fn interleave(planes: &[Option<&[u8]>], fill: &[Vec<u8>], n: usize, s: Sampl
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Exercise the decoded buffer limit with a small fixture on the importing thread.
+    pub(crate) static INTERLEAVE_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(craft_psd::compression::MAX_DECODED_BYTES) };
+}
+
 /// Fallible interleave for file imports. Validate sizes and missing-plane fills before
 /// workers write disjoint slices of one reserved output buffer.
 pub fn try_interleave(planes: &[Option<&[u8]>], fill: &[Vec<u8>], n: usize, s: SampleType, invert: &[bool]) -> craft_psd::Result<Vec<u8>> {
     use craft_psd::PsdError;
     let plane_bytes = n.checked_mul(s.bytes()).ok_or(PsdError::LimitExceeded("interleave size overflow"))?;
     let len = plane_bytes.checked_mul(planes.len()).ok_or(PsdError::LimitExceeded("interleave size overflow"))?;
-    if len as u64 > craft_psd::compression::MAX_DECODED_BYTES {
+    let limit = craft_psd::compression::MAX_DECODED_BYTES;
+    #[cfg(test)]
+    let limit = limit.min(INTERLEAVE_LIMIT.get());
+    if len as u64 > limit {
         return Err(PsdError::LimitExceeded("interleave exceeds MAX_DECODED_BYTES"));
     }
     if n > 0 && planes.is_empty() {

@@ -111,7 +111,10 @@ fn band_rows(top: i32, h: usize, row_bytes: usize) -> Vec<(usize, usize)> {
 /// `TILE_SIZE`. The memory budget charges a layer's working buffers for this many rows.
 pub(crate) fn band_height(row_bytes: usize) -> usize {
     let tile = TILE_SIZE as usize;
-    (BAND_BYTES / row_bytes.max(1)).max(tile) / tile * tile
+    let target = BAND_BYTES;
+    #[cfg(test)]
+    let target = crate::pixels::INTERLEAVE_LIMIT.get().min(target as u64) as usize;
+    (target / row_bytes.max(1)).max(tile) / tile * tile
 }
 
 // `rows` is a positive multiple of TILE_SIZE. Mask decoding uses one tile row at a
@@ -1905,7 +1908,7 @@ fn import_decoded_content(import: DecodedImport<'_>, doc: &mut Document, cx: &mu
     }
     // A layer allocation that failed above makes the whole import fail: more full-size
     // planes here would only risk the abort the failure was reported to avoid.
-    if cx.fatal_error.is_none() {
+    if cx.fatal_error.is_none() && !cx.ctl.cancelled() {
         import_extra_channels(import, doc, cx);
     }
 }
@@ -1936,7 +1939,7 @@ fn import_layered(import: DecodedImport<'_>, doc: &mut Document, cx: &mut Ctx<'_
     {
         apply_link_groups(&tree, &mut doc.layers, file.layers(), &groups);
     }
-    let Some((n, plane)) = sizes else { return };
+    let Some((_, plane)) = sizes else { return };
     let Some(Ok(all)) = merged else { return };
     if !doc.layers.is_empty() {
         return;
@@ -1948,23 +1951,37 @@ fn import_layered(import: DecodedImport<'_>, doc: &mut Document, cx: &mut Ctx<'_
     fill.push(max_sample(depth));
     let mut inv = vec![cx.cmyk; cc];
     inv.push(false);
-    let mut bytes = match crate::pixels::try_interleave(&planes, &fill, n, depth, &inv) {
-        Ok(bytes) => bytes,
-        Err(error) => return cx.allocation_failed(format!("merged image: {error}")),
-    };
-    if fmt.mode == ColorMode::Lab && depth == SampleType::U16 {
-        crate::pixels::lab16_chroma(&mut bytes, cc + 1, true);
-    }
+    // The merged planes may fit the decode limit but exceed it once opaque alpha
+    // is added (#9789). Interleave one band at a time, like the layer decoder.
     let mut surface = Surface::new(fmt);
-    if let Err(error) = surface.try_write_interleaved(canvas, &bytes) {
-        return cx.allocation_failed(format!("merged image: {error}"));
+    let width = canvas.width() as usize;
+    let stride = width * depth.bytes();
+    for (start, end) in band_rows(canvas.y0, canvas.height() as usize, stride * (cc + 1)) {
+        if cx.ctl.cancelled() {
+            return;
+        }
+        let rows: Vec<_> = planes.iter().map(|p| p.and_then(|data| data.get(start * stride..end * stride))).collect();
+        let mut bytes = match try_interleave(&rows, &fill, width * (end - start), depth, &inv) {
+            Ok(bytes) => bytes,
+            Err(error) => return cx.allocation_failed(format!("merged image: {error}")),
+        };
+        if fmt.mode == ColorMode::Lab && depth == SampleType::U16 {
+            crate::pixels::lab16_chroma(&mut bytes, cc + 1, true);
+        }
+        let band = Rect::new(canvas.x0, canvas.y0 + start as i32, canvas.x1, canvas.y0 + end as i32);
+        if let Err(error) = surface.try_write_interleaved(band, &bytes) {
+            return cx.allocation_failed(format!("merged image: {error}"));
+        }
+        photocraft_raster::scratch::give(bytes);
     }
-    photocraft_raster::scratch::give(bytes);
     if alpha_idx.is_some() {
         let white = photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 1.0]);
         let mut vals = Vec::new();
         let mut y = canvas.y0;
         while y < canvas.y1 {
+            if cx.ctl.cancelled() {
+                return;
+            }
             let band = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(TILE_SIZE).min(canvas.y1));
             surface.read_region_into(band, &mut vals);
             for px in vals.chunks_exact_mut(cc + 1) {

@@ -30,6 +30,30 @@ fn flat_fallback_does_not_retry_an_over_budget_composite() {
     assert!(matches!(flat_composite(&file, Some(&merged), cap), Err(PsdError::LimitExceeded(_))));
 }
 
+/// #9789: the decoded RGB fits, but adding opaque alpha would put a whole
+/// interleaved image over the decoded buffer limit. The last band is partial.
+#[test]
+fn merged_rgb_interleaves_in_bands_when_alpha_exceeds_the_buffer_limit() {
+    use crate::pixels::INTERLEAVE_LIMIT;
+    let rows = TILE_SIZE as u32;
+    let file = testgen::merged_only(Version::Psb, PsdMode::Rgb, 8, Compression::Raw, 3, rows + 7);
+    let source = file.decode_merged().unwrap();
+    let n = source.len() / 3;
+    let limit = u64::from(rows) * 3 * 4;
+    assert!((source.len() as u64) < limit && limit < (4 * n) as u64);
+    let old = INTERLEAVE_LIMIT.replace(limit);
+    let result = psd_to_document_global(&file, &photocraft_raster::Interrupt::NONE, None, Vec::new(), false);
+    INTERLEAVE_LIMIT.set(old);
+    let (doc, warnings, damaged, error) = result.unwrap();
+    assert!(error.is_none(), "{error:?}");
+    assert!(!damaged, "{warnings:?}");
+    let bg = &doc.layers[0];
+    assert!(bg.locks.transparency && bg.locks.position);
+    let actual = bg.surface().unwrap().to_interleaved(doc.bounds());
+    let expected: Vec<_> = (0..n).flat_map(|i| [source[i], source[n + i], source[2 * n + i], 255]).collect();
+    assert_eq!(actual, expected);
+}
+
 /// #5202: a hostile name length ends the list instead of overflowing.
 #[test]
 fn unicode_names_stop_at_a_hostile_length() {
