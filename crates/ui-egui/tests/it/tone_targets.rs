@@ -19,9 +19,11 @@ use serde_json::{Value, json};
 
 // What these tests cross, and what they do not: the dialog branches on its kind, on the target (a gray plane reads as
 // Grayscale whatever the document's mode, a colour set has records of its own) and on Lab, whose colour sets keep a
-// combined record. It never branches on the bit depth, so modes and depths take turns over the cases. Every colour mode
-// at every depth is the engine's, tested without the app in `tone_target_picker.rs` (#15648). The full cross product
-// ran a single test past nextest's 600 s limit on Windows (#15636).
+// combined record. The target and channel routing these tests cover does not depend on the bit depth, so modes and
+// depths take turns over the cases. The dialog does depend on it in two places, tested elsewhere: the scale of the Curves
+// Input/Output fields (`curve_field_levels`, 16-bit documents only) and Levels' Auto (the default algorithm at 8 bits
+// only). Every colour mode at every depth is the engine's, tested without the app in `tone_target_picker.rs` (#15648).
+// The full cross product ran a single test past nextest's 600 s limit on Windows (#15636).
 
 /// The keys the hosted adjustment dialog lists beside its engine parameters.
 const DIALOG_STATE: [&str; 4] = ["preview", "picker", "channel", "clipping"];
@@ -561,27 +563,32 @@ fn action_dialog_uses_recorded_alpha_instead_of_current_red_channel() {
     }
 }
 
-/// Reset, pencil conversion and sampling retain an Action’s explicit mask target.
+/// Reset, pencil conversion (Curves only) and sampling retain an Action’s explicit mask target, in both dialogs.
 #[test]
 fn action_mask_target_survives_reset_pencil_and_picker() {
-    let mut h = canvas_harness(fixture(ColorMode::Lab, SampleType::U8, ChannelTarget::Alpha(0)));
-    action_dialog(&mut h, ColorMode::Lab, json!("mask"), "curves");
-    assert_eq!(names(&h), ["Named layer Mask"]);
-    let id = top(&h);
-    reset(&mut h);
-    assert_eq!(params(&h)["target"], "mask");
-    h.get_by_label("Draw to modify the curve").click();
-    h.run_steps(2);
-    assert_eq!(params(&h)["target"], "mask");
-    assert_eq!(params(&h)["pencil"], true);
-    h.get_by_label("Set White Point").click();
-    h.run_steps(2);
-    sample_at(&mut h, 4.0, 4.0);
-    assert_eq!(params(&h)["target"], "mask");
-    let alpha = h.state().session.active().unwrap().doc.channels[0].clone();
-    confirm(&mut h, id).unwrap();
-    assert!(value(h.state(), ChannelTarget::LayerMask) > 0.99);
-    assert_eq!(h.state().session.active().unwrap().doc.channels[0], alpha);
+    let mut h = bench();
+    for kind in ["curves", "levels"] {
+        next_case(&mut h, &fixture_session(ColorMode::Lab, SampleType::U8, ChannelTarget::Alpha(0)), None);
+        action_dialog(&mut h, ColorMode::Lab, json!("mask"), kind);
+        assert_eq!(names(&h), ["Named layer Mask"], "{kind}");
+        let id = top(&h);
+        reset(&mut h);
+        assert_eq!(params(&h)["target"], "mask", "{kind}");
+        if kind == "curves" {
+            h.get_by_label("Draw to modify the curve").click();
+            h.run_steps(2);
+            assert_eq!(params(&h)["target"], "mask");
+            assert_eq!(params(&h)["pencil"], true);
+        }
+        h.get_by_label("Set White Point").click();
+        h.run_steps(2);
+        sample_at(&mut h, 4.0, 4.0);
+        assert_eq!(params(&h)["target"], "mask", "{kind}");
+        let alpha = h.state().session.active().unwrap().doc.channels[0].clone();
+        confirm(&mut h, id).unwrap();
+        assert!(value(h.state(), ChannelTarget::LayerMask) > 0.99, "{kind}");
+        assert_eq!(h.state().session.active().unwrap().doc.channels[0], alpha, "{kind}");
+    }
 }
 
 /// An explicit pixels Action keeps colour controls and edits pixels while an alpha is selected.
@@ -1197,6 +1204,10 @@ fn record_again_uses_recorded_alpha_settings_and_matches_its_preview() {
         );
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(names(&h), ["Saved sky"], "{mode:?} {kind}");
+        // The panel's target changes under the open dialog: the recorded channel still names its plane and its preview.
+        h.state_mut().session.active_mut().unwrap().channel_view.target = ChannelTarget::Composite;
+        h.run_steps(3);
+        assert_eq!(names(&h), ["Saved sky"], "{mode:?} {kind}: Composite selected under the open dialog");
         let values = params(&h);
         assert_eq!(values["target"], json!({"channel": 0}));
         let neutral = photocraft_engine::adjust_params::to_params(&photocraft_engine::adjust_params::default_for(kind, ColorMode::Grayscale).unwrap());
