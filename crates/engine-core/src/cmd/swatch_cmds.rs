@@ -58,6 +58,11 @@ fn has_swatches(s: &Session) -> std::result::Result<(), String> {
     if total(&s.presets().swatches) > 0 { Ok(()) } else { Err("the Swatches panel is empty".into()) }
 }
 
+fn can_apply(s: &Session) -> std::result::Result<(), String> {
+    s.active().ok_or("no document open")?;
+    has_swatches(s)
+}
+
 fn has_groups(s: &Session) -> std::result::Result<(), String> {
     if s.presets().swatches.is_empty() { Err("there are no swatch groups".into()) } else { Ok(()) }
 }
@@ -386,15 +391,22 @@ pub(crate) fn pick(s: &mut Session, role: usize, color: SwatchColor) -> [f32; 3]
     // shows them and a CMYK document is painted with them, not with the sRGB round trip (#7474).
     s.tools.clear_role_cmyk(role);
     // A swatch is a new colour: the HSB the old one was picked as no longer applies, even to the same RGB (#19690).
-    s.tools.model_roles[role] = None;
-    if let SwatchColor::Cmyk(inks) = color
-        && inks.iter().all(|v| v.is_finite())
-    {
-        let inks = inks.map(|v| v.clamp(0.0, 1.0));
+    if let Some(model) = s.tools.model_roles.get_mut(role) {
+        *model = None;
+    }
+    if let Some(inks) = swatch_inks(color) {
         s.tools.remember_role_cmyk(role, inks);
         s.tools.remember_cmyk(rgb, inks);
     }
     rgb
+}
+
+/// The inks of a CMYK swatch, clamped to 0..1; `None` for another colour model or inks that are not finite.
+fn swatch_inks(color: SwatchColor) -> Option<[f32; 4]> {
+    match color {
+        SwatchColor::Cmyk(inks) if inks.iter().all(|v| v.is_finite()) => Some(inks.map(|v| v.clamp(0.0, 1.0))),
+        _ => None,
+    }
 }
 
 fn reset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -639,6 +651,279 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+// ------------------------------------------------------------------ drop on a layer
+
+pub(crate) const APPLY: &str = "swatches.apply";
+
+/// What a swatch dropped on a layer does to it (#32157, measured in the reference application).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwatchDrop {
+    /// A new Solid Color fill layer directly above it, clipped to it or, above the Background and a fully locked layer,
+    /// not.
+    NewFill { clipped: bool },
+    /// The Solid Color fill layer takes the colour.
+    Recolor,
+    /// The shape is filled with the colour.
+    ShapeFill,
+    /// The whole type layer takes the colour.
+    TypeColor,
+}
+
+impl SwatchDrop {
+    /// The command that makes the same edit on its own, which the session's authorization hook is asked about.
+    fn command(self) -> &'static str {
+        match self {
+            Self::NewFill { .. } => "layer.newFillLayer.solidColor",
+            Self::Recolor => crate::solid_fill_cmds::SET,
+            Self::ShapeFill => "shape.edit",
+            Self::TypeColor => "type.setStyle",
+        }
+    }
+}
+
+/// What a drop on layer `id` does, `None` where that was not measured: a group, a smart object, an adjustment, a
+/// gradient or pattern fill, an artboard, a locked shape, type or fill layer, a pixel layer in a locked group, and one
+/// with only some of its own locks. Such a drop changes nothing.
+fn drop_effect(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> Option<SwatchDrop> {
+    use photocraft_doc::{Fill, LayerContent};
+    let locks = doc.effective_locks(id);
+    let locked = locks.all || locks.pixels;
+    // A new fill layer would go into the group around the layer; into a group with any lock that was not measured.
+    let in_locked_group = doc.path_of(id).is_some_and(|path| {
+        let around = if path.len() > 1 { doc.locks_at(&path[..path.len() - 1]) } else { photocraft_doc::Locks::default() };
+        around.all || around.pixels || around.position || around.transparency || around.artboard
+    });
+    // Nor was a pixel layer with some of its own locks (the Background's are its traits, and it was measured).
+    let partly_locked = !locks.all && !doc.is_background(id) && (locks.pixels || locks.position || locks.transparency);
+    match &doc.layer(id)?.content {
+        LayerContent::Raster(_) if in_locked_group || partly_locked => None,
+        LayerContent::Raster(_) => Some(SwatchDrop::NewFill { clipped: !doc.is_background(id) && !locks.all }),
+        // A fill layer has no pixels for Lock Image Pixels to hold, as for its colour in Properties (#27159).
+        LayerContent::Fill(Fill::Solid(_)) if !locks.all => Some(SwatchDrop::Recolor),
+        LayerContent::Shape(_) if !locked => Some(SwatchDrop::ShapeFill),
+        LayerContent::Text(_) if !locked => Some(SwatchDrop::TypeColor),
+        _ => None,
+    }
+}
+
+/// The document pixel `at` names.
+fn drop_point(at: &Value) -> Result<(i32, i32)> {
+    let pixel = |coord: &Value| coord.as_i64().and_then(|n| i32::try_from(n).ok());
+    match at.as_array().map(Vec::as_slice) {
+        Some([x, y]) => pixel(x).zip(pixel(y)),
+        _ => None,
+    }
+    .ok_or_else(|| bad(APPLY, "`at` must be [x, y] in whole document pixels"))
+}
+
+/// A drop `swatches.apply` makes: on which layer, what it does there, and the swatch's name and colour.
+struct SwatchApply {
+    layer: photocraft_doc::LayerId,
+    effect: SwatchDrop,
+    name: String,
+    color: SwatchColor,
+}
+
+/// The drop `swatches.apply` with `p` makes; where it changes nothing, why: a point outside the canvas or on no layer,
+/// a layer whose drop was not measured, a swatch with no colour, or a drop with a selection, in Quick Mask or with a
+/// mask or channel targeted (not measured either).
+/// Bad params are errors even then.
+fn resolve_apply(s: &Session, p: &Value) -> Result<std::result::Result<SwatchApply, &'static str>> {
+    // A `group` that is not a name is a bad param, not an absent one.
+    name_param(p, "group", APPLY)?;
+    let (gi, ii) = locate(s, p, APPLY)?;
+    let st = s.active().ok_or(crate::EngineError::NoDocument)?;
+    let doc = &st.doc;
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let target = match (given("layer"), given("at")) {
+        (Some(_), Some(_)) => return Err(bad(APPLY, "give either `layer` or `at`, not both")),
+        (None, Some(at)) => {
+            let (x, y) = drop_point(at)?;
+            if doc.bounds().contains(x, y) { crate::presets::gradients::drop_target(doc, x, y) } else { None }
+        }
+        // A layer by id or name (a recorded row drop names its layer by name), else the active layer.
+        // With no layer active and none named, no layer takes the drop.
+        (None, None) if st.active_layer.is_none() => None,
+        _ => {
+            let id = crate::commands::layer_param(s, p)?;
+            doc.layer(id).ok_or(crate::EngineError::NoLayer(id))?;
+            Some(id)
+        }
+    };
+    let Some(sw) = s.presets().swatches.get(gi).and_then(|g| g.entries.get(ii)) else { return Ok(Err("no such swatch")) };
+    let Some(&color) = sw.color() else { return Ok(Err("the swatch has no colour")) };
+    if let Some(reason) = drop_blocked(doc, &st.channel_view) {
+        return Ok(Err(reason));
+    }
+    let Some(id) = target else { return Ok(Err("no layer under the point")) };
+    let Some(effect) = drop_effect(doc, id) else { return Ok(Err("this layer does not take a swatch (its kind or its locks)")) };
+    Ok(Ok(SwatchApply { layer: id, effect, name: sw.name.clone(), color }))
+}
+
+/// Why no swatch drop changes anything in `doc` with `view`, if so: a drop with a selection (a floating piece has one
+/// too), in Quick Mask or with a mask or one channel targeted was not measured. Multichannel's every-ink target counts
+/// as the composite.
+fn drop_blocked(doc: &photocraft_doc::Document, view: &crate::channel_cmds::ChannelView) -> Option<&'static str> {
+    use crate::channel_cmds::ChannelTarget;
+    if doc.selection.is_some() {
+        return Some("a selection is active");
+    }
+    let composite = view.target == ChannelTarget::Composite || (view.all_inks && matches!(view.target, ChannelTarget::Alpha(_)));
+    // An alpha channel targeted with the composite, or a layer mask shown on its own, is a channel view too.
+    let channel = !composite || view.joint_alpha.is_some() || view.layer_mask.is_some();
+    (doc.quick_mask.is_some() || channel).then_some("Quick Mask, a mask or a channel is targeted")
+}
+
+/// Whether a colour swatch dropped on layer `id` of `doc` (shown with `view`) changes it: what a row of the Layers panel
+/// takes, as `swatches.apply` with that layer would do something.
+pub fn layer_takes_swatch(doc: &photocraft_doc::Document, view: &crate::channel_cmds::ChannelView, id: photocraft_doc::LayerId) -> bool {
+    drop_blocked(doc, view).is_none() && drop_effect(doc, id).is_some()
+}
+
+/// Whether `swatches.apply` with `p` leaves the document alone (or is refused): a floating selection then stays
+/// floating.
+pub(crate) fn drop_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
+    id == APPLY && !matches!(resolve_apply(s, p), Ok(Ok(_)))
+}
+
+/// The colour `color` (`rgb` in the RGB working space) as a document in `mode` holds it, with `alpha`: a CMYK swatch
+/// keeps its inks in a CMYK document, as `layer.newFillLayer.solidColor` keeps a colour picked in CMYK, and a Gray or
+/// Lab swatch its values in a Grayscale or Lab document, instead of a round trip through RGB.
+fn doc_color(color: SwatchColor, rgb: [f32; 3], mode: photocraft_color::ColorMode, alpha: f32) -> photocraft_color::Color {
+    use photocraft_color::{Color, ColorMode};
+    if mode == ColorMode::Cmyk
+        && let Some(c) = swatch_inks(color)
+    {
+        return Color { mode, c, alpha };
+    }
+    match (color, mode) {
+        // A Gray swatch is black ink; a Grayscale document holds the level, white 1.
+        (SwatchColor::Gray(k), ColorMode::Grayscale) if k.is_finite() => Color { mode, c: [1.0 - k.clamp(0.0, 1.0), 0.0, 0.0, 0.0], alpha },
+        // As `Color::in_mode` encodes Lab.
+        (SwatchColor::Lab([l, a, b]), ColorMode::Lab) if [l, a, b].iter().all(|v| v.is_finite()) => {
+            Color { mode, c: [(l / 100.0).clamp(0.0, 1.0), ((a + 128.0) / 255.0).clamp(0.0, 1.0), ((b + 128.0) / 255.0).clamp(0.0, 1.0), 0.0], alpha }
+        }
+        _ => Color::rgba(rgb[0], rgb[1], rgb[2], alpha).in_mode(mode),
+    }
+}
+
+/// Refuses a new fill layer in a Bitmap or Indexed Color document, as Layer › New Fill Layer › Solid Color does.
+fn refuse_new_fill(s: &Session) -> Result<()> {
+    let mode = s.active().ok_or(crate::EngineError::NoDocument)?.doc.mode;
+    if matches!(mode, photocraft_color::ColorMode::Bitmap | photocraft_color::ColorMode::Indexed) {
+        return Err(crate::EngineError::Disabled(APPLY.into(), "a new fill layer is not available in Bitmap or Indexed Color mode".into()));
+    }
+    Ok(())
+}
+
+/// Whether drop `d` gives a Solid Color fill layer or a shape the colour it already has, which is no edit (as the
+/// Solid Color set command makes none): the opacity is kept, so it is compared at the same alpha.
+fn gives_same_color(s: &Session, d: &SwatchApply, rgb: [f32; 3]) -> bool {
+    use photocraft_doc::{Fill, LayerContent};
+    let Some(st) = s.active() else { return false };
+    let old = match (d.effect, st.doc.layer(d.layer).map(|l| &l.content)) {
+        (SwatchDrop::Recolor, Some(LayerContent::Fill(Fill::Solid(old)))) => old,
+        (SwatchDrop::ShapeFill, Some(LayerContent::Shape(shape))) => match &shape.fill {
+            Some(Fill::Solid(old)) => old,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    doc_color(d.color, rgb, st.doc.mode, old.alpha) == *old
+}
+
+/// Makes the edit of drop `d` as one History state with the measured name; gives the layer it leaves active.
+fn apply_drop(s: &mut Session, d: &SwatchApply, rgb: [f32; 3]) -> Result<photocraft_doc::LayerId> {
+    use photocraft_doc::{Fill, Layer, LayerContent};
+    let (id, color) = (d.layer, d.color);
+    match d.effect {
+        SwatchDrop::NewFill { clipped } => {
+            refuse_new_fill(s)?;
+            let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
+            s.edit("New Color Fill Layer", |doc, active| {
+                let fill = Fill::Solid(doc_color(color, rgb, doc.mode, 1.0));
+                let mut layer = Layer::new(doc.next_numbered_layer_name("Color Fill"), LayerContent::Fill(fill));
+                // There is no selection here, so the mask is the default one of a new fill layer, as from the menu.
+                crate::commands::mask_new_layer(doc, &mut layer, &json!({}), APPLY, default_mask)?;
+                layer.clipped = clipped;
+                let anchor = if clipped { id } else { crate::presets::gradients::unclipped_drop_anchor(doc, id, &layer) };
+                let new = crate::layer_place::insert_new(doc, Some(anchor), layer, crate::layer_place::Place::Above);
+                if let Some(layer) = doc.layer_mut(new) {
+                    layer.clipped = clipped;
+                }
+                *active = Some(new);
+                Ok(new)
+            })
+        }
+        SwatchDrop::Recolor => s.edit("Modify Color Fill Layer", |doc, active| {
+            let mode = doc.mode;
+            let layer = doc.layer_mut(id).ok_or(crate::EngineError::NoLayer(id))?;
+            let LayerContent::Fill(Fill::Solid(old)) = layer.content else { return Err(bad(APPLY, "the layer is not a Solid Color fill layer")) };
+            // The fill keeps its opacity, as a colour picked in its Properties does.
+            layer.content = LayerContent::Fill(Fill::Solid(doc_color(color, rgb, mode, old.alpha)));
+            *active = Some(id);
+            Ok(id)
+        }),
+        SwatchDrop::ShapeFill => s.edit("Set Shape Layer Fill", |doc, active| {
+            let Some(LayerContent::Shape(mut shape)) = doc.layer(id).map(|l| l.content.clone()) else { return Err(crate::EngineError::NoLayer(id)) };
+            let alpha = match &shape.fill {
+                Some(Fill::Solid(old)) => old.alpha,
+                _ => 1.0,
+            };
+            shape.fill = Some(Fill::Solid(doc_color(color, rgb, doc.mode, alpha)));
+            crate::vector_cmds::refresh_shape(doc, &mut shape);
+            doc.layer_mut(id).ok_or(crate::EngineError::NoLayer(id))?.content = LayerContent::Shape(shape);
+            *active = Some(id);
+            Ok(id)
+        }),
+        SwatchDrop::TypeColor => {
+            // The type command's own History state, "Set Character Style".
+            crate::presets::call(s, "type.setStyle", json!({"layer": id.0, "color": hex(rgb)}))?;
+            Ok(id)
+        }
+    }
+}
+
+fn apply(s: &mut Session, p: &Value) -> Result<Value> {
+    let d = match resolve_apply(s, p)? {
+        Ok(d) => d,
+        Err(reason) => return Ok(json!({"layer": null, "reason": reason})),
+    };
+    // A new fill layer is refused in Bitmap and Indexed Color documents, before the hook is asked about an edit that
+    // cannot happen.
+    if matches!(d.effect, SwatchDrop::NewFill { .. }) {
+        refuse_new_fill(s)?;
+    }
+    let rgb = SwatchConv::new(s).rgb(&d.color);
+    // The colour the layer already has makes no edit, no History state and no question to the hook; the layer still
+    // becomes the active one and the colour the foreground colour.
+    if gives_same_color(s, &d, rgb) {
+        s.select_layer(d.layer)?;
+        pick(s, 0, d.color);
+        return Ok(json!({"layer": d.layer.0, "swatch": d.name, "hex": hex(rgb)}));
+    }
+    // The drop answers to the session's authorization hook like the command that makes the same edit; the type drop
+    // runs that command, which asks the hook itself.
+    if d.effect != SwatchDrop::TypeColor
+        && let Some(gate) = s.authorize
+    {
+        gate(d.effect.command(), &json!({"layer": d.layer.0, "color": hex(rgb)}))?;
+    }
+    let before = s.active().ok_or(crate::EngineError::NoDocument)?.doc.clone();
+    let layer = apply_drop(s, &d, rgb)?;
+    // The target becomes the only selected layer, as a click on its row makes it.
+    s.select_layer(layer)?;
+    // The History state the drop recorded targets that layer, so Redo makes it the only selected one again, not the
+    // layers that were selected with it. A drop that made no edit recorded no state, and leaves History alone.
+    let st = s.active_mut().ok_or(crate::EngineError::NoDocument)?;
+    if !std::sync::Arc::ptr_eq(&st.doc, &before) {
+        st.history.set_current_layers(st.layer_target());
+    }
+    // The dropped colour becomes the foreground colour.
+    pick(s, 0, d.color);
+    Ok(json!({"layer": layer.0, "swatch": d.name, "hex": hex(rgb)}))
+}
+
 /// Swatches panel command specs.
 pub fn specs() -> Vec<CommandSpec> {
     const COLOR: &str = r##""#rrggbb"|{"model":"rgb|hsb|cmyk|lab|gray","values":[rgb 0..255 | hue°,s%,b% | c%,m%,y%,k% | L,a,b | k%]}"##;
@@ -748,6 +1033,16 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         },
         CommandSpec {
+            id: APPLY,
+            label: "Apply Swatch",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"swatch":name? or "index":n? (across all groups),"group":name? (narrows the name lookup),"at":[x,y]? (a document pixel: the layer under it, as a swatch dropped on the canvas) or "layer":id|name? (that layer, as a swatch dropped on its row in the Layers panel; with neither, the active layer)} → {layer,swatch,hex}. As in the reference application: a pixel layer gets a new Solid Color fill layer "Color Fill N" right above it, clipped to it (not above the Background or a fully locked layer; above the Background it goes below the other layers); a Solid Color fill layer, a shape's fill and a type layer's text take the colour. The edit is one History state; that layer becomes active and the colour also becomes the foreground colour. {layer:null,reason} and no change outside the canvas, on no layer or another kind of layer, on a locked shape, type or fill layer, a pixel layer in a locked group or with some of its own locks, with no layer active and none named, with a selection, in Quick Mask or with a mask or channel targeted, or for a swatch without a colour. An error where a new fill layer would be made in Bitmap or Indexed Color mode."##,
+            enabled: can_apply,
+            run: apply,
+            journal: true,
+        },
+        CommandSpec {
             id: "swatches.reset",
             label: "Reset Swatches",
             menu: &[],
@@ -782,6 +1077,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod drop_target_tests;
 
 #[cfg(test)]
 mod act_save_format_tests;

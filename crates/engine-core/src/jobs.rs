@@ -2773,6 +2773,12 @@ impl Session {
         if crate::smart_cmds::clear_does_nothing(self, id, &params) && before.kept(self) {
             return;
         }
+        // A swatch drop that was refused (outside the canvas, on a layer that takes no swatch) would colour a layer
+        // of another document on replay (#32157). A drop of the colour its layer already has edits nothing, but it
+        // still sets the foreground colour and the active layer, which the steps after it rely on, so it is recorded.
+        if id == crate::swatch_cmds::APPLY && before.kept(self) && crate::swatch_cmds::drop_does_nothing(self, id, &params) {
+            return;
+        }
         // Video Frames to Layers that only asked about its frame limit imported nothing: a recorded step would import
         // footage that is within the limit at playback, also after Cancel (#26747).
         if id == "file.import.videoFramesToLayers" && params.get("askOverLimit") == Some(&Value::Bool(true)) && before.kept(self) {

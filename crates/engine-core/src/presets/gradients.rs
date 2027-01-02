@@ -1720,20 +1720,35 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// An unclipped insert must go past the clipped rows above its slot to preserve their base.
-pub(super) fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
+pub(crate) fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
     let (parent, slot) = crate::layer_place::insertion_point(doc, Some(target), layer, crate::layer_place::Place::Above);
     let siblings = if parent.is_empty() { doc.layers.as_slice() } else { doc.layer_at(&parent).and_then(Layer::children).unwrap_or_default() };
     siblings.iter().skip(slot).take_while(|above| above.clipped).last().map_or(target, |above| above.id)
 }
 
 /// Find the uppermost visible content at the drop point, including the interior of type bounds.
-pub(super) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
+pub(crate) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
     let canvas = doc.bounds();
     let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
     let rendered_alpha = |layer: &Layer| photocraft_compose::render_layer_in(doc, layer, at).get(x, y)[3];
     let mask_covers = |layer: &Layer| {
         photocraft_compose::masks::combined_mask(layer, canvas)
             .map_or_else(|| layer.mask.as_ref().is_none_or(|mask| mask.value(x, y) > 0.0), |mask| mask.sample_channel(x, y, 0) > 0.0)
+    };
+    // Whether `layer` is clipped to a base that has no alpha at the point, so that it shows nothing there. An
+    // adjustment base has no alpha of its own (it renders against the backdrop, so rendered alone it is empty): the
+    // layers clipped to it show where it takes effect, by its opacity and mask, as the compositor draws them.
+    let clipped_out = |layer: &Layer| {
+        if layer.clipped
+            && let Some((siblings, index, _)) = photocraft_compose::siblings_of(doc, layer.id)
+            && let Some(base) = siblings[..index].iter().rev().find(|sibling| !sibling.clipped)
+        {
+            if matches!(base.content, LayerContent::Adjustment(_)) {
+                return !(base.opacity * base.fill_opacity > 0.0 && mask_covers(base));
+            }
+            return rendered_alpha(base) <= 0.0;
+        }
+        false
     };
     doc.walk().into_iter().rev().find_map(|(path, _, layer)| {
         if !(1..=path.len())
@@ -1773,11 +1788,8 @@ pub(super) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Opt
         if !hit {
             return None;
         }
-        if layer.clipped
-            && let Some((siblings, index, _)) = photocraft_compose::siblings_of(doc, layer.id)
-            && let Some(base) = siblings[..index].iter().rev().find(|sibling| !sibling.clipped)
-            && rendered_alpha(base) <= 0.0
-        {
+        // A clipped group shows its contents only where its base has alpha, so a layer inside one is hidden elsewhere.
+        if clipped_out(layer) || (1..path.len()).any(|depth| doc.layer_at(&path[..depth]).is_some_and(clipped_out)) {
             return None;
         }
         Some(layer.id)

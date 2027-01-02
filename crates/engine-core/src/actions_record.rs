@@ -135,9 +135,10 @@ impl Before {
     }
 }
 
-/// Commands whose explicit `layer` names source content rather than a default target.
+/// Commands whose explicit `layer` names source content rather than a default target. A swatch dropped on a layer's row
+/// colours that layer whichever one is active when the step plays: on a pixel layer the same step would make a fill.
 pub(crate) fn needs_source_layer(id: &str) -> bool {
-    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling" | "layer.vectorMask.moveTo")
+    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling" | "layer.vectorMask.moveTo" | "swatches.apply")
 }
 
 /// `params` with its `layer` id made portable (see the module doc).

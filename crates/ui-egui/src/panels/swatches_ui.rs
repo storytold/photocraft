@@ -23,13 +23,14 @@ use craft::theme::Srgba;
 use craft::theme::variant::Tone;
 use craft::ui::bars::StatusMessage;
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, CommandSet, Show as _};
+use craft::ui::contract::{Bind, CommandSet, ListDrag, Show as _};
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::patterns::presets::{PresetFileRequest, PresetWords};
+use craft::ui::patterns::presets::{PresetEvent, PresetFileRequest, PresetWords};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 
+use super::layers::LayerRowDrop;
 use crate::PhotocraftApp;
 use crate::dialogs::params::{self, ParamFamily};
 
@@ -95,10 +96,37 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> u64 {
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let foreground = Srgba::from_array(app.session.tools.foreground);
     let converter = cmyk_converter(app);
+    let zone = super::preset_browser::canvas_zone(app);
+    // A swatch without a colour goes onto no row: the swatch a name finds is the first one with it, as the command
+    // looks it up. The set depends only on the library, so it is built once per revision of it.
+    let revision = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        app.session.presets().revision().hash(&mut hasher);
+        hasher.finish()
+    };
+    if app.ui.swatches_colourless.as_ref().is_none_or(|(noted, _)| *noted != revision) {
+        let mut seen = std::collections::HashSet::new();
+        let colourless: std::collections::HashSet<String> = app
+            .session
+            .presets()
+            .swatches
+            .iter()
+            .flat_map(|group| &group.entries)
+            .filter(|entry| seen.insert(entry.name.as_str()))
+            .filter(|entry| entry.color().is_none())
+            .map(|entry| entry.name.clone())
+            .collect();
+        app.ui.swatches_colourless = Some((revision, std::sync::Arc::new(colourless)));
+    }
+    let colourless = app.ui.swatches_colourless.as_ref().map(|(_, set)| std::sync::Arc::clone(set)).unwrap_or_default();
     let out = {
         // New takes the Layers footer's glyph (#24128).
         let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground)
-            .new_icon(craft::behavior::IconId::new(crate::icons::FOOTER_NEW));
+            .new_icon(craft::behavior::IconId::new(crate::icons::FOOTER_NEW))
+            // A swatch dragged onto the canvas or a shape layer's row colours that layer (#32157).
+            .drop_zone(zone)
+            .drag_payload(move |drag| row_drop(drag, &colourless));
         if let Some(converter) = &converter {
             panel = panel.cmyk(converter);
         }
@@ -109,6 +137,61 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     for edit in out.edits {
         apply_edit(app, edit);
+    }
+    for event in out.events {
+        if let PresetEvent::DropAt { key: SwatchKey::Swatch(name), at, mods, .. } = event {
+            drop_on_canvas(app, &name, at, mods);
+        }
+    }
+}
+
+/// What a dragged swatch carries to the Layers panel's rows: the swatch grabbed, unless it has no colour.
+fn row_drop(drag: &ListDrag<SwatchKey>, colourless: &std::collections::HashSet<String>) -> Option<LayerRowDrop> {
+    match &drag.grabbed {
+        SwatchKey::Swatch(name) if !colourless.contains(name) => Some(LayerRowDrop::Swatch(name.clone())),
+        _ => None,
+    }
+}
+
+/// A swatch dropped on the canvas at `at` colours the layer under the pointer, as in the reference application
+/// (#32157). A drop with a modifier held was not measured and does nothing, as before; so does one outside the canvas.
+pub(crate) fn drop_on_canvas(app: &mut PhotocraftApp, name: &str, at: egui::Pos2, mods: craft::keymap::Mods) {
+    if mods.cmd || mods.ctrl || mods.alt || mods.shift {
+        return;
+    }
+    let Some(pixel) = super::preset_browser::canvas_pixel(app, at) else { return };
+    // A drop that changes nothing says why in the status bar.
+    if let Some(reply) = run(app, "swatches.apply", json!({"swatch": name, "at": pixel})) {
+        if reply["layer"].is_null() {
+            app.ui.status = crate::i18n::fmt(tl!("The swatch was not applied: {reason}"), &[("reason", &drop_reason(&reply["reason"]))]);
+            app.ui.status_error = false;
+        } else {
+            clear_refusal(app);
+        }
+    }
+}
+
+/// A drop that goes through takes an earlier refusal out of the status bar; any other message stays.
+pub(crate) fn clear_refusal(app: &mut PhotocraftApp) {
+    let template = tl!("The swatch was not applied: {reason}");
+    if let Some((prefix, _)) = template.split_once("{reason}")
+        && !prefix.is_empty()
+        && app.ui.status.starts_with(prefix)
+    {
+        app.ui.status.clear();
+    }
+}
+
+/// The engine's reason a swatch drop changed nothing, in the UI's language.
+fn drop_reason(reason: &Value) -> String {
+    let text = reason.as_str().unwrap_or_default();
+    match text {
+        "a selection is active" => tl!("a selection is active").to_string(),
+        "Quick Mask, a mask or a channel is targeted" => tl!("Quick Mask, a mask or a channel is targeted").to_string(),
+        "no layer under the point" => tl!("no layer under the point").to_string(),
+        "the swatch has no colour" => tl!("the swatch has no colour").to_string(),
+        "this layer does not take a swatch (its kind or its locks)" => tl!("this layer does not take a swatch (its kind or its locks)").to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -684,3 +767,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "swatch_drop_tests.rs"]
+mod swatch_drop_tests;

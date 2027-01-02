@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use craft::layers::ui::panel::LayersFooter;
+use craft::layers::ui::panel::{LayerPosition, LayersFooter};
 use craft::layers::ui::tree::{LayerInfo, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft::ui::contract::{Entry, PlainData, Tracked};
 use craft::ui::runtime::env::with_env;
@@ -27,6 +27,48 @@ pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<cr
     let [r, g, b, _] = mask.color.to_rgba8();
     let alpha = (mask.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     Some(craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
+}
+
+/// What the Layers panel's rows take from outside the list. The panel takes one payload type, so a later drag adds a
+/// variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LayerRowDrop {
+    /// A swatch of the Swatches panel, by name (#32157).
+    Swatch(String),
+}
+
+impl LayerRowDrop {
+    /// Whether the row of `id` in `doc` (shown with `view`) takes this drop at `position`. A swatch goes onto a shape
+    /// layer's row only, as measured in the reference application; the rows of other layer kinds were not measured and
+    /// take nothing. Nor does a row where `swatches.apply` would change nothing (a locked shape, a selection, Quick
+    /// Mask, a targeted mask or channel).
+    pub(crate) fn taken(&self, doc: &photocraft_doc::Document, view: &photocraft_engine::channel_cmds::ChannelView, id: LayerId, position: LayerPosition) -> bool {
+        match self {
+            Self::Swatch(_) => {
+                position == LayerPosition::Into
+                    && doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Shape(_)))
+                    && photocraft_engine::swatch_cmds::layer_takes_swatch(doc, view, id)
+            }
+        }
+    }
+
+    /// The command the drop onto the row of `target` runs, `None` where it takes nothing (a drop with the copy
+    /// modifier was not measured either).
+    pub(crate) fn command(
+        &self,
+        doc: &photocraft_doc::Document,
+        view: &photocraft_engine::channel_cmds::ChannelView,
+        target: LayerId,
+        position: LayerPosition,
+        copy: bool,
+    ) -> Option<(String, serde_json::Value)> {
+        if copy || !self.taken(doc, view, target, position) {
+            return None;
+        }
+        match self {
+            Self::Swatch(name) => Some(("swatches.apply".into(), serde_json::json!({"swatch": name, "layer": target.0}))),
+        }
+    }
 }
 
 /// The UTF-16 units the name field takes; the rest of a longer text is dropped without a message, as in the reference
@@ -110,7 +152,9 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let hold = transform_hold(app);
     // Hover layer bounds › Panel Color tints the hovered row, from the row and from the canvas rollover (#18994).
     let tint = craft::ui::style::DataColor::new(crate::move_hover::hover_panel_tint(app));
+    let (row_doc, row_view) = (st.doc.clone(), st.channel_view.clone());
     let mut panel = LayersPanel::new(tree)
+        .takes_drop::<LayerRowDrop>(move |drop, id, position| drop.taken(&row_doc, &row_view, *id, position))
         .settings(settings)
         .thumbnails(&thumbs, &source)
         .filter(Bind::bound(&mut filter))

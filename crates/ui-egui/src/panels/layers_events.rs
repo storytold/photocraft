@@ -9,6 +9,7 @@ use craft::layers::ui::panel::{
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
+use craft::ui::contract::DropPayload;
 use photocraft_doc::{Fill, Layer, LayerContent, LayerId, VideoSource};
 use serde_json::{Value, json};
 
@@ -250,6 +251,7 @@ fn add_frame_content_selection(st: &photocraft_engine::DocState, frame: Option<&
 fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<LayerId>, actions: &mut Vec<Action>) {
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
+    let view = st.channel_view.clone();
     let active = st.active_layer;
     let selection = st.selected_layers();
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &doc, active);
@@ -443,8 +445,30 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             actions.extend(line.commands(&doc, &format!("clip-line:{}", ctx.cumulative_pass_nr())));
         }
         LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target, &command, actions),
+        // A swatch dropped on a shape layer's row colours that layer (#32157).
+        LayersEvent::HostDrop { payload, target, position, copy, .. } => take_host_drop(app, host_drop(&doc, &view, &payload, target, position, copy), actions),
         _ => {}
     }
+}
+
+/// A host drop that runs a command takes an earlier swatch refusal out of the status bar.
+fn take_host_drop(app: &mut PhotocraftApp, drop: Option<Action>, actions: &mut Vec<Action>) {
+    if drop.is_some() {
+        super::swatches_ui::clear_refusal(app);
+    }
+    actions.extend(drop);
+}
+
+/// The command a payload from outside the list runs, dropped `position` of the row of `target`.
+fn host_drop(
+    doc: &photocraft_doc::Document,
+    view: &photocraft_engine::channel_cmds::ChannelView,
+    payload: &DropPayload,
+    target: LayerId,
+    position: LayerPosition,
+    copy: bool,
+) -> Option<Action> {
+    payload.get::<super::layers::LayerRowDrop>()?.command(doc, view, target, position, copy)
 }
 
 /// Rows dropped on New Layer duplicate at once; with ⌥ they ask with the Duplicate Layer dialog, as Layer ›

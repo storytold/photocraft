@@ -779,6 +779,10 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     if crate::presets::patterns::drop_does_nothing(s, id, params) {
         return Ok(None);
     }
+    // So does a swatch drop that changes nothing, or one that is refused (#32157).
+    if crate::swatch_cmds::drop_does_nothing(s, id, params) {
+        return Ok(None);
+    }
     // Arrange Slice with the slice already at that end changes nothing, so the piece stays too.
     if crate::slice_cmds::arrange_does_nothing(s, id, params) {
         return Ok(None);
