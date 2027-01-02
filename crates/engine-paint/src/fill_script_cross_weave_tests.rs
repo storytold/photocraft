@@ -171,10 +171,21 @@ fn randomness_varies_tiles_only_above_zero() {
 }
 
 #[test]
+fn a_blend_mode_applies_and_the_holes_keep_the_paint() {
+    // Multiply over red paint keeps red only where the weave is red or transparent.
+    let mut s = session();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("edit.fill", weave(json!({"mode": "multiply"}))).unwrap();
+    assert_eq!(rgb8(pixel(&s, 2, 2)), RED, "the hole leaves the red paint");
+    let blue_or_green = (0..600).step_by(5).any(|x| rgb8(pixel(&s, x, 10)) == [0, 0, 0]);
+    assert!(blue_or_green, "multiplying red by blue or green gives black");
+}
+
+#[test]
 fn the_smallest_tiles_packed_closest_still_end() {
     // Both values clamp; together they would put the cells less than a pixel apart.
     let mut s = session();
-    s.execute("edit.fill", weave(json!({"patternScale": -5, "spacing": -1e12}))).unwrap();
+    s.execute("edit.fill", weave(json!({"patternScale": -5, "spacing": -1e12, "seed": u64::MAX}))).unwrap();
     assert!(pixel(&s, 10, 10)[3] > 0.99);
 }
 

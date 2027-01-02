@@ -152,9 +152,12 @@ fn an_unknown_script_is_an_error_and_fills_nothing() {
 #[test]
 fn bad_values_are_errors_and_out_of_range_ones_are_clamped() {
     let mut s = session();
-    for bad in [json!({"script": 3}), json!({"patternScale": "big"}), json!({"seed": -1})] {
+    let before = undo_label(&s);
+    for bad in [json!({"script": 3}), json!({"patternScale": "big"}), json!({"offsetBetweenRows": true}), json!({"seed": -1})] {
         assert!(s.execute("edit.fill", brick(bad.clone())).is_err(), "{bad}");
     }
+    assert_eq!(undo_label(&s), before, "a refused value fills nothing");
+    assert_eq!(pixel(&s, 5, 3)[3], 0.0);
     // A huge scale paints at the 1.25 limit; a huge negative spacing at the overlap limit, without hanging.
     let mut huge = session();
     huge.execute("edit.fill", brick(json!({"patternScale": 1e9, "offsetBetweenRows": 0}))).unwrap();
@@ -162,7 +165,8 @@ fn bad_values_are_errors_and_out_of_range_ones_are_clamped() {
     limit.execute("edit.fill", brick(json!({"patternScale": 1.25, "offsetBetweenRows": 0}))).unwrap();
     assert_eq!(runs(&huge, 3), runs(&limit, 3));
     let mut s = session();
-    s.execute("edit.fill", brick(json!({"spacing": -1e12, "patternRotateAngle": 45}))).unwrap();
+    let p = json!({"spacing": -1e12, "patternRotateAngle": 45, "colorRandomness": 1e9, "brightnessRandomness": -1e9, "seed": u64::MAX});
+    s.execute("edit.fill", brick(p)).unwrap();
 }
 
 #[test]

@@ -188,7 +188,8 @@ fn the_work_path_and_the_layer_path_can_be_followed() {
 #[test]
 fn a_path_that_is_no_name_is_an_error() {
     let mut s = session();
-    assert!(s.execute("edit.fill", along(json!({"path": 3}))).is_err());
+    let err = s.execute("edit.fill", along(json!({"path": 3}))).unwrap_err().to_string();
+    assert!(err.contains("must be a path name"), "{err}");
 }
 
 #[test]

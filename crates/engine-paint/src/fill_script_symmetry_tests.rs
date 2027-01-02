@@ -156,6 +156,18 @@ fn fill_mode_and_opacity_apply_to_the_copies() {
 }
 
 #[test]
+fn values_are_clamped_to_symmetry_fills_own_ranges() {
+    // Scale stops at 0.25 (not Brick Fill's 0.1) and the type at 1.
+    let mut s = session();
+    s.execute("edit.fill", symmetry(json!({"symmetryType": -4, "patternScale": 0.1}))).unwrap();
+    let small = painted_bounds(&s, 600, 400);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "patternScale": 0.25}))).unwrap();
+    assert!(small.is_some());
+    assert_eq!(painted_bounds(&s, 600, 400), small);
+}
+
+#[test]
 fn translation_moves_the_tile_away_from_the_centre() {
     let mut s = session();
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "translationAlongWidth": 0, "translationAlongHeight": 0}))).unwrap();
