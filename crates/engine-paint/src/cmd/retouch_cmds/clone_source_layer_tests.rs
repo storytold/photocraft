@@ -299,7 +299,9 @@ fn clone_cross_document_matching_color_modes_and_profiles_use_cms() {
 #[test]
 fn clone_and_heal_cross_document_mode_compatibility_matches_preview_live_and_commit() {
     // Equal modes, Grayscale on either side (the Healing Brush's exception) and other unequal modes.
-    for (from, to) in [("lab", "lab"), ("gray", "rgb"), ("gray", "cmyk"), ("rgb", "gray"), ("lab", "gray"), ("rgb", "cmyk"), ("rgb", "lab"), ("cmyk", "lab")] {
+    for (from, to) in
+        [("lab", "lab"), ("gray", "rgb"), ("gray", "cmyk"), ("rgb", "gray"), ("lab", "gray"), ("rgb", "cmyk"), ("rgb", "lab"), ("cmyk", "lab"), ("lab", "rgb")]
+    {
         for cmd in ["paint.cloneStamp", "paint.healingBrush"] {
             let (mut s, _, _) = setup(16, from);
             s.execute("file.new", json!({"width": 64, "height": 64, "mode": to, "depth": 16})).unwrap();
@@ -816,23 +818,23 @@ fn assert_opaque_reference(actual: &Surface, expected: &Surface, rect: Rect) {
     }
 }
 
-/// Depth and mode of case `i` of 12, in groups of three whose third case wraps: every depth meets
-/// every mode, and with and without stored target alpha every mode has a case that does not wrap.
+/// Depth and mode of case `i` of 16, in four groups of four: both change from case to case and from
+/// group to group, so each place in a group and each group has every mode.
 fn depth_and_mode(i: usize) -> (u64, &'static str) {
-    const MODES: [&str; 12] = ["rgb", "cmyk", "rgb", "gray", "lab", "cmyk", "cmyk", "gray", "lab", "lab", "rgb", "gray"];
-    ([8, 16, 32][(i + i / 3) % 3], MODES[i])
+    ([8, 16, 32][(i + i / 4) % 3], ["rgb", "gray", "cmyk", "lab"][(i + i / 4) % 4])
 }
 
 /// Canvas coverage is independent of stored alpha, including opaque black and wrapped sources.
 #[test]
 fn clone_no_alpha_sources_clip_preview_live_and_commit_at_all_canvas_corners() {
     // Each path (stored target alpha, source document) at two opposite corners, which touch all four
-    // edges, and once wrapped. Depths and modes take turns.
+    // edges, without and with wrap. Depths and modes take turns.
     let mut cases = Vec::new();
-    for (target_alpha, external) in [(false, false), (false, true), (true, false), (true, true)] {
+    for (target_alpha, external) in [(false, false), (true, false), (false, true), (true, true)] {
         let corners = if target_alpha == external { [[0, 0], [63, 63]] } else { [[63, 0], [0, 63]] };
-        cases.extend(corners.map(|at| (target_alpha, external, false, at)));
-        cases.push((target_alpha, external, true, corners[usize::from(target_alpha)]));
+        for wrap in [false, true] {
+            cases.extend(corners.map(|at| (target_alpha, external, wrap, at)));
+        }
     }
     for (i, (target_alpha, external, wrap, at)) in cases.into_iter().enumerate() {
         let (depth, mode) = depth_and_mode(i);
@@ -879,9 +881,10 @@ fn clone_no_alpha_sources_match_alpha_sources_with_transforms_and_composites() {
     for (i, which) in ["current", "currentAndBelow", "all"].into_iter().enumerate() {
         for (j, (wrap, mode)) in [(false, "rgb"), (false, "cmyk"), (true, "rgb"), (true, "cmyk")].into_iter().enumerate() {
             let blend = ["normal", "multiply", "lighten"][(i + j) % 3];
+            let depth = [8, 16, 32][(i + 2 * j) % 3];
             let color = if blend == "normal" { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 0.25, 0.75, 1.0] };
-            let (mut actual, target) = no_alpha_scene(32, mode, false, false, true, [0, 0], color);
-            let (mut reference, expected) = no_alpha_scene(32, mode, true, true, true, [0, 0], color);
+            let (mut actual, target) = no_alpha_scene(depth, mode, false, false, true, [0, 0], color);
+            let (mut reference, expected) = no_alpha_scene(depth, mode, true, true, true, [0, 0], color);
             for session in [&mut actual, &mut reference] {
                 session.execute("cloneSource.set", json!({"width": 150, "height": 75, "rotation": 30, "flipH": true})).unwrap();
             }
@@ -955,19 +958,17 @@ fn clone_cross_document_hover_rejects_targeted_masks_and_channels_like_strokes()
 /// A Poisson boundary cannot create source coverage for an absent sampled pixel.
 #[test]
 fn clone_healing_absent_source_preserves_nonuniform_destinations() {
-    // Stored alpha on either side, with the source wholly absent, partly absent and wrapped. Depths,
-    // modes and blend modes take turns.
+    // Stored alpha on either side, with the source wholly absent, partly absent, and wrapped from next
+    // to the edge and from more than a canvas away, in two blend modes. Depths and modes take turns.
     let mut cases = Vec::new();
     for (source_alpha, target_alpha) in [(false, false), (false, true), (true, false), (true, true)] {
-        // Wrapped from a point next to the edge and from one more than a canvas away.
-        let wrapped = if source_alpha { [0, 0] } else { [-100, -100] };
-        for (wrap, source_point) in [(false, [-100, -100]), (false, [0, 0]), (true, wrapped)] {
+        for (wrap, source_point) in [(false, [-100, -100]), (false, [0, 0]), (true, [0, 0]), (true, [-100, -100])] {
             cases.push((source_alpha, target_alpha, wrap, source_point));
         }
     }
-    for (i, (source_alpha, target_alpha, wrap, source_point)) in cases.into_iter().enumerate() {
+    let cases = cases.into_iter().enumerate().flat_map(|(i, case)| ["normal", "multiply"].map(|blend| (i, case, blend)));
+    for (i, (source_alpha, target_alpha, wrap, source_point), blend) in cases {
         let (depth, mode) = depth_and_mode(i);
-        let blend = if matches!(i, 2 | 4 | 6 | 7 | 9 | 10) { "multiply" } else { "normal" };
         let (mut s, target) = no_alpha_scene(depth, mode, source_alpha, target_alpha, true, source_point, [0.5, 0.5, 0.5, 1.0]);
         s.edit("nonuniform destination", |doc, _| {
             let bounds = doc.bounds();
