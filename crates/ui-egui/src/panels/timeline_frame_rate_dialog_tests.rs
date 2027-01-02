@@ -214,3 +214,16 @@ fn automation_sets_the_preset_and_ok_applies_its_rate() {
     h.run_steps(4);
     assert_eq!(timeline_fps(&h), 24.0);
 }
+
+/// OK answering in the pass that typed the rate sees the new `fps` beside the old stored rate: it sends what was typed.
+#[test]
+fn a_rate_typed_in_the_pass_that_answers_ok_is_not_replaced_by_the_stored_one() {
+    let stored = f64::from(29.97003_f32);
+    let params = |fps: f64| {
+        let mut map = json!({"fps": fps, "__fpsSeen": 29.97, "__fpsStored": stored}).as_object().unwrap().clone();
+        crate::menus::view_cmds::dialogs::timeline_frame_rate_params("timeline.setProps", &mut map);
+        map["fps"].as_f64().unwrap()
+    };
+    assert_eq!(params(24.0), 24.0, "a rate edited since derive last ran is sent as typed");
+    assert_eq!(params(29.97), stored, "an unchanged field sends the stored rate");
+}

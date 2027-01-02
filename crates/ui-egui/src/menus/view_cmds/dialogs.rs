@@ -568,6 +568,12 @@ pub(crate) fn timeline_frame_rate_params(command: &str, map: &mut serde_json::Ma
     if command != TIMELINE_FRAME_RATE {
         return;
     }
+    // Only while the field still holds the value `derive` last saw: an OK or Enter that lands in the pass that also
+    // typed the rate answers before `derive` runs again, with the new `fps` beside the old stored rate.
+    let number = |key: &str| map.get(key).and_then(Value::as_f64);
+    if number("fps").is_none() || number("fps") != number(TIMELINE_FPS_SEEN) {
+        return;
+    }
     if let Some(stored) = map.get(TIMELINE_FPS_STORED).filter(|stored| stored.is_number()).cloned() {
         map.insert("fps".into(), stored);
     }
