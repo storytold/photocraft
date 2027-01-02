@@ -112,7 +112,7 @@ pub(crate) fn branchless_floor(x: f32) -> f32 {
 /// neutral colour, as a pixel layer does (#9501); for every other mode Fill is in `ks`.
 /// `with_alpha`: the result has a coverage of its own (a filter layer's blur spreads it), mixed in
 /// with the colour; otherwise the backdrop keeps its alpha, as an adjustment leaves it.
-fn blend_back(backdrop: &mut [[f32; 4]], adjusted: &[[f32; 4]], ks: impl Iterator<Item = f32>, mode: BlendMode, fill: f32, with_alpha: bool) {
+pub(crate) fn blend_back(backdrop: &mut [[f32; 4]], adjusted: &[[f32; 4]], ks: impl Iterator<Item = f32>, mode: BlendMode, fill: f32, with_alpha: bool) {
     for ((b, a), k) in backdrop.iter_mut().zip(adjusted).zip(ks) {
         if k <= 0.0 {
             continue;
@@ -613,6 +613,17 @@ fn composite_layer_plain_with<A: BufferAlloc>(
 
     // Adjustment layers transform the backdrop, then blend the result back in.
     if let LayerContent::Adjustment(adj) = &layer.content {
+        if effects::has_effects(layer) {
+            let src = advanced::effects_source(layer);
+            let hide = advanced::hiding_mask(layer, rect, cx);
+            let before = if hide.is_some() { Some(alloc.clone(backdrop)?) } else { None };
+            composite_adjustment_effects_with(&src, adj, clipped, backdrop, cx, alloc)?;
+            if let (Some(m), Some(b)) = (&hide, &before) {
+                advanced::apply_hiding_mask(backdrop, b, m, effects_reach(layer));
+            }
+            recycle_mask(hide);
+            return Ok(());
+        }
         let mv = mask_vals(layer, rect, cx);
         if mv.as_ref().is_some_and(|values| values.iter().all(|&value| opacity * value <= 0.0)) {
             recycle_mask(mv);
@@ -692,6 +703,32 @@ fn composite_layer_plain_with<A: BufferAlloc>(
     blend_layer_into(backdrop, &content, layer, cx, text_gamma(layer));
     Ok(())
 }
+/// An adjustment layer with effects (and its clipping group) onto `backdrop`.
+fn composite_adjustment_effects_with<A: BufferAlloc>(
+    layer: &Layer,
+    adj: &photocraft_doc::Adjustment,
+    clipped: &[Layer],
+    backdrop: &mut Buffer,
+    cx: &Ctx,
+    alloc: &A,
+) -> Result<(), A::Error> {
+    let rect = backdrop.rect;
+    let mut adjusted = alloc.clone(backdrop)?;
+    cx.apply_layer_adjustment(layer.id, adj, &mut adjusted);
+    advanced::composite_clipped_with(clipped, &mut adjusted, cx, alloc)?;
+    let maps = effect_maps_with(layer, rect, cx, alloc)?;
+    let frames = effects_frames(layer, cx.canvas);
+    effects::composite_with_effects_prepared_with(
+        layer,
+        &adjusted,
+        backdrop,
+        (&maps, None, adjustment_quantum(cx.depth), Some(cx.canvas)),
+        frames,
+        cx.patterns,
+        alloc,
+    )
+}
+
 /// A layer with effects (and its clipping group) onto `backdrop`, or the isolated Inner Bevel
 /// pass onto a transparent buffer for Create Layer.
 pub(crate) fn composite_layer_effects_with<A: BufferAlloc>(
@@ -858,6 +895,30 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
         return Ok(());
     }
     if let LayerContent::Adjustment(adj) = &layer.content {
+        if effects::has_effects(layer) {
+            let hide = advanced::hiding_mask(layer, rect, cx);
+            let reach = effects_reach(layer);
+            let src = advanced::effects_source(layer);
+            let mut opaque = alloc.clone(base)?;
+            for p in &mut opaque.px {
+                p[3] = 1.0;
+            }
+            composite_adjustment_effects_with(&src, adj, &[], &mut opaque, cx, alloc)?;
+            if let Some(m) = &hide {
+                let mut plain = alloc.clone(base)?;
+                for p in &mut plain.px {
+                    p[3] = 1.0;
+                }
+                advanced::apply_hiding_mask(&mut opaque, &plain, m, reach);
+            }
+            recycle_mask(hide);
+            for (p, o) in base.px.iter_mut().zip(&opaque.px) {
+                if p[3] > 0.0 {
+                    *p = [o[0], o[1], o[2], p[3]];
+                }
+            }
+            return Ok(());
+        }
         let mut adjusted = alloc.clone(base)?;
         cx.apply_layer_adjustment(layer.id, adj, &mut adjusted);
         let mv = mask_vals(layer, rect, cx);

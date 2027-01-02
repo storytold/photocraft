@@ -39,7 +39,9 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
             }
         }),
         // A filter layer changes what is beneath it anywhere on the canvas, and spreads it.
+        // An adjustment layer with active effects likewise attaches its effects across the canvas.
         LayerContent::Fill(_) | LayerContent::Filter(_) => canvas,
+        LayerContent::Adjustment(_) if effects::has_effects(layer) => canvas,
         _ => {
             let b = layer.surface().map_or(Rect::EMPTY, bounds::content_bounds);
             let b = match &layer.content {
@@ -132,6 +134,21 @@ pub(crate) fn effect_shape(layer: &Layer, rect: Rect, cx: &Ctx) -> Vec<f32> {
 
 pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Vec<f32>, A::Error> {
     let n = rect.width() as usize * rect.height() as usize;
+    // An adjustment layer's effects attach to its mask (the whole canvas when unmasked), ending
+    // at the canvas border as a fill layer's shape does (#36460).
+    if matches!(layer.content, LayerContent::Adjustment(_)) {
+        let mut a = mask_vals(layer, rect, cx).unwrap_or_else(|| vec![1.0; n]);
+        if !cx.canvas.contains_rect(&rect) {
+            let w = rect.width().max(1) as usize;
+            for (i, v) in a.iter_mut().enumerate() {
+                let (x, y) = (rect.x0.saturating_add((i % w) as i32), rect.y0.saturating_add((i / w) as i32));
+                if !(cx.canvas.x0..cx.canvas.x1).contains(&x) || !(cx.canvas.y0..cx.canvas.y1).contains(&y) {
+                    *v = 0.0;
+                }
+            }
+        }
+        return Ok(a);
+    }
     // Transparency Shapes Layer off: the effects take the whole layer as their shape (its masks
     // still apply).
     if !layer.advanced.transparency_shapes {
@@ -836,6 +853,7 @@ fn composite_bounds_impl(layer: &Layer, canvas: Rect, light: Option<&GlobalLight
             }
             acc
         }
+        LayerContent::Adjustment(_) if effects::has_effects(layer) => canvas,
         LayerContent::Adjustment(_) => Rect::EMPTY,
         _ => layer_bounds(layer, canvas),
     };
@@ -957,11 +975,16 @@ pub fn adjustment_reach(layers: &[Layer], k: usize, ancestors: &Ancestors, depth
     }
     let mask = adjustment_quantum(depth).is_none().then(|| adjustment_mask_bounds(layer)).flatten();
     let below = beneath(layers, k, ancestors, canvas);
-    let reach = match (mask, below) {
+    let mut reach = match (mask, below) {
         (Some(m), Some(b)) => m.intersect(&b).intersect(&canvas),
         (Some(m), None) => m.intersect(&canvas),
         (None, b) => b?,
     };
+    // Effects on an adjustment layer can paint anywhere on the canvas regardless of underlying
+    // alpha or the adjustment mask (which may also be hidden or toggled off).
+    if effects::has_effects(layer) {
+        reach = join(reach, canvas);
+    }
     // A pass-through group that is a clip base renders isolated while it holds a visible
     // adjustment, so showing or hiding the last one switches how the whole group composites: the
     // two agree outside `beneath` only up to float rounding. The clipped branch of
