@@ -1015,3 +1015,297 @@ fn save_and_close_does_not_skip_source_when_later_doc_overwrites_copy_path() {
         assert_eq!(photocraft_codecs::decode(&std::fs::read(&input).unwrap()).unwrap().dimensions(), (2, 4), "{first_save} source output was not dropped");
     }
 }
+
+/// #35956: a recorded `file.saveAs` to the source flat transparent TIFF keeps Save and Close's
+/// transparency guard enabled instead of silently matting transparency away.
+#[test]
+fn save_and_close_recorded_save_as_to_source_guards_flat_tiff_transparency() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent};
+    use photocraft_geom::{Rect, Size};
+    use photocraft_raster::Surface;
+
+    let (_tmp, dir) = tmp("replaces-self-tiff-alpha");
+    let input = format!("{dir}/alpha.tif");
+    let mut doc = Document::new("alpha", Size::new(2, 2), ColorMode::Rgb, SampleType::U8);
+    let mut pixels = Surface::new(doc.pixel_format());
+    pixels.fill_rect(Rect::new(1, 1, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(Layer::new("Art", LayerContent::Raster(pixels)));
+    let mut mask = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    mask.fill_rect(Rect::new(0, 0, 1, 2), &[1.0]);
+    doc.channels.push(AlphaChannel::new("Mask", mask));
+    let before = photocraft_io::export(&doc, "alpha.tif", &photocraft_io::ExportOptions { tiff_transparency: Some(true), ..Default::default() }).unwrap().bytes;
+    std::fs::write(&input, &before).unwrap();
+
+    let dp = droplet(
+        &dir,
+        json!({
+            "destination": "saveAndClose",
+            "format": "same",
+            "steps": [
+                ["layer.toggleLockTransparency", {}],
+                ["file.saveAs", {"path": &input}]
+            ]
+        }),
+    );
+    let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap_or_default().contains("TIFF composite transparency"), "{r}");
+    assert_eq!(std::fs::read(&input).unwrap(), before, "source TIFF must remain unchanged");
+}
+
+/// #35956: a recorded `file.saveAs` with `tgaBits: 24` to a 32-bit RGBA Targa source refuses to
+/// drop alpha instead of overwriting the source.
+#[test]
+fn save_and_close_recorded_save_as_to_source_guards_tga_alpha() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+
+    let (_tmp, dir) = tmp("replaces-self-tga-alpha");
+    let input = format!("{dir}/alpha.tga");
+    let image = Image::from_u8(2, 1, ChannelLayout::Rgba, vec![11, 22, 33, 0, 77, 88, 99, 173]).unwrap();
+    let before = photocraft_codecs::encode(&image, Format::Tga, &EncodeOptions::default()).unwrap();
+    std::fs::write(&input, &before).unwrap();
+
+    let dp = droplet(
+        &dir,
+        json!({
+            "destination": "saveAndClose",
+            "format": "same",
+            "steps": [["file.saveAs", {"path": &input, "tgaBits": 24}]]
+        }),
+    );
+    let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap_or_default().contains("24-bit"), "{r}");
+    assert_eq!(std::fs::read(&input).unwrap(), before, "source TGA must remain unchanged");
+}
+
+/// #35956: recorded `file.saveAs` (`tiffLayers: false`) and `file.saveACopy` (`overwrite: true`,
+/// omitted `tiffLayers`) targeting a layered TIFF source both refuse to flatten TIFF layers.
+#[test]
+fn save_and_close_recorded_save_as_and_copy_to_source_guard_tiff_layers() {
+    let (_tmp, dir) = tmp("replaces-self-tiff-layers");
+    let input = format!("{dir}/layered.tif");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "#808080"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+    let opts = crate::file_cmds::SaveOpts { tiff_layers: true, ..Default::default() };
+    crate::file_cmds::save_doc(&s.active().unwrap().doc, &input, opts).unwrap();
+    let before = std::fs::read(&input).unwrap();
+
+    for (name, step) in [
+        ("saveAs", json!(["file.saveAs", {"path": &input, "tiffLayers": false}])),
+        ("saveACopy", json!(["file.saveACopy", {"path": &input, "overwrite": true}])),
+    ] {
+        let dp = droplet(
+            &dir,
+            json!({
+                "path": format!("{dir}/{name}"),
+                "destination": "saveAndClose",
+                "format": "same",
+                "steps": [step]
+            }),
+        );
+        let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+        assert_eq!(r["files"], json!([]), "{name}: {r}");
+        assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "{name}: {r}");
+        assert!(r["errors"][0]["error"].as_str().unwrap_or_default().contains("TIFF layer data"), "{name}: {r}");
+        assert_eq!(std::fs::read(&input).unwrap(), before, "{name}: source TIFF must remain unchanged");
+    }
+}
+
+/// #35956: a flat TIFF staged with `tiffLayers: false` that gains a layer before `file.save` or
+/// dirty-close flush is rechecked before any pending destination is written.
+#[test]
+fn save_and_close_recorded_save_as_to_source_rechecks_post_save_as_layers() {
+    for plain_save in [true, false] {
+        let (_tmp, dir) = tmp(if plain_save { "recheck-tiff-save" } else { "recheck-tiff-close" });
+        let input = format!("{dir}/flat.tif");
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 2, "background": "#808080"})).unwrap();
+        crate::file_cmds::save_doc(&s.active().unwrap().doc, &input, None).unwrap();
+        let before = std::fs::read(&input).unwrap();
+
+        let mut steps = vec![json!(["file.saveAs", {"path": &input, "tiffLayers": false}]), json!(["layer.new.layer", {"name": "Extra"}])];
+        if plain_save {
+            steps.push(json!(["file.save", {}]));
+        }
+        let dp = droplet(
+            &dir,
+            json!({
+                "destination": "saveAndClose",
+                "format": "same",
+                "steps": steps
+            }),
+        );
+        let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+        assert_eq!(r["files"], json!([]), "plain_save={plain_save}: {r}");
+        assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "plain_save={plain_save}: {r}");
+        assert!(r["errors"][0]["error"].as_str().unwrap_or_default().contains("TIFF layer data"), "plain_save={plain_save}: {r}");
+        assert_eq!(std::fs::read(&input).unwrap(), before, "plain_save={plain_save}: source TIFF must remain unchanged");
+    }
+}
+
+/// #35956: a recorded `file.saveAs` to the source PSD preserves its existing merged-image choice
+/// when `maximizeCompatibility` is omitted, and overrides it when explicitly provided.
+#[test]
+fn save_and_close_recorded_save_as_to_source_preserves_psd_merged_image() {
+    let (_tmp, dir) = tmp("replaces-self-psd-merged");
+    let input = format!("{dir}/no-merged.psd");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "background": "#808080"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+    s.execute("file.saveACopy", json!({"path": &input, "maximizeCompatibility": false})).unwrap();
+    let real_merged = |path: &str| craft_psd::PsdFile::from_bytes(&std::fs::read(path).unwrap()).unwrap().has_real_merged_data();
+    assert_eq!(real_merged(&input), Some(false), "fixture PSD starts without merged data");
+
+    let mut runner = crate::session();
+    runner.edit_prefs(|p| p.file_handling.maximize_psd_compatibility = crate::prefs::Ask::Always);
+
+    let dp_keep = droplet(
+        &dir,
+        json!({
+            "path": format!("{dir}/Keep"),
+            "destination": "saveAndClose",
+            "format": "same",
+            "steps": [["file.saveAs", {"path": &input}]]
+        }),
+    );
+    let r = runner.execute("file.automate.runDroplet", json!({"droplet": &dp_keep, "input": [&input]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert_eq!(real_merged(&input), Some(false), "omitted maximizeCompatibility preserves PSD's lack of merged data");
+
+    let dp_set = droplet(
+        &dir,
+        json!({
+            "path": format!("{dir}/Set"),
+            "destination": "saveAndClose",
+            "format": "same",
+            "steps": [["file.saveAs", {"path": &input, "maximizeCompatibility": true}]]
+        }),
+    );
+    let r = runner.execute("file.automate.runDroplet", json!({"droplet": &dp_set, "input": [&input]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert_eq!(real_merged(&input), Some(true), "explicit maximizeCompatibility: true writes merged data");
+}
+
+/// #35956: recorded `file.saveAs` under Save and Close honors the caller's File Handling and
+/// working CMYK Color Settings without mutating the caller session.
+#[test]
+fn save_and_close_recorded_save_as_uses_caller_file_handling_and_color_settings() {
+    use crate::prefs::Ask;
+
+    let (_tmp, dir) = tmp("caller-prefs-and-color");
+    let input = format!("{dir}/a.png");
+    input_picture(&input);
+    let mut v2 = craft_cms::Builtin::CoatedCmyk.profile().to_bytes().to_vec();
+    v2[8] = 2;
+    v2[9] = 0x10;
+    let icc = format!("{dir}/v2.icc");
+    std::fs::write(&icc, v2).unwrap();
+
+    let psd_dest = format!("{dir}/out/prefs.psd");
+    let psd_raw_dest = format!("{dir}/out/prefs-raw.psd");
+    let pcraft_dest = format!("{dir}/out/prefs.pcraft");
+    let pdf_dest = format!("{dir}/out/prefs.pdf");
+    let dp = droplet(
+        &dir,
+        json!({
+            "destination": "saveAndClose",
+            "format": "same",
+            "steps": [
+                ["layer.new.layer", {"name": "Top"}],
+                ["file.saveAs", {"path": &psd_dest}],
+                ["file.saveAs", {"path": &psd_raw_dest, "maximizeCompatibility": true}],
+                ["file.saveAs", {"path": &pcraft_dest}],
+                ["file.saveAs", {"path": &pdf_dest, "pdfStandard": "x1a2001"}]
+            ]
+        }),
+    );
+
+    let mut s = crate::session();
+    s.edit_prefs(|p| {
+        p.file_handling.image_previews = Ask::Never;
+        p.file_handling.maximize_psd_compatibility = Ask::Never;
+        p.file_handling.disable_psd_compression = true;
+        p.file_handling.pcraft_full_composite = true;
+    });
+    s.color_mut().settings.working_cmyk = icc.clone();
+    let prefs_before = s.prefs().file_handling.clone();
+    let color_before = s.color().settings.clone();
+
+    let r = s.execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    assert_eq!(s.prefs().file_handling, prefs_before, "caller file_handling must remain unchanged");
+    assert_eq!(s.color().settings, color_before, "caller color settings must remain unchanged");
+
+    let psd = craft_psd::PsdFile::from_bytes(&std::fs::read(&psd_dest).unwrap()).unwrap();
+    assert!(!psd.resources.iter().any(|res| res.id == craft_psd::resources::ids::THUMBNAIL), "image_previews=Never omits thumbnail");
+    assert_eq!(psd.has_real_merged_data(), Some(false), "maximize_psd_compatibility=Never omits real merged data");
+
+    // Placeholder merged images keep the default compression when maximizeCompatibility is off,
+    // so verify disable_psd_compression on a PSD saved with maximizeCompatibility: true.
+    let psd_raw = craft_psd::PsdFile::from_bytes(&std::fs::read(&psd_raw_dest).unwrap()).unwrap();
+    assert_eq!(psd_raw.image_data.compression, craft_psd::Compression::Raw, "disable_psd_compression=true writes raw merged data");
+
+    assert!(
+        photocraft_format::read_full_composite(&std::fs::read(&pcraft_dest).unwrap()).unwrap().is_some(),
+        "pcraft_full_composite=true writes full-size composite"
+    );
+
+    let pdf = std::fs::read(&pdf_dest).unwrap();
+    assert!(pdf.starts_with(b"%PDF-1.3"), "PDF/X-1a:2001 must use caller's v2 working CMYK profile");
+    assert!(pdf.windows(b"/GTS_PDFXConformance (PDF/X-1a:2001)".len()).any(|w| w == b"/GTS_PDFXConformance (PDF/X-1a:2001)"));
+}
+
+/// #35956: a `saveAndClose` droplet with stored `overrideSaveAs: true` ignores recorded Save
+/// destinations and still overwrites the source even when the action contains no Save step.
+#[test]
+fn save_and_close_droplet_with_override_save_as_ignores_recorded_destination() {
+    // (a) With a recorded file.saveAs to a separate folder/format: ignored, source overwritten.
+    {
+        let (_tmp, dir) = tmp("override-save-close-with-save");
+        let input = format!("{dir}/a.png");
+        let tif_dir = format!("{dir}/tifs");
+        input_picture(&input);
+        let dp = droplet(
+            &dir,
+            json!({
+                "destination": "saveAndClose",
+                "format": "same",
+                "overrideSaveAs": true,
+                "steps": [
+                    ["image.imageRotation.90cw", {}],
+                    ["file.saveAs", {"folder": &tif_dir, "extension": "tif"}]
+                ]
+            }),
+        );
+        let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+        assert_eq!(r["errors"], json!([]), "{r}");
+        assert_eq!(r["files"], json!([&input]), "{r}");
+        assert!(!std::path::Path::new(&format!("{tif_dir}/a.tif")).exists(), "recorded destination must be ignored");
+        assert_eq!(photocraft_codecs::decode(&std::fs::read(&input).unwrap()).unwrap().dimensions(), (2, 4), "source PNG overwritten with rotated image");
+    }
+
+    // (b) Without any Save step: still overwrites the source PNG with the rotated image.
+    {
+        let (_tmp, dir) = tmp("override-save-close-no-save");
+        let input = format!("{dir}/a.png");
+        input_picture(&input);
+        let dp = droplet(
+            &dir,
+            json!({
+                "destination": "saveAndClose",
+                "format": "same",
+                "overrideSaveAs": true,
+                "steps": [["image.imageRotation.90cw", {}]]
+            }),
+        );
+        let r = crate::session().execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+        assert_eq!(r["errors"], json!([]), "{r}");
+        assert_eq!(r["files"], json!([&input]), "{r}");
+        assert_eq!(photocraft_codecs::decode(&std::fs::read(&input).unwrap()).unwrap().dimensions(), (2, 4), "source PNG overwritten with rotated image");
+    }
+}

@@ -1054,6 +1054,11 @@ impl ExplicitSaveTracker {
         explicit_outputs: &std::cell::RefCell<ExplicitRunOutputs>,
         explicit_claims: &std::cell::RefCell<OutputClaims>,
     ) -> Result<()> {
+        for write in &self.pending {
+            if super::paths::same_file(&write.dest, source_path) {
+                validate_recorded_replaces_self_doc(&write.dest, &write.doc, &write.opts)?;
+            }
+        }
         for write in self.pending {
             let warnings = save_batch_doc(&write.doc, &write.dest, &write.dest, write.opts, ctx)?;
             record_export_warnings(scratch, &write.dest, export_notice_sources.then_some(source_path), warnings);
@@ -1339,8 +1344,13 @@ fn step_has_recorded_save_destination(id: &str, params: &Value) -> bool {
 /// `SaveOpts` for replaying an explicit recorded `file.saveAs` or `file.saveACopy` step.
 /// `file.saveAs` defaults `tiffLayers` to `true` (matching GUI Save As / `TiffChoice::default`)
 /// and sets `document_save = true`; `file.saveACopy` keeps `SaveOpts::from_params`'s defaults.
-fn save_opts_for_recorded_step(scratch: &Session, id: &str, params: &Value) -> Result<SaveOpts> {
-    let mut opts = SaveOpts::from_params(scratch, params, id)?;
+fn save_opts_for_recorded_step(
+    file_handling: &crate::prefs::FileHandling,
+    save_color: &crate::color_cmds::ColorState,
+    id: &str,
+    params: &Value,
+) -> Result<SaveOpts> {
+    let mut opts = SaveOpts::from_params_with(file_handling, save_color, params, id)?;
     opts.document_save = id != "file.saveACopy";
     if id == "file.saveAs" {
         opts.tiff_layers = match params.get("tiffLayers") {
@@ -1388,6 +1398,8 @@ fn prepare_recorded_save_doc(scratch: &mut Session, id: &str, dest: &str, params
 
 struct RecordedDestContext<'a> {
     policy: &'a BatchPolicy,
+    file_handling: &'a crate::prefs::FileHandling,
+    save_color: &'a crate::color_cmds::ColorState,
     source_path: &'a str,
     source_writable: bool,
     read_only_source: bool,
@@ -1408,15 +1420,22 @@ fn source_format_is_writable(out: &str, encode_format: &str) -> bool {
     })
 }
 
-fn validate_recorded_replaces_self(
-    id: &str,
-    dest: &str,
-    params: &Value,
-    from_source: bool,
-    source_writable: bool,
-    read_only: bool,
-    doc: &Document,
-) -> Result<()> {
+fn validate_recorded_replaces_self_doc(dest: &str, doc: &Document, opts: &SaveOpts) -> Result<()> {
+    let tiff = extension(dest).and_then(|ext| photocraft_formats::from_extension(&ext)) == Some(photocraft_formats::Format::Tiff);
+    if tiff {
+        if !matches!(doc.pixel_format().mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale | photocraft_color::ColorMode::Cmyk)
+            || doc.mode == photocraft_color::ColorMode::Multichannel
+        {
+            return Err(EngineError::Other("Save and Close cannot preserve this TIFF color mode".into()));
+        }
+        if !opts.tiff_layers && super::save::tiff_would_write_layers(doc) {
+            return Err(EngineError::Other("Save and Close would flatten TIFF layer data; keep tiffLayers enabled".into()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_recorded_replaces_self(id: &str, dest: &str, params: &Value, from_source: bool, source_writable: bool, read_only: bool) -> Result<()> {
     if !source_writable {
         return Err(EngineError::Other(format!("Save and Close needs Save As for this source format: {dest}")));
     }
@@ -1433,13 +1452,6 @@ fn validate_recorded_replaces_self(
         return Err(EngineError::Other(format!("Save and Close cannot replace this source; save it to a separate output folder: {dest}")));
     }
     preserve_source(dest)?;
-    let tiff = extension(dest).and_then(|ext| photocraft_formats::from_extension(&ext)) == Some(photocraft_formats::Format::Tiff);
-    if tiff
-        && (!matches!(doc.pixel_format().mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale | photocraft_color::ColorMode::Cmyk)
-            || doc.mode == photocraft_color::ColorMode::Multichannel)
-    {
-        return Err(EngineError::Other("Save and Close cannot preserve this TIFF color mode".into()));
-    }
     Ok(())
 }
 
@@ -1486,17 +1498,23 @@ fn stage_recorded_save(
             return Err(EngineError::Other(format!("recorded Save destination would replace another input file: {dest}")));
         }
     }
-    let opts = save_opts_for_recorded_step(scratch, id, params)?;
+    let mut opts = save_opts_for_recorded_step(dest_ctx.file_handling, dest_ctx.save_color, id, params)?;
+    if replaces_self {
+        opts.preserve_alpha = true;
+        opts.keep_merged_image = super::save::maximize_compatibility_param(params, id)?.is_none();
+    }
     check_copy_overwrite_consent(scratch, id, &dest, params)?;
     if replaces_self {
         let read_only = dest_ctx.read_only_source || scratch.batch_open.as_ref().is_some_and(|binding| binding.read_only);
-        let doc = scratch.active().ok_or(EngineError::NoDocument)?.doc.clone();
-        validate_recorded_replaces_self(id, &dest, params, from_source, dest_ctx.source_writable, read_only, &doc)?;
+        validate_recorded_replaces_self(id, &dest, params, from_source, dest_ctx.source_writable, read_only)?;
     }
     if dest_ctx.check_duplicates && !tracker.contains_key(&dest) {
         dest_ctx.explicit_claims.borrow().check(&dest).map_err(EngineError::Other)?;
     }
     let doc = prepare_recorded_save_doc(scratch, id, &dest, params, &opts)?;
+    if replaces_self {
+        validate_recorded_replaces_self_doc(&dest, &doc, &opts)?;
+    }
     tracker.upsert(dest.clone(), doc, opts.clone(), from_source);
     if id == "file.saveAs" {
         let st = scratch.active_mut().ok_or(EngineError::NoDocument)?;
@@ -1549,7 +1567,8 @@ pub(crate) fn batch_action(list: &[crate::actions_cmds::Action], p: &Value) -> R
 /// Named actions carry their recursion context and both routes normalize recorded parameters.
 pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.batch";
-    let export_notice_sources = crate::automate_cmds::take_droplet_export_notice_sources(s);
+    let crate::automate_cmds::DropletBatchContext { export_notice_sources, override_save_as: droplet_override_save_as } =
+        crate::automate_cmds::take_droplet_batch_context(s);
     check_batch_depth(s, cmd)?;
     let quiet_raw = match p.get("suppressOpenOptions") {
         None | Some(Value::Null) => false,
@@ -1675,6 +1694,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // The folder run's per-file close: Override Save As on with an action that holds no Save step
     // plays the action and writes nothing (#23111).
     let override_saves_nothing = override_save && source == "folder" && !steps.iter().any(|(id, _)| batch_save_point(id));
+    let follow_recorded_saves = save_and_close && !override_save && !droplet_override_save_as;
     if let Some((id, _)) = steps.iter().find(|(id, _)| !batch_save_point(id) && crate::commands::find(id).is_none()) {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown command `{id}` in the action") });
     }
@@ -1801,6 +1821,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
     let caf_workspace = s.prefs().dialogs.get(crate::atn_cmds::CAF_WORKSPACE_PREFS).cloned();
     let prefs = s.prefs.clone();
+    let file_handling = s.prefs().file_handling.clone();
     let color_settings = s.color().settings.clone();
     let raw_settings = s.batch_raw_open.as_ref().unwrap_or(&s.prefs().raw_defaults).clone();
     let script_count = s.recording.script_steps;
@@ -1925,8 +1946,11 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             let explicit_outputs = std::cell::RefCell::new(ExplicitRunOutputs::default());
             let explicit_claims = std::cell::RefCell::new(OutputClaims::default());
             let planned_explicit = std::cell::RefCell::new(Vec::<String>::new());
-            let has_explicit_save_dest = save_and_close && !override_save && steps.iter().any(|(id, p)| step_has_recorded_save_destination(id, p));
+            let mut save_color = crate::color_cmds::ColorState::default();
+            save_color.settings = color_settings.clone();
+            let has_explicit_save_dest = follow_recorded_saves && steps.iter().any(|(id, p)| step_has_recorded_save_destination(id, p));
             let run = |scratch: &mut Session, out: &str| -> std::result::Result<bool, FileFailure> {
+                let _auth = crate::jobs::render_authorization_scope(authorize);
                 let source_id = scratch.active().map(|state| state.doc.id);
                 let source_path = scratch
                     .batch_open
@@ -1976,19 +2000,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     // All recorded Opens passed their gates before inspecting the original source,
                     // including when this result is a saved snapshot whose document has been closed.
                     preserve_source(out)?;
-                    let tiff = extension(out).and_then(|ext| photocraft_formats::from_extension(&ext)) == Some(photocraft_formats::Format::Tiff);
-                    if tiff {
-                        if !matches!(
-                            doc.pixel_format().mode,
-                            photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale | photocraft_color::ColorMode::Cmyk
-                        ) || doc.mode == photocraft_color::ColorMode::Multichannel
-                        {
-                            return Err(EngineError::Other("Save and Close cannot preserve this TIFF color mode".into()));
-                        }
-                        if !save.tiff_layers && super::save::tiff_would_write_layers(doc) {
-                            return Err(EngineError::Other("Save and Close would flatten TIFF layer data; keep tiffLayers enabled".into()));
-                        }
-                    }
+                    validate_recorded_replaces_self_doc(out, doc, &save)?;
                     Ok(())
                 };
                 scratch.authorize = authorize;
@@ -2014,6 +2026,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let dest_ctx = RecordedDestContext {
                     policy: &policy,
+                    file_handling: &file_handling,
+                    save_color: &save_color,
                     source_path: &source_path,
                     source_writable,
                     read_only_source: read_only_source.get(),
@@ -2040,7 +2054,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             if let Some(gate) = scratch.authorize {
                                 gate(id, params)?;
                             }
-                            if save_and_close && !override_save {
+                            if follow_recorded_saves {
                                 let plain_save = id == "file.save" || (id == "file.saveAs" && !step_has_recorded_save_destination(id, params));
                                 if plain_save && tracker.update_plain_save(scratch)? {
                                     continue;
@@ -2062,7 +2076,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             }
                             continue;
                         }
-                        if save_and_close && !override_save && id == "file.revert" {
+                        if follow_recorded_saves && id == "file.revert" {
                             if let Some(gate) = scratch.authorize {
                                 gate(id, params)?;
                             }
