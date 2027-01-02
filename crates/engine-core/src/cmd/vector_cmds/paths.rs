@@ -140,9 +140,10 @@ const TOOL_HISTORY_NAMES: [&str; 7] =
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
-/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. The last three (a handle
-/// dragged alone, an anchor removed, one inserted) were not measured in the reference.
-pub const PEN_STEP_NAMES: [&str; 9] = [
+/// tool names above; any other `path.set` keeps the normal Work Path or Save Path label. For the Pen the three after
+/// "Drag Anchor Point" (a handle dragged alone, an anchor removed, one inserted) were not measured in the reference;
+/// "Toggle Corner Point" is the Curvature Pen's (#12752). `shape.edit` takes them as its `stepName`.
+pub const PEN_STEP_NAMES: [&str; 10] = [
     "New Work Path",
     "New Anchor Point",
     "Close Path",
@@ -152,6 +153,7 @@ pub const PEN_STEP_NAMES: [&str; 9] = [
     "Drag Direction Point",
     "Delete Anchor Point",
     "Add Anchor Point",
+    "Toggle Corner Point",
 ];
 
 /// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
@@ -171,7 +173,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
                 cmd,
                 "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\", \"Make Shape from Path\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
-                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
+                     \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\", \"Toggle Corner Point\"",
             )
         }),
     }
@@ -1012,31 +1014,53 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
-    let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
-    let contents = fill_contents(s, p, mode)?;
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
-    let keep_alpha = keeps_alpha(s, p, id, mode)?;
     let percent = f64p(p, "opacity").unwrap_or(100.0);
-    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency, with History and in an
-    // Indexed Color document, where a colour fills as Edit › Fill does.
-    let indexed = s.active().is_some_and(|st| indexed_table(&st.doc).is_some());
-    let as_edit_fill = keep_alpha || indexed || matches!(contents, FillContents::History(_));
-    let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
-    let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let mask_target = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
+    let (mode, contents, keep_alpha, opacity) = if mask_target {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let (mode, alpha_paint) = crate::pixel_fill::parse_fill_mode("path.fill", p, Some(doc.mode))?;
+        crate::pixel_fill::check_gray_target_mode("path.fill", "a layer mask", mode)?;
+        crate::pixel_fill::check_mode_available("path.fill", doc, mode)?;
+        if alpha_paint.is_some() {
+            return Err(bad("path.fill", "Behind and Clear need a target with transparency"));
+        }
+        // A mask takes the colour as a grey in the document's own terms, never the CMYK inks.
+        let rgba = match fill_contents(s, p, mode)? {
+            FillContents::Color(rgba, _) => crate::color_cmds::swatch_in_doc(s, rgba),
+            FillContents::Inks(Source::Cmyk { rgba, .. } | Source::Color(rgba)) => rgba,
+            FillContents::Inks(_) => return Err(bad("path.fill", "that colour is not available on a layer mask")),
+            FillContents::History(_) => return Err(bad("path.fill", "History is not available on a layer mask")),
+        };
+        (mode, FillContents::Color(rgba, Source::Color(rgba)), false, crate::pixel_fill::fill_opacity(mode, percent))
+    } else {
+        let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
+        let contents = fill_contents(s, p, mode)?;
+        let keep_alpha = keeps_alpha(s, p, id, mode)?;
+        // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency, with History and in an
+        // Indexed Color document, where a colour fills as Edit › Fill does.
+        let indexed = s.active().is_some_and(|st| indexed_table(&st.doc).is_some());
+        let as_edit_fill = keep_alpha || indexed || matches!(contents, FillContents::History(_));
+        let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
+        (mode, contents, keep_alpha, (percent / 100.0).clamp(0.0, 1.0) as f32)
+    };
     s.edit("Fill Path", |doc, _| {
         // The layer's own refusals come first, so they are what the user sees when the fill would be empty too.
         let locks = doc.effective_locks(id);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.pixels || locks.all {
-            return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
-        }
-        if l.generative.is_some() {
-            return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
-        }
-        if l.surface_mut().is_none() {
-            return Err(EngineError::Other("Fill Path needs a pixel layer".into()));
+        // A mask target answers to the mask's own locks, which the mask fill checks.
+        if !mask_target {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            if locks.pixels || locks.all {
+                return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+            }
+            if l.generative.is_some() {
+                return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+            }
+            if l.surface_mut().is_none() {
+                return Err(EngineError::Other("Fill Path needs a pixel layer".into()));
+            }
         }
         let lock = locks.transparency;
         let canvas = doc.bounds();
@@ -1068,6 +1092,21 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(selection) = doc.selection.as_ref() {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
+        }
+        if mask_target {
+            let FillContents::Color(_, source) = &contents else { return Err(bad("path.fill", "History is not available on a layer mask")) };
+            // Use Edit › Fill's layer mask lock checks and rounding.
+            let (surf, _) = crate::channel_cmds::target_surface(doc, Some(id), p)?;
+            let coverage = sel::try_mask_to_surface(&cov, area)?;
+            blend_into(
+                surf,
+                area,
+                source,
+                Some(&coverage),
+                Blend { mode, opacity, keep_alpha: false, restore: false, threshold: false, mask_target: true, opacity_steps: false },
+            )?;
+            surf.prune();
+            return Ok(());
         }
         let cmyk = CmykSpace::for_profile(doc.icc_profile.as_ref());
         let table = indexed_table(doc);
@@ -1371,8 +1410,11 @@ struct CoverageBlend {
 /// Composites `src` × coverage onto a surface over `area` (any pixel format). With `bitmap` (a Bitmap document) Dissolve
 /// is resolved per pixel, as Edit > Fill does: the pixel is painted whole or left, with `src` alpha × coverage × opacity
 /// as the odds. Every pixel that is painted is then snapped to black or white; the others are left as they are.
+/// With locked transparency, Normal mode mixes colour by the source strength and keeps the old alpha
+/// (`composite_atop`, as Edit › Fill does, #29237). Other modes restore the old alpha after compositing.
 fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32], src: [f32; 4], blend: CoverageBlend) {
     let CoverageBlend { opacity, mode, lock_alpha, bitmap } = blend;
+    let use_atop = lock_alpha && mode == BlendMode::Normal;
     let fmt = surf.format();
     let ch = fmt.channels();
     let width = area.width().max(1) as usize;
@@ -1393,10 +1435,16 @@ fn paint_coverage(surf: &mut photocraft_raster::Surface, area: Rect, cov: &[f32]
             continue;
         }
         let dst = photocraft_raster::to_rgba(&fmt, px);
-        let mut out = photocraft_compose::psblend::composite(mode, dst, [src[0], src[1], src[2], alpha], opacity);
-        if lock_alpha {
-            out[3] = dst[3];
-        }
+        let source = [src[0], src[1], src[2], alpha];
+        let out = if use_atop {
+            photocraft_color::blend::composite_atop(mode, dst, source, opacity)
+        } else {
+            let mut out = photocraft_compose::psblend::composite(mode, dst, source, opacity);
+            if lock_alpha {
+                out[3] = dst[3];
+            }
+            out
+        };
         photocraft_raster::from_rgba_into(&fmt, out, px);
         if bitmap {
             px[0] = if px[0] >= 0.5 { 1.0 } else { 0.0 };

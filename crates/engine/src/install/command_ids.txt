@@ -592,6 +592,7 @@ type.convertToPointText
 type.togglePointParagraph
 type.dynamicText.block
 type.dynamicText.off
+type.dynamicText.release
 type.dynamicText.set
 type.warpText
 type.attachToPath
@@ -861,6 +862,7 @@ layer.layerContentOptions
 layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
+layer.cleanup
 layer.copyCSS
 layer.copySvg
 layer.copyShapeAttributes
@@ -1029,6 +1031,8 @@ slice.promote
 slice.delete
 slice.combine
 slice.divide
+slice.align
+slice.distribute
 slice.arrange
 slice.list
 layer.newLayerBasedSlice
