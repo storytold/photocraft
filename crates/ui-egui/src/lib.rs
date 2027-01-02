@@ -252,6 +252,7 @@ pub(crate) use dialogs::pattern_fill_ui;
 pub use dialogs::pdf_options_ui;
 pub use dialogs::preset_group_prompt;
 pub use dialogs::rasterize_prompt;
+pub(crate) use dialogs::save_as_icc_ui;
 pub use dialogs::screen_picker;
 pub use dialogs::select_mask_ui;
 pub use dialogs::shape_dialog;
@@ -1168,6 +1169,8 @@ mod layer_new_submenu_separator_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
+mod liquify_locked_transparency_tests;
+#[cfg(test)]
 mod load_selection_fresh_values_tests;
 #[cfg(test)]
 mod load_selection_operation_labels_tests;
@@ -1463,6 +1466,9 @@ mod paragraph_styles_modifier_click_tests;
 
 #[cfg(test)]
 mod profile_open_tests;
+
+#[cfg(test)]
+mod save_as_icc_option_tests;
 
 #[cfg(test)]
 mod type_missing_font_brackets_tests;
@@ -2158,6 +2164,10 @@ mod view_pixel_aspect_correction_note_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod blur_gallery_row_name_tests;
+#[cfg(test)]
+mod last_filter_dialog_values_tests;
+#[cfg(test)]
 mod lens_blur_layout_tests;
 
 #[cfg(test)]
@@ -2212,6 +2222,8 @@ mod pointillize_dialog_last_size_tests;
 mod pointillize_mnemonic_tests;
 #[cfg(test)]
 mod tiles_radio_buttons_tests;
+#[cfg(test)]
+mod tiles_range_alert_tests;
 #[cfg(test)]
 mod tiles_scripted_values_tests;
 #[cfg(test)]
