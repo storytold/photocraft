@@ -1520,7 +1520,7 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
 }
 
-/// Lens Correction's Settings dropdown (#30710): Lens Default (greyed without a lens profile),
+/// Lens Correction's Settings dropdown (#30710): Lens Default (always greyed for now),
 /// Previous Correction (greyed until an OK in this dialog), Custom, Default Correction.
 const LENS_SETTINGS_KEY: &str = "settings";
 const LENS_SETTINGS_LENS_DEFAULT: &str = "lensDefault";
@@ -1536,9 +1536,10 @@ fn lens_previous_save_key() -> SaveKey {
     SaveKey::new("photocraft.filter.lensCorrection.previousCorrection")
 }
 
-/// Whether `key` is a manual field of Lens Correction (not its Settings dropdown, profile choice or internal keys).
+/// Whether `key` is a manual field of Lens Correction (not its Settings dropdown, the lens profile choice with its
+/// Focal Length, or internal keys).
 fn is_lens_manual_key(key: &str) -> bool {
-    !key.starts_with('_') && key != LENS_SETTINGS_KEY && key != "profile"
+    !key.starts_with('_') && key != LENS_SETTINGS_KEY && key != "profile" && key != "focalLength"
 }
 
 /// Adds Lens Correction's Settings dropdown (#30710) and switches it to Custom on any manual-field edit.
@@ -1576,12 +1577,15 @@ fn lens_settings_changed(fields: &mut DialogFields) {
         _ => return,
     };
     let Some(FieldValue::Json(Value::Object(values))) = fields.get(source).cloned() else { return };
-    apply_lens_manual_values(fields, &values);
+    let Some(FieldValue::Json(Value::Object(rows))) = fields.get(LENS_DEFAULTS_KEY).cloned() else { return };
+    apply_lens_manual_values(fields, &values, &rows);
 }
 
-fn apply_lens_manual_values(fields: &mut DialogFields, values: &Map<String, Value>) {
+/// Sets the manual rows of `rows` (the opening defaults map) from `values`; any other key of `values` is ignored, so a
+/// stale entry of an older saved map (or the captured `target`) can't reach the dialog.
+fn apply_lens_manual_values(fields: &mut DialogFields, values: &Map<String, Value>, rows: &Map<String, Value>) {
     for (key, value) in values {
-        if !is_lens_manual_key(key) {
+        if !is_lens_manual_key(key) || !rows.contains_key(key) {
             continue;
         }
         match value {
@@ -1625,19 +1629,21 @@ fn lens_previous_correction(ctx: &egui::Context) -> Option<Map<String, Value>> {
 /// Stores all manual values of a confirmed Lens Correction dialog for `Previous Correction` (#30710),
 /// including fields left at their defaults.
 fn remember_lens_previous_correction(ctx: &egui::Context, fields: &DialogFields) {
-    let mut stored = match fields.get(LENS_DEFAULTS_KEY) {
+    let defaults = match fields.get(LENS_DEFAULTS_KEY) {
         Some(FieldValue::Json(Value::Object(defaults))) => defaults.clone(),
         _ => Map::new(),
     };
+    let mut stored = defaults.clone();
     if let Ok(Value::Object(current)) = serde_json::to_value(fields) {
+        // Only keys that have a row: the fields also hold the captured `target` and other non-row values.
         for (key, value) in current {
-            if is_lens_manual_key(&key) {
+            if stored.contains_key(&key) {
                 stored.insert(key, value);
             }
         }
     }
     let mut saved = DialogFields::new();
-    apply_lens_manual_values(&mut saved, &stored);
+    apply_lens_manual_values(&mut saved, &stored, &defaults);
     craft::ui::runtime::memory::set_saved_value::<Option<DialogFields>>(ctx, &lens_previous_save_key(), Some(saved));
 }
 

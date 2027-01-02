@@ -250,3 +250,30 @@ fn settings_dropdown_works_by_keyboard() {
     assert_eq!(fields_of(h.state(), id).text("settings"), Some("previousCorrection"), "keyboard pick must select Previous Correction");
     assert_eq!(fields_of(h.state(), id).number("distortion"), Some(50.0), "keyboard pick must load Previous Correction");
 }
+
+#[test]
+fn previous_and_default_correction_leave_the_target_and_focal_length_alone() {
+    let mut app = new_app();
+    new_photo(&mut app);
+
+    // A confirmed dialog whose fields also hold a captured mask target and a Focal Length.
+    let id = open(&mut app, LENS).unwrap();
+    passes(&mut app, 2);
+    set(&mut app, id, "distortion", json!(40.0));
+    let mut confirmed = fields_of(&app, id).clone();
+    confirmed.set("target", FieldValue::Json(json!("mask")));
+    confirmed.set("focalLength", FieldValue::Text("80".to_owned()));
+    cancel(&mut app, id);
+    remember_lens_previous_correction(app.ctx(), &confirmed);
+
+    // A later dialog has no target and its own Focal Length.
+    let id = open(&mut app, LENS).unwrap();
+    passes(&mut app, 2);
+    let focal = field_json(&app, id, "focalLength");
+    set(&mut app, id, "settings", json!("previousCorrection"));
+    let f = fields_of(&app, id);
+    assert_eq!(f.number("distortion"), Some(40.0));
+    assert!(f.get("target").is_none(), "the saved target must not come back");
+    assert_eq!(field_json(&app, id, "focalLength"), focal, "Focal Length stays with the profile");
+    assert!(command_params(LENS, &f).get("target").is_none());
+}
