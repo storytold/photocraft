@@ -259,7 +259,7 @@ const FLAME_TYPES: &[&str] = &[
     "multipleFlamesAlongPath",
     "multipleFlamesOneDirection",
     "multipleFlamesPathDirections",
-    "multipleFlamesVariousLength",
+    "multipleFlamesVariousAngle",
     "candleLight",
 ];
 const QUALITY: &[&str] = &["draft", "low", "medium", "high", "fine"];
@@ -357,6 +357,12 @@ fn hex_levels(v: &Value) -> Option<[u8; 3]> {
     Some([c(0)?, c(2)?, c(4)?])
 }
 
+fn choice_index(ids: &[&str], v: &Value) -> Option<usize> {
+    // Steps recorded before #30294 name the fifth type `multipleFlamesVariousLength`.
+    let s = crate::render_cmds::current_flame_type(v.as_str()?);
+    ids.iter().position(|id| *id == s)
+}
+
 /// The text of a native param value, or `None` when the text can't hold it.
 fn value_text(kind: Kind, v: &Value) -> Option<String> {
     match kind {
@@ -364,7 +370,7 @@ fn value_text(kind: Kind, v: &Value) -> Option<String> {
             let n = v.as_f64().filter(|n| (lo..=hi).contains(n))?;
             Some(if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") })
         }
-        Kind::Choice(ids) => Some(ids.iter().position(|id| Some(*id) == v.as_str())?.to_string()),
+        Kind::Choice(ids) => Some(choice_index(ids, v)?.to_string()),
         Kind::Bool => Some(v.as_bool()?.to_string()),
         Kind::Color => {
             let [r, g, b] = hex_levels(v)?.map(|c| component_text(f64::from(c) / 255.0));
@@ -377,6 +383,7 @@ fn value_text(kind: Kind, v: &Value) -> Option<String> {
 fn same(kind: Kind, a: &Value, b: &Value) -> bool {
     match kind {
         Kind::Num(..) => a.as_f64().is_some() && a.as_f64() == b.as_f64(),
+        Kind::Choice(ids) => choice_index(ids, a).is_some() && choice_index(ids, a) == choice_index(ids, b),
         Kind::Color => hex_levels(a).is_some() && hex_levels(a) == hex_levels(b),
         _ => a == b,
     }
@@ -403,10 +410,12 @@ pub(super) fn from(d: &Descriptor) -> Mapped {
 }
 
 /// The settings the text has no key for, given the value the command runs the same as leaving
-/// them out (the settings dialog sends them): seed 0, no new layer, an empty path.
+/// them out (the settings dialog sends them): seed 0, arrangement 1 (the seed 0 it maps to), no new layer, an
+/// empty path. The text holds arrangement 1 only, so any other arrangement is not written here.
 fn is_default_extra(key: &str, v: &Value) -> bool {
     match key {
         "seed" => v.as_f64() == Some(0.0),
+        "arrangement" => v.as_f64() == Some(1.0),
         "newLayer" => v.as_bool() == Some(false),
         "path" => v.as_str() == Some(""),
         _ => false,
@@ -415,9 +424,9 @@ fn is_default_extra(key: &str, v: &Value) -> bool {
 
 /// Write an imported Flame step back: the recorded descriptor, with only the values changed
 /// since the import rewritten in its text. A step without a recorded descriptor, or with a
-/// setting the text can't hold (a layer, a path, a seed other than 0, a new layer…), is not
-/// written here. A seed of 0, no new layer and an empty path, as the settings dialog sends them,
-/// are the same as leaving them out.
+/// setting the text can't hold (a layer, a path, a seed other than 0, an arrangement other than
+/// 1, a new layer…), is not written here. A seed of 0, an arrangement of 1, no new layer and an empty
+/// path, as the settings dialog sends them, are the same as leaving them out.
 pub(super) fn to(_: &str, p: &Value) -> Option<Descriptor> {
     let o = p.as_object()?;
     if !pixel_target(p) || o.iter().any(|(k, v)| k != SOURCE && k != "target" && !FIELDS.iter().any(|f| !f.1.is_empty() && f.1 == k) && !is_default_extra(k, v))

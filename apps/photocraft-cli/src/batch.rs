@@ -169,7 +169,12 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
                 {
                     continue;
                 }
-                let r = h.command_run(id, p.clone()).map_err(|source| CliError::Command { id: id.clone(), source })?;
+                // The steps are saved ones, as in a droplet or the engine's Batch: Motion Blur keeps the values an
+                // older build accepted (#31164). A script a step runs clears it for its own commands.
+                let stored = h.session.replace_stored_values(true);
+                let r = h.command_run(id, p.clone());
+                h.session.replace_stored_values(stored);
+                let r = r.map_err(|source| CliError::Command { id: id.clone(), source })?;
                 // A failed step inside a called action makes this file an error, not a saved result.
                 if let Some(message) = photocraft_engine::actions_cmds::nested_failure(id, &r) {
                     return Err(CliError::NestedFailure { id: id.clone(), message });
