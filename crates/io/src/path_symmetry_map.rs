@@ -183,6 +183,39 @@ fn entry(named: &NamedPath, base: Option<&Descriptor>) -> Descriptor {
     e
 }
 
+#[test]
+fn deleting_the_last_path_clears_its_name_and_active_symmetry() {
+    use photocraft_doc::{ColorMode, SampleType, Size};
+    let mut doc = Document::new("paths.psd", Size::new(32, 32), ColorMode::Rgb, SampleType::U8);
+    doc.paths.push(NamedPath {
+        name: "Črta".into(),
+        symmetry: Some(PathSymmetry { preset: Some("radial".into()), stored_count: Some(5), active: true }),
+        ..Default::default()
+    });
+    let mut d = kept(&with_block(&doc, vec![], true)).unwrap();
+    assert_eq!(d.get(SELECTED), Some(&Value::Integer(0)));
+    assert_eq!(list(&d).len(), 1);
+    set(&mut d, "otherKey", Value::Integer(42));
+    let block = |d| (*b"8BIM", PTHS, Arc::new(VersionedDescriptor::new(d).to_bytes()));
+    let original = block(d);
+    doc.metadata.psd_global_blocks.push(original.clone());
+    doc.paths.clear();
+    let saved = with_block(&doc, doc.metadata.psd_global_blocks.clone(), false);
+    let cleared = kept(&saved).unwrap();
+    assert_eq!(cleared.get(LIST), Some(&Value::List(vec![])));
+    assert_eq!(cleared.get(SELECTED), None);
+    assert_eq!(cleared.get("otherKey"), Some(&Value::Integer(42)));
+
+    // A saved path that did not decode still has its resource and needs its name.
+    doc.metadata.psd_resources.push((*crate::vector_map::SAVED_PATHS.start(), String::new(), Arc::new(vec![1])));
+    assert_eq!(with_block(&doc, doc.metadata.psd_global_blocks.clone(), true), [original]);
+    doc.metadata.psd_resources.clear();
+    for other in [block(fresh("pathsDataClass").with(LIST, Value::Integer(1))), (*b"8BIM", PTHS, Arc::new(vec![0, 1]))] {
+        doc.metadata.psd_global_blocks = vec![other.clone()];
+        assert_eq!(with_block(&doc, doc.metadata.psd_global_blocks.clone(), true), [other]);
+    }
+}
+
 /// The `pths` block for the saved paths the file gets (`paths`, in resource order), over the
 /// opened file's block (`blocks`). `None` leaves the blocks as they are. Plain paths need their
 /// Unicode names too, but never replace a block we could not read just to add names.
@@ -216,8 +249,30 @@ fn export(blocks: &[PsdGlobalBlock], paths: &[NamedPath], add_plain: bool) -> Op
 
 /// The global blocks to write, `blocks` (the ones kept from the opened file and the generated
 /// ones) with the `pths` block written afresh for `doc`'s saved paths: in the opened block's
-/// place, else at the end; unchanged when [`export`] gives none.
-pub(crate) fn with_block(doc: &Document, blocks: Vec<PsdGlobalBlock>, add_plain: bool) -> Vec<PsdGlobalBlock> {
+/// place, else at the end. Clear stale entries when the last saved path is gone.
+pub(crate) fn with_block(doc: &Document, mut blocks: Vec<PsdGlobalBlock>, add_plain: bool) -> Vec<PsdGlobalBlock> {
+    if doc.paths.is_empty() {
+        // A saved path that failed to decode is still written as a raw resource. Its entry
+        // cannot be distinguished from a deleted path's, so keep the whole block then.
+        if doc.metadata.psd_resources.iter().any(|(id, _, _)| crate::vector_map::SAVED_PATHS.contains(id)) {
+            return blocks;
+        }
+        for (_, key, data) in &mut blocks {
+            if *key != PTHS {
+                continue;
+            }
+            let Some(mut d) = parse(data) else { continue };
+            let entries = list(&d);
+            let known = entries.iter().all(|v| object(v).is_some_and(|e| e.class_id.is("pathInfoClass")));
+            if !d.class_id.is("pathsDataClass") || entries.is_empty() || !known {
+                continue;
+            }
+            set(&mut d, LIST, Value::List(Vec::new()));
+            remove(&mut d, SELECTED);
+            *data = Arc::new(VersionedDescriptor::new(d).to_bytes());
+        }
+        return blocks;
+    }
     let saved_paths = doc.paths.len().min(crate::vector_map::SAVED_PATHS.count());
     let Some(data) = export(&doc.metadata.psd_global_blocks, doc.paths.get(..saved_paths).unwrap_or_default(), add_plain) else { return blocks };
     let mut fresh = Some(data);
