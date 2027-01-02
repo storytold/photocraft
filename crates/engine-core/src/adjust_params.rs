@@ -180,9 +180,10 @@ pub fn default_for(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     from_params(kind, &json!({}), None, mode)
 }
 
-/// The persistent pixel swatches used by destructive Gradient Map, even while a mask has its own colors.
+/// The persistent pixel swatches used by destructive Gradient Map, even while a mask, an alpha
+/// channel, a spot channel or an ink has its own colors.
 pub fn gradient_map_swatches(tools: &ToolState) -> [[f32; 3]; 2] {
-    let pair = if tools.mask_targeted { tools.other_colors } else { tools.outer_pair().0 };
+    let pair = if tools.mask_swatches_active() { tools.other_colors } else { tools.outer_pair().0 };
     pair.map(|[r, g, b, _]| [r, g, b])
 }
 
@@ -408,7 +409,7 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             }
         }
         "hueSaturation" => hue_saturation(&r, base)?,
-        "levels" => levels(&r, base, mode)?,
+        "levels" => levels(&r, base, mode, read_levels_channel)?,
         "curves" => curves(&r, base, mode)?,
         "colorBalance" => {
             let (mut tones, preserve) = match base {
@@ -526,24 +527,36 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
     })
 }
 
+/// Serialize the channel records in the Levels parameter shape, scaling their endpoints to levels.
+pub(crate) fn levels_records(
+    master: &LevelsChannel,
+    per_channel: &[LevelsChannel; 3],
+    space: ToneSpace,
+    black: &LevelsChannel,
+    level: impl Fn(f32) -> Value,
+) -> Value {
+    let record = |c: &LevelsChannel| levels_record(c, &level);
+    let mut params = record(if space == ToneSpace::Lab { &per_channel[0] } else { master });
+    for (key, channel) in channel_keys(space).iter().zip(per_channel.iter().chain(std::iter::once(black))) {
+        params[*key] = record(channel);
+    }
+    params
+}
+
+/// One channel's five settings in the Levels parameter shape, its endpoints scaled by `level`.
+pub(crate) fn levels_record(c: &LevelsChannel, level: &impl Fn(f32) -> Value) -> Value {
+    json!({
+        "inBlack": level(c.in_black), "gamma": c.gamma, "inWhite": level(c.in_white),
+        "outBlack": level(c.out_black), "outWhite": level(c.out_white)
+    })
+}
+
 /// Serialize editable tone records without the persistence serializer's display rounding.
 /// Opening a recorded Action must not quantize accepted Levels values or point coordinates
 /// before the user edits them. Pencil maps are already quantized by the checked parser.
 pub fn to_dialog_params(adj: &Adjustment) -> Value {
     match adj {
-        Adjustment::Levels { master, per_channel, space, black } => {
-            let record = |c: &LevelsChannel| {
-                json!({
-                    "inBlack": c.in_black * 255.0, "gamma": c.gamma, "inWhite": c.in_white * 255.0,
-                    "outBlack": c.out_black * 255.0, "outWhite": c.out_white * 255.0
-                })
-            };
-            let mut params = record(if *space == ToneSpace::Lab { &per_channel[0] } else { master });
-            for (key, channel) in channel_keys(*space).iter().zip(per_channel.iter().chain(std::iter::once(black))) {
-                params[*key] = record(channel);
-            }
-            params
-        }
+        Adjustment::Levels { master, per_channel, space, black } => levels_records(master, per_channel, *space, black, |v| json!(v * 255.0)),
         Adjustment::Curves { master, per_channel, space, black, pencil: false } => {
             let record = |c: &[CurvePoint]| json!(c.iter().map(|p| [p.input * 255.0, p.output * 255.0]).collect::<Vec<_>>());
             let mut params = json!({"points":record(if *space == ToneSpace::Lab { &per_channel[0] } else { master })});
@@ -704,9 +717,9 @@ fn check_raw_develop_params(cmd: &str, p: &Value) -> Result<()> {
 }
 
 /// The ranges inside a RAW Develop object or array param, which the schema states but `Param::accepts` doesn't check:
-/// each grade wheel's `sat` 0..100 and `lum` -100..100, and each calibration value -100..100. Only the parts given are
-/// checked, so a partial wheel edit stays valid.
-fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
+/// each grade wheel's `sat` 0..100 and `lum` -100..100, and each colour mixer and calibration value -100..100. Only the
+/// parts given are checked, so a partial wheel edit stays valid. `filter.cameraRaw` checks a new call with it too (#27257).
+pub(crate) fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
     let out_of = |v: &Value, lo: f64, hi: f64| v.as_f64().is_some_and(|n| !(lo..=hi).contains(&n));
     match key {
         "gradeShadows" | "gradeMidtones" | "gradeHighlights" | "gradeGlobal" => {
@@ -716,8 +729,10 @@ fn check_raw_develop_parts(cmd: &str, key: &str, value: &Value) -> Result<()> {
                 }
             }
         }
-        "calibrationHue" | "calibrationSat" if value.as_array().is_some_and(|items| items.iter().any(|v| out_of(v, -100.0, 100.0))) => {
-            return Err(bad(cmd, format!("`{key}` values must be numbers in -100..100")));
+        "hslHue" | "hslSat" | "hslLum" | "calibrationHue" | "calibrationSat" => {
+            if let Some(i) = value.as_array().and_then(|items| items.iter().position(|v| out_of(v, -100.0, 100.0))) {
+                return Err(bad(cmd, format!("`{key}[{i}]` must be a number in -100..100")));
+            }
         }
         _ => {}
     }
@@ -1008,7 +1023,67 @@ fn space_of(r: &Reader<'_>, base: Option<ToneSpace>, mode: ColorMode) -> ToneSpa
 /// 0..1, so the point is not pulled onto the range; this only bounds it.
 const LEVELS_THRESHOLD_REACH: f32 = 255.0;
 
-fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
+/// Presets restore stored records. The same channel layout and partial-record defaults apply. A Lab layer has no
+/// composite in the parameter shape, yet a PSD can store a master record there: `lab_master` is that record (a
+/// Lab preset's own `master` field) and is read only for a Lab target.
+pub(crate) fn levels_from_preset(p: &Value, target: ToneSpace, mode: ColorMode, lab_master: Option<&Value>) -> Result<Adjustment> {
+    let cmd = "levels preset file";
+    let neutral = Adjustment::Levels { master: LevelsChannel::default(), per_channel: Default::default(), space: target, black: LevelsChannel::default() };
+    let mut adj = levels(&Reader { cmd, p }, Some(&neutral), mode, read_stored_levels_channel)?;
+    if let (Adjustment::Levels { master, space: ToneSpace::Lab, .. }, Some(record)) = (&mut adj, lab_master) {
+        *master = read_stored_levels_channel(&Reader { cmd, p: record }, &LevelsChannel::default())?;
+    }
+    Ok(adj)
+}
+
+fn read_stored_levels_channel(o: &Reader<'_>, c: &LevelsChannel) -> Result<LevelsChannel> {
+    let read = |key, default, scale, range: std::ops::RangeInclusive<f32>| {
+        let Some(value) = o.get(key) else { return Ok(default) };
+        let value = value.as_f64().ok_or_else(|| bad(o.cmd, format!("`{key}` must be a number")))?;
+        let stored = (value / scale) as f32;
+        if !range.contains(&stored) {
+            return Err(bad(o.cmd, format!("`{key}` is outside the stored Levels range")));
+        }
+        Ok(stored)
+    };
+    // PSD records store unsigned 16-bit values. Scripted thresholds can also have negative inputs.
+    let endpoint_max = f32::from(u16::MAX) / 255.0;
+    let input_min = -LEVELS_THRESHOLD_REACH / 255.0;
+    Ok(LevelsChannel {
+        in_black: read("inBlack", c.in_black, 255.0, input_min..=endpoint_max)?,
+        in_white: read("inWhite", c.in_white, 255.0, input_min..=endpoint_max)?,
+        gamma: read("gamma", c.gamma, 1.0, 0.0..=f32::from(u16::MAX) / 100.0)?,
+        out_black: read("outBlack", c.out_black, 255.0, 0.0..=endpoint_max)?,
+        out_white: read("outWhite", c.out_white, 255.0, 0.0..=endpoint_max)?,
+    })
+}
+
+fn read_levels_channel(o: &Reader<'_>, c: &LevelsChannel) -> Result<LevelsChannel> {
+    // Input black at or above input white, which only scripts and actions can pass (the
+    // dialog keeps white two levels above black), is Photoshop's threshold at the input white
+    // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
+    // it, white above), and kept as one by a partial edit that names neither point. A stored
+    // crossing record that is not named keeps the dialog's rule below.
+    let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
+    let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
+    let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
+    let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
+        let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
+        (at, at)
+    } else {
+        let in_black = raw_black.clamp(0.0, 253.0);
+        (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
+    };
+    Ok(LevelsChannel {
+        in_black: in_black / 255.0,
+        in_white: in_white / 255.0,
+        gamma: o.num("gamma", c.gamma, 0.01, 9.99)?,
+        out_black: o.num("outBlack", c.out_black * 255.0, 0.0, 255.0)? / 255.0,
+        out_white: o.num("outWhite", c.out_white * 255.0, 0.0, 255.0)? / 255.0,
+    })
+}
+
+fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode, read: fn(&Reader<'_>, &LevelsChannel) -> Result<LevelsChannel>) -> Result<Adjustment> {
     let (mut master, mut chans, base_space) = match base {
         Some(Adjustment::Levels { master, per_channel, space, black }) => {
             (master.clone(), [per_channel[0].clone(), per_channel[1].clone(), per_channel[2].clone(), black.clone()], Some(*space))
@@ -1019,30 +1094,6 @@ fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
     if base_space.is_some_and(|b| b != space) {
         chans = Default::default();
     }
-    let read = |o: &Reader<'_>, c: &LevelsChannel| -> Result<LevelsChannel> {
-        // Input black at or above input white, which only scripts and actions can pass (the
-        // dialog keeps white two levels above black), is Photoshop's threshold at the input white
-        // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
-        // it, white above), and kept as one by a partial edit that names neither point. A stored
-        // crossing record that is not named keeps the dialog's rule below.
-        let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
-        let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
-        let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
-        let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
-            let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
-            (at, at)
-        } else {
-            let in_black = raw_black.clamp(0.0, 253.0);
-            (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
-        };
-        Ok(LevelsChannel {
-            in_black: in_black / 255.0,
-            in_white: in_white / 255.0,
-            gamma: o.num("gamma", c.gamma, 0.01, 9.99)?,
-            out_black: o.num("outBlack", c.out_black * 255.0, 0.0, 255.0)? / 255.0,
-            out_white: o.num("outWhite", c.out_white * 255.0, 0.0, 255.0)? / 255.0,
-        })
-    };
     if space == ToneSpace::Lab {
         // Top-level keys (and "gray") address lightness: Lab has no composite.
         chans[0] = read(r, &chans[0])?;
@@ -1184,38 +1235,49 @@ fn curve_round_trip_keeps_anchor(points: &[CurvePoint], input: f32, output: f32)
     parsed.iter().any(|point| (point.input - input).abs() < 1e-6 && (point.output - output).abs() < 1e-6)
 }
 
-fn move_curve_endpoint(points: &mut [CurvePoint], sample: f32, black: bool) {
+fn move_curve_endpoint(points: &mut [CurvePoint], sample: f32, black: bool, keep_other_end: bool) {
     let sample = sample.clamp(0.0, 1.0);
-    let mut candidate = points.to_vec();
-    if black {
-        for p in &mut candidate {
-            p.input = sample + p.input * (1.0 - sample);
-        }
-        if let Some(first) = candidate.first_mut() {
-            first.input = sample;
-            first.output = 0.0;
-        }
-    } else {
-        for p in &mut candidate {
-            p.input *= sample;
-        }
-        if let Some(last) = candidate.last_mut() {
-            last.input = sample;
-            last.output = 1.0;
-        }
-    }
-
-    // `curve_arr` stores hundredths of a 0..255 level, while `parse_curve` drops points
-    // separated by less than half a level. Scaling an endpoint toward the sample can collapse
-    // several edited points together even when the target endpoint itself survives. Check that
-    // the full curve survives the actual serializer and parser.
     let target = if black { 0.0 } else { 1.0 };
-    if curve_round_trip_keeps_anchor(&candidate, sample, target) {
-        points.clone_from_slice(&candidate);
-        return;
+    let Some(last) = points.len().checked_sub(1) else { return };
+    let (own, other) = if black { (0, last) } else { (last, 0) };
+    // The scaling the eyedroppers have always used: a black pick maps every input into
+    // `sample..1`, a white pick into `0..sample`.
+    let scaled = |input: f32| if black { sample + input * (1.0 - sample) } else { input * sample };
+
+    // Both passes scale the inner points as before and put the picked end point on the sample.
+    // The first pass leaves the other end point where it is, so black then white (or white then
+    // black) sets both references (#14377). The second is the old behaviour and scales that end
+    // point too. It is used when the first would fold the curve (a pick at or past the other end
+    // point, or an inner point scaled past it) or lose points in the round trip below. With both
+    // end points at 0 and 255 (an unedited curve) the two passes give the same curve.
+    // `keep_other_end` false skips the first pass (the Properties panel pickers).
+    for keep_other in [true, false] {
+        if keep_other && (own == other || !keep_other_end) {
+            continue;
+        }
+        let mut candidate = points.to_vec();
+        for (i, p) in candidate.iter_mut().enumerate() {
+            if !(keep_other && i == other) {
+                p.input = scaled(p.input);
+            }
+        }
+        if let Some(picked) = candidate.get_mut(own) {
+            picked.input = sample;
+            picked.output = target;
+        }
+        // Scaling keeps the points in order, but a kept end point does not move with them.
+        let ordered = !keep_other || candidate.windows(2).all(|w| matches!(w, [a, b] if a.input < b.input));
+        // `curve_arr` stores hundredths of a 0..255 level, while `parse_curve` drops points
+        // separated by less than half a level. Moving an endpoint toward the sample can collapse
+        // several edited points together even when the target endpoint itself survives. Check
+        // that the full curve survives the actual serializer and parser.
+        if ordered && curve_round_trip_keeps_anchor(&candidate, sample, target) {
+            points.clone_from_slice(&candidate);
+            return;
+        }
     }
 
-    // If scaling collapses any points, keep the user's point positions and edits, and make the
+    // If neither pass is usable, keep the user's point positions and edits, and make the
     // two points nearest the selected endpoint a target plateau. Near an endpoint sample, those
     // two points bracket the sample; the plateau is representable and leaves the rest of the
     // curve intact.
@@ -1497,6 +1559,12 @@ pub fn adjustment_eyedropper(kind: &str, base: &Value, picker: CurvesEyedropper,
 /// RGB uses the three channel curves. Grayscale uses the composite curve and has no gray picker.
 /// Other colour models stay unsupported until their native channel semantics can be sampled.
 pub fn curves_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
+    curves_end_point_eyedropper(base, picker, sample, mode, true)
+}
+
+/// [`curves_eyedropper`]. `keep_other_end` false keeps the old scaling of the other end point:
+/// the Properties panel pickers (#14377 did not measure them, so they keep today's behaviour).
+fn curves_end_point_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode, keep_other_end: bool) -> Result<Adjustment> {
     check_eyedropper("curves eyedropper", picker, sample, mode, false)?;
     // The pickers place points: a pencil-drawn curve is first fitted with points, as when
     // Photoshop leaves the pencil for point editing.
@@ -1514,14 +1582,14 @@ pub fn curves_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
     let sample = sample.map(|v| v.clamp(0.0, 1.0));
     if mode == ColorMode::Grayscale {
         let tone = (sample[0] + sample[1] + sample[2]) / 3.0;
-        move_curve_endpoint(master, tone, picker == CurvesEyedropper::Black);
+        move_curve_endpoint(master, tone, picker == CurvesEyedropper::Black, keep_other_end);
         return Ok(adjustment);
     }
     match picker {
         CurvesEyedropper::Black | CurvesEyedropper::White => {
             let black = picker == CurvesEyedropper::Black;
             for (curve, value) in per_channel.iter_mut().zip(sample) {
-                move_curve_endpoint(curve, value, black);
+                move_curve_endpoint(curve, value, black, keep_other_end);
             }
             if let Some(endpoint) = if black { master.first_mut() } else { master.last_mut() } {
                 endpoint.output = if black { 0.0 } else { 1.0 };
@@ -1681,7 +1749,8 @@ pub fn destructive_eyedropper(s: &crate::Session, kind: &str, p: &Value) -> Resu
 /// the Properties panel's Set Black/Neutral Gray/White Point pickers. `at` samples the image the
 /// layer adjusts (the composite with the layer hidden, like its Properties histogram), so clicking
 /// the same pixel again maps it the same way. The picker edits the layer's adjustment with the
-/// other keys of `p` merged over it. `None` without the key.
+/// other keys of `p` merged over it. Curves picks here keep the old scaling of the other end point
+/// (#14377 did not measure the Properties panel). `None` without the key.
 pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &Value) -> Result<Option<Adjustment>> {
     let Some(e) = p.get("eyedropper") else { return Ok(None) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -1705,7 +1774,11 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
         let cmyk = photocraft_compose::cmyk_space(&d.doc);
         return levels_eyedropper_rows(&to_params(&current), picker, sample, levels_native_sample(&d.doc, Some(layer), e), cmyk.as_ref(), d.doc.mode).map(Some);
     }
-    adjustment_eyedropper(kind, &to_params(&current), picker, sample, d.doc.mode).map(Some)
+    match kind {
+        "curves" => curves_end_point_eyedropper(&to_params(&current), picker, sample, d.doc.mode, false),
+        _ => adjustment_eyedropper(kind, &to_params(&current), picker, sample, d.doc.mode),
+    }
+    .map(Some)
 }
 
 const EYEDROPPER: &str = "eyedropper";
@@ -2199,6 +2272,9 @@ mod gradient_map_midpoint_clamp_tests;
 mod gradient_map_script_params_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod curves_eyedropper_endpoints_tests;
 
 #[cfg(test)]
 mod brightness_contrast_limits_tests;
