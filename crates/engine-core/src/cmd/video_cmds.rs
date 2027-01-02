@@ -356,8 +356,11 @@ fn known_unpainted(frame: &Surface, raw: &Surface, deinterlace: Option<photocraf
 /// stores its unpainted frames as the interpreted footage, but an edit of the geometry (canvas size, crop, flip, turn,
 /// image size, moving the layer) changes the footage and those frames alike, and De-Interlace does not commute with
 /// it: it counts field lines from the top of the bounds, so a shift by an odd number of rows flips the field kept, and a
-/// turn or a resample mixes them. Each frame that was unpainted before the edit and whose footage the edit changed is
-/// interpreted again from that footage, so it stays unpainted and follows the setting. Painted frames keep their paint.
+/// turn or a resample mixes them; a conversion of the samples does not commute with it either, and the bounds it is
+/// worked within change the result too. Each frame that was unpainted before the edit and whose footage or bounds the
+/// edit changed is interpreted again from that footage, so it stays unpainted and follows the setting. Painted frames
+/// keep their paint, as do pixels the edit itself put into the frame shown. The preview of the footage shown by Hide
+/// Altered Video is interpreted again whether or not the frame is painted.
 pub(crate) fn refresh_interpreted_frames(before: &Document, doc: &mut Document) {
     let (old_bounds, bounds) = (before.bounds(), doc.bounds());
     refresh_layers(before, &mut doc.layers, old_bounds, bounds);
@@ -388,9 +391,19 @@ fn refresh_layer(old: &Layer, l: &mut Layer, timeline: Option<&Timeline>, old_bo
     let at = ov.frame_at(timeline).map(|at| at.min(ov.frames.len().saturating_sub(1)));
     for i in 0..v.frames.len() {
         let (Some(old_raw), Some(raw)) = (old_footage.get(i), footage.get(i)) else { continue };
-        // Paint never touches the footage, so footage that is as it was needs no other look.
-        if old_raw.same_pixels(raw) {
+        // Paint never touches the footage, so footage that is as it was needs no other look, unless the bounds the
+        // footage is interpreted within changed or its samples were converted (the filter works on the converted
+        // samples, not on the converted interpretation).
+        if old_bounds == bounds && old_raw.format() == raw.format() && old_raw.same_pixels(raw) {
             continue;
+        }
+        // With Hide Altered Video on, the layer's content at the playhead is the interpreted footage whether or not the
+        // frame is painted, and the edit moved that copy like the rest: it is shown as the footage gives it now.
+        if at == Some(i)
+            && !v.show_altered
+            && let LayerContent::Raster(content) = &mut l.content
+        {
+            *content = interpret_frame(raw, setting, bounds);
         }
         // The frame at the playhead is shown by the layer's content, which holds paint that is not in the stack yet.
         let shown = match &old.content {
@@ -409,6 +422,11 @@ fn refresh_layer(old: &Layer, l: &mut Layer, timeline: Option<&Timeline>, old_bo
             && v.show_altered
             && let LayerContent::Raster(content) = &mut l.content
         {
+            // A content that is no longer the frame the edit moved holds pixels this edit put there (a Content-Aware
+            // Crop's fill), which the next store keeps as paint: the frame is not unpainted, and nothing is replaced.
+            if !content.same_pixels(&v.frames[i]) {
+                continue;
+            }
             *content = fresh.clone();
         }
         v.frames[i] = fresh;
@@ -416,9 +434,15 @@ fn refresh_layer(old: &Layer, l: &mut Layer, timeline: Option<&Timeline>, old_bo
 }
 
 /// The commands that read the frames' pixels to refuse, which a floating piece can change as it drops (Reload Frame
-/// may find a tile it can't read). When one is refused after the drop, `dispatch` puts the piece back.
-pub(crate) const PIXEL_CHECKED_IDS: [&str; 4] =
-    ["layer.videoLayers.duplicateFrame", "layer.videoLayers.restoreFrame", "layer.videoLayers.restoreAllFrames", "layer.videoLayers.reloadFrame"];
+/// may find a tile it can't read) and Interpret Footage, which refuses to de-interlace a file layer without its stored
+/// footage. When one is refused after the drop, `dispatch` puts the piece back.
+pub(crate) const PIXEL_CHECKED_IDS: [&str; 5] = [
+    "layer.videoLayers.duplicateFrame",
+    "layer.videoLayers.restoreFrame",
+    "layer.videoLayers.restoreAllFrames",
+    "layer.videoLayers.reloadFrame",
+    "layer.videoLayers.interpretFootage",
+];
 
 /// Insert Blank Frame and Delete Frame: not on footage, whose frames are the file's.
 fn change_frames_enabled(s: &Session) -> std::result::Result<(), String> {

@@ -23,17 +23,23 @@ fn tmpdir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// Write an 8×8 PNG whose rows each have a distinct colour so Upper/Lower and Duplication/Interpolation
-/// produce clearly distinct pixels.
-fn write_striped_png(path: &std::path::Path, rows: &[[u8; 4]; 8]) {
-    let mut doc = photocraft_doc::Document::new("frame", photocraft_doc::Size::new(8, 8), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
-    let mut surf = Surface::new(doc.pixel_format());
+/// The samples of an 8×8 image whose rows each have one of `rows`' colours.
+fn rows_pixels(rows: &[[u8; 4]; 8]) -> Vec<f32> {
     let mut px = Vec::with_capacity(8 * 8 * 4);
     for row in rows {
         for _ in 0..8 {
             px.extend(row.iter().map(|&c| f32::from(c) / 255.0));
         }
     }
+    px
+}
+
+/// Write an 8×8 PNG whose rows each have a distinct colour so Upper/Lower and Duplication/Interpolation
+/// produce clearly distinct pixels.
+fn write_striped_png(path: &std::path::Path, rows: &[[u8; 4]; 8]) {
+    let mut doc = photocraft_doc::Document::new("frame", photocraft_doc::Size::new(8, 8), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut surf = Surface::new(doc.pixel_format());
+    let px = rows_pixels(rows);
     surf.write_region(Rect::new(0, 0, 8, 8), &px);
     doc.layers.push(photocraft_doc::Layer::new("frame", photocraft_doc::LayerContent::Raster(surf)));
     let bytes = photocraft_io::export(&doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes;
@@ -397,6 +403,9 @@ fn replace_footage_shows_the_new_footage_as_the_kept_setting_interprets_it() {
 
     let originals = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().original_frames.clone().unwrap();
     assert_eq!(originals.len(), 2);
+    // The stored footage is the replacement file's, not the old footage kept over.
+    assert_eq!(originals[0].read_region(Rect::new(0, 0, 8, 8)), rows_pixels(&frame1_rows()));
+    assert_eq!(originals[1].read_region(Rect::new(0, 0, 8, 8)), rows_pixels(&frame0_rows()));
     for (idx, raw) in originals.iter().enumerate() {
         s.execute("timeline.setFrame", json!({"frame": idx})).unwrap();
         assert_eq!(layer_pixels(&s, id), filter_deinterlace(raw, "evenFields", "interpolation"), "frame {idx} of the replacement is de-interlaced");
@@ -489,4 +498,99 @@ fn geometry_edits_keep_unpainted_frames_following_the_setting_and_painted_ones_p
         assert_ne!(video.frames[0].read_region(bounds), originals[0].read_region(bounds), "{command}: frame 0 keeps its paint");
         assert_eq!(layer_pixels(&s, id), originals[1].read_region(bounds), "{command}: the layer shows the footage");
     }
+}
+
+/// A layer on the last test's footage, with the playhead on frame 1, as `(session, layer)`.
+fn deinterlaced_session(tag: &str, params: serde_json::Value) -> (Session, LayerId) {
+    let mut s = session();
+    let (_dir, id) = load_two_frame_footage(&mut s, tag);
+    s.execute(INTERPRET, params).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    (s, id)
+}
+
+/// The frame `i` of the layer as the settings interpret its footage within the document now.
+fn interpreted(s: &Session, id: LayerId, i: usize) -> Vec<f32> {
+    let st = s.active().unwrap();
+    let v = st.doc.layer(id).unwrap().video.as_ref().unwrap();
+    super::interpret_frame(&v.original_frames.as_ref().unwrap()[i], v.deinterlace, st.doc.bounds()).read_region(st.doc.bounds())
+}
+
+#[test]
+fn hide_altered_video_shows_the_footage_as_the_setting_gives_it_after_a_geometry_edit() {
+    let edits = [("image.canvasSize", json!({"width": 8, "height": 10, "anchor": "center"})), ("image.imageRotation.flipCanvasVertical", json!({}))];
+    for (command, params) in edits {
+        // The frame at the playhead is painted, and the preview still shows the footage.
+        let (mut s, id) = deinterlaced_session("hidden-preview", json!({"deinterlace": true, "field": "upper", "method": "duplication"}));
+        paint_pixel(&mut s, [1.0, 0.0, 0.0, 1.0]);
+        s.execute("layer.videoLayers.showAlteredVideo", json!({"show": false})).unwrap();
+        s.execute(command, params).unwrap();
+        assert_eq!(layer_pixels(&s, id), interpreted(&s, id, 1), "{command}: the preview follows the moved footage");
+    }
+}
+
+#[test]
+fn a_canvas_that_grows_from_the_top_keeps_unpainted_frames_following_the_setting() {
+    let (mut s, id) = deinterlaced_session("top-anchor", json!({"deinterlace": true}));
+    s.execute("image.canvasSize", json!({"width": 8, "height": 10, "anchor": "topLeft"})).unwrap();
+    assert!(!s.is_enabled("layer.videoLayers.restoreFrame"), "the frame is still unpainted");
+    assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"));
+    s.execute(INTERPRET, json!({"deinterlace": false})).unwrap();
+    let st = s.active().unwrap();
+    let v = st.doc.layer(id).unwrap().video.as_ref().unwrap();
+    let originals = v.original_frames.as_ref().unwrap();
+    for i in 0..2 {
+        assert_eq!(v.frames[i].read_region(st.doc.bounds()), originals[i].read_region(st.doc.bounds()), "frame {i} shows the footage");
+    }
+}
+
+#[test]
+fn a_depth_conversion_keeps_unpainted_frames_following_the_setting() {
+    let (mut s, id) = deinterlaced_session("depth", json!({"deinterlace": true, "field": "lower", "method": "interpolation"}));
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    assert!(!s.is_enabled("layer.videoLayers.restoreFrame"), "the frame is still unpainted");
+    assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"));
+    s.execute(INTERPRET, json!({"deinterlace": false})).unwrap();
+    let st = s.active().unwrap();
+    let v = st.doc.layer(id).unwrap().video.as_ref().unwrap();
+    let originals = v.original_frames.as_ref().unwrap();
+    for i in 0..2 {
+        assert_eq!(v.frames[i].read_region(st.doc.bounds()), originals[i].read_region(st.doc.bounds()), "frame {i} shows the footage");
+    }
+}
+
+#[test]
+fn a_refused_de_interlace_leaves_a_floating_selection_floating() {
+    let mut s = session();
+    let (_dir, id) = load_two_frame_footage(&mut s, "legacy-float");
+    s.edit("Forget footage", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().original_frames = None;
+        Ok(())
+    })
+    .unwrap();
+    paint_pixel(&mut s, [1.0, 0.0, 0.0, 1.0]);
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let history = s.active().unwrap().history.past_len();
+
+    assert!(s.execute(INTERPRET, json!({"deinterlace": true})).is_err());
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece is still floating");
+    assert_eq!(s.active().unwrap().history.past_len(), history, "no step for the drop");
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().deinterlace, None);
+}
+
+#[test]
+fn a_content_aware_crop_keeps_the_pixels_it_filled_on_the_frame_shown() {
+    let (mut s, id) = deinterlaced_session("crop-fill", json!({"deinterlace": true, "field": "upper", "method": "duplication"}));
+    s.execute("image.crop", json!({"x": 0, "y": -1, "width": 8, "height": 9, "contentAware": true})).unwrap();
+    let st = s.active().unwrap();
+    let bounds = st.doc.bounds();
+    let v = st.doc.layer(id).unwrap().video.as_ref().unwrap();
+    let photocraft_doc::LayerContent::Raster(content) = &st.doc.layer(id).unwrap().content else { panic!("expected raster layer") };
+    // The filled row is on the layer, not only in the footage the stack keeps.
+    let top = Rect::new(0, 0, 8, 1);
+    assert!(content.read_region(top).iter().any(|c| *c != 0.0), "the filled row is kept");
+    assert_ne!(content.read_region(bounds), interpreted(&s, id, 1), "the content is not replaced by the footage");
+    assert_eq!(v.frames.len(), 2);
 }
