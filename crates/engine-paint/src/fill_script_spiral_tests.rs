@@ -106,12 +106,14 @@ fn fits(b: &(i32, i32, i32, i32), w: i32, h: i32) -> bool {
 }
 
 #[test]
-fn kept_upright_the_tiles_cover_the_whole_canvas() {
-    let mut s = session();
-    let r = s.execute("edit.fill", spiral(json!({"keepUpright": true}))).unwrap();
-    assert_eq!(r["script"], "spiral");
-    assert_eq!(painted_bounds(&s), Some((0, 0, 600, 400)));
-    assert_eq!(undo_label(&s).as_deref(), Some("Fill"));
+fn the_tiles_reach_every_canvas_edge_upright_or_turned() {
+    for upright in [true, false] {
+        let mut s = session();
+        let r = s.execute("edit.fill", spiral(json!({"keepUpright": upright}))).unwrap();
+        assert_eq!(r["script"], "spiral");
+        assert_eq!(painted_bounds(&s), Some((0, 0, 600, 400)), "upright {upright}");
+        assert_eq!(undo_label(&s).as_deref(), Some("Fill"));
+    }
 }
 
 #[test]
@@ -121,8 +123,9 @@ fn upright_tiles_keep_the_tile_shape_and_turned_ones_lean() {
     let tiles = blobs(&upright);
     assert!(tiles.len() >= 5, "{tiles:?}");
     assert!(tiles.iter().all(|b| fits(b, 40, 30)), "upright tiles stay 40 x 30: {tiles:?}");
+    // Left out, the check box is off and the tiles turn.
     let mut turned = session();
-    turned.execute("edit.fill", apart(json!({"keepUpright": false}))).unwrap();
+    turned.execute("edit.fill", apart(json!({}))).unwrap();
     let tiles = blobs(&turned);
     assert!(tiles.len() >= 5, "{tiles:?}");
     let leaning = tiles.iter().filter(|b| !fits(b, 40, 30) && !fits(b, 30, 40)).count();

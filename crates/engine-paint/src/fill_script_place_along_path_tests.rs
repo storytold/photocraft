@@ -104,6 +104,19 @@ fn alternate_patterns_off_leaves_every_tile_as_the_pattern() {
 }
 
 #[test]
+fn a_selection_cuts_the_layout_without_moving_it() {
+    let mut whole = session();
+    whole.execute("edit.fill", along(json!({}))).unwrap();
+    let mut part = session();
+    part.execute("select.rect", json!({"x": 145, "y": 190, "width": 60, "height": 20})).unwrap();
+    part.execute("edit.fill", along(json!({}))).unwrap();
+    assert_eq!(bounds(&part), Some((145, 190, 205, 210)));
+    for (x, y) in (190..210).flat_map(|y| (145..205).map(move |x| (x, y))) {
+        assert_eq!(pixel(&part, x, y), pixel(&whole, x, y), "({x}, {y})");
+    }
+}
+
+#[test]
 fn tiles_turn_with_the_path_unless_rotation_is_skipped() {
     // Down the canvas: each tile turns a quarter, so it is 30 px wide across the path.
     let mut s = session();

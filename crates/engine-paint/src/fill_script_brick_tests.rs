@@ -123,6 +123,12 @@ fn randomness_varies_tiles_only_above_zero() {
     assert!(tiles.iter().any(|c| *c != RED), "{tiles:?}");
     assert!(tiles.windows(2).any(|w| w[0] != w[1]), "tiles differ from each other: {tiles:?}");
     assert_eq!(rgb8(pixel(&drift, 5, 3)), rgb8(pixel(&drift, 15, 10)), "one tile drifts as a whole");
+    // Left out, the two values drift the tiles too.
+    let mut default = session();
+    let mut p = brick(json!({}));
+    p.as_object_mut().unwrap().retain(|k, _| !k.ends_with("Randomness"));
+    default.execute("edit.fill", p).unwrap();
+    assert!((5..600).step_by(40).any(|x| rgb8(pixel(&default, x, 3)) != RED), "the factory values drift");
 }
 
 #[test]
