@@ -77,3 +77,18 @@ fn type_smart_hidden_and_locked_layers_keep_calculations_enabled() {
     s.execute(CMD, json!({"source1": {"channel": "composite"}, "source2": {"channel": "composite"}})).unwrap();
     assert_eq!(doc_of(&s).channels.len(), 1);
 }
+
+#[test]
+fn several_selected_layers_keep_calculations_enabled_when_a_group_is_active() {
+    let mut s = new_doc();
+    let pixel = s.execute("layer.new.layer", json!({"name": "Pixel"})).unwrap()["layer"].as_u64().unwrap();
+    let group = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layers": [pixel, group]})).unwrap();
+
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, Some(LayerId(group)));
+    assert_eq!(st.selected_layers().len(), 2);
+    assert!(s.is_enabled(CMD), "several selected layers keep image.calculations enabled");
+    s.execute(CMD, json!({"source1": {"channel": "composite"}, "source2": {"channel": "composite"}})).unwrap();
+    assert_eq!(doc_of(&s).channels.len(), 1);
+}

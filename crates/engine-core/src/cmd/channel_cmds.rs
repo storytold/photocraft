@@ -171,9 +171,14 @@ fn can_merge(s: &Session) -> std::result::Result<(), String> {
         Err("Merge Channels needs at least three open flat grayscale documents of the same size and bit depth".into())
     }
 }
+/// Calculations is unavailable when a single layer group is selected; with several layers selected it keeps its
+/// earlier behaviour (not measured).
 fn can_calculate(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| l.frame.is_none() && matches!(&l.content, LayerContent::Group(g) if g.artboard.is_none()))
+    if d.selected_layers().len() <= 1
+        && d.active_layer
+            .and_then(|id| d.doc.layer(id))
+            .is_some_and(|l| l.frame.is_none() && matches!(&l.content, LayerContent::Group(g) if g.artboard.is_none()))
     {
         Err("Calculations is not available for a layer group".into())
     } else {
