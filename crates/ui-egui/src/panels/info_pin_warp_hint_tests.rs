@@ -98,6 +98,18 @@ fn an_open_session_shows_its_hint_in_place_of_the_tools_and_commit_and_cancel_br
     }
 }
 
+/// A session left on a document that is no longer active has no hint, even before the cleanup that drops it runs.
+#[test]
+fn a_session_on_another_document_has_no_hint() {
+    let mut h = harness(Tool::Brush);
+    open(&mut h);
+    assert!(super::pin_warp_open(h.state()), "open on the active document");
+    let app = h.state_mut();
+    app.session.execute("file.new", json!({"width": 60, "height": 40, "depth": 8})).unwrap();
+    assert!(app.distort.puppet.is_some(), "the stale session is still there");
+    assert!(!super::pin_warp_open(app), "it is not on the active document");
+}
+
 /// The panel's content version changes when the session opens and when it ends, with no pointer move or edit.
 #[test]
 fn the_panels_version_follows_the_session() {

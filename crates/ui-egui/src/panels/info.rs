@@ -966,9 +966,11 @@ fn perspective_crop_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
     [Some(line), Some(tl!("The spacebar switches to the navigation tools."))]
 }
 
-/// Whether a Pin Warp (`edit.puppetWarp`) session is open: it has its own hint, whatever tool is active (#31221).
+/// Whether a Pin Warp (`edit.puppetWarp`) session is open on the active document: it has its own hint, whatever tool
+/// is active (#31221). A session left on another document is stale and is dropped elsewhere; it has no hint.
 pub(crate) fn pin_warp_open(app: &PhotocraftApp) -> bool {
-    app.distort.puppet.is_some()
+    let active = app.session.active().map(|st| st.doc.id);
+    app.distort.puppet.as_ref().is_some_and(|p| active == Some(p.document))
 }
 
 /// The Info panel's hint while a Pin Warp session is open: what a click does, how the session ends and what the
@@ -990,10 +992,11 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     let zoom_hint_key = ui.scope_id().with("info-zoom-hint");
     let mods = pointer::mods(ui.ctx());
     let transform = open_transform_hint(app);
+    let pin_warp = pin_warp_open(app);
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
         _ if let Some(Some(state)) = transform => transform_hint(state),
-        _ if pin_warp_open(app) => pin_warp_hint(),
+        _ if pin_warp => pin_warp_hint(),
         crate::state::Tool::Move if transform.is_none() && mods.is_none() => temporary_move_hint(mods),
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
             let hint = if cfg!(target_os = "macos") {
@@ -1068,6 +1071,10 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             } else if app.ui.tool == crate::state::Tool::Hand && matches!(transform, Some(Some(_))) {
                 // A press under the transform box is not the Hand's: it keeps no line if the box closes before the release.
                 data.insert_temp::<PressedHint>(zoom_hint_key, (crate::state::Tool::Hand, None));
+            } else if pin_warp {
+                // A press during a Pin Warp session is the session's, not the tool's: it keeps no line if the session
+                // ends before the release.
+                data.insert_temp::<PressedHint>(zoom_hint_key, (app.ui.tool, None));
             }
             let previous = data.get_temp::<Option<&'static str>>(key).flatten();
             data.insert_temp(key, first);
