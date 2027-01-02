@@ -605,7 +605,7 @@ fn palette_knife_params(size: f32, detail: f32) -> (usize, isize) {
     (r_blur, r_shape)
 }
 
-/// Palette Knife: keeps smooth ramps band-free, melts contrasting color borders softly, rounds corners into diamonds, and preserves binary checker contrast (#28483).
+/// Palette Knife: keeps smooth ramps band-free, melts contrasting color borders softly (neutral areas keep the median, tinted ones fade into the colour blend), rounds corners into diamonds, and preserves binary checker contrast (#28483).
 fn palette_knife(win: &mut Win, size: f32, detail: f32, softness: f32) {
     let (w, h) = (win.w, win.h);
     if size > 1.0 {
@@ -613,9 +613,11 @@ fn palette_knife(win: &mut Win, size: f32, detail: f32, softness: f32) {
         let mut blurred = win.c.clone();
         box_blur_n(blurred.as_flattened_mut(), w, h, 3, r_blur);
         let stride = if r_shape > 6 { 2 } else { 1 };
-        let offs: Vec<(isize, isize)> = (-r_shape..=r_shape)
-            .step_by(stride)
-            .flat_map(|dy| (-r_shape..=r_shape).step_by(stride).filter(move |&dx| dx.abs() + dy.abs() <= r_shape).map(move |dx| (dx, dy)))
+        // Symmetric about the centre, which is always sampled, so the count is odd and the median is a real sample.
+        let steps = r_shape / stride;
+        let offs: Vec<(isize, isize)> = (-steps..=steps)
+            .flat_map(|ky| (-steps..=steps).map(move |kx| (kx * stride, ky * stride)))
+            .filter(|&(dx, dy)| dx.abs() + dy.abs() <= r_shape)
             .collect();
         let mid_idx = offs.len() / 2;
         let at = |x: isize, y: isize| win.c[(y.clamp(0, h as isize - 1) as usize) * w + x.clamp(0, w as isize - 1) as usize];
@@ -627,7 +629,8 @@ fn palette_knife(win: &mut Win, size: f32, detail: f32, softness: f32) {
         for y in 0..h as isize {
             for x in 0..w as isize {
                 let mut mx = [0.0f32; 3];
-                let mut all_bw = true;
+                // Every sample is pure black or pure white as a whole pixel (not per channel: saturated colours are neither).
+                let (mut all_black, mut all_white) = (true, true);
                 for (k, &(dx, dy)) in offs.iter().enumerate() {
                     let p = at(x + dx, y + dy);
                     rs[k] = p[0];
@@ -636,23 +639,30 @@ fn palette_knife(win: &mut Win, size: f32, detail: f32, softness: f32) {
                     for c in 0..3 {
                         mx[c] = mx[c].max(p[c]);
                     }
-                    if !p.iter().all(|&v| !(0.02..=0.98).contains(&v)) {
-                        all_bw = false;
-                    }
+                    all_black &= p.iter().all(|&v| v < 0.02);
+                    all_white &= p.iter().all(|&v| v > 0.98);
                 }
-                rs.sort_unstable_by(f32::total_cmp);
-                gs_v.sort_unstable_by(f32::total_cmp);
-                bs_v.sort_unstable_by(f32::total_cmp);
-                let med = [rs[mid_idx], gs_v[mid_idx], bs_v[mid_idx]];
+                let all_bw = all_black || all_white;
                 let i = y as usize * w + x as usize;
                 let b = blurred[i];
-                let achromatic = (med[0] - med[1]).abs().max((med[1] - med[2]).abs()) < 0.02 && (b[0] - b[1]).abs().max((b[1] - b[2]).abs()) < 0.02;
-                out[i] = if all_bw || achromatic {
+                // Selecting the middle sample is enough; a full sort per channel and pixel is far slower.
+                let med = [&mut rs, &mut gs_v, &mut bs_v].map(|v| *v.select_nth_unstable_by(mid_idx, f32::total_cmp).1);
+                out[i] = if all_bw {
                     med
                 } else {
-                    let chroma_diff = (mx[0] - b[0]).abs().max((mx[1] - b[1]).abs()).max((mx[2] - b[2]).abs());
-                    let lift = ((chroma_diff - 0.06) * 0.85).clamp(0.0, 0.45);
-                    [0, 1, 2].map(|c| clamp01(b[c] * (1.0 - lift) + mx[c] * lift))
+                    let spread = |p: [f32; 3]| (p[0] - p[1]).abs().max((p[1] - p[2]).abs());
+                    // Neutral colours keep the median exactly; a growing tint hands over to the colour blend gradually.
+                    let tint = clamp01((spread(med).max(spread(b)) - 0.02) / 0.06);
+                    if tint == 0.0 {
+                        med
+                    } else {
+                        let chroma_diff = (mx[0] - b[0]).abs().max((mx[1] - b[1]).abs()).max((mx[2] - b[2]).abs());
+                        let lift = ((chroma_diff - 0.06) * 0.85).clamp(0.0, 0.45);
+                        [0, 1, 2].map(|c| {
+                            let colored = clamp01(b[c] * (1.0 - lift) + mx[c] * lift);
+                            med[c] + (colored - med[c]) * tint
+                        })
+                    }
                 };
             }
         }

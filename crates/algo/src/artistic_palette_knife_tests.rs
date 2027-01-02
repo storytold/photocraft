@@ -130,6 +130,21 @@ fn palette_knife_checker_softness_detail_tiling_and_grayscale() {
     assert!(sd_0 > 0.45, "Softness 0 checker must keep full contrast (sd={sd_0})");
     assert!(sd_10 < sd_0 - 0.02 && sd_10 > 0.30, "Softness 10 must soften checker slightly (sd0={sd_0}, sd10={sd_10})");
 
+    // A fine checker keeps both colours at Stroke Detail 1 (the wide stencil still samples the centre).
+    let fine = rgb_surface(SIDE, SIDE, |x, y| {
+        let v = if ((x / 2) + (y / 2)) % 2 == 0 { 0.0 } else { 1.0 };
+        [v, v, v, 1.0]
+    });
+    let fine_sd1 = render_with(&fine, BOUNDS, 25.0, 1.0, 0.0, 256);
+    let fine_sd3 = render_with(&fine, BOUNDS, 25.0, 3.0, 0.0, 256);
+    let fine_sd = |buf: &[f32]| -> f32 {
+        let vals: Vec<f32> = (64..192usize).flat_map(|y| (64..192usize).map(move |x| buf[(y * SIDE as usize + x) * 4])).collect();
+        let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+        (vals.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / vals.len() as f32).sqrt()
+    };
+    assert!(fine_sd(&fine_sd1) > 0.3, "fine checker must keep contrast at Stroke Detail 1 (sd={})", fine_sd(&fine_sd1));
+    assert!(fine_sd(&fine_sd3) > 0.3, "fine checker must keep contrast at Stroke Detail 3 (sd={})", fine_sd(&fine_sd3));
+
     // Stroke Detail 1 spreads shapes clearly further than Stroke Detail 3 (square shrinks/rounds deeper).
     let sq_area = |buf: &[f32]| -> usize {
         (48..80usize).flat_map(|y| (112..144usize).map(move |x| buf[(y * SIDE as usize + x) * 4])).filter(|&v| v > 0.25 && v < 0.75).count()
