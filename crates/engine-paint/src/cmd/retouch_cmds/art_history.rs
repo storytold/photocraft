@@ -154,8 +154,9 @@ fn selection_mask(sel: Option<&photocraft_raster::Surface>, rect: Rect) -> Optio
     Some(v)
 }
 
-/// White in a colour mode's own channels, which Tolerance also measures from (#28459); `None` for
-/// the modes that were not measured.
+/// White in a colour mode's own channels, which Tolerance measures from (#28459) and a generated
+/// stroke's colour is taken over where the source is see-through (#31974); `None` for the modes
+/// that were not measured.
 fn mode_white(mode: photocraft_color::ColorMode) -> Option<&'static [f32]> {
     use photocraft_color::ColorMode;
     match mode {
@@ -473,7 +474,8 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let components = crate::color_channels::target(s, p)?;
     let one_component = components.as_ref().is_some_and(|c| c.len() == 1);
     // Masks, alpha channels, the Quick Mask and strokes on some of the colour channels were not
-    // measured: Tolerance compares them with the source alone.
+    // measured: Tolerance compares them with the source alone, and a see-through source leaves
+    // their stroke colour see-through.
     let white = s
         .active()
         .filter(|st| pixel_target(p) && components.as_ref().is_none_or(|c| c.len() == crate::channel_cmds::color_count(&st.doc)))
@@ -1020,6 +1022,10 @@ mod art_history_mask_refusal_tests;
 #[cfg(test)]
 #[path = "art_history_hsl_lab_cmyk_tests.rs"]
 mod art_history_hsl_lab_cmyk_tests;
+
+#[cfg(test)]
+#[path = "art_history_transparent_source_tests.rs"]
+mod art_history_transparent_source_tests;
 
 #[cfg(test)]
 #[path = "art_history_pasteboard_state_tests.rs"]
