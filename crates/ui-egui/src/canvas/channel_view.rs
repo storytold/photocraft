@@ -8,10 +8,11 @@
 //! (opaque, through the canvas display transform); elsewhere the picture stays transparent, so the
 //! normal canvas shows. This is a screen approximation, not a press proof: each ink is its stored
 //! display colour blended by the Multichannel overprint formula (multiply at solidity 0, cover at
-//! solidity 1) over the sampled composite. A solo spot (all colour channels hidden) shows as its
-//! grayscale values instead. The only ink of a Multichannel document, visible alone, is a grayscale
-//! picture too, dark where the ink is solid (`lone_ink_px`). The canvas draws the view as a raster
-//! source (`raster_source::ChannelOverlay`), which redraws only the damage of each change.
+//! solidity 1) over the sampled composite. With the colour channels hidden, the inks whose eyes are
+//! on are the picture: several print over white paper, and one alone is a grayscale picture, dark
+//! where the ink is solid. So is the only ink of a Multichannel document, visible alone
+//! (`lone_ink_px`). The canvas draws the view as a raster source
+//! (`raster_source::ChannelOverlay`), which redraws only the damage of each change.
 
 use egui::Color32;
 use photocraft_color::PixelFormat;
@@ -262,10 +263,31 @@ fn composite_at(doc: &Document, r: Rect, factor: u32, inked: &[usize]) -> Vec<[f
     inked.iter().filter_map(|&k| px.get(k).copied()).collect()
 }
 
-/// Whether `v` prints spot inks of `doc` over its composite, through the [`Screen`].
+/// Whether channel `i` of `doc` prints as a spot ink in the channel view: spot channels of
+/// Multichannel documents and overprint spot channels of RGB/CMYK/Grayscale/Lab documents.
+fn is_spot_ink(doc: &Document, i: usize) -> bool {
+    (doc.mode == ColorMode::Multichannel && doc.channels.get(i).is_some_and(|c| c.spot.is_some()))
+        || photocraft_compose::multichannel::is_overprint_spot(doc, i)
+}
+
+/// Whether `v` shows inks over white paper: every colour channel is hidden, and an ink is not the
+/// only channel shown, which is a grayscale picture. With colour channels visible the composite
+/// stays the base, in Multichannel documents too.
+fn shows_spot_picture(doc: &Document, v: &ChannelView) -> bool {
+    if v.visible_colors(color_count(doc)) > 0 {
+        return false;
+    }
+    let shown: Vec<usize> = (0..doc.channels.len()).filter(|&i| v.alpha_shown(i)).collect();
+    let quick = doc.quick_mask.is_some() && !v.quick_mask_hidden;
+    let masks = usize::from(quick) + usize::from(v.shown_layer_mask(doc).is_some());
+    shown.iter().any(|&i| is_spot_ink(doc, i)) && shown.len() + masks > 1
+}
+
+/// Whether `v` prints spot inks of `doc` through the [`Screen`].
 fn prints_inks(doc: &Document, v: &ChannelView) -> bool {
-    let colors = color_count(doc);
-    v.visible_colors(colors) == colors && (0..doc.channels.len()).any(|i| v.alpha_shown(i) && photocraft_compose::multichannel::is_overprint_spot(doc, i))
+    shows_spot_picture(doc, v)
+        || v.visible_colors(color_count(doc)) == color_count(doc)
+            && (0..doc.channels.len()).any(|i| v.alpha_shown(i) && photocraft_compose::multichannel::is_overprint_spot(doc, i))
 }
 
 /// Whether a proxy composite picks the full composite's pixels: no layer effects or vector masks
@@ -416,10 +438,12 @@ fn render_with_source(
     let gray = |s: &Surface| sample(s, r, factor).into_iter().map(|g| [g, g, g, 1.0]).collect();
     // Spot inks preview with Color Settings › Spot's dot gain, as Photoshop shows them.
     let gain = photocraft_compose::multichannel::spot_dot_gain();
-    // Visible spot channels of an RGB or CMYK document print over the picture as inks, in panel
-    // order, before the alpha channel and Quick Mask tints.
-    let spots: Vec<(photocraft_compose::multichannel::Ink, Vec<f32>)> = if vis > 0 {
-        let spot_ids: Vec<usize> = overlays.iter().copied().filter(|&i| photocraft_compose::multichannel::is_overprint_spot(doc, i)).collect();
+    let spot_base = shows_spot_picture(doc, v);
+    // Visible spot channels print as inks in panel order (over the composite when colour channels
+    // are visible, or over white paper when spot channels are the picture), before alpha channel
+    // and Quick Mask rubyliths.
+    let spots: Vec<(photocraft_compose::multichannel::Ink, Vec<f32>)> = if spot_base || (doc.mode != ColorMode::Multichannel && vis > 0) {
+        let spot_ids: Vec<usize> = overlays.iter().copied().filter(|&i| is_spot_ink(doc, i)).collect();
         overlays.retain(|i| !spot_ids.contains(i));
         // The ink colours are converted once per render, and only when there are inks to print.
         let space = (!spot_ids.is_empty()).then(|| photocraft_compose::multichannel::InkSpace::of(doc));
@@ -460,11 +484,19 @@ fn render_with_source(
         }));
     }
     let has_ink = doc.mode == ColorMode::Multichannel || overlays.iter().any(|&i| doc.channels.get(i).is_some_and(|c| c.spot.is_some()));
-    // Premultiplied RGBA accumulator. With no colour channel left, the only channel shown
-    // (alpha, spot, Quick Mask, or layer mask) is the picture — grayscale, not a rubylith over nothing.
+    // Premultiplied RGBA accumulator. With no colour channel left, several inks print over white
+    // paper, and the only channel shown (alpha, spot, Quick Mask, or layer mask) is the picture —
+    // grayscale, not a rubylith over nothing.
     let mut solo_quick = false;
     let mut solo_mask = false;
-    let mut out: Vec<[f32; 4]> = if vis == 0 && shown > 1 && !has_ink {
+    let mut out: Vec<[f32; 4]> = if spot_base {
+        let mut paper = vec![[1.0; 4]; n];
+        for (ink, vals) in &spots {
+            ink.apply_with_gain(&mut paper, vals.iter().copied(), gain);
+        }
+        source.screen.apply(&mut paper);
+        paper
+    } else if vis == 0 && shown > 1 && !has_ink {
         vec![[1.0; 4]; n]
     } else if vis == 0 {
         if !overlays.is_empty() {
@@ -536,7 +568,7 @@ fn render_with_source(
                 }
             }
         }
-    } else if vis < colors {
+    } else if !spot_base && vis < colors {
         for (ink, vals) in &spots {
             ink.apply_with_gain(&mut out, vals.iter().copied(), gain);
         }
