@@ -1406,7 +1406,16 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     // reported empty.
     // A Multichannel document's picture is its channels, printed as the backdrop under every layer
     // across the canvas (its Background row is left transparent): all of it is there.
-    let area = if doc.mode == ColorMode::Multichannel { canvas } else { export_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas) };
+    // A selected artboard defines the output frame, even where its mask or contents leave it clear.
+    // Render in document coordinates so an unlinked mask stays aligned with the artwork.
+    let board = l.artboard().map(|a| a.rect.intersect(&canvas));
+    let area = if let Some(frame) = board {
+        frame
+    } else if doc.mode == ColorMode::Multichannel {
+        canvas
+    } else {
+        export_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas)
+    };
     // A layer that can't draw anything is empty whatever its bounds (a Solid Color fill with no opacity covers the
     // canvas): said so before the size check, so Export As of several layers skips it, as it did. In a clipping group
     // the clipped layers can still draw inside a base that doesn't (Blend Clipped Layers as Group off), so the group
@@ -1435,6 +1444,8 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     if b.is_empty() {
         return Err(other(EMPTY_LAYER));
     }
+    // Keep rejecting empty assets, but trim transparent margins only on ordinary layers.
+    let b = board.unwrap_or(b);
     // #14990: the area a group's children never painted is empty, and the reference application
     // stores it as 255,255,255,0 - all of it, including the pixels right against a child's edge,
     // which no rule read from the flattened pixels can tell apart from a pixel an effect reached.

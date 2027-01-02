@@ -1225,6 +1225,29 @@ fn a_clipped_layer_over_a_base_with_no_fill_opacity_is_exported() {
     assert_eq!((one.size.width, one.size.height), (20, 20));
 }
 
+#[test]
+fn a_masked_artboard_keeps_its_transparent_margins_on_layer_export() {
+    let mut doc = Document::new("overlay", photocraft_doc::Size::new(96, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut art = photocraft_doc::Artboard::new(Rect::new(16, 8, 80, 44));
+    art.background = photocraft_doc::ArtboardBackground::Transparent;
+    let mut ink = Layer::raster("Ink", doc.pixel_format());
+    ink.surface_mut().unwrap().fill_rect(art.rect, &[1., 0., 0., 1.]);
+    let group = photocraft_doc::Group { children: vec![ink], expanded: true, artboard: Some(art), frame_stroke: None };
+    let mut board = Layer::new("Lower third", LayerContent::Group(group));
+    let mut mask = photocraft_doc::LayerMask::hide_all();
+    mask.linked = false;
+    mask.surface.fill_rect(Rect::new(20, 32, 60, 40), &[1.]);
+    board.mask = Some(mask);
+    let id = doc.insert_above(None, board);
+    let out = layer_document(&doc, id).unwrap();
+    assert_eq!((out.size.width, out.size.height), (64, 36));
+    let pixels = photocraft_compose::flatten(&out);
+    assert_eq!(pixels.get(3, 24)[3], 0.);
+    assert_eq!(pixels.get(4, 24)[3], 1.);
+    assert_eq!(pixels.get(43, 31)[3], 1.);
+    assert_eq!(pixels.get(44, 32)[3], 0.);
+}
+
 /// An artboard's background is painted whatever the group's opacity: Export As writes the board.
 #[test]
 fn an_artboard_with_no_opacity_is_exported() {
