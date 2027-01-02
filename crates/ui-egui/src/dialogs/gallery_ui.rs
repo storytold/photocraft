@@ -10,7 +10,7 @@
 //! `control::dialogs::workspace_ui`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -252,6 +252,9 @@ pub(crate) struct PcGallerySource {
     preview: SharedPicture,
     /// The path the document keeps, which a stored relative `textureFile` is followed from, as its re-render does.
     document_path: Option<PathBuf>,
+    /// Whether the automation policy refuses the stack's texture files ([`judge_previews`]): the preview then shows the
+    /// list's built-in textures and reads no file.
+    textures_refused: AtomicBool,
 }
 
 impl PcGallerySource {
@@ -268,6 +271,7 @@ impl PcGallerySource {
             catalog: PcCatalog,
             preview,
             document_path,
+            textures_refused: AtomicBool::new(false),
         }
     }
 
@@ -310,11 +314,19 @@ pub(crate) fn preview_factor(zoom: f64) -> u32 {
 
 impl PcGallerySource {
     /// What the preview renders for `effects`: OK's params, with a stored relative texture path followed from the
-    /// document's path, as the layer's re-render follows it.
+    /// document's path, as the layer's re-render follows it. While the automation policy refuses the stack's texture
+    /// files ([`judge_previews`]) they are left out, so the preview reads none and shows the built-in textures.
     pub(crate) fn preview_params(&self, effects: &[EffectLayer]) -> Value {
         let mut params = self.command_params(effects);
+        let refused = self.textures_refused.load(Ordering::Acquire);
         for e in params.get_mut("effects").and_then(Value::as_array_mut).into_iter().flatten() {
             let slot = if e.get("params").is_some_and(Value::is_object) { &mut e["params"] } else { e };
+            if refused {
+                if let Some(settings) = slot.as_object_mut() {
+                    settings.remove(TEXTURE_FILE);
+                }
+                continue;
+            }
             if let Some(path) = slot.get(TEXTURE_FILE).and_then(Value::as_str)
                 && let Ok(file) = photocraft_engine::gallery_cmds::texture_in(path, self.document_path.as_deref())
             {
@@ -430,6 +442,35 @@ fn automation_gated(app: &PhotocraftApp) -> bool {
     app.automation_input || app.session.authorize.is_some()
 }
 
+/// Asks the automation gates, the session's and the services', whether `file` may be read as a texture of the gallery's
+/// stack, as one effect of a stack as OK would run it (rule 18). The file is not looked at.
+fn gates_refuse(app: &PhotocraftApp, file: &str) -> Result<(), String> {
+    let effects = json!({"effects": [{"filter": GalleryFilter::Texturizer.key(), TEXTURE_FILE: file}]});
+    if let Some(gate) = app.session.authorize.or(app.services.automation_authorize) {
+        gate(KEY, &effects).map_err(|e| e.to_string())?;
+    }
+    if let Some(judge) = app.services.automation_command.as_ref() {
+        judge(KEY, &effects).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Asks the automation policy whether the gallery's preview may read the texture files of its stack, as the filter and
+/// adjustment previews ask it for their files ([`crate::automation_preview::refusal`]): the preview is what
+/// `ui.screenshot` captures, so a file the policy refuses must not be decoded for it. The preview job has no app, so
+/// the answer is a flag on the source, which renders with the built-in textures while it is set. It is renewed when the
+/// window opens and at the end of [`take`], which runs after every pass and every automation edit, so before the next
+/// preview job starts.
+pub(crate) fn judge_previews(app: &PhotocraftApp) {
+    let Some(g) = app.gallery.as_ref() else { return };
+    let Some(hosted) = app.framework.dialogs.get_by_id::<Hosted>(g.id) else { return };
+    let effects = &hosted.workspace().session().effects;
+    // With no file in the stack there is nothing for the preview to read, and nothing to judge.
+    let refused = effects.iter().any(|e| !field_text(&e.fields, TEXTURE_FILE).is_empty())
+        && crate::automation_preview::refusal(app, g.id, KEY, &g.source.command_params(effects)).is_some();
+    g.source.textures_refused.store(refused, Ordering::Release);
+}
+
 /// Judges each texture file an automation request on the open gallery names, before the window or its preview reads
 /// it. Every automation gate is asked first, with the file as one effect of a stack as OK would run it (rule 18); a
 /// file that passes is then checked as OK would find it, from the document's path, so a file the preview could not
@@ -457,13 +498,7 @@ pub(crate) fn check_texture_request(app: &PhotocraftApp, request: &Value) -> Res
         .map(|h| h.workspace().session().effects.iter().map(|e| field_text(&e.fields, TEXTURE_FILE).to_owned()).collect())
         .unwrap_or_default();
     for file in files {
-        let effects = json!({"effects": [{"filter": GalleryFilter::Texturizer.key(), TEXTURE_FILE: file}]});
-        if let Some(gate) = app.session.authorize.or(app.services.automation_authorize) {
-            gate(KEY, &effects).map_err(|e| e.to_string())?;
-        }
-        if let Some(judge) = app.services.automation_command.as_ref() {
-            judge(KEY, &effects).map_err(|e| e.to_string())?;
-        }
+        gates_refuse(app, file)?;
         if !held.iter().any(|h| h == file) {
             photocraft_engine::gallery_cmds::check_texture(file, document.as_deref())?;
         }
@@ -501,6 +536,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         h.workspace_mut().set_color(&key, color);
     }
     take_texture(app, ctx, id);
+    judge_previews(app);
     let Some(result) = app.framework.dialogs.take_by_id::<Hosted>(id) else { return };
     let Some(mut g) = app.gallery.take() else { return };
     if let Some((ticket, _)) = g.texture_pick.take() {
@@ -803,15 +839,20 @@ pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
     let last = app.session.journal.iter().rev().find(|(id, _)| id == KEY).map(|(_, p)| p.clone());
     let mut effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
     // A new run refuses a file it can't use, so the last stack starts with the list's texture in its place, as the
-    // notice below says.
-    if !automation_gated(app) {
-        let document = app.session.active().and_then(|st| st.link_path().map(PathBuf::from));
-        for effect in &mut effects {
-            let file = field_text(&effect.fields, TEXTURE_FILE).to_owned();
-            if !file.is_empty() && photocraft_engine::gallery_cmds::check_texture(&file, document.as_deref()).is_err() {
-                effect.fields.set(TEXTURE_FILE, "");
-                effect.fields.remove(TEXTURE_FOR);
-            }
+    // notice below says. Under an automation gate no file is looked at, but each one the gates refuse goes too: OK
+    // would be refused for it after the window closed.
+    let gated = automation_gated(app);
+    let document = app.session.active().and_then(|st| st.link_path().map(PathBuf::from));
+    for effect in &mut effects {
+        let file = field_text(&effect.fields, TEXTURE_FILE).to_owned();
+        if file.is_empty() {
+            continue;
+        }
+        let unusable =
+            if gated { gates_refuse(app, &file).is_err() } else { photocraft_engine::gallery_cmds::check_texture(&file, document.as_deref()).is_err() };
+        if unusable {
+            effect.fields.set(TEXTURE_FILE, "");
+            effect.fields.remove(TEXTURE_FOR);
         }
     }
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
@@ -894,6 +935,8 @@ fn open_on(
         app.framework.host().files().forget(ticket);
     }
     app.gallery = Some(GalleryApp { id, document, layer, smart_filter, source, texture_pick: None });
+    // Before the first preview job starts: a stored texture file the policy refuses is not read for it.
+    judge_previews(app);
     Ok(())
 }
 

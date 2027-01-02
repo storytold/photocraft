@@ -349,6 +349,20 @@ fn edited_shape_params(s: &Session, previous: &Value, patch: &Value) -> Result<V
     Ok(params)
 }
 
+/// The part of the stack effect `new` that differs from the effect `stored` at its place, for checking an edit: its
+/// `filter` and the settings whose value differs, so a stored value that an edit of another setting sends back is not
+/// judged again. An effect of another filter, or one with nothing stored, is taken whole.
+fn changed_settings(new: &Value, stored: Option<&Value>) -> Value {
+    let (Some(filter), Some(stored)) = (new.get("filter"), stored) else { return new.clone() };
+    if stored.get("filter") != Some(filter) {
+        return new.clone();
+    }
+    let settings = |effect: &Value| effect.get("params").filter(|v| v.is_object()).unwrap_or(effect).as_object().cloned().unwrap_or_default();
+    let before = settings(stored);
+    let changed: serde_json::Map<String, Value> = settings(new).into_iter().filter(|(k, v)| before.get(k) != Some(v)).collect();
+    json!({"filter": filter, "params": changed})
+}
+
 pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setParams";
     let mut new = p.get("params").cloned().ok_or_else(|| bad(CMD, "pass `params` (merged into the filter's parameters, or replacing them with `replace`)"))?;
@@ -381,14 +395,18 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
             // is left as it was.
             let mut changed: serde_json::Map<String, Value> =
                 new.as_object().into_iter().flatten().filter(|(k, v)| f.params.get(k.as_str()) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
-            // A stack's effects one by one: an effect equal to the stored one at its place is not checked again.
+            // A stack's effects one by one: an effect equal to the stored one at its place is not checked again, and of a
+            // changed one only the settings that differ from the stored effect are.
             if let Some(Value::Array(effects)) = changed.get_mut("effects") {
                 let stored = f.params.get("effects").and_then(Value::as_array);
-                let mut i = 0;
-                effects.retain(|e| {
-                    i += 1;
-                    stored.and_then(|s| s.get(i - 1)) != Some(e)
-                });
+                let mut kept = Vec::new();
+                for (i, e) in effects.iter().enumerate() {
+                    let before = stored.and_then(|s| s.get(i));
+                    if before != Some(e) {
+                        kept.push(changed_settings(e, before));
+                    }
+                }
+                *effects = kept;
             }
             crate::gallery_cmds::validate_params(&f.command, &Value::Object(changed))?;
             if let Some(gate) = authorize {
