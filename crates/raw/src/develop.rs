@@ -206,11 +206,32 @@ fn fill_samples(row: &mut [f32], raw: impl Iterator<Item = [u16; 3]>, table: &[[
     }
 }
 
+/// Row offsets within a crop of `height` rows for grey-world sampling.
+///
+/// For a CFA of height `band > 1`, rows are sampled in complete `band`-row strips so every CFA
+/// row phase is visited equally (an even stride on a 2×2 Bayer mosaic otherwise skips every odd
+/// row and sees zero pixels of one primary colour).
+fn grey_world_rows(height: usize, band: usize) -> Vec<usize> {
+    let band = band.max(1);
+    let num_bands = height / band;
+    if num_bands == 0 {
+        return (0..height).collect();
+    }
+    let target_bands = (512 / band).max(1);
+    let band_step = (num_bands / target_bands).max(1);
+    let mut rows = Vec::with_capacity(num_bands.div_ceil(band_step).saturating_mul(band));
+    for b in (0..num_bands).step_by(band_step) {
+        let base = b * band;
+        rows.extend(base..base + band);
+    }
+    rows
+}
+
 /// Grey-world neutral (camera-space R, G, B) from unclipped mid-range samples.
 fn grey_world(s: &Sensor, sc: &Scale) -> [f64; 3] {
     let c = s.crop;
-    let step = (c.height / 512).max(1);
-    let rows: Vec<usize> = (0..c.height).step_by(step).collect();
+    let band = s.cfa.as_ref().map_or(1, |cfa| cfa.height);
+    let rows = grey_world_rows(c.height, band);
     let parts = par::map(rows.len(), |i| {
         let y = c.y + rows[i];
         let mut sum = [0.0f64; 3];
@@ -2197,6 +2218,70 @@ mod tests {
             let mut broken = sensor;
             broken.float_data.as_mut().unwrap().pop();
             assert!(matches!(develop_sensor(&broken, &options), Err(RawError::Malformed(_))), "a truncated buffer remains a data error, never silently black");
+        }
+    }
+
+    #[test]
+    fn grey_world_covers_all_cfa_row_phases_when_stride_is_even() {
+        let make_cfa_sensor = |width: usize, height: usize, cfa: crate::Cfa, row_active: fn(usize) -> bool| -> Sensor {
+            let mut sensor = test_sensor(width, height, Some(cfa.clone()), 1);
+            sensor.black = crate::BlackLevels::uniform(0.0);
+            sensor.white = [10000.0; 3];
+            sensor.tone_curve.clear();
+            for y in 0..height {
+                for x in 0..width {
+                    sensor.data[y * width + x] = if row_active(y) {
+                        match cfa.color(x, y) {
+                            0 => 2500, // R = 0.25 -> WB 2.0
+                            1 => 5000, // G = 0.50 -> WB 1.0
+                            _ => 1250, // B = 0.125 -> WB 4.0
+                        }
+                    } else {
+                        0
+                    };
+                }
+            }
+            sensor
+        };
+
+        // Height 1024 previously produced step = 1024 / 512 = 2, visiting only even rows
+        // on a 2x2 Bayer mosaic (zero B pixels) and silently falling back to [1, 1, 1].
+        let bayer = crate::Cfa::bayer("RGGB").unwrap();
+        let even_stride = make_cfa_sensor(16, 1024, bayer.clone(), |_| true);
+        let odd_stride = make_cfa_sensor(16, 1023, bayer, |_| true);
+        let want = [2.0, 1.0, 4.0];
+        for wb in [WhiteBalance::Auto, WhiteBalance::AsShot] {
+            let opts = DevelopOptions { white_balance: wb, demosaic: Demosaic::Bilinear, ..Default::default() };
+            let got_even = develop_sensor(&even_stride, &opts).unwrap().info.wb_multipliers;
+            let got_odd = develop_sensor(&odd_stride, &opts).unwrap().info.wb_multipliers;
+            for c in 0..3 {
+                assert!((got_even[c] - want[c]).abs() < 1e-3, "{wb:?} height=1024 got {got_even:?}, want {want:?}");
+                assert!((got_even[c] - got_odd[c]).abs() < 1e-3, "{wb:?} height=1024 ({got_even:?}) vs 1023 ({got_odd:?})");
+            }
+        }
+
+        // 6x6 X-Trans pattern with height 1536 (1536 / 512 = 3, sharing a factor with 6).
+        // Populate only row phase 5 so both step = 3 (phases 0, 3) and a hardcoded 2-row
+        // Bayer band (phases 0, 1) miss it and fall back to [1, 1, 1].
+        let xtrans = crate::Cfa {
+            width: 6,
+            height: 6,
+            colors: vec![
+                1, 2, 0, 1, 0, 2, //
+                0, 1, 1, 2, 1, 1, //
+                2, 1, 1, 0, 1, 1, //
+                1, 0, 2, 1, 2, 0, //
+                2, 1, 1, 0, 1, 1, //
+                0, 1, 1, 2, 1, 1,
+            ],
+            origin_x: 0,
+            origin_y: 0,
+        };
+        let xtrans_sensor = make_cfa_sensor(12, 1536, xtrans, |y| y % 6 == 5);
+        let got_xtrans =
+            develop_sensor(&xtrans_sensor, &DevelopOptions { white_balance: WhiteBalance::Auto, ..Default::default() }).unwrap().info.wb_multipliers;
+        for c in 0..3 {
+            assert!((got_xtrans[c] - want[c]).abs() < 1e-3, "xtrans got {got_xtrans:?}, want {want:?}");
         }
     }
 }
