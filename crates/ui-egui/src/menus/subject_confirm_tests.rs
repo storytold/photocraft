@@ -375,10 +375,18 @@ fn ok_applies_a_held_type_box_drag_first() {
     let (mut app, id) = held_type_box_drag();
     let ctx = app.ctx().clone();
     let height = box_height(&app, id);
+    let old = app.session.active().unwrap().doc.selection.clone();
+    let subject_states = |app: &PhotocraftApp| app.session.active().unwrap().history.entries().iter().filter(|label| *label == "Select Subject").count();
+    let before = subject_states(&app);
     crate::menus::invoke(&mut app, &ctx, "select.subject", json!({})).unwrap();
     let prompt = app.framework.dialogs.get::<StandardPrompt>().expect("the question opens").id();
     crate::dialogs::confirm(&mut app, &ctx, prompt).unwrap();
     crate::dialogs::prompts_take(&mut app, &ctx);
     assert!(!crate::type_box_preview::holds_drag(&app), "the drag ended");
     assert!(box_height(&app, id) > height + 40.0, "the resized box was kept: {} from {height}", box_height(&app, id));
+    // Select Subject itself ran after the resize: the document did not change under OK's own edit.
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_ne!(app.session.active().unwrap().doc.selection, old, "the subject replaced the corner selection");
+    assert_eq!(subject_states(&app), before + 1, "one Select Subject history state");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Select Subject"));
 }
