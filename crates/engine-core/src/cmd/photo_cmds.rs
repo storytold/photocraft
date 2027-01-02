@@ -2033,7 +2033,9 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     {
         return Err(EngineError::Other("no pixels are more than 50% selected".into()));
     }
-    let mut found = scancrop::find_photos(w, h, &rgba);
+    let dpi = if doc.resolution_dpi.is_finite() && doc.resolution_dpi > 0.0 { f64::from(doc.resolution_dpi) } else { 72.0 };
+    let min_short_side = scancrop::MIN_PHOTO_SHORT_SIDE_INCHES * dpi;
+    let mut found = scancrop::find_photos_with_min_short_side(w, h, &rgba, min_short_side);
     for f in &mut found {
         f.center = [f.center[0] + f64::from(area.x0), f.center[1] + f64::from(area.y0)];
     }
@@ -2145,6 +2147,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod crop_straighten_active_document_tests;
+#[cfg(test)]
+mod crop_straighten_minimum_size_tests;
 #[cfg(test)]
 mod crop_straighten_names_tests;
 #[cfg(test)]

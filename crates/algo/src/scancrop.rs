@@ -293,12 +293,25 @@ fn edge_lines(
     })
 }
 
-/// Finds the photos on a scan given as straight RGBA rows (`w × h`). Photos are returned by
-/// their highest corner, the highest photo first, and at the same height from left to right (#29947).
+/// Minimum printed short side of a photo in inches (#29942). Applied to the short side of the
+/// fitted rectangle; only 4:3 photos were measured (between 0.42 and 0.45 inches on the short side).
+pub const MIN_PHOTO_SHORT_SIDE_INCHES: f64 = 0.435;
+
+/// Finds the photos on a scan given as straight RGBA rows (`w × h`), using the default 72 ppi
+/// minimum printed photo size ([`MIN_PHOTO_SHORT_SIDE_INCHES`]). Photos are returned by their
+/// highest corner, the highest photo first, and at the same height from left to right (#29947).
 pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
+    find_photos_with_min_short_side(w, h, rgba, MIN_PHOTO_SHORT_SIDE_INCHES * 72.0)
+}
+
+/// Finds the photos on a scan given as straight RGBA rows (`w × h`), keeping only photos whose
+/// short side is at least `min_short_side` pixels. Photos are returned by their highest corner,
+/// the highest photo first, and at the same height from left to right (#29947).
+pub fn find_photos_with_min_short_side(w: usize, h: usize, rgba: &[[f32; 4]], min_short_side: f64) -> Vec<FoundPhoto> {
     if w < 8 || h < 8 {
         return Vec::new();
     }
+    let min_short_side = if min_short_side.is_nan() { 0.0 } else { min_short_side.max(0.0) };
     // Work on ≤ 800 px.
     let k = (w.max(h)).div_ceil(800).max(1);
     let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
@@ -384,25 +397,67 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
         comps.push(px);
     }
     let total = (sw * sh) as f64;
-    // A shadow at the edge that is too wide for a line is no photo either.
+    // A shadow at the edge that is too wide for a line is no photo either. A compact component that lies wholly within the
+    // strip, no longer along the edge than twice its depth there, is shaped like a small photo and not like the lid's shadow,
+    // which runs along the edge: it goes on to the size check.
     let strip = 3 * r as usize;
     let is_shadow = |c: &[usize]| {
-        [c.iter().map(|i| i % sw).max(), c.iter().map(|i| sw - 1 - i % sw).max(), c.iter().map(|i| i / sw).max(), c.iter().map(|i| sh - 1 - i / sw).max()]
-            .iter()
-            .flatten()
-            .any(|deepest| *deepest < strip)
+        let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0usize, usize::MAX, 0usize);
+        for &i in c {
+            let (x, y) = (i % sw, i / sw);
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+        }
+        if c.is_empty() {
+            return false;
+        }
+        let (across_x, across_y) = (x1 - x0 + 1, y1 - y0 + 1);
+        // Whether the component lies within the strip of an edge, its depth there and its length along the edge.
+        [
+            (x1 < strip, across_x, across_y),
+            (sw - 1 - x0 < strip, across_x, across_y),
+            (y1 < strip, across_y, across_x),
+            (sh - 1 - y0 < strip, across_y, across_x),
+        ]
+        .iter()
+        .any(|&(inside, depth, along)| inside && along > 2 * depth)
+    };
+    // For a hull with axis-aligned extents W and H, the fitted rectangle has area at most W * H,
+    // so its short side is at most sqrt(W * H). Adding 1 px to that side is covered by adding
+    // 1 px to both extents, since (W + 1) * (H + 1) >= (sqrt(W * H) + 1)^2.
+    // Use the component's cell counts padded by one working cell on each side for `edge_pixels`.
+    // These counts cover the hull extents including that extra pixel.
+    let could_fit = |c: &[usize]| {
+        let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0usize, usize::MAX, 0usize);
+        for &i in c {
+            let (x, y) = (i % sw, i / sw);
+            x0 = x0.min(x);
+            x1 = x1.max(x);
+            y0 = y0.min(y);
+            y1 = y1.max(y);
+        }
+        x0 <= x1 && (((x1 - x0 + 3) * (y1 - y0 + 3)) as f64).sqrt() * (k as f64) >= min_short_side
     };
     let mut out: Vec<FoundPhoto> = comps
         .iter()
-        .filter(|c| c.len() as f64 > total * 0.01 && !is_shadow(c))
-        .map(|c| {
+        .filter(|c| could_fit(c) && !is_shadow(c))
+        .filter_map(|c| {
             let is_photo = |x: usize, y: usize| !cut_off(x, y) && distance(&scanned(x, y)) > thr;
             // Without what was only filled in between the photo and the edge of the scan, or a speck.
             let shown = c.iter().copied().filter(|&i| dist[i] > thr);
             let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo));
+            if hull.is_empty() {
+                return None;
+            }
             let (center, wd, ht, ang) = min_rect(&hull);
             // From the centres of the outermost pixels to their edges.
-            FoundPhoto { center, width: wd + 1.0, height: ht + 1.0, angle: ang, area: c.len() as f64 / total }
+            let (width, height) = (wd + 1.0, ht + 1.0);
+            if width.min(height) < min_short_side {
+                return None;
+            }
+            Some(FoundPhoto { center, width, height, angle: ang, area: c.len() as f64 / total })
         })
         .collect();
     // Two photos are at the same height when the measurement can't tell them apart: within a pixel of the working copy.
