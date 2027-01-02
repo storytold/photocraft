@@ -735,7 +735,8 @@ impl LayerTree for PhotoLayers {
                 }
                 let mut header = SubRow::new(tl!("Smart Filters"));
                 header.on = sm.filters_enabled;
-                header.mask = true;
+                // The mask's thumbnail belongs to a filter mask: none, no thumbnail (#30612).
+                header.mask = sm.filter_mask.is_some();
                 let items = sm
                     .smart_filters
                     .iter()

@@ -364,6 +364,8 @@ mod layers_drop_above_background_tests;
 #[cfg(test)]
 mod layers_empty_group_drop_tests;
 #[cfg(test)]
+mod layers_filter_mask_thumbnail_tests;
+#[cfg(test)]
 mod layers_replace_mask_tests;
 #[cfg(test)]
 mod layers_vector_mask_drop_tests;
