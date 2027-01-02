@@ -701,3 +701,31 @@ fn the_info_hand_hint_in_its_own_window_follows_the_canvas_windows_keys_and_pres
     assert!(window_shows(&mut desktop, info, HAND), "the drag keeps the line of its press");
     assert!(!window_shows(&mut desktop, info, "Zoom out"));
 }
+
+/// #31323: another program may have changed the libraries, also when the user comes back to the panel's own window.
+#[test]
+fn libraries_are_read_again_when_their_own_window_comes_to_the_front() {
+    use photocraft_engine::preset_store::{LIBRARIES_DIR, MemBackend, PresetBackend, PresetStoreExt, open};
+    let files = MemBackend::default();
+    let store = open(Box::new(files.clone()));
+    // On the harness's context, as the panel asks the app's for the focus.
+    let app = move |ctx: egui::Context| {
+        let mut session = photocraft_engine::Session::new();
+        session.attach_preset_store(store);
+        let mut app = PhotocraftApp::with_context(ctx, session, Default::default());
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        show_panel(&mut app, "libraries", Some(true)).unwrap();
+        app
+    };
+    let mut desktop = Desktop::built(app, None);
+    let panel = desktop.float_and_focus("libraries");
+    desktop.h.state_mut().run("window.panel.activate", json!({"panel": "libraries"})).unwrap();
+    desktop.steps(4);
+    // The user is in the other program, then comes back to this window and not to the main one.
+    desktop.host.borrow_mut().focus = Some(ViewportId::from_hash_of("another program"));
+    desktop.steps(4);
+    files.write(&format!("{LIBRARIES_DIR}/0123456789abcdef.json"), br#"{"format":"photocraft-library","version":1,"name":"Shared"}"#).unwrap();
+    desktop.host.borrow_mut().focus = Some(panel);
+    desktop.steps(6);
+    assert!(desktop.host.borrow().windows[&panel].nodes.values().any(|node| node.label().is_some_and(|label| label.contains("Shared"))));
+}

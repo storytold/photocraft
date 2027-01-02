@@ -1872,6 +1872,7 @@ fn select_right_clicked_anchor(app: &mut PhotocraftApp, target: PathRef, knot: [
     let ds = &mut app.ui.direct_selection;
     ds.owner = owner;
     ds.segment = None;
+    ds.after_delete = false;
     if !ds.anchors.contains(&knot) {
         ds.anchors = vec![knot];
     }
@@ -3810,6 +3811,9 @@ mod path_selection_nothing_selected_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod fill_path_fields_tests;
 
 #[cfg(test)]
 mod last_filter_row_tests;
