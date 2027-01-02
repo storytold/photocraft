@@ -40,7 +40,7 @@ fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
 }
 
 fn saved_settings(path: &std::path::Path, output: &std::path::Path) -> Value {
-    json!({"path": path.to_string_lossy(), "output": output.to_string_lossy(), "errors": "log", "errorLog": path.with_extension("log").to_string_lossy(),
+    json!({"path": path.to_string_lossy(), "name": "Saved droplet", "output": output.to_string_lossy(), "errors": "log", "errorLog": path.with_extension("log").to_string_lossy(),
         "format": "png", "destination": "folder", "overrideSaveAs": true,
         "overrideOpen": true, "includeSubfolders": true, "suppressOpenOptions": true, "suppressWarnings": true})
 }
@@ -79,17 +79,20 @@ fn assert_settings(app: &PhotocraftApp, id: DialogId, values: &Value) {
 }
 
 #[test]
-fn successful_ok_remembers_existing_settings_but_name_set_and_action_follow_the_panel() {
+fn successful_ok_remembers_name_and_settings_but_set_and_action_follow_the_panel() {
     let dir = tempfile::tempdir().unwrap();
     let values = saved_settings(&dir.path().join("saved.pcdroplet"), &dir.path().join("output"));
     let mut app = app();
     save(&mut app, &values);
     let written: Value = serde_json::from_slice(&std::fs::read(values["path"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(written["name"], "First action");
+    assert_eq!(written["name"], values["name"]);
+    let id = open(&mut app);
+    assert_settings(&app, id, &values);
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
     app.ui.actions.panel.selected = Some(ActionSelection::Action(1));
     let id = open(&mut app);
     assert_settings(&app, id, &values);
-    assert_eq!(field(&app, id, "name"), json!("Second action"));
+    assert_eq!(field(&app, id, "name"), values["name"]);
     assert_eq!(field(&app, id, "set"), json!("Second set"));
     assert_eq!(field(&app, id, "action"), json!("Second action"));
 }
@@ -111,7 +114,7 @@ fn cancel_keeps_the_last_successful_settings() {
     crate::dialogs::testing::cancel(&mut app, id).unwrap();
     let id = open(&mut app);
     assert_settings(&app, id, &values);
-    assert_eq!(field(&app, id, "name"), json!("First action"));
+    assert_eq!(field(&app, id, "name"), values["name"]);
     assert!(!dir.path().join("cancelled.pcdroplet").exists());
     assert!(!dir.path().join("cancelled.log").exists());
 }
@@ -163,6 +166,57 @@ fn switching_actions_requires_fresh_consent_to_replace_the_remembered_droplet() 
     set(&mut app, id, "path", json!(other.to_string_lossy()));
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert!(other.is_file(), "a different path needs no replacement consent");
+}
+
+#[test]
+fn replacement_consent_is_cleared_when_path_changes_away_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.pcdroplet");
+    let other = dir.path().join("other.pcdroplet");
+    let values = saved_settings(&path, &dir.path().join("output"));
+    let mut app = app();
+    save(&mut app, &values);
+    let original = std::fs::read(&path).unwrap();
+    let id = open(&mut app);
+
+    set(&mut app, id, "replaceDroplet", json!(true));
+    set(&mut app, id, "path", json!(other.to_string_lossy()));
+    assert_ne!(field(&app, id, "replaceDroplet"), json!(true));
+    set(&mut app, id, "path", json!(path.to_string_lossy()));
+    assert_ne!(field(&app, id, "replaceDroplet"), json!(true));
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    // Actual native picker answers go through HostRequests, not the automation setter.
+    set(&mut app, id, "replaceDroplet", json!(true));
+    for chosen in [&other, &path] {
+        app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().answer_path("path", chosen.clone());
+        for _ in 0..3 {
+            crate::dialogs::testing::show(&mut app);
+        }
+        assert_eq!(field(&app, id, "path"), json!(chosen.to_string_lossy()));
+        assert_ne!(field(&app, id, "replaceDroplet"), json!(true));
+    }
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(!other.exists());
+
+    // Changing the action selection also retires the confirmation of the prior selection.
+    set(&mut app, id, "replaceDroplet", json!(true));
+    set(&mut app, id, "set", json!("Second set"));
+    for _ in 0..3 {
+        crate::dialogs::testing::show(&mut app);
+    }
+    assert_eq!(field(&app, id, "action"), json!("Second action"));
+    assert_ne!(field(&app, id, "replaceDroplet"), json!(true));
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    set(&mut app, id, "name", json!("Replacement"));
+    set(&mut app, id, "replaceDroplet", json!(true));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let replaced: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(replaced["name"], json!("Replacement"));
 }
 
 #[test]

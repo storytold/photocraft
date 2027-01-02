@@ -91,12 +91,12 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         Param::framed(tl!("Save Droplet In")),
         droplet_path_row(),
         Param::section_end("__dropletPathEnd"),
-        Param::new("name", tl!("Name"), ParamKind::text(name)).not_remembered(),
+        Param::new("name", tl!("Name"), ParamKind::text(name)).remember_text(),
     ];
     // The same Set and Action dropdowns as the Batch form (#13672). The selected action checked
     // above is what those rows open on, so their rows are here whenever this dialog opens.
     if let Some(playback) = crate::actions::set_and_action_rows(app, None) {
-        rows.extend(playback.into_iter().map(Param::not_remembered));
+        rows.extend(playback.into_iter().map(|row| row.not_remembered().on_change(clear_droplet_replacement)));
     }
     // The Play group (#13709): four checkboxes under the Set and Action choices, all off. The droplet saves them and
     // hands them to each run.
@@ -155,12 +155,8 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         |key: &str, field: &str| saved_value::<Option<String>>(app.ctx(), &SaveKey::named(key)).or_else(|| legacy.as_ref()?.text(field).map(str::to_owned));
     let path = remembered(DROPLET_SAVED_PATH, "path").filter(|path| !path.is_empty());
     let output = remembered(DROPLET_SAVED_OUTPUT, "output");
-    // Match create_droplet's suffix rule, including uppercase extensions selected in Browse.
-    let destination = |path: &str| {
-        let lower = path.to_ascii_lowercase();
-        if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_owned() } else { format!("{path}.pcdroplet") }
-    };
-    let previous = path.as_deref().map(destination);
+    let previous = path.as_deref().map(droplet_destination);
+    let captured = json!({ "previousDroplet": previous });
     let replace = Param::new("replaceDroplet", tl!("Replace the previously saved droplet"), ParamKind::bool(false)).not_remembered();
     let mut initial = DialogFields::new();
     if let Some(path) = path {
@@ -169,9 +165,8 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     if let Some(output) = output {
         initial.set("output", FieldValue::Text(output));
     }
-    Ok(params::open_param(app, CREATE_DROPLET, initial, Value::Null, move |fields| {
-        let same =
-            previous.as_ref().zip(fields.text("path")).is_some_and(|(previous, path)| photocraft_engine::file_cmds::same_file(previous, destination(path)));
+    Ok(params::open_param(app, CREATE_DROPLET, initial, captured, move |fields| {
+        let same = same_droplet_destination(previous.as_deref(), fields);
         let replacing = same && fields.bool("replaceDroplet") != Some(true);
         let mut rows = rows.clone();
         if previous.is_some() {
@@ -180,6 +175,24 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         let dialog = ParamDialog::command(CREATE_DROPLET, tl!("Create Droplet"), rows).values(Bind::bound(fields));
         if replacing { dialog.ok_enabled(false).ok_reason(Label::from(tl!("Choose a different path or confirm replacement."))) } else { dialog }
     }))
+}
+
+/// Match create_droplet's suffix rule, including uppercase extensions selected in Browse.
+fn droplet_destination(path: &str) -> String {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_owned() } else { format!("{path}.pcdroplet") }
+}
+
+fn same_droplet_destination(previous: Option<&str>, fields: &DialogFields) -> bool {
+    previous.zip(fields.text("path")).is_some_and(|(previous, path)| photocraft_engine::file_cmds::same_file(previous, droplet_destination(path)))
+}
+
+/// The framework invokes this on real row changes, including native picker answers
+/// and automation writes. Consent belongs to the chosen path and action, not the dialog.
+fn clear_droplet_replacement(fields: &mut DialogFields) {
+    if fields.bool("replaceDroplet") == Some(true) {
+        fields.set("replaceDroplet", FieldValue::Bool(false));
+    }
 }
 
 /// The footer action of Create Droplet's Choose… under Destination Folder.
@@ -285,6 +298,12 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if result.key != CREATE_DROPLET {
         return Ok(());
     }
+    // A native picker answer or action edit may arrive in the same pass as OK, after the
+    // footer was built. Validate the final fields against the path captured when opening.
+    let captured = params::captured(app, CREATE_DROPLET);
+    if same_droplet_destination(captured["previousDroplet"].as_str(), &result.fields) && result.fields.bool("replaceDroplet") != Some(true) {
+        return Err(Label::from(tl!("Choose a different path or confirm replacement.")));
+    }
     // An absent value counts as empty: the engine's own `create_droplet` reads the same fields and
     // treats a missing or empty `path` the same way. The log row goes one step further and counts
     // spaces as missing, because that is what the run does with it: `run_droplet` reads the saved
@@ -321,6 +340,7 @@ fn droplet_path_row() -> Param {
     })
     .opens_with(FieldValue::Text(String::new()))
     .full_width()
+    .on_change(clear_droplet_replacement)
     // The control channel and MCP still write the command's path directly.
     .on_set(|fields, key, value| {
         let path = value.as_str().ok_or_else(|| format!("{key} must be text"))?;
