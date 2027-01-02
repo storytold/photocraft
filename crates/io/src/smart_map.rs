@@ -49,7 +49,7 @@ mod negative_seed_tests;
 mod ntsc_colors_tests;
 
 #[path = "camera_raw_map.rs"]
-mod camera_raw;
+pub mod camera_raw;
 #[path = "displace_map.rs"]
 mod displace;
 #[path = "hue_sat_filter_map.rs"]

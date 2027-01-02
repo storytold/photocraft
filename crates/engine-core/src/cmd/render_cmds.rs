@@ -313,7 +313,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Picture Frame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":0..30=4,"size":1..100=50,"arrangement":1..100=50,"lines":1..5=1,"thickness":1..100=30,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
+            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":1..100=14,"size":1..100=20,"arrangement":1..200=1,"lines":1..30=15,"thickness":1..200=5,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
             enabled: has_doc,
             run: run_frame,
             journal: true,
@@ -433,7 +433,7 @@ mod tests {
         let tree = json!({"baseTreeType": 1.0, "lightDirection": 3.0, "leavesAmount": 50.0, "leavesSize": 100.0, "branchesHeight": 100.0,
             "branchesThickness": 100.0, "defaultLeaves": true, "customBranchColor": false, "flatShading": false, "seed": 0, "x": 0.5, "y": 0.95, "size": 0.8});
         let frame =
-            json!({"frame": "vineWithFlowers", "margin": 4.0, "size": 50.0, "arrangement": 50.0, "lines": 1.0, "thickness": 30.0, "fade": 0.0, "seed": 0});
+            json!({"frame": "vineWithFlowers", "margin": 14.0, "size": 20.0, "arrangement": 1.0, "lines": 15.0, "thickness": 5.0, "fade": 0.0, "seed": 0});
         for (id, floats, ints) in [
             ("filter.render.tree", tree.clone(), json!({"baseTreeType": 1, "lightDirection": 3})),
             (
@@ -441,7 +441,7 @@ mod tests {
                 json!({"baseTreeType": 7.4, "lightDirection": 2.6, "seed": 3.0}),
                 json!({"baseTreeType": 7, "lightDirection": 3, "seed": 3}),
             ),
-            ("filter.render.pictureFrame", frame.clone(), json!({"frame": 1, "lines": 1})),
+            ("filter.render.pictureFrame", frame.clone(), json!({"frame": 1, "lines": 15})),
             ("filter.render.pictureFrame", json!({"frame": 13.0, "lines": 3.0, "seed": 2.0}), json!({"frame": 13, "lines": 3, "seed": 2})),
             ("filter.render.flame", json!({"seed": 4.0}), json!({"seed": 4})),
         ] {
