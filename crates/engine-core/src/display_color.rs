@@ -507,8 +507,15 @@ impl ColorState {
     /// profile; for an untagged document also per Color Settings' working space, which is the
     /// profile it is shown in).
     pub fn canvas_display_for(&self, doc: &Document, display: Option<u32>) -> Result<Arc<CanvasDisplay>> {
-        let space = mode_space(doc.mode);
-        let embedded = crate::color_cmds::embedded_profile(doc);
+        // A Duotone document displays through its sRGB ink layer (`mode_cmds::display_document`)
+        // while staying in `ColorMode::Duotone` so tiled compositing keeps gray-mode transfers,
+        // patterns and Blend If. Colour management must therefore treat its canvas composite as
+        // sRGB rather than the stored gray profile (which would desaturate non-sRGB monitor
+        // transforms) or untagged RGB (which would follow Color Settings' RGB working space)
+        // (#29004).
+        let duotone_inks = doc.mode == ColorMode::Duotone && doc.duotone.is_some();
+        let space = if duotone_inks { ColorSpace::Rgb } else { mode_space(doc.mode) };
+        let embedded = if duotone_inks { None } else { crate::color_cmds::embedded_profile(doc) };
         // An untagged RGB or Grayscale document is displayed in Color Settings' working space
         // (#14224), so the setting joins its key: the profile hash 0 that an untagged document
         // used before did not move when the working space did, and an open document kept the
@@ -518,19 +525,19 @@ impl ColorState {
         // and stays keyed 0.
         // A profile file on a silent server is replaced by the default until it answers, so the revision of what
         // answers joins too, read here, before the profile is resolved.
-        let working = if embedded.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+        let working = if !duotone_inks && embedded.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
             Some(hash_of((self.working_space_spec(doc.mode), crate::silent_path::revision(), self.settings.intent().id())))
         } else {
             None
         };
-        let doc_hash = embedded.map_or(0, |p| p.content_hash());
+        let doc_hash = if duotone_inks { Builtin::Srgb.profile().content_hash() } else { embedded.map_or(0, |p| p.content_hash()) };
         let monitor = self.monitor_for(display);
         let desaturate = self.settings.monitor_desaturation();
         let key: CanvasKey = (space, doc_hash, monitor.content_hash(), working, desaturate.to_bits());
         if let Some(d) = self.display.canvas.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(d.clone());
         }
-        let composite = self.composite_profile(doc);
+        let composite = if duotone_inks { Arc::new(Builtin::Srgb.profile().clone()) } else { self.composite_profile(doc) };
         let encode_srgb = is_linear_rgb(&composite);
         let source = if encode_srgb { Arc::new(srgb_curve_twin(&composite)) } else { composite };
         let transform = if source.content_hash() == monitor.content_hash() {
@@ -575,7 +582,10 @@ impl ColorState {
             // Legacy Macintosh RGB reads 8-bit numbers with other primaries (#32405).
             let eight_bit = s.kind == crate::proof_sim::ProofKind::LegacyMacintoshRgb && doc.depth == photocraft_color::SampleType::U8;
             let kind = (s.kind, eight_bit);
-            (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, kind, pv.gamut_threshold.to_bits())
+            // Gamut Warning flags nothing where a CMYK document proofs its own inks (#30836), so its table also follows
+            // the mode and that profile, which the composite's sRGB does not show. The hash is memoized.
+            let own = (pv.gamut_warning && doc.mode == ColorMode::Cmyk).then(|| crate::color_cmds::embedded_profile(doc).map(|p| p.content_hash()));
+            (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, kind, pv.gamut_threshold.to_bits(), own)
         });
         let hdr =
             crate::proof_sim::hdr_active(self, doc).then(|| self.hdr.get(&doc.id).map(|h| (h.highlight_compression, h.exposure.to_bits(), h.gamma.to_bits())));

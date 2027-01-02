@@ -111,15 +111,16 @@ pub fn parse_hex(s: &str) -> Option<[f32; 4]> {
     }
 }
 
-/// Layer › Create / Release Clipping Mask. With a `layer` param, just that layer. Otherwise, as in
-/// Photoshop, the selection (#1248): Create clips the layers [`clipping_mask_targets`] names;
-/// Release releases every selected layer. Releasing a clipped layer also
+/// Layer › Create / Release Clipping Mask. A named `layer` targets just that layer. When `layer`
+/// is missing (or null for Create), use the selection (#1248): Create clips the layers
+/// [`clipping_mask_targets`] names. Release releases every selected layer when
+/// `layer` is missing and the active layer when `layer` is null. Releasing a clipped layer also
 /// releases the clipped layers above it in its group, as Adobe documents ("removes the selected
 /// layer and any layers above it from the clipping mask"), so none is left clipped to a layer
 /// that is no longer clipped. One history step either way.
 pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Value> {
     let label = if clip { "Create Clipping Mask" } else { "Release Clipping Mask" };
-    let ids: Vec<LayerId> = if p.get("layer").is_some() {
+    let ids: Vec<LayerId> = if p.get("layer").is_some_and(|layer| !layer.is_null() || !clip) {
         vec![layer_param(s, p)?]
     } else {
         let selected = s.active().ok_or(EngineError::NoDocument)?.selected_layers();

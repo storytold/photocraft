@@ -2,8 +2,8 @@
 //! size, resolution, colour mode, bit depth and profile, holding one embedded smart object layer.
 //!
 //! The layer is built as File › Place Embedded builds one (an embedded smart object at the file's own
-//! size and position `0, 0`) and put into the document before it is admitted, so the opening
-//! snapshot already shows it.
+//! size and position `0, 0`; an SVG whose page has a physical size is scaled to fill the document) and put
+//! into the document before it is admitted, so the opening snapshot already shows it.
 
 use super::open::import_result_for_open;
 use super::paths::{absolute_path, file_name, name_after_highest, read_file, stem};
@@ -81,9 +81,10 @@ pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, ba
 }
 
 /// File › Open's import options, upright even with Ignore Rotation Metadata on (#25913): the smart object re-decodes
-/// its embedded source upright, so its first contents must be upright too.
+/// its embedded source upright, so its first contents must be upright too. A PDF is measured by its page at the import
+/// resolution, as its contents are when the smart object re-decodes them.
 fn import_options(prefs: &crate::prefs::Preferences) -> photocraft_io::ImportOptions {
-    photocraft_io::ImportOptions { ignore_rotation: false, ..crate::jobs::import_options(prefs) }
+    photocraft_io::ImportOptions { ignore_rotation: false, pdf_own_flat: false, ..crate::jobs::import_options(prefs) }
 }
 
 /// What the job's worker hands to its apply step.
@@ -101,6 +102,8 @@ struct Decoded {
     r: photocraft_io::ImportResult,
     pixels: photocraft_raster::Surface,
     bytes: Arc<Vec<u8>>,
+    /// The smart object's placement in its source's pixels: the identity, or the scale that fits an SVG to the document.
+    placement: Affine,
     damaged: bool,
 }
 
@@ -118,7 +121,29 @@ fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::I
     ctx.check()?;
     ctx.progress(0.9, "Flattening");
     let pixels = flattened_checked(&r.document, r.document.pixel_format(), CMD)?;
-    Ok(Outcome::Decoded(Box::new(Decoded { r, pixels, bytes, damaged: interactive && damaged })))
+    let placement = svg_fit_placement(name, &bytes, r.document.size)?;
+    // The fit may have parsed a physical-size page again, which can't be stopped part-way: stop before the apply.
+    ctx.check()?;
+    Ok(Outcome::Decoded(Box::new(Decoded { r, pixels, bytes, placement, damaged: interactive && damaged })))
+}
+
+/// The placement that makes an SVG or SVGZ smart object fill its document. File › Open sizes a page given in inches,
+/// centimetres, millimetres, points or picas at 72 pixels to the inch, but the smart object measures its source at one
+/// pixel to each unit, so the identity placement would draw the artwork larger than the document. Every other source
+/// keeps the identity; a page whose root tag gives no physical size is settled from that tag, without a second parse.
+/// The size of a physical page comes from the parser File › Open uses, so a page too large for the smart object's render
+/// budget at one pixel to each unit is fitted too; a failure to read it is an error, not the identity.
+fn svg_fit_placement(name: &str, bytes: &[u8], document: photocraft_geom::Size) -> Result<Affine> {
+    let identity = Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
+    if !photocraft_io::is_svg_input(name, bytes) {
+        return Ok(identity);
+    }
+    let source = photocraft_io::svg::physical_page_unit_size(bytes).map_err(|e| crate::error::io_open_error(name, e))?;
+    Ok(source.filter(|source| !source.is_empty()).map_or(identity, |source| {
+        let sx = f64::from(document.width) / f64::from(source.width);
+        let sy = f64::from(document.height) / f64::from(source.height);
+        Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] }
+    }))
 }
 
 /// The job's apply step: admit (or hold) the document, or queue the memory prompt. `origin` is the
@@ -158,7 +183,7 @@ fn finish(s: &mut Session, file: &str, origin: Option<&str>, outcome: Outcome, c
     }
 }
 
-fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels, bytes, damaged }: Decoded) -> Result<Value> {
+fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels, bytes, placement, damaged }: Decoded) -> Result<Value> {
     let warnings = r.warnings;
     let mut src = r.document;
     super::tag_exr_colorspace(s, file, &mut src);
@@ -172,11 +197,16 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
     doc.icc_profile = src.icc_profile.clone();
     doc.color_table = src.color_table.clone();
     doc.duotone = src.duotone.clone();
+    // A developed RAW keeps its camera, so the opening defaults chosen for that camera apply
+    // when the wrapper reaches the RAW Develop dialog, as they do for File › Open.
+    if warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+        doc.metadata.exif = src.metadata.exif.clone();
+    }
     doc.guides = src.guides.clone();
 
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes: bytes.clone() };
-    let so = SmartObject::new(source, Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }, Some(pixels));
+    let so = SmartObject::new(source, placement, Some(pixels));
     // Edit Contents resolves the contents' relative links against the file they came from (#12239).
     if let Some(origin) = origin {
         s.note_smart_origin(doc.id, so.contents_id, origin.to_string(), &bytes);

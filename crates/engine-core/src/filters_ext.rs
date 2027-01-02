@@ -36,18 +36,63 @@ fn s<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str {
 fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
-/// Clouds and Difference Clouds with no `seed`, or seed 0, draw a new pattern on every run, as
-/// Photoshop's do (#11338): this puts a fresh seed into the run's params. The menu item, Last
-/// Filter and a played action step all run with seed 0 (the journal keeps the step as it was
-/// called, so a recorded step stays random and saves as Photoshop's empty `Clds`), while a smart
-/// filter keeps the drawn seed in its params and re-renders the same clouds. An explicit seed is
-/// kept, so it stays reproducible. Other seeded filters keep seed 0 as a seed.
+/// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685), Mezzotint (#30872). Other
+/// seeded filters keep seed 0 as a seed.
+fn draws_new_pattern(id: &str) -> bool {
+    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
+}
+
+/// Draws the seed for a run on every ink of a Multichannel document, so that the inks share its pattern as the
+/// channels of an RGB document do (#30882).
+pub(crate) fn share_pattern(id: &str, p: &mut Value) {
+    if !draws_new_pattern(id) || seed(p) != 0 {
+        return;
+    }
+    if !p.is_object() {
+        *p = json!({});
+    }
+    let shared = drawn_seed(p).unwrap_or_else(fresh_seed);
+    if let Value::Object(m) = p {
+        m.insert(DRAWN_SEED.into(), json!(shared));
+    }
+}
+
+/// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
+/// preview showed (#27685). It is for one run: the journal and a recorded step leave it out.
+pub const DRAWN_SEED: &str = "_drawnSeed";
+
+/// The [`DRAWN_SEED`] in `p`; `None` for one that cannot be a drawn seed.
+fn drawn_seed(p: &Value) -> Option<u32> {
+    p.get(DRAWN_SEED).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0)
+}
+
+/// Puts the seed of this run into the params of a filter that draws a new pattern on every run: the
+/// one its dialog drew, else a fresh one. The menu item, Last Filter and a played action step all
+/// run with seed 0 (the journal keeps the step as it was called, so a recorded step stays random and
+/// is saved without a seed), while a smart filter keeps the drawn seed in its params and re-renders
+/// the same pattern. An explicit seed is kept, so it stays reproducible.
 pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
-    if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
-        && seed(p) == 0
+    if !draws_new_pattern(id) {
+        return;
+    }
+    let explicit = seed(p) != 0;
+    let drawn = drawn_seed(p);
+    if let Value::Object(m) = p {
+        m.remove(DRAWN_SEED);
+        if !explicit {
+            m.insert("seed".into(), json!(drawn.unwrap_or_else(fresh_seed)));
+        }
+    }
+}
+
+/// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the step without the seed
+/// its dialog drew, so a repeat draws a new pattern (#27685).
+pub(crate) fn journal_drawn_seed(_: &Session, id: &str, p: &mut Value) {
+    if draws_new_pattern(id)
         && let Value::Object(m) = p
     {
-        m.insert("seed".into(), json!(fresh_seed()));
+        m.remove(DRAWN_SEED);
     }
 }
 
@@ -474,8 +519,10 @@ fn spin_blur(p: &Value) -> FilterParams {
 /// Blur Gallery › Path Blur parameters: the listed paths with bounded speeds, or one straight path from the flat params.
 /// An empty list is no path, which blurs nothing (#31526).
 fn path_blur(p: &Value) -> FilterParams {
+    let strobe_strength = i(p, "strobeStrength", 0).clamp(0, 100) as u32;
+    let strobe_flashes = i(p, "strobeFlashes", 4).clamp(1, 100) as u32;
     if p.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty) {
-        return FilterParams::PathBlur { paths: Vec::new() };
+        return FilterParams::PathBlur { paths: Vec::new(), strobe_strength, strobe_flashes };
     }
     FilterParams::PathBlur {
         paths: list::<BlurPath>(p, "paths")
@@ -493,6 +540,8 @@ fn path_blur(p: &Value) -> FilterParams {
                     taper: f(p, "taper", 0.0).clamp(0.0, 100.0),
                 }]
             }),
+        strobe_strength,
+        strobe_flashes,
     }
 }
 
@@ -515,12 +564,39 @@ fn uses_colours(id: &str) -> bool {
         || crate::gallery_cmds::uses_colours(id)
 }
 
+/// Tiles fills the gaps on each ink as if that ink were selected alone (#32178), with the swatches that ink is shown
+/// with: the pair put aside while several inks are targeted (the visible all-inks swatches are a separate pair), or the
+/// live pair while one ink is (a lone ink of a converted Grayscale document counts every ink as targeted). The preview's
+/// temporary session doesn't have the user's swatches, and its own targeting of the composite switches to its defaults,
+/// so the pair is given as explicit parameters. Parameters the caller gave stay.
+pub fn supply_tiles_ink_colours(s: &Session, id: &str, params: &mut Value) {
+    if id != "filter.stylize.tiles" {
+        return;
+    }
+    let Some(st) = s.active() else { return };
+    let on_inks = crate::channel_cmds::is_multichannel_ink(&st.doc, params)
+        || params.get("target").is_none_or(Value::is_null) && crate::channel_cmds::filters_every_ink(s, id, params);
+    let tools = &s.tools;
+    let [fg, bg] = if tools.several_on {
+        tools.other_colors
+    } else if tools.alpha_swatches {
+        [tools.foreground, tools.background]
+    } else {
+        return;
+    };
+    if on_inks && let Value::Object(m) = params {
+        m.entry("foreground").or_insert_with(|| json!(fg));
+        m.entry("background").or_insert_with(|| json!(bg));
+    }
+}
+
 /// Fills in session state a filter reads (the current colours) as explicit params, so the
 /// recorded params (journal, smart filters) reproduce the result.
 pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     let _ = resolve_shape_path(s, id, &mut out);
-    supply_cell_size(s, id, &mut out);
+    supply_last_values(s, id, &mut out);
+    supply_tiles_ink_colours(s, id, &mut out);
     if uses_colours(id)
         && let Value::Object(m) = &mut out
     {
@@ -575,19 +651,78 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
     Ok(())
 }
 
-/// Crystallize without a `cellSize` runs with the size of its last run, as in the reference application (#27720), or
-/// with the schema's 10 when there was none. A played step without one keeps running at 10. Also a `run_params` hook,
-/// so the journal and a recorded step hold the size that ran.
-pub(crate) fn supply_cell_size(s: &Session, id: &str, p: &mut Value) {
-    if id != "filter.pixelate.crystallize" || p.get("cellSize").is_some() {
+/// A value a filter takes from its own last run when a call leaves it out, or the schema's default before any run.
+#[derive(Clone, Copy)]
+enum Remembered {
+    Int(i64),
+    Text(&'static str),
+    Flag(bool),
+}
+
+impl Remembered {
+    fn value(self) -> Value {
+        match self {
+            Remembered::Int(n) => json!(n),
+            Remembered::Text(t) => json!(t),
+            Remembered::Flag(b) => json!(b),
+        }
+    }
+}
+
+/// The values a filter run without them takes from that filter's last run, as in the reference application. A seed or
+/// a colour is never among them.
+const REMEMBERED: &[(&str, &[(&str, Remembered)])] = &[
+    // #27720
+    ("filter.pixelate.crystallize", &[("cellSize", Remembered::Int(10))]),
+    // #32465
+    ("filter.stylize.wind", &[("method", Remembered::Text("wind")), ("direction", Remembered::Text("fromRight"))]),
+    // #29822
+    (
+        "filter.stylize.extrude",
+        &[
+            ("type", Remembered::Text("blocks")),
+            ("size", Remembered::Int(30)),
+            ("depth", Remembered::Int(30)),
+            ("depthMode", Remembered::Text("random")),
+            ("solidFrontFaces", Remembered::Flag(false)),
+            ("maskIncompleteBlocks", Remembered::Flag(false)),
+        ],
+    ),
+    // #31661
+    ("filter.pixelate.pointillize", &[("cellSize", Remembered::Int(5))]),
+    // #32176: not the colours, which come from the current ones.
+    ("filter.stylize.tiles", &[("count", Remembered::Int(10)), ("maxOffset", Remembered::Int(10)), ("fill", Remembered::Text("background"))]),
+    // #30880
+    ("filter.pixelate.mezzotint", &[("type", Remembered::Text("fineDots"))]),
+];
+
+/// Fills in the values of [`REMEMBERED`] a call of filter `id` leaves out: each from the filter's last run, or the
+/// schema's default when there was none. A played step without them keeps running with the defaults. Also a
+/// `run_params` hook, so the journal and a recorded step hold the values that ran.
+pub(crate) fn supply_last_values(s: &Session, id: &str, p: &mut Value) {
+    // This path prepares both a new run and its recorded values. Rounding in params_for would
+    // also change how a saved ZigZag smart filter renders before it is edited (#32476).
+    if id == "filter.distort.zigZag" {
+        for key in ["amount", "ridges"] {
+            if let Some(value) = p.get_mut(key)
+                && let Some(n) = value.as_f64().filter(|n| n.fract() != 0.0)
+            {
+                *value = json!(n.round());
+            }
+        }
         return;
     }
-    let last = if s.recording.playing > 0 { None } else { crate::filters::last_param(s, id, "cellSize") };
+    let Some((_, keys)) = REMEMBERED.iter().find(|(filter, _)| *filter == id) else { return };
     if p.is_null() {
         *p = json!({});
     }
-    if let Value::Object(m) = p {
-        m.insert("cellSize".into(), last.unwrap_or_else(|| json!(10)));
+    let Value::Object(m) = p else { return };
+    for (key, default) in keys.iter() {
+        if m.contains_key(*key) {
+            continue;
+        }
+        let last = if s.recording.playing > 0 { None } else { crate::filters::last_param(s, id, key) };
+        m.insert((*key).into(), last.unwrap_or_else(|| default.value()));
     }
 }
 
@@ -1149,7 +1284,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blurGallery.pathBlur",
             "Path Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
+            r##"{"speed":0..500=50,"taper":0..100=0,"strobeStrength":0..100=0,"strobeFlashes":1..100=4,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
         ),
         // Other
         cmd!("filter.other.custom", "Custom…", ["Filter", "Other"], r##"{"kernel":int[25],"scale":1..9999=1,"offset":-9999..9999=0}"##),
@@ -1167,3 +1302,48 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod path_strobe_cmd_tests {
+    use photocraft_doc::LayerContent;
+    use serde_json::json;
+
+    const ID: &str = "filter.blurGallery.pathBlur";
+
+    #[test]
+    fn path_blur_strobe_params_defaults_rounding_and_bounds() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 16, "background": "black"})).unwrap();
+
+        let default_reply = s.execute(ID, json!({})).unwrap();
+        assert_eq!(default_reply["filter"]["strobeStrength"], json!(0));
+        assert_eq!(default_reply["filter"]["strobeFlashes"], json!(4));
+
+        let rounded = s.execute(ID, json!({"strobeStrength": 33.6, "strobeFlashes": 7.4})).unwrap();
+        assert_eq!(rounded["filter"]["strobeStrength"], json!(34));
+        assert_eq!(rounded["filter"]["strobeFlashes"], json!(7));
+
+        for bad in [json!({"strobeStrength": -1}), json!({"strobeStrength": 101}), json!({"strobeFlashes": 0}), json!({"strobeFlashes": 101})] {
+            assert!(s.execute(ID, bad.clone()).is_err(), "expected {bad} to be rejected");
+        }
+    }
+
+    #[test]
+    fn path_blur_smart_filter_keeps_strobe_values_across_save_and_edit() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 16, "background": "black"})).unwrap();
+        s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+        s.execute(ID, json!({"speed": 48, "strobeStrength": 50, "strobeFlashes": 6})).unwrap();
+
+        let file = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+        let doc = photocraft_format::load_from_bytes(&file).unwrap();
+        let LayerContent::Smart(smart) = &doc.layers[0].content else { panic!("expected smart object") };
+        assert_eq!(smart.smart_filters[0].params["strobeStrength"], json!(50));
+        assert_eq!(smart.smart_filters[0].params["strobeFlashes"], json!(6));
+
+        s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"speed": 48, "strobeStrength": 100, "strobeFlashes": 2}})).unwrap();
+        let LayerContent::Smart(edited) = &s.active().unwrap().doc.layers[0].content else { panic!("expected smart object") };
+        assert_eq!(edited.smart_filters[0].params["strobeStrength"], json!(100));
+        assert_eq!(edited.smart_filters[0].params["strobeFlashes"], json!(2));
+    }
+}

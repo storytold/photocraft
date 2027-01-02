@@ -62,7 +62,7 @@ fn ripple_on_one_targeted_or_named_channel_changes_only_that_channel() {
                 s.execute(ID, params()).unwrap();
             }
             let changed: Vec<usize> = channels(&s).iter().zip(&before).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
-            assert_eq!(changed, [channel], "named: {named}");
+            assert_eq!(changed, [channel], "channel {channel} named: {named}");
         }
     }
 }

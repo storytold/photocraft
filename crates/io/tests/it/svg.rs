@@ -174,7 +174,7 @@ fn transforms_curves_and_fill_rules_are_in_the_knots() {
 }
 
 #[test]
-fn gradients_are_approximated_with_a_warning() {
+fn a_linear_gradient_across_a_shape_is_its_editable_fill() {
     let r = open(&format!(
         "<svg {NS} width=\"100\" height=\"20\">\
            <defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\
@@ -188,7 +188,7 @@ fn gradients_are_approximated_with_a_warning() {
     assert_eq!(stops.len(), 2);
     assert!((stops[1].1.alpha - 0.5).abs() < 1e-6);
     assert!(angle.abs() < 1e-3, "left to right is 0°, got {angle}");
-    assert!(r.warnings.iter().any(|w| w.contains("gradient")), "{:?}", r.warnings);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     // Red on the left, bluish on the right.
     let (l, rr) = (px(&r.document, 2, 10), px(&r.document, 97, 10));
     assert!(l[0] > 0.8 && l[2] < 0.2, "{l:?}");
@@ -905,6 +905,75 @@ fn image_hrefs_to_local_files_are_never_read() {
         open(&format!("<svg {NS} width=\"20\" height=\"20\"><image width=\"20\" height=\"20\" href=\"{}\"/></svg>", png_data_url())).document.layers[0].content,
         LayerContent::Raster(_)
     ));
+}
+
+/// #8910 review: a drawing past the element limit opens as one pixel layer, which renders at most
+/// 24 MP; asked for at a larger size it opens at the largest that renders, with a warning, not as
+/// an empty document.
+#[test]
+fn a_one_layer_drawing_asked_for_too_large_opens_at_the_largest_that_renders() {
+    let many = format!(
+        "<svg {NS} width=\"100\" height=\"100\"><rect width=\"100\" height=\"100\" fill=\"red\"/>{}</svg>",
+        "<rect width=\"1\" height=\"1\"/>".repeat(2_000)
+    );
+    let r = svg::import_svg_scaled("many", many.as_bytes(), 64, 60.0).unwrap();
+    let size = r.document.size;
+    assert!(u64::from(size.width) * u64::from(size.height) <= 24_000_000, "{size:?}");
+    assert!(size.width > 4_000 && size.width == size.height, "as large as renders, square: {size:?}");
+    assert_eq!(r.document.layers.len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("renders at most 24 MP")), "{:?}", r.warnings);
+}
+
+/// #8910 review: the filter-cost check judges the scale a one-layer drawing is rendered at, after
+/// it was fitted to the largest size that renders, not the larger one asked for.
+#[test]
+fn the_filter_cost_is_checked_at_the_fitted_scale_of_a_one_layer_drawing() {
+    // The filter region is 900 units², mostly off the canvas: about 2.4 billion reads at 60×, 1.6
+    // billion at the 49× the drawing is fitted to.
+    let svg = format!(
+        "<svg {NS} width=\"100\" height=\"100\"><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-870\" y=\"0\" width=\"900\" height=\"1\">\
+         <feTurbulence numOctaves=\"63\"/></filter><rect width=\"100\" height=\"100\" fill=\"red\" filter=\"url(#f)\"/>{}</svg>",
+        "<rect width=\"1\" height=\"1\"/>".repeat(2_000)
+    );
+    let r = svg::import_svg_scaled("many", svg.as_bytes(), 64, 60.0).unwrap();
+    assert_eq!(r.document.layers.len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("renders at most 24 MP")), "{:?}", r.warnings);
+    // At the scale asked for and rendered as it is (shapes), it is too costly.
+    let few = format!(
+        "<svg {NS} width=\"100\" height=\"100\"><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-870\" y=\"0\" width=\"900\" height=\"1\"><feTurbulence numOctaves=\"63\"/></filter><rect width=\"100\" height=\"100\" fill=\"red\" filter=\"url(#f)\"/></svg>"
+    );
+    assert!(svg::import_svg_scaled("few", few.as_bytes(), 64, 60.0).is_err());
+}
+
+/// #8910 review: a drawing under 1 px is reported at the 1 px its canvas has, so the dialog's
+/// defaults open it at the size shown.
+#[test]
+fn a_drawing_under_one_pixel_is_measured_at_one_pixel() {
+    let tiny = format!("<svg {NS} width=\"0.5\" height=\"0.25\"><rect width=\"0.5\" height=\"0.25\"/></svg>");
+    assert_eq!(svg::drawing_size(tiny.as_bytes()).unwrap(), (1.0, 1.0));
+    let big = format!("<svg {NS} width=\"20\" height=\"10\"/>");
+    assert_eq!(svg::drawing_size(big.as_bytes()).unwrap(), (20.0, 10.0));
+}
+
+/// #8910 review: a non-square drawing past the element limit, asked for too large, is fitted with
+/// both sides scaled alike, and the one pixel layer holds the drawing (left half red, right blue).
+#[test]
+fn a_non_square_one_layer_drawing_is_fitted_with_its_proportions_and_content() {
+    let many = format!(
+        "<svg {NS} width=\"200\" height=\"50\"><rect width=\"100\" height=\"50\" fill=\"red\"/><rect x=\"100\" width=\"100\" height=\"50\" fill=\"blue\"/>{}</svg>",
+        "<rect x=\"199\" y=\"49\" width=\"1\" height=\"1\" fill=\"#00ff00\"/>".repeat(2_000)
+    );
+    let r = svg::import_svg_scaled("wide", many.as_bytes(), 64, 50.0).unwrap();
+    let size = r.document.size;
+    assert!(u64::from(size.width) * u64::from(size.height) <= 24_000_000, "{size:?}");
+    assert!(size.width < 10_000 && size.width > 9_000, "fitted down from 10000, not far: {size:?}");
+    assert!(size.width.abs_diff(4 * size.height) <= 4, "still 4:1: {size:?}");
+    assert_eq!(r.document.layers.len(), 1, "{:?}", r.warnings);
+    assert!(matches!(r.document.layers[0].content, LayerContent::Raster(_)));
+    assert!(r.warnings.iter().any(|w| w.contains("renders at most 24 MP")), "{:?}", r.warnings);
+    let (w, h) = (size.width as i32, size.height as i32);
+    assert!(close(px(&r.document, w / 4, h / 2), [1.0, 0.0, 0.0, 1.0]), "{:?}", px(&r.document, w / 4, h / 2));
+    assert!(close(px(&r.document, 3 * w / 4, h / 2), [0.0, 0.0, 1.0, 1.0]), "{:?}", px(&r.document, 3 * w / 4, h / 2));
 }
 
 #[test]

@@ -43,23 +43,16 @@ const GRADIENT_FILL: &str = "layer.newFillLayer.gradient";
 /// The fill layers the footer's new-adjustment menu lists under its adjustments.
 const FOOTER_FILLS: [&str; 3] = [SOLID_COLOR, GRADIENT_FILL, "layer.newFillLayer.pattern"];
 
-/// The adjustment layers the footer's new-adjustment menu lists, each as its command id, label and icon: the
-/// Adjustments panel's kinds, Clarity and Dehaze and Grain. A RAW Develop layer is made by command only until the RAW
-/// Develop window edits it (#1755).
-fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str, IconId)> {
-    const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
-    photocraft_engine::command_specs().iter().filter_map(|c| {
-        let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-        let icon = adjustment_key_icon(key)?;
-        Some((c.id, c.label, icon))
-    })
+/// Keep the footer's adjustment groups and labels in step with Layer > New Adjustment Layer (#25585).
+fn footer_adjustments() -> impl Iterator<Item = (&'static str, &'static str)> {
+    crate::menu_catalog::CATALOG.iter().filter(|row| row.0 == ["Layer", "New Adjustment Layer"]).map(|&(_, label, _, id)| (id, label))
 }
 
 /// The footer's new-adjustment menu commands the active document refuses, which the menu greys, each with why
 /// (#26481).
 fn footer_refused(app: &PhotocraftApp) -> Vec<(&'static str, String)> {
     footer_adjustments()
-        .map(|(id, ..)| id)
+        .filter_map(|(id, _)| (id != "---").then_some(id))
         .chain(FOOTER_FILLS)
         .filter(|id| !crate::menus::is_enabled(app, id))
         .map(|id| (id, crate::shortcut_dispatch::disabled_reason(app, id)))
@@ -153,6 +146,9 @@ struct LayersFacts<'a> {
     /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
     /// panel's Opacity, Fill and blending badge follow it (#14861).
     live: Option<usize>,
+    /// The new Pattern Fill layer's listing while its creation dialog is open, by address (it is replaced, never
+    /// changed in place): the panel lists that document's rows (#25825).
+    listed: Option<usize>,
 }
 
 /// The id the Layers panel's model is derived under.
@@ -199,6 +195,7 @@ pub(crate) fn model(
         no_thumbnails: no_thumbnails(app),
         pixel_stretch: app.ui.view.display_aspect().to_bits(),
         live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
+        listed: listed_fill(app, st).map(|(doc, _)| Arc::as_ptr(doc) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
 }
@@ -207,6 +204,12 @@ pub(crate) fn model(
 /// replaced in the pass that finds the document gone.
 pub(crate) fn no_model(app: &PhotocraftApp) {
     let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id(), &(), || Model::None);
+}
+
+/// While the Pattern Fill dialog for a new layer is open on `st`: the document with that layer and the layer, which the
+/// panel lists selected and active, as in the reference application (#25825). Cancel drops it; OK runs the command.
+fn listed_fill<'a>(app: &'a PhotocraftApp, st: &DocState) -> Option<(&'a Arc<Document>, LayerId)> {
+    crate::pattern_fill_ui::listed(app).filter(|l| l.doc.id == st.doc.id).map(|l| (&l.doc, l.layer))
 }
 
 /// Text being edited through the mask preview is omitted from the Layers panel.
@@ -293,11 +296,46 @@ pub(crate) struct PhotoLayers {
 }
 
 impl PhotoLayers {
+    /// The panel's model as it is drawn: with the new Pattern Fill layer while its creation dialog lists it (#25825).
     pub(crate) fn new(app: &PhotocraftApp, st: &DocState, filter: &LayerFilter, foreign_drag: bool, picked: Option<crate::smart_ui::FilterDrag>) -> Self {
-        let empty = match (filter.by, filter.attribute) {
-            (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty) => crate::layer_filter_ui::attribute::empty_layers(app),
+        Self::build(app, st, filter, foreign_drag, picked, listed_fill(app, st))
+    }
+
+    /// The model of the document as the session holds it, without a dialog's listed layer: what decides a change to
+    /// the session's selection or to a stored Smart Filter pick, which outlive the dialog.
+    pub(crate) fn committed(app: &PhotocraftApp, st: &DocState, filter: &LayerFilter, picked: Option<crate::smart_ui::FilterDrag>) -> Self {
+        Self::build(app, st, filter, false, picked, None)
+    }
+
+    fn build(
+        app: &PhotocraftApp,
+        st: &DocState,
+        filter: &LayerFilter,
+        foreign_drag: bool,
+        picked: Option<crate::smart_ui::FilterDrag>,
+        listed: Option<(&Arc<Document>, LayerId)>,
+    ) -> Self {
+        let empty = match (filter.by, filter.attribute, listed) {
+            // A fill that takes over an empty pixel layer keeps its id: the listed document says what is empty.
+            // Only that layer differs from the session's document, so its cached classification is reused (no pixel
+            // rescan per dialog value) with the layer taken out: a Pattern Fill layer is never empty.
+            (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty, Some((doc, layer))) => {
+                Some(match crate::layer_filter_ui::attribute::empty_layers(app) {
+                    Some(set) if set.contains(&layer) => Arc::new(set.iter().copied().filter(|id| *id != layer).collect()),
+                    Some(set) => set,
+                    None => Arc::new(crate::layer_filter_ui::attribute::empty_layers_of(doc)),
+                })
+            }
+            (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty, None) => crate::layer_filter_ui::attribute::empty_layers(app),
             _ => None,
         };
+        // The listed layer joins the Selected set as a layer an edit makes does (`isolate_new_layers`, #27799).
+        let mut isolated_layers = st.isolated_layers.clone();
+        if let Some((doc, _)) = listed
+            && !isolated_layers.is_empty()
+        {
+            isolated_layers.extend(doc.walk().into_iter().map(|(_, _, l)| l.id).filter(|id| st.doc.layer(*id).is_none()));
+        }
         // Read both whatever the filter is: the model outlives a switch from Kind to Smart Object, and
         // would otherwise hide the PSD-embedded and missing rows (and clear their selection) until a rebuild.
         let missing = app.session.missing_links();
@@ -306,12 +344,17 @@ impl PhotoLayers {
         let psd_library = photocraft_io::linked::library_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
-        let target = edit_target(app, st);
+        // The new Pattern Fill layer is listed alone selected, its picture the edit target (#25825). A Smart Filter
+        // row picked on the layer active before is no longer selected: its smart object is not the active row.
+        let (doc, active_layer, selected, target, picked) = match listed {
+            Some((doc, layer)) => (Arc::clone(doc), Some(layer), vec![layer], LayerPart::Pixels, None),
+            None => (Arc::clone(&st.doc), st.active_layer, st.selected_layers().to_vec(), edit_target(app, st), picked),
+        };
         Self {
-            doc: Arc::clone(&st.doc),
-            active_layer: st.active_layer,
-            selected: st.selected_layers().to_vec(),
-            isolated_layers: st.isolated_layers.clone(),
+            doc,
+            active_layer,
+            selected,
+            isolated_layers,
             fx_collapsed: st.fx_collapsed.clone(),
             filter: crate::layer_filter_ui::listing(ui).clone(),
             target,
@@ -348,7 +391,8 @@ impl PhotoLayers {
         self.live.as_deref().and_then(|d| d.layer(l.id)).unwrap_or(l)
     }
 
-    fn doc(&self) -> &Document {
+    /// The document the rows list: the active one, or its preview with a new Pattern Fill layer (#25825).
+    pub(crate) fn doc(&self) -> &Document {
         &self.doc
     }
 
@@ -779,7 +823,15 @@ impl LayerTree for PhotoLayers {
         static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
         let (adjustments, styles) = MENUS.get_or_build((), || {
             let mut adjustments: Vec<Entry<String>> = footer_adjustments()
-                .map(|(id, label, icon)| Entry::new(id.to_string(), tl!(label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
+                .filter_map(|(id, label)| {
+                    if id == "---" {
+                        return Some(Entry::separator());
+                    }
+                    let icon = adjustment_key_icon(id.strip_prefix("layer.newAdjustmentLayer.")?)?;
+                    // Invert alone has no ellipsis on the footer menu (#25891).
+                    let caption = if id == "layer.newAdjustmentLayer.invert" { tl!("Invert") } else { tl!(label) };
+                    Some(Entry::new(id.to_string(), caption.to_string()).icon(IconSpec::svg(icon)))
+                })
                 .collect();
             // The rule between the adjustments and the fills is drawn at the theme's non-text contrast minimum, so
             // the two groups stay apart on the menu surface (#18699).
@@ -805,12 +857,14 @@ impl LayerTree for PhotoLayers {
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
         // fx-badge menu on the layer's own row.
         let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
+        let style_enabled = active.is_some_and(|layer| !self.doc().is_background(layer.id));
         footer.style_menu = styles
             .into_iter()
             .map(|entry| match entry.value().filter(|k| crate::layer_style::KINDS.iter().any(|(c, _)| c == *k)).map(|k| has(k)) {
                 Some(on) => entry.checked(on),
                 None => entry,
             })
+            .map(|entry| entry.enabled(style_enabled))
             .collect();
         footer
     }
@@ -844,6 +898,11 @@ impl LayerTree for PhotoLayers {
             && from != to
             && !self.doc().is_background(*to)
             && self.layer(to).is_some_and(|l| l.mask.is_none() || crate::dialogs::replace_layer_mask_prompt::asks_before_replacing(l))
+    }
+
+    /// Smart Filters also land on a layer Convert to Smart Object takes, which the drop converts (#12991).
+    fn takes_smart_filters(&self, to: &LayerId) -> bool {
+        photocraft_engine::smart_cmds::takes_smart_filters(self.doc(), *to)
     }
 
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
@@ -1271,7 +1330,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             // The ten effects are check items, ticked when the layer has that effect.
             let has = |kind: &str| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind);
-            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled), false, None)
+            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled, tree.doc().effects_hidden), false, None)
                 .into_iter()
                 .map(|entry| {
                     let kind =
@@ -1696,7 +1755,7 @@ fn reduced(frame: Rect, side: u32, stretch: f32, mut read: impl FnMut(i32, i32) 
 }
 
 /// [`reduced`] as a picture.
-fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
+pub(super) fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
     let (w, h, px) = reduced(frame, side, stretch, read);
     let pixels = px.into_iter().map(|c| {
         let [r, g, b, a] = rgba8(c);

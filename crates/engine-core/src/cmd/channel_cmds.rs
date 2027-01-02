@@ -24,6 +24,8 @@ use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
 #[cfg(test)]
+mod duplicate_active_tests;
+#[cfg(test)]
 #[path = "legacy_channel_modes_tests.rs"]
 mod legacy_channel_modes_tests;
 #[cfg(test)]
@@ -43,6 +45,8 @@ mod bitmap_name_tests;
 mod calculations_new_document_tests;
 #[cfg(test)]
 mod duplicate_new_unsaved_tests;
+#[cfg(test)]
+mod new_spot_selection_tests;
 
 #[cfg(test)]
 mod reorder_history_tests;
@@ -53,6 +57,9 @@ mod toggle_colors_tests;
 #[cfg(test)]
 mod spot_options_history_tests;
 
+#[cfg(test)]
+mod spot_mode_gates_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
@@ -62,6 +69,11 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 fn can_new_channel(s: &Session) -> std::result::Result<(), String> {
     let active = s.active().ok_or("no document open")?;
     if active.doc.mode == ColorMode::Bitmap { Err("not available in Bitmap mode".into()) } else { limit::active_has_room(s) }
+}
+/// New Spot Channel, unlike New Channel, is not available in 32-bit documents either (#32128).
+fn can_new_spot(s: &Session) -> std::result::Result<(), String> {
+    can_new_channel(s)?;
+    if s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::F32) { Err("not available in 32-bit documents".into()) } else { Ok(()) }
 }
 /// The key was not measured in Multichannel, whose inks are its image: there is no composite under them to show.
 fn can_toggle_colors(s: &Session) -> std::result::Result<(), String> {
@@ -84,8 +96,13 @@ fn can_delete_channel(s: &Session) -> std::result::Result<(), String> {
     has_channels(s)?;
     refuse_last_channel(s)
 }
-fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
+/// Merge Spot Channel has a spot channel to merge and colours to print its ink in: Grayscale has none (#32128).
+fn has_spot_to_merge(s: &Session) -> std::result::Result<(), String> {
     has_spot(s)?;
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Grayscale) { Err("not available in Grayscale mode".into()) } else { Ok(()) }
+}
+fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
+    has_spot_to_merge(s)?;
     refuse_last_channel(s)
 }
 /// What a call of Delete Channel or Merge Spot Channel needs before the command's own checks. The last-channel rule
@@ -93,9 +110,15 @@ fn can_merge_spot(s: &Session) -> std::result::Result<(), String> {
 pub(crate) fn removal_call_enabled(s: &Session, id: &str) -> Option<std::result::Result<(), String>> {
     match id {
         "channel.delete" => Some(has_channels(s)),
-        "channel.mergeSpot" => Some(has_spot(s)),
+        "channel.mergeSpot" => Some(has_spot_to_merge(s)),
         _ => None,
     }
+}
+/// A Merge Channels call that names its `documents` is judged by them, in the command (#32099): the
+/// active document need not be one of them, as before. Without them (absent, or not a list, as the command reads them) the
+/// precondition is [`can_merge`].
+pub(crate) fn merge_call_enabled(s: &Session, id: &str, params: &Value) -> Option<std::result::Result<(), String>> {
+    (id == "channel.merge" && params.get("documents").is_some_and(Value::is_array)).then(|| has_doc(s))
 }
 /// The last-channel refusal of a call of Delete Channel or Merge Spot Channel with params, judged in `Session::admit`
 /// so that it comes before a floating selection drops (a refusal inside the command would come after the drop). The
@@ -127,18 +150,28 @@ fn has_spot(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_split(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    // A single non-Background layer also yields a Transparency document (spot::split).
+    let transparency = matches!(d.doc.layers.as_slice(), [layer] if !d.doc.is_background(layer.id));
     if !is_flat(&d.doc) {
         Err(spot::NOT_FLAT.into())
-    } else if color_count(&d.doc) + d.doc.channels.len() < 2 {
+    } else if color_count(&d.doc) + d.doc.channels.len() + usize::from(transparency) < 2 {
         Err("only one channel to split".into())
     } else {
         Ok(())
     }
 }
 /// Merge Channels needs a document per colour channel: three at least (RGB and Lab; CMYK four).
+/// The active document has to be a source itself (#32099).
 fn can_merge(s: &Session) -> std::result::Result<(), String> {
-    has_doc(s)?;
-    if mergeable(s).len() >= 3 { Ok(()) } else { Err("Merge Channels needs at least three open grayscale documents of the same size".into()) }
+    let active = s.active().ok_or("no document open")?;
+    if let Some(why) = merge_misfit(&active.doc, &active.doc) {
+        return Err(format!("the active document {why}"));
+    }
+    if mergeable(s).len() >= 3 {
+        Ok(())
+    } else {
+        Err("Merge Channels needs at least three open flat grayscale documents of the same size and bit depth".into())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -217,6 +250,8 @@ mod channel_limit_tests;
 #[cfg(test)]
 mod duotone_name_tests;
 #[cfg(test)]
+mod gray_slot_tests;
+#[cfg(test)]
 mod mode_change_view_tests;
 #[cfg(test)]
 mod split_names_tests;
@@ -234,43 +269,56 @@ pub use planes::{
     GraySurface, IsolatedCurveChannel, channel_format, color_count, curve_channel_for_colors, filter_mask_curve_channel, isolated_curve_channel,
     isolated_curve_channel_for, isolated_curve_channel_with_params, layer_mask_curve_channel, next_alpha_name,
 };
+pub(crate) use refs::reserved_channel_name;
 pub(crate) use refs::source_spec;
 pub use refs::{Blending, ChanRef, calculations_proxy_faithful, has_native_source_pixels, parse_ref};
 pub use selection::BITMAP_QUICK_MASK_REFUSAL;
+pub(crate) use selection::MAX_CHANNEL_NAME;
 pub(crate) use selection::admit_quick_mask;
 pub(crate) use selection::loads_nothing;
 use selection::{load_channel, load_selection, quick_mask, save_selection};
-use spot::{is_flat, merge, merge_spot, mergeable, split};
+use spot::{is_flat, merge, merge_spot, split};
+pub use spot::{merge_misfit, mergeable};
 pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
-pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
+pub(crate) use targeting::keep_slot_numbering;
+pub(crate) use targeting::note_slot_numbering;
+pub use targeting::numbers_single_row_from_3;
 pub use targeting::remove_fills_pixels;
 pub use targeting::restrict_to_color;
+pub(crate) use targeting::supply_slot_numbering;
 pub use targeting::target_composite;
 pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
 pub use targeting::uses_multichannel_shortcuts;
+pub use targeting::whole_layers_pass_mask;
 pub use targeting::{
     FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
 };
-pub use targeting::{InkTone, invert_region, is_multichannel_ink, is_spot_target, multichannel_grey, tone_rgba8, turned_over_within};
+pub use targeting::{
+    InkTone, ink_grey, invert_region, is_multichannel_ink, is_spot_target, mask_rgb_gray, mask_rgb_gray_deep, multichannel_grey, paints_ink_grey, tone_rgba8,
+    turned_over_within,
+};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub use targeting::{can_extend_target, joint_alpha_of_stroke};
 pub(crate) use targeting::{
     channel_surface_for_filter, clear_channel, clear_color_channel, cut_color_channel, filter_mask_layer, filters_every_ink, filters_target_a_channel,
     mask_target_enabled, routed, targeted_channel,
 };
+pub(crate) use targeting::{ink_adjustment, ink_fan_out};
+pub use targeting::{ink_tone_filter, is_ink_filter};
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{
     ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, duotone_channel_name, joint_alpha, target_layer_mask_on_redo,
 };
 pub(crate) use view::{
-    RedoView, activate_colors_after_delete, drop_missing_mask_target, fix_view, is_lone_ink, keep_inactive_row_for_undo, keep_step_view, keep_view_for_undo,
-    keep_view_for_undo_and_redo, pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, target_new_mask_over_alpha, view_before_step,
+    RedoView, activate_colors_after_delete, drop_missing_mask_target, fix_view, is_lone_ink, join_views, keep_inactive_row_for_undo, keep_step_view,
+    keep_view_for_undo, keep_view_for_undo_and_redo, pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, target_new_mask_over_alpha,
+    view_before_step,
 };
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -327,7 +375,7 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             r##"{"name":str?,"color":"#rrggbb"="#ff0000","solidity":0..100=0,"fromSelection":bool=true}"##,
-            limit::active_has_room,
+            can_new_spot,
             new_spot
         ),
         spec!(
@@ -376,7 +424,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Channel Options…",
             [],
             None,
-            r##"{"channel":index|name|"quickMask"|"mask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?} (switching an alpha channel between masked and selected inverts its gray, so it keeps the selection it loads; "mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask of the active document; each document keeps its own, and the value set last is what a new document starts with (the preference layerMaskOverlay); not an undo step; returns the active document's as layerMaskOverlay)"##,
+            r##"{"channel":index|name|"quickMask"|"mask"?=targeted,"name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?,"spotOnly":bool=false} (without `channel`, the targeted alpha or spot channel; spotOnly refuses the call unless that channel is a spot channel, as a loaded Spot Channel Options step does; switching an alpha channel between masked and selected inverts its gray, so it keeps the selection it loads; "mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask of the active document; each document keeps its own, and the value set last is what a new document starts with (the preference layerMaskOverlay); not an undo step; returns the active document's as layerMaskOverlay)"##,
             has_doc,
             options
         ),
@@ -387,7 +435,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Merge Channels…",
             [],
             None,
-            r##"{"mode":"rgb|cmyk|lab"="rgb","documents":[index,…]?=open grayscale docs of the active size,"name":str?}"##,
+            r##"{"mode":"rgb|cmyk|lab"="rgb","documents":[index,…]?=open flat grayscale docs of the active size and depth,"name":str?}"##,
             can_merge,
             merge
         ),
@@ -401,7 +449,7 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, _| Ok(list(s)),
             journal: false,
         },
-        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", slot_ok::<2>, |s, _| target_slot(s, 2)),
+        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", slot_ok::<2>, |s, p| target_slot(s, 2, p)),
         // ⌘\ targets the active layer's mask, as clicking its thumbnail does.
         spec!("channel.target.layerMask", "Target Layer Mask", [], Some("Cmd+\\"), "{}", has_layer_mask, |s, _| target_cmd(
             s,
@@ -414,26 +462,26 @@ pub fn specs() -> Vec<CommandSpec> {
             &serde_json::json!({"channel": "composite"}),
             true
         )),
-        spec!("channel.target.slot3", "Target Channel 3", [], Some("Cmd+3"), "{}", slot_ok::<3>, |s, _| target_slot(s, 3)),
-        spec!("channel.target.slot4", "Target Channel 4", [], Some("Cmd+4"), "{}", slot_ok::<4>, |s, _| target_slot(s, 4)),
-        spec!("channel.target.slot5", "Target Channel 5", [], Some("Cmd+5"), "{}", slot_ok::<5>, |s, _| target_slot(s, 5)),
-        spec!("channel.target.slot6", "Target Channel 6", [], Some("Cmd+6"), "{}", slot_ok::<6>, |s, _| target_slot(s, 6)),
-        spec!("channel.target.slot7", "Target Channel 7", [], Some("Cmd+7"), "{}", slot_ok::<7>, |s, _| target_slot(s, 7)),
-        spec!("channel.target.slot8", "Target Channel 8", [], Some("Cmd+8"), "{}", slot_ok::<8>, |s, _| target_slot(s, 8)),
-        spec!("channel.target.slot9", "Target Channel 9", [], Some("Cmd+9"), "{}", slot_ok::<9>, |s, _| target_slot(s, 9)),
+        spec!("channel.target.slot3", "Target Channel 3", [], Some("Cmd+3"), "{}", slot_ok::<3>, |s, p| target_slot(s, 3, p)),
+        spec!("channel.target.slot4", "Target Channel 4", [], Some("Cmd+4"), "{}", slot_ok::<4>, |s, p| target_slot(s, 4, p)),
+        spec!("channel.target.slot5", "Target Channel 5", [], Some("Cmd+5"), "{}", slot_ok::<5>, |s, p| target_slot(s, 5, p)),
+        spec!("channel.target.slot6", "Target Channel 6", [], Some("Cmd+6"), "{}", slot_ok::<6>, |s, p| target_slot(s, 6, p)),
+        spec!("channel.target.slot7", "Target Channel 7", [], Some("Cmd+7"), "{}", slot_ok::<7>, |s, p| target_slot(s, 7, p)),
+        spec!("channel.target.slot8", "Target Channel 8", [], Some("Cmd+8"), "{}", slot_ok::<8>, |s, p| target_slot(s, 8, p)),
+        spec!("channel.target.slot9", "Target Channel 9", [], Some("Cmd+9"), "{}", slot_ok::<9>, |s, p| target_slot(s, 9, p)),
         // Slots 10 and 11 have no default key: Use Legacy Channel Shortcuts gives them ⌘8 and ⌘9, with ⌥ for the
         // loads (#18436). ⌥⌘ with a digit loads the channel ⌘ with that digit targets (#27554).
-        spec!("channel.target.slot10", "Target Channel 10", [], None, "{}", slot_ok::<10>, |s, _| target_slot(s, 10)),
-        spec!("channel.target.slot11", "Target Channel 11", [], None, "{}", slot_ok::<11>, |s, _| target_slot(s, 11)),
-        spec!("channel.load.slot3", "Load Channel 3 as Selection", [], Some("Cmd+Alt+3"), "{}", load_ok::<3>, |s, _| load_slot(s, 3)),
-        spec!("channel.load.slot4", "Load Channel 4 as Selection", [], Some("Cmd+Alt+4"), "{}", load_ok::<4>, |s, _| load_slot(s, 4)),
-        spec!("channel.load.slot5", "Load Channel 5 as Selection", [], Some("Cmd+Alt+5"), "{}", load_ok::<5>, |s, _| load_slot(s, 5)),
-        spec!("channel.load.slot6", "Load Channel 6 as Selection", [], Some("Cmd+Alt+6"), "{}", load_ok::<6>, |s, _| load_slot(s, 6)),
-        spec!("channel.load.slot7", "Load Channel 7 as Selection", [], Some("Cmd+Alt+7"), "{}", load_ok::<7>, |s, _| load_slot(s, 7)),
-        spec!("channel.load.slot8", "Load Channel 8 as Selection", [], Some("Cmd+Alt+8"), "{}", load_ok::<8>, |s, _| load_slot(s, 8)),
-        spec!("channel.load.slot9", "Load Channel 9 as Selection", [], Some("Cmd+Alt+9"), "{}", load_ok::<9>, |s, _| load_slot(s, 9)),
-        spec!("channel.load.slot10", "Load Channel 10 as Selection", [], None, "{}", load_ok::<10>, |s, _| load_slot(s, 10)),
-        spec!("channel.load.slot11", "Load Channel 11 as Selection", [], None, "{}", load_ok::<11>, |s, _| load_slot(s, 11)),
+        spec!("channel.target.slot10", "Target Channel 10", [], None, "{}", slot_ok::<10>, |s, p| target_slot(s, 10, p)),
+        spec!("channel.target.slot11", "Target Channel 11", [], None, "{}", slot_ok::<11>, |s, p| target_slot(s, 11, p)),
+        spec!("channel.load.slot3", "Load Channel 3 as Selection", [], Some("Cmd+Alt+3"), "{}", load_ok::<3>, |s, p| load_slot(s, 3, p)),
+        spec!("channel.load.slot4", "Load Channel 4 as Selection", [], Some("Cmd+Alt+4"), "{}", load_ok::<4>, |s, p| load_slot(s, 4, p)),
+        spec!("channel.load.slot5", "Load Channel 5 as Selection", [], Some("Cmd+Alt+5"), "{}", load_ok::<5>, |s, p| load_slot(s, 5, p)),
+        spec!("channel.load.slot6", "Load Channel 6 as Selection", [], Some("Cmd+Alt+6"), "{}", load_ok::<6>, |s, p| load_slot(s, 6, p)),
+        spec!("channel.load.slot7", "Load Channel 7 as Selection", [], Some("Cmd+Alt+7"), "{}", load_ok::<7>, |s, p| load_slot(s, 7, p)),
+        spec!("channel.load.slot8", "Load Channel 8 as Selection", [], Some("Cmd+Alt+8"), "{}", load_ok::<8>, |s, p| load_slot(s, 8, p)),
+        spec!("channel.load.slot9", "Load Channel 9 as Selection", [], Some("Cmd+Alt+9"), "{}", load_ok::<9>, |s, p| load_slot(s, 9, p)),
+        spec!("channel.load.slot10", "Load Channel 10 as Selection", [], None, "{}", load_ok::<10>, |s, p| load_slot(s, 10, p)),
+        spec!("channel.load.slot11", "Load Channel 11 as Selection", [], None, "{}", load_ok::<11>, |s, p| load_slot(s, 11, p)),
     ]
 }
 
@@ -482,11 +530,13 @@ fn slot_reached(s: &Session, command: &str, slot: usize, keys: &str) -> std::res
 
 /// Loads the channel in `slot` ([`targeting::slot_target`]) as a new selection, history "Load Selection", as
 /// ⌥⌘-digit does with Use Legacy Channel Shortcuts on (#18436). The composite loads its luminosity.
-fn load_slot(s: &mut Session, slot: usize) -> Result<Value> {
+fn load_slot(s: &mut Session, slot: usize, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let channel = match targeting::slot_target(doc, slot) {
-        // From slot 3 on only the Quick Mask row of a Multichannel document has the composite target.
-        Some(ChannelTarget::Composite) => json!("quickMask"),
+    let channel = match targeting::played_slot_target(doc, slot, p) {
+        // From slot 3 on the composite target is the Quick Mask row in Multichannel, else the one channel of a
+        // Grayscale or Indexed document.
+        Some(ChannelTarget::Composite) if uses_multichannel_shortcuts(doc) => json!("quickMask"),
+        Some(ChannelTarget::Composite) => json!("composite"),
         Some(ChannelTarget::Color(k)) => json!({ "color": k }),
         Some(ChannelTarget::Alpha(i)) => json!(i),
         _ => return Err(EngineError::Other(format!("no channel {slot}"))),

@@ -25,6 +25,10 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
+/// Why [`float`] refuses a selection that covers only transparent pixels of the layer (#27188). The canvas shows it
+/// as an alert.
+pub const EMPTY_AREA_ERROR: &str = "Nothing to move: the selected area is empty.";
+
 /// A layer split by its selection: the layer with the selected pixels cut out, and the cut pixels
 /// (cropped to the selection). Splitting touches only the selection's area, and placing the piece
 /// ([`CutParts::moved`]) only the piece's: the cut-out layer's other tiles are shared.
@@ -41,6 +45,8 @@ pub struct CutParts {
     outline: Option<Surface>,
     /// The pieces are the layer's mask (`"target":"mask"`), not its pixels.
     mask: bool,
+    /// The selection covers no pixel of the layer, only transparency.
+    empty: bool,
 }
 
 impl CutParts {
@@ -60,6 +66,17 @@ impl CutParts {
     /// selection or pixels. With `mask` the layer's mask is split instead of its pixels; the hole it
     /// leaves takes the background colour (as on the Background layer).
     pub fn new(doc: &Document, layer: LayerId, copy: bool, background: [f32; 4], mask: bool) -> Result<Self> {
+        Self::cut(doc, layer, copy, background, mask, CutUse::Float { shared: 0 })
+    }
+
+    /// The selected pixels of `layer` as a copy for another document ([`CutParts::selected_pixels`]): nothing is moved
+    /// or composited, so a large selection is not charged for a drag preview, and the fully selected tiles the piece
+    /// shares with the layer are not charged for pixel storage.
+    pub(crate) fn for_transfer(doc: &Document, layer: LayerId, background: [f32; 4]) -> Result<Self> {
+        Self::cut(doc, layer, true, background, false, CutUse::Transfer { shared: 0 })
+    }
+
+    fn cut(doc: &Document, layer: LayerId, copy: bool, background: [f32; 4], mask: bool, use_: CutUse) -> Result<Self> {
         let sel = doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
         let l = doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
         let surf = if mask {
@@ -78,8 +95,54 @@ impl CutParts {
         let mut piece = Surface::new(with_alpha);
         let mut outline: Option<Surface> = None;
         let fill = !copy && (mask || doc.is_background(layer));
-        // A mask's untouched pixels (its default, e.g. white) move too, so take the whole canvas.
-        let b = sel.content_bounds().intersect(&if mask { doc.bounds() } else { base.content_bounds() });
+        // Pixels equal to a surface's default are not in its content bounds, so a selection or a layer with a visible
+        // default is taken over the area it implies, not over its stored pixels alone (#29466).
+        // Alpha is read numerically: negative zero is transparent too.
+        let visible_default = !mask && photocraft_color::read_sample(base.default_bytes(), with_alpha.sample, with_alpha.mode.color_channels()) > 0.0;
+        let layer_extent = if mask {
+            doc.bounds()
+        } else if visible_default {
+            // The canvas, and any stored pixels beyond it.
+            doc.bounds().union(&base.content_bounds())
+        } else {
+            base.content_bounds()
+        };
+        let sel_clear = selection_default_clear(sel);
+        // A selection whose default covers pixels takes in the whole layer extent, as well as what it holds beyond it.
+        let selected = if sel_clear { sel.content_bounds() } else { layer_extent.union(&sel.content_bounds()) };
+        // A visible default continues past the canvas: pixels the selection holds there are the layer's too, even
+        // where they equal the default and so are no stored content (a piece dropped beyond the canvas, then moved back).
+        let b = if visible_default { selected } else { selected.intersect(&layer_extent) };
+        // A layer's visible default, and a mask under a selection that covers pixels by default, make the cut take in the
+        // whole area, which stores a tile for each of its coordinates: its buffers are checked before anything is cut.
+        if (visible_default || (mask && !sel_clear)) && !b.is_empty() {
+            let src_tiles = if sel_clear { sel.tiles().filter(|(c, _)| !c.rect().intersect(&b).is_empty()).count() as u64 } else { b.tile_count() };
+            let sel_format = sel.format();
+            let bytes = |use_: CutUse| {
+                if !mask {
+                    return cut_memory_bytes(b, src_tiles, &with_alpha, &sel_format, copy, use_);
+                }
+                // A mask has no outline and keeps its own format. The background colour that takes the cut's place is one
+                // solid tile where the selection is whole by default (and not 32-bit): only its stored tiles differ.
+                let solid_rest = !selection_default_clear(sel)
+                    && sel.default_pixel().first().is_some_and(|v| *v >= 1.0)
+                    && sel_format.sample != photocraft_color::SampleType::F32;
+                let remainder_tiles = match () {
+                    () if copy => 0,
+                    () if solid_rest => sel.tiles().filter(|(c, _)| !c.rect().intersect(&b).is_empty()).count() as u64,
+                    () => src_tiles,
+                };
+                cut_storage_bytes(b, src_tiles, remainder_tiles, &with_alpha, &base.format(), None, use_)
+            };
+            let mut use_ = use_;
+            // Counting the shared tiles reads the selection, so it is left to a cut that would be refused without it. A
+            // copy leaves the layer's tiles as they are, so the fully selected ones are the piece's too; a cut edits
+            // them, and stays charged for each. A mask piece is converted, so it shares none.
+            if !mask && copy && bytes(use_) > crate::allocation::MAX_DENSE_BYTES {
+                use_ = use_.sharing(shared_tile_count(&base, sel, b)?);
+            }
+            refuse_over_limit(b, bytes(use_))?;
+        }
         if !b.is_empty() {
             piece = cut_piece(&base, sel, b, with_alpha)?;
             // The moved pixels' selection is what they took with them: the alpha the piece
@@ -100,7 +163,18 @@ impl CutParts {
         }
         let piece_bounds = piece.content_bounds();
         let outline = outline.filter(|o| !o.content_bounds().is_empty());
-        Ok(Self { layer, rest, piece, piece_bounds, outline, mask })
+        // Judge the cut pixels too: the outline rounds faint alpha to the selection's depth.
+        // A mask has a value everywhere, and a Multichannel document's pixels are its inks.
+        let empty = !mask && outline.is_none() && !has_visible_pixel(&piece) && !crate::layer_multi_cmds::moves_inks(doc, layer);
+        Ok(Self { layer, rest, piece, piece_bounds, outline, mask, empty })
+    }
+
+    /// `Err` while a tile of the cut-out layer, the piece or its outline is unreadable on the scratch disk. A document
+    /// built by placing the piece then holds zeros that its own health check can't see.
+    pub fn scratch_health(&self) -> std::result::Result<(), String> {
+        self.rest.scratch_health()?;
+        self.piece.scratch_health()?;
+        self.outline.as_ref().map_or(Ok(()), Surface::scratch_health)
     }
 
     /// The selection the moved pixels take, where they were cut (`None`: the selection stays).
@@ -123,20 +197,122 @@ impl CutParts {
         } else {
             l.surface_mut().ok_or_else(|| EngineError::Other("the layer has no pixels to move".into()))?
         };
+        *surf = self.placed(dx, dy)?;
+        Ok(())
+    }
+
+    /// The cut-out layer's surface (or mask) with the piece moved by (dx, dy) over it: what [`CutParts::place`] writes,
+    /// without a document to put it in.
+    pub(crate) fn placed(&self, dx: i32, dy: i32) -> Result<Surface> {
         if self.piece_bounds.is_empty() {
-            *surf = self.rest.clone();
-            return Ok(());
+            return Ok(self.rest.clone());
         }
         let mut out = self.rest.clone();
         let piece = self.piece.translated(dx, dy, self.piece_bounds);
         if self.mask {
             crate::pixel_fill::composite_over(&mut out, &piece, self.piece_bounds.translate(dx, dy), None)?;
         } else {
-            crate::transform_cmds::composite_over(&mut out, &piece);
+            // A destination tile that cannot be allocated fails the placement, rather than leave the piece's pixels out.
+            crate::transform_cmds::composite_over_checked(&mut out, &piece, &photocraft_raster::Interrupt::default())?;
         }
-        *surf = out;
-        Ok(())
+        Ok(out)
     }
+}
+
+/// What a cut is for: it decides which buffers [`cut_storage_bytes`] charges.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CutUse {
+    /// A floating piece: cut-out layer, outline, and the shifted and composited pixels of every drag preview. `shared`
+    /// of the piece's tiles are the layer's own, fully selected tiles, which the piece shares instead of copying.
+    Float { shared: u64 },
+    /// Only the selected pixels, copied into another document. `shared` of the tiles are the layer's own, fully
+    /// selected tiles, which the piece shares instead of copying.
+    Transfer { shared: u64 },
+}
+
+impl CutUse {
+    /// The same use, with `shared` of the piece's tiles shared with the layer.
+    fn sharing(self, shared: u64) -> Self {
+        match self {
+            Self::Float { .. } => Self::Float { shared },
+            Self::Transfer { .. } => Self::Transfer { shared },
+        }
+    }
+}
+
+/// Whether the selection's default leaves pixels it does not hold unselected.
+pub(crate) fn selection_default_clear(sel: &Surface) -> bool {
+    sel.default_pixel().first().is_none_or(|v| *v <= 0.0)
+}
+
+/// Bytes of tile storage a layer cut over `src_tiles` tiles of an `area` can hold at once: [`cut_storage_bytes`] with
+/// the cut-out layer's edited tiles unless the pixels stay (`copy`), all in the `pixels` format.
+fn cut_memory_bytes(
+    area: photocraft_geom::Rect,
+    src_tiles: u64,
+    pixels: &PixelFormat,
+    outline: &photocraft_color::PixelFormat,
+    copy: bool,
+    use_: CutUse,
+) -> u64 {
+    cut_storage_bytes(area, src_tiles, if copy { 0 } else { src_tiles }, pixels, pixels, Some(outline), use_)
+}
+
+/// Bytes of tile storage a cut over `src_tiles` tiles of an `area` can hold at once: the piece in the `piece` format,
+/// `remainder_tiles` tiles of the cut-out layer (or mask) in the `layer` format, the `outline` if there is one, and for
+/// a float the shifted piece and the composited layer. A drag moves tiles by any offset, so each lands on up to four
+/// tiles (both axes cross a tile edge), and the moved piece cannot touch more tiles than its bounds shifted by a part
+/// of a tile do: one more column and row than `area` spans.
+fn cut_storage_bytes(
+    area: photocraft_geom::Rect,
+    src_tiles: u64,
+    remainder_tiles: u64,
+    piece: &PixelFormat,
+    layer: &PixelFormat,
+    outline: Option<&PixelFormat>,
+    use_: CutUse,
+) -> u64 {
+    use photocraft_geom::TileCoord;
+    use photocraft_raster::stored_tiles_bytes as bytes;
+    let outline_bytes = outline.map_or(0, |o| bytes(src_tiles, o));
+    if area.is_empty() {
+        return 0;
+    }
+    let (a, z) = (TileCoord::containing(area.x0, area.y0), TileCoord::containing(area.x1 - 1, area.y1 - 1));
+    let (cols, rows) = ((i64::from(z.tx) - i64::from(a.tx) + 1) as u64, (i64::from(z.ty) - i64::from(a.ty) + 1) as u64);
+    let moved = src_tiles.saturating_mul(4).min(cols.saturating_add(1).saturating_mul(rows.saturating_add(1)));
+    let pieces = |shared: u64| bytes(src_tiles.saturating_sub(shared), piece);
+    let buffers = match use_ {
+        CutUse::Transfer { shared } => pieces(shared),
+        // The piece; the cut-out layer's edited tiles; the shifted piece and the composited layer tiles.
+        CutUse::Float { shared } => {
+            pieces(shared).saturating_add(bytes(remainder_tiles, layer)).saturating_add(bytes(moved, piece)).saturating_add(bytes(moved, layer))
+        }
+    };
+    buffers.saturating_add(outline_bytes)
+}
+
+/// How many stored tiles of `base` [`cut_piece`] shares with its piece: those inside `b` that the selection covers
+/// throughout.
+fn shared_tile_count(base: &Surface, sel: &Surface, b: photocraft_geom::Rect) -> Result<u64> {
+    use rayon::prelude::*;
+    let mut coords = crate::allocation::capacity(base.tiles().count(), "floating selection")?;
+    coords.extend(base.tiles().map(|(c, _)| *c).filter(|c| b.contains_rect(&c.rect())));
+    Ok(coords.into_par_iter().filter(|c| crate::pixel_fill::Mask::of(sel, *c).full(c.rect())).count() as u64)
+}
+
+/// Refuses a cut of `area` that needs `bytes` of tile storage, if that is past the working-memory limit.
+fn refuse_over_limit(area: photocraft_geom::Rect, bytes: u64) -> Result<()> {
+    if bytes <= crate::allocation::MAX_DENSE_BYTES {
+        return Ok(());
+    }
+    Err(EngineError::Other(format!(
+        "floating selection would need {} MB of working memory for a {} x {} px area (limit {} MB); the document was not changed",
+        bytes >> 20,
+        area.width(),
+        area.height(),
+        crate::allocation::MAX_DENSE_BYTES >> 20
+    )))
 }
 
 /// Extract the selected pixels of `base` over `b` into a `with_alpha` surface, tile by tile in
@@ -162,7 +338,7 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
     // that is the source's stored tiles; with an empty selection default, the selection's. Two
     // distant tiles make `b` a grid of millions of tiles that hold nothing, so the full grid is
     // walked only when neither default is empty, after checking what it could produce.
-    let sel_default_empty = sel.default_pixel().first().is_none_or(|v| *v <= 0.0);
+    let sel_default_empty = selection_default_clear(sel);
     let stored = |s: &Surface| s.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&b).is_empty()).collect::<Vec<_>>();
     let coords: Vec<TileCoord> = if src_empty_default {
         stored(base)
@@ -252,6 +428,15 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
     Ok(piece)
 }
 
+/// Whether any pixel of `piece` has an alpha above 0, read as a number: a 32-bit -0.0 is transparent. A tile that can't
+/// be read back counts as visible, so its pixels are never taken for an empty area.
+fn has_visible_pixel(piece: &Surface) -> bool {
+    let fmt = piece.format();
+    let (bpp, a) = (fmt.bytes_per_pixel().max(1), fmt.channels().saturating_sub(1));
+    let visible = |px: &[u8]| photocraft_color::read_sample(px, fmt.sample, a) > 0.0;
+    piece.tiles().any(|(_, t)| t.try_bytes().map_or(true, |bytes| bytes.chunks_exact(bpp).any(visible)))
+}
+
 /// The selection a piece's pixels take: its alpha as a grayscale mask in `sample`, built tile by
 /// tile in parallel from the piece's own tiles. A fully opaque piece tile shares one solid tile,
 /// and a tile with no coverage is left out. (Reading the whole piece as one `f32` region and
@@ -334,9 +519,15 @@ pub fn floating(st: &DocState) -> Option<&Floating> {
 /// drops it works on: the piece's outline (else the selection) at the piece's offset. Without a
 /// floating piece, the selection as it is.
 pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surface>> {
+    match floating(st) {
+        Some(f) => selection_dropped_at(st, f, f.offset),
+        None => st.doc.selection.as_ref().map(std::borrow::Cow::Borrowed),
+    }
+}
+
+/// The selection `st` has once `f` drops at (`dx`, `dy`) from where it was cut.
+fn selection_dropped_at<'a>(st: &'a DocState, f: &'a Floating, (dx, dy): (i32, i32)) -> Option<std::borrow::Cow<'a, Surface>> {
     use std::borrow::Cow;
-    let Some(f) = floating(st) else { return st.doc.selection.as_ref().map(Cow::Borrowed) };
-    let (dx, dy) = f.offset;
     if (dx, dy) == (0, 0) {
         // Back where it was cut: a piece that moved away and back keeps its outline.
         return f.parts.outline().filter(|_| f.moved).or(st.doc.selection.as_ref()).map(Cow::Borrowed);
@@ -355,6 +546,16 @@ pub fn displayed(st: &DocState, extra: (i32, i32)) -> Option<Document> {
         return Some((*st.doc).clone());
     }
     f.parts.moved(&st.doc, dx, dy).ok()
+}
+
+/// The document [`drop_floating`] leaves when the piece drops `extra` further than its offset: the
+/// layer with the piece in place, and the selection moved with it. `None` when nothing floats.
+pub fn dropped(st: &DocState, extra: (i32, i32)) -> Option<Document> {
+    let f = floating(st)?;
+    let mut doc = displayed(st, extra)?;
+    let offset = (f.offset.0.saturating_add(extra.0), f.offset.1.saturating_add(extra.1));
+    doc.selection = selection_dropped_at(st, f, offset).map(std::borrow::Cow::into_owned);
+    Some(doc)
 }
 
 fn int_param(p: &Value, key: &str) -> i32 {
@@ -413,6 +614,10 @@ fn float(s: &mut Session, p: &Value) -> Result<Value> {
     if floating(st).is_none() {
         let layer = st.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
         let parts = CutParts::new(&st.doc, layer, copy, background, crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask)?;
+        // Nothing floats, so the selection stays and no step is recorded, as the reference application does (#27188).
+        if parts.empty {
+            return Err(EngineError::Other(EMPTY_AREA_ERROR.into()));
+        }
         st.floating = Some(Floating { layer, offset: (0, 0), revision: st.revision, parts: Arc::new(parts), moved: false, step_name });
     }
     let f = st.floating.as_mut().ok_or(EngineError::NoDocument)?;
@@ -460,7 +665,8 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
     Ok(json!({"dropped": true, "offset": [dx, dy]}))
 }
 
-/// Commands that leave a floating piece floating: its own, and ones that don't touch documents.
+/// Commands that leave a floating piece floating: its own, and ones that don't touch documents, such as the libraries', which
+/// add no History step (#31322). `library.applyItem` drops the piece itself when it is about to change the document (#31325).
 fn keeps_floating(id: &str) -> bool {
     matches!(
         id,
@@ -479,6 +685,8 @@ fn keeps_floating(id: &str) -> bool {
             | "document.move"
             // Content Credentials change a setting of the document, no pixels, and add no History step (#27779).
             | crate::file_cmds::SET_CONTENT_CREDENTIALS
+            // Auto-size Canvas / Shrinkwrap change per-document options without touching pixels or History (#30865).
+            | crate::artboard_cmds::AUTO_SIZE_CANVAS_COMMAND
             // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
             | "shadowsHighlights.presets.save"
             | "shadowsHighlights.presets.load"
@@ -489,10 +697,15 @@ fn keeps_floating(id: &str) -> bool {
             // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
             // Drop the piece for it once a service can take the job.
             | "layer.blendIntoScene"
+            // Save Levels Preset only reads a Levels layer's settings: the piece neither is touched nor needs
+            // settling for it, and a failed write afterwards must not leave a History step behind.
+            | "levels.presets.save"
             // They read their file once, refuse what they must and then drop the piece themselves (#31490).
             | "type.characterStyle.load"
             | "type.paragraphStyle.load"
-    ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
+            // Opens the frames as a new document and leaves the open one as it was, a floating piece included (#26742).
+            | "file.import.videoFramesToLayers"
+    ) || ["view.", "window.", "help.", "prefs.", "library."].iter().any(|p| id.starts_with(p))
 }
 
 /// Commands that step the history over a floating piece instead of dropping it: Undo, Redo and
@@ -560,6 +773,8 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     if id == "type.loadDefaultTypeStyles" && drops_for(s, id) && matches!(crate::type_extra_cmds::default_styles_load_changes(s, params), Ok(false)) {
         return Ok(None);
     }
+    // A pattern drop the session's authorization refuses leaves the piece floating, whichever layer the drop would edit.
+    crate::presets::patterns::authorize_drop(s, id, params)?;
     // A pattern dropped outside the canvas changes nothing, nor does a drop point that is refused, so the piece stays (#31572).
     if crate::presets::patterns::drop_does_nothing(s, id, params) {
         return Ok(None);
@@ -572,8 +787,17 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     if crate::smart_cmds::clear_does_nothing(s, id, params) {
         return Ok(None);
     }
+    // The next gradient preset on a layer it does not change leaves the piece floating too; a pixel lock refuses first.
+    // A call that does change it takes the step planned here, after the drop (which is a History state of its own).
+    if id == crate::presets::gradients::NEXT_PRESET {
+        let drops = drops_for(s, id);
+        if !crate::presets::gradients::plan_next_preset_before_drop(s, params, drops)? && drops {
+            return Ok(None);
+        }
+    }
     if drops_for(s, id) {
-        s.admit(id, spec, params)?;
+        let run_params = s.admit(id, spec, params)?;
+        crate::type_dynamic_cmds::check_release(s, id, &run_params)?;
     }
     before_command(s, id)
 }
@@ -585,7 +809,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Float Selection",
             menu: &[],
             shortcut: None,
-            params: r##"{"dx":px=0,"dy":px=0,"copy":bool=false,"stepName":string="Move" (History name of the step that drops the piece; blank or over 64 characters falls back to Move),"target":"pixels"|"mask"="pixels" (mask: float the selected part of the layer's mask, the hole takes the background colour)} → {layer, offset} (cuts the selected pixels of the active layer into a floating piece the first time, or with copy leaves them and floats a duplicate; on the Background the hole takes the background colour; then moves it by whole pixels; dropped by select.drop or any other command, put back by edit.undo)"##,
+            params: r##"{"dx":px=0,"dy":px=0,"copy":bool=false,"stepName":string="Move" (History name of the step that drops the piece; blank or over 64 characters falls back to Move),"target":"pixels"|"mask"="pixels" (mask: float the selected part of the layer's mask, the hole takes the background colour)} → {layer, offset} (cuts the selected pixels of the active layer into a floating piece the first time, or with copy leaves them and floats a duplicate; on the Background the hole takes the background colour; then moves it by whole pixels; dropped by select.drop or any other command, put back by edit.undo; an error when the selection covers only transparent pixels of the layer)"##,
             enabled: can_float,
             journal: true,
             run: float,
@@ -595,7 +819,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Drop Floating Selection",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {dropped, offset} (drops the floating piece into its layer and moves the selection with it, shrunk to the moved pixels: the selection limited to where the layer has pixels, as in Photoshop; a mask or an empty piece keeps the selection's shape; one history step)"##,
+            params: r##"{} → {dropped, offset} (drops the floating piece into its layer and moves the selection with it, shrunk to the moved pixels: the selection limited to where the layer has pixels, as in Photoshop; a mask, or a piece with nothing cut from the layer's stored pixels, keeps the selection's shape; one history step)"##,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document".into()),
             journal: true,
             run: |s, _| drop_floating(s),

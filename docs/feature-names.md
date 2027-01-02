@@ -92,7 +92,8 @@ is a naming record, not a legal determination.
 
 View › Compare with Original (#28252) shows the image as it was opened beside the current one, with a
 line between them that can be moved. The words say what it does. The line is the **Comparison Line**
-and the options bar's button that ends the mode is **Close Comparison**.
+and the options bar's button that ends the mode is **Close Comparison**. Its View dropdown (#28253) offers
+**Split Left/Right**, **Split Top/Bottom** and **Original Only**, which describe what each one shows.
 
 Check of 2026-12-24 (standards/naming.md rule 4):
 
@@ -117,3 +118,11 @@ Help › Performance Report… times PhotoCraft on the user's computer and write
 description of what it makes.
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
+## Libraries (window.panel.libraries)
+
+Window › Libraries lists named collections of colors, character styles, layer styles and graphics on the user's computer.
+The word is the common one for such a collection: VectorCraft's panel has the same name, and many programs use it for reusable
+assets.
+
+No trademark list or register was searched for this word. This is a naming record, not a legal determination.

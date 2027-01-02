@@ -174,3 +174,74 @@ fn sepia(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     use photocraft_engine::actions_cmds::ActionsExt;
     h.state_mut().session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Sepia", Vec::new())).unwrap();
 }
+
+/// The Lock Layers dialog's key is a default of the app's own catalog row: removing it in Keyboard Shortcuts and
+/// pressing OK is saved, the key opens nothing, and the reopened list shows no key.
+#[test]
+fn a_key_removed_from_the_lock_layers_dialog_stays_removed() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().run("file.new", json!({"width": 20, "height": 10})).unwrap();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    let shifted = Modifiers { shift: true, ..Modifiers::COMMAND };
+    let command = CommandRef::from(crate::layers_panel_ui::LayersMenuCommand::LockLayersDialog);
+    let held = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap.bindings(&command).len();
+    let fired = |h: &mut Harness<'_, Box<PhotocraftApp>>| {
+        crate::shortcut_dispatch::set_dry_run(&ctx, true);
+        let _ = crate::shortcut_dispatch::take_log(&ctx);
+        tap(h, Key::Questionmark, shifted);
+        crate::shortcut_dispatch::take_log(&ctx).iter().any(|(id, _)| *id == command.id)
+    };
+    assert!(fired(&mut h), "the default key runs the dialog's command");
+    open(&mut h);
+    assert_eq!(held(&h), 1);
+    h.state_mut().prefs_rt.shortcuts.as_mut().unwrap().keymap.set_bindings(&command, Vec::new(), Policy::Steal).unwrap();
+    ok(&mut h);
+    assert!(h.state().session.prefs().shortcuts.contains_key(&command.id), "the removal is saved");
+    assert!(!fired(&mut h), "the key opens nothing");
+    open(&mut h);
+    assert_eq!(held(&h), 0, "the reopened list shows no key");
+}
+
+/// #27199: N taken from Toggle Preview Mode for a tool, or cleared on its row, stays away after OK, also when the app starts
+/// again with the saved settings. A further key added to the row keeps N.
+#[test]
+fn a_key_taken_from_toggle_preview_mode_stays_taken() {
+    let preview = CommandRef::new(crate::tool_shortcuts::PREVIEW_MODE);
+    let key = |text: &str| Binding::parse(text).unwrap();
+    type Edit = fn(&mut PhotocraftApp);
+    let edits: [(&str, Edit, usize); 3] = [
+        ("taken", |app| drop(rebind(app, &CommandRef::new("tools.select.blur"), Binding::parse("N").unwrap(), Policy::Steal).unwrap()), 0),
+        ("cleared", |app| set(app, Vec::new()), 0),
+        ("a further key", |app| set(app, vec![Binding::parse("N").unwrap(), Binding::parse("F7").unwrap()]), 2),
+    ];
+    for (edit, change, keys) in edits {
+        let mut h = harness();
+        open(&mut h);
+        change(h.state_mut());
+        ok(&mut h);
+        let saved = h.state().session.prefs().clone();
+        let mut restarted = harness();
+        restarted.state_mut().session.edit_prefs(|p| *p = saved);
+        restarted.run_steps(4);
+        for h in [&mut h, &mut restarted] {
+            h.state_mut().run("file.new", json!({"width": 20, "height": 10})).unwrap();
+            h.state_mut().ui.tool = crate::state::Tool::ObjectSelection;
+            h.run_steps(2);
+            let press = |pressed| egui::Event::Key { key: Key::N, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            h.event(press(true));
+            h.run_steps(2);
+            assert_eq!(h.state().ui.tool_options.object_show_all_objects, keys > 0, "{edit}: N down");
+            h.event(press(false));
+            h.run_steps(2);
+            open(h);
+            let held = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap.bindings(&preview);
+            assert_eq!((held.len(), held.contains(&key("N"))), (keys, keys > 0), "{edit}: the reopened list");
+        }
+    }
+
+    fn set(app: &mut PhotocraftApp, keys: Vec<Binding>) {
+        let command = CommandRef::new(crate::tool_shortcuts::PREVIEW_MODE);
+        app.prefs_rt.shortcuts.as_mut().unwrap().keymap.set_bindings(&command, keys, Policy::Steal).unwrap();
+    }
+}

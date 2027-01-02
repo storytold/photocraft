@@ -1,6 +1,7 @@
 //! #30559: Create Clipping Mask with several adjacent layers selected clips every one of them to the layer below the
 //! lowest, in one history state. A selection whose lowest layer is the Background or has no layer below it in its
-//! group was not measured and keeps the old rule (the lowest becomes the base), as does a selection with a gap.
+//! group was not measured and keeps the old rule (the lowest becomes the base). A selection with a gap, or from
+//! different groups, keeps it in `clipping_mask_targets`; the command itself refuses those (#30561).
 
 use serde_json::{Value, json};
 
@@ -42,6 +43,13 @@ fn choose(s: &mut Session, names: &[&str]) {
 /// The clipped layers, bottom to top.
 fn clipped(s: &Session) -> Vec<String> {
     s.active().unwrap().doc.walk().iter().filter(|(_, _, l)| l.clipped).map(|(_, _, l)| l.name.clone()).collect()
+}
+
+/// The names of the layers `clipping_mask_targets` names for the layers called `names`, bottom to top.
+fn targets(s: &Session, names: &[&str]) -> Vec<String> {
+    let doc = &s.active().unwrap().doc;
+    let ids = names.iter().map(|name| id(s, name)).collect::<Vec<_>>();
+    super::clipping_mask_targets(doc, &ids).iter().filter_map(|i| doc.layer(*i)).map(|l| l.name.clone()).collect()
 }
 
 fn create(s: &mut Session) -> (Value, usize) {
@@ -105,16 +113,18 @@ fn a_selection_with_nothing_below_it_in_its_group_keeps_the_old_rule() {
 fn a_selection_with_a_gap_keeps_the_old_rule() {
     let mut s = stack(&["Base", "A", "B", "C"], false);
     choose(&mut s, &["A", "C"]);
-    create(&mut s);
-    assert_eq!(clipped(&s), ["C"], "not measured: A stays the base");
+    assert_eq!(targets(&s, &["A", "C"]), ["C"], "not measured: A stays the base");
+    assert!(s.execute("layer.createClippingMask", json!({})).is_err(), "the command refuses a gap");
+    assert!(clipped(&s).is_empty());
 }
 
 #[test]
 fn layers_from_different_groups_keep_the_old_rule() {
     let mut s = stack(&["Base"], true);
     choose(&mut s, &["Base", "G1"]);
-    create(&mut s);
-    assert_eq!(clipped(&s), ["G1"]);
+    assert_eq!(targets(&s, &["Base", "G1"]), ["G1"]);
+    assert!(s.execute("layer.createClippingMask", json!({})).is_err(), "the command refuses layers from different groups");
+    assert!(clipped(&s).is_empty());
 }
 
 #[test]
