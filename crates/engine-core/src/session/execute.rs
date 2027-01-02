@@ -407,13 +407,11 @@ impl Session {
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }
-        // Resolve a named style receiver without changing the active layer; preserve Lock All on effects.
+        // Resolve a named style receiver without changing the active layer; preserve Lock All on Layer Style.
         if commands::layer_style_rejects_background(spec.id) {
             commands::layer_style_allowed_with(self, params)?;
-            if spec.id != "layer.layerStyle.blendingOptions" {
-                let target = commands::layer_param(self, params).map_err(|e| e.to_string())?;
-                crate::layer_style::check_not_lock_all(self, target).map_err(|e| e.to_string())?;
-            }
+            let target = commands::layer_param(self, params).map_err(|e| e.to_string())?;
+            crate::layer_style::check_not_lock_all(self, target).map_err(|e| e.to_string())?;
             return Ok(());
         }
         if self.names_existing_layer(spec.id, params) {

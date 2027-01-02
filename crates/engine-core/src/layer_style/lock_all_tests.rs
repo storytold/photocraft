@@ -98,3 +98,19 @@ fn partial_locks_still_allow_a_stroke() {
         assert_eq!(effects(&s, id).len(), 1, "{lock}: replace set one drop shadow");
     }
 }
+
+/// #36299: Lock All also greys and refuses `layer.layerStyle.blendingOptions` (active and by id).
+#[test]
+fn lock_all_greys_and_refuses_blending_options() {
+    let mut s = session();
+    let id = active(&s);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(!s.is_enabled("layer.layerStyle.blendingOptions"), "blendingOptions is greyed under Lock All");
+    assert_refused(&mut s, "layer.layerStyle.blendingOptions", json!({"opacity": 50}), id);
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().opacity, 1.0, "opacity unchanged");
+
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(s.is_enabled("layer.layerStyle.blendingOptions"), "unlocked active layer stays enabled");
+    assert_refused(&mut s, "layer.layerStyle.blendingOptions", json!({"layer": id.0, "opacity": 40}), id);
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().opacity, 1.0, "named layer opacity unchanged");
+}

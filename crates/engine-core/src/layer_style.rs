@@ -1543,7 +1543,7 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
 /// The effect entries of Layer › Layer Style and `layer.layerStyle.replace`: an active layer without
 /// Lock All of its own (#25704). The partial locks (transparency, pixels, position) still take an
 /// effect, and a Lock All inherited from a group keeps today's behaviour (not measured).
-fn has_unlocked_layer(s: &Session) -> std::result::Result<(), String> {
+pub(crate) fn has_unlocked_layer(s: &Session) -> std::result::Result<(), String> {
     has_layer(s)?;
     let d = s.active().ok_or("no document open")?;
     match d.active_layer.and_then(|id| d.doc.layer(id)) {
@@ -1559,7 +1559,7 @@ pub(crate) fn check_not_lock_all(s: &Session, id: photocraft_doc::LayerId) -> Re
     if l.locks.all { Err(EngineError::Other(locked_message(l))) } else { Ok(()) }
 }
 
-fn locked_message(l: &photocraft_doc::Layer) -> String {
+pub(crate) fn locked_message(l: &photocraft_doc::Layer) -> String {
     format!("Could not complete your request because the layer \"{}\" is locked", l.name)
 }
 

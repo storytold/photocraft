@@ -1065,3 +1065,19 @@ fn an_edited_contour_preset_is_sent_as_its_curve() {
     edited.points[1].output += 0.01;
     assert!(super::contour::to_param(&edited).is_object());
 }
+
+/// #36299: `open` and `open_for_layer` refuse a Lock All layer instead of opening a dialog whose
+/// preview fails immediately and whose OK discards every edit.
+#[test]
+fn lock_all_layer_does_not_open_layer_style_dialog() {
+    let mut app = app_with_layer(32);
+    let locked = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    assert!(open(&mut app, Some(BLENDING)).is_none(), "open must refuse a Lock All layer");
+    assert!(open_layer(&app).is_none());
+    assert!(refusal(&app).contains("locked"), "refusal reports the lock: {}", refusal(&app));
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert!(open_for_layer(&mut app, locked, Some("stroke")).is_none(), "open_for_layer must refuse a Lock All layer");
+    assert!(open_layer(&app).is_none());
+}
