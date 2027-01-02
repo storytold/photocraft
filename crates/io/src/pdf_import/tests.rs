@@ -687,6 +687,19 @@ fn an_oversized_image_refuses_the_page_before_decoding() {
     assert!(preflight(page_of(&load(&declared_pdf(&[edge], 1, "q 200 0 0 200 0 0 cm /X0 Do Q"), None).unwrap(), 1).unwrap(), &Interrupt::NONE).is_ok());
 }
 
+/// A rotated or clipped image opens as an artboard, not a directly extracted scan.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn artboards_preflight_rotated_and_cropped_scans_before_decoding() {
+    let data = miniz_oxide::deflate::compress_to_vec_zlib(&[0; 16], 1);
+    for extra in ["/Rotate 90", "/CropBox [0 0 100 200]"] {
+        let bytes = objects_pdf("/XObject << /X0 5 0 R >>", extra, "", DRAW_X0, vec![stream(HUGE, &data)]);
+        assert!(!opens_as_image(&bytes, None, &Interrupt::NONE));
+        let error = crate::import("scan.pdf", &bytes).unwrap_err();
+        assert!(matches!(&error, IoError::Pdf(message) if message.contains("40000 × 40000")), "{extra}: {error}");
+    }
+}
+
 /// Includes masks, nested resources, inline images, and aggregate pixels in preflight image bounds.
 #[test]
 fn an_oversized_mask_or_a_nested_or_unsized_image_refuses_too() {
@@ -907,6 +920,14 @@ fn inline_images_count_toward_the_page_total() {
     let five: String = (0..5).map(|_| one(8000)).collect();
     let e = refused(&declared_pdf(&[], 0, &five), "five inline");
     assert!(e.contains("together"), "{e}");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let bytes = pdf(&[page(72.0, 72.0, ""), page(72.0, 72.0, &five)]);
+        let first = crate::ImportOptions { pdf_pages: Some((1, 1)), ..Default::default() };
+        assert_eq!(crate::import_with_options("pages.pdf", &bytes, &first).unwrap().document.artboards().len(), 1);
+        let error = crate::import("pages.pdf", &bytes).unwrap_err();
+        assert!(matches!(&error, IoError::Pdf(message) if message.contains("together")), "{error}");
+    }
     // Three (192 MP) pass.
     let three: String = (0..3).map(|_| one(8000)).collect();
     assert!(passes(&declared_pdf(&[], 0, &three)));

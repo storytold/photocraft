@@ -171,13 +171,16 @@ Embedded SVG and PDF-compatible AI/PDF/EPS payloads can use an explicit VectorCr
 `PieceInfo / AdobePhotoshop / Private / StandardImageFileData` contains Photoshop's TIFF-style
 tagged layer records, not a complete PSD. The importer supplies the composite header and image
 resources to the PSD reader, including an ICC profile stored only on CompositeImage.
+Lab layers retain their channel values whether the composite declares Lab directly or
+through an ICC profile. The profile's data colour space must agree with its channel count.
 The same craft-pdf reader serves both preservation and rendering; bounded raw/Flate decoding handles
 private streams. A typed channel-decoding failure rejects the editable import instead of
 silently publishing incomplete layers. Auto falls back only when editing data is absent.
 The optional `Private` entry may be absent even when the application dictionary exists:
 Auto renders that page, while Layers requires actual editing data. A present malformed
 entry still errors. Auto, Layers and Render all use the same reader and accept PDF files
-up to 512 MiB. Rendering also limits the size of decoded images and pages.
+up to 512 MiB. Every rendered page, including each selected artboard, is checked against
+the per-image and combined page image limits before decoding.
 
 Recovered layers use the PSD memory-admission policy, including decoded pattern charges,
 caller limits, high-memory approval and a capacity recheck after acquiring the decoder gate.

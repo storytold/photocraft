@@ -249,6 +249,8 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
             ctl.progress((index + 1) as f32 / count as f32);
             continue;
         }
+        // Both editable extraction and raster fallback can decode images from this page.
+        super::preflight(page, ctl)?;
         #[cfg(feature = "pdf-editable")]
         if opts.pdf_editable {
             match crate::pdf_editable::page(page, rect, ctl) {

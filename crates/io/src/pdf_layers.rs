@@ -156,9 +156,9 @@ fn layered_page(
         Vec::new()
     };
     let composite = private_stream(&private, b"CompositeImage")?;
-    let header = composite_header(&composite)?;
-    if !resources.iter().any(|resource| resource.id == craft_psd::resources::ids::ICC_PROFILE)
-        && let Some(profile) = composite_icc_profile(&composite)?
+    let (header, profile) = composite_header(&composite)?;
+    if let Some(profile) = profile
+        && !resources.iter().any(|resource| resource.id == craft_psd::resources::ids::ICC_PROFILE)
     {
         resources.push(craft_psd::ImageResource::new(craft_psd::resources::ids::ICC_PROFILE, profile));
     }
@@ -239,8 +239,8 @@ fn decode_private_stream(stream: Stream<'_>, label: &str) -> Result<Vec<u8>, Lay
     }
 }
 
-/// Builds and validates a PSD header from composite dimensions, component depth, and supported device or ICC colour space.
-fn composite_header(composite: &Stream<'_>) -> Result<Header, LayeredPdfError> {
+/// Builds the PSD header and returns the composite profile for use when ImageResources lacks one.
+fn composite_header(composite: &Stream<'_>) -> Result<(Header, Option<Vec<u8>>), LayeredPdfError> {
     let dict = composite.dict();
     let integer = |key: &[u8]| dict.get::<i64>(key).ok_or_else(|| LayeredPdfError::corrupt(format!("CompositeImage {key:?} is invalid")));
     let width = integer(b"Width")?;
@@ -249,48 +249,48 @@ fn composite_header(composite: &Stream<'_>) -> Result<Header, LayeredPdfError> {
     if !matches!(depth, 8 | 16 | 32) {
         return Err(LayeredPdfError::corrupt(format!("CompositeImage has unsupported {depth}-bit components")));
     }
-    let color_name = dict.get::<Name<'_>>(b"ColorSpace");
-    let channels = match color_name.as_ref().map(|name| name.as_ref()) {
-        Some(b"DeviceGray") => 1,
-        Some(b"DeviceRGB") => 3,
-        Some(b"DeviceCMYK") => 4,
-        _ => composite_icc_channels(composite)?,
-    };
-    let mode = match channels {
-        1 => ColorMode::Grayscale,
-        3 => ColorMode::Rgb,
-        4 => ColorMode::Cmyk,
-        _ => return Err(LayeredPdfError::corrupt(format!("CompositeImage has unsupported {channels}-channel colour space"))),
-    };
+    let (mode, profile) = composite_color(dict)?;
+    let channels = mode.color_channels().ok_or_else(|| LayeredPdfError::corrupt("CompositeImage has no fixed channel count"))?;
     let header = Header::new(craft_psd::Version::Psd, positive_u32(width, "Width")?, positive_u32(height, "Height")?, channels, depth, mode);
     header.validate().map_err(|error| LayeredPdfError::corrupt(error.to_string()))?;
-    Ok(header)
+    Ok((header, profile))
 }
 
-/// Retrieves the profile stream from an ICCBased composite colour space, rejecting other array forms.
-fn composite_icc_stream<'a>(composite: &Stream<'a>) -> Result<Stream<'a>, LayeredPdfError> {
-    let color = composite.dict().get::<Array<'_>>(b"ColorSpace").ok_or_else(|| LayeredPdfError::corrupt("CompositeImage uses an unsupported colour space"))?;
+/// RGB and Lab both use three channels. For ICCBased images the ICC data space, not
+/// the profile connection space or the PDF component count alone, identifies them.
+fn composite_color(dict: &Dict<'_>) -> Result<(ColorMode, Option<Vec<u8>>), LayeredPdfError> {
+    let unsupported = || LayeredPdfError::corrupt("CompositeImage uses an unsupported colour space");
+    if let Some(name) = dict.get::<Name<'_>>(b"ColorSpace") {
+        let mode = match name.as_ref() {
+            b"DeviceGray" => ColorMode::Grayscale,
+            b"DeviceRGB" => ColorMode::Rgb,
+            b"DeviceCMYK" => ColorMode::Cmyk,
+            _ => return Err(unsupported()),
+        };
+        return Ok((mode, None));
+    }
+    let color = dict.get::<Array<'_>>(b"ColorSpace").ok_or_else(unsupported)?;
     let mut entries = color.flex_iter();
-    if entries.next::<Name<'_>>().is_none_or(|name| name.as_ref() != b"ICCBased") {
-        return Err(LayeredPdfError::corrupt("CompositeImage uses an unsupported colour space"));
+    match entries.next::<Name<'_>>().as_ref().map(|name| name.as_ref()) {
+        Some(b"Lab") => {
+            entries.next::<Dict<'_>>().ok_or_else(|| LayeredPdfError::corrupt("Lab CompositeImage has no colour-space dictionary"))?;
+            Ok((ColorMode::Lab, None))
+        }
+        Some(b"ICCBased") => {
+            let stream = entries.next::<Stream<'_>>().ok_or_else(|| LayeredPdfError::corrupt("ICCBased CompositeImage has no profile"))?;
+            let count = stream.dict().get::<i64>(b"N").ok_or_else(|| LayeredPdfError::corrupt("CompositeImage ICC profile channel count is invalid"))?;
+            let profile = decode_private_stream(stream, "CompositeImage ICC profile")?;
+            let mode = match (count, profile.get(16..20)) {
+                (1, Some(b"GRAY")) => ColorMode::Grayscale,
+                (3, Some(b"RGB ")) => ColorMode::Rgb,
+                (3, Some(b"Lab ")) => ColorMode::Lab,
+                (4, Some(b"CMYK")) => ColorMode::Cmyk,
+                _ => return Err(LayeredPdfError::corrupt("CompositeImage ICC data colour space is unsupported or inconsistent with its channel count")),
+            };
+            Ok((mode, Some(profile)))
+        }
+        _ => Err(unsupported()),
     }
-    entries.next::<Stream<'_>>().ok_or_else(|| LayeredPdfError::corrupt("ICCBased CompositeImage has no profile"))
-}
-
-/// Reads the composite ICC profile's declared channel count as an unsigned 16-bit value.
-fn composite_icc_channels(composite: &Stream<'_>) -> Result<u16, LayeredPdfError> {
-    let profile = composite_icc_stream(composite)?;
-    let count = profile.dict().get::<i64>(b"N").ok_or_else(|| LayeredPdfError::corrupt("CompositeImage ICC profile channel count is invalid"))?;
-    u16::try_from(count).map_err(|_| LayeredPdfError::corrupt("CompositeImage ICC profile channel count is out of range"))
-}
-
-/// Decodes the composite's bounded ICC profile when its colour space is an array; returns `None` for non-array spaces.
-fn composite_icc_profile(composite: &Stream<'_>) -> Result<Option<Vec<u8>>, LayeredPdfError> {
-    if composite.dict().get::<Array<'_>>(b"ColorSpace").is_none() {
-        return Ok(None);
-    }
-    let profile = composite_icc_stream(composite)?;
-    decode_private_stream(profile, "CompositeImage ICC profile").map(Some)
 }
 
 /// Check the reader's source limit before either the dialog or the importer opens the bytes.

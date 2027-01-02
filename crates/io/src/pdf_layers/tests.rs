@@ -35,6 +35,11 @@ fn stream(data: &[u8], attributes: &str) -> Vec<u8> {
 /// Builds a Photoshop-preserved PDF with supplied layer blocks, composite depth, and optional ICC profile.
 fn preserved(blocks: &[u8], depth: u16, profile: Option<&[u8]>, resources: &str, filter: &str) -> Vec<u8> {
     let color = if profile.is_some() { "[/ICCBased 7 0 R]" } else { "/DeviceRGB" };
+    preserved_with_color(blocks, depth, color, profile, resources, filter)
+}
+
+/// Supplies the composite colour-space declaration independently of the layer bytes.
+fn preserved_with_color(blocks: &[u8], depth: u16, color: &str, profile: Option<&[u8]>, resources: &str, filter: &str) -> Vec<u8> {
     let mut objects = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -112,7 +117,12 @@ fn options(mode: PdfImportMode) -> ImportOptions {
 
 /// Creates a three-by-two RGB document with one named, partially transparent layer at the requested depth.
 fn source(depth: SampleType) -> Document {
-    let mut document = Document::new("source", Size::new(3, 2), DocColorMode::Rgb, depth);
+    source_in_mode(DocColorMode::Rgb, depth)
+}
+
+/// Builds the same authored pixels in a three-channel document of the given colour mode.
+fn source_in_mode(mode: DocColorMode, depth: SampleType) -> Document {
+    let mut document = Document::new("source", Size::new(3, 2), mode, depth);
     document.layers.push(Layer::raster("Authored layer", document.pixel_format()));
     document.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 3, 2), &[0.125, 0.5, 0.875, 0.5]);
     document
@@ -462,6 +472,37 @@ fn composite_icc_profile_survives_without_an_image_resources_copy() {
     let bytes = preserved(&blocks(&original), 8, Some(&profile), "", "");
     let imported = crate::import("profile.pdf", &bytes).unwrap();
     assert_eq!(imported.document.icc_profile.as_deref().map(Vec::as_slice), Some(profile.as_slice()));
+}
+
+/// Both PDF representations must recover editable Lab channels rather than reinterpret them as RGB.
+#[test]
+fn lab_composites_recover_native_layers_with_or_without_an_icc_profile() {
+    let original = source_in_mode(DocColorMode::Lab, SampleType::U8);
+    let tagged = blocks(&original);
+    let expected = original.layers[0].surface().unwrap().to_interleaved(Rect::new(0, 0, 3, 2));
+    let lab = craft_cms::Builtin::LabD50.profile().to_bytes();
+    for (color, profile) in [("[/Lab << /WhitePoint [0.9642 1 0.8249] >>]", None), ("[/ICCBased 7 0 R]", Some(lab.as_slice()))] {
+        let bytes = preserved_with_color(&tagged, 8, color, profile, "", "");
+        for mode in [PdfImportMode::Auto, PdfImportMode::Layers] {
+            let doc = crate::import_with_options("lab.pdf", &bytes, &options(mode)).unwrap().document;
+            assert_eq!(doc.mode, DocColorMode::Lab);
+            assert_eq!(doc.icc_profile.as_deref().map(Vec::as_slice), profile);
+            assert_eq!(doc.layers[0].name, original.layers[0].name);
+            assert_eq!(doc.layers[0].surface().unwrap().to_interleaved(Rect::new(0, 0, 3, 2)), expected);
+        }
+    }
+}
+
+/// Missing or contradictory profile data must not turn three unknown channels into RGB.
+#[test]
+fn invalid_icc_data_space_requires_explicit_rendering() {
+    let tagged = blocks(&source(SampleType::U8));
+    let gray = craft_cms::Builtin::GrayGamma22.profile().to_bytes();
+    for profile in [&gray[..16], gray.as_slice()] {
+        let bytes = preserved(&tagged, 8, Some(profile), "", "");
+        let error = crate::import("invalid.pdf", &bytes).unwrap_err();
+        assert!(matches!(&error, IoError::Pdf(message) if message.contains("ICC") && message.contains("render mode")), "{error}");
+    }
 }
 
 /// Decodes Flate-compressed preservation blocks through the bounded path without changing layer pixels.
