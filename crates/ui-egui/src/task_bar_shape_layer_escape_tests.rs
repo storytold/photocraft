@@ -132,6 +132,95 @@ fn escape_on_a_stroke_colour_drag_restores_a_zero_width() {
     assert_eq!(history(&h), before + 1, "the drag and its cancel stay one history step");
 }
 
+fn black_fills() -> [photocraft_doc::Fill; 2] {
+    [photocraft_doc::Fill::Solid(Color::rgba(0.0, 0.0, 0.0, 1.0)), photocraft_doc::Fill::Solid(Color::rgba(0.0, 0.0, 0.0, 1.0))]
+}
+
+/// Escape on a Fill drag over a CMYK fill puts the stored CMYK colour back, not the RGB preview the chip showed.
+#[test]
+fn escape_on_a_fill_drag_restores_the_stored_colour_model() {
+    let (mut h, id) = harness();
+    let cmyk = Color { mode: photocraft_doc::ColorMode::Cmyk, c: [0.2, 0.4, 0.6, 0.1], alpha: 1.0 };
+    h.state_mut().run("shape.edit", json!({"layer": id.0, "fill": cmyk})).unwrap();
+    h.run_steps(3);
+    let stored = shape(&h, id).fill.unwrap();
+    assert_eq!(stored, photocraft_doc::Fill::Solid(cmyk), "the fill is stored as CMYK");
+    let preview = crate::shape_paint_ui::paint_of(Some(&stored));
+    let ctx = h.ctx.clone();
+    let gradients = black_fills();
+    let id0 = GestureId::new(6);
+    let t = super::target(h.state()).unwrap();
+    let first = vec![EditEvent::<Paint>::begin(id0, Mixed::Same(preview.clone()), std::sync::Arc::from("Fill"), None), EditEvent::update(id0, blue())];
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], first.into_iter().map(super::Change::Fill).collect());
+    assert_eq!(fill_color(&h, id), Some([0.0, 0.0, 1.0, 1.0]), "the drag changed the fill");
+    let t = super::target(h.state()).unwrap();
+    let cancel = EditEvent::<Paint>::cancel(id0, CancelReason::Dismissed, Some(Mixed::Same(preview)));
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], vec![super::Change::Fill(cancel)]);
+    assert_eq!(shape(&h, id).fill, Some(stored), "the CMYK colour comes back as stored");
+}
+
+/// A cancel that restores what the layer already holds runs no edit: no empty history step.
+#[test]
+fn a_cancel_restoring_what_the_layer_holds_adds_no_step() {
+    let (mut h, id) = harness();
+    let ctx = h.ctx.clone();
+    let gradients = black_fills();
+    let id0 = GestureId::new(7);
+    let t = super::target(h.state()).unwrap();
+    // The gesture's start is seen, but no edit of it reached the document.
+    let seen = EditEvent::<Paint>::update(id0, red());
+    let _ = super::gesture_start(&ctx, &t, "fill", &seen);
+    let before = history(&h);
+    let cancel = EditEvent::<Paint>::cancel(id0, CancelReason::Dismissed, Some(Mixed::Same(red())));
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], vec![super::Change::Fill(cancel)]);
+    assert_eq!(fill_color(&h, id), Some([1.0, 0.0, 0.0, 1.0]), "the fill stays red");
+    assert_eq!(history(&h), before, "no history step");
+}
+
+/// A cancel of a gesture that began on another layer does not write to the layer the bar shows now.
+#[test]
+fn a_cancel_of_a_gesture_from_another_layer_is_ignored() {
+    let (mut h, first) = harness();
+    let ctx = h.ctx.clone();
+    let gradients = black_fills();
+    let id0 = GestureId::new(8);
+    let t = super::target(h.state()).unwrap();
+    let begin = EditEvent::<Paint>::begin(id0, Mixed::Same(red()), std::sync::Arc::from("Fill"), None);
+    let _ = super::gesture_start(&ctx, &t, "fill", &begin);
+    let second = h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#0000ff"})).unwrap()["layer"].as_u64().unwrap();
+    h.state_mut().sync_views();
+    h.run_steps(3);
+    let t2 = super::target(h.state()).unwrap();
+    assert_eq!(t2.layer, LayerId(second), "the new shape is the bar's target");
+    assert_ne!(t2.layer, first);
+    let before = history(&h);
+    let cancel = EditEvent::<Paint>::cancel(id0, CancelReason::Dismissed, Some(Mixed::Same(red())));
+    super::apply(h.state_mut(), &ctx, &t2, &gradients, [None; 2], vec![super::Change::Fill(cancel)]);
+    assert_eq!(fill_color(&h, LayerId(second)), Some([0.0, 0.0, 1.0, 1.0]), "the other layer keeps its fill");
+    assert_eq!(history(&h), before, "no history step");
+}
+
+/// Escape on a stroke width drag that began on a shape with no stroke takes the stroke away again.
+#[test]
+fn escape_on_a_stroke_width_drag_restores_an_absent_stroke() {
+    let (mut h, id) = harness();
+    assert!(shape(&h, id).stroke.is_none(), "the shape starts with no stroke");
+    let ctx = h.ctx.clone();
+    let gradients = black_fills();
+    let id0 = GestureId::new(9);
+    let t = super::target(h.state()).unwrap();
+    let first = vec![
+        EditEvent::begin(id0, Mixed::Same(ShapeChange::StrokeWidth(0.0)), std::sync::Arc::from("Stroke width"), None),
+        EditEvent::update(id0, ShapeChange::StrokeWidth(6.0)),
+    ];
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], first.into_iter().map(super::Change::Cells).collect());
+    assert_eq!(shape(&h, id).stroke.map(|s| s.width), Some(6.0), "the drag made a stroke");
+    let t = super::target(h.state()).unwrap();
+    let cancel = EditEvent::cancel(id0, CancelReason::Dismissed, Some(Mixed::Same(ShapeChange::StrokeWidth(0.0))));
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], vec![super::Change::Cells(cancel)]);
+    assert!(shape(&h, id).stroke.is_none(), "the shape has no stroke again");
+}
+
 /// Escape on a radius drag restores the radius the drag began with.
 #[test]
 fn escape_on_a_radius_drag_restores_the_first_radius_in_one_step() {
