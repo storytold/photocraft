@@ -18,7 +18,7 @@ type AppHarness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 /// A's bottom edge.
 const A_BOTTOM: f64 = 260.0;
 
-/// The 1000 x 800 document, layer A at (100,100)-(300,260), the Background selected, rulers and
+/// The 1000 x 800 document, layer A at (100,100)-(300,260) selected, rulers and
 /// Snap on, the Move tool, one view at 100 % centred on (300, 300).
 fn harness() -> AppHarness {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -28,8 +28,6 @@ fn harness() -> AppHarness {
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 160})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
-    let background = app.session.active().unwrap().doc.layers[0].id;
-    app.run("layer.select", json!({"layer": background.0})).unwrap();
     app.ui.extras.rulers = true;
     app.ui.extras.snap = true;
     app.ui.tool = Tool::Move;
@@ -88,6 +86,24 @@ fn drag(h: &mut AppHarness, from: Pos2, to: Pos2, mut check_during: impl FnMut(&
     h.run_steps(2);
 }
 
+/// Presses at `from` and moves halfway to `to`, leaving the button held.
+fn press_and_move(h: &mut AppHarness, from: Pos2, to: Pos2) {
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for i in 1..=2 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 4.0)));
+        h.run_steps(2);
+    }
+}
+
+/// Releases the primary button at `at`.
+fn release(h: &mut AppHarness, at: Pos2) {
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
 fn horizontal_guides(h: &AppHarness) -> Vec<f64> {
     h.state().session.active().unwrap().doc.guides.horizontal.clone()
 }
@@ -122,4 +138,32 @@ fn a_ruler_guide_snaps_to_the_selected_layer_edge_with_a_second_view() {
     let to = pane_at(&h, dragging, 200.0, 263.0);
     drag(&mut h, from, to, |h| assert!(h.state().guide_dragging, "the guide drag stays live after the other view drew"));
     assert_eq!(horizontal_guides(&h), vec![A_BOTTOM], "released 3 px from A's bottom edge, the guide snaps onto it");
+}
+
+#[test]
+fn closing_the_dragging_view_clears_the_guide_drag() {
+    let mut h = harness();
+    let dragging = tiled_two_views(&mut h);
+    let (from, to) = (pane_top_ruler_at(&h, dragging, 200.0, 263.0), pane_at(&h, dragging, 200.0, 263.0));
+    press_and_move(&mut h, from, to);
+    assert!(h.state().guide_dragging, "the guide drag is live before the view closes");
+    assert_eq!(h.state().guide_drag_view, Some(host(dragging)));
+    assert!(crate::canvas::document_windows::close_active_view(h.state_mut()), "the document has another view");
+    assert!(!h.state().guide_dragging && h.state().guide_drag_view.is_none(), "closing the owner view clears its guide drag");
+    release(&mut h, to);
+    assert!(!h.state().guide_dragging && h.state().guide_drag_view.is_none(), "the released drag leaves no stale guide state");
+}
+
+#[test]
+fn switching_documents_during_a_guide_drag_clears_the_guide_drag() {
+    let mut h = harness();
+    let dragging = tiled_two_views(&mut h);
+    let (from, to) = (pane_top_ruler_at(&h, dragging, 200.0, 263.0), pane_at(&h, dragging, 200.0, 263.0));
+    press_and_move(&mut h, from, to);
+    assert!(h.state().guide_dragging, "the guide drag is live before the document switch");
+    assert_eq!(h.state().guide_drag_view, Some(host(dragging)));
+    h.state_mut().run("file.new", json!({"width": 300, "height": 300})).unwrap();
+    release(&mut h, to);
+    assert_eq!(h.state().session.active_index(), Some(1), "the new document is active");
+    assert!(!h.state().guide_dragging && h.state().guide_drag_view.is_none(), "the other document inherits no guide drag");
 }

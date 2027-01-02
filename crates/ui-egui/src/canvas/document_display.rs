@@ -518,6 +518,12 @@ fn ruler_canvas_rect(ui: &egui::Ui, rect: Rect) -> Rect {
 /// press and moves did. `view` is the view after the canvas's pass.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, pass: &CanvasPass<'_>) -> Shown {
     let (ctx, host, idx, doc, output, rect, ppp) = (pass.ctx, pass.host, pass.host.idx, pass.doc, pass.output, pass.rect, pass.ppp);
+    // A guide drag ends when its document stops being active, so a later pass of another document
+    // cannot inherit the stale flag; the owner view's own passes return without clearing it (#34367).
+    if app.guide_drag_view.is_some_and(|owner| app.session.active_index() != Some(owner.idx)) {
+        app.guide_dragging = false;
+        app.guide_drag_view = None;
+    }
     let rect = if app.ui.extras.rulers { ruler_canvas_rect(ui, rect) } else { rect };
     let given = view.canvas_view(rect, ppp, pass.flip, pass.aspect);
     let id = host.canvas_id();
