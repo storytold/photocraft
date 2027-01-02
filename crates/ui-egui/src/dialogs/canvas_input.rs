@@ -42,8 +42,8 @@ pub(crate) enum DialogPick {
     Color,
     /// A parameter dialog's eyedropper toggle.
     ParamDropper,
-    /// Edit › Fill open: a click on the image picks the Foreground colour with the Eyedropper, which the toolbar and the
-    /// options bar show as current meanwhile ([`shown_tool`], #14654).
+    /// The Eyedropper picks the Foreground colour while Edit › Fill, Edit › Stroke, Stroke Path, or Stroke Subpath is open.
+    /// The toolbar and options bar show the Eyedropper while the pick is armed ([`shown_tool`], #14654).
     FillForeground,
     /// Color Range's sampling.
     ColorRange,
@@ -112,8 +112,12 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
             return Some(DialogPick::ParamDropper);
         }
     }
-    // Fill and Stroke both use the Eyedropper to pick the Foreground while on top.
-    if dialogs.get_by_id::<HostedParamDialog>(top).and_then(|dialog| dialog.key()).is_some_and(|key| super::fill_ui::owns(key) || super::stroke_ui::owns(key)) {
+    // Fill, Stroke, and Stroke Path all use the Eyedropper to pick the Foreground while on top.
+    if dialogs
+        .get_by_id::<HostedParamDialog>(top)
+        .and_then(|dialog| dialog.key())
+        .is_some_and(|key| super::fill_ui::owns(key) || super::stroke_ui::owns(key) || key == "path.stroke")
+    {
         return Some(DialogPick::FillForeground);
     }
     // PLAN: `pattern_fill_ui::drag_target(app)` takes the hosted dialog (dialogs-w60), not the base's field map.
@@ -124,8 +128,8 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     super::filter_preview_ui::locator(app).is_some().then_some(DialogPick::Locator)
 }
 
-/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill or Stroke is open, since a click on the
-/// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
+/// The tool the toolbar and the options bar show as current: the Eyedropper while the Foreground pick is armed for
+/// Edit › Fill, Edit › Stroke, Stroke Path, or Stroke Subpath, and while Replace Color is open, whose droppers sample the
 /// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
 /// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
 pub(crate) fn shown_tool(app: &PhotocraftApp) -> Tool {
@@ -402,11 +406,23 @@ pub(crate) fn pick_dropper(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) ->
     true
 }
 
-/// A press at `at` with Fill open: the Foreground colour becomes what the Eyedropper picks there, with its Sample Size
-/// and Sample. An Alt press is not taken (the reference application's Alt-click there was not measured), and a point
-/// off the image or over transparency changes nothing but is still the dialog's press.
+/// Whether the top dialog is Stroke Path or Stroke Subpath, whose Foreground pick is a click: it samples on the release
+/// of a press that never moved, so a drag that starts on the picture leaves the Foreground colour alone.
+pub(crate) fn picks_on_release(app: &PhotocraftApp) -> bool {
+    let dialogs = &app.framework.dialogs;
+    dialogs.stack().top().and_then(|id| dialogs.get_by_id::<HostedParamDialog>(id)).and_then(|dialog| dialog.key()) == Some("path.stroke")
+}
+
+/// A press at `at` with Edit › Fill, Edit › Stroke, Stroke Path, or Stroke Subpath open samples the Foreground colour
+/// using the Eyedropper's Sample Size and Sample. Stroke Path and Stroke Subpath require an unmodified press, and the
+/// dialog tool calls this for them on the release of a click ([`picks_on_release`]), not on the press.
+/// Edit › Fill and Edit › Stroke decline Alt presses. A press off the image or over transparency is consumed without
+/// changing the Foreground colour.
 pub(crate) fn pick_fill_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
     if mods.alt {
+        return false;
+    }
+    if !mods.is_none() && picks_on_release(app) {
         return false;
     }
     let options = app.ui.tool_options.eyedropper;

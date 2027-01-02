@@ -29,6 +29,7 @@ fn select(app: &mut PhotocraftApp, layer: u64, start: usize, end: usize) {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
 }
 fn text(app: &PhotocraftApp, id: u64) -> &photocraft_doc::TextLayer {

@@ -340,7 +340,8 @@ fn slice_edit_schemas_name_all_supported_keys() {
         "outsets",
     ];
     let addresses = ["slice", "number"];
-    let set_keys = [&addresses[..], &options[..]].concat();
+    // `slice.set` also takes several slices with one offset (#26902).
+    let set_keys = [&addresses[..], &["slices", "offset"][..], &options[..]].concat();
     let divide_keys = ["slice", "number", "horizontal", "horizontalSize", "vertical", "verticalSize"];
     let cases = [("slice.new", &options[..]), ("slice.set", &set_keys[..]), ("slice.promote", &addresses[..]), ("slice.divide", &divide_keys[..])];
     for (command, expected) in cases {
@@ -483,4 +484,138 @@ fn divide_refuses_more_parts_than_one_division_makes() {
     assert_eq!(r["count"], 10_000);
     assert_eq!(doc(&s).slices.list.len(), 10_000);
     assert!(s.execute("slice.list", json!({})).is_ok());
+}
+
+/// A layer-based slice frames the outline a shape's layer effects follow, also where the fill's own
+/// pixels are clear (an 8-bit fill of alpha 0.001 rounds to zero opacity but keeps its colour).
+mod shape_effect_outline {
+    use super::*;
+    use photocraft_color::blend::BlendMode;
+    use photocraft_color::{Color, PixelFormat};
+    use photocraft_doc::vector::{Path, ShapeLayer, Subpath};
+    use photocraft_doc::{Effect, Fill, FxCommon, FxPaint, LayerId, StrokeFx, StrokePosition};
+
+    use photocraft_raster::Surface;
+
+    const SHAPE: Rect = Rect::new(50, 60, 150, 140);
+
+    fn stroke_fx() -> Effect {
+        Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size: 4.0,
+            position: StrokePosition::Outside,
+            paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+            overprint: false,
+            fill: Default::default(),
+        })
+    }
+
+    /// A filled rectangle shape whose cached pixels are clear, with an outside Stroke effect.
+    fn clear_shape(s: &mut Session, with_effect: bool) -> LayerId {
+        s.edit("paint", |doc, active| {
+            let mut l = Layer::new(
+                "shape",
+                LayerContent::Shape(ShapeLayer {
+                    path: Path::new(vec![Subpath::polygon(&[(50.0, 60.0), (150.0, 60.0), (150.0, 140.0), (50.0, 140.0)])]),
+                    fill: Some(Fill::Solid(Color::rgba(1.0, 0.0, 0.0, 0.001))),
+                    cache: Some(Surface::new(PixelFormat::RGBA8)),
+                    ..Default::default()
+                }),
+            );
+            if with_effect {
+                l.effects.items = vec![stroke_fx()];
+            }
+            let id = doc.insert_above(None, l);
+            *active = Some(id);
+            Ok(id)
+        })
+        .unwrap()
+    }
+
+    fn set_cache(doc: &mut Document, id: LayerId, px: &[f32; 4]) {
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            sh.cache.as_mut().unwrap().fill_rect(SHAPE, px);
+        }
+    }
+
+    fn expected(s: &Session, id: LayerId) -> Rect {
+        let l = s.active().unwrap().doc.layer(id).unwrap();
+        SHAPE.inflate(photocraft_compose::effects::margin(l))
+    }
+
+    #[test]
+    fn layer_based_slice_frames_the_effect_outline_of_a_clear_filled_shape() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+        let id = clear_shape(&mut s, true);
+        let want = expected(&s, id);
+        assert!(want.width() > SHAPE.width(), "the Stroke effect has a margin");
+        let created = s.execute("layer.newLayerBasedSlice", json!({"layer": id.0})).unwrap();
+        assert_eq!(created["rect"], json!([want.x0, want.y0, want.width(), want.height()]));
+
+        // A refresh (after any command) keeps the slice on the outline instead of dropping it.
+        s.execute("select.all", json!({})).unwrap();
+        let slices = &s.active().unwrap().doc.slices.list;
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].rect, want);
+    }
+
+    #[test]
+    fn refresh_keeps_a_slice_whose_shape_fill_turns_clear() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+        let id = clear_shape(&mut s, true);
+        // Paint the cache opaque first, slice it, then clear it again (colour kept, alpha zero).
+        s.edit("paint", |doc, _| {
+            set_cache(doc, id, &[1.0; 4]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.newLayerBasedSlice", json!({"layer": id.0})).unwrap();
+        let want = s.active().unwrap().doc.slices.list[0].rect;
+        s.edit("paint", |doc, _| {
+            set_cache(doc, id, &[1.0, 0.0, 0.0, 0.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        let slices = &s.active().unwrap().doc.slices.list;
+        assert_eq!(slices.len(), 1, "the slice follows the effect outline, not the clear pixels");
+        assert_eq!(slices[0].rect, want);
+    }
+
+    #[test]
+    fn layer_based_slice_keeps_a_clear_filled_shape_narrower_than_one_pixel() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+        let id = s
+            .edit("paint", |doc, active| {
+                let mut l = Layer::new(
+                    "thin",
+                    LayerContent::Shape(ShapeLayer {
+                        path: Path::new(vec![Subpath::polygon(&[(50.2, 60.0), (50.8, 60.0), (50.8, 140.0), (50.2, 140.0)])]),
+                        fill: Some(Fill::Solid(Color::rgba(1.0, 0.0, 0.0, 0.001))),
+                        cache: Some(Surface::new(PixelFormat::RGBA8)),
+                        ..Default::default()
+                    }),
+                );
+                l.effects.items = vec![stroke_fx()];
+                let id = doc.insert_above(None, l);
+                *active = Some(id);
+                Ok(id)
+            })
+            .unwrap();
+        let margin = photocraft_compose::effects::margin(s.active().unwrap().doc.layer(id).unwrap());
+        let want = Rect::new(50, 60, 51, 140).inflate(margin);
+        let created = s.execute("layer.newLayerBasedSlice", json!({"layer": id.0})).unwrap();
+        assert_eq!(created["rect"], json!([want.x0, want.y0, want.width(), want.height()]));
+    }
+
+    #[test]
+    fn clear_filled_shape_without_an_effect_has_no_slice() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+        let id = clear_shape(&mut s, false);
+        assert!(s.execute("layer.newLayerBasedSlice", json!({"layer": id.0})).is_err());
+    }
 }

@@ -49,8 +49,8 @@ pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
 pub(crate) use invoke::{
-    dialog_reply, draft_before_save, drop_unchanged_frame_size, frame_convert_row, invoke_typed, invoke_unguarded, keep_frame_opened_size, panel_alias,
-    paste_clipboard_text_into_type_edit, seed_frame_size,
+    dialog_reply, draft_before_save, drop_unchanged_frame_size, frame_convert_row, held_by_mode, invoke_typed, invoke_unguarded, keep_frame_opened_size,
+    panel_alias, paste_clipboard_text_into_type_edit, seed_frame_size,
 };
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
@@ -299,6 +299,9 @@ mod view_show_mesh_edit_pins_tests;
 
 #[cfg(test)]
 mod type_point_overflow_prompt_tests;
+
+#[cfg(test)]
+mod video_frames_limit_prompt_tests;
 
 #[cfg(test)]
 mod type_work_path_ends_edit_tests;
@@ -584,3 +587,9 @@ mod file_menu_close_save_block_tests;
 
 #[cfg(test)]
 mod new_video_layer_panel_tests;
+
+#[cfg(test)]
+mod proof_setup_checks_tests;
+
+#[cfg(test)]
+pub(crate) mod restore_all_frames_confirm_tests;

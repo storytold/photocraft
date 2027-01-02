@@ -194,9 +194,9 @@ fn a_browser_drop_is_centred_on_the_selection() {
     let mut app = browser_app();
     let ctx = app.ctx().clone();
     let names = ["photo.png".to_string(), "other.png".to_string()];
-    assert_eq!(app.dropped_on_canvas(&ctx, &names[..1], egui::Modifiers::NONE), (vec![true], None), "no selection");
+    assert_eq!(app.dropped_on_canvas(&ctx, &names[..1], egui::Modifiers::NONE), (vec![CanvasDropFate::Place], None), "no selection");
     select(&mut app);
-    assert_eq!(app.dropped_on_canvas(&ctx, &names, egui::Modifiers::NONE), (vec![true, true], None), "several files");
+    assert_eq!(app.dropped_on_canvas(&ctx, &names, egui::Modifiers::NONE), (vec![CanvasDropFate::Place, CanvasDropFate::Place], None), "several files");
     let (_, target) = app.dropped_on_canvas(&ctx, &names[..1], egui::Modifiers::NONE);
     deliver_browser_drop(&mut app, target);
     assert_eq!(placed(&app), SELECTION);
@@ -230,7 +230,10 @@ fn a_preset_counts_towards_the_drop_size_on_desktop_and_in_the_browser() {
     let mut browser = browser_app();
     select(&mut browser);
     let ctx = browser.ctx().clone();
-    assert_eq!(browser.dropped_on_canvas(&ctx, &["photo.png".into(), "brushes.abr".into()], egui::Modifiers::NONE), (vec![true, false], None));
+    assert_eq!(
+        browser.dropped_on_canvas(&ctx, &["photo.png".into(), "brushes.abr".into()], egui::Modifiers::NONE),
+        (vec![CanvasDropFate::Place, CanvasDropFate::Open], None)
+    );
 }
 
 /// A browser drop beside the active frame fills that frame, with a selection too.

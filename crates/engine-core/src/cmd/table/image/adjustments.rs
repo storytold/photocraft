@@ -294,7 +294,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 let eyedropped = if matches!(kind.as_str(), "levels" | "curves") { crate::adjust_params::eyedropper_from_params(s, &kind, p)? } else { None };
                 let mut adj = match eyedropped {
                     Some(adj) => adj,
-                    None => crate::adjust_params::from_command_params(&kind, p, None, doc_mode(s))?,
+                    None => {
+                        if kind == "curves" {
+                            crate::adjust_params::check_lab_curves_composite("layer.newAdjustmentLayer.curves", p, doc_mode(s))?;
+                        }
+                        crate::adjust_params::from_command_params(&kind, p, None, doc_mode(s))?
+                    }
                 };
                 if let photocraft_doc::Adjustment::PhotoFilter { preserve_luminosity, .. } = &mut adj
                     && p.get("preserveLuminosity").is_none_or(Value::is_null)
@@ -352,6 +357,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 // Selective Color works only in RGB and CMYK, on a visible pixel layer or a smart object (#26545).
                 "selectiveColor" => crate::adjust_cmds::selective_color_enabled,
+                "vibrance" => crate::adjust_cmds::vibrance_enabled,
                 // Threshold is refused in 32-bit documents and on a hidden pixel layer (#26665).
                 "threshold" => crate::adjust_cmds::threshold_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
@@ -370,14 +376,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
                 }
-                if kind == "hueSaturation" {
-                    crate::adjust_cmds::hue_saturation_refusal(s, p)?;
-                }
-                if kind == "selectiveColor" {
-                    crate::adjust_cmds::selective_color_refusal(s, p)?;
-                }
-                if kind == "threshold" {
-                    crate::adjust_cmds::threshold_refusal(s, p)?;
+                match kind.as_str() {
+                    "hueSaturation" => crate::adjust_cmds::hue_saturation_refusal(s, p)?,
+                    "selectiveColor" => crate::adjust_cmds::selective_color_refusal(s, p)?,
+                    "threshold" => crate::adjust_cmds::threshold_refusal(s, p)?,
+                    "vibrance" => crate::adjust_cmds::vibrance_empty_refusal(s, p)?,
+                    _ => {}
                 }
                 let filled;
                 let p = if kind == "colorLookup" {
@@ -414,6 +418,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         } else {
                             p.clone()
                         };
+                        check_image_curves_lab(s, &kind, &tone, p)?;
                         crate::adjust_params::from_command_params(&kind, &tone, None, adjust_mode(s, p))?
                     }
                 };
@@ -517,6 +522,13 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     });
     v
+}
+
+fn check_image_curves_lab(s: &crate::Session, kind: &str, tone: &Value, p: &Value) -> crate::Result<()> {
+    if kind == "curves" && crate::color_channels::target(s, p)?.is_none() {
+        crate::adjust_params::check_lab_curves_composite("image.adjustments.curves", tone, adjust_mode(s, p))?;
+    }
+    Ok(())
 }
 
 /// `p` with Color Lookup's defaults: tetrahedral interpolation and dither on, as the reference application applies

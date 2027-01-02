@@ -170,13 +170,13 @@ fn pathless_alt_drop_warns_before_the_browser_reads_the_file() {
     app.services.cursor_pos = Some(Box::new(|_| Some(egui::pos2(100.0, 100.0))));
     // The keyboard state of this pass is empty: the drop event reported Alt.
     ctx.input_mut(|i| i.modifiers = Modifiers::NONE);
-    assert_eq!(app.dropped_on_canvas(&ctx, &["drop.png".into()], Modifiers::ALT).0, [true]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &["drop.png".into()], Modifiers::ALT).0, [crate::file_open::CanvasDropFate::Place]);
     assert!(app.ui.status.contains("without a path"), "{}", app.ui.status);
     assert!(!app.ui.status.contains("embed"), "placement follows the smart object preference: {}", app.ui.status);
     // The keys of this pass do not stand in for the drop's.
     app.ui.status.clear();
     ctx.input_mut(|i| i.modifiers = Modifiers::ALT);
-    assert_eq!(app.dropped_on_canvas(&ctx, &["drop.png".into()], Modifiers::NONE).0, [true]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &["drop.png".into()], Modifiers::NONE).0, [crate::file_open::CanvasDropFate::Place]);
     assert!(!app.ui.status.contains("without a path"), "{}", app.ui.status);
 }
 
