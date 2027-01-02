@@ -77,6 +77,19 @@ fn linking_and_embedding_work_from_the_frame_and_change_the_button() {
 }
 
 #[test]
+fn linking_opens_no_file_dialog_while_a_job_holds_the_document() {
+    let (mut h, _, files) = page(true);
+    let app = h.state_mut();
+    // The page stays on the frame while a blur of the background runs; nothing here applies its result.
+    let background = app.session.active().unwrap().doc.layers[0].id;
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    app.session.start("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    assert!(app.session.has_jobs());
+    click(&mut h, LINK);
+    assert!(files.requests().is_empty(), "no save dialog for a run that would be refused");
+}
+
+#[test]
 fn edit_contents_opens_the_frames_picture() {
     let (mut h, _, _) = page(true);
     let before = h.state().session.documents().len();

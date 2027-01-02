@@ -3000,6 +3000,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "layer.smartObjects.convertToLinked" => {
+            // No picker while a job holds the document: the run would be refused after it. The command's own rule reads the active
+            // layer, which the frame page leaves on the frame.
+            if let Some(why) = app.session.job_conflict_reason(id) {
+                return Some(Err(why));
+            }
             let layer = match photocraft_engine::cmd::explicit_layer(&app.session, params) {
                 Ok(layer) => layer,
                 Err(e) => return Some(Err(e.to_string())),
