@@ -1,0 +1,99 @@
+# Publishes the browser build to GitHub Pages, so the app runs from a URL without a server:
+# https://<owner>.github.io/photocraft/ (Settings › Pages › Source: GitHub Actions).
+#
+# It runs the same recipe as the `web` job of ci.yml and the Docker image: `packaging/web/package.sh`
+# builds the site with Trunk and ships the wasm gzipped in parts, so no file is near a host's per-file
+# cap. A release build takes tens of minutes, so this deploys from the release branch (each release
+# merges main into it) and on demand, not on every push to main.
+name: Web (GitHub Pages)
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  # Deployments queue rather than cancel: a run that is already uploading finishes first.
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the site
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    env:
+      # Match ci.yml and release.yml, so the published site is the build they gate.
+      TRUNK_VERSION: 0.21.14
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The translations at the commit in craft-i18n.rev, as the gate and release.yml embed them
+      # (sets CRAFT_I18N_DIR and CRAFT_I18N_REQUIRED=1).
+      - name: Check out craft-i18n
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: storytold/craft-common-actions/actions/rust-cache@main
+        with:
+          cache-version: v2
+          save-if: ${{ github.event_name == 'push' }}
+          align-environment: "true"
+      # Checksum-verified, as in release.yml's web build.
+      - name: Install trunk
+        uses: storytold/craft-common-actions/actions/install-trunk@main
+        with:
+          trunk-version: ${{ env.TRUNK_VERSION }}
+
+      # Runs Trunk's release builds, validates relative URLs, cuts the wasm into parts, checks the
+      # 24 MiB per-file limit and writes dist/release/photocraft-web-<version>.zip.
+      - name: Build and package the browser release
+        run: packaging/web/package.sh
+
+      - name: Unpack the site for Pages
+        id: site
+        run: |
+          set -eu
+          mkdir -p site
+          unzip -q dist/release/photocraft-web-*.zip -d site
+          # The zip holds one top-level folder (photocraft-web-<version>); Pages serves a folder's contents.
+          index="$(find site -maxdepth 3 -name index.html -print -quit)"
+          test -n "$index" || { echo "error: the package holds no index.html" >&2; exit 1; }
+          echo "dir=$(dirname "$index")" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: ${{ steps.site.outputs.dir }}
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
