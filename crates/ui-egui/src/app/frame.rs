@@ -85,6 +85,9 @@ impl PhotocraftApp {
         if !shortcuts::measuring(self) {
             crate::brush_picker::note_recent(self);
         }
+        // A preset picked while Brush Settings is closed or on another page still scrolls its grid later (#28355).
+        crate::brush_sections::note_preset_change(self);
+        crate::panels::libraries_panel::tick(self);
         crate::canvas::compare_split::settle(self);
         // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
         crate::retouch_ui::settle_selection_brush_mode(self);
@@ -148,13 +151,7 @@ impl PhotocraftApp {
         // After the handlers above that can make a text layer active, so a canvas release later in this frame starts new
         // text with its method (#28616); after the commit of a left edit above.
         type_tool::follow_anti_alias(self);
-        let arrived: Vec<(String, Vec<u8>)> =
-            self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
-        for (name, bytes) in arrived {
-            if let Err(e) = self.open_bytes(&name, &bytes) {
-                self.open_failed(&name, &e);
-            }
-        }
+        self.drain_inbox();
         // Web drops onto the canvas, read since the last frame: placed below, one at a time.
         self.queue_web_places();
         // Finder double-click / Open With / Dock drops (macOS open-documents events).

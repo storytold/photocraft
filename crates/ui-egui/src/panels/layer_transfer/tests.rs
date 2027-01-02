@@ -15,12 +15,12 @@ use crate::state::Tool;
 
 /// Document `d`'s view of `rect` (the canvas area, or a tile of it), as the transfer maps the pointer.
 fn view_of(app: &PhotocraftApp, d: usize, rect: Rect) -> craft::behavior::CanvasView {
-    app.ui.views[d].canvas_view(rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect())
+    app.ui.views[d].canvas_view(rect, app.canvas_ppp(), app.ui.views[d].flip_horizontal, app.ui.view.display_aspect())
 }
 
-/// The active document's view of the canvas area.
+/// The active document's view as its canvas showed it last.
 fn active_view(app: &PhotocraftApp) -> craft::behavior::CanvasView {
-    view_of(app, app.session.active_index().unwrap(), app.last_canvas_rect)
+    crate::canvas::testing::view(app).expect("the canvas has shown")
 }
 
 fn to_screen(view: &craft::behavior::CanvasView, x: f64, y: f64) -> Pos2 {

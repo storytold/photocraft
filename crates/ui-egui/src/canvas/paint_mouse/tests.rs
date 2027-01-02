@@ -74,12 +74,9 @@ pub(super) fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, button: Pointer
 
 fn alpha_at(h: &Harness<'static, Box<PhotocraftApp>>, screen: Pos2) -> f32 {
     let app = h.state();
-    let v = app.ui.views[0].clone();
-    let r = app.last_canvas_rect;
-    let d = (screen - r.center()) / v.zoom;
-    let (x, y) = ((d.x + v.center[0]) as i32, (d.y + v.center[1]) as i32);
+    let d = crate::canvas::testing::view(app).expect("the canvas has shown").to_doc(screen);
     let st = app.session.active().unwrap();
-    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)[3]
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(d.x as i32, d.y as i32)[3]
 }
 
 fn strokes(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<serde_json::Value> {
@@ -649,7 +646,8 @@ fn chosen_clear_stays_on_a_locked_background() {
     h.state_mut().ui.tool_options.brush_clear = true;
     let bg = h.state().session.active().unwrap().doc.background().unwrap().id;
     h.state_mut().run("layer.select", json!({"layer": bg.0})).unwrap();
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    h.state_mut().run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    assert!(h.state().session.active().unwrap().doc.layer(bg).unwrap().locks.all, "the Background has Lock All");
     h.run_steps(2);
     drag(&mut h, PointerButton::Primary);
     assert!(h.state().ui.tool_options.brush_clear, "the Mode still reads Clear");

@@ -31,7 +31,7 @@ pub use text_edit::{MaskSelectionMode, StyledTextClipboard, TextEdit, TypeInsert
 pub use tool::Tool;
 pub use tool_options::{
     GenerativeMode, GenerativeProcessing, MarqueeOptions, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY,
-    RemoveGenerative, SampleAllLayers, SelectionOverlayColor, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
+    RemoveGenerative, SampleAllLayers, SelectionOverlayColor, ToneOptions, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
 pub(crate) use transform::TransformHint;
@@ -147,6 +147,9 @@ pub struct View {
     /// Canvas camera rotation in degrees, wrapped to (−180, 180]. Turns the view, not the pixels.
     #[serde(default)]
     pub rotation: f32,
+    /// View › Flip Horizontal: this view is drawn mirrored; the document and its other views are untouched (#8461).
+    #[serde(default)]
+    pub flip_horizontal: bool,
     /// A discrete zoom command asks the canvas to ease to the camera above; never persisted.
     #[serde(skip)]
     pub(crate) zoom_animating: bool,
@@ -213,6 +216,7 @@ impl Default for View {
             pending: View::first_fit(),
             doc_size: [0, 0],
             rotation: 0.0,
+            flip_horizontal: false,
             zoom_animating: false,
             zoom_jumping: false,
             zoom_anchor: None,
@@ -690,6 +694,9 @@ pub struct UiState {
     /// Preset panels (Gradients, Patterns, Styles, Shapes, Tool Presets, Clone Source).
     #[serde(default)]
     pub presets_ui: crate::preset_panels::PresetUi,
+    /// The Libraries panel: the library shown, its form and selection; kept for the session.
+    #[serde(skip)]
+    pub libraries: crate::panels::libraries_panel::LibrariesUi,
     /// Character/Paragraph Styles, Glyphs and Check Spelling (see `type_panels_ui`).
     #[serde(default)]
     pub type_panels: crate::type_panels_ui::TypePanelsUi,
@@ -795,6 +802,15 @@ pub struct UiState {
     /// Brush Settings: selected section (0 = Brush Tip Shape).
     #[serde(default)]
     pub brush_section: usize,
+    /// The current Brushes row last seen by `brush_sections::note_preset_change` with the tool whose brush held it,
+    /// another tool since seen with no preset, and the row the Brush Tip Shape grid has yet to scroll to (#28355).
+    /// Not saved.
+    #[serde(skip)]
+    pub(crate) brush_tip_seen: Option<(Tool, BrushKey)>,
+    #[serde(skip)]
+    pub(crate) brush_tip_bare: Option<Tool>,
+    #[serde(skip)]
+    pub(crate) brush_tip_reveal: Option<BrushKey>,
     /// The Brush Settings dynamic controls whose curve editor is open.
     #[serde(skip)]
     pub brush_curves_open: BTreeSet<&'static str>,
@@ -947,6 +963,7 @@ impl Default for UiState {
             layer_comp_selected: None,
             layer_comp_selected_doc: None,
             presets_ui: Default::default(),
+            libraries: Default::default(),
             type_panels: Default::default(),
             find_replace: Default::default(),
             font_filters: Default::default(),
@@ -1000,6 +1017,9 @@ impl Default for UiState {
             properties_linked: true,
             properties_field_units: Default::default(),
             brush_section: 0,
+            brush_tip_seen: None,
+            brush_tip_bare: None,
+            brush_tip_reveal: None,
             brush_curves_open: BTreeSet::new(),
             brushes_panel: brushes_list(),
             tool_options: Tracked::new(ToolOptions::default()),

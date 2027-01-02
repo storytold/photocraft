@@ -72,6 +72,17 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
     }
 }
 
+/// Whether `name`, given as a plain string, would be read by [`parse_ref`] as something other than the
+/// alpha channel of that name: `"new"`, a special channel, or a colour or composite channel of any mode.
+/// Such a name is given as `{"name": name}`, which is always the alpha channel.
+pub(crate) fn reserved_channel_name(name: &str) -> bool {
+    const SPECIAL: [&str; 11] =
+        ["new", "composite", "merged", "quickmask", "quick mask", "selection", "transparency", "mask", "layermask", "vectormask", "vector mask"];
+    const MODES: [ColorMode; 6] = [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Bitmap];
+    SPECIAL.iter().any(|special| special.eq_ignore_ascii_case(name))
+        || MODES.iter().any(|&mode| composite_name(mode).eq_ignore_ascii_case(name) || color_names(mode).iter().any(|n| n.eq_ignore_ascii_case(name)))
+}
+
 pub(super) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
