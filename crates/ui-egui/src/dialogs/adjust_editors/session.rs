@@ -251,6 +251,8 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     let gray = is_gray(mode);
     let space = adjust_params::default_space(mode);
     let dynamic = app.session.prefs().interface.dynamic_color_sliders;
+    let pickers_unavailable = matches!(kind, "levels" | "curves") && !TonePicker::ALL.iter().any(|p| super::picker_supported(kind, *p, mode));
+    let gray_picker_unavailable = matches!(kind, "levels" | "curves") && !pickers_unavailable && !super::picker_supported(kind, TonePicker::Gray, mode);
     let setup = EditorSetup {
         channels: values::tone_channels(space, gray, None),
         histograms: if has_histogram(kind) {
@@ -262,6 +264,8 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         } else {
             Vec::new()
         },
+        pickers_unavailable,
+        gray_picker_unavailable,
         gradients: if kind == "gradientMap" { gradient_presets(app) } else { Vec::new() },
         swatches: swatches(app),
         tone: record.tone,

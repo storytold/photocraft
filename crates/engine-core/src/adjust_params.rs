@@ -24,6 +24,8 @@ use photocraft_doc::{Adjustment, LayerId};
 use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
+use crate::cmd::color_cmds::ColorExt;
+
 use crate::{EngineError, Result, ToolState, doc_state::Opening};
 
 /// Hue/Saturation and Black & White colour-range keys (storage order).
@@ -1440,23 +1442,29 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
 /// the sample's luma, removing the cast while keeping its brightness. A new white point clears
 /// those channel gammas and keeps the composite. Grayscale picks move only the composite input.
 ///
-/// CMYK and Lab (#25748) act on their own rows, with the display sample taken into the rows'
-/// space through the conversions the compositor applies them with. The cyan, magenta and yellow
-/// rows follow the RGB rule on the sample's ink brightness (1 - ink); the black ink row stays for
-/// all three pickers (measured: the picked colour keeps its black ink). In Lab only the Lightness
-/// row moves, to the sample's stored Lightness; the a and b rows stay (measured: the picked colour
-/// keeps its a and b), and Lab has no Neutral Gray picker.
+/// CMYK and Lab (#25748, #32573) act on their own rows through the document's colour profiles.
+/// In CMYK, Black/White set the cyan, magenta and yellow input ends from the sample's display RGB,
+/// and Neutral Gray sets their midtone gammas to the ink mix that displays as neutral gray at the
+/// sample's luma while keeping the sampled black ink; the black ink row stays for all three
+/// pickers. In Lab, Black/White move the Lightness row alone using the sample's working-gray
+/// value (default Dot Gain 20%), leaving the a and b rows unchanged; Lab has no Neutral Gray picker.
 pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
-    levels_eyedropper_rows(base, picker, sample, None, None, mode)
+    levels_eyedropper_rows(base, picker, sample, None, None, None, mode)
+}
+
+/// Native channel values sampled from a CMYK or Lab document for the Levels eyedropper.
+enum LevelsNative {
+    /// Sampled CMYK inks `[c, m, y, k]` (0..1 ink coverage).
+    Cmyk([f32; 4]),
+    /// Sampled Lab values normalized to 0..1 (`[L/100, (a+128)/255, (b+128)/255]`).
+    Lab([f32; 3]),
 }
 
 /// The document's own inks or stored Lab values at an `eyedropper` param's `at`, with layer `hide`
-/// hidden, as the three colour rows of a CMYK or Lab Levels read them (ink brightness of cyan,
-/// magenta and yellow, or stored L, a, b): what the rows act on, where a display colour only
-/// approximates them (many ink mixes show as one colour). `None` for a given `color`, for other
-/// modes, and for stacks the native compositors do not work out; those convert the display sample
-/// instead.
-fn levels_native_sample(doc: &photocraft_doc::Document, hide: Option<photocraft_doc::LayerId>, e: &Value) -> Option<[f32; 3]> {
+/// hidden: what the CMYK and Lab Levels eyedroppers sample from, where a display colour alone
+/// loses the black ink split. `None` for a given `color`, for other modes, and for stacks the
+/// native compositors do not work out; those convert the display sample instead.
+fn levels_native_sample(doc: &photocraft_doc::Document, hide: Option<photocraft_doc::LayerId>, e: &Value) -> Option<LevelsNative> {
     use crate::sample_cmds::{SampleLayers, sample_cmyk_at, sample_lab_at};
     if e.get("color").is_some() || !matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) {
         return None;
@@ -1475,24 +1483,60 @@ fn levels_native_sample(doc: &photocraft_doc::Document, hide: Option<photocraft_
     };
     let src = below.as_ref().unwrap_or(doc);
     if doc.mode == ColorMode::Cmyk {
-        let [c, m, y, _] = sample_cmyk_at(src, hide, x, y, size, zoom, SampleLayers::All)?.map(|ink| 1.0 - ink);
-        Some([c, m, y])
+        let inks = sample_cmyk_at(src, hide, x, y, size, zoom, SampleLayers::All)?;
+        Some(LevelsNative::Cmyk(inks))
     } else {
         let [l, a, b] = sample_lab_at(src, hide, x, y, size, zoom, SampleLayers::All)?;
-        Some([l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0])
+        Some(LevelsNative::Lab([l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0]))
     }
 }
 
-/// [`levels_eyedropper`]; `native` is the sample already in the rows' space
-/// ([`levels_native_sample`]), used in place of the converted display `sample` in CMYK and Lab.
-/// Without it a CMYK display sample is separated through `cmyk` (the document's
-/// [`photocraft_compose::cmyk_space`]), the separation the compositor applies the ink rows in.
+/// Solves for `[c, m, y]` inks (0..1) that display as neutral gray `[target_luma; 3]` in `cmyk`
+/// while keeping the sampled black ink `inks[3]` unchanged (#32573).
+fn cmyk_neutral_gray_inks(inks: [f32; 4], target_luma: f32, cmyk: Option<&std::sync::Arc<photocraft_color::convert::CmykSpace>>) -> [f32; 3] {
+    let k = inks[3].clamp(0.0, 1.0);
+    let target = target_luma.clamp(0.0, 1.0);
+    photocraft_color::convert::with_cmyk_space(cmyk, || {
+        let mut cmy = [inks[0].clamp(0.0, 1.0), inks[1].clamp(0.0, 1.0), inks[2].clamp(0.0, 1.0)];
+        for _ in 0..48 {
+            let rgb = photocraft_color::convert::cmyk_to_rgb([cmy[0], cmy[1], cmy[2], k]);
+            let mut max_err = 0.0f32;
+            for i in 0..3 {
+                let err = rgb[i] - target;
+                max_err = max_err.max(err.abs());
+                // More ink darkens its complementary RGB channel; damped fixed-point iteration
+                // converges across the diagonally dominant CMY -> RGB Jacobian.
+                cmy[i] = (cmy[i] + err * 0.6).clamp(0.0, 1.0);
+            }
+            if max_err < 1e-4 {
+                break;
+            }
+        }
+        cmy
+    })
+}
+
+/// Converts a normalized Lab sample `[L/100, (a+128)/255, (b+128)/255]` into the working Gray
+/// profile (default `DotGain20Compat`) for the Lab Levels Black/White eyedropper (#32573).
+fn lab_to_working_gray(lab_norm: [f32; 3], gray_profile: Option<&craft_cms::Profile>) -> f32 {
+    let dst = gray_profile.unwrap_or_else(|| craft_cms::Builtin::DotGain20Compat.profile());
+    let Ok(transform) = craft_cms::cached(craft_cms::Builtin::LabD50.profile(), dst, craft_cms::TransformOptions::default()) else {
+        return lab_norm[0].clamp(0.0, 1.0);
+    };
+    let mut out = [0.0f32; 1];
+    if transform.eval_fast(&lab_norm, &mut out).is_ok() { out[0].clamp(0.0, 1.0) } else { lab_norm[0].clamp(0.0, 1.0) }
+}
+
+/// [`levels_eyedropper`]; `native` is the document's sampled inks or Lab values
+/// ([`levels_native_sample`]), `cmyk` is the document's [`photocraft_compose::cmyk_space`], and
+/// `gray_profile` is the session's working Gray profile (default `DotGain20Compat`).
 fn levels_eyedropper_rows(
     base: &Value,
     picker: CurvesEyedropper,
     sample: [f32; 3],
-    native: Option<[f32; 3]>,
+    native: Option<LevelsNative>,
     cmyk: Option<&std::sync::Arc<photocraft_color::convert::CmykSpace>>,
+    gray_profile: Option<&craft_cms::Profile>,
     mode: ColorMode,
 ) -> Result<Adjustment> {
     const CMD: &str = "levels eyedropper";
@@ -1509,36 +1553,66 @@ fn levels_eyedropper_rows(
         set_levels_input(master, (sample[0] + sample[1] + sample[2]) / 3.0, picker == CurvesEyedropper::Black);
         return Ok(adjustment);
     }
-    // The sample in the space of the three colour rows.
-    let rows = match (*space, native) {
-        (ToneSpace::Rgb, _) => sample,
-        (_, Some(native)) => native,
-        (ToneSpace::Cmyk, None) => {
-            let [c, m, y, _] = photocraft_color::convert::with_cmyk_space(cmyk, || photocraft_color::convert::rgb_to_cmyk(sample)).map(|ink| 1.0 - ink);
-            [c, m, y]
-        }
-        (ToneSpace::Lab, None) => {
-            let [l, a, b] = photocraft_color::convert::srgb_to_lab(sample);
-            [l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0]
-        }
-    };
-    let rows = rows.map(|v| v.clamp(0.0, 1.0));
-    match picker {
-        CurvesEyedropper::Black | CurvesEyedropper::White => {
-            let is_black = picker == CurvesEyedropper::Black;
-            // Lab moves Lightness alone; RGB and CMYK move their three colour rows, never the black ink.
-            let moved = if *space == ToneSpace::Lab { 1 } else { per_channel.len() };
-            for (c, v) in per_channel.iter_mut().zip(rows).take(moved) {
-                set_levels_input(c, v, is_black);
-                if !is_black {
-                    c.gamma = 1.0;
+    match *space {
+        ToneSpace::Rgb => match picker {
+            CurvesEyedropper::Black | CurvesEyedropper::White => {
+                let is_black = picker == CurvesEyedropper::Black;
+                for (c, v) in per_channel.iter_mut().zip(sample) {
+                    set_levels_input(c, v, is_black);
+                    if !is_black {
+                        c.gamma = 1.0;
+                    }
+                }
+            }
+            CurvesEyedropper::NeutralGray => {
+                let target = rgb_luma(sample);
+                for (c, v) in per_channel.iter_mut().zip(sample) {
+                    set_levels_gamma(c, v, target);
+                }
+            }
+        },
+        ToneSpace::Cmyk => {
+            let inks = match native {
+                Some(LevelsNative::Cmyk(inks)) => inks.map(|v| v.clamp(0.0, 1.0)),
+                _ => photocraft_color::convert::with_cmyk_space(cmyk, || photocraft_color::convert::rgb_to_cmyk(sample)).map(|v| v.clamp(0.0, 1.0)),
+            };
+            let rgb = match native {
+                Some(LevelsNative::Cmyk(_)) => {
+                    photocraft_color::convert::with_cmyk_space(cmyk, || photocraft_color::convert::cmyk_to_rgb(inks)).map(|v| v.clamp(0.0, 1.0))
+                }
+                _ => sample,
+            };
+            match picker {
+                CurvesEyedropper::Black | CurvesEyedropper::White => {
+                    let is_black = picker == CurvesEyedropper::Black;
+                    for (c, v) in per_channel.iter_mut().zip(rgb) {
+                        set_levels_input(c, v, is_black);
+                        if !is_black {
+                            c.gamma = 1.0;
+                        }
+                    }
+                }
+                CurvesEyedropper::NeutralGray => {
+                    let target_inks = cmyk_neutral_gray_inks(inks, rgb_luma(rgb), cmyk);
+                    for ((c, ink), target_ink) in per_channel.iter_mut().zip(inks).zip(target_inks) {
+                        set_levels_gamma(c, 1.0 - ink, 1.0 - target_ink);
+                    }
                 }
             }
         }
-        CurvesEyedropper::NeutralGray => {
-            let target = rgb_luma(rows);
-            for (c, v) in per_channel.iter_mut().zip(rows) {
-                set_levels_gamma(c, v, target);
+        ToneSpace::Lab => {
+            let lab_norm = match native {
+                Some(LevelsNative::Lab(lab)) => lab.map(|v| v.clamp(0.0, 1.0)),
+                _ => {
+                    let [l, a, b] = photocraft_color::convert::srgb_to_lab(sample);
+                    [(l / 100.0).clamp(0.0, 1.0), ((a + 128.0) / 255.0).clamp(0.0, 1.0), ((b + 128.0) / 255.0).clamp(0.0, 1.0)]
+                }
+            };
+            let gray = lab_to_working_gray(lab_norm, gray_profile);
+            let is_black = picker == CurvesEyedropper::Black;
+            set_levels_input(&mut per_channel[0], gray, is_black);
+            if !is_black {
+                per_channel[0].gamma = 1.0;
             }
         }
     }
@@ -1626,7 +1700,8 @@ pub fn eyedropper_from_params(s: &crate::Session, kind: &str, p: &Value) -> Resu
     }
     if kind == "levels" {
         let cmyk = photocraft_compose::cmyk_space(&d.doc);
-        return levels_eyedropper_rows(&base, picker, sample, levels_native_sample(&d.doc, None, e), cmyk.as_ref(), d.doc.mode).map(Some);
+        let gray = s.color().working(ColorMode::Grayscale);
+        return levels_eyedropper_rows(&base, picker, sample, levels_native_sample(&d.doc, None, e), cmyk.as_ref(), Some(&gray), d.doc.mode).map(Some);
     }
     adjustment_eyedropper(kind, &base, picker, sample, d.doc.mode).map(Some)
 }
@@ -1772,7 +1847,17 @@ pub fn layer_eyedropper(s: &crate::Session, layer: photocraft_doc::LayerId, p: &
     let (picker, sample) = eyedropper_sample(&d.doc, Some(layer), e, None)?;
     if kind == "levels" {
         let cmyk = photocraft_compose::cmyk_space(&d.doc);
-        return levels_eyedropper_rows(&to_params(&current), picker, sample, levels_native_sample(&d.doc, Some(layer), e), cmyk.as_ref(), d.doc.mode).map(Some);
+        let gray = s.color().working(ColorMode::Grayscale);
+        return levels_eyedropper_rows(
+            &to_params(&current),
+            picker,
+            sample,
+            levels_native_sample(&d.doc, Some(layer), e),
+            cmyk.as_ref(),
+            Some(&gray),
+            d.doc.mode,
+        )
+        .map(Some);
     }
     match kind {
         "curves" => curves_end_point_eyedropper(&to_params(&current), picker, sample, d.doc.mode, false),

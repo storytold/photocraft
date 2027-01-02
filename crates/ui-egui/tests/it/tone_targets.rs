@@ -1363,9 +1363,7 @@ fn levels_point_pickers_sample_the_ink_and_lab_rows() {
         app_of(session)
     };
     let disabled = |h: &Harness<'static, Box<PhotocraftApp>>, picker: &str| h.get_by_label(picker).accesskit_node().is_disabled();
-    for (mode, gray_point, row, stored, kept) in
-        [(ColorMode::Cmyk, true, "yellow", 0.3, vec!["black"]), (ColorMode::Lab, false, "lightness", 0.5, vec!["a", "b"])]
-    {
+    for (mode, gray_point, row, kept) in [(ColorMode::Cmyk, true, "yellow", vec!["black"]), (ColorMode::Lab, false, "lightness", vec!["a", "b"])] {
         let mut h = open_on_canvas(colour(mode), "levels");
         assert!(!disabled(&h, "Set Black Point") && !disabled(&h, "Set White Point"), "{mode:?}");
         assert_eq!(disabled(&h, "Set Neutral Gray Point"), !gray_point, "{mode:?}");
@@ -1374,10 +1372,23 @@ fn levels_point_pickers_sample_the_ink_and_lab_rows() {
         h.run_steps(2);
         assert!(picker_armed(&h), "{mode:?}");
         sample_at(&mut h, 4.0, 4.0);
-        // The fixture's yellow ink is 30 % (brightness 70 %) and its stored Lightness is 50 %.
-        let expected = if mode == ColorMode::Cmyk { 1.0 - stored } else { stored } * 255.0;
+        // CMYK Black/White use the sample's colour-managed display RGB; Lab uses its working gray (#32573).
+        let expected = if mode == ColorMode::Cmyk {
+            f64::from(photocraft_color::convert::cmyk_to_rgb([0.1, 0.2, 0.3, 0.4])[2]) * 255.0
+        } else {
+            let t = craft::cms::Transform::new(
+                craft::cms::Builtin::LabD50.profile(),
+                craft::cms::Builtin::DotGain20Compat.profile(),
+                craft::cms::Intent::RelativeColorimetric,
+                true,
+            )
+            .unwrap();
+            let mut out = [0.0f32; 1];
+            t.eval_fast(&[0.5, 0.5, 0.5], &mut out).unwrap();
+            f64::from(out[0]) * 255.0
+        };
         let got = params(&h)[row]["inWhite"].as_f64().unwrap();
-        assert!((got - expected).abs() < 1.5, "{mode:?}: the {row} row's input white {got} is the sampled channel's {expected}");
+        assert!((got - expected).abs() < 2.0, "{mode:?}: the {row} row's input white {got} is the colour-managed sample's {expected}");
         for row in kept {
             assert_eq!(params(&h)[row], before[row], "{mode:?}: the {row} row stays");
         }
@@ -1407,4 +1418,57 @@ fn levels_pick_on_a_lab_colour_set_keeps_the_combined_record() {
     let after = params(&h);
     assert_ne!(after["lightness"], before, "the pick moves the Lightness row: {after}");
     assert_eq!(after["gamma"], combined, "the combined gamma stays: {after}");
+}
+
+/// Issue #32573: Levels adjustment layer Properties panel pickers arm in CMYK (all three) and Lab
+/// (Black and White enabled, Neutral Gray greyed), and a canvas click updates the layer; Curves
+/// adjustment layers keep all three pickers disabled in CMYK and Lab.
+#[test]
+fn properties_levels_pickers_arm_in_cmyk_and_lab() {
+    let harness_for = |kind: &str, mode: ColorMode| {
+        let mut s = fixture_session(mode, SampleType::U8, ChannelTarget::Alpha(0));
+        s.active_mut().unwrap().channel_view.target = ChannelTarget::Composite;
+        s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+        let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            PhotocraftApp::with_context(cc.egui_ctx.clone(), s, Default::default())
+        });
+        let ctx = h.ctx.clone();
+        let (request, _) = ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color"]}}));
+        handle(h.state_mut(), &ctx, &request);
+        h.run_steps(8);
+        h
+    };
+    let disabled = |h: &Harness<'static, Box<PhotocraftApp>>, picker: &str| h.get_by_label(picker).accesskit_node().is_disabled();
+    let adjustment = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let st = h.state().session.active().unwrap();
+        let id = st.active_layer.unwrap();
+        match &st.doc.layer(id).unwrap().content {
+            LayerContent::Adjustment(a) => a.clone(),
+            other => panic!("not an adjustment layer: {other:?}"),
+        }
+    };
+
+    for (mode, gray_enabled, click_picker) in [(ColorMode::Cmyk, true, "Set Neutral Gray Point"), (ColorMode::Lab, false, "Set Black Point")] {
+        let mut h = harness_for("levels", mode);
+        assert!(!disabled(&h, "Set Black Point") && !disabled(&h, "Set White Point"), "Levels {mode:?}: Black and White enabled");
+        assert_eq!(disabled(&h, "Set Neutral Gray Point"), !gray_enabled, "Levels {mode:?}: Gray enablement");
+        let before = adjustment(&h);
+        let steps = h.state().session.active().unwrap().history.past_len();
+        h.get_by_label(click_picker).click();
+        h.run_steps(2);
+        assert!(photocraft_ui_egui::layer_picker::armed(h.state()).is_some(), "Levels {mode:?}: {click_picker} arms from Properties");
+        sample_at(&mut h, 4.0, 4.0);
+        assert_ne!(adjustment(&h), before, "Levels {mode:?}: canvas click updates the adjustment layer");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1, "Levels {mode:?}: one history step");
+        assert!(photocraft_ui_egui::layer_picker::armed(h.state()).is_some(), "Levels {mode:?}: stays armed");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().ui.layer_picker.is_none(), "Levels {mode:?}: Esc disarms");
+
+        let h_curves = harness_for("curves", mode);
+        for picker in ["Set Black Point", "Set Neutral Gray Point", "Set White Point"] {
+            assert!(disabled(&h_curves, picker), "Curves {mode:?}: {picker} disabled");
+        }
+    }
 }

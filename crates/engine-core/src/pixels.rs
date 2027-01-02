@@ -332,6 +332,38 @@ fn adjusted_with_transfer(
         let table = adjust::ink_brightness_contrast_lut(*brightness, *contrast, *legacy);
         return adjusted_channels(s, r, selection, |ch| ch.iter_mut().for_each(|v| *v = adjust::ink_through(&table, *v)));
     }
+    if let Adjustment::Levels { master, per_channel, space: photocraft_doc::adjust::ToneSpace::Cmyk, black } = adj
+        && fmt.mode == mode
+        && mode == photocraft_color::ColorMode::Cmyk
+    {
+        let ident = photocraft_doc::adjust::LevelsChannel::default();
+        let master_ident = *master == ident;
+        let skip = [
+            master_ident && per_channel[0] == ident,
+            master_ident && per_channel[1] == ident,
+            master_ident && per_channel[2] == ident,
+            master_ident && *black == ident,
+        ];
+        let luts = adjust::tone_luts_depth(adj, Some(fmt.sample));
+        return adjusted_channels(s, r, selection, |ch| {
+            for ((ink, table), unchanged) in ch.iter_mut().take(4).zip(&luts).zip(skip) {
+                if !unchanged {
+                    *ink = adjust::ink_through(table, *ink);
+                }
+            }
+        });
+    }
+    if fmt.mode == mode
+        && mode == photocraft_color::ColorMode::Lab
+        && matches!(adj, Adjustment::Levels { space: photocraft_doc::adjust::ToneSpace::Lab, .. })
+        && let Some(op) = adjust::lab_stored_op(adj, Some(fmt.sample))
+    {
+        return adjusted_channels(s, r, selection, |ch| {
+            if let Some(lab) = ch.first_chunk_mut::<3>() {
+                op(lab);
+            }
+        });
+    }
     let n = fmt.channels();
     let raw = s.read_region(r);
     let mut px = photocraft_raster::scratch::take_cap(raw.len() / n.max(1));

@@ -880,6 +880,18 @@ pub fn is_gray(mode: photocraft_doc::ColorMode) -> bool {
     matches!(mode, photocraft_doc::ColorMode::Grayscale | photocraft_doc::ColorMode::Duotone | photocraft_doc::ColorMode::Bitmap)
 }
 
+/// Whether `picker` works for `kind` ("levels" or "curves") in a document (or plane) of `mode`:
+/// all three in RGB, Black and White in Grayscale. Levels also takes all three in CMYK, and
+/// Black and White in Lab (#25748, #32573, measured).
+pub(crate) fn picker_supported(kind: &str, picker: craft::imaging::ui::adjust::TonePicker, mode: photocraft_doc::ColorMode) -> bool {
+    use craft::imaging::ui::adjust::TonePicker;
+    match mode {
+        photocraft_doc::ColorMode::Cmyk if kind == "levels" => true,
+        photocraft_doc::ColorMode::Lab if kind == "levels" => picker != TonePicker::Gray,
+        _ => picker.supported(mode == photocraft_doc::ColorMode::Rgb, is_gray(mode)),
+    }
+}
+
 /// The current foreground and background colours.
 pub fn swatches(app: &PhotocraftApp) -> [[f32; 3]; 2] {
     let c = |x: [f32; 4]| [x[0], x[1], x[2]];
