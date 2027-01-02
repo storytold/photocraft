@@ -144,6 +144,31 @@ fn a_drawing_that_can_not_be_one_pixel_layer_opens_smaller() {
     assert!(import(OmissionPolicy::Reject).is_err());
 }
 
+/// Every shape of such a drawing has its pixels, but they leave no room for a masked square: it opens smaller too.
+#[test]
+fn a_masked_element_without_room_opens_a_drawing_that_can_not_be_one_pixel_layer_smaller() {
+    let masked =
+        r##"<mask id="m"><rect width="100" height="60" fill="#fff"/></mask><g mask="url(#m)"><rect x="2" y="2" width="40" height="40" fill="#00ff00"/></g>"##;
+    let svg = drawing_in_groups(60).replacen("</g>", &format!("{masked}</g>"), 1);
+    let tree = parse(svg.as_bytes()).unwrap().tree;
+    assert!(!canvas(&tree, &mut Vec::new()).renders_as_one_layer(&tree));
+    for (budget, size) in [(64 << 20, Size::new(4_000, 2_400)), (40 << 20, Size::new(2_000, 1_200))] {
+        let opened = open(&svg, budget);
+        assert_eq!(opened.document.size, size, "{:?}", opened.warnings);
+        assert_eq!([(12.0, 12.0), (46.0, 30.0), (75.0, 30.0)].map(|(x, y)| colour_at(&opened, x, y)), [[0, 255, 0, 255], RED, BLUE]);
+        assert!(!opened.warnings.iter().any(|w| w.contains("omitted")), "{:?}", opened.warnings);
+    }
+    // A page that keeps its size keeps its shapes and says what is missing; contents that must be complete are refused.
+    let import = |omission| {
+        let policy = Policy { resizable: false, omission, ..Policy::WARN };
+        import_parsed_with_limits("large.svg", parse(svg.as_bytes()).unwrap(), MAX_GROUP_DEPTH, None, false, 40 << 20, policy)
+    };
+    let fixed = import(OmissionPolicy::Warn).unwrap();
+    assert_eq!([(12.0, 12.0), (75.0, 30.0)].map(|(x, y)| colour_at(&fixed, x, y)), [RED, BLUE], "{:?}", fixed.warnings);
+    assert!(fixed.warnings.iter().any(|w| w.contains("omitted")), "{:?}", fixed.warnings);
+    assert!(import(OmissionPolicy::Reject).is_err());
+}
+
 /// Without the shapes the masked square has no room either, so they stay shapes, as before.
 #[test]
 fn shapes_stay_when_a_masked_element_is_too_large_by_itself() {
@@ -155,6 +180,20 @@ fn shapes_stay_when_a_masked_element_is_too_large_by_itself() {
     );
     let opened = open(&svg, 2 << 20);
     assert_eq!((opened.document.layers.len(), shapes(&opened)), (1, 1), "{:?}", opened.warnings);
+    assert!(opened.warnings.iter().any(|w| w.contains("omitted")), "{:?}", opened.warnings);
+}
+
+/// A page above what one pixel layer holds keeps its size too when an element is left out for its own size.
+#[test]
+fn an_element_too_large_by_itself_does_not_make_the_page_smaller() {
+    let masked =
+        r##"<mask id="m"><rect width="100" height="60" fill="#fff"/></mask><g mask="url(#m)"><rect width="50" height="60" fill="#00ff00"/></g></svg>"##;
+    // The masked half needs 76 MiB, the small shape 2 MiB.
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="4800" viewBox="0 0 100 60"><rect x="90" width="10" height="10" fill="rgb(200,30,30)"/>{masked}"##
+    );
+    let opened = open(&svg, 64 << 20);
+    assert_eq!((opened.document.size, shapes(&opened)), (Size::new(8_000, 4_800), 1), "{:?}", opened.warnings);
     assert!(opened.warnings.iter().any(|w| w.contains("omitted")), "{:?}", opened.warnings);
 }
 

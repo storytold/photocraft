@@ -1318,7 +1318,7 @@ fn import_parsed_with_limits(
     let asked = cv.size;
     while one_layer.is_none() {
         doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform()).into();
-        if !conv.needs_smaller_page(&cv, &tree) || policy.editable_gradients {
+        if !conv.needs_smaller_page() || policy.editable_gradients {
             break;
         }
         if reject_cache_overflow {
@@ -1715,19 +1715,11 @@ impl Conv {
         fits
     }
 
-    /// Whether elements were left out that a smaller page, or one pixel layer, has room for. A shape draws only the
-    /// pixels it keeps, so one without them is missing from the picture (#31735).
-    fn needs_smaller_page(&self, page: &Canvas, tree: &usvg::Tree) -> bool {
-        let left_out = |key| self.noted.contains(&key);
-        if left_out(SHAPE_LEFT_OUT) {
-            return true;
-        }
-        if page.fits_one_layer() {
-            // One pixel layer frees what the shapes hold, but must not lose a drawing it can't render.
-            left_out(NO_ROOM_BESIDE_SHAPES) && page.renders_as_one_layer(tree)
-        } else {
-            left_out(NO_ROOM_BESIDE_SHAPES) || left_out(OVER_PIXEL_BUDGET) || left_out(OVER_PIXEL_PEAK)
-        }
+    /// Whether the shapes need so much memory that one of them, or an element beside them, was left out: a smaller page,
+    /// or one pixel layer, has room for it. A shape draws only the pixels it keeps, so one without them is missing from
+    /// the picture (#31735). An element left out for its own size doesn't count.
+    fn needs_smaller_page(&self) -> bool {
+        self.noted.iter().any(|key| [SHAPE_LEFT_OUT, NO_ROOM_BESIDE_SHAPES].contains(key))
     }
 
     /// Check both retained and transient memory before rendering; charge only retained output.
