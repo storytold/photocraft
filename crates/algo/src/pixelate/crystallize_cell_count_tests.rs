@@ -18,12 +18,34 @@ fn crystallize_packs_about_two_cells_into_each_cell_size_square() {
     }
     // Count only points well inside the image, where no cell is cut off.
     let inner = 40.0 / 1024.0..240.0 / 1024.0;
+    let (w, h) = (rect.width() as usize, rect.height() as usize);
     for size in [10.0f32, 20.0] {
         let mut cells = 0;
         for seed in 0..5 {
             let out = crystallize(&src, rect, &ctx, size, seed);
-            let points: HashSet<(u32, u32)> =
-                out.as_chunks::<3>().0.iter().filter(|p| inner.contains(&p[0]) && inner.contains(&p[1])).map(|p| (p[0].to_bits(), p[1].to_bits())).collect();
+            let pixels = out.as_chunks::<3>().0;
+            // Skip anti-aliased border pixels: a cell interior keeps the exact integer-grid
+            // source colour and matches at least one 4-neighbour.
+            let mut points = HashSet::new();
+            for y in 0..h {
+                for x in 0..w {
+                    let p = pixels[y * w + x];
+                    if !inner.contains(&p[0]) || !inner.contains(&p[1]) {
+                        continue;
+                    }
+                    if (p[0] * 1024.0).fract() != 0.0 || (p[1] * 1024.0).fract() != 0.0 {
+                        continue;
+                    }
+                    let same = |xx: usize, yy: usize| {
+                        let q = pixels[yy * w + xx];
+                        p[0].to_bits() == q[0].to_bits() && p[1].to_bits() == q[1].to_bits()
+                    };
+                    let has_match = (x > 0 && same(x - 1, y)) || (x + 1 < w && same(x + 1, y)) || (y > 0 && same(x, y - 1)) || (y + 1 < h && same(x, y + 1));
+                    if has_match {
+                        points.insert((p[0].to_bits(), p[1].to_bits()));
+                    }
+                }
+            }
             cells += points.len();
         }
         let per_square = cells as f32 / 5.0 / (200.0 / size).powi(2);

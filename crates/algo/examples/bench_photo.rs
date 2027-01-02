@@ -145,7 +145,7 @@ fn main() {
         ];
         wideangle::apply(&s, r, &p, Interp::Bicubic)
     });
-    // The mesh solve alone, on the dialog's 800 x 533 proxy.
+    // The mesh solve alone on a proxy-sized 800 × 533 frame.
     let proxy = Rect::new(0, 0, 800, 533);
     let solve_case = |constraints: Vec<Constraint>| {
         let mut p = WideAngle::default();
