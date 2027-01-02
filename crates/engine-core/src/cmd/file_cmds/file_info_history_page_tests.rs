@@ -196,3 +196,30 @@ fn undo_keeps_the_logged_lines_when_the_restored_packet_cannot_take_them() {
     assert!(s.redo());
     assert_eq!(history(&s), "Earlier\nLogged\n");
 }
+
+#[test]
+fn undo_leaves_a_restored_packet_with_properties_as_it_is_when_it_cannot_take_the_lines() {
+    let cut_off = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Kept</rdf:li></rdf:Alt></dc:title>"#;
+    assert!(!super::holds_no_metadata(cut_off));
+    for empty in ["", "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">", "<?xpacket begin=''?><!-- <dc:title/> --><x:xmpmeta><rdf:RDF>", "<rdf:RDF/>"] {
+        assert!(super::holds_no_metadata(empty), "{empty}");
+    }
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    s.edit("Cut-off packet", |doc, _| {
+        doc.metadata.xmp = Some(cut_off.into());
+        Ok(())
+    })
+    .unwrap();
+    s.edit("Packet with RDF", |doc, _| {
+        doc.metadata.xmp = super::with_history(None, "Earlier\n").map(Into::into);
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.active_mut().unwrap().append_logged_history("Logged\n"));
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.metadata.xmp.as_deref(), Some(cut_off), "the title is still there");
+    assert_eq!(s.active().unwrap().logged_history(), "Logged\n", "the line stays kept for a packet that can take it");
+    assert!(s.redo());
+    assert_eq!(super::file_history(s.active().unwrap().doc.metadata.xmp.as_deref()), "Earlier\nLogged\n");
+}

@@ -51,7 +51,7 @@ pub use info::{
     CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_history, file_info_preview, normalize_media_date, read_file_info,
     starting_xmp, with_history, write_file_info,
 };
-use info::{file_info, history_text, is_history_only};
+use info::{file_info, history_text, holds_no_metadata, is_history_only};
 
 /// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
 /// Document Settings is "Enable for new and saved documents" (#16838).
@@ -230,8 +230,9 @@ impl crate::DocState {
         // The History Log writes the XMP History text outside history too (#25931): a step back
         // keeps the lines this session logged, and a selection step undone leaves a clean
         // document clean. A restored document's own History is its own: nothing is carried
-        // when nothing was logged. A restored packet that cannot take the lines gives way to one
-        // that holds them, so they are not left out of the document or of its next save.
+        // when nothing was logged. A restored packet that cannot take the lines and holds no
+        // metadata gives way to one that holds them; one with properties is left as it is, and
+        // the lines stay kept for a packet that can take them.
         if let Some(xmp) = logged_history_carried(&self.logged_history, restored.metadata.xmp.as_deref()) {
             Arc::make_mut(restored).metadata.xmp = Some(xmp.into());
         }
@@ -285,7 +286,9 @@ impl crate::DocState {
 /// [`crate::DocState::logged_history`]): the restored text keeps what it held before those lines
 /// and takes all of them, whichever of them it already ends with (#25931). A restored packet that
 /// cannot take the text (it has no RDF element, which only File Info's OK replaces) gives way to a
-/// packet of its own that holds the History. `None` when nothing is logged or it already reads so.
+/// packet of its own that holds the History only when it holds no metadata at all; one with
+/// properties is left as it is, and the lines stay kept in the document for a packet that can take
+/// them. `None` when nothing is logged, it already reads so, or the packet is left.
 pub(crate) fn logged_history_carried(logged: &str, restored: Option<&str>) -> Option<String> {
     if logged.is_empty() {
         return None;
@@ -295,7 +298,7 @@ pub(crate) fn logged_history_carried(logged: &str, restored: Option<&str>) -> Op
     if text == theirs {
         return None;
     }
-    with_history(restored, &text).or_else(|| with_history(None, &text))
+    with_history(restored, &text).or_else(|| restored.is_none_or(holds_no_metadata).then(|| with_history(None, &text)).flatten())
 }
 
 /// The History text `theirs` with all of the `logged` lines at its end, ending in LF unless empty.

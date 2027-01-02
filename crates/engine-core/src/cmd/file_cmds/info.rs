@@ -413,7 +413,8 @@ pub(crate) fn history_text(text: &str) -> String {
 ///
 /// `None` when the stored packet cannot take it: one without an RDF element, which only File
 /// Info's OK replaces, or one where [`file_history`] would not read the text back. The caller
-/// then leaves the packet as it is.
+/// then leaves the packet as it is, with its other properties; only a restored packet that holds
+/// no metadata at all ([`holds_no_metadata`]) gives way to one made from `None`.
 pub fn with_history(xmp: Option<&str>, text: &str) -> Option<String> {
     const HISTORY: &str = "photoshop:History";
     let mut x = match xmp {
@@ -447,6 +448,31 @@ pub fn with_history(xmp: Option<&str>, text: &str) -> Option<String> {
         }
     }
     (file_history(Some(&x)) == text).then_some(x)
+}
+
+/// Whether the packet holds no metadata at all: outside comments, processing instructions and
+/// CDATA it has no element but the `xmpmeta` and `RDF` wrappers, so no description and no property.
+/// It may be cut off or unbalanced (no RDF end tag), which is why it is read as text and not as
+/// XML. Replacing such a packet loses nothing.
+pub(super) fn holds_no_metadata(xmp: &str) -> bool {
+    let mut rest = xmp;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        let skip = |rest: &str, end: &str| rest.find(end).map_or(rest.len(), |at| at + end.len());
+        if let Some(inner) = rest.strip_prefix("!--") {
+            rest = &inner[skip(inner, "-->")..];
+        } else if let Some(inner) = rest.strip_prefix("![CDATA[") {
+            rest = &inner[skip(inner, "]]>")..];
+        } else if let Some(inner) = rest.strip_prefix('?').or_else(|| rest.strip_prefix('!')) {
+            rest = &inner[skip(inner, ">")..];
+        } else if !rest.starts_with('/') {
+            let name = rest.split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/')).next().unwrap_or_default();
+            if !matches!(name.rsplit(':').next(), Some("xmpmeta" | "xapmeta" | "RDF")) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Whether `xmp` is the packet [`with_history`] makes for a document that had none: it holds the
