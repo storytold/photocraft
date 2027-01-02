@@ -764,8 +764,10 @@ impl FilterParams {
             FilterParams::UnsharpMask { radius, .. } | FilterParams::UnsharpMaskGaussian { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
             FilterParams::SmartSharpen { .. } if self.is_identity_smart_sharpen() => Halo::Radius(0),
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
+            // The kernel clamps Surface Blur's radius to the dialog maximum: size the
+            // source window by what it uses, not by a stored radius past it.
+            FilterParams::SurfaceBlur { radius, .. } => Halo::Radius((radius.clamp(0.0, blur::MAX_SURFACE_RADIUS).ceil() as i32).saturating_add(1)),
             FilterParams::BoxBlur { radius }
-            | FilterParams::SurfaceBlur { radius, .. }
             | FilterParams::Median { radius }
             | FilterParams::MedianLocked { radius }
             | FilterParams::DustAndScratches { radius, .. }
