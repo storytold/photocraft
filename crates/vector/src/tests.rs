@@ -135,6 +135,17 @@ fn stroke_area(path: &Path, st: &StrokeStyle) -> f64 {
 }
 
 #[test]
+fn closed_two_anchor_strokes_keep_their_joins_when_subdivided() {
+    let pair = Path::new(vec![Subpath::polygon(&[(20.0, 50.0), (60.0, 50.0)])]);
+    let split = Path::new(vec![Subpath::polygon(&[(20.0, 50.0), (40.0, 50.0), (60.0, 50.0)])]);
+    for (cap, join) in [(LineCap::Square, LineJoin::Bevel), (LineCap::Butt, LineJoin::Round)] {
+        let style = StrokeStyle { width: 4.0, cap, join, ..Default::default() };
+        let (before, after) = (stroke_area(&pair, &style), stroke_area(&split, &style));
+        assert!((before - after).abs() < 1e-2, "{cap:?} {join:?}: {before} vs {after}");
+    }
+}
+
+#[test]
 fn stroke_widths_caps_and_joins() {
     let line = Path::new(vec![Subpath::polyline(&[(20.0, 50.0), (120.0, 50.0)])]);
     let st = |w: f64, cap| StrokeStyle { width: w, cap, ..Default::default() };
