@@ -42,7 +42,7 @@ fn run(smart: bool, preserve: &str, radius: &Value) -> (Value, Vec<f32>) {
 #[test]
 fn a_radius_out_of_range_runs_as_the_closest_allowed_one() {
     for (preserve, given, used) in [
-        ("roundness", json!(0), 0.2),
+        ("roundness", json!(-3), 0.2),
         ("roundness", json!(0.1), 0.2),
         ("squareness", json!(0), 1.0),
         ("squareness", json!(0.4), 1.0),

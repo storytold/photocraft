@@ -27,9 +27,10 @@ fn scripted_limits_match_the_reply_pixels_and_smart_filter() {
         let d = s.active().unwrap();
         (reply["filter"].clone(), d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds()))
     };
-    // The upper radius limit is read from the settings alone: a run this far reads thousands of pixels around the layer.
+    // The upper radius limit is read from the parsed and the stored settings: a run this far reads thousands of pixels around the layer.
     let settings = |radius| crate::filters::params_for(ID, &json!({"radius": radius})).unwrap();
     assert!(settings(1001) == settings(1000) && settings(1000) != settings(999));
+    crate::install().unwrap();
     let mut stored = json!({"radius": 1001}).as_object().unwrap().clone();
     crate::filters::clamp_to_limits(ID, &mut stored);
     assert_eq!(stored["radius"].as_f64(), Some(1000.0), "the reply and a smart filter hold what runs");

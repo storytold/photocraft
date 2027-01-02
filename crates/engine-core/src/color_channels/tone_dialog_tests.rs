@@ -6,7 +6,7 @@ use serde_json::json;
 /// Map inputs, explicit point precedence and native records survive normalization for every
 /// multi-component subset, including full explicit sets and CMYK Black.
 #[test]
-fn tone_dialog_normalization_keeps_the_commands_adjustment() {
+fn tone_dialog_normalization_keeps_the_parsed_adjustment() {
     for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
         let count = mode.color_channels();
         let keys = crate::adjust_params::channel_keys(crate::adjust_params::default_space(mode));
@@ -44,7 +44,7 @@ fn tone_dialog_normalization_keeps_the_commands_adjustment() {
                     assert_eq!(canonical_records[*key], original_records[*key], "{mode:?} {bits} {kind}: unselected component {index}");
                 }
                 let parsed = |p| tone_adjustment(kind, p, crate::adjust_params::from_params(kind, p, None, mode).unwrap(), mode, colors).unwrap();
-                assert_eq!(parsed(&canonical), parsed(&raw), "{mode:?} {bits} {kind}: the command runs the same adjustment");
+                assert_eq!(parsed(&canonical), parsed(&raw), "{mode:?} {bits} {kind}: the same parsed adjustment");
             }
         }
     }

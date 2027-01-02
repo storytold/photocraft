@@ -59,7 +59,9 @@ fn each_filter_and_its_repeat_are_refused_where_they_are_not_offered() {
             } else {
                 // The repeat runs the filter in this document, so one run shows both.
                 assert!(s.is_enabled(filter), "{filter} is offered in {kind}");
+                let steps = s.active().unwrap().history.past_len();
                 s.execute("filter.lastFilter", json!({})).unwrap_or_else(|e| panic!("{filter} again in {kind}: {e}"));
+                assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{filter} again in {kind} is a step");
             }
         }
     }
