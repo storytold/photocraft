@@ -210,7 +210,7 @@ pub fn calculate(s: &Session, p: &Value) -> Result<Layout> {
             [(margins[0], down), (margins[1], across), (margins[2], down), (margins[3], across)].map(|(m, extent)| m.px("margin", dpi, extent, ppi));
         let (top, left, bottom, right) = (top?, left?, bottom?, right?);
         let (x0, y0, x1, y1) = (f64::from(rect.x0) + left, f64::from(rect.y0) + top, f64::from(rect.x1) - right, f64::from(rect.y1) - bottom);
-        if x0 >= x1 || y0 >= y1 {
+        if x0 > x1 || (x0 == x1 && !(left > 0.0 && right > 0.0 && cols == 0)) || y0 > y1 || (y0 == y1 && !(top > 0.0 && bottom > 0.0 && rows == 0)) {
             return Err(bad("margins must leave space inside the target"));
         }
         if [top, left, bottom, right].iter().any(|x| *x != 0.0) {
