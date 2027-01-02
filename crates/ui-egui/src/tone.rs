@@ -23,7 +23,8 @@ static EMPTY: [u32; 256] = [0; 256];
 pub struct Histograms {
     pub tag: u64,
     pub ch: Vec<[u32; 256]>,
-    /// Luminosity of the composite (0.30 R + 0.59 G + 0.11 B), whatever the space;
+    /// Luminosity of the composite (0.30 R + 0.59 G + 0.11 B), whatever the space, except that
+    /// the measured colours of an 8-bit RGB document take [`luminosity_bin`]'s whole-number formula;
     /// empty for a gray plane's.
     pub lum: [u32; 256],
     /// Photoshop's histogram cache level of a composite histogram: 1 when every document pixel
@@ -407,7 +408,8 @@ pub fn luminosity_bin(whole_levels: bool, rgb: [f32; 3]) -> usize {
 /// luminosity when `h` has room for it); transparent pixels stay out of the bins. `sel`, when
 /// given, keeps only the pixels whose mask coverage is ≥ ½ (the Histogram panel's
 /// [`HistScope::Selection`]); `n` counts every kept pixel — the transparent ones too, which is
-/// what the panel's Pixels statistic reports.
+/// what the panel's Pixels statistic reports. `eight_bit_rgb` (an 8-bit RGB document) lets the
+/// luminosity bin of the measured colours follow [`luminosity_bin`] instead of the plain weighted sum.
 fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, eight_bit_rgb: bool, h: &mut [[u32; 256]], n: &mut u64) {
     let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
     let lum_at = match space {
