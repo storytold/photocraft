@@ -172,7 +172,7 @@ fn a_drop_where_only_the_background_is_keeps_a_floating_selection_floating() {
         assert_eq!(reply["layers"], json!([]), "{at:?}");
         let state = s.active().unwrap();
         assert_eq!(state.active_layer, Some(background), "{at:?}: the Background is active");
-        assert!(state.floating.is_some(), "{at:?}: still floating ({layer:?} was active)");
+        assert!(crate::float_cmds::floating(state).is_some(), "{at:?}: still floating ({layer:?} was active)");
         assert!(std::sync::Arc::ptr_eq(&state.doc, &before), "{at:?}: the document is untouched");
         assert_eq!(state.history.entries(), steps, "{at:?}: no history step");
     }
