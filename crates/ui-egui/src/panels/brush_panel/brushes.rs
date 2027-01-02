@@ -215,14 +215,20 @@ fn paint_of(b: &BrushSettings) -> BrushRowPaint {
 }
 
 /// How the engine draws `tip` with the falloff, angle and roundness `shape` (a sampled tip's shape) in the theme's text
-/// colour: a preset's thumbnail and the Brush Preset chip's current tip.
+/// colour: a preset's thumbnail and the Brush Preset chip's current tip. The picture is square, so it is drawn in the
+/// largest square centred in the rect it is given: a grid cell wider than tall does not stretch a round tip (#35326).
 pub(crate) fn tip_paint(tip: &TipShape, shape: (f32, f32, f32)) -> FacePaint {
     let tip = tip.clone();
     let tip_key = brush_preview::tip_sig(&tip, shape.0, shape.1, shape.2, (false, false));
     FacePaint::new(tip_key, move |cx, rect| {
         let color = Tokens::get(cx.painter.ctx()).text;
-        picture(cx, rect, ("brushes-tip", tip_key, color), || brush_preview::tip_image(&tip, shape, 36, color));
+        picture(cx, square_in(rect), ("brushes-tip", tip_key, color), || brush_preview::tip_image(&tip, shape, 36, color));
     })
+}
+
+/// The largest square centred in `rect`.
+fn square_in(rect: Rect) -> Rect {
+    Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height()).max(0.0)))
 }
 
 /// [`tip_paint`] as the Pencil stamps the tip. The picture has the pixels it covers on the screen, on their grid, so no

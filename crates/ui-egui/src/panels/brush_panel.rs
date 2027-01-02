@@ -372,6 +372,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
 }
 
 #[cfg(test)]
+mod brush_preview_square_tests;
+#[cfg(test)]
 #[path = "brush_settings_reset_locked_tests.rs"]
 mod brush_settings_reset_locked_tests;
 #[cfg(test)]
