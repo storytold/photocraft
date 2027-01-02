@@ -58,7 +58,7 @@ fn show_source_marker(ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rect) 
 
 /// The Clone Source overlay under the brush: the source's pixels at the hover point, shown through
 /// a mapped raster display. It hides while the brush is being resized and while Alt is held (Alt
-/// picks a new source), except when Alt+Shift holds up an overlay that Show Overlay has off.
+/// picks a new source), except when Alt+Shift holds the overlay up.
 fn show_clone_overlay(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: Option<Point>, rect: egui::Rect) {
     let Some(at) = at else { return };
     if !matches!(app.ui.tool, Tool::CloneStamp | Tool::Healing) {

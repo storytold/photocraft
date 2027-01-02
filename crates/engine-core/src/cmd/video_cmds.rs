@@ -108,6 +108,17 @@ fn store_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
     }
 }
 
+/// `doc` as it shows with the playhead on `frame`, edits to the frame it shows now included.
+pub fn at_frame(doc: &Document, frame: usize) -> Document {
+    let mut doc = doc.clone();
+    store(&mut doc);
+    if let Some(t) = &mut doc.timeline {
+        t.current = frame;
+    }
+    sync(&mut doc);
+    doc
+}
+
 /// Why painting is refused before a clip starts: no frame would keep it, so the next move of the playhead would drop it.
 pub const NOT_STARTED: &str = "the video layer's clip has not started at the playhead";
 

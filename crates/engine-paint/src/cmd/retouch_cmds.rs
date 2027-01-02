@@ -667,6 +667,9 @@ mod live_dab_tilt_tests;
 mod clone_source_layer_tests;
 
 #[cfg(test)]
+mod clone_source_frame_tests;
+
+#[cfg(test)]
 mod untagged_working_space_tests;
 
 #[cfg(test)]
