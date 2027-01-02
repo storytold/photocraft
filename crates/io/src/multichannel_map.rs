@@ -8,7 +8,7 @@
 //! 1045 and ink colours from DisplayInfo (1077), exactly as for spot channels in the other modes.
 
 use craft_psd::file::{GlobalLayerMask, LayerInfoPlacement};
-use craft_psd::resources::{ImageResource, ResolutionInfo, ids, version_info_resource};
+use craft_psd::resources::{ImageResource, ResolutionInfo, encode_resource_name, ids, version_info_resource};
 use craft_psd::{ColorMode as PsdMode, Compression, Header, ImageData, PsdFile, TaggedBlock};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{AlphaChannel, Document};
@@ -96,12 +96,14 @@ pub(crate) fn import(file: &PsdFile, all: &[u8], doc: &mut Document, names: &[St
 
 /// Writes a Multichannel document as a mode-7 PSD (no layer section; every channel a plane).
 /// A file past `size_limit` bytes is written as PSB (see `psd_export::fit_psd_size`); `None` keeps
-/// the version whatever the size.
+/// the version whatever the size. `uncompressed` writes the channels raw (Disable Compression of PSD and
+/// PSB Files); else they are RLE.
 pub(crate) fn document_to_psd(
     doc: &Document,
     force_psb: bool,
     size_limit: Option<u64>,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+    uncompressed: bool,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     let mut warnings = Vec::new();
     // Photoshop's Multichannel mode is 8 or 16 bits per channel.
@@ -142,7 +144,7 @@ pub(crate) fn document_to_psd(
         warnings.push("document exceeds 30000 px; written as PSB".into());
     }
     let header = Header::new(version, doc.size.width, doc.size.height, channels.len().max(1) as u16, psd_depth(sample), PsdMode::Multichannel);
-    let image_data = ImageData::encode(Compression::Rle, &planes, &header)
+    let image_data = ImageData::encode(if uncompressed { Compression::Raw } else { Compression::Rle }, &planes, &header)
         .or_else(|_| ImageData::encode(Compression::Raw, &planes, &header))
         .unwrap_or(ImageData::new(Compression::Raw, planes));
     let mut resources = vec![
@@ -211,7 +213,7 @@ pub(crate) fn layerless_file(
             continue;
         }
         let mut r = ImageResource::new(*id, crate::psd_export::imported_resource_data(*id, data, clipping_flatness));
-        r.name = crate::psd_export::legacy_name(name);
+        r.name = encode_resource_name(name);
         resources.push(r);
     }
     if let Some(data) = crate::annotations_map::fresh_scale_resource(doc) {

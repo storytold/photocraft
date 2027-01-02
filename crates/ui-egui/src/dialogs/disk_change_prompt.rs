@@ -1,6 +1,8 @@
 //! File › Save asks before replacing the document's own file when another app changed it after
 //! the document was opened from it or last saved to it (#6596). Replace writes the document over
-//! it anyway; Cancel leaves the file and the document as they are, and File › Save As keeps both.
+//! it anyway; Cancel leaves the file as it is and writes nothing, and File › Save As keeps both. The
+//! document keeps the one History step a save puts in first for a path being drawn with the Pen or
+//! Curvature Pen (#33131); Undo takes it back.
 //!
 //! The prompt is a `StandardPrompt` on the dialog host: `ui.dialog.confirm` replaces the file and
 //! `ui.dialog.cancel` keeps it. Recorded actions and automation saves don't ask.
@@ -40,7 +42,14 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, doc: DocId, path: &str, flat: b
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(held) = answer.take_tag::<HeldSave>() else { return false };
     if answer.choice == PromptChoice::Proceed {
+        let doc = held.doc;
         let result = replace(app, held);
+        // A Save All save held back here reports why it failed, now or in a Save dialog Replace opened.
+        match &result {
+            Err(e) if e != crate::file_dialog::CANCELLED => super::save_all::failed(app, doc, e),
+            Err(_) => {}
+            Ok(_) => super::save_all::follow_dialog(app, doc),
+        }
         alerts::report(app, result);
     }
     true
@@ -52,14 +61,17 @@ fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
     app.with_document(doc, |app| {
         if flat {
             let from = app.session.journal.len();
-            let r = app.save_to(path.clone(), choices)?;
+            let r = app.save_picked(path.clone(), choices)?;
             app.journal_as_plain_save(&path, from);
             Ok(r)
+        } else if app.session.active().is_none_or(|st| st.file_to_save() != Some(path.as_str())) {
+            // Another document was, or may have been, saved over its file while the prompt was open.
+            app.save_dialog_flow(None, choices, true, true)
         } else if app.session.active().is_some_and(|st| crate::saves_flat_in_place(&st.doc, &path)) {
             // Its own flat file: a JPEG, TIFF, Targa or DDS texture asks its format's options next (#2223).
             app.save_flat_in_place(path, choices)
         } else if app.session.active().is_some_and(|st| photocraft_engine::file_cmds::holds_at(&st.doc, &path)) {
-            app.save_in_place(path, crate::FormatChoices::default())
+            app.save_in_place(path, choices)
         } else {
             // The document changed while the prompt was open and its file can't keep it any more:
             // Save As, never a write over the original with less (#5733).

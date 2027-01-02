@@ -91,6 +91,10 @@ struct Facts {
     ppi: f64,
     dpi_text: String,
     has_background: bool,
+    has_artboards: bool,
+    /// The modes that can be picked: all of them, except that an 8-bit RGB document greys Bitmap and Duotone when
+    /// their Image › Mode commands are disabled. The current mode is always among them.
+    modes_on: Vec<ColorMode>,
 }
 
 /// The Canvas section's body: size in the ruler unit, orientation, resolution, mode, depth and fill.
@@ -121,12 +125,12 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
                 run.push(canvas_size(w, h));
             }
         }
-        // Photoshop greys Canvas X/Y for documents without artboards.
+        // Photoshop greys Canvas X/Y for documents without artboards (#30118). With artboards they are only read-only.
         Stack::new().fill_width().show(ui, |ui, _| {
             for label in [tl!("X"), tl!("Y")] {
                 let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(label)));
-                Field::new(label).side(side).show(ui, |ui, _| {
-                    NumberField::length(label, Bind::given(Some(0.0)), lengths).read_only(true).show(ui);
+                Field::new(label).side(side).enabled(f.has_artboards).show(ui, |ui, _| {
+                    NumberField::length(label, Bind::given(Some(0.0)), lengths).read_only(true).enabled(f.has_artboards).show(ui);
                 });
             }
         });
@@ -134,15 +138,18 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     let portrait = f.height > f.width;
     let square = f.width == f.height;
     Row::new().show(ui, |ui, _| {
-        let to_portrait =
-            ToggleButton::new(tl!("Portrait"), Bind::given(portrait)).icon(IconId::new("orientation_portrait")).icon_only().tooltip(tl!("Portrait")).show(ui);
+        let to_portrait = ToggleButton::new(tl!("Portrait"), Bind::given(portrait))
+            .icon(IconId::new("orientation_portrait"))
+            .icon_only()
+            .tooltip(tl!("Change the canvas to portrait orientation"))
+            .show(ui);
         if to_portrait.events.committed() == Some(&true) && !portrait && !square {
             run.push(canvas_size(extent[1], extent[0]));
         }
         let to_landscape = ToggleButton::new(tl!("Landscape"), Bind::given(!portrait))
             .icon(IconId::new("orientation_landscape"))
             .icon_only()
-            .tooltip(tl!("Landscape"))
+            .tooltip(tl!("Change the canvas to landscape orientation"))
             .show(ui);
         if to_landscape.events.committed() == Some(&true) && portrait {
             run.push(canvas_size(extent[1], extent[0]));
@@ -151,7 +158,7 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // A fact, not a control: one muted line.
     let resolution = crate::i18n::fmt(tl!("Resolution: {dpi} pixels/inch"), &[("dpi", &f.dpi_text)]);
     Text::new(resolution).shade(Shade::Muted).show(ui);
-    let modes: Vec<Entry<ColorMode>> = MODES.iter().map(|(m, label, _)| Entry::new(*m, crate::i18n::t(label))).collect();
+    let modes: Vec<Entry<ColorMode>> = MODES.iter().map(|(m, label, _)| Entry::new(*m, crate::i18n::t(label)).enabled(f.modes_on.contains(m))).collect();
     // "Mode" shows in the label column; the name says which mode, so it doesn't repeat the options bar's blend Mode.
     let picked = Field::new(tl!("Color Mode"))
         .side(SideLabel::new().kind(LabelKind::Short(tl!("Mode").into())))
@@ -167,7 +174,7 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // The depth continues the Mode row: no label of its own, but it keeps the control column.
     let picked = Field::new(tl!("Depth"))
         .side(SideLabel::new().kind(LabelKind::Hidden))
-        .show(ui, |ui, _| Select::new(tl!("Depth"), Bind::given(f.depth), &depths).show(ui).events)
+        .show(ui, |ui, _| Select::new(tl!("Depth"), Bind::given(f.depth), &depths).tooltip(tl!("Channel depth of the document").to_owned()).show(ui).events)
         .inner
         .unwrap_or_default();
     if let Some(d) = picked.committed().cloned()
@@ -178,7 +185,10 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // The canvas fill is only editable for documents without a Background layer.
     let fills = [Entry::new(0u8, tl!("Background Color"))];
     Field::new(tl!("Fill")).enabled(!f.has_background).show(ui, |ui, _| {
-        Select::new(tl!("Fill"), Bind::given(0u8), &fills).enabled(!f.has_background).show(ui);
+        Select::new(tl!("Fill"), Bind::given(0u8), &fills)
+            .tooltip(tl!("Color of the document's Background layer").to_owned())
+            .enabled(!f.has_background)
+            .show(ui);
     });
 }
 
@@ -186,13 +196,21 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
 /// tooltip is the caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
 fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str, &'static str)]) {
     for &(id, icon, label) in toggles {
-        ToggleButton::command(CommandRef::new(id)).icon(IconId::new(icon)).icon_only().tooltip(label).show(ui);
+        ToggleButton::command(CommandRef::new(id)).label(label).icon(IconId::new(icon)).icon_only().tooltip(label).show(ui);
     }
 }
 
 /// The Properties panel for the document itself (no layer selected): the Canvas section (size,
 /// orientation, resolution, mode, depth, fill), then Rulers & Grids and Guides. Edits run as engine commands.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let Some(st) = app.session.active() else { return };
+    let current = st.doc.mode;
+    // Measured only for an 8-bit RGB document (#30116): Bitmap and Duotone follow their commands there. Every other
+    // document, and every other mode, keeps all entries pickable.
+    let measured = current == ColorMode::Rgb && st.doc.depth == SampleType::U8;
+    let asks_command = |m: &ColorMode| measured && matches!(m, ColorMode::Bitmap | ColorMode::Duotone);
+    let modes_on: Vec<ColorMode> =
+        MODES.iter().filter(|(m, _, id)| *m == current || !asks_command(m) || crate::menus::is_enabled(app, id)).map(|(m, _, _)| *m).collect();
     let Some(st) = app.session.active() else { return };
     let facts = Facts {
         width: st.doc.size.width,
@@ -202,6 +220,8 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ppi: f64::from(st.doc.resolution_dpi),
         dpi_text: st.doc.resolution_dpi.to_string(),
         has_background: st.doc.layers.first().is_some_and(|l| is_background(&st.doc, l)),
+        has_artboards: st.doc.has_artboards(),
+        modes_on,
     };
     let ruler = app.session.prefs().units_and_rulers.rulers.name().to_string();
     let kind = ruler_kind(&ruler);
@@ -216,7 +236,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 ui,
                 &[("view.rulers", "ruler", tl!("Rulers")), ("view.show.grid", "grid", tl!("Grid")), ("view.show.pixelGrid", "grid_small", tl!("Pixel Grid"))],
             );
-            let picked = Select::new(tl!("Units"), Bind::given(ruler.clone()), &units).show(ui);
+            let picked = Select::new(tl!("Units"), Bind::given(ruler.clone()), &units).tooltip(tl!("Units the rulers use").to_owned()).show(ui);
             if let Some(unit) = picked.events.committed().cloned() {
                 run.push(("prefs.set".into(), json!({"path": "unitsAndRulers.rulers", "value": unit})));
             }
@@ -225,8 +245,8 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Guides")).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             command_toggles(ui, &[("view.show.guides", "layout_grid", tl!("Guides")), ("view.lockGuides", "lock", tl!("Lock Guides"))]);
-            IconButton::command(IconId::new("plus"), CommandRef::new("view.newGuide")).tooltip(tl!("New Guide…")).show(ui);
-            IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).tooltip(tl!("Clear Guides")).show(ui);
+            IconButton::command(IconId::new("plus"), CommandRef::new("view.newGuide")).label(tl!("New Guide…")).tooltip(tl!("New Guide…")).show(ui);
+            IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).label(tl!("Clear Guides")).tooltip(tl!("Clear Guides")).show(ui);
         });
     });
     let ctx = ui.ctx().clone();
@@ -238,6 +258,18 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "document_mode_menu_tests.rs"]
+mod document_mode_menu_tests;
+
+#[cfg(test)]
+#[path = "document_position_fields_tests.rs"]
+mod document_position_fields_tests;
+
+#[cfg(test)]
+#[path = "document_tooltips_tests.rs"]
+mod document_tooltips_tests;
 
 #[cfg(test)]
 mod tests {

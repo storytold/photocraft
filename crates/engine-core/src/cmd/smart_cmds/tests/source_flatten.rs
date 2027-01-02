@@ -33,7 +33,7 @@ fn through_buffer(doc: &Document, fmt: PixelFormat) -> Surface {
 }
 
 fn same(label: &str, doc: &Document, fmt: PixelFormat) {
-    let (old, new) = (through_buffer(doc, fmt), flattened_source(doc, fmt).unwrap());
+    let (old, new) = (through_buffer(doc, fmt), flattened_source(doc, fmt, None).unwrap());
     assert_eq!(new.format(), old.format(), "{label}: format");
     assert!(pixels(&old, doc.bounds()) == pixels(&new, doc.bounds()), "{label}: pixels differ");
 }
@@ -64,7 +64,7 @@ fn an_8_bit_source_in_a_32_bit_document_matches() {
 /// Photoshop does: through the RGBA buffer its inks came back through the plain RGB → CMYK
 /// formula and lost black (Lab moved up to a step). A one-layer source keeps its pixels exactly.
 fn keeps_its_pixels(label: &str, doc: &Document) {
-    let out = flattened_source(doc, doc.pixel_format()).unwrap();
+    let out = flattened_source(doc, doc.pixel_format(), None).unwrap();
     let LayerContent::Raster(layer) = &doc.layers[0].content else { panic!() };
     let r = Rect::new(4, 3, 50, 40);
     let (got, want) = (out.read_region(r), layer.read_region(r));
@@ -112,7 +112,7 @@ fn a_layered_source_with_a_mask_blend_mode_and_effect_matches() {
 #[test]
 fn a_source_past_the_render_limit_is_refused_not_emptied() {
     let doc = Document::new("huge", Size::new(60_000, 60_000), ColorMode::Rgb, SampleType::U8);
-    assert!(flattened_source(&doc, doc.pixel_format()).is_err());
+    assert!(flattened_source(&doc, doc.pixel_format(), None).is_err());
 }
 
 #[test]

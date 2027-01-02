@@ -10,7 +10,7 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, Event, EventTarget, IdbDatabase, IdbRequest, IdbTransactionMode};
 
-use crate::preset_bridge::{ActionKeys, Batch, Bridge, MAX_RECORDS, WriteError, record_limit};
+use crate::preset_bridge::{ActionKeys, Batch, Bridge, MAX_RECORDS, WriteError, is_library_record, library_reading_order, record_limit};
 use photocraft_engine::preset_store::{ACTIONS_FILE, MAX_ACTIONS_BYTES, MAX_STORE_BYTES};
 
 const DATABASE: &str = "photocraft.presets";
@@ -163,6 +163,8 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
     let mut records = Vec::new();
     let mut warnings = Vec::new();
     let mut unreadable = Vec::new();
+    let mut library_records = Vec::new();
+    let mut library_unreadable = Vec::new();
     let mut total = 0u64;
     let mut seen = 0usize;
     let mut action_record = None;
@@ -199,7 +201,11 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
             }
             Ok(blob)
         });
+        // Library files are copied after everything else, with a deadline of their own, and a
+        // library that cannot be brought in never takes the brushes down with it.
+        let library = is_library_record(&name);
         match record {
+            Ok(blob) if library => library_records.push((name, blob)),
             Ok(blob) => {
                 total = total.saturating_add(blob.size() as u64);
                 if total > MAX_STORE_BYTES {
@@ -207,6 +213,7 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
                 }
                 records.push((name, blob));
             }
+            Err(_) if library => library_unreadable.push(name),
             Err(e) => {
                 // Leave an unreadable placeholder in the engine's file inventory. In
                 // particular, a skipped group must protect its tip records from orphan GC.
@@ -263,7 +270,44 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
         warnings.push(format!("Browser Actions were not loaded: {error}"));
         bridge.quarantine_actions(error);
     }
+    load_libraries(&bridge, library_records, library_unreadable).await;
     Ok((bridge, warnings))
+}
+
+/// Copy the library files into the bridge after the brushes, Actions and patterns, under a deadline of its own. A file that
+/// cannot be brought in (a timeout, a failed read, no room left in the store or in the browser's share for libraries, asked
+/// before the file is copied) stays as an empty file: the engine reports it as unreadable and leaves it alone, and the other
+/// files are not affected.
+async fn load_libraries(bridge: &Bridge, mut records: Vec<(String, Blob)>, unreadable: Vec<String>) {
+    let deadline = js_sys::Date::now() + TIMEOUT_MS;
+    let mut failure = None;
+    for name in unreadable {
+        if let Err(error) = bridge.load(&name, Vec::new()) {
+            failure.get_or_insert(error);
+        }
+    }
+    let mut left = 0usize;
+    records.sort_by_key(|(name, _)| library_reading_order(name));
+    for (name, blob) in records {
+        let loaded = async {
+            // Room is asked from the blob's size first: copying a file that will be refused could run the heap out.
+            bridge.has_room(&name, blob.size() as u64)?;
+            // Once the time is up, no further read is started.
+            if js_sys::Date::now() >= deadline {
+                return Err("browser preset storage timed out".to_string());
+            }
+            let buffer = before(&blob.array_buffer(), deadline).await?;
+            bridge.load(&name, Uint8Array::new(&buffer).to_vec())
+        };
+        if let Err(error) = loaded.await {
+            left += 1;
+            failure.get_or_insert(error);
+            bridge.load(&name, Vec::new()).ok();
+        }
+    }
+    if let Some(error) = failure {
+        bridge.libraries_not_loaded(format!("Browser libraries were not loaded completely ({left} files left out): {error}"));
+    }
 }
 
 /// A v2 Actions record has one generation, optional definition bytes and Action-only preferences.

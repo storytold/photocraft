@@ -349,7 +349,7 @@ fn text_without_any_font_is_reported_not_silently_dropped() {
     assert!(r.document.layers.is_empty());
     assert!(r.warnings.iter().any(|w| w.contains("font")), "{:?}", r.warnings);
     let (parsed, _) = parse_bounded_inner_with(svg, MAX_RASTER_PIXELS, no_fonts).unwrap();
-    let error = import_parsed_with_limits("t", parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, OmissionPolicy::Reject).unwrap_err();
+    let error = import_parsed_with_limits("t", parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, Policy::REJECT).unwrap_err();
     assert!(error.to_string().contains("incomplete smart object contents"));
     // A drawing without text never loads or misses fonts.
     let parsed =
@@ -493,6 +493,19 @@ fn percent_encoded_svg_child_text_renders_without_outer_text() {
     assert_eq!(ink, [true, true], "glyph ink through ordinary import and bounded rendering");
 }
 
+/// `--no-system-fonts` draws SVG text in the bundled fonts, also in a build without the craft
+/// fonts, whatever family the file names (#27729).
+#[test]
+fn svg_text_is_drawn_with_the_installed_fonts_off() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><text x="5" y="32" font-family="Not Installed, sans-serif" font-size="30">HI</text></svg>"#;
+    let imported = on_svg_stack(|| import_parsed("off.svg", parse_with(svg, || font_database(true))?, MAX_GROUP_DEPTH, None, false)).unwrap();
+    assert!(photocraft_compose::flatten(&imported.document).px.iter().any(|pixel| pixel[3] > 0.5), "{:?}", imported.warnings);
+    let db = font_database(true);
+    for family in [photocraft_text::fonts::DEFAULT_FAMILY, photocraft_text::fonts::MONO_FAMILY] {
+        assert!(db.faces().any(|face| face.families.iter().any(|(name, _)| name == family)), "{family}");
+    }
+}
+
 #[test]
 fn svg_without_text_does_not_load_fonts() {
     fn unexpected_fonts() -> Arc<usvg::fontdb::Database> {
@@ -536,7 +549,8 @@ fn text_in_missing_fonts_falls_back_to_an_installed_one() {
 fn text_in_a_font_on_disk_is_set_from_memory() {
     fn inter_on_disk() -> Arc<usvg::fontdb::Database> {
         let mut db = usvg::fontdb::Database::new();
-        let _ = db.load_font_file(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf"));
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let _ = db.load_font_file(std::path::Path::new(&manifest_dir).join("../../assets/fonts/Inter-Regular.ttf"));
         Arc::new(db)
     }
     assert!(inter_on_disk().faces().all(|f| matches!(f.source, usvg::fontdb::Source::File(_))));
@@ -795,7 +809,7 @@ fn strict_conversion_rejects_missing_pixels_but_preserves_shapes_without_caches(
     let parse_strict = |svg: &str| {
         let parsed = parse_bounded(svg.as_bytes(), MAX_RASTER_PIXELS).unwrap();
         assert_eq!(omitted_image_count(parsed.image_usage), 0);
-        import_parsed_with_limits("budget", parsed, MAX_GROUP_DEPTH, None, false, 0, OmissionPolicy::Reject)
+        import_parsed_with_limits("budget", parsed, MAX_GROUP_DEPTH, None, false, 0, Policy::REJECT)
     };
     let error = parse_strict(&mixed).unwrap_err();
     assert!(error.to_string().contains("incomplete smart object contents"));
@@ -862,11 +876,18 @@ fn rgba8_renders_at_its_own_size_within_the_pixel_limit() {
     assert_eq!((w, h, px.len()), (40, 20, 40 * 20 * 4));
     assert_eq!(px[..4], [255, 0, 0, 255], "the rectangle");
     assert_eq!(px[(10 * 40 + 30) * 4..][..4], [0, 0, 0, 0], "transparent beside it");
-    for (side_w, side_h) in [(10_000u32, 5_000u32), (20_000, 20_000), (20_000, 2_000)] {
+    // Keep one render at the production limit. The same scale and rounding logic can
+    // check the other aspect ratios without allocating another two full-size pixmaps.
+    const SMALL_PIXEL_LIMIT: u64 = 240_000;
+    for (side_w, side_h, limit) in [(10_000, 5_000, SMALL_PIXEL_LIMIT), (20_000, 20_000, MAX_RASTER_PIXELS), (20_000, 2_000, SMALL_PIXEL_LIMIT)] {
         let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{side_w}\" height=\"{side_h}\"/>");
-        let (w, h, px) = rasterize_rgba8(svg.as_bytes()).unwrap();
+        let (w, h, px) = if limit == MAX_RASTER_PIXELS {
+            rasterize_rgba8(svg.as_bytes()).unwrap()
+        } else {
+            rasterize_rgba8_with_pixel_limit(svg.as_bytes(), limit).unwrap()
+        };
         let pixels = u64::from(w) * u64::from(h);
-        assert!(pixels <= MAX_RASTER_PIXELS && pixels > MAX_RASTER_PIXELS / 2, "{side_w} × {side_h} became {w} × {h}");
+        assert!(pixels <= limit && pixels > limit / 2, "{side_w} × {side_h} became {w} × {h}");
         assert!(w <= MAX_SIDE && h <= MAX_SIDE, "{w} × {h}");
         let (aspect, want) = (f64::from(w) / f64::from(h), f64::from(side_w) / f64::from(side_h));
         assert!((aspect / want - 1.0).abs() < 0.01, "{w} × {h} keeps {side_w} × {side_h}");
@@ -925,7 +946,7 @@ fn bounded_canvas_bounds_match_the_import_at_the_exact_24_mp_boundary() {
     let canvas = |h: u32| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4000\" height=\"{h}\"><rect width=\"8\" height=\"8\"/></svg>");
     assert_eq!(bounded_canvas_bounds(canvas(6000).as_bytes(), BUDGET).unwrap(), Rect::new(0, 0, 4000, 6000));
     assert!(bounded_canvas_bounds(canvas(6001).as_bytes(), BUDGET).unwrap_err().to_string().contains("cache budget"));
-    // A larger request never lifts the 24 MP rasterisation limit, and parse budgets still apply.
+    // A larger request never lifts the 24 MP canvas-area limit, and parse budgets still apply.
     assert!(bounded_canvas_bounds(canvas(6001).as_bytes(), u64::MAX).is_err());
     assert!(bounded_canvas_bounds(b"<svg", BUDGET).is_err());
     let huge_image = format!(
@@ -1389,6 +1410,32 @@ fn only_stored_previews_refuse_unreadable_embedded_images() {
     assert!(import_svg_preview_with_work("preview", svg.as_bytes(), MAX_RASTER_PIXELS).is_err());
 }
 
+/// #8910: an SVG opens at a chosen scale of its own size, as shapes (sharp at any size); the
+/// size limit still applies, and a nonsense scale opens it at its own size.
+#[test]
+fn opens_at_a_chosen_scale() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect x="5" y="2" width="10" height="6" fill="#f00"/></svg>"##;
+    assert_eq!(drawing_size(svg).unwrap(), (20.0, 10.0));
+    let r = import_svg_scaled("a.svg", svg, MAX_GROUP_DEPTH, 4.0).unwrap();
+    assert_eq!((r.document.size.width, r.document.size.height), (80, 40));
+    let bounds = r.document.layers.iter().find_map(|l| match &l.content {
+        LayerContent::Shape(sh) => sh.path.control_bounds(),
+        _ => None,
+    });
+    assert_eq!(bounds, Some((20.0, 8.0, 60.0, 32.0)), "the rect scales with the canvas, as a shape");
+    for bad in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+        let r = import_svg_scaled("a.svg", svg, MAX_GROUP_DEPTH, bad).unwrap();
+        assert_eq!((r.document.size.width, r.document.size.height), (20, 10), "{bad}");
+    }
+    let r = import_svg_scaled("a.svg", svg, MAX_GROUP_DEPTH, 10_000.0).unwrap();
+    assert_eq!(r.document.size.width, MAX_SIDE);
+    assert!(r.warnings.iter().any(|w| w.contains("scaled down")), "{:?}", r.warnings);
+    // `import_with_options` routes an SVG through its scale.
+    let opts = crate::ImportOptions { svg_scale: 2.0, ..Default::default() };
+    let r = crate::import_with_options("a.svg", svg, &opts).unwrap();
+    assert_eq!((r.document.size.width, r.document.size.height), (40, 20));
+}
+
 /// A drawing app's SVG 1.1 export declares its namespaces as entities in an internal subset;
 /// such a file opens, as a drawing and as an embedded image.
 #[test]
@@ -1787,4 +1834,16 @@ fn every_raster_refusal_reason_is_reported_once() {
     let dropped = |what: &str| result.warnings.iter().filter(|w| w.contains("was dropped because") && w.contains(what)).count();
     assert_eq!(dropped("rasterising limit"), 1, "{:?}", result.warnings);
     assert_eq!(dropped("too much memory"), 1, "{:?}", result.warnings);
+}
+
+/// Canvas measurement accepts drawings past the 24 MP layer-cache canvas limit without
+/// rendering them, while parse-time limits still apply (#29941).
+#[test]
+fn canvas_bounds_measures_past_24mp_while_keeping_parse_limits() {
+    let huge = format!("<svg {NS} width=\"5120\" height=\"5120\"><rect width=\"5120\" height=\"5120\" fill=\"red\"/></svg>");
+    assert_eq!(canvas_bounds(huge.as_bytes(), MAX_RASTER_PIXELS).unwrap(), Rect::new(0, 0, 5120, 5120));
+    assert!(bounded_canvas_bounds(huge.as_bytes(), MAX_RASTER_PIXELS).is_err());
+
+    let deep = format!("<svg {NS} width=\"10\" height=\"10\">{}{}</svg>", "<g>".repeat(MAX_XML_DEPTH + 2), "</g>".repeat(MAX_XML_DEPTH + 2));
+    assert!(canvas_bounds(deep.as_bytes(), MAX_RASTER_PIXELS).is_err());
 }

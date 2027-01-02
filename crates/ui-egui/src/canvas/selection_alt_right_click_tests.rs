@@ -60,12 +60,19 @@ fn alt_secondary_preserves_the_mask_and_history_without_opening_a_menu() {
 
 #[test]
 fn plain_shift_and_unmeasured_chords_keep_the_selection_menu() {
-    // Not Ctrl: off macOS it is the command key, and a command-key right-click opens the layer list.
     for (tool, mods) in [(Tool::RectMarquee, Modifiers::NONE), (Tool::Lasso, Modifiers::SHIFT), (Tool::EllipseMarquee, Modifiers::ALT | Modifiers::SHIFT)] {
         let mut app = app(tool, true);
         testing::secondary_click(&mut app, INSIDE, mods);
         let menu = app.ui.canvas_tool_menu.as_ref().expect("the selection menu opens");
-        assert!(menu.kind == MenuKind::Tool && menu.has_selection, "{tool:?} with {mods:?}");
+        assert!(menu.kind == MenuKind::Tool && menu.has_selection, "{tool:?} {mods:?}: {:?}, selection {}", menu.kind, menu.has_selection);
+    }
+    // Ctrl+Shift is the Ctrl(+Shift) layer picker with Isolate Layers (ctrl_right_click_isolate_tests): the craft-libs
+    // pin passes Ctrl as the command key off macOS, as egui reports a real Ctrl press there, so the chord reaches it.
+    if !cfg!(target_os = "macos") {
+        let mut app = app(Tool::RectMarquee, true);
+        testing::secondary_click(&mut app, INSIDE, Modifiers::CTRL | Modifiers::SHIFT);
+        let menu = app.ui.canvas_tool_menu.as_ref().expect("the layer picker opens");
+        assert!(matches!(menu.kind, MenuKind::Layers { isolate: true, .. }), "Ctrl+Shift: {:?}", menu.kind);
     }
 }
 

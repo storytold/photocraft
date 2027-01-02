@@ -6,7 +6,7 @@
 //! arrangement serves every theme.
 
 use craft::behavior::Axis;
-use craft::behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft::color_ui::ui::{ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelShown};
 use craft::ui::contract::{Scroll, ShowContainer as _};
 use craft::ui::docking::DockHeights;
@@ -18,6 +18,8 @@ use egui::{Rect, pos2, vec2};
 use std::sync::Arc;
 
 use super::PhotocraftApp;
+use super::libraries_panel::PANEL as LIBRARIES;
+use super::plugins_panel::PANEL as PLUGINS;
 use crate::app::framework::{SourceStates, StatesOf, derived_states, no_states};
 use crate::tools::analysis::NOTES;
 
@@ -44,6 +46,13 @@ pub(crate) struct PanelEntry {
     pub states: StatesOf,
     /// Runs a fired command of the panel's command set; `false` when the command is not the panel's.
     pub run: fn(&mut PhotocraftApp, &egui::Context, &CommandRef) -> bool,
+    /// The dock adds only Close and Close Tab Group after the panel's own rows, none of its other rows (Float, Move
+    /// Panel To, Float Tab Group, Maximize Frame …), as the reference's Character panel menu ends (#20414).
+    pub closing_rows_only: bool,
+    /// The panel's group shows its panel menu button also while `rows` is empty; the menu then holds the dock's rows.
+    pub menu_button: bool,
+    /// Whether the panel's Close and Close Tab Group rows are greyed now.
+    pub close_held: fn(&PhotocraftApp) -> bool,
 }
 
 /// The toolbar: a column of tool buttons that docks, floats and resizes in whole tool columns like a panel of its own.
@@ -53,8 +62,9 @@ pub(crate) const TOOLBAR: &str = "toolbar";
 /// The panel that holds the document area. It never moves, floats or closes, and panels open beside it.
 pub(crate) const CANVAS: &str = "canvas";
 
-/// The canvas panel's least body size.
-pub(crate) const CANVAS_MIN: [f32; 2] = [200.0, 120.0];
+/// The canvas panel's least size: a strip, so a dock can take nearly the whole document area (#28299). The dock gives no
+/// pane less than `size.pane.least`, which `app/sizes.json` sets to the same.
+pub(crate) const CANVAS_MIN: [f32; 2] = [30.0, 30.0];
 
 /// The least width of a panel's body.
 const MIN_WIDTH: f32 = 220.0;
@@ -75,7 +85,21 @@ fn runs_nothing(_: &mut PhotocraftApp, _: &egui::Context, _: &CommandRef) -> boo
 
 /// A panel with no menu rows, a 220-point least width and `least` points of body height, docked by default.
 const fn panel(id: &'static str, label: fn() -> String, icon: &'static str, least: f32, body: fn(&mut PhotocraftApp, &mut egui::Ui)) -> PanelEntry {
-    PanelEntry { id, label, icon, heights: None, min: [MIN_WIDTH, least], float_size: None, body, rows: no_rows, states: no_states, run: runs_nothing }
+    PanelEntry {
+        id,
+        label,
+        icon,
+        heights: None,
+        min: [MIN_WIDTH, least],
+        float_size: None,
+        body,
+        rows: no_rows,
+        states: no_states,
+        run: runs_nothing,
+        closing_rows_only: false,
+        menu_button: false,
+        close_held: |_| false,
+    }
 }
 
 /// A panel that floats by default at `size`.
@@ -129,17 +153,28 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
     PanelEntry {
         heights: Some(PROPERTIES_HEIGHTS),
-        rows: super::properties::masks_flyout::panel_rows,
-        states: super::properties::masks_flyout::source_states,
-        run: super::properties::masks_flyout::run_fired,
+        rows: super::properties::flyout_rows,
+        states: super::properties::flyout_states,
+        run: super::properties::run_flyout,
+        closing_rows_only: true,
+        menu_button: true,
+        close_held: super::properties::masks_flyout::close_held,
         ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel)
     },
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
+    // It scrolls itself, over its footer.
+    PanelEntry {
+        rows: super::libraries_panel::panel_rows,
+        states: super::libraries_panel::source_states,
+        run: super::libraries_panel::run_fired,
+        ..panel(LIBRARIES, || tl!("Libraries").to_string(), super::libraries_panel::ICON, LEAST, super::libraries_panel::body)
+    },
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
         rows: crate::type_tool::character_menu_ui::panel_rows,
         states: crate::type_tool::character_menu_ui::source_states,
         run: crate::type_tool::character_menu_ui::run_fired,
+        closing_rows_only: true,
         ..panel(
             "character",
             || tl!("Character").to_string(),
@@ -148,13 +183,19 @@ pub(crate) static PANELS: &[PanelEntry] = &[
             |app, ui| scrolled(app, ui, |app, ui| crate::type_tool::character_panel(app, ui, false)),
         )
     },
-    panel(
-        "paragraph",
-        || tl!("Paragraph").to_string(),
-        "pilcrow",
-        LEAST,
-        |app, ui| scrolled(app, ui, |app, ui| crate::type_tool::character_panel(app, ui, true)),
-    ),
+    PanelEntry {
+        rows: crate::type_tool::paragraph_menu_ui::panel_rows,
+        states: crate::type_tool::paragraph_menu_ui::source_states,
+        run: crate::type_tool::paragraph_menu_ui::run_fired,
+        closing_rows_only: true,
+        ..panel(
+            "paragraph",
+            || tl!("Paragraph").to_string(),
+            "pilcrow",
+            LEAST,
+            |app, ui| scrolled(app, ui, |app, ui| crate::type_tool::character_panel(app, ui, true)),
+        )
+    },
     // The Navigator's preview grows with its group, as in Photoshop (#2726).
     PanelEntry { heights: Some(NAVIGATOR_HEIGHTS), ..panel("navigator", || tl!("Navigator").to_string(), "navigation", LEAST, super::navigator::navigator) },
     PanelEntry {
@@ -182,12 +223,18 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::actions::menu::run_fired,
         ..panel("actions", || tl!("Actions").to_string(), "play", LEAST, super::actions::panel)
     },
+    // The reference's menu has only Tab Group, its manage entry and the closing rows (#30805).
+    PanelEntry {
+        rows: super::plugins_panel::panel_rows,
+        closing_rows_only: true,
+        ..panel(PLUGINS, || tl!("Plugins").to_string(), super::plugins_panel::ICON, LEAST, |app, ui| scrolled(app, ui, super::plugins_panel::body))
+    },
     PanelEntry {
         rows: super::comps_ui::panel_rows,
         run: super::comps_ui::run_fired,
         ..panel("layerComps", || tl!("Layer Comps").to_string(), "copy", LEAST, super::comps_ui::panel)
     },
-    panel(NOTES, || tl!("Notes").to_string(), "square_plus", LEAST, |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
+    panel(NOTES, || tl!("Notes").to_string(), "note", LEAST, crate::tools::analysis::notes_panel::body),
     PanelEntry {
         heights: Some(LAYERS_HEIGHTS),
         rows: super::layers_panel_ui::panel_rows,
@@ -202,7 +249,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("channels", || tl!("Channels").to_string(), "squares_subtract", 110.0, super::channels_panel::show)
     },
     panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel),
-    PanelEntry { heights: Some(BRUSHES_HEIGHTS), ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel) },
+    PanelEntry {
+        heights: Some(BRUSHES_HEIGHTS),
+        states: super::brush_panel::export::source_states,
+        run: super::brush_panel::export::run_fired,
+        ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel)
+    },
     PanelEntry {
         rows: super::brush_panel::panel_rows,
         states: super::brush_panel::source_states,
@@ -224,7 +276,8 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     },
     floating("cloneSource", || tl!("Clone Source").to_string(), "stamp", [300.0, 360.0], |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel)),
     PanelEntry {
-        rows: super::type_panels_ui::styles::panel_rows,
+        rows: super::type_panels_ui::styles::character_panel_rows,
+        states: super::type_panels_ui::styles::character_source_states,
         run: super::type_panels_ui::styles::run_fired,
         ..floating(
             "characterStyles",
@@ -235,8 +288,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         )
     },
     PanelEntry {
-        rows: super::type_panels_ui::styles::panel_rows,
-        run: super::type_panels_ui::styles::run_fired,
+        rows: super::type_panels_ui::styles::paragraph_panel_rows,
+        states: super::type_panels_ui::styles::paragraph_source_states,
+        run: super::type_panels_ui::styles::paragraph_run_fired,
         ..floating(
             "paragraphStyles",
             || tl!("Paragraph Styles").to_string(),
@@ -246,13 +300,54 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         )
     },
     // Glyphs and Measurement Log hold collections that scroll themselves.
-    floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body),
+    PanelEntry {
+        rows: super::type_panels_ui::glyphs::panel_rows,
+        states: super::type_panels_ui::glyphs::source_states,
+        run: super::type_panels_ui::glyphs::run_fired,
+        closing_rows_only: true,
+        ..floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body)
+    },
     // The Timeline docks below the canvas; it lays out its own tracks.
-    panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body),
+    PanelEntry {
+        rows: |_| vec![PanelRow::Command(CommandRef::from(TimelineCommand::EnableShortcutKeys))],
+        states: timeline_source_states,
+        run: timeline_run,
+        ..panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body)
+    },
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
     floating("gradientEditor", || tl!("Gradient Editor").to_string(), "blend", [520.0, 440.0], |app, ui| scrolled(app, ui, crate::gradient_ui::editor::show)),
-    floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
+    // Window › Agent docks at the foot of the expanded column (`full_layout`); it lays out and scrolls its own
+    // conversation.
+    panel(crate::agent_panel::PANEL, || tl!("Agent").to_string(), "robot", 160.0, crate::agent_panel::body),
+    PanelEntry {
+        rows: crate::tools::analysis::log_panel::panel_rows,
+        states: crate::tools::analysis::log_panel::source_states,
+        run: crate::tools::analysis::log_panel::run_fired,
+        ..floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body)
+    },
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[command(prefix = "timelinePanel")]
+enum TimelineCommand {
+    #[command(label = "Enable Timeline Shortcut Keys")]
+    EnableShortcutKeys,
+}
+
+fn timeline_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let on = super::timeline_ui::shortcut_keys(app);
+    derived_states(app, name, &on, || vec![(CommandRef::from(TimelineCommand::EnableShortcutKeys), CommandState::new().enabled(true).checked(on))])
+}
+
+fn timeline_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if TimelineCommand::from_ref(command) != Some(TimelineCommand::EnableShortcutKeys) {
+        return false;
+    }
+    let next = !super::timeline_ui::shortcut_keys(app);
+    super::timeline_ui::set_shortcut_keys(app, ctx, next);
+    ctx.request_repaint();
+    true
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "info")]
@@ -351,7 +446,10 @@ pub(crate) fn permissions(panel: &str) -> Permissions {
     match panel {
         CANVAS => Permissions::PROTECTED.accepts_splits(true),
         TOOLBAR => Permissions::ALL.collapses(false).shares_column(false).docks_outside_columns(false),
-        _ => Permissions::ALL,
+        // Dropped at the left or right edge of the documents, a panel gets a dock column with a collapse bar, unless a
+        // split stands between the documents and the dock (one saved by an earlier version, or made by a `left` or
+        // `right` zone beside the documents).
+        _ => Permissions::ALL.side_edge_columns(true),
     }
 }
 
@@ -361,7 +459,8 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 }
 
 /// The groups of saved layouts written before the workspace (`panels.<group>`, `dockTabs.<group>`,
-/// `dock.collapsed`): each old group key with its panels in the one tab order. Color, Properties, Character and
+/// `dock.collapsed`): each old group key with its panels in the fixed legacy order the `dockTabs` indices count in (the built-in
+/// workspaces may list a group's tabs differently: Brush Settings comes first there). Color, Properties, Character and
 /// Layers are the default expanded dock column from top to bottom; Navigator, History and Brushes the default column
 /// of icons.
 pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
@@ -374,8 +473,26 @@ pub(crate) const LEGACY_GROUPS: &[(&str, &[&str])] = &[
     ("brushes", &["brushes", "brushSettings"]),
 ];
 
-/// The height of the Timeline's frame below the canvas.
-const TIMELINE_HEIGHT: f32 = 220.0;
+/// The height of the Timeline's frame below the canvas, its tab strip included.
+const TIMELINE_HEIGHT: f32 = 154.0;
+
+/// The height a Paths or Channels frame starts at below the documents, its tab strip included:
+/// their least height.
+const SMALL_ROW_HEIGHT: f32 = 140.0;
+
+/// The width a column or frame starts at when a panel docks beside the documents; a panel that needs more gets its
+/// least width.
+pub(crate) const SIDE_WIDTH: f32 = 238.0;
+
+/// The height `panel`'s frame starts at when it docks below the documents. `None`: a share of the documents'
+/// height, as the layout model gives it.
+pub(crate) fn row_height(panel: &str) -> Option<f32> {
+    match panel {
+        "paths" | "channels" => Some(SMALL_ROW_HEIGHT),
+        "timeline" => Some(TIMELINE_HEIGHT),
+        _ => None,
+    }
+}
 
 /// The window width the Measurement Log's default floating position is laid out for.
 const REFERENCE_WIDTH: f32 = 1440.0;
@@ -395,22 +512,52 @@ const EXPANDED_GROUPS: [&str; 4] = ["color", "properties", "character", "layers"
 /// The width of the Start dock's split: the toolbar's dock takes its column's own width.
 const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 
-/// A built-in workspace group. Notes shares the Layer Comps group without joining the legacy visibility settings.
+/// The panels of the History group that start closed, in every built-in workspace, and are not among [`LEGACY_GROUPS`].
+pub(super) const STARTS_CLOSED: [&str; 2] = [PLUGINS, NOTES];
+
+/// The panels that share a group with [`LEGACY_GROUPS`] and have no index there.
+pub(super) const UNINDEXED: [&str; 3] = [PLUGINS, NOTES, LIBRARIES];
+
+/// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group, and Libraries (the last
+/// tab) the Properties group, without joining the legacy visibility settings.
 fn workspace_group(key: &str) -> Group<String> {
-    let panels: &[&str] = LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels);
-    let notes = (key == "history").then_some(NOTES);
-    Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
+    let panels: &[&str] = match key {
+        // Brush Settings is the first tab (#27467); `LEGACY_GROUPS` keeps the order the `dockTabs` indices count in.
+        "brushes" => &["brushSettings", "brushes"],
+        _ => LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels),
+    };
+    let mut panels: Vec<String> = panels.iter().copied().map(str::to_owned).collect();
+    if key == "history" {
+        panels.insert(panels.len().min(2), PLUGINS.to_owned());
+        panels.push(NOTES.to_owned());
+    }
+    if key == "properties" {
+        panels.push(LIBRARIES.to_owned());
+    }
+    Group::new(panels, 0)
 }
+
+/// The style panels, one group below the [`LEGACY_GROUPS`] of the column of icons (#27594). They floated in the layouts
+/// saved before, so they are not among those.
+pub(crate) const STYLE_GROUP: [&str; 2] = ["paragraphStyles", "characterStyles"];
+
+/// The size Glyphs opens at beside the column of icons, tab strip included, until the user resizes it (#30298).
+const GLYPHS_FLYOUT: [f32; 2] = [305.0, 245.0];
 
 /// Every panel laid out: the toolbar's column in a dock at the start edge, the canvas with the Timeline below it, an
 /// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons Photoshop keeps
 /// beside the canvas), and each floating panel in its own window. The built-in workspaces close what they do not show,
-/// so every closed panel keeps the place it comes back to.
-fn full_layout() -> Layout<String> {
+/// so every closed panel keeps the place it comes back to. Glyphs is the last icon with `glyphs_icon`, else it floats.
+fn full_layout(glyphs_icon: bool) -> Layout<String> {
     let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(1);
-    let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).collect());
-    let icons =
-        Column::new(LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group).collect()).with_iconic(true);
+    // Window › Agent's place, at the foot of the expanded column; no built-in workspace shows it.
+    let agent = Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0);
+    let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).chain(std::iter::once(agent)).collect());
+    let styles = Group::new(STYLE_GROUP.map(str::to_owned).to_vec(), 0);
+    let icon_groups = LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group);
+    let mut glyphs = Group::new(vec!["glyphs".to_owned()], 0);
+    [glyphs.flyout_width, glyphs.flyout_height] = GLYPHS_FLYOUT.map(Some);
+    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).chain(glyphs_icon.then_some(glyphs)).collect()).with_iconic(true);
     let canvas =
         Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
@@ -420,6 +567,7 @@ fn full_layout() -> Layout<String> {
         .iter()
         .filter_map(|panel| panel.float_size.map(|size| (panel.id, size)))
         .zip(1_u64..)
+        .filter(|((id, _), _)| !STYLE_GROUP.contains(id) && !(glyphs_icon && *id == "glyphs"))
         .map(|((id, size), window)| Floating::single(window, vec![id.to_owned()], 0, float_rect(id, size)))
         .collect();
     Layout::new(Some(root), floating)
@@ -428,6 +576,7 @@ fn full_layout() -> Layout<String> {
 /// The panels a built-in workspace shows, by name; any other name is Essentials.
 fn preset_panels(name: &str) -> Vec<&'static str> {
     let groups: &[&str] = match name {
+        "Core Tools" => &["properties", "layers", "history"],
         "Photography" => &["navigator", "history", "properties", "layers"],
         "Painting" => &["color", "layers"],
         // Room for typography beside Properties and Layers.
@@ -443,8 +592,16 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
     shown.extend(
         LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()).filter(|panel| *panel != "brushSettings"),
     );
+    // The third tab beside Properties; in which other workspaces it opens is not measured (#31323).
+    if name == DEFAULT_PRESET {
+        shown.push(LIBRARIES);
+    }
     if name == "Motion" {
         shown.push("timeline");
+    }
+    if name == "Core Tools" {
+        // Layers stands alone, and the icons are History and Actions.
+        shown.retain(|panel| !["channels", "paths", "layerComps"].contains(panel));
     }
     shown
 }
@@ -452,20 +609,109 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
 /// The built-in workspace `name` (Essentials for any other name): the full layout with the panels it does not show
 /// closed, so each of them reopens at its place.
 pub(crate) fn preset(name: &str) -> Workspace<String> {
+    // Every app starts on this one and lists it among the built-in workspaces; it is the same each time.
+    static DEFAULT: std::sync::OnceLock<Workspace<String>> = std::sync::OnceLock::new();
+    if name == DEFAULT_PRESET { DEFAULT.get_or_init(|| build_preset(name)).clone() } else { build_preset(name) }
+}
+
+/// The preset a first launch shows.
+const DEFAULT_PRESET: &str = "Essentials";
+
+fn build_preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
-    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| *id != NOTES && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
-    let mut workspace = Workspace::new(full_layout());
-    // Close Notes separately so restoring a preset's History group leaves Notes closed until requested.
-    let notes = workspace.apply(Action::close(NOTES.to_owned()), false, |panel: &String| permissions(panel));
+    // Glyphs joins the column of icons in the default workspace; in the others it floats at first (#30298).
+    let glyphs_icon = name == DEFAULT_PRESET;
+    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !STARTS_CLOSED.contains(id) && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
+    let mut workspace = Workspace::new(full_layout(glyphs_icon));
+    // Close Plugins and Notes separately so restoring a preset's History group leaves them closed until requested.
+    let separate =
+        STARTS_CLOSED.iter().try_for_each(|id| workspace.apply(Action::close((*id).to_owned()), false, |panel: &String| permissions(panel)).map(drop));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
-    if notes.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
-        workspace = Workspace::new(full_layout());
+    if separate.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
+        workspace = Workspace::new(full_layout(glyphs_icon));
     }
+    keep_glyphs_apart(&Workspace::new(full_layout(glyphs_icon)), &[], &mut workspace);
     workspace
+}
+
+/// Keeps the places Glyphs and the style panels return to independent of each other (#30298), after `actions` made
+/// `after` of `before`. They are neighbours at the foot of the column of icons, so the dock would record one's place
+/// against the other and take it along wherever the other goes. A place recorded that way is taken as if the other were
+/// not there, and Glyphs, which opens at the foot, goes below the style group again. An order the user chose, Glyphs
+/// above the style group, stays as recorded.
+pub(crate) fn keep_glyphs_apart(before: &Workspace<String>, actions: &[Action<String>], after: &mut Workspace<String>) {
+    let mut hidden = after.hidden().to_vec();
+    let mut floated = after.floated().to_vec();
+    let mut rewritten = false;
+    let layout = before.layout();
+    let floats = |layout: &Layout<String>, panel: &String| layout.floating.iter().any(|window| window.contains(panel));
+    // Only the places these actions recorded: of a panel they closed, or floated out of the dock.
+    let closed = hidden.iter_mut().filter(|(panel, _)| layout.contains(panel));
+    let undocked = floated.iter_mut().filter(|(panel, _)| layout.contains(panel) && !floats(layout, panel) && floats(after.layout(), panel));
+    for (panel, location) in closed.chain(undocked) {
+        let style = STYLE_GROUP.contains(&panel.as_str());
+        let DockPlacement::Group { below, .. } = location.placement else { continue };
+        let linked = location.anchor.as_deref().is_some_and(|anchor| match panel.as_str() {
+            "glyphs" => below && STYLE_GROUP.contains(&anchor),
+            _ => style && !below && anchor == "glyphs",
+        });
+        if !linked {
+            continue;
+        }
+        // The layout without the other one and without what else closed here: what is left to be placed against.
+        let mut without = layout.clone();
+        for other in layout.panels() {
+            let theirs = if style { other == "glyphs" } else { STYLE_GROUP.contains(&other.as_str()) };
+            if other != panel && (theirs || !after.layout().contains(other)) {
+                // One the layout would not close stays, and the place is taken beside it.
+                let _ = without.apply(Action::close(other.clone()));
+            }
+        }
+        // With no other group in its column or window the two stay as the user put them: the layout then names a
+        // neighbouring column as the anchor (a `Column` placement), which is no place beside the panel's own group.
+        if let Ok(alone) = without.location(panel)
+            && alone.anchor.is_some()
+            && matches!(alone.placement, DockPlacement::Group { .. })
+        {
+            (location.anchor, location.placement, location.size, location.sibling) = (alone.anchor, alone.placement, alone.size, alone.sibling);
+            rewritten = true;
+        }
+    }
+    if rewritten {
+        // Not `replace`, which would give every floating window a new id and so a new OS window.
+        *after = Workspace::from_parts(after.layout().clone(), hidden, floated);
+    }
+
+    let glyphs = "glyphs".to_owned();
+    // The place Glyphs was opened at, when these actions opened it or docked it back.
+    let place = actions.iter().find_map(|action| match action {
+        Action::Open { panel, .. } if *panel == glyphs && !layout.contains(panel) => {
+            before.hidden().iter().find(|(hidden, _)| hidden == panel).map(|(_, location)| location)
+        }
+        Action::Restore { panel, location, .. } if *panel == glyphs => Some(location),
+        _ => None,
+    });
+    if place.is_none_or(|place| place.anchor.as_deref().is_some_and(|anchor| STYLE_GROUP.contains(&anchor))) {
+        return;
+    }
+    let above_styles = after.layout().place(&glyphs).is_some_and(|place| {
+        let groups = after.layout().column(&place).map(|column| &column.groups[..]).unwrap_or_default();
+        let Some(at) = place.group_index() else { return false };
+        groups.get(at).is_some_and(|group| group.panels.len() == 1)
+            && groups.get(at + 1).is_some_and(|below| below.panels.iter().all(|panel| STYLE_GROUP.contains(&panel.as_str())))
+    });
+    // Unlocked: this is part of opening the panel, which a locked workspace allows. A refusal leaves it above them.
+    if above_styles && let Err(error) = after.apply(Action::step_group(glyphs, false), false, |panel: &String| permissions(panel)) {
+        log::warn!("Glyphs did not go below the style panels: {error}");
+    }
 }
 
 /// The workspace a first launch and Reset show: Essentials.
 pub(crate) fn default_workspace() -> Workspace<String> {
-    preset("Essentials")
+    preset(DEFAULT_PRESET)
 }
+
+#[cfg(test)]
+#[path = "brush_settings_tab_order_tests.rs"]
+mod brush_settings_tab_order_tests;

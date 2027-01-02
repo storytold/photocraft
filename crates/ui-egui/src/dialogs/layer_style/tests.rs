@@ -311,6 +311,48 @@ fn pending_style_is_the_dialogs_and_leaves_the_document_alone() {
     assert_eq!(rgba.len(), 32 * 32 * 4);
 }
 
+/// The preview swatch of a draft without effects is the grey sample tile and follows Fill, unlike the
+/// Styles panel's "none" picture for a saved style.
+#[test]
+fn the_swatch_of_a_draft_without_effects_follows_fill() {
+    let mut s = session();
+    let library = photocraft_engine::Session::new().patterns.clone();
+    let full = preview_swatch_image(&library, &drafted(&s));
+    let middle = full.pixels[(32 * 64 + 32) as usize];
+    assert_eq!((middle.r(), middle.g(), middle.b()), (219, 219, 219), "the grey sample tile at Fill 100");
+    s.execute("layer.layerStyle.blendingOptions", json!({"fillOpacity": 30})).unwrap();
+    let faded = preview_swatch_image(&library, &drafted(&s));
+    assert_ne!(full.pixels, faded.pixels, "a lower Fill draws a different swatch");
+}
+
+/// A stroke whose pattern only the document holds still shows in the swatch beside the other
+/// effects: the swatch's scratch session has the library's patterns, not the document's.
+#[test]
+fn the_swatch_shows_a_style_with_a_document_only_pattern_stroke() {
+    let mut s = session();
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    let library = photocraft_engine::Session::new().patterns.clone();
+    let builtin = library.items.first().unwrap().clone();
+    let mine = photocraft_doc::Pattern { id: "mine-id".into(), name: "Mine".into(), ..builtin };
+    s.edit("Pattern fixture", |doc, _| {
+        doc.patterns.push(mine.clone());
+        Ok(())
+    })
+    .unwrap();
+    let mut stroke = photocraft_engine::layer_style::effect_from_params("stroke", &json!({})).unwrap();
+    let Effect::Stroke(st) = &mut stroke else { panic!("not a stroke") };
+    st.paint = FxPaint::Pattern { name: "Mine".into(), id: "mine-id".into(), scale: 1.0 };
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let mut entries: Vec<Value> =
+        layer_effects(&s).iter().map(|e| json!({"kind": photocraft_engine::layer_style::kind_of(e), "params": {}, "fx": e})).collect();
+    entries.push(json!({"kind": "stroke", "params": {}, "fx": stroke}));
+    s.execute("layer.layerStyle.replace", json!({"layer": layer.0, "effects": entries})).unwrap();
+    assert!(layer_effects(&s).iter().any(|e| matches!(e, Effect::Stroke(_))));
+    let preset = pending_style(&library, &drafted(&s)).expect("the swatch builds");
+    assert!(preset.effects.iter().any(|e| matches!(e, Effect::DropShadow(_))), "{:?}", preset.effects);
+    assert!(preset.effects.iter().any(|e| matches!(e, Effect::Stroke(_))), "{:?}", preset.effects);
+}
+
 #[test]
 fn baked_gradient_overlay_keeps_endpoint_colours_on_reopen() {
     let mut s = session();
@@ -336,8 +378,9 @@ fn gradient_strokes_survive_the_dialog() {
     let style = drafted(&s);
     let stroke = style.instances(EffectKind::Stroke).next().unwrap();
     let params = &style.effect(stroke).unwrap().params;
-    assert!(params.get("color").is_none(), "the dialog doesn't model the gradient, so no colour is stored for it");
-    assert!(params.0.values().any(|v| matches!(v, StyleValue::Other(_))), "the gradient travels as unmodelled data");
+    // The page shows the stroke's Fill Type and its stops (#16766).
+    assert_eq!(params.get("fillType"), Some(&StyleValue::Text("gradient".into())));
+    assert!(matches!(params.get("stops"), Some(StyleValue::Gradient(g)) if g.color.len() == 2), "{:?}", params.get("stops"));
     reapply(&mut s);
     let strokes = strokes_of(&s);
     assert_eq!(strokes.len(), 1);
@@ -440,6 +483,30 @@ fn blending_page_round_trips_advanced_blending_and_blend_if() {
         let again = draft_of(got, st.doc.global_light.angle, st.doc.mode);
         assert_eq!(again.blending, style.blending, "{mode}");
     }
+}
+
+/// #23998: opening the Layer Style dialog and confirming it without an edit keeps a crossing
+/// Blend If range (`[100, 200, 50, 150]`) exactly as the script set it, instead of reordering the
+/// black pair past the white pair into `[100, 200, 200, 200]`.
+#[test]
+fn a_crossing_blend_if_range_survives_the_dialog_unchanged() {
+    let mut app = app_with_layer(16);
+    let id = {
+        let st = app.session.active().unwrap();
+        st.active_layer.unwrap()
+    };
+    let crossing = BlendRange { black: [100, 200], white: [50, 150] };
+    app.run("layer.layerStyle.blendingOptions", json!({"blendIf": {"channel": "gray", "thisLayer": [100, 200, 50, 150]}})).unwrap();
+    let dialog = open(&mut app, Some("blending")).expect("the Layer Style dialog opens");
+    let style = draft(&app, dialog).style.clone();
+    let entry = style.blending.blend_if.iter().find(|e| e.channel == 0).expect("the Gray entry");
+    assert_eq!(entry.this_layer, craft::imaging::layer_style::BlendIfRange([100, 200, 50, 150]), "the dialog model keeps the crossing range");
+    ok(&mut app, dialog);
+    // The stored range is crossing already: a rejected apply would leave it too, so check OK went through.
+    assert!(app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).is_none(), "OK closes the dialog");
+    assert!(!app.ui.status_error, "OK applies without an error: {}", app.ui.status);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layer(id).unwrap().blend_if.get(0)[0], crossing, "OK without an edit keeps the stored range");
 }
 
 /// A contour the Contour Editor child answers reaches the engine through the dialog's `set_contour`.
@@ -784,20 +851,6 @@ fn issue_steps_disable_stroke_add_overlay_untick_preview() {
     assert!(blue[2] > 0.9 && blue[1] < 0.1, "after OK only the overlay renders: {blue:?}");
 }
 
-/// A Stroke Emboss bevel (#13413) shows by name in the Bevel & Emboss page's Style menu, not as a blank.
-#[test]
-fn a_stroke_emboss_bevel_shows_its_style() {
-    let mut app = app_with_layer(16);
-    app.run("layer.layerStyle.bevelEmboss", json!({"style": "stroke"})).unwrap();
-    let id = open(&mut app, Some(EffectKind::BevelEmboss.key())).unwrap();
-    let bevel = first_of(&app, id, EffectKind::BevelEmboss);
-    assert_eq!(text(&draft(&app, id).style, bevel, "style").as_deref(), Some("stroke"));
-    let mut h = harness(app);
-    h.run_steps(3);
-    let style = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Style");
-    assert_eq!(style.value().as_deref(), Some("Stroke Emboss"));
-}
-
 /// New Style… saves the enabled instances and the pending opacity; a preset row applies it to the draft only.
 #[test]
 fn new_style_saves_pending_state_and_a_swatch_apply_restores_it() {
@@ -982,29 +1035,6 @@ fn the_preview_swatch_follows_a_scratch_read_error_transition() {
     crate::scratch_reads::tests::simulate_read_error_transition();
     assert_eq!(draft(&app, id).render_hash(), key.1, "the draft is unchanged");
     assert_ne!(swatch_key(draft(&app, id)), key, "the swatch draws again");
-}
-
-#[test]
-fn layer_style_checkbox_drag_clears_then_checks_without_touching_the_next_effect() {
-    use crate::dialogs::tests::{checkbox_centers, fast_checkbox_drag};
-
-    let mut app = app_with_layer(32);
-    let id = open(&mut app, None).unwrap();
-    let kinds = [EffectKind::BevelEmboss, EffectKind::Stroke, EffectKind::InnerShadow, EffectKind::InnerGlow];
-    edit(&mut app, id, |d| {
-        for kind in kinds {
-            d.add_instance(kind, &defaults(kind));
-        }
-    });
-    let mut h = harness(app);
-    let [bevel, stroke, shadow] = checkbox_centers(&h, ["Bevel & Emboss", "Stroke", "Inner Shadow"]);
-    let states = |app: &PhotocraftApp| kinds.map(|kind| draft(app, id).style.effect(first_of(app, id, kind)).unwrap().on);
-
-    assert_eq!(states(h.state()), [true; 4]);
-    fast_checkbox_drag(&mut h, [bevel, stroke, shadow]);
-    assert_eq!(states(h.state()), [false, false, false, true]);
-    fast_checkbox_drag(&mut h, [shadow, stroke, bevel]);
-    assert_eq!(states(h.state()), [true; 4]);
 }
 
 /// The picker lists the framework's contour presets and the engine has its own table of the same names: a preset

@@ -96,7 +96,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let foreground = Srgba::from_array(app.session.tools.foreground);
     let converter = cmyk_converter(app);
     let out = {
-        let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground);
+        // New takes the Layers footer's glyph (#24128).
+        let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground)
+            .new_icon(craft::behavior::IconId::new(crate::icons::FOOTER_NEW));
         if let Some(converter) = &converter {
             panel = panel.cmyk(converter);
         }
@@ -239,8 +241,12 @@ pub fn import_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8], replace: 
         }
         None => imported,
     };
-    // The imported swatches are what the user looks for next.
-    let _ = crate::panel_docking::show_panel(app, "swatches", Some(true));
+    // The imported swatches are what the user looks for next. A dropped `.aco` or `.act` leaves the panels as they
+    // are; a dropped `.ase` keeps today's behaviour (not measured against the reference application).
+    let is_ase = std::path::Path::new(name).extension().and_then(OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ase"));
+    if is_ase || !crate::file_open::in_preset_drop() {
+        let _ = crate::panel_docking::show_panel(app, "swatches", Some(true));
+    }
     Ok(r)
 }
 
@@ -332,15 +338,21 @@ const SWATCH_NAME: &str = "colorPicker.swatchName";
 pub(crate) const SWATCH_NAME_FAMILY: ParamFamily =
     ParamFamily { check: Some(check_swatch_name), ..ParamFamily::new(|key| key == SWATCH_NAME, run_swatch_name) };
 
+/// The engine's colour parameter of a colour the picker keeps CMYK or Lab values of.
+pub(crate) fn typed_model(picked: &PickedColor) -> Option<Value> {
+    let m = picked.model.as_ref()?;
+    match m.model {
+        "cmyk" => Some(json!({"model": "cmyk", "values": &m.values[..4]})),
+        "lab" => Some(json!({"model": "lab", "values": &m.values[..3]})),
+        _ => None,
+    }
+}
+
 /// The Color Picker's Add to Swatches: asks for the name first in the Color Swatch Name dialog (#16745), which shows
 /// the colour and offers the first free "Swatch N" selected. The colour is kept in the model the user typed it in
 /// (CMYK or Lab values kept by the picker), else RGB. The picker stays open.
 pub fn add_from_picker(app: &mut PhotocraftApp, picked: PickedColor) {
-    let color = match picked.model {
-        Some(m) if m.model == "cmyk" => json!({"model": "cmyk", "values": &m.values[..4]}),
-        Some(m) if m.model == "lab" => json!({"model": "lab", "values": &m.values[..3]}),
-        _ => json!(picked.color.to_hex()),
-    };
+    let color = typed_model(&picked).unwrap_or_else(|| json!(picked.color.to_hex()));
     let taken = |name: &str| app.session.presets().swatches.iter().any(|g| g.entries.iter().any(|e| e.name == name));
     let template = "Swatch {n}";
     let name = (1u32..).map(|n| crate::i18n::fmt(tl!(template), &[("n", &n.to_string())])).find(|name| !taken(name)).unwrap_or_default();

@@ -74,6 +74,21 @@ fn non_svg_smart_contents_preserve_typed_psd_budget_refusals() {
     });
 }
 
+#[test]
+fn a_psd_over_the_budget_is_named_once_in_the_unreadable_contents_error() {
+    let source = session(8);
+    let psd = photocraft_io::export(&source.active().unwrap().doc, "source.psd", &Default::default()).unwrap().bytes;
+    let snapshot = photocraft_io::memory::MemorySnapshot { available_ram: Some(4 << 30), swap_free: None, commit_headroom: None };
+    let hard = photocraft_io::memory::resolve_budget(snapshot, None).hard_limit;
+    photocraft_io::memory::with_mock_memory(snapshot, || {
+        photocraft_io::psd_budget::with_test_estimate_charge(hard + 1, || {
+            let error = super::super::decode_source_classified("source.psd", &psd, false).unwrap_err().to_string();
+            assert_eq!(error.matches("source.psd").count(), 1, "{error}");
+            assert!(error.contains("hard limit"), "the memory reason is kept: {error}");
+        });
+    });
+}
+
 fn smart_svg(bytes: Vec<u8>) -> SmartObject {
     SmartObject::new(SmartSource::Embedded { file_name: "Stack completeness.svg".into(), bytes: Arc::new(bytes) }, Affine::IDENTITY, None)
 }
@@ -124,7 +139,8 @@ fn svgz_stack_source_is_cached_per_decode_path() {
     legacy.stack_mode = Some(photocraft_doc::StackMode::Mean);
     let mut vector = legacy.clone();
     vector.svgz_as_vector = true;
-    assert_eq!(render(doc, &legacy).unwrap().unwrap().rgba(1, 1), [1., 0., 0., 1.], "ordinary import keeps the readable pixels");
+    let legacy_px = render(doc, &legacy).unwrap().unwrap().rgba(1, 1);
+    assert!(legacy_px.iter().zip([1., 0., 0., 1.]).all(|(got, want)| (got - want).abs() < 1e-6), "ordinary import keeps the readable pixels: {legacy_px:?}");
     assert!(render(doc, &vector).is_err(), "the strict SVG path still refuses the incomplete source");
 }
 
@@ -351,7 +367,7 @@ fn svg_stack_does_not_reuse_incomplete_legacy_source_or_filter_stages() {
         opacity: 1.,
         visible: true,
     });
-    let filtered = stack_cache::filter_key(&placed, &smart.smart_filters[0], None);
+    let filtered = stack_cache::filter_key(&placed, &smart.smart_filters[0], None, doc.mode == photocraft_color::ColorMode::Rgb);
     stack_cache::put(filtered, &stage);
     assert!(render(doc, &smart).is_err(), "old deepest filter stages must not bypass strict decoding");
     assert!(render_with_warnings(doc, &smart).is_err());

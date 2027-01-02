@@ -1,6 +1,7 @@
 //! The Artboard tool's options bar (#11385): the framework's `ArtboardBar` for the selected board, or for the
-//! tool's own options when no board is selected, and the gear menu. The options live in
-//! [`ArtboardToolUi`](super::ArtboardToolUi).
+//! tool's own options when no board is selected, and the gear menu. Auto-nest Layers lives in
+//! [`ArtboardToolUi`](super::ArtboardToolUi); Auto-size Canvas and Shrinkwrap Canvas on Save live on the
+//! active document.
 
 // PLAN: the `craft::ui::widgets::{Button, Menu}` and `craft::ui::contract::{Entry, Trigger}` facade paths are assumed.
 
@@ -42,21 +43,27 @@ pub const GEAR: [(Gear, &str); 4] = [
 
 impl Gear {
     /// Is the entry checked?
-    pub fn checked(self, o: &super::ArtboardToolUi) -> bool {
+    pub fn checked(self, app: &PhotocraftApp) -> bool {
+        let o = &app.ui.artboard_tool;
         match self {
             Gear::AutoNest => o.auto_nest,
-            Gear::AutoSizeCanvas => o.auto_size_canvas,
+            Gear::AutoSizeCanvas => app.session.active().is_none_or(|st| st.doc.artboard_auto_size_canvas),
             Gear::KeepRelativePosition => o.keep_relative_position,
-            Gear::ShrinkwrapOnSave => o.shrinkwrap_on_save,
+            Gear::ShrinkwrapOnSave => app.session.active().is_none_or(|st| st.doc.artboard_shrinkwrap_on_save),
         }
     }
 
-    /// Only Auto-nest Layers can be switched; the others are drawn checked and disabled until their
-    /// behaviour is measured. A Move drag nests layers into and out of boards whatever Auto-nest
-    /// Layers says, as the reference application does (#18155); the option still controls whether
-    /// an arrow-key nudge does (#18153), which is not measured with it off.
-    pub fn enabled(self) -> bool {
-        self == Gear::AutoNest
+    /// Auto-nest Layers and Auto-size Canvas (with a document open) can be switched; the others
+    /// stay disabled until their behaviour is measured/implemented. A Move drag nests layers into
+    /// and out of boards whatever Auto-nest Layers says, as the reference application does
+    /// (#18155); the option still controls whether an arrow-key nudge does (#18153), which is not
+    /// measured with it off.
+    pub fn enabled(self, app: &PhotocraftApp) -> bool {
+        match self {
+            Gear::AutoNest => true,
+            Gear::AutoSizeCanvas => app.session.active().is_some(),
+            Gear::KeepRelativePosition | Gear::ShrinkwrapOnSave => false,
+        }
     }
 }
 
@@ -102,6 +109,18 @@ fn selected_boards(app: &PhotocraftApp) -> Vec<LayerId> {
         }
     }
     ids
+}
+
+/// The boards a size from the bar goes to while it shows board `shown`: every board that is itself selected (#33254).
+/// Only `shown` when it is not selected itself (a layer in it is) or a selected board has its position or artboard lock
+/// or Lock All on: neither is measured.
+fn sized_boards(app: &PhotocraftApp, shown: LayerId) -> Vec<LayerId> {
+    let Some(st) = app.session.active() else { return vec![shown] };
+    let boards: Vec<_> = st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).filter(|l| l.artboard().is_some()).collect();
+    if boards.iter().any(|l| l.locks.all || l.locks.position || l.locks.artboard) || !boards.iter().any(|l| l.id == shown) {
+        return vec![shown];
+    }
+    boards.iter().map(|l| l.id).collect()
 }
 
 /// The background the bar shows as `(name, #rrggbb)`: the first selected board's, else the tool
@@ -225,15 +244,22 @@ fn proposed(event: &EditEvent<Size>) -> Option<Size> {
     }
 }
 
-/// Applies what the bar reported: sizes edit the board (`board`) or the tool's option, a background goes to
-/// [`set_background`], and a colour request opens the picker.
+/// Applies what the bar reported: with a `board` shown, a size goes to every selected board (#33254), else to the
+/// tool's option; a background goes to [`set_background`], and a colour request opens the picker.
 pub(crate) fn route(app: &mut PhotocraftApp, board: Option<LayerId>, size: EditEvents<Size>, background: Option<Shown>, pick_color: Option<ColorRequest>) {
     for event in &size {
         let Some(value) = proposed(event) else { continue };
         let (w, h) = (value.width.round(), value.height.round());
         match board {
             Some(id) => {
-                let mut params = json!({"layer": id.0, "width": w, "height": h});
+                let boards = sized_boards(app, id);
+                let mut params = json!({"width": w, "height": h});
+                if boards.len() > 1 {
+                    params["layers"] = json!(boards.iter().map(|b| b.0).collect::<Vec<_>>());
+                    params["resizeLayers"] = json!(true);
+                } else {
+                    params["layer"] = json!(id.0);
+                }
                 // PLAN: assumed `crate::history_keys::coalesce` (tl.P12); one key per gesture and board.
                 if let Some(key) = crate::history_keys::coalesce(&format!("artboard-tool-wh-{}", id.0), event) {
                     params["coalesce"] = json!(key);
@@ -274,14 +300,20 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     route(app, id, out.size, out.background, out.pick_color);
 }
 
-/// The gear button and its menu: the four entries as check rows, Auto-nest Layers live, the others disabled.
+/// The gear button and its menu: the four entries as check rows, Auto-nest Layers and Auto-size
+/// Canvas live, the others disabled.
 pub fn gear(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let compact = app.session.prefs().workspace.narrow_options_bar();
     let opener = crate::option_cells::action(ui, tl!("Options").into(), IconId::new("settings"), true, compact).response;
-    let o = &app.ui.artboard_tool;
-    let entries: Vec<Entry<Gear>> = GEAR.iter().map(|(g, label)| Entry::new(*g, label.to_string()).checked(g.checked(o)).enabled(g.enabled())).collect();
+    let entries: Vec<Entry<Gear>> = GEAR.iter().map(|(g, label)| Entry::new(*g, label.to_string()).checked(g.checked(app)).enabled(g.enabled(app))).collect();
     let pick = Menu::new(tl!("Options")).opened_by(&opener, Trigger::Press).pick(ui, &entries);
-    if pick.picked == Some(Gear::AutoNest) {
-        app.ui.artboard_tool.auto_nest = !app.ui.artboard_tool.auto_nest;
+    match pick.picked {
+        Some(Gear::AutoNest) => app.ui.artboard_tool.auto_nest = !app.ui.artboard_tool.auto_nest,
+        Some(Gear::AutoSizeCanvas) => {
+            let next = !Gear::AutoSizeCanvas.checked(app);
+            let r = app.run(photocraft_engine::artboard_cmds::AUTO_SIZE_CANVAS_COMMAND, json!({"on": next}));
+            super::report(app, r);
+        }
+        _ => {}
     }
 }

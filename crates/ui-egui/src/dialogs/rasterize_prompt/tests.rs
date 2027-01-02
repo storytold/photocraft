@@ -22,6 +22,12 @@ pub(super) fn app_with(kind: Kind) -> Box<PhotocraftApp> {
             app.run("layer.smartObjects.convertToSmartObject", json!({})).map(|_| ())
         }
         Kind::Fill => app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).map(|_| ()),
+        Kind::Generative => {
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+            make_generative(&mut app);
+            Ok(())
+        }
     }
     .unwrap();
     // A new fill layer targets its mask (Photoshop); painting its content means targeting the
@@ -30,6 +36,29 @@ pub(super) fn app_with(kind: Kind) -> Box<PhotocraftApp> {
     app.sync_mask_targets();
     app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
     app
+}
+
+/// Makes the active layer a generative layer showing its first variation, as Generative Fill's
+/// result lands (no command makes one without the AI service): its pixels and an inverted copy.
+pub(super) fn make_generative(app: &mut PhotocraftApp) {
+    use photocraft_engine::EngineError;
+    app.session
+        .edit("Generative Fill", |doc, active| {
+            let id = active.ok_or(EngineError::NoDocument)?;
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let shown = l.surface().cloned().ok_or(EngineError::NoLayer(id))?;
+            let mut other = shown.clone();
+            other.map_color(|v| 1.0 - v);
+            l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a green field", vec![shown, other])));
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Whether the active layer keeps generative variations.
+pub(super) fn generative(app: &PhotocraftApp) -> bool {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().generative.is_some()
 }
 
 pub(super) fn active_content(app: &PhotocraftApp) -> &'static str {
@@ -91,6 +120,7 @@ fn ok_rasterizes_without_replaying_the_click() {
             assert_eq!(past(&app), before, "nothing happens until the answer");
             answer(&mut app, id);
             assert_eq!(active_content(&app), "Pixel");
+            assert!(!generative(&app), "{kind:?}/{tool:?}: a rasterized layer keeps no variations");
             assert_eq!(past(&app), before + 1, "{kind:?}/{tool:?}: rasterize only, the held click is not replayed");
             // The held click left no paint; the next click paints.
             let st = app.session.active().unwrap();
@@ -104,6 +134,7 @@ fn ok_rasterizes_without_replaying_the_click() {
             assert_eq!(active_content(&app), "Pixel");
             app.session.undo();
             assert_eq!(active_content(&app), kind_name(kind));
+            assert_eq!(generative(&app), kind == Kind::Generative, "{kind:?}/{tool:?}: undo brings the variations back");
         }
     }
 }
@@ -114,6 +145,8 @@ fn kind_name(k: Kind) -> &'static str {
         Kind::Shape => "Shape",
         Kind::SmartObject => "Smart Object",
         Kind::Fill => "Fill",
+        // A generative layer is a pixel layer that keeps its variations: `generative` tells them apart.
+        Kind::Generative => "Pixel",
     }
 }
 
@@ -238,6 +271,33 @@ fn the_filter_prompt_refuses_a_document_that_is_no_longer_active() {
     assert_eq!(app.session.documents()[mine].doc.layer(text).unwrap().content.kind_name(), "Type", "and keeps its text");
 }
 
+/// A document change while the filter prompt is open that makes the engine refuse the filter (Wind in a 16-bit RGB
+/// document, #32466): OK says why and leaves the type layer as it was, instead of rasterizing or converting it first.
+#[test]
+fn the_filter_prompt_changes_nothing_when_the_filter_is_refused_by_the_time_it_is_answered() {
+    const WIND: &str = "filter.stylize.wind";
+    for choice in ["proceed", "alternate"] {
+        let mut app = app_with(Kind::Type);
+        menu(&mut app, WIND).unwrap();
+        let id = prompt(&app).expect("Wind asks first in an 8-bit RGB document");
+        app.session
+            .edit("depth", |doc, _| {
+                doc.depth = photocraft_color::SampleType::U16;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!app.session.is_enabled(WIND), "Wind is refused in the 16-bit document");
+        let before = (past(&app), app.session.active().unwrap().revision);
+        choose(&mut app, id, choice).unwrap();
+        answer(&mut app, id);
+        assert!(app.ui.status_error, "{choice}: OK says why nothing ran: {}", app.ui.status);
+        assert!(app.ui.status.contains("16-bit"), "{choice}: {}", app.ui.status);
+        assert_eq!(active_content(&app), "Type", "{choice}: the layer keeps its text");
+        assert_eq!((past(&app), app.session.active().unwrap().revision), before, "{choice}: no history step");
+        assert!(filter_dialog(&app, WIND).is_none(), "{choice}: Wind did not open");
+    }
+}
+
 #[test]
 fn the_control_channel_sees_and_confirms_the_prompt() {
     let mut app = app_with(Kind::Shape);
@@ -276,6 +336,7 @@ fn a_filter_on_a_type_layer_asks_then_opens_on_the_rasterized_layer() {
     assert_eq!(alerts::prompt_tag::<Rasterize>(&app).map(|tag| tag.kind), Some(Kind::Type));
     assert!(filter_dialog(&app, BLUR).is_none(), "the filter waits for the answer");
     assert_eq!((past(&app), active_content(&app)), (before, "Type"));
+    choose(&mut app, id, "proceed").unwrap();
     answer(&mut app, id);
     assert_eq!(active_content(&app), "Pixel");
     assert_eq!(past(&app), before + 1);
@@ -318,6 +379,47 @@ fn convert_to_smart_object_applies_a_smart_filter() {
     assert_eq!(sm.smart_filters.iter().map(|f| f.command.as_str()).collect::<Vec<_>>(), [BLUR]);
 }
 
+/// A Color Halftone radius a smart object refuses (#27337) but a pixel layer takes: converting is refused before
+/// anything changes, and Rasterize still applies the filter with it.
+#[test]
+fn convert_to_smart_object_refuses_a_radius_the_smart_filter_would_refuse() {
+    const HALFTONE: &str = "filter.pixelate.colorHalftone";
+    let params = json!({"maxRadius": 200});
+    let mut app = app_with(Kind::Type);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, HALFTONE, params.clone()).unwrap();
+    let id = prompt(&app).expect("Color Halftone asks first on a type layer");
+    let before = (past(&app), app.session.active().unwrap().revision);
+    answer(&mut app, id);
+    assert!(app.ui.status_error, "the default says why nothing ran: {}", app.ui.status);
+    assert_eq!(active_content(&app), "Type", "the layer keeps its text");
+    assert_eq!((past(&app), app.session.active().unwrap().revision), before, "no history step");
+
+    let mut app = app_with(Kind::Type);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, HALFTONE, params).unwrap();
+    let id = prompt(&app).unwrap();
+    choose(&mut app, id, "proceed").unwrap();
+    answer(&mut app, id);
+    assert_eq!(active_content(&app), "Pixel");
+    assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some(HALFTONE));
+}
+
+/// A call that names the type layer by id filters its Smart Object after converting it, which is a new layer.
+#[test]
+fn a_filter_naming_the_converted_layer_runs_on_its_smart_object() {
+    let mut app = app_with(Kind::Type);
+    let layer = app.session.active().and_then(|st| st.active_layer).unwrap().0;
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "filter.blur.blurMore", json!({"layer": layer})).unwrap();
+    let id = prompt(&app).expect("the filter asks first on a type layer");
+    answer(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let st = app.session.active().unwrap();
+    let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a Smart Object") };
+    assert_eq!(sm.smart_filters.iter().map(|f| f.command.as_str()).collect::<Vec<_>>(), ["filter.blur.blurMore"]);
+}
+
 /// A filter without a dialog runs straight after rasterizing.
 #[test]
 fn a_filter_without_a_dialog_runs_after_rasterizing() {
@@ -325,6 +427,7 @@ fn a_filter_without_a_dialog_runs_after_rasterizing() {
     let before = past(&app);
     menu(&mut app, "filter.blur.blurMore").unwrap();
     let id = prompt(&app).unwrap();
+    choose(&mut app, id, "proceed").unwrap();
     answer(&mut app, id);
     assert!(app.framework.dialogs.is_empty());
     assert_eq!(past(&app), before + 2);
@@ -343,6 +446,24 @@ fn filters_stay_grey_where_rasterizing_would_not_help() {
     // Non-filter commands a type layer greys are untouched.
     let app = app_with(Kind::Type);
     assert_eq!(crate::menus::is_enabled(&app, "edit.fill"), app.session.is_enabled("edit.fill"));
+}
+
+/// #10476: a filter on a hidden type layer is refused, so its menu item stays grey and no prompt
+/// opens: the layer is not rasterized for a filter that would then fail.
+#[test]
+fn a_hidden_type_layer_greys_the_filters_and_asks_nothing() {
+    let mut app = app_with(Kind::Type);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.setProps", json!({"layer": layer.0, "visible": false})).unwrap();
+    let before = past(&app);
+    for filter in [BLUR, "filter.blur.blurMore", "filter.liquify"] {
+        assert!(!crate::menus::is_enabled(&app, filter), "{filter} stays grey");
+        assert!(filter_needs(&app, filter).is_none(), "{filter}: no prompt");
+    }
+    assert!(menu(&mut app, "filter.blur.blurMore").is_err());
+    assert!(prompt(&app).is_none());
+    assert_eq!(past(&app), before, "nothing was rasterized");
+    assert_eq!(active_content(&app), "Type");
 }
 
 /// The filter prompt offers Convert to Smart Object only where the filter runs as a smart filter
@@ -387,7 +508,24 @@ fn filters_with_their_own_window_open_after_the_prompt() {
     }
 }
 
-/// Last Filter asks only when there is a filter to repeat, then repeats it on the rasterized layer.
+/// The Filter Gallery refuses a 16-bit document whatever the layer, so a type layer there greys the entry instead of
+/// offering to rasterize it for nothing (#30204). A filter that takes the depth still asks.
+#[test]
+fn the_gallery_does_not_offer_to_rasterize_in_an_unsupported_document() {
+    let mut app = app_with(Kind::Type);
+    app.run("image.mode.bits16", json!({})).unwrap();
+    assert_eq!(active_content(&app), "Type");
+    let before = past(&app);
+    assert!(!crate::menus::is_enabled(&app, "filter.filterGallery"));
+    assert!(menu(&mut app, "filter.filterGallery").is_err());
+    assert!(prompt(&app).is_none());
+    assert_eq!((active_content(&app), past(&app)), ("Type", before));
+    menu(&mut app, BLUR).unwrap();
+    assert!(prompt(&app).is_some());
+}
+
+/// Last Filter is live only when there is a filter to repeat. It asks nothing: it rasterizes the layer and filters it in
+/// one step (#30213).
 #[test]
 fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
     let mut app = app_with(Kind::Type);
@@ -401,12 +539,24 @@ fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
     assert!(crate::menus::is_enabled(&app, "filter.lastFilter"));
     let before = past(&app);
     menu(&mut app, "filter.lastFilter").unwrap();
-    let id = prompt(&app).expect("the prompt");
-    answer(&mut app, id);
+    assert!(prompt(&app).is_none(), "Last Filter does not ask");
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_eq!(active_content(&app), "Pixel");
-    assert_eq!(past(&app), before + 2, "rasterize, then Blur More again");
+    assert_eq!(past(&app), before + 1, "rasterizing is part of the Blur More step");
+    assert_eq!(app.session.active().unwrap().history.current_label(), "Blur More");
     assert_eq!(app.session.journal.iter().filter(|(id, _)| id == "filter.blur.blurMore").count(), 2);
+    // After Picture Frame it does nothing on a type layer, also with an older filter to repeat.
+    app.run("filter.render.pictureFrame", json!({})).unwrap();
+    app.run("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
+    let before = past(&app);
+    menu(&mut app, "filter.lastFilter").unwrap();
+    assert!(prompt(&app).is_none());
+    assert_eq!((active_content(&app), past(&app)), ("Type", before));
+    // After another filter it can't repeat, it asks before an older one changes the text.
+    app.session.journal.push(("filter.render.flame".into(), json!({})));
+    menu(&mut app, "filter.lastFilter").unwrap();
+    assert!(prompt(&app).is_some());
+    assert_eq!(active_content(&app), "Type");
 }
 
 /// Every Filter menu item live on a pixel layer is live on a type layer and gets there through the
@@ -427,6 +577,7 @@ fn every_filter_live_on_pixels_asks_on_a_type_layer() {
         assert!(crate::menus::is_enabled(&app, id), "{id}");
         menu(&mut app, id).unwrap();
         let d = prompt(&app).unwrap_or_else(|| panic!("{id}: no prompt"));
+        choose(&mut app, d, "proceed").unwrap();
         answer(&mut app, d);
         assert!(!app.ui.status_error, "{id}: {}", app.ui.status);
         assert_eq!(active_content(&app), "Pixel", "{id}");
@@ -435,10 +586,8 @@ fn every_filter_live_on_pixels_asks_on_a_type_layer() {
     assert!(asked > 40, "{asked} filters");
 }
 
-/// CodeRabbit on #10469: with a type layer's mask targeted in the Layers panel, filters edit the
-/// mask, so none asks to rasterize the text. Gaussian Blur opens on the mask; Liquify and Camera
-/// Raw, whose dialogs preview the layer's pixels, stay greyed. Targeting the type layer itself
-/// brings the prompt back.
+/// A type layer's mask can be filtered without rasterizing the text. Targeting the type
+/// layer itself brings the prompt back.
 #[test]
 fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
     use photocraft_engine::{distort_cmds::LIQUIFY, lens_cmds::RAW};
@@ -453,9 +602,13 @@ fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
         assert!(filter_needs(&app, id).is_none(), "{id}: no rasterize prompt on the mask");
     }
     for id in [LIQUIFY, RAW] {
-        assert!(!crate::menus::is_enabled(&app, id), "{id}: greyed on a type layer's mask");
-        let _ = menu(&mut app, id);
+        assert!(crate::menus::is_enabled(&app, id), "{id}: live on a type layer's mask");
+        menu(&mut app, id).unwrap();
         assert!(prompt(&app).is_none(), "{id}: no prompt from the menu either");
+        assert_eq!(crate::distort_ui::modal_workspace(&app), Some(id));
+        crate::menus::invoke(&mut app, &ctx, id, json!({"ui": {"cancel": true}})).unwrap();
+        assert!(crate::distort_ui::modal_workspace(&app).is_none());
+        assert_eq!(active_content(&app), "Type");
     }
     assert!(crate::menus::is_enabled(&app, BLUR));
     menu(&mut app, BLUR).unwrap();
@@ -470,4 +623,29 @@ fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
         assert!(filter_needs(&app, id).is_some(), "{id}: the type layer asks to rasterize");
         assert!(crate::menus::is_enabled(&app, id), "{id}: live on the type layer");
     }
+}
+
+/// A call that names the mask as its target, sent while the type layer's pixels are targeted, is not asked about: the
+/// layer is neither converted nor rasterized for a filter that edits the mask, and one naming the pixels still asks.
+#[test]
+fn a_filter_call_naming_the_mask_never_converts_the_type_layer() {
+    let mut app = app_with(Kind::Type);
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_mask_targets();
+    assert!(!app.layer_mask_targeted());
+    let mask = json!({"target": "mask", "radius": 2.0});
+    assert!(filter_needs_with(&app, BLUR, &mask).is_none());
+    assert!(intercept_filter(&mut app, BLUR, &mask).is_none());
+    assert!(prompt(&app).is_none());
+    assert_eq!(active_content(&app), "Type");
+    let pixels = json!({"target": "pixels", "radius": 2.0});
+    assert!(filter_needs_with(&app, BLUR, &pixels).is_some());
+    // An answer that arrives for such a call converts nothing.
+    let ctx = app.ctx().clone();
+    let doc = active_doc(&app);
+    let layer = app.session.active().and_then(|st| st.active_layer).unwrap().0;
+    assert!(convert_for_filter(&mut app, &ctx, true, BLUR, mask, doc, layer).is_err());
+    assert_eq!(active_content(&app), "Type");
 }

@@ -456,3 +456,94 @@ fn opened_files_without_a_failure_never_waits_for_a_prompt() {
     h.run_steps(3);
     assert!(!h.state().framework.dialogs.is_open::<StandardPrompt>());
 }
+
+fn open_output_batch_form(h: &mut Harness<'_, Box<PhotocraftApp>>) -> craft::ui::dialog::DialogId {
+    let ctx = h.ctx.clone();
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, "file.automate.batch", json!({})).expect("open the Batch form from the menu");
+    let id = h
+        .state()
+        .framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .find(|dialog| reply["dialog"].as_str().is_some_and(|want| dialog.id.value().to_string() == want))
+        .expect("the Batch form is hosted")
+        .id;
+    h.run_steps(4);
+    id
+}
+
+fn run_opened_output_batch(h: &mut Harness<'_, Box<PhotocraftApp>>, id: craft::ui::dialog::DialogId, action: &str, output: &std::path::Path) {
+    let ctx = h.ctx.clone();
+    for (key, value) in [("source", json!("open")), ("action", json!(action)), ("output", json!(output)), ("format", json!("png"))] {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).expect("set a real Batch form field");
+    }
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("confirm the Batch form");
+}
+
+#[test]
+fn opened_files_remembers_the_folder_only_when_a_paused_batch_finishes_successfully() {
+    use craft::automation::actions::{Action, ActionStep};
+    use craft::ui::patterns::form_dialogs::DialogFields;
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    use photocraft_engine::actions_cmds::ActionsExt;
+
+    // Full hosted form plus two real Stop For Errors sequences and tiny synthetic PNG writes.
+    let mut h = app_harness();
+    let _ = opened_files_fixture(&mut h, false);
+    let actions = &mut h.state_mut().session.actions_mut().list;
+    actions.push(Action::new("Seed folder", vec![ActionStep::new("layer.new.layer", json!({"name": "Seed layer"}))])).unwrap();
+    actions.push(Action::new("Select target", vec![ActionStep::new("layer.select", json!({"layer": "Batch target"}))])).unwrap();
+
+    let temp = tempfile::tempdir().unwrap();
+    let previous = temp.path().join("previous");
+    let stopped = temp.path().join("stopped");
+    let completed = temp.path().join("completed");
+    for dir in [&previous, &stopped, &completed] {
+        std::fs::create_dir(dir).unwrap();
+    }
+
+    let scope = SaveKey::named(crate::dialogs::params::memory_scope("file.automate.batch"));
+    let remembered =
+        |h: &Harness<'_, Box<PhotocraftApp>>| saved_value::<Option<DialogFields>>(&h.ctx, &scope).and_then(|fields| fields.text("output").map(str::to_owned));
+    let second_pause = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        matches!(h.state().session.opened_batch_question(), Some(photocraft_engine::jobs::BatchQuestion::Failure { input, .. }) if input == "Second failed input")
+            && h.query_by_label("Continue").is_some()
+    };
+
+    let id = open_output_batch_form(&mut h);
+    run_opened_output_batch(&mut h, id, "Seed folder", &previous);
+    h.run_steps(4);
+    assert!(previous.join("Last good input.png").is_file(), "seed via an actual successful Batch");
+    let before = remembered(&h).expect("the successful output is remembered");
+    assert_eq!(std::path::Path::new(&before), previous);
+
+    for (destination, finish) in [(&stopped, false), (&completed, true)] {
+        let id = open_output_batch_form(&mut h);
+        run_opened_output_batch(&mut h, id, "Select target", destination);
+        frames_until(&mut h, 1, |h| h.state().session.opened_batch_question().is_some() && h.query_by_label("Continue").is_some());
+        assert_eq!(remembered(&h).as_deref(), Some(before.as_str()), "a pause must not persist the edited folder");
+        h.get_by_label("Continue").click();
+        frames_until(&mut h, 1, second_pause);
+        assert!(destination.join("First good input.png").is_file());
+        assert_eq!(remembered(&h).as_deref(), Some(before.as_str()), "partial output while paused is not a finished run");
+
+        if finish {
+            h.get_by_label("Continue").click();
+        } else {
+            h.get_by_label("Stop").click();
+            frames_until(&mut h, 1, |h| h.query_by_label(STOP_CONFIRM).is_some());
+            h.get_by_label("Stop").click();
+        }
+        frames_until(&mut h, 1, |h| h.state().session.opened_batch_question().is_none());
+        assert_eq!(destination.join("Last good input.png").is_file(), finish);
+
+        let id = open_output_batch_form(&mut h);
+        let form = h.state().framework.dialogs.open_dialogs().into_iter().find(|dialog| dialog.id == id).unwrap();
+        let expected = if finish { &completed } else { &previous };
+        assert_eq!(form.fields.unwrap()["output"], json!(expected), "reopen only remembers the last finished successful run");
+        let ctx = h.ctx.clone();
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(4);
+    }
+}

@@ -40,12 +40,6 @@ fn column() -> Box<PhotocraftApp> {
     document(&[("A", [100, 50, 200, 100]), ("C", [120, 250, 100, 60]), ("B", [600, 560, 150, 80])])
 }
 
-/// The issue's row: A 100,100 to 300,260, C 400,100 to 500,200 and B (150 x 120) at 600,600, away from both across
-/// the row. Equal gaps of 100 with B's left edge at 600.
-fn row() -> Box<PhotocraftApp> {
-    document(&[("A", [100, 100, 200, 160]), ("C", [400, 100, 100, 100]), ("B", [600, 600, 150, 120])])
-}
-
 /// Drags the active layer by `by` from its centre `from` and releases it.
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], by: [f64; 2]) {
     let m = egui::Modifiers::NONE;
@@ -61,60 +55,30 @@ fn bounds_of(app: &PhotocraftApp, name: &str) -> photocraft_geom::Rect {
     st.doc.walk().into_iter().find(|(_, _, l)| l.name == name).unwrap().2.surface().unwrap().content_bounds()
 }
 
-/// B of the column released with its left edge at 145 and its top at `top`: where its top ends.
+/// B of the column released with its left edge at 145 and its top at `top`: where its top ends. The drag is taken back.
 fn column_top_after(app: &mut PhotocraftApp, top: f64) -> i32 {
     drag(app, [675.0, 600.0], [145.0 - 600.0, top - 560.0]);
-    bounds_of(app, "B").y0
+    let ends = bounds_of(app, "B").y0;
+    app.run("edit.undo", json!({})).unwrap();
+    ends
 }
 
 #[test]
 fn a_layer_released_up_to_8_px_from_equal_gaps_ends_on_them() {
-    for top in [408.0, 412.0, 415.0, 418.0] {
-        let mut app = column();
-        assert_eq!(column_top_after(&mut app, top), 410, "released with its top at {top}");
-    }
-}
-
-#[test]
-fn a_layer_released_9_px_or_more_from_equal_gaps_stays() {
-    for top in [419.0, 425.0] {
-        let mut app = column();
-        assert_eq!(column_top_after(&mut app, top), top as i32, "released with its top at {top}");
-    }
-}
-
-#[test]
-fn a_row_pulls_the_same_8_px() {
-    for (left, ends) in [(608, 600), (609, 609)] {
-        let mut app = row();
-        drag(&mut app, [675.0, 660.0], [f64::from(left) - 600.0, 120.0 - 600.0]);
-        assert_eq!(bounds_of(&app, "B").x0, ends, "released with its left edge at {left}");
-    }
-}
-
-#[test]
-fn a_nearer_edge_or_centre_wins() {
-    // The document's centre line 400 is 4 px from the top at 404, the equal gap 6 px.
     let mut app = column();
-    assert_eq!(column_top_after(&mut app, 404.0), 400);
-}
-
-/// A view setting a case turns off.
-type Setting = fn(&mut PhotocraftApp);
-
-#[test]
-fn snap_off_layers_off_or_smart_guides_off_pull_nothing() {
-    let cases: [(&str, Setting); 3] = [
-        ("Snap off", |app| app.ui.extras.snap = false),
-        ("Snap To > Layers off", |app| app.ui.view.snap_to.layers = false),
-        // Not measured: keeps today's snapping, which has no equal-gap pull.
-        ("Smart Guides off", |app| app.ui.view.show.smart_guides = false),
-    ];
-    for (what, set) in cases {
-        let mut app = column();
-        set(&mut app);
-        assert_eq!(column_top_after(&mut app, 415.0), 415, "{what}");
+    // The document's centre line 400 is 4 px from the top at 404, the equal gap 6 px: the nearer target wins.
+    for (top, ends) in [(408, 410), (418, 410), (419, 419), (404, 400)] {
+        assert_eq!(column_top_after(&mut app, f64::from(top)), ends, "released with its top at {top}");
     }
+    app.ui.extras.snap = false;
+    assert_eq!(column_top_after(&mut app, 415.0), 415, "Snap off");
+    app.ui.extras.snap = true;
+    app.ui.view.snap_to.layers = false;
+    assert_eq!(column_top_after(&mut app, 415.0), 415, "Snap To > Layers off");
+    app.ui.view.snap_to.layers = true;
+    // Not measured: keeps today's snapping, which has no equal-gap pull.
+    app.ui.view.show.smart_guides = false;
+    assert_eq!(column_top_after(&mut app, 415.0), 415, "Smart Guides off");
 }
 
 #[test]

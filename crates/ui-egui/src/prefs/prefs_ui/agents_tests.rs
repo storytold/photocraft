@@ -37,8 +37,9 @@ fn linked_app(switch: AgentSwitch) -> (Box<PhotocraftApp>, tempfile::TempDir, Ar
     (app, dir, asked)
 }
 
+/// A link over `dir` whose file work runs inside each upkeep pass, so a check reads its result at once.
 fn link_over(dir: &std::path::Path) -> AgentLink {
-    AgentLink::new(Some(dir.to_path_buf()), "PhotoCraft test")
+    AgentLink::new(Some(dir.to_path_buf()), "PhotoCraft test").jobs(Arc::new(craft::host::InlineJobs))
 }
 
 /// How many starts a check that expects the link to listen allows.
@@ -108,6 +109,22 @@ fn preferences_start_and_stop_the_agent_link_and_the_policy_follows() {
     assert!(app.control.is_none() && port(&app).is_none() && app.services.automation_command.is_none());
 }
 
+/// A window whose launch had no agent link (a server that only variables asked for couldn't start,
+/// #35237) starts no server on the first upkeep pass, however the saved settings read: a saved Let
+/// Agents Connect, with or without the AI-MCP flag's launcher switch on.
+#[test]
+fn without_an_agent_link_the_first_pass_starts_no_server_for_saved_agent_settings() {
+    for switch in [AgentSwitch::fixed(false, false), AgentSwitch::fixed(true, true)] {
+        let (mut app, _) = app_with_store();
+        app.services.agent_switch = Some(switch);
+        app.run("prefs.set", json!({"values": {"integrations.connectAgents": true}})).unwrap();
+        let ctx = egui::Context::default();
+        tick(&mut app, &ctx);
+        tick(&mut app, &ctx);
+        assert!(app.services.agent_link.is_none() && app.control.is_none() && app.services.automation_command.is_none());
+    }
+}
+
 /// With the AI-MCP flag the ArtCraft Launcher's switch is the one consent: it starts the link,
 /// turning it off there stops it again, and a Control Port saved before doesn't keep it on.
 #[test]
@@ -165,7 +182,7 @@ fn agents_page(
 ) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let dir = dir.to_path_buf();
     super::tests::prefs_harness(files, "integrations", egui::vec2(1280.0, 800.0), move |app| {
-        app.services.agent_link = Some(AgentLink::new(Some(dir), "PhotoCraft test"));
+        app.services.agent_link = Some(link_over(&dir));
         app.services.agent_switch = Some(switch);
         app.services.agent_automation = Some(Box::new(|_: &AgentSettings| (crate::AutomationServices::default(), None)));
     })
@@ -263,7 +280,7 @@ fn let_agents_connect_names_why_the_link_did_not_start() {
     // Saved on, with Allow Agent Control off: the window opens over both.
     let link_dir = dir.path().to_path_buf();
     let mut h = super::tests::prefs_harness(&files, "integrations", egui::vec2(1280.0, 800.0), move |app| {
-        app.services.agent_link = Some(AgentLink::new(Some(link_dir), "PhotoCraft test"));
+        app.services.agent_link = Some(link_over(&link_dir));
         app.services.agent_switch = Some(AgentSwitch::fixed(false, false));
         app.services.agent_automation = Some(Box::new(|_: &AgentSettings| (crate::AutomationServices::default(), None)));
         app.run("prefs.set", json!({"values": {"integrations.allowAgentControl": false, "integrations.connectAgents": true}})).unwrap();

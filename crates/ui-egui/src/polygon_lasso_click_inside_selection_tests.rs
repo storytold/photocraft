@@ -3,7 +3,7 @@
 //! Selection", the pixels stay), with the move cursor over the selection. A first click outside the selection, and the
 //! Add, Subtract and Intersect modes, start an outline as before. Driven through the real canvas.
 
-use craft::behavior::{Cursor, CursorIcon};
+use craft::behavior::{Cursor, PaintedCursor, PointerGlyph};
 use egui::Modifiers;
 use photocraft_geom::Rect;
 use serde_json::json;
@@ -113,7 +113,7 @@ fn the_move_cursor_shows_over_the_selection_in_new_mode() {
         hover(h, x, y, mods);
         h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone())
     };
-    let moving = Some(Cursor::System(CursorIcon::Move));
+    let moving = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::RectMarquee))));
     // The harness's guide is at x = 200, away from the selection.
     let mut h = harness(Tool::PolygonLasso);
     h.state_mut().run("select.rect", json!({"x": 60, "y": 100, "width": 100, "height": 100})).unwrap();
