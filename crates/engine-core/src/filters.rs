@@ -107,26 +107,10 @@ pub(crate) fn floor_new_maximum_radius(id: &str, params: &mut Value, old: Option
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
     Some(match id {
         "filter.blur.blur" => ("Blur", FilterParams::Blur { transparency_locked: false }),
-        // In the reference application Blur More is the 3×3 kernel [1 2 1; 2 2 2; 1 2 1] / 14 (its response
-        // to a single white pixel, exactly). Written as halves over 7, the same result: Custom's
-        // rounding of whole weights was not measured for this filter (#27886).
-        "filter.blur.blurMore" => (
-            "Blur More",
-            FilterParams::Custom {
-                kernel: vec![
-                    0.0, 0.0, 0.0, 0.0, 0.0, //
-                    0.0, 0.5, 1.0, 0.5, 0.0, //
-                    0.0, 1.0, 1.0, 1.0, 0.0, //
-                    0.0, 0.5, 1.0, 0.5, 0.0, //
-                    0.0, 0.0, 0.0, 0.0, 0.0,
-                ],
-                scale: 7.0,
-                offset: 0.0,
-            },
-        ),
-        "filter.sharpen.sharpen" => ("Sharpen", FilterParams::UnsharpMask { amount: 60.0, radius: 0.5, threshold: 0.0 }),
-        "filter.sharpen.sharpenMore" => ("Sharpen More", FilterParams::UnsharpMask { amount: 150.0, radius: 0.6, threshold: 0.0 }),
-        "filter.sharpen.sharpenEdges" => ("Sharpen Edges", FilterParams::UnsharpMask { amount: 100.0, radius: 0.8, threshold: 6.0 }),
+        "filter.blur.blurMore" => ("Blur More", FilterParams::BlurMore { transparency_locked: false }),
+        "filter.sharpen.sharpen" => ("Sharpen", FilterParams::UnsharpMaskGaussian { amount: 60.0, radius: 0.5, threshold: 0.0 }),
+        "filter.sharpen.sharpenMore" => ("Sharpen More", FilterParams::UnsharpMaskGaussian { amount: 150.0, radius: 0.6, threshold: 0.0 }),
+        "filter.sharpen.sharpenEdges" => ("Sharpen Edges", FilterParams::UnsharpMaskGaussian { amount: 100.0, radius: 0.8, threshold: 6.0 }),
         "filter.noise.despeckle" => ("Despeckle", FilterParams::SurfaceBlur { radius: 2.0, threshold: 12.0 }),
         _ => return None,
     })
@@ -139,6 +123,9 @@ pub const BOX_BLUR_EMPTY: &str = "Could not complete the Box Blur command becaus
 /// What Minimum says on a pixel layer that shows nothing, with or without a selection (#30898). Pixels the Eraser
 /// cleared keep their colour bytes and count as nothing; paint beside the canvas counts.
 pub const MINIMUM_EMPTY: &str = "Could not complete the Minimum command because the selected area is empty.";
+
+/// Offset refuses the same empty targets as Minimum, with its own command name (#31300).
+pub const OFFSET_EMPTY: &str = "Could not complete the Offset command because the selected area is empty.";
 
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
@@ -191,8 +178,8 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
             threshold: f_round(p, "threshold", 0.0, 0.0, 255.0),
         },
         "filter.sharpen.smartSharpen" => FilterParams::SmartSharpen {
-            amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
-            radius: f(p, "radius", 1.0).clamp(0.1, 64.0),
+            amount: f(p, "amount", 100.0).clamp(0.0, 500.0),
+            radius: f(p, "radius", 1.0).clamp(0.0, 64.0),
             reduce_noise: f(p, "reduceNoise", 10.0).clamp(0.0, 100.0),
         },
         "filter.other.highPass" => FilterParams::HighPass { radius: f(p, "radius", 10.0).clamp(0.1, 1000.0) },
@@ -642,8 +629,14 @@ fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
+/// The reference application's alert for Motion Blur on a pixel layer with nothing on it (#31166).
+pub const MOTION_BLUR_EMPTY: &str = "Could not complete the Motion Blur command because the selected area is empty.";
+
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
+    if id == "filter.filterGallery" || id.starts_with("filter.gallery.") {
+        return true;
+    }
     matches!(
         id,
         "filter.blur.radialBlur"
@@ -682,21 +675,13 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
 /// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
 pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
-        return Ok(());
-    }
-    let id = crate::commands::layer_param(s, p)?;
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    if let LayerContent::Raster(surface) = &layer.content
-        // Without alpha every pixel is covered, also where nothing is stored.
-        && surface.format().alpha
-        && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
-        && !paint_beside_canvas(surface, d.doc.bounds())?
-    {
-        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
-    }
-    Ok(())
+    no_visible_pixels_refusal(s, p, SELECTED_AREA_EMPTY, true)
+}
+
+/// Why Motion Blur with `p` must stop before it edits anything (#31166): the same empty pixel layer the filters in
+/// [`requires_pixels`] refuse, with the message naming Motion Blur.
+pub(crate) fn motion_blur_refusal(s: &Session, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, MOTION_BLUR_EMPTY, true)
 }
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
@@ -749,15 +734,27 @@ pub(crate) fn clamp_to_limits(id: &str, params: &mut serde_json::Map<String, Val
 /// Why a Color Halftone with `p` must stop before it adds a smart filter: what the reference application stores for a
 /// radius outside the documented range was not measured, so a smart object still refuses one (#27337).
 pub(crate) fn smart_halftone_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if smart_halftone_radius_refusal(id, p).is_ok() {
+        return Ok(());
+    }
+    let layer = crate::commands::layer_param(s, p)?;
+    if s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))) {
+        return smart_halftone_radius_refusal(id, p);
+    }
+    Ok(())
+}
+
+/// The radius half of [`smart_halftone_refusal`], for a caller about to turn the layer into a smart object (the type
+/// layer prompt's conversion): refuses a Color Halftone on pixels whose `maxRadius` a smart object would refuse, so the
+/// layer is not converted for a filter that then fails (#27337).
+pub fn smart_halftone_radius_refusal(id: &str, p: &Value) -> Result<()> {
     if id != "filter.pixelate.colorHalftone" || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return Ok(());
     }
-    let Some(radius) = p.get("maxRadius").and_then(Value::as_f64).filter(|r| !(4.0..=127.0).contains(r)) else { return Ok(()) };
-    let layer = crate::commands::layer_param(s, p)?;
-    if s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))) {
-        return Err(EngineError::BadParams { cmd: id.into(), msg: format!("`maxRadius` on a smart object must be a number in 4..127, not {radius}") });
+    match p.get("maxRadius").and_then(Value::as_f64).filter(|r| !(4.0..=127.0).contains(r)) {
+        Some(radius) => Err(EngineError::BadParams { cmd: id.into(), msg: format!("`maxRadius` on a smart object must be a number in 4..127, not {radius}") }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The history step of a filter that has another name on a layer's own pixels than elsewhere, as in the reference
@@ -771,22 +768,33 @@ fn step_on_pixels(id: &str) -> Option<&'static str> {
 }
 
 pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
-pub(crate) const MINIMUM_ID: &str = "filter.other.minimum";
 
-/// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898).
+/// The empty-layer refusal for a concrete filter, also used to roll back a floating selection drop.
+pub(crate) fn empty_paint_message(id: &str) -> Option<&'static str> {
+    match id {
+        "filter.other.minimum" => Some(MINIMUM_EMPTY),
+        "filter.other.offset" => Some(OFFSET_EMPTY),
+        _ => None,
+    }
+}
+
+/// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898, #31300).
+/// Missing layers get the same explanation as when the filter runs without a floating selection.
 pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if matches!(id, BOX_BLUR_ID | MINIMUM_ID) && crate::float_cmds::drops_for(s, id) {
-        empty_filter_refusal_for(s, id, p)?;
+    if (id == BOX_BLUR_ID || empty_paint_message(id).is_some()) && crate::float_cmds::drops_for(s, id) {
+        empty_filter_refusal_for(s, id, p).map_err(|error| s.explain_missing_layer(error))?;
     }
     Ok(())
 }
 
 pub(crate) fn empty_filter_refusal_for(s: &Session, id: &str, p: &Value) -> Result<()> {
-    match id {
-        BOX_BLUR_ID => empty_raster_refusal(s, p, BOX_BLUR_EMPTY),
+    if id == BOX_BLUR_ID {
+        empty_raster_refusal(s, p, BOX_BLUR_EMPTY)
+    } else if let Some(message) = empty_paint_message(id) {
         // Paint beside the canvas runs as before, also when the layer is opaque by default (#30898).
-        MINIMUM_ID => no_visible_pixels_refusal(s, p, MINIMUM_EMPTY, true),
-        _ => Ok(()),
+        no_visible_pixels_refusal(s, p, message, true)
+    } else {
+        Ok(())
     }
 }
 
@@ -890,6 +898,20 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         label = name.to_string();
     }
+    if id == "filter.blur.motionBlur" {
+        motion_blur_refusal(s, p)?;
+    }
+    // Field Blur on a layer's pixels is a "Blur Gallery" state, as in the reference (#29914); on a mask, a
+    // channel or a smart object it keeps its own name. The job (progress and status text) keeps it everywhere.
+    let state_name = if id == "filter.blurGallery.fieldBlur"
+        && colors.is_none()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().zip(layer).and_then(|(d, id)| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+    {
+        "Blur Gallery"
+    } else {
+        label.as_str()
+    };
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.map(|id| id.0);
@@ -899,12 +921,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let background = s.tools.background;
     // A background job when started with `Session::start` (#210): the filter runs on a worker,
     // checking for cancellation before every tile.
-    crate::jobs::edit_job(
+    crate::jobs::edit_job_named(
         s,
         &label,
+        state_name,
         move |doc, _, ctx| {
             ctx.check()?;
-            // Custom divides and rounds by the document's colour mode, which a layer's RGB format does not tell.
+            // Custom and Blur More go by the document's colour mode, which a layer's RGB format does not tell.
             let doc_mode = Some(doc.mode);
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
@@ -1007,7 +1030,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 }
                 _ => return Err(EngineError::Other("not a pixel layer".into())),
             };
-            if let FilterParams::Blur { transparency_locked } = &mut fp {
+            if let FilterParams::Blur { transparency_locked } | FilterParams::BlurMore { transparency_locked } = &mut fp {
                 *transparency_locked = locks.transparency;
             }
             prepare_kernel(&mut fp)?;
@@ -1058,23 +1081,27 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                         FilterParams::TraceContour { .. } => colors.len() < format.mode.color_channels(),
                         _ => false,
                     };
-                if plain_channels {
-                    let planes = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
-                    *surf = with_mode(&planes, photocraft_color::ColorMode::Lab);
-                } else if turns_rows(&fp) {
-                    let stored = stored_colors(surf, colors, ctx)?;
-                    // Lab goes by L; without L among the targets, by the targeted a or b.
-                    *surf = if lab && !colors.contains(0) {
-                        let turned = filter(&with_mode(&stored, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
-                        with_mode(&turned, photocraft_color::ColorMode::Lab)
+                let kept = alpha_kept_in(&fp, surf);
+                with_alpha_kept(kept, || -> Result<()> {
+                    if plain_channels {
+                        let planes = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
+                        *surf = with_mode(&planes, photocraft_color::ColorMode::Lab);
+                    } else if turns_rows(&fp) {
+                        let stored = stored_colors(surf, colors, ctx)?;
+                        // Lab goes by L; without L among the targets, by the targeted a or b.
+                        *surf = if lab && !colors.contains(0) {
+                            let turned = filter(&with_mode(&stored, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
+                            with_mode(&turned, photocraft_color::ColorMode::Lab)
+                        } else {
+                            filter(&stored, &fp, area, frame, within, extent)?
+                        };
                     } else {
-                        filter(&stored, &fp, area, frame, within, extent)?
-                    };
-                } else {
-                    let run = || filter(surf, kernel, area, frame, within, extent);
-                    // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
-                    *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
-                }
+                        let run = || filter(surf, kernel, area, frame, within, extent);
+                        // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
+                        *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
+                    }
+                    Ok(())
+                })?;
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 if apart.is_some() {
                     keep_alpha_through(&before, surf, apart, &|| ctx.cancelled())?;
@@ -1094,7 +1121,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // pixel far off the canvas widens the frame but not what it reads. Stagger does read the
             // whole widened frame, and is priced for it.
             let apart = (before.is_some() && opacity_apart(&fp, surf)).then_some(selection.as_ref()).flatten();
-            *surf = filter(surf, kernel, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))?;
+            let kept = before.is_some() && alpha_kept_in(&fp, surf);
+            *surf = with_alpha_kept(kept, || {
+                filter(surf, kernel, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))
+            })?;
             if let Some(before) = &before {
                 keep_alpha_through(before, surf, apart, &|| ctx.cancelled())?;
             }
@@ -1113,7 +1143,14 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             }
             Ok(fp)
         },
-        move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
+        move |_, fp| {
+            // The Sharpen presets use the Gaussian kernel and report Unsharp Mask in command replies.
+            let fp = match fp {
+                FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => FilterParams::UnsharpMask { amount, radius, threshold },
+                other => other,
+            };
+            Ok(json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }))
+        },
     )
 }
 
@@ -1229,6 +1266,18 @@ fn opacity_apart(filter: &FilterParams, surface: &Surface) -> bool {
     matches!(filter, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) && surface.format().alpha
 }
 
+/// Whether the filter runs inside [`algo::with_alpha_kept`]. Smart Sharpen changes the opacity of an edge too (#32082), and
+/// its colours overshoot the surface's range: the filter puts the old opacity back itself before the selection mixes them in
+/// floating point, where [`opacity_apart`] would mix after the surface has clipped them.
+fn alpha_kept_in(filter: &FilterParams, surface: &Surface) -> bool {
+    matches!(filter, FilterParams::SmartSharpen { .. }) && surface.format().alpha
+}
+
+/// Runs `f`, inside [`algo::with_alpha_kept`] when `kept`.
+fn with_alpha_kept<R>(kept: bool, f: impl FnOnce() -> R) -> R {
+    if kept { algo::with_alpha_kept(f) } else { f() }
+}
+
 macro_rules! filter_cmd {
     ($id:literal, $label:literal, [$($m:literal),*], $params:literal) => {
         CommandSpec {
@@ -1322,7 +1371,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.sharpen.smartSharpen",
             "Smart Sharpen…",
             ["Filter", "Sharpen"],
-            r##"{"amount":1..500=100,"radius":0.1..64=1,"reduceNoise":0..100=10}"##
+            r##"{"amount":0..500=100,"radius":0..64=1,"reduceNoise":0..100=10}"##
         ),
         filter_cmd!(
             "filter.noise.addNoise",
@@ -1511,12 +1560,25 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
         params_for(id, &Value::Null).is_some() && id.starts_with("filter.")
     };
     let (id, mut params) = s.journal.iter().rev().find(|(id, p)| repeats(id, p)).cloned()?;
-    if let Value::Object(m) = &mut params {
+    // Whoever ran it last: these repeat what the user chose (#30820).
+    if let Some(confirmed) = s.last_runs.get(&id).and_then(|run| run.confirmed.clone()) {
+        params = confirmed.1;
+    }
+    without_target(&mut params);
+    Some((id, params))
+}
+
+/// Takes out what a filter ran on, which is no setting of it.
+fn without_target(params: &mut Value) {
+    if let Value::Object(m) = params {
         m.remove("layer");
         m.remove("target");
     }
-    Some((id, params))
 }
+
+/// The filters Last Filter repeats with the values last confirmed in their dialog, also after a script or an action ran them
+/// with others (#30820, measured).
+const REPEATS_DIALOG: [&str; 2] = ["filter.noise.median", "filter.stylize.emboss"];
 
 /// What a filter last ran with (#27720). Kept apart from the journal: a Conditional replaces the runs of its steps there
 /// by its own entry, and a Batch that goes on after a pause leaves none.
@@ -1525,6 +1587,32 @@ pub(crate) struct LastRun {
     values: serde_json::Map<String, Value>,
     /// Not taken by the app yet ([`Session::take_filter_run`]).
     new: bool,
+    /// What its dialog was last confirmed with, and the number of that OK ([`note_confirmed`]).
+    confirmed: Option<(u64, Value)>,
+}
+
+/// The dialog OK being run, for the filters of [`REPEATS_DIALOG`] ([`Session::begin_dialog_run`]).
+#[derive(Clone, Default)]
+pub(crate) struct DialogRun {
+    /// The filter, until its run starts, which takes the number along.
+    waiting: Option<(String, u64)>,
+    /// How many there were.
+    count: u64,
+}
+
+/// The number of the OK that runs filter `id` now, if one does. Only the first run counts.
+pub(crate) fn take_dialog_run(s: &mut Session, id: &str) -> Option<u64> {
+    s.dialog_run.waiting.take_if(|(waiting, _)| waiting == id).map(|(_, number)| number)
+}
+
+/// Filter `id` ran with `params` from the OK `number` of its dialog. An earlier OK whose job ends later replaces nothing.
+pub(crate) fn note_confirmed(s: &mut Session, id: &str, params: &Value, number: u64) {
+    let run = s.last_runs.entry(id.to_owned()).or_default();
+    if run.confirmed.as_ref().is_none_or(|(last, _)| *last < number) {
+        let mut params = params.clone();
+        without_target(&mut params);
+        run.confirmed = Some((number, params));
+    }
 }
 
 /// Keeps the values command `id` ran with if it is a filter. A value the run did not have stays as it was.
@@ -1545,6 +1633,20 @@ pub(crate) fn last_param(s: &Session, id: &str, key: &str) -> Option<Value> {
 }
 
 impl Session {
+    /// The next run of filter `id` is the OK of its dialog, whatever command it is part of: Last Filter repeats its values
+    /// from the moment it succeeds, also when it goes on as a job. [`Self::end_dialog_run`] follows it.
+    pub fn begin_dialog_run(&mut self, id: &str) {
+        if REPEATS_DIALOG.contains(&id) {
+            self.dialog_run.count += 1;
+            self.dialog_run.waiting = Some((id.to_owned(), self.dialog_run.count));
+        }
+    }
+
+    /// The dialog's OK ran, or was refused before its filter did.
+    pub fn end_dialog_run(&mut self) {
+        self.dialog_run.waiting = None;
+    }
+
     /// The values filter `id` last ran with, once for each run: a dialog that follows the runs asks after it (#27720).
     pub fn take_filter_run(&mut self, id: &str) -> Option<Value> {
         let run = self.last_runs.get_mut(id)?;

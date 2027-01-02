@@ -338,15 +338,21 @@ const SWATCH_NAME: &str = "colorPicker.swatchName";
 pub(crate) const SWATCH_NAME_FAMILY: ParamFamily =
     ParamFamily { check: Some(check_swatch_name), ..ParamFamily::new(|key| key == SWATCH_NAME, run_swatch_name) };
 
+/// The engine's colour parameter of a colour the picker keeps CMYK or Lab values of.
+pub(crate) fn typed_model(picked: &PickedColor) -> Option<Value> {
+    let m = picked.model.as_ref()?;
+    match m.model {
+        "cmyk" => Some(json!({"model": "cmyk", "values": &m.values[..4]})),
+        "lab" => Some(json!({"model": "lab", "values": &m.values[..3]})),
+        _ => None,
+    }
+}
+
 /// The Color Picker's Add to Swatches: asks for the name first in the Color Swatch Name dialog (#16745), which shows
 /// the colour and offers the first free "Swatch N" selected. The colour is kept in the model the user typed it in
 /// (CMYK or Lab values kept by the picker), else RGB. The picker stays open.
 pub fn add_from_picker(app: &mut PhotocraftApp, picked: PickedColor) {
-    let color = match picked.model {
-        Some(m) if m.model == "cmyk" => json!({"model": "cmyk", "values": &m.values[..4]}),
-        Some(m) if m.model == "lab" => json!({"model": "lab", "values": &m.values[..3]}),
-        _ => json!(picked.color.to_hex()),
-    };
+    let color = typed_model(&picked).unwrap_or_else(|| json!(picked.color.to_hex()));
     let taken = |name: &str| app.session.presets().swatches.iter().any(|g| g.entries.iter().any(|e| e.name == name));
     let template = "Swatch {n}";
     let name = (1u32..).map(|n| crate::i18n::fmt(tl!(template), &[("n", &n.to_string())])).find(|name| !taken(name)).unwrap_or_default();
