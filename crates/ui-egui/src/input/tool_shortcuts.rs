@@ -71,7 +71,7 @@ pub(crate) fn tools_for_letter(app: &PhotocraftApp, letter: char) -> Vec<Tool> {
 
 /// The letter that is `tool`'s main key, if it is one. For a tool with no main key it is its first further letter, so
 /// that one stays on the tool's own command, whose key the tooltip shows.
-fn main_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+pub(crate) fn main_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
     match shortcut(app, tool) {
         Some(key) => single_letter(&key),
         None => held_letters(app, tool).first().copied(),
@@ -125,10 +125,12 @@ pub(crate) fn pick_letter_defs() -> impl Iterator<Item = CommandDef> {
     })
 }
 
-/// Whether `key` is a further key of `tool` that is no letter, on a tool whose main letter picks within a group. It
-/// selects just `tool`, so it is bound on [`select_only_id`]: the tool's own command stands for the letter.
+/// Whether `key` is a further key of `tool` that is no letter, on a tool whose main letter picks within a group or is
+/// one an open Perspective Warp keeps ([`crate::perspective_ui::is_warp_letter`]). It selects just `tool`, so it is
+/// bound on [`select_only_id`]: the tool's own command stands for the letter, and a fired command does not say which
+/// of its keys was pressed, so the warp could not tell the kept letter from this key.
 pub(crate) fn is_own_further_key(app: &PhotocraftApp, tool: Tool, key: &str) -> bool {
-    single_letter(key).is_none() && fired_letter(app, tool).is_some()
+    single_letter(key).is_none() && (fired_letter(app, tool).is_some() || main_letter(app, tool).is_some_and(crate::perspective_ui::is_warp_letter))
 }
 
 /// The id of the command that selects just `tool`, whatever group its letter has.
@@ -185,7 +187,7 @@ pub(crate) fn defs(_app: &PhotocraftApp) -> Vec<CommandDef> {
 }
 
 /// The id of Keyboard Shortcuts › Tools › Toggle Preview Mode (#18431).
-pub(crate) const PREVIEW_MODE: &str = "tools.togglePreviewMode";
+pub(crate) const PREVIEW_MODE: &str = photocraft_engine::keymap_defs::PREVIEW_MODE.0;
 
 /// The Toggle Preview Mode row: a held key (N by default) in the Tools set, in no menu, as in the reference
 /// application. It shows the Object Selection tool's all-objects preview while it is down ([`preview_mode_key`]).
@@ -193,7 +195,7 @@ pub(crate) fn preview_mode_def() -> CommandDef {
     let label = "Toggle Preview Mode";
     let mut def =
         CommandDef::new(CommandRef::new(PREVIEW_MODE), label, Scope::app()).with_kind(CommandKind::Momentary).with_path(vec!["Tools".into(), label.into()]);
-    def.defaults.extend(Binding::parse("N").ok());
+    def.defaults.extend(Binding::parse(photocraft_engine::keymap_defs::PREVIEW_MODE.1).ok());
     def
 }
 

@@ -1,8 +1,12 @@
 //! Window › Timeline: the panel that creates and drives the document timeline. The registry shows `body` in the
-//! dock. All actions run the engine `timeline.*` commands, so the control channel drives it the same way.
+//! dock. Track rows run `layer.select` and the other actions run the engine `timeline.*` commands: all registered
+//! commands, so automation can do the same. Play runs on the panel's clock, which moves the playhead with
+//! `timeline.setFrame`.
 
-use craft::behavior::IconId;
+use craft::behavior::{IconId, OwnerClass, PointerButton, SelectionChange};
+use craft::keymap::{Chord, Key};
 use craft::layers::ui::thumbs::{LayerThumb, ThumbContents};
+use craft::settings::Remembered;
 use craft::theme::variant::Tone;
 use craft::timeline::PlaybackClock;
 use craft::timeline::time::{FrameRate, Tick, TimeRange};
@@ -10,15 +14,18 @@ use craft::timeline::time::{FrameRate, Tick, TimeRange};
 use craft::timeline::ui::TransportWords;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, Gap, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::primitives::textures::{Priority, TextureState, ThumbRequest, ThumbnailOptions, Thumbnails, fit_rect};
 use craft::ui::primitives::{IconSpec, paint_icon};
+use craft::ui::runtime::commands::{CommandScope, focus_within};
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus::{focused_rec, keyboard_in_menu};
 use craft::ui::runtime::frame::request_repaint_after;
+use craft::ui::runtime::{keys, pointer};
 use craft::ui::style::{DataColor, TypeRole};
 use craft::ui::value_drag::Slider;
 use photocraft_doc::{Document, LayerContent, LayerId};
@@ -28,7 +35,23 @@ use serde_json::{Value, json};
 use super::layers_tree::{PhotoThumbs, adjustment_icon};
 use crate::PhotocraftApp;
 
-/// Timeline panel view state: the playback clock. Whether the panel is open is the workspace's.
+/// Scope key under which the panel menu's "Enable Timeline Shortcut Keys" option is remembered across launches.
+const SHORTCUT_KEYS_SCOPE: &str = "photocraft.timeline.shortcutKeys";
+
+/// Command scope wrapping [`body`]'s own controls so the dock group's tab strip stays outside shortcut-key capture.
+const PANEL_SCOPE: CommandScope = CommandScope::new("timelinePanel");
+
+/// Plain navigation keys that step the playhead while Timeline Shortcut Keys are enabled and focus sits in the panel.
+const SHORTCUT_CHORDS: [Chord; 6] = [
+    Chord::plain(Key::Right),
+    Chord::plain(Key::PageDown),
+    Chord::plain(Key::Left),
+    Chord::plain(Key::PageUp),
+    Chord::plain(Key::Home),
+    Chord::plain(Key::End),
+];
+
+/// Timeline panel view state: the playback clock and shortcut-keys toggle. Whether the panel is open is the workspace's.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TimelineUi {
     /// Drives playback; the playhead follows its position while it runs.
@@ -39,13 +62,98 @@ pub struct TimelineUi {
     /// move that document's playhead.
     #[serde(skip)]
     doc: Option<u64>,
+    /// Whether arrow, Page, Home and End keys step the playhead while the panel has focus. Off by default.
+    #[serde(default)]
+    pub shortcut_keys: bool,
+    /// A component id rendered inside [`body`], used to invalidate the panel's memoized view when the panel menu
+    /// toggles `shortcut_keys`.
+    #[serde(skip)]
+    body_owner: Option<egui::Id>,
 }
 
-/// `PlaybackClock` has no equality; two states are equal when both play or both are stopped.
+/// `PlaybackClock` has no equality; two states are equal when both play or both are stopped and their options match.
 impl PartialEq for TimelineUi {
     fn eq(&self, other: &Self) -> bool {
-        self.playing() == other.playing()
+        self.playing() == other.playing() && self.shortcut_keys == other.shortcut_keys
     }
+}
+
+/// Whether "Enable Timeline Shortcut Keys" is on. Reads only the in-memory field, which [`restore_shortcut_keys`] fills
+/// at startup, so the per-frame command states never touch the settings.
+pub(crate) fn shortcut_keys(app: &PhotocraftApp) -> bool {
+    app.ui.timeline.shortcut_keys
+}
+
+/// Loads the remembered "Enable Timeline Shortcut Keys" choice once, when the app is built and its host is available.
+pub(crate) fn restore_shortcut_keys(app: &mut PhotocraftApp) {
+    if let Some(on) = Remembered::<bool>::new(SHORTCUT_KEYS_SCOPE).recall(app.framework.host()) {
+        app.ui.timeline.shortcut_keys = on;
+    }
+}
+
+/// Sets "Enable Timeline Shortcut Keys", remembers it for future launches, and invalidates the panel's memoized body.
+pub(crate) fn set_shortcut_keys(app: &mut PhotocraftApp, ctx: &egui::Context, on: bool) {
+    app.ui.timeline.shortcut_keys = on;
+    Remembered::<bool>::new(SHORTCUT_KEYS_SCOPE).store(app.framework.host(), &on);
+    if let Some(owner) = app.ui.timeline.body_owner {
+        craft::ui::runtime::invalidate_owner(ctx, owner);
+    }
+}
+
+fn shortcut_owner() -> egui::Id {
+    egui::Id::unique("photocraft-timeline-shortcut-keys")
+}
+
+fn shortcut_scope_id(ui: &egui::Ui) -> Option<egui::Id> {
+    Env::of(ui).view().command_chain().innermost(PANEL_SCOPE.name())
+}
+
+fn menu_or_popup_open(ctx: &egui::Context) -> bool {
+    ctx.any_popup_open() || craft::ui::menu::bar::is_open(ctx) || keyboard_in_menu(ctx)
+}
+
+fn text_or_recorder_focused(ctx: &egui::Context) -> bool {
+    ctx.text_edit_focused() || focused_rec(ctx).is_some_and(|rec| rec.stop.text || matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder))
+}
+
+/// Claims and handles timeline shortcut keys when enabled and focus lies inside the panel (excluding text fields,
+/// shortcut recorders, open menus/popups, dialogs, active jobs, and clicks landing outside the panel).
+fn handle_shortcut_keys(app: &mut PhotocraftApp, ui: &egui::Ui, created: bool, held: bool, duration: i64, now: f64) -> Option<i64> {
+    let ctx = ui.ctx().clone();
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(&ctx) || !created || held || !shortcut_keys(app) {
+        return None;
+    }
+    let focused_here = shortcut_scope_id(ui).is_some_and(|scope| focus_within(&ctx, scope));
+    if !focused_here || menu_or_popup_open(&ctx) || text_or_recorder_focused(&ctx) {
+        return None;
+    }
+    let body_rect = ui.max_rect();
+    if pointer::press_state(&ctx).press.is_some_and(|press| press.button == PointerButton::Primary && !body_rect.contains(press.origin)) {
+        ctx.request_repaint();
+        return None;
+    }
+    let owner = shortcut_owner();
+    let mut acted = false;
+    let last_frame = duration.max(1).saturating_sub(1) as u64;
+    while let Some((chord, _)) = keys::take_first_claimed_placed(&ctx, owner, &SHORTCUT_CHORDS) {
+        let (cmd, params) = match chord.key {
+            Key::Right | Key::PageDown => ("timeline.nextFrame", json!({})),
+            Key::Left | Key::PageUp => ("timeline.previousFrame", json!({})),
+            Key::Home => ("timeline.setFrame", json!({ "frame": 0 })),
+            Key::End => ("timeline.setFrame", json!({ "frame": last_frame })),
+            _ => continue,
+        };
+        app.ui.timeline.clock.stop(now);
+        let _ = app.run(cmd, params);
+        acted = true;
+    }
+    for &chord in &SHORTCUT_CHORDS {
+        keys::capture(&ctx, owner, chord);
+    }
+    if keys::keyed(&ctx) {
+        ctx.request_repaint();
+    }
+    acted.then(|| app.session.active().and_then(|d| d.doc.timeline.as_ref()).map(|tl| tl.current as i64)).flatten()
 }
 
 impl TimelineUi {
@@ -96,8 +204,35 @@ fn buttons() -> [TransportButton; 5] {
     ]
 }
 
-/// The `timeline` panel body.
+/// The `timeline` panel body. While the active document has no timeline, it scrolls vertically, so a group too short
+/// for it still reaches the create button under the controls.
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let draw = |app: &mut PhotocraftApp, ui: &mut egui::Ui| {
+        if app.session.active().is_some_and(|d| d.doc.timeline.is_none()) {
+            // The stack's scroll, unlike egui's, gets the wheel in the dock's memoized body. The panel's own spacing keeps
+            // the controls where the created timeline has them.
+            let spacing = ui.spacing().item_spacing;
+            Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                ui.spacing_mut().item_spacing = spacing;
+                contents(app, ui);
+            });
+        } else {
+            contents(app, ui);
+        }
+    };
+    if shortcut_scope_id(ui).is_some() {
+        draw(app, ui);
+    } else {
+        let spacing = ui.spacing().item_spacing;
+        Stack::new().fill().gap(Gap::None).command_scope(PANEL_SCOPE).show(ui, |ui, _| {
+            ui.spacing_mut().item_spacing = spacing;
+            draw(app, ui);
+        });
+    }
+}
+
+/// What [`body`] shows.
+fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let now = ui.ctx().input(|i| i.time);
     if app.session.active().is_none() {
         app.ui.timeline.clock.stop(now);
@@ -106,23 +241,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let tl = app.session.active().and_then(|d| d.doc.timeline.clone());
     let mut act: Option<(&'static str, Value)> = None;
-    let Some(mut tl) = tl else {
-        app.ui.timeline.clock.stop(now);
-        let refused = app.session.disabled_reason("timeline.create");
-        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
-                if clicked(&Button::new(tl!("Create Video Timeline")).enabled(refused.is_none()).show(ui)) {
-                    act = Some(("timeline.create", json!({ "duration": 150, "fps": 30.0 })));
-                }
-                let note = refused.as_deref().map_or(tl!("150 frames @ 30 fps"), |why| tl!(why)).to_owned();
-                Text::new(note).shade(Shade::Muted).show(ui);
-            });
-        });
-        if let Some((cmd, p)) = act {
-            let _ = app.run(cmd, p);
-        }
-        return;
-    };
+    let created = tl.is_some();
+    // Reserve the same places for transport and scrubber as the initial timeline. No command sees this placeholder, and
+    // its numbers are not shown: its readouts only take their space, and the scrubber has no frames to span.
+    let mut tl = tl.unwrap_or_else(|| photocraft_doc::Timeline::new(150, 30.0));
 
     let doc = app.session.active().and_then(|d| app.session.document_serial(d.doc.id));
     if app.ui.timeline.playing() && app.ui.timeline.doc != doc {
@@ -136,7 +258,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // playhead's frame.
     let held = app.session.active_job().is_some() || app.dialog_open();
     let clock = &mut app.ui.timeline.clock;
-    clock.set_loop(Some(TimeRange::new(Tick(0), rate.tick_of(duration.max(1)))));
+    if created {
+        clock.set_loop(Some(TimeRange::new(Tick(0), rate.tick_of(duration.max(1)))));
+    } else {
+        clock.stop(now);
+    }
 
     // Playback: the playhead follows the clock; the next pass is asked for at the next frame boundary.
     let mut frame_from_clock = None;
@@ -158,16 +284,18 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = app.run("timeline.setFrame", json!({ "frame": frame as u64 }));
     }
     let current = frame_from_clock.unwrap_or(current);
-    // The rows below show the frame the playhead is on now, not the one before the clock moved it.
+    let current = handle_shortcut_keys(app, ui, created, held, duration, now).unwrap_or(current);
+    // The rows below show the frame the playhead is on now, not the one before the clock or shortcut key moved it.
     tl.current = current.max(0) as usize;
 
     let playing = app.ui.timeline.playing();
     let mut stop = false;
     let mut toggle = false;
     let buttons = buttons();
-    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+    Row::new().enabled(created).fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             let bar = TransportBar::new(tl!("Transport"), &buttons).playing(playing).editable(false).show(ui);
+            app.ui.timeline.body_owner = Some(bar.response.id);
             match bar.pressed {
                 Some(TransportButton::PlayStop) => toggle = true,
                 Some(TransportButton::Custom { id, .. }) if (id == "first" && !held) || id == "stop" => {
@@ -186,6 +314,10 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
                 _ => {}
             }
+            if !created {
+                // Neither painted nor in the accessibility tree; the space stays.
+                ui.set_invisible();
+            }
             let shown =
                 crate::i18n::fmt(crate::i18n::t("Frame {current} / {total}"), &[("current", &(current + 1).to_string()), ("total", &tl.duration.to_string())]);
             Text::new(shown).role(TypeRole::Mono).show(ui);
@@ -196,13 +328,17 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 stop = true;
                 act = Some(("timeline.delete", json!({})));
             }
+            if !created {
+                ui.set_invisible();
+            }
             Text::new(format!("{:.0} fps", tl.fps)).shade(Shade::Muted).show(ui);
         });
     });
 
     // Scrubber: the playhead across the duration.
     if duration > 1 {
-        let slid = Slider::new(Bind::given(current as f64), 0.0..=(duration - 1) as f64).step(1.0).label(tl!("Playhead")).show(ui);
+        let last = if created { (duration - 1) as f64 } else { 1.0 };
+        let slid = Slider::new(Bind::given(current as f64), 0.0..=last).enabled(created).step(1.0).label(tl!("Playhead")).show(ui);
         if slid.events.began() {
             stop = true;
         }
@@ -210,6 +346,23 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             stop = true;
             act = Some(("timeline.setFrame", json!({ "frame": value.round() as u64 })));
         }
+    }
+
+    if !created {
+        let refused = app.session.disabled_reason("timeline.create");
+        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                if clicked(&Button::new(tl!("Create Video Timeline")).enabled(refused.is_none()).show(ui)) {
+                    act = Some(("timeline.create", json!({ "duration": 150, "fps": 30.0 })));
+                }
+                let note = refused.as_deref().map_or(tl!("150 frames @ 30 fps"), |why| tl!(why)).to_owned();
+                Text::new(note).shade(Shade::Muted).show(ui);
+            });
+        });
+        if let Some((cmd, p)) = act {
+            let _ = app.run(cmd, p);
+        }
+        return;
     }
 
     track_rows(app, ui, tl.duration, current.max(0) as usize);
@@ -225,30 +378,85 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+#[cfg(test)]
+#[path = "timeline_empty_state_tests.rs"]
+mod timeline_empty_state_tests;
+
+#[cfg(test)]
+#[path = "timeline_shortcut_keys_tests.rs"]
+mod timeline_shortcut_keys_tests;
+
 /// Height of a track row, in points.
 const TRACK_HEIGHT: f32 = 22.0;
 /// Width of the track-name column, in points.
 const TRACK_NAME_WIDTH: f32 = 120.0;
 
-/// The tracks under the scrubber, top to bottom: a video track per layer (the Background has none) with its clip
-/// across the timeline, then the audio track, which holds no clips. Read-only: the rows show `timeline.info`'s tracks.
-fn track_rows(app: &PhotocraftApp, ui: &mut egui::Ui, duration: usize, current: usize) {
-    let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
+#[cfg(test)]
+#[path = "timeline_selection_sync_tests.rs"]
+mod timeline_selection_sync_tests;
+
+/// Each video track selects its layer. The audio track has no layer and remains read-only.
+fn track_rows(app: &mut PhotocraftApp, ui: &mut egui::Ui, duration: usize, current: usize) {
+    let Some(state) = app.session.active() else { return };
     let tokens = crate::theme::Tokens::get(ui.ctx());
-    let pictures = ClipPictures::new(app, ui, &doc);
-    for track in photocraft_doc::layer_tracks(&doc) {
+    let pictures = ClipPictures::new(app, ui, &state.doc);
+    let mut picked = None;
+    for track in photocraft_doc::layer_tracks(&state.doc) {
         let first = track.clip_start + 1;
         let last = track.clip_start + track.clip_len;
         let described = crate::i18n::fmt(
             crate::i18n::t("{name}: clip from frame {first} to {last}"),
             &[("name", &track.name), ("first", &first.to_string()), ("last", &last.to_string())],
         );
-        let clip = Clip { frames: (track.clip_start, track.clip_len), layer: track.layer, pictures: &pictures };
-        track_row(ui, &tokens, &track.name, &described, Some(clip), duration, current);
+        let clip = Clip { frames: (track.clip_start, track.clip_len), layer: track.layer, pictures: &pictures, selected: state.is_layer_selected(track.layer) };
+        if track_row(ui, &tokens, &track.name, &described, Some(clip), duration, current) {
+            picked = Some(track.layer);
+        }
     }
     let audio = tl!("Audio Track");
     let described = crate::i18n::fmt(crate::i18n::t("{name}: no clips"), &[("name", audio)]);
     track_row(ui, &tokens, audio, &described, None, duration, current);
+    if let Some(layer) = picked {
+        let mods = ui.input(|i| i.modifiers);
+        let mode = if mods.shift {
+            "range"
+        } else if mods.command || mods.ctrl {
+            "toggle"
+        } else {
+            "replace"
+        };
+        // As a Layers row click does: an open text edit commits first (#19595), and a click that leaves a colour or
+        // alpha channel targets the whole layer again (#29031).
+        if app.ui.text_edit.is_some() {
+            // A range is decided by its members, as the Layers panel's `layers` list is, so they are worked out before
+            // `layer.select` moves the selection.
+            let members = match (mode, app.session.active()) {
+                ("range", Some(st)) => range_members(st, layer),
+                _ => vec![layer.0],
+            };
+            crate::type_tool::commit_before_selecting(app, &members, mode == "toggle");
+        }
+        let before = app.session.active().map(|st| st.selected_layers().to_vec()).unwrap_or_default();
+        // A click on one layer takes the mask target as a plain click on its Layers row does.
+        let single = match mode {
+            "replace" => true,
+            "range" => app.session.active().is_some_and(|st| range_members(st, layer) == [layer.0]),
+            _ => false,
+        };
+        let was_active = app.session.active().is_some_and(|st| st.active_layer == Some(layer));
+        let targets = if single { super::layers_events::track_click_actions(app, layer, was_active, mode == "replace") } else { Vec::new() };
+        let revealed = crate::layer_reveal::mark(app);
+        let _ = app.run("layer.select", json!({"layer": layer.0, "mode": mode}));
+        crate::layer_reveal::file(app, revealed);
+        let change = match mode {
+            "toggle" => SelectionChange::Toggle(layer),
+            _ => SelectionChange::Set(app.session.active().map(|st| st.selected_layers().to_vec()).unwrap_or_default()),
+        };
+        if app.session.active().is_some_and(|st| super::layers_events::click_targets_composite_from(st, &before, &change)) {
+            let _ = app.run("channel.target", json!({"channel": "composite"}));
+        }
+        super::layers_events::run_actions(app, ui.ctx(), targets);
+    }
 }
 
 /// What a track's clip shows: its first frame and its length, and the picture of its layer.
@@ -256,6 +464,7 @@ struct Clip<'a> {
     frames: (usize, usize),
     layer: LayerId,
     pictures: &'a ClipPictures<'a>,
+    selected: bool,
 }
 
 /// The pictures at the left end of the clips (#32239): the Layers panel's, at the clip's size.
@@ -339,30 +548,77 @@ fn clip_text(t: &crate::theme::Tokens) -> egui::Color32 {
     if contrast(t.accent_text, clip) > contrast(t.text, clip) { t.accent_text } else { t.text }
 }
 
-/// One track row: the name, then the lane with the clip and the playhead.
-fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described: &str, clip: Option<Clip<'_>>, duration: usize, current: usize) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACK_HEIGHT), egui::Sense::hover());
+/// The layers a `layer.select` range click on `id` selects, as the engine takes them: from the anchor (else the active
+/// layer, else `id`) to `id` in the Layers panel's order, whose closed groups hide their children, and the whole visual
+/// order when either end is hidden that way.
+fn range_members(st: &photocraft_engine::DocState, id: photocraft_doc::LayerId) -> Vec<u64> {
+    fn order(layers: &[photocraft_doc::Layer], include_collapsed: bool, out: &mut Vec<photocraft_doc::LayerId>) {
+        for layer in layers.iter().rev() {
+            out.push(layer.id);
+            if let photocraft_doc::LayerContent::Group(group) = &layer.content
+                && (group.expanded || include_collapsed)
+            {
+                order(&group.children, include_collapsed, out);
+            }
+        }
+    }
+    let anchor = st.layer_anchor.filter(|a| st.doc.layer(*a).is_some()).or(st.active_layer).unwrap_or(id);
+    let mut rows = Vec::new();
+    order(&st.doc.layers, false, &mut rows);
+    if !rows.contains(&anchor) || !rows.contains(&id) {
+        rows.clear();
+        order(&st.doc.layers, true, &mut rows);
+    }
+    let (a, b) = (rows.iter().position(|x| *x == anchor).unwrap_or(0), rows.iter().position(|x| *x == id).unwrap_or(0));
+    rows.get(a.min(b)..=a.max(b)).map_or_else(|| vec![id.0], |range| range.iter().map(|l| l.0).collect())
+}
+
+/// The colour of a selected track's name: the theme's text or accent text, whichever reads better on the selection
+/// fill over the panel. Classic's fill is navy under black text, and Light's accent text is faint on its grey.
+fn selected_name_color(t: &crate::theme::Tokens) -> egui::Color32 {
+    let fill = craft::theme::Rgba::from(t.card.blend(t.accent_soft));
+    let ratio = |ink: egui::Color32| craft::theme::contrast_ratio(craft::theme::Rgba::from(ink), fill);
+    if ratio(t.accent_text) > ratio(t.text) { t.accent_text } else { t.text }
+}
+
+/// The name and lane share one focus target. A video clip carries its start, length and layer selection.
+fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described: &str, clip: Option<Clip<'_>>, duration: usize, current: usize) -> bool {
+    let sense = if clip.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TRACK_HEIGHT), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, described));
+    let selected = clip.as_ref().is_some_and(|clip| clip.selected);
+    if clip.is_some() {
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_selected(selected));
+    }
+    let activated = clip.is_some() && response.clicked();
     if !ui.is_rect_visible(rect) {
-        return;
+        return activated;
     }
     let painter = ui.painter_at(rect);
     let split = (rect.left() + TRACK_NAME_WIDTH).min(rect.right());
     let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(split, rect.bottom()));
     let lane = egui::Rect::from_min_max(egui::pos2(split, rect.top() + 1.0), egui::pos2(rect.right(), rect.bottom() - 1.0));
-    let galley = painter.layout_no_wrap(name.to_owned(), egui::TextStyle::Body.resolve(ui.style()), t.text);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (font, ink) = if selected {
+        painter.rect_filled(name_rect, t.radius_sm, t.accent_soft);
+        (crate::theme::semibold(font.size), selected_name_color(t))
+    } else {
+        (font, t.text)
+    };
+    let galley = painter.layout_no_wrap(name.to_owned(), font, ink);
     painter.with_clip_rect(name_rect.shrink2(egui::vec2(4.0, 0.0))).galley(
         egui::pos2(name_rect.left() + 4.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        t.text,
+        ink,
     );
     painter.rect_filled(lane, t.radius_sm, t.field);
     let frames = duration.max(1) as f32;
     let x_of = |frame: usize| lane.left() + lane.width() * (frame as f32 / frames).min(1.0);
-    if let Some(Clip { frames: (start, len), layer, pictures }) = clip {
+    if let Some(Clip { frames: (start, len), layer, pictures, .. }) = clip {
         let clip_rect = egui::Rect::from_min_max(egui::pos2(x_of(start), lane.top() + 2.0), egui::pos2(x_of(start + len), lane.bottom() - 2.0));
         painter.rect_filled(clip_rect, t.radius_sm, t.accent_soft);
-        painter.rect_stroke(clip_rect, t.radius_sm, egui::Stroke::new(1.0, t.accent_border), egui::StrokeKind::Inside);
+        let stroke = if selected { egui::Stroke::new(2.0, t.accent) } else { egui::Stroke::new(1.0, t.accent_border) };
+        painter.rect_stroke(clip_rect, t.radius_sm, stroke, egui::StrokeKind::Inside);
         let inside = clip_rect.intersect(lane).shrink(2.0);
         let picture = egui::Rect::from_min_size(inside.min, egui::Vec2::splat(inside.height()));
         let mut text_left = inside.left() + 2.0;
@@ -380,6 +636,10 @@ fn track_row(ui: &mut egui::Ui, t: &crate::theme::Tokens, name: &str, described:
     }
     let x = x_of(current) + lane.width() / frames / 2.0;
     painter.vline(x, lane.y_range(), egui::Stroke::new(1.0, t.accent));
+    if response.has_focus() {
+        painter.rect_stroke(rect, t.radius_sm, egui::Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
+    }
+    activated
 }
 
 #[cfg(test)]

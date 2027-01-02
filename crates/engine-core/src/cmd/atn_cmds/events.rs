@@ -1,7 +1,7 @@
 const DIFFUSE_MODE: &[(&str, &str)] = &[("Nrml", "normal"), ("DrkO", "darkenOnly"), ("LghO", "lightenOnly"), ("Anst", "anisotropic")];
 use super::adjustments::{adjustment_by_class, adjustment_steps, levels_from, levels_to, shadows_highlights_from, shadows_highlights_to};
 use super::descriptors::{
-    class, code, desc, get_bool, get_list, get_obj, get_ref, jbool, layer_ref, layer_target, path_text, path_value, ref_class, target_ref, trimmed,
+    class, code, desc, enm, get_bool, get_list, get_obj, get_ref, jbool, layer_ref, layer_target, path_text, path_value, ref_class, target_ref, trimmed,
 };
 use super::fields::{F, Kind, Mapped, fields_from, fields_to, none, step};
 use super::steps_artboard::{artboard_edit_from, artboard_edit_to, artboard_from, artboard_to};
@@ -16,8 +16,8 @@ use super::steps_doc::{
 };
 use super::steps_image::{
     GALLERY_IDS, REFINE_EDGE, RIPPLE_SIZE, SMART_BRUSH, apply_image_from, apply_image_to, camera_raw_from, camera_raw_to, color_range_from, color_range_to,
-    empty_from, empty_to, gallery_from, gallery_to, has_refine_strokes, oil_paint_from, oil_paint_to, radial_blur_from, radial_blur_to, refine_edge_to,
-    select_sky_from, select_sky_to, smart_sharpen_from, smart_sharpen_to, transform_from, transform_to,
+    empty_from, empty_to, focus_area_from, focus_area_to, gallery_from, gallery_to, has_refine_strokes, oil_paint_from, oil_paint_to, radial_blur_from,
+    radial_blur_to, refine_edge_to, select_sky_from, select_sky_to, smart_sharpen_from, smart_sharpen_to, transform_from, transform_to,
 };
 use super::steps_layer::{
     STROKE, apply_comp_from, apply_comp_to, clear_from, clear_to, delete_from, delete_to, duplicate_from, duplicate_to, fill_from, fill_to, flip_from, flip_to,
@@ -75,11 +75,48 @@ fn rounds_to_a_whole_turn(p: &Value) -> bool {
     p.get("angle").and_then(Value::as_f64).is_some_and(|angle| angle.abs() != 360.0 && angle.abs().round() == 360.0)
 }
 
-/// Minimum / Maximum with Preserve: Roundness. The descriptor here maps the radius only, and
-/// Photoshop's encoding of the shape isn't verified, so such a step is not exported: it would
-/// replay as the default Squareness (#7233).
+const MIN_MAX_FIELDS: &[F] = &[F("Rds ", "radius", Kind::Px)];
+
+/// Whether a Minimum / Maximum step uses Preserve: Roundness.
+/// Any other spelling (or absent) plays as Squareness -- see `preserve` in `filters.rs`.
 fn preserves_roundness(p: &Value) -> bool {
     p.get("preserve").and_then(Value::as_str) == Some("roundness")
+}
+
+/// Minimum / Maximum (`Mnm ` / `Mxm `): radius in pixels plus optional `preserveShape`
+/// (`squareness` or `roundness`). An unknown or malformed `preserveShape` is ignored, as it was
+/// before the field was read: the step imports with the radius only and plays as Squareness.
+fn min_max_from(id: &str, d: &Descriptor) -> Mapped {
+    let Some(mut m) = fields_from(d, MIN_MAX_FIELDS) else {
+        return Mapped::Unsupported { harmless: false };
+    };
+    if let Some(D::Enumerated { type_id, value }) = d.get("preserveShape")
+        && type_id.is("preserveShape")
+    {
+        match trimmed(value).as_str() {
+            "squareness" => {
+                m.insert("preserve".into(), json!("squareness"));
+            }
+            "roundness" => {
+                m.insert("preserve".into(), json!("roundness"));
+            }
+            _ => {}
+        }
+    }
+    step(id, Value::Object(m))
+}
+
+/// Export Minimum / Maximum: write `preserveShape` only for Roundness; Squareness, absent, and
+/// any other spelling play as Squareness and write the radius only (#30911).
+fn min_max_to(_: &str, p: &Value) -> Option<Descriptor> {
+    if !pixel_target(p) {
+        return None;
+    }
+    let mut d = fields_to(p, MIN_MAX_FIELDS, desc("null"))?;
+    if preserves_roundness(p) {
+        d = d.with("preserveShape", enm("preserveShape", "roundness"));
+    }
+    Some(d)
 }
 
 /// Settings a mapped event has no field for, by command: `(param, the value the event plays as)`.
@@ -98,18 +135,11 @@ enum Lost {
     /// Replay uses this boolean, and the command refuses any other type, so only a step at this
     /// boolean survives: a string such as `"true"` is refused.
     ReplaysAsBool(bool),
-    /// The command reads only this one spelling as anything other than what replay does, so every
-    /// other value survives -- a differently cased one included, because it too plays as replay's.
-    DiffersAt(&'static str),
 }
 
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     // Crst carries ClSz only; replay draws new cells, as seed 0 does (#7668, #27685).
     ("filter.pixelate.crystallize", &[("seed", Lost::ReplaysAs("0"))]),
-    // Mnm /Mxm carry Rds only; replay keeps squareness, and so does the command for anything but
-    // the exact string "roundness" -- see `preserve` in filters.rs.
-    ("filter.other.minimum", &[("preserve", Lost::DiffersAt("roundness"))]),
-    ("filter.other.maximum", &[("preserve", Lost::DiffersAt("roundness"))]),
     // Eqlz is exported with no fields; replay equalizes the selected area only.
     ("image.adjustments.equalize", &[("selectedAreaOnly", Lost::ReplaysAsBool(true))]),
 ];
@@ -128,7 +158,6 @@ fn holds_its_settings(id: &str, p: &Value) -> bool {
                 || v.as_f64().is_some_and(|n| played.parse::<f64>().is_ok_and(|d| n == d))
                 || v.as_bool().is_some_and(|b| played.parse::<bool>() == Ok(b))
         }
-        (Some(v), Lost::DiffersAt(spelling)) => v.as_str() != Some(spelling),
     })
 }
 
@@ -171,8 +200,14 @@ fn levels_event_from(d: &Descriptor) -> Mapped {
 
 fn levels_event_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
-        // `Auto` is the per-channel stretch; an action file has no known key for another algorithm (#28043).
-        "image.autoTone" if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel") => return None,
+        // `Auto` is the per-channel stretch without Snap Neutral Midtones; an action file has no known key for
+        // another algorithm (#28043) or for Snap Neutral Midtones (#28044).
+        "image.autoTone"
+            if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel")
+                || p.get("snapNeutralMidtones").is_some_and(|s| !s.is_null() && s != false) =>
+        {
+            return None;
+        }
         // The flags have no field for a mask or channel: played back, such a step would edit the layer (#30420).
         "image.autoTone" | "image.autoContrast" if !pixel_target(p) => return None,
         "image.autoTone" => desc("null").with("Auto", D::Boolean(true)),
@@ -520,6 +555,7 @@ pub(super) const EVENTS: &[Event] = &[
     stylize_event!("Msc ", "mosaic", "Mosaic", "filter.pixelate.mosaic"),
     stylize_event!("Pntl", "pointillize", "Pointillize", "filter.pixelate.pointillize"),
     ev!("GsnB", "gaussianBlur", "Gaussian Blur", "filter.blur.gaussianBlur", &[F("Rds ", "radius", Kind::Px)]),
+    Event { code: "Bokh", name: "", label: "Lens Blur", ids: &["filter.blur.lensBlur"], from: super::steps_lens_blur::from, to: super::steps_lens_blur::to },
     ev!(
         "UnsM",
         "unsharpMask",
@@ -582,8 +618,22 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("ShrM", "sharpenMore", "Sharpen More", "filter.sharpen.sharpenMore", &[]),
     ev!("ShrE", "sharpenEdges", "Sharpen Edges", "filter.sharpen.sharpenEdges", &[]),
     ev!("HghP", "highPass", "High Pass", "filter.other.highPass", &[F("Rds ", "radius", Kind::Px)]),
-    ev!("Mnm ", "minimum", "Minimum", "filter.other.minimum", &[F("Rds ", "radius", Kind::Px)], unless preserves_roundness),
-    ev!("Mxm ", "maximum", "Maximum", "filter.other.maximum", &[F("Rds ", "radius", Kind::Px)], unless preserves_roundness),
+    Event {
+        code: "Mnm ",
+        name: "minimum",
+        label: "Minimum",
+        ids: &["filter.other.minimum"],
+        from: |d| min_max_from("filter.other.minimum", d),
+        to: min_max_to,
+    },
+    Event {
+        code: "Mxm ",
+        name: "maximum",
+        label: "Maximum",
+        ids: &["filter.other.maximum"],
+        from: |d| min_max_from("filter.other.maximum", d),
+        to: min_max_to,
+    },
     ev!(
         "Ofst",
         "offset",
@@ -684,7 +734,7 @@ pub(super) const EVENTS: &[Event] = &[
     // Newer features (#10610): Photoshop records these by string ID only.
     Event { code: "", name: "oilPaint", label: "Oil Paint", ids: &["filter.stylize.oilPaint"], from: oil_paint_from, to: oil_paint_to },
     Event { code: "", name: "smartSharpen", label: "Smart Sharpen", ids: &["filter.sharpen.smartSharpen"], from: smart_sharpen_from, to: smart_sharpen_to },
-    Event { code: "", name: "focusMask", label: "Focus Area", ids: &["select.focusArea"], from: |d| empty_from(d, "select.focusArea"), to: empty_to },
+    Event { code: "", name: "focusMask", label: "Focus Area", ids: &["select.focusArea"], from: focus_area_from, to: focus_area_to },
     Event { code: "", name: "selectSky", label: "Sky", ids: &["select.sky"], from: select_sky_from, to: select_sky_to },
     Event {
         code: "",
@@ -838,7 +888,14 @@ pub(super) const EVENTS: &[Event] = &[
         from: convert_mode_from,
         to: convert_mode_to,
     },
-    Event { code: "Dplc", name: "duplicate", label: "Duplicate", ids: &["layer.duplicate", "image.duplicate"], from: duplicate_from, to: duplicate_to },
+    Event {
+        code: "Dplc",
+        name: "duplicate",
+        label: "Duplicate",
+        ids: &["layer.duplicate", "image.duplicate", "select.saveSelection"],
+        from: duplicate_from,
+        to: duplicate_to,
+    },
     // Layers.
     Event { code: "", name: "scaleEffectsEvent", label: "Scale Effects", ids: &["layer.layerStyle.scaleEffects"], from: scale_from, to: style_to },
     target_event!("reverse", "Reverse", "layer.arrange.reverse"),
@@ -956,6 +1013,7 @@ pub(super) const EVENTS: &[Event] = &[
             "image.calculations",
             "type.convertToShape",
             "type.createWorkPath",
+            super::steps_work_path::COMMAND,
             super::steps_frame_section::COMMAND,
             "layer.new.layer",
             "layer.layerStyle.createLayer",
@@ -991,6 +1049,7 @@ pub(super) const EVENTS: &[Event] = &[
             "file.new",
             "file.newFromClipboard",
             "history.newSnapshot",
+            "channel.newSpot",
         ],
         from: make_from,
         to: make_to,
@@ -1005,6 +1064,7 @@ pub(super) const EVENTS: &[Event] = &[
             "select.deselect",
             "select.reselect",
             "select.loadSelection",
+            "select.saveSelection",
             "select.rect",
             "select.lasso",
             "select.editInQuickMaskMode",
@@ -1020,6 +1080,7 @@ pub(super) const EVENTS: &[Event] = &[
             super::steps_layer_style::REPLACE,
             "layer.smartFilter.blendingOptions",
             "path.set",
+            "channel.options",
         ],
         from: set_from,
         to: set_to,
@@ -1256,6 +1317,30 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("", "smartBrushWorkspace", "Select and Mask", "select.refineEdge", SMART_BRUSH, unless has_refine_strokes),
     ev!("", "autoCutout", "Select Subject", "select.subject", &[F("sampleAllLayers", "sampleAllLayers", Kind::Bool)]),
     Event { code: "ClrR", name: "colorRange", label: "Color Range", ids: &["select.colorRange"], from: color_range_from, to: color_range_to },
+    Event {
+        code: "Add ",
+        name: "add",
+        label: "Add",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "add", "T   "),
+        to: |_, p| super::steps_make::save_selection_to(p, "add"),
+    },
+    Event {
+        code: "Sbtr",
+        name: "subtract",
+        label: "Subtract",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "subtract", "From"),
+        to: |_, p| super::steps_make::save_selection_to(p, "subtract"),
+    },
+    Event {
+        code: "Intr",
+        name: "intersect",
+        label: "Intersect",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "intersect", "With"),
+        to: |_, p| super::steps_make::save_selection_to(p, "intersect"),
+    },
     Event {
         code: "",
         name: "perspectiveCrop",
