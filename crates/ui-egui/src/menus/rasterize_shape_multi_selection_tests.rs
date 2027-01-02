@@ -40,7 +40,7 @@ fn enabled(app: &PhotocraftApp) -> [bool; 3] {
 fn a_type_and_a_shape_layer_grey_shape_and_keep_type_whichever_is_active() {
     let mut app = app();
     let shape = shape(&mut app);
-    assert_eq!(enabled(&app), [true, false, false], "the shape layer alone");
+    assert_eq!(enabled(&app), [true, false, true], "the shape layer alone takes Fill Content too (#30586)");
     let text = add(&mut app, "type.create", json!({"x": 10, "y": 40, "text": "Type", "size": 12}));
     for (first, active) in [(shape, text), (text, shape)] {
         select(&mut app, first, active);
@@ -56,6 +56,7 @@ fn other_selections_with_a_shape_layer_keep_shape() {
     let second = shape(&mut app);
     select(&mut app, first, second);
     assert!(crate::menus::is_enabled(&app, SHAPE), "two shape layers");
+    assert!(!crate::menus::is_enabled(&app, FILL), "Fill Content takes one shape layer (#30586)");
     let pixels = add(&mut app, "layer.new.layer", json!({}));
     select(&mut app, first, pixels);
     assert!(crate::menus::is_enabled(&app, SHAPE), "a shape layer and a pixel layer");
