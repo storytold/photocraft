@@ -861,6 +861,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_layer_prompt::answer_menu,
     delete_layer_comp_prompt::answer,
     delete_text_styles_prompt::answer,
+    crate::panels::libraries_panel::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -879,6 +880,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
     crate::menus::invoke::answer_subject,
+    crate::menus::invoke::answer_frame_limit,
     move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,

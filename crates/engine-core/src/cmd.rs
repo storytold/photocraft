@@ -34,6 +34,7 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+pub mod asset_library_cmds;
 #[cfg(test)]
 mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;

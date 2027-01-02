@@ -28,7 +28,7 @@ const COMMANDS: [&str; 8] =
 
 /// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
 /// whose brush it paints with.
-const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
+const STROKE_TOOLS: [(&str, &str, Tool); 18] = [
     ("pencil", "Pencil", Tool::Pencil),
     ("brush", "Brush", Tool::Brush),
     ("eraser", "Eraser", Tool::Eraser),
@@ -46,6 +46,7 @@ const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
     ("burn", "Burn", Tool::Burn),
     ("sponge", "Sponge", Tool::Sponge),
     ("colorReplacement", "Color Replacement Tool", Tool::ColorReplacement),
+    ("quickSelection", "Quick Selection Tool", Tool::QuickSelection),
 ];
 
 /// The Make Selection operations, in Photoshop's order: (`path.toSelection` mode, label).
@@ -105,6 +106,43 @@ fn make_selection_params(app: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
+/// The number reader of the Fill Path dialog's Feather Radius: a number followed by an optional
+/// `mm` unit (#29246). The unit the field shows stays px; `2 mm` gives 2. Any other text keeps the
+/// row's own reader. This reader only sees the text, not the value the edit started from, so relative
+/// input with the unit (`+2 mm`, `*2 mm`) gives no value and the field keeps its current one instead
+/// of applying to 0.
+fn feather_units_typed(text: &str, reader: craft::behavior::Reader) -> Option<f64> {
+    let t = text.trim();
+    let num = t.strip_suffix("mm").or_else(|| t.strip_suffix("MM")).map(str::trim_end);
+    match num {
+        Some(n) if n.trim_start().starts_with(['+', '*', '/', '×', '÷']) => None,
+        Some(n) => reader.read(n, Some(0.0)).ok().filter(|v| v.is_finite()),
+        None => reader.read(t, Some(0.0)).ok().filter(|v| v.is_finite()),
+    }
+}
+
+/// The Fill Path dialog's Opacity text reader: digits of any script the field's typing filter takes,
+/// a leading minus sign and the region's decimal mark (#29246). Unlike Edit › Fill's `opacity_typed`
+/// it keeps the minus sign, so a typed -5 is held to the row's 1 with the alert instead of reading as 5; a typed fraction reads as is
+/// and the row's whole-number rule rounds it with the alert.
+pub(super) fn opacity_typed_signed(text: &str, decimal: char) -> Option<f64> {
+    const CUT_SHORT: f64 = 0.25;
+    let negative = text.trim_start().starts_with('-');
+    let kept: String = text.chars().filter_map(|c| if c == decimal { Some(c) } else { craft_i18n::decimal_digit(c).map(|d| d.ascii()) }).collect();
+    if !kept.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut parts = kept.split(decimal);
+    let whole = parts.next().filter(|w| !w.is_empty()).unwrap_or("0");
+    let fraction = parts.next().unwrap_or("");
+    let n = if parts.next().is_some() {
+        whole.parse::<f64>().ok().filter(|w| w.is_finite()).map(|w| w + CUT_SHORT)?
+    } else {
+        format!("{whole}.{fraction}").parse::<f64>().ok().filter(|v| v.is_finite())?
+    };
+    Some(if negative { -n } else { n })
+}
+
 /// Indexed Color and Bitmap documents cannot take anti-aliased edges.
 fn hard_edges_only(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap))
@@ -125,14 +163,29 @@ pub(super) const FILL_CONTENTS: [(&str, &str); 7] = [
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     // Fill Path paints the layer's pixels whatever the Channels panel targets.
     let forced = forced_preserve_transparency(app, &Value::Null);
+    // Opacity is a whole-number field from 1 to 100 with the range alert, as Edit › Fill's is
+    // (#14649, #17483, #29246). Its own text reader keeps the minus sign, so -5 gives 1 (not 5),
+    // a typed fraction rounds with the alert, and the alert names the bounds without the unit.
+    let reader = craft::ui::runtime::env::Env::of_root(app.ctx()).units().reader(None);
+    let decimal =
+        crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
+    let opacity_codec = craft::behavior::NumberCodec::new(reader.clone().decimal(decimal), 0).parse_with(move |text| opacity_typed_signed(text, decimal));
+    let feather_codec = {
+        let r = reader.clone();
+        craft::behavior::NumberCodec::new(reader, 1).or_parse(move |text| feather_units_typed(text, r.clone()))
+    };
     vec![
         Param::section(tl!("Contents").to_string()),
         fill_contents(app),
         Param::section(tl!("Blending").to_string()),
-        Param::new("opacity", tl!("Opacity:").to_string(), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
+        Param::new("opacity", tl!("Opacity:").to_string(), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
+            .whole_only()
+            .numeric_only()
+            .codec(opacity_codec)
+            .alert_without_unit(),
         preserve_row(forced),
         Param::section(tl!("Rendering").to_string()),
-        Param::new("feather", tl!("Feather Radius (pixels):").to_string(), ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)),
+        Param::new("feather", tl!("Feather Radius (pixels):").to_string(), ParamKind::number(Some(0.0), Some(250.0), 0.0, 1.0, 1)).codec(feather_codec),
         fill_anti_alias(app),
     ]
 }
@@ -442,13 +495,27 @@ pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), S
         };
         return Err(message.to_string());
     }
+    let brush = crate::paint_mouse::tool_brush(app, tool);
     // Capture the chosen tool's mode in the command so Action replay keeps it too.
     if tool == Tool::SpotHealing
         && let Some(fields) = params.as_object_mut()
     {
         fields.entry("mode").or_insert_with(|| json!(app.ui.tool_options.spot_mode));
     }
-    let brush = crate::paint_mouse::tool_brush(app, tool);
+    if tool == Tool::QuickSelection
+        && let Some(fields) = params.as_object_mut()
+    {
+        let o = &app.ui.tool_options;
+        let mode = match o.quick_selection_mode {
+            crate::state::QuickSelectionMode::New => "replace",
+            crate::state::QuickSelectionMode::Add => "add",
+            crate::state::QuickSelectionMode::Subtract => "subtract",
+        };
+        fields.entry("size").or_insert_with(|| json!(brush.size));
+        fields.entry("mode").or_insert_with(|| json!(mode));
+        fields.entry("sampleAllLayers").or_insert_with(|| json!(o.sample_all.quick_selection));
+        fields.entry("enhanceEdge").or_insert_with(|| json!(o.enhance_edge));
+    }
     let live = std::mem::replace(&mut *app.session.tools.brush, brush);
     let result = app.run("path.stroke", params);
     *app.session.tools.brush = live;

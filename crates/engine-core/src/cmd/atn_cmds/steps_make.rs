@@ -663,6 +663,9 @@ pub(super) fn make_from(d: &Descriptor) -> Mapped {
     if let Some(mapped) = mask_from_descriptor(d) {
         return mapped;
     }
+    if let Some(mapped) = super::steps_channels::spot_make_from(d) {
+        return mapped;
+    }
     if let Some(mapped) = new_document_from_descriptor(d) {
         return mapped;
     }
@@ -984,6 +987,7 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             n = n.with("Fl  ", enm("Fl  ", fill)).with("Dpth", long(jnum(p, "depth").unwrap_or(8.0)));
             desc("null").with("Nw  ", D::Descriptor(n))
         }
+        "channel.newSpot" => return super::steps_channels::spot_make_to(p),
         _ => return adjustment_layer_to(id, p),
     })
 }
@@ -1305,7 +1309,7 @@ fn is_fsel(r: &[ReferenceItem]) -> bool {
 
 /// A channel or channel name text that saves back unchanged: valid UTF-16 with at most the one
 /// terminating NUL, and none inside. A name read lossily could stand for a different channel.
-fn strict_name(t: &UnicodeString) -> Option<String> {
+pub(super) fn strict_name(t: &UnicodeString) -> Option<String> {
     let content = t.0.strip_suffix(&[0]).unwrap_or(&t.0);
     if content.contains(&0) {
         return None;
@@ -1454,13 +1458,21 @@ pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descript
     })
 }
 
+fn channel_set_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
+    match target(r) {
+        Target::Property(p) if p == "fsel" => selection_from(d),
+        Target::Ordinal(o) if o == "Trgt" => super::steps_channels::spot_set_from(d, r),
+        Target::Name(_) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
+        _ => Mapped::Unsupported { harmless: false },
+    }
+}
+
 pub(super) fn set_from(d: &Descriptor) -> Mapped {
     let Some(r) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
     let unsupported = Mapped::Unsupported { harmless: false };
     match (ref_class(r).as_deref(), target(r)) {
         (Some("Path"), Target::Property(p)) if p == "WrPt" => super::steps_path::from(d),
-        (Some("Chnl"), Target::Property(p)) if p == "fsel" => selection_from(d),
-        (Some("Chnl"), Target::Name(_)) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
+        (Some("Chnl"), _) => channel_set_from(d, r),
         // Quick Mask mode on (`set` of the document's quick-mask property); `clearEvent` turns it off.
         (Some("Prpr"), Target::Property(p)) if p == "QucM" => step("select.editInQuickMaskMode", json!({"on": true})),
         // Image › Analysis › Set Measurement Scale › Custom (#10723).
@@ -1572,6 +1584,7 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
     let sel = |t: D| desc("null").with("null", fsel.clone()).with("T   ", t);
     Some(match id {
         "path.set" => return super::steps_path::to(p),
+        "channel.options" => return super::steps_channels::spot_set_to(p),
         super::steps_measurement::SET_SCALE => return super::steps_measurement::to(p),
         super::steps_layer_style::REPLACE => return super::steps_layer_style::effects_set_to(p),
         "select.all" => sel(enm("Ordn", "Al  ")),
