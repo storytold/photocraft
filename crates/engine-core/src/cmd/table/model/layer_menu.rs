@@ -208,7 +208,7 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
         (true, false) => "Delete Group",
         (false, false) => "Delete Layer",
     };
-    s.edit(name, |doc, active| {
+    let shift = s.edit(name, |doc, active| {
         let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
         let before = crate::clip_group::Before::read(doc, &[id]);
         let bound = crate::variables_cmds::bound_layers(doc);
@@ -243,8 +243,9 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
             let emptied = path.split_last().and_then(|(_, parent)| doc.layer_at(parent)).filter(|g| g.children().is_some_and(|c| c.is_empty())).map(|g| g.id);
             *active = emptied.or_else(|| neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some()));
         }
-        Ok(())
+        Ok(crate::artboard_cmds::trim_canvas(doc))
     })?;
+    crate::artboard_cmds::follow_shift(s, shift);
     Ok(Value::Null)
 }
 

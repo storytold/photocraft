@@ -319,12 +319,12 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
             let sel_wrap = tile.filter(|_| sel_wraps);
             doc.selection = doc.selection.as_ref().map(|sel| move_surface(sel, dx, dy, sel_wrap));
         }
-        // A board moved past any canvas edge grows the canvas, as a new one does (#1531, #3070).
+        // A moved board fits the canvas (trimming empty 1024 px margins, then growing, #1531, #3070, #30864).
         if ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
             shift = crate::artboard_cmds::fit_canvas(doc);
         }
-        // A loose layer moved past the canvas grows it too, also beside a moved board, so it
-        // isn't cut off (#23473).
+        // Moving loose layers trims empty 1024 px margins and grows the canvas over moved pixel
+        // layers past an edge, also beside a moved board (#23473, #30864).
         let (lx, ly) = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &moved_whole);
         shift = (shift.0.saturating_add(lx), shift.1.saturating_add(ly));
         refresh_moved_mockups(doc, &ids, doc.bounds() != before.bounds() || shift != (0, 0))?;
