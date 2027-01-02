@@ -191,6 +191,60 @@ fn automation_lists_and_answers_the_question() {
     }
 }
 
+/// Automation that may not read a file by its path can't do so through OK, Enter or a click: the question stays, no file
+/// is lost and the user's own OK places it.
+#[test]
+fn a_refused_ok_from_automation_keeps_the_question_and_the_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["a.png", "b.png"].map(|name| {
+        let mut f = OsFile::default();
+        f.path = Some(dir.path().join(name));
+        std::fs::write(f.path.as_ref().unwrap(), png()).unwrap();
+        f
+    });
+    let mut app = app();
+    let before = placed(&app);
+    let ctx = app.ctx().clone();
+    app.open_dropped(&ctx, files.into(), DropTo::Canvas { at: None });
+    app.place_next_dropped(&ctx);
+    // A place by path may run as a background job.
+    let wait = |app: &mut PhotocraftApp| {
+        for _ in 0..1000 {
+            if app.ui.transform.is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            frame(app);
+        }
+        panic!("the file is placed");
+    };
+    wait(&mut app);
+    cancel(&mut app);
+    app.services.automation_command = Some(Box::new(|id, params| {
+        if id == "file.placeEmbedded" && params["path"].as_str().is_some_and(|path| path.ends_with("b.png")) {
+            return Err(photocraft_engine::EngineError::Other("reading paths denied".into()));
+        }
+        Ok(())
+    }));
+    let id = question(&mut app)["id"].clone();
+    let (request, _rx) = crate::control::ControlRequest::new("ui.dialog.confirm", json!({"dialog": id}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("answers at once") };
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].to_string().contains("reading paths denied"), "{reply}");
+    assert_eq!(question(&mut app)["id"], id, "the same question stays open");
+    // The framework closes the question itself, as an injected Enter or click does.
+    app.automation_input = true;
+    let open = alerts::prompt_tagged::<PlaceRemaining>(&app).unwrap();
+    assert!(app.framework.dialogs.confirm_by_id(&ctx, open));
+    crate::dialogs::prompts_take(&mut app, &ctx);
+    app.automation_input = false;
+    assert!(question(&mut app).to_string().contains("remaining files"));
+    assert_eq!((app.drop_places.len(), placed(&app)), (1, before));
+    press(&mut app, Key::Enter);
+    wait(&mut app);
+    assert!(app.drop_places.is_empty());
+}
+
 /// Escape while the Free Transform of a dropped file is being applied in the background gives that file up too.
 #[test]
 fn cancelling_a_running_commit_asks() {

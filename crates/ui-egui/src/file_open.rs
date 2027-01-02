@@ -214,11 +214,45 @@ impl DropPlace {
 /// couldn't be placed (#30961).
 struct PlaceRemaining(DocId);
 
+/// The place OK on the open question `id` starts, which the automation policy judges it as. `None` for another dialog,
+/// and for a file that carries its contents.
+pub(crate) fn place_remaining_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, serde_json::Value)> {
+    let PlaceRemaining(asked) = alerts::prompt_tag::<PlaceRemaining>(app).filter(|_| alerts::prompt_tagged::<PlaceRemaining>(app) == Some(id))?;
+    next_path_place(app, *asked)
+}
+
+/// The place of the next file waiting for `asked`, when it is read from its path.
+fn next_path_place(app: &PhotocraftApp, asked: DocId) -> Option<(String, serde_json::Value)> {
+    let (_, next) = app.drop_places.iter().find(|(doc, _)| *doc == asked)?;
+    let source = match next {
+        DropPlace::At { source, .. } => source.as_ref(),
+        source => source,
+    };
+    let DropPlace::File(file) = source else { return None };
+    let path = file.path.as_deref().filter(|path| path.is_absolute())?;
+    Some(("file.placeEmbedded".to_owned(), serde_json::json!({"path": path.to_string_lossy()})))
+}
+
 /// The question's answer: OK starts the next file, Cancel (or Escape) drops the waiting ones.
 pub(crate) fn answer_place_remaining(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(PlaceRemaining(asked)) = answer.take_tag::<PlaceRemaining>() else { return false };
     if answer.choice != PromptChoice::Proceed {
         app.drop_places.retain(|(doc, place)| *doc != asked || !place.is_dropped_file());
+    }
+    // Injected Enter and a click on the drawn OK close the question without `dialogs::confirm`: judged here, before the
+    // file leaves the queue, and asked again when refused.
+    #[cfg(not(target_arch = "wasm32"))]
+    if answer.choice == PromptChoice::Proceed
+        && app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+        && let Some((command, params)) = next_path_place(app, asked)
+        && let Err(error) = authorize(&command, &params)
+    {
+        let error = error.to_string();
+        if !app.ask_place_remaining(Some(&error)) {
+            alerts::report_error(app, error);
+        }
+        return true;
     }
     app.place_next_dropped(ctx);
     true
