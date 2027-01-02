@@ -34,7 +34,7 @@ fn open_dialog(app: &mut PhotocraftApp) -> DialogId {
     let command = CommandRef::from(ParagraphMenuCommand::Justification);
     assert!((entry.rows)(app).iter().any(|row| matches!(row, PanelRow::Command(shown) if *shown == command)));
     let ctx = app.ctx().clone();
-    assert!((entry.run)(app, &ctx, &command));
+    assert_eq!((entry.run)(app, &ctx, &command), crate::panels::registry::PanelRun::Handled);
     top(app)
 }
 

@@ -94,15 +94,21 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 
 /// Runs a fired command of the Actions panel; `false` for a command of another set. Its event goes through the one
 /// mapping that every Actions event takes.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = ActionsPanelCommands::from_ref(command) else { return false };
+#[cfg(test)]
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    run_fired_result(app, ctx, command).is_owned()
+}
+
+pub(crate) fn run_fired_result(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = ActionsPanelCommands::from_ref(command) else { return PanelRun::NotHandled };
     // A command the app does not offer (Button Mode answers `SettingsChanged`) has nothing to run.
     if !offered(command) {
-        return true;
+        return PanelRun::Handled;
     }
     let facts = facts(app);
     if let Some(ActionsMenuAction::Event(event)) = command.run(&mut app.ui.actions.panel, &app.session.actions().list, facts) {
         super::apply_actions_events(app, vec![event]);
     }
-    true
+    PanelRun::Handled
 }

@@ -35,7 +35,7 @@ fn open_dialog(app: &mut PhotocraftApp) -> DialogId {
     });
     let command = command.expect("the Hyphenation... row");
     let ctx = app.ctx().clone();
-    assert!((entry.run)(app, &ctx, command));
+    assert_eq!((entry.run)(app, &ctx, command), crate::panels::registry::PanelRun::Handled);
     top(app)
 }
 

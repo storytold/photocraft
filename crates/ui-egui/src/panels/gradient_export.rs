@@ -33,12 +33,18 @@ pub(in crate::panels) fn source_states(app: &PhotocraftApp, name: &'static str) 
     crate::app::framework::derived_states(app, name, &enabled, || vec![(CommandRef::new(COMMAND), CommandState::new().enabled(enabled))])
 }
 
-pub(in crate::panels) fn run_fired(app: &mut PhotocraftApp, _: &egui::Context, command: &CommandRef) -> bool {
+#[cfg(test)]
+pub(in crate::panels) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    run_fired_result(app, ctx, command).is_owned()
+}
+
+pub(in crate::panels) fn run_fired_result(app: &mut PhotocraftApp, _: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
     if command.id != COMMAND {
-        return false;
+        return PanelRun::NotHandled;
     }
     run(app, None);
-    true
+    PanelRun::Handled
 }
 
 pub(super) fn run_context(app: &mut PhotocraftApp, target: &PresetKey) {

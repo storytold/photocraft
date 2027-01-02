@@ -443,15 +443,21 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 
 /// Runs a fired settings command of the panel menu. `false` for every other command: PhotoCraft's `layer.arrange.*`
 /// bindings stay the one path of the stacking keys, and the catalogue commands run through the menus.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
+#[cfg(test)]
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    run_fired_result(app, ctx, command).is_owned()
+}
+
+pub(crate) fn run_fired_result(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
     if LayersMenuCommand::from_ref(command).is_some() {
         open_lock_layers(app);
-        return true;
+        return PanelRun::Handled;
     }
-    let Some(which) = LayersPanelCommands::from_ref(command) else { return false };
+    let Some(which) = LayersPanelCommands::from_ref(command) else { return PanelRun::NotHandled };
     // The field is set only in a panel pass, so it is read from the preference before a toggle.
     app.ui.layers_settings.options.thumbnail_contents = thumbnail_contents(app);
-    let Some(action) = which.settings_action(&mut app.ui.layers_settings) else { return false };
+    let Some(action) = which.settings_action(&mut app.ui.layers_settings) else { return PanelRun::NotHandled };
     match action {
         LayersMenuAction::SettingsChanged => {
             persist_options(app);
@@ -470,7 +476,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
         }
         _ => {}
     }
-    true
+    PanelRun::Handled
 }
 
 /// Opens the Panel Options dialog over the current options.

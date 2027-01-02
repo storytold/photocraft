@@ -22,16 +22,18 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     crate::app::framework::derived_states(app, name, &enabled, || vec![(CommandRef::new(COMMAND), CommandState::new().enabled(enabled))])
 }
 
-pub(crate) fn run_fired(app: &mut PhotocraftApp, _: &egui::Context, command: &CommandRef) -> bool {
+pub(crate) fn run_fired(app: &mut PhotocraftApp, _: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
     if command.id != COMMAND {
-        return false;
+        return PanelRun::NotHandled;
     }
     // Without a choice the command writes the current preset, which a name can't always tell from others.
     if let Err(error) = save(app, json!({})) {
-        app.ui.status = error;
+        app.ui.status = error.clone();
         app.ui.status_error = true;
+        return PanelRun::Refused(error);
     }
-    true
+    PanelRun::Handled
 }
 
 /// Automation uses the export command with its workspace decision, never the save dialog's writer.

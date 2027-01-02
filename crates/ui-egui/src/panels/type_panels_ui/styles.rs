@@ -91,17 +91,18 @@ pub(crate) fn paragraph_source_states(app: &PhotocraftApp, name: &'static str) -
 }
 
 /// Runs a [`paragraph_row`] as the Type menu's entry; the panel's other commands come back to it as [`run_fired`] says.
-pub(crate) fn paragraph_run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(id) = DEFAULT_TYPE_STYLES.into_iter().find(|id| *command == paragraph_row(id)) else { return false };
+pub(crate) fn paragraph_run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(id) = DEFAULT_TYPE_STYLES.into_iter().find(|id| *command == paragraph_row(id)) else { return PanelRun::NotHandled };
     crate::shortcut_dispatch::dispatch(app, ctx, id);
-    true
+    PanelRun::Handled
 }
 
 /// The panel's commands come back to it as actions, scoped to the focused panel.
 // PLAN: the lead's ruling maps `TextStyleCommand` here into the panel's action handling, but the command carries no
 // panel kind and the panel's `Facts` (picked row, selection) are private, so the panel's own scope delivers it.
-pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command: &CommandRef) -> bool {
-    false
+pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command: &CommandRef) -> crate::panels::registry::PanelRun {
+    crate::panels::registry::PanelRun::NotHandled
 }
 
 /// Whether the runs, each a length and a value, that reach into `start..end` all have the same value.

@@ -89,34 +89,43 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 /// Undo/Redo do (`vector_ui::pen_history_step`).
 // PLAN: the sheet's `run_fired(app, cmd)` has no context, but the registry's `PanelEntry::run` and
 // `CommandSource::run` (pn.PC1, cx.P1) take one, so this follows pn.PC12 and ignores it.
-pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
+#[cfg(test)]
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    run_fired_result(app, ctx, command).is_owned()
+}
+
+pub(crate) fn run_fired_result(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
     if !ITEMS.iter().flatten().any(|&id| id == command.id) {
-        return false;
+        return PanelRun::NotHandled;
     }
     // New Document is the footer button's action: both choose the state in the picker (outside a recording).
     if command.id == "history.newDocument" {
         crate::panels::history::apply(app, craft::ui::patterns::panels::HistoryEvent::NewDocument);
-        return true;
+        return PanelRun::Handled;
     }
     let snapshot = crate::panels::selected_snapshot(app);
     let (cmd, params) = resolve(app, &command.id, snapshot);
     // Waiting Remove strokes hold Delete of the selected snapshot, as its greyed item says (#30344); a crop frame holds it
     // in `app.run`.
     if crate::retouch_ui::wait::blocks(app, crate::panels::history::waits_as(app, cmd, &params)) {
-        return true;
+        return PanelRun::Handled;
     }
     let result = crate::history_options_ui::menu(app, cmd, &params)
         .or_else(|| crate::vector_ui::pen_history_step(app, cmd).map(|r| r.map(|_| Value::Null)))
         .unwrap_or_else(|| app.run(cmd, params));
     match result {
         Err(e) => {
-            app.ui.status = e;
+            app.ui.status = e.clone();
             app.ui.status_error = true;
+            PanelRun::Refused(e)
         }
-        Ok(out) if cmd == "history.deleteSnapshot" => crate::panels::history::after_delete_snapshot(app, &out),
-        Ok(_) => {}
+        Ok(out) if cmd == "history.deleteSnapshot" => {
+            crate::panels::history::after_delete_snapshot(app, &out);
+            PanelRun::Handled
+        }
+        Ok(_) => PanelRun::Handled,
     }
-    true
 }
 
 #[cfg(test)]

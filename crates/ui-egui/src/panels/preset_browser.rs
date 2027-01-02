@@ -1037,18 +1037,27 @@ pub(crate) fn styles_source_states(app: &PhotocraftApp, name: &'static str) -> s
 }
 
 /// Runs a Styles panel menu command; `false` when `cmd` is not one of its commands.
-pub(crate) fn styles_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> bool {
-    let Some(command) = PresetCommands::from_ref(cmd) else { return false };
+pub(crate) fn styles_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = PresetCommands::from_ref(cmd) else { return PanelRun::NotHandled };
     let (any, selected, view) = styles_menu_facts(app);
     let files = style_files(any, None);
     let menu = PresetPanelMenu::new(view).new_group(true).files(&files).selected(selected.as_ref());
     let action = match command {
-        PresetCommands::Save => export_styles(app, selected.as_ref()).and_then(|(export, count)| {
+        PresetCommands::Save => {
+            let (export, count) = match export_styles(app, selected.as_ref()) {
+                Ok(exported) => exported,
+                Err(error) => {
+                    app.ui.status = error.clone();
+                    app.ui.status_error = true;
+                    return PanelRun::Refused(error);
+                }
+            };
             style_files(any, Some(export)).request(PresetCommands::Save, selected.as_ref()).map(|request| (PresetMenuAction::File(request), count))
-        }),
+        }
         command => menu.run_command(command).map(|action| (action, 0)),
     };
-    let Some((action, count)) = action else { return true };
+    let Some((action, count)) = action else { return PanelRun::Handled };
     let result = match action {
         PresetMenuAction::View(view) => {
             app.ui.presets_ui.browsers.entry(STYLES.id.to_string()).or_default().view = view;
@@ -1065,24 +1074,25 @@ pub(crate) fn styles_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &Com
     if let Err(error) = result
         && error != "cancelled"
     {
-        app.ui.status = error;
+        app.ui.status = error.clone();
         app.ui.status_error = true;
+        return PanelRun::Refused(error);
     }
-    true
+    PanelRun::Handled
 }
 
 /// The `.asl` of the `selected` style, else of every style, through `style.presets.exportAsl`, suggested as the
 /// style's name (or "Styles") without path-illegal characters; with the number of styles it holds.
-fn export_styles(app: &mut PhotocraftApp, selected: Option<&PresetKey>) -> Option<(PresetExport, u64)> {
+fn export_styles(app: &mut PhotocraftApp, selected: Option<&PresetKey>) -> Result<(PresetExport, u64), String> {
     let name = match selected {
         Some(PresetKey::Item(name)) => Some(name.as_str()),
         _ => None,
     };
-    let reply = run(app, "style.presets.exportAsl", name.map_or_else(|| json!({}), |name| json!({"styles": [name]})))?;
-    let bytes = reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode)?;
+    let reply = app.run("style.presets.exportAsl", name.map_or_else(|| json!({}), |name| json!({"styles": [name]})))?;
+    let bytes = reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or_else(|| "invalid style library export data".to_owned())?;
     let stem: String = name.unwrap_or("Styles").chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
     let stem = if stem.trim().is_empty() { "Styles" } else { stem.trim() };
-    Some((PresetExport::new(format!("{stem}.asl"), bytes), reply["count"].as_u64().unwrap_or(0)))
+    Ok((PresetExport::new(format!("{stem}.asl"), bytes), reply["count"].as_u64().unwrap_or(0)))
 }
 
 /// Runs a Styles file request: Load… imports the picked style library, Save… writes the export (`count` styles) where
@@ -1746,7 +1756,7 @@ pub(crate) fn tool_preset_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, 
     }
     let is = |known: ToolPresetsCommand| CommandRef::from(known).id == command;
     if is(ToolPresetsCommand::New) {
-        let _ = tool_presets_run(app, ctx, &CommandRef::from(ToolPresetsCommand::New));
+        let _ = tool_presets_run_result(app, ctx, &CommandRef::from(ToolPresetsCommand::New));
     } else if is(ToolPresetsCommand::Rename) {
         open_tool_preset_name(app, name);
     } else if is(ToolPresetsCommand::Delete) {
@@ -2227,7 +2237,12 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
 
 /// Runs a Tool Presets menu command; `false` when `cmd` is not one of its commands.
 pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> bool {
-    let Some(command) = ToolPresetsCommand::from_ref(cmd) else { return false };
+    tool_presets_run_result(app, ctx, cmd).is_owned()
+}
+
+pub(crate) fn tool_presets_run_result(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> crate::panels::registry::PanelRun {
+    use crate::panels::registry::PanelRun;
+    let Some(command) = ToolPresetsCommand::from_ref(cmd) else { return PanelRun::NotHandled };
     let menu_command = |app: &mut PhotocraftApp, id: &str| {
         if let Err(error) = crate::menus::invoke(app, ctx, id, json!({})) {
             crate::dialogs::alerts::report_error(app, error);
@@ -2244,8 +2259,10 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
             apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
         }
         ToolPresetsCommand::Delete => {
-            app.ui.status = tl!("Select a tool preset shown in the list first.").to_owned();
+            let reason = tl!("Select a tool preset shown in the list first.").to_owned();
+            app.ui.status = reason.clone();
             app.ui.status_error = true;
+            return PanelRun::Refused(reason);
         }
         ToolPresetsCommand::SortByTool => {
             // Turning it on sorts the list and clears the selection (#17819); turning it off keeps the order and the
@@ -2266,10 +2283,20 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
             Ok(_) => crate::prefs_ui::presets::show_tools(app, ctx),
             Err(error) => crate::dialogs::alerts::report_error(app, error),
         },
-        ToolPresetsCommand::ResetPresets => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Defaults),
+        ToolPresetsCommand::ResetPresets => {
+            if let Err(reason) = tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Defaults) {
+                ctx.request_repaint();
+                return PanelRun::Refused(reason);
+            }
+        }
         ToolPresetsCommand::LoadPresets => tool_preset_sets::load(app, "append"),
         ToolPresetsCommand::SavePresets => tool_preset_sets::save(app, None),
-        ToolPresetsCommand::ReplacePresets => tool_preset_sets::ask_save(app, tool_preset_sets::Then::LoadInstead),
+        ToolPresetsCommand::ReplacePresets => {
+            if let Err(reason) = tool_preset_sets::ask_save(app, tool_preset_sets::Then::LoadInstead) {
+                ctx.request_repaint();
+                return PanelRun::Refused(reason);
+            }
+        }
         ToolPresetsCommand::ConvertOne => {
             // The picker stays as it is; the panel menu reveals the new brush preset, as its row menu does.
             if let Some(name) = visible_tool_preset(app)
@@ -2283,16 +2310,34 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
             crate::dialogs::convert_tool_presets_dialog::open(app);
         }
         ToolPresetsCommand::PrintSizeSet => {
-            tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::PRINT_SIZE_SET));
+            if let Err(reason) = tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::PRINT_SIZE_SET)) {
+                ctx.request_repaint();
+                return PanelRun::Refused(reason);
+            }
         }
-        ToolPresetsCommand::TypeSet => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::TYPE_SET)),
+        ToolPresetsCommand::TypeSet => {
+            if let Err(reason) = tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::TYPE_SET)) {
+                ctx.request_repaint();
+                return PanelRun::Refused(reason);
+            }
+        }
         ToolPresetsCommand::SavedSet => match cmd.params.get("path").and_then(Value::as_str) {
-            Some(path) => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Saved(path.to_owned())),
-            None => crate::dialogs::alerts::report_error(app, tl!("Choose a saved tool preset set from the Tool Presets panel menu.")),
+            Some(path) => {
+                if let Err(reason) = tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Saved(path.to_owned())) {
+                    ctx.request_repaint();
+                    return PanelRun::Refused(reason);
+                }
+            }
+            None => {
+                let reason = tl!("Choose a saved tool preset set from the Tool Presets panel menu.").to_string();
+                crate::dialogs::alerts::report_error(app, &reason);
+                ctx.request_repaint();
+                return PanelRun::Refused(reason);
+            }
         },
     }
     ctx.request_repaint();
-    true
+    PanelRun::Handled
 }
 
 /// The key of the Tool Preset Name dialog.

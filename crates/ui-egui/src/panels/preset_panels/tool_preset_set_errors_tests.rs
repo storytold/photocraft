@@ -43,7 +43,7 @@ fn message(app: &PhotocraftApp) -> String {
 fn refused(path: &std::path::Path, append: bool) -> String {
     let mut app = app(&Arc::new(ScriptedFiles::held()));
     let before = app.session.presets().tool_presets.clone();
-    ask_replace(&mut app, Source::Saved(path.to_string_lossy().into_owned()));
+    ask_replace(&mut app, Source::Saved(path.to_string_lossy().into_owned())).unwrap();
     if append {
         answer::<ReplaceQuestion>(&mut app, "alternate");
     } else {
@@ -121,7 +121,7 @@ fn a_running_job_refuses_a_set_without_the_command() {
         };
         let started = app.session.start_job("test.hold", json!({}), "Radial Blur", true, work, |_, ()| Ok(json!({}))).unwrap();
         let photocraft_engine::jobs::Started::Job(job) = started else { panic!("the job ran inline") };
-        ask_replace(&mut app, source);
+        ask_replace(&mut app, source).unwrap();
         answer::<ReplaceQuestion>(&mut app, "alternate");
         let message = message(&app);
         assert!(message.contains("Radial Blur") && message.contains("still running"), "{message}");
