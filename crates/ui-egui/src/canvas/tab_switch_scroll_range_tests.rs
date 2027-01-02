@@ -5,6 +5,7 @@
 use craft::automation::actions::ActionStep;
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
+use craft::ui::shell::ScreenMode;
 use egui::accesskit::Role;
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
@@ -30,10 +31,7 @@ fn harness() -> H {
     });
     app.session.set_active(0);
     app.sync_views();
-    let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_size(vec2(1920.0, 1080.0)).with_context(ctx).with_pixels_per_point(1.0).build_eframe(move |_| app);
-    h.run_steps(8);
-    h
+    crate::canvas::testing::documents_window(app, vec2(1500.0, 850.0))
 }
 
 fn set_view(h: &mut H, tab: usize, center: [f32; 2], zoom: f32, rotation: f32) -> View {
@@ -89,48 +87,46 @@ fn a_click_on_a_tab_brings_a_rotated_view_back_to_the_nearest_edges() {
     }
 }
 
-#[test]
-fn every_command_that_activates_a_tab_limits_its_view() {
-    for (id, params) in [("document.activate", json!({"document": 1})), ("window.nextDocument", json!({})), ("window.document.1", json!({}))] {
-        let mut h = harness();
-        // The picture's top-left corner in the middle of the canvas.
-        set_view(&mut h, 1, [0.0, 0.0], 2.0, 0.0);
-        invoke(&mut h, id, params);
-        h.run_steps(4);
-        let shown = active_view(h.state()).unwrap();
-        near(picture(shown).left(), shown.rect.left());
-        near(picture(shown).top(), shown.rect.top());
-    }
+/// The left and top edges of the shown picture lie on those of the canvas, as the view of [`PAST_THE_TOP_LEFT`] is limited.
+fn is_limited(h: &mut H, way: &str) {
+    h.run_steps(2);
+    let shown = active_view(h.state()).unwrap();
+    let corner = (picture(shown).min - shown.rect.min).abs();
+    assert!(corner.x <= 1.0 && corner.y <= 1.0, "{way}: the picture starts {corner:?} away from the canvas's corner");
 }
 
+/// A centre that puts the picture's top-left corner in the middle of the canvas.
+const PAST_THE_TOP_LEFT: [f32; 2] = [0.0, 0.0];
+
 #[test]
-fn an_action_step_that_activates_a_tab_limits_its_view() {
+fn every_command_and_action_step_that_activates_a_tab_limits_its_view() {
     let mut h = harness();
-    set_view(&mut h, 1, [0.0, 0.0], 2.0, 0.0);
-    let app = h.state_mut();
     let step = ActionStep::new("document.activate", json!({"document": 1}));
-    app.session.actions_mut().list.push(RecordedAction::new("Switch", vec![step])).unwrap();
-    let played = app.run("actions.play", json!({"action": "Switch"})).unwrap();
-    assert_eq!(played["ran"], 1, "{played}");
-    h.run_steps(4);
-    assert_eq!(h.state().session.active_index(), Some(1));
-    let shown = active_view(h.state()).unwrap();
-    near(picture(shown).left(), shown.rect.left());
-    near(picture(shown).top(), shown.rect.top());
-}
+    h.state_mut().session.actions_mut().list.push(RecordedAction::new("Switch", vec![step])).unwrap();
+    for (id, params) in [
+        ("document.activate", json!({"document": 1})),
+        ("window.nextDocument", json!({})),
+        ("window.document.1", json!({})),
+        ("actions.play", json!({"action": "Switch"})),
+    ] {
+        h.state_mut().session.set_active(0);
+        h.run_steps(2);
+        set_view(&mut h, 1, PAST_THE_TOP_LEFT, 2.0, 0.0);
+        if id == "actions.play" {
+            let played = h.state_mut().run(id, params).unwrap();
+            assert_eq!(played["ran"], 1, "{played}");
+        } else {
+            invoke(&mut h, id, params);
+        }
+        assert_eq!(h.state().session.active_index(), Some(1), "{id}");
+        is_limited(&mut h, id);
+    }
 
-/// An action can open a document and go back to a tab before the new one is drawn.
-#[test]
-fn a_tab_activated_from_one_not_drawn_yet_is_limited() {
-    let mut h = harness();
-    set_view(&mut h, 0, [0.0, 0.0], 2.0, 0.0);
+    // An action can open a document and go back to a tab before the new one is drawn.
+    set_view(&mut h, 1, PAST_THE_TOP_LEFT, 2.0, 0.0);
     invoke(&mut h, "file.new", json!({"width": 100, "height": 100}));
-    let app = h.state_mut();
-    app.run("document.activate", json!({"document": 0})).unwrap();
-    h.run_steps(4);
-    let shown = active_view(h.state()).unwrap();
-    near(picture(shown).left(), shown.rect.left());
-    near(picture(shown).top(), shown.rect.top());
+    h.state_mut().run("document.activate", json!({"document": 1})).unwrap();
+    is_limited(&mut h, "from a tab not drawn yet");
 }
 
 #[test]
@@ -142,37 +138,45 @@ fn a_view_inside_the_range_and_the_active_tab_are_not_moved() {
     assert_eq!(h.state().ui.views[1].center, inside.center);
 
     // Panned past the range while active, as Overscroll allows: picking its own tab again is no activation.
-    let past = set_view(&mut h, 1, [0.0, 0.0], 2.0, 0.0);
+    let past = set_view(&mut h, 1, PAST_THE_TOP_LEFT, 2.0, 0.0);
     click_tab(&mut h, "W1");
     invoke(&mut h, "document.activate", json!({"document": 1}));
-    h.run_steps(4);
+    h.run_steps(2);
     assert_eq!(h.state().ui.views[1].center, past.center);
 }
 
 /// Each arrangement's view is compared right after the activation, before the canvas applies its own limits.
 #[test]
 fn floating_windows_panes_full_screen_and_overscroll_off_keep_the_view() {
-    type Setup = fn(&mut H);
-    let setups: [(&str, Setup); 4] = [
-        ("floating", |h| {
-            let id = h.state().session.documents()[1].doc.id.0;
-            invoke(h, "window.arrange.floatInWindow", json!({"document": id}));
-            invoke(h, "document.activate", json!({"document": 0}));
-        }),
-        ("panes", |h| invoke(h, "window.arrange.tile", json!({}))),
-        ("full screen", |h| invoke(h, "view.screenMode.fullScreenWithMenuBar", json!({}))),
-        ("overscroll off", |h| {
-            h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = false);
-        }),
-    ];
-    for (name, setup) in setups {
-        let mut h = harness();
-        setup(&mut h);
-        h.run_steps(6);
-        assert_eq!(h.state().session.active_index(), Some(0), "{name}");
-        let asked = set_view(&mut h, 1, [0.0, 0.0], 2.0, 0.0);
-        invoke(&mut h, "document.activate", json!({"document": 1}));
-        assert_eq!(h.state().session.active_index(), Some(1), "{name}");
-        assert_eq!(h.state().ui.views[1].center, asked.center, "{name}");
-    }
+    let mut h = harness();
+    // Activates W1 from W0 with its view past the range; returns whether the view stayed.
+    let keeps = |h: &mut H| {
+        h.state_mut().session.set_active(0);
+        h.run_steps(2);
+        assert_eq!(h.state().session.active_index(), Some(0));
+        let asked = set_view(h, 1, PAST_THE_TOP_LEFT, 2.0, 0.0);
+        invoke(h, "document.activate", json!({"document": 1}));
+        assert_eq!(h.state().session.active_index(), Some(1));
+        h.state().ui.views[1].center == asked.center
+    };
+    let overscroll = |h: &mut H, on: bool| h.state_mut().session.prefs.edit(|prefs| prefs.tools.overscroll = on);
+    assert!(!keeps(&mut h), "an ordinary tab is limited");
+
+    overscroll(&mut h, false);
+    assert!(keeps(&mut h), "overscroll off");
+    overscroll(&mut h, true);
+
+    h.state_mut().ui.view.screen_mode = ScreenMode::FullScreenWithMenuBar;
+    assert!(keeps(&mut h), "full screen");
+    h.state_mut().ui.view.screen_mode = ScreenMode::Standard;
+    assert!(!keeps(&mut h), "back in the standard screen mode");
+
+    invoke(&mut h, "window.arrange.tile", json!({}));
+    assert!(keeps(&mut h), "panes");
+    invoke(&mut h, "window.arrange.consolidateAllToTabs", json!({}));
+    assert!(!keeps(&mut h), "back in one tab bar");
+
+    let id = h.state().session.documents()[1].doc.id.0;
+    invoke(&mut h, "window.arrange.floatInWindow", json!({"document": id}));
+    assert!(keeps(&mut h), "floating");
 }

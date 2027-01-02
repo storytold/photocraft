@@ -344,6 +344,24 @@ pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
 }
 
+/// A harness over the app in a window of `size` points that shows the documents alone, without the panels and bars around
+/// them: their tab bars, panes and floating windows, and the dialogs over them, with the app's own hooks around each
+/// pass. Real pointer events and accessibility queries work in it as they do on the whole window.
+pub(crate) fn documents_window(app: Box<PhotocraftApp>, size: egui::Vec2) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    use crate::app::framework::BuildApp as _;
+    let mut h = egui_kittest::Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).with_max_steps(4).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            app.sync_views();
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| document_area(app, ui));
+            crate::dialogs::run(app, ui);
+            super::extra_windows(app, ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h
+}
+
 /// Gives every open document a view that opens exactly fitted, as a document opened before #17927 did (it now opens on
 /// the zoom stop below its fit): for a test whose geometry was measured on a fitted view.
 pub(crate) fn open_fitted(app: &mut PhotocraftApp) {

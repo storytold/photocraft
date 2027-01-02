@@ -1,6 +1,6 @@
 //! #27806: short of room, inactive document tabs shorten their titles and keep their close button, the active tab keeps
 //! its whole title, and the overflow button shows only once the shortened tabs do not fit; the same in the window's
-//! tab bar and in the bar of an arranged pane, while a floating window's tab row keeps whole titles (real app).
+//! tab bar and in the bar of an arranged pane, while a floating window's tab row keeps whole titles.
 
 use egui::accesskit::Role;
 use egui::epaint::Shape;
@@ -10,24 +10,22 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::theme::AppTheme;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The app at `width` points with `docs` documents named Doc01, Doc02, ..., the one at `active` active.
-fn harness(width: f32, docs: usize, active: usize) -> H {
-    let mut h = Harness::builder().with_size(vec2(width, 800.0)).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        for n in 1..=docs {
-            app.run("file.new", json!({"width": 64, "height": 48, "name": format!("Doc{n:02}")})).unwrap();
-        }
-        app
-    });
-    h.run_steps(4);
-    h.state_mut().session.set_active(active);
-    h.run_steps(4);
-    h
+/// The documents alone: `docs` of them named Doc01, Doc02, ..., the first one active.
+fn harness(docs: usize) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for n in 1..=docs {
+        new_document(&mut app, n);
+    }
+    app.session.set_active(0);
+    crate::canvas::testing::documents_window(app, vec2(1030.0, 700.0))
+}
+
+/// Opens the document Doc`n`, which becomes the active one.
+fn new_document(app: &mut PhotocraftApp, n: usize) {
+    app.run("file.new", json!({"width": 64, "height": 48, "name": format!("Doc{n:02}")})).unwrap();
 }
 
 /// The document tabs on screen: each one's document name and rect, from left to right.
@@ -80,25 +78,22 @@ fn assert_only_the_active_is_whole(h: &H, docs: usize, active: usize) {
 }
 
 #[test]
-fn inactive_tabs_shorten_and_the_active_one_keeps_its_title() {
-    let mut h = harness(1400.0, 9, 2);
-    assert_only_the_active_is_whole(&h, 9, 2);
-    h.state_mut().session.set_active(7);
-    h.run_steps(4);
-    assert_only_the_active_is_whole(&h, 9, 7);
-}
-
-#[test]
-fn tabs_that_fit_keep_whole_titles() {
-    let h = harness(1400.0, 3, 0);
+fn inactive_tabs_shorten_once_their_titles_do_not_fit_and_go_to_the_overflow_list_last() {
+    let mut h = harness(3);
     assert_eq!(doc_tabs(&h).len(), 3);
     assert!(cut_tabs(&h).is_empty(), "with room for every title none is cut");
     assert_eq!(overflow_buttons(&h), 0);
-}
 
-#[test]
-fn the_overflow_button_shows_once_the_shortened_tabs_do_not_fit() {
-    let h = harness(1400.0, 40, 0);
+    (4..=9).for_each(|n| new_document(h.state_mut(), n));
+    for active in [2, 7] {
+        h.state_mut().session.set_active(active);
+        h.run_steps(4);
+        assert_only_the_active_is_whole(&h, 9, active);
+    }
+
+    (10..=40).for_each(|n| new_document(h.state_mut(), n));
+    h.state_mut().session.set_active(0);
+    h.run_steps(4);
     let tabs = doc_tabs(&h);
     assert!(tabs.len() < 40, "some tabs are hidden: {}", tabs.len());
     assert_eq!(overflow_buttons(&h), 1);
@@ -108,7 +103,7 @@ fn the_overflow_button_shows_once_the_shortened_tabs_do_not_fit() {
 
 #[test]
 fn a_shortened_tab_keeps_its_close_button() {
-    let mut h = harness(1400.0, 9, 2);
+    let mut h = harness(9);
     let (name, tab) = doc_tabs(&h).remove(6);
     assert!(is_cut(&h, tab), "{name} is shortened");
     // The close button sits at the tab's end: the right one on Windows and Linux, the left one on macOS.
@@ -127,29 +122,9 @@ fn a_shortened_tab_keeps_its_close_button() {
     assert!(!open.contains(&name.as_str()), "the one of the shortened tab: {open:?}");
 }
 
-/// The shortening is for the window's tab bar and the panes' bars: a floating window's tab row keeps whole titles.
-#[test]
-fn a_floating_windows_tabs_keep_whole_titles() {
-    let mut h = harness(1400.0, 1, 0);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
-    // New documents join the floating window the active one is in.
-    for n in 2..=10 {
-        h.state_mut().run("file.new", json!({"width": 64, "height": 48, "name": format!("Doc{n:02}")})).unwrap();
-    }
-    h.run_steps(2);
-    assert_eq!(h.state().ui.document_windows.floating.len(), 1, "one window holds every document");
-    // Wide enough for several whole titles, so shortened ones would let more tabs into the row.
-    h.state_mut().ui.document_windows.floating[0].1 = Rect::from_min_size(egui::pos2(100.0, 100.0), vec2(700.0, 400.0));
-    h.run_steps(6);
-    let tabs = doc_tabs(&h);
-    assert!(tabs.len() > 1 && tabs.len() < 10, "the window's row shows several tabs, not all: {tabs:?}");
-    assert!(cut_tabs(&h).is_empty(), "none is shortened");
-}
-
 #[test]
 fn a_pane_of_an_arranged_layout_shortens_its_tabs_the_same_way() {
-    let mut h = harness(1400.0, 5, 0);
+    let mut h = harness(5);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.twoUpVertical", json!({})).unwrap();
     h.run_steps(4);
@@ -170,4 +145,24 @@ fn a_pane_of_an_arranged_layout_shortens_its_tabs_the_same_way() {
     for (name, tab) in &tabs {
         assert_eq!(is_cut(&h, *tab), *name != front, "only {front}, which the pane shows, keeps its whole title: {name}");
     }
+}
+
+/// The shortening is for the window's tab bar and the panes' bars: a floating window's tab row keeps whole titles.
+#[test]
+fn a_floating_windows_tabs_keep_whole_titles() {
+    let mut h = harness(1);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    // New documents join the floating window the active one is in.
+    for n in 2..=10 {
+        new_document(h.state_mut(), n);
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().ui.document_windows.floating.len(), 1, "one window holds every document");
+    // Wide enough for several whole titles, so shortened ones would let more tabs into the row.
+    h.state_mut().ui.document_windows.floating[0].1 = Rect::from_min_size(egui::pos2(100.0, 100.0), vec2(700.0, 400.0));
+    h.run_steps(6);
+    let tabs = doc_tabs(&h);
+    assert!(tabs.len() > 1 && tabs.len() < 10, "the window's row shows several tabs, not all: {tabs:?}");
+    assert!(cut_tabs(&h).is_empty(), "none is shortened");
 }
