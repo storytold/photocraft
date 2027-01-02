@@ -462,7 +462,7 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
         }
         grow_duration(t, n);
         let frames: Vec<Surface> = (0..n).map(|_| Surface::new(fmt)).collect();
-        let name = doc.next_layer_name("Video Layer");
+        let name = doc.next_layer_suggestion();
         let mut l = Layer::raster(name, fmt);
         l.video = Some(VideoData::new(frames, fps));
         let place = place_beside_group(doc, *active);
@@ -1433,6 +1433,8 @@ mod blank_group_tests;
 mod blank_length_tests;
 #[cfg(test)]
 mod blank_modes_tests;
+#[cfg(test)]
+mod blank_name_tests;
 #[cfg(test)]
 mod blank_rate_tests;
 #[cfg(test)]
