@@ -1,12 +1,13 @@
 //! ⇧⌘B/I/U/K// at a bare caret style only the characters typed next, as measured in the reference application (#28585).
 
-use egui::{Key, Modifiers, vec2};
-use egui_kittest::Harness;
+use egui::{Key, Modifiers};
 use photocraft_doc::text::{Caps, CharStyle};
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::testing;
+use crate::tools::type_tool::commit_tests::edit_active;
 
 type Styled = fn(&CharStyle) -> bool;
 /// Keys to press, and the style the characters typed after them have.
@@ -30,10 +31,7 @@ fn format_keys_at_a_bare_caret_style_only_the_characters_typed_next() {
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     let id = app.run("type.create", json!({"text": "AB", "size": 24, "x": 20, "y": 60})).unwrap()["layer"].as_u64().unwrap();
     app.sync_views();
-    let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_context(ctx.clone()).with_size(vec2(1000.0, 700.0)).with_max_steps(64).build_eframe(move |_cc| app);
-    h.run_steps(4);
-    crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
+    edit_active(&mut app);
     let toggle = Modifiers::COMMAND | Modifiers::SHIFT;
     // The keys before typing "xy", and the style only "xy" then has; `None`: "xy" is as plain as its neighbours.
     let cases: [Case<'_>; 8] = [
@@ -47,21 +45,20 @@ fn format_keys_at_a_bare_caret_style_only_the_characters_typed_next() {
         (&[(toggle, Key::B), (Modifiers::NONE, Key::ArrowRight), (Modifiers::NONE, Key::ArrowLeft)], None),
     ];
     for (keys, styled) in cases {
-        h.state_mut().run("type.edit", json!({"layer": id, "text": "AB"})).unwrap();
-        if let Some(ed) = h.state_mut().ui.text_edit.as_mut() {
+        app.run("type.edit", json!({"layer": id, "text": "AB"})).unwrap();
+        if let Some(ed) = app.ui.text_edit.as_mut() {
             (ed.anchor, ed.caret) = (1, 1);
         }
-        h.run_steps(3);
-        let plain = runs(h.state(), id);
+        testing::frame(&mut app);
+        let plain = runs(&app, id);
         for (modifiers, key) in keys {
-            h.key_press_modifiers(*modifiers, *key);
-            h.run_steps(2);
+            testing::key(&mut app, *key, *modifiers);
         }
-        assert_eq!(runs(h.state(), id), plain, "{keys:?}: the text that is there stays as it was");
+        assert_eq!(runs(&app, id), plain, "{keys:?}: the text that is there stays as it was");
         for typed in ["x", "y"] {
-            crate::type_tool::host::type_text(h.state_mut(), typed);
+            crate::type_tool::host::type_text(&mut app, typed);
         }
-        let after = runs(h.state(), id);
+        let after = runs(&app, id);
         let Some(styled) = styled else {
             assert_eq!(after, [("AxyB".to_owned(), plain[0].1.clone())], "{keys:?}: nothing pending is left");
             continue;

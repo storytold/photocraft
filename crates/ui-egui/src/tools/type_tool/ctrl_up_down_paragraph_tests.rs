@@ -1,43 +1,39 @@
 //! Keyboard paragraph stops in the focused Type canvas editor (#17907).
 
-use egui::accesskit::Role;
 use egui::{Key, Modifiers};
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::shortcut_dispatch::tests::{app_harness, tap};
+use crate::canvas::testing;
+use crate::tools::type_tool::commit_tests::edit_active;
 
 const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
 
-fn editing(params: Value) -> Result<Harness<'static, Box<PhotocraftApp>>, String> {
+fn editing(params: Value) -> Result<Box<PhotocraftApp>, String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 640, "height": 360}))?;
     app.sync_views();
-    let ctx = app.ctx().clone();
-    let mut h = app_harness(app);
-    h.state_mut().run("type.create", params)?;
-    crate::type_tool::edit_active(h.state_mut(), &ctx)?;
-    h.run_steps(2);
-    Ok(h)
+    app.run("type.create", params)?;
+    edit_active(&mut app);
+    Ok(app)
 }
 
-fn navigate(h: &mut Harness<'_, Box<PhotocraftApp>>, start: usize, key: Key, mods: Modifiers) -> Result<(usize, usize), String> {
-    let edit = h.state_mut().ui.text_edit.as_mut().ok_or("the Type editor is active")?;
+fn navigate(app: &mut PhotocraftApp, start: usize, key: Key, mods: Modifiers) -> Result<(usize, usize), String> {
+    let edit = app.ui.text_edit.as_mut().ok_or("the Type editor is active")?;
     (edit.anchor, edit.caret) = (start, start);
-    tap(h, key, mods);
-    let edit = h.state().ui.text_edit.as_ref().ok_or("navigation keeps the Type editor active")?;
-    assert!(h.query_all_by_role(Role::MultilineTextInput).any(|node| node.is_focused()), "the editor keeps keyboard focus");
+    testing::key(app, key, mods);
+    let edit = app.ui.text_edit.as_ref().ok_or("navigation keeps the Type editor active")?;
+    let editor = app.canvas_tools.type_tool.editor.ok_or("the editor is shown")?;
+    assert!(craft::ui::runtime::focus::is_focused(app.ctx(), editor), "the editor keeps keyboard focus");
     Ok((edit.anchor, edit.caret))
 }
 
 #[test]
 fn ctrl_up_and_down_go_to_the_current_and_next_paragraph_start() -> Result<(), String> {
-    let mut h = editing(json!({"text": "ONE TWO THREE\nFOUR FIVE SIX", "x": 50, "y": 100, "size": 48}))?;
-    assert_eq!(navigate(&mut h, 5, Key::ArrowUp, CTRL)?, (0, 0));
-    assert_eq!(navigate(&mut h, 5, Key::ArrowDown, CTRL)?, (14, 14));
-    assert_eq!(navigate(&mut h, 22, Key::ArrowUp, CTRL)?, (14, 14));
+    let mut app = editing(json!({"text": "ONE TWO THREE\nFOUR FIVE SIX", "x": 50, "y": 100, "size": 48}))?;
+    assert_eq!(navigate(&mut app, 5, Key::ArrowUp, CTRL)?, (0, 0));
+    assert_eq!(navigate(&mut app, 5, Key::ArrowDown, CTRL)?, (14, 14));
+    assert_eq!(navigate(&mut app, 22, Key::ArrowUp, CTRL)?, (14, 14));
     Ok(())
 }
 
