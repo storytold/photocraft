@@ -38,7 +38,9 @@ fn row(h: &H, name: &str) -> Rect {
 /// right-click there opens the selected preset's menu, so the point is on the list).
 fn below_the_rows(h: &H) -> Pos2 {
     let (first, last) = (row(h, FIRST), row(h, LAST));
-    pos2(last.center().x, last.bottom() + 2.0 * (last.top() - first.top()).abs())
+    let at = pos2(last.center().x, last.bottom() + 2.0 * (last.top() - first.top()).abs());
+    assert!(at.y < h.get_by_role_and_label(Role::CheckBox, "Current Tool Only").rect().top(), "the point is above the footer");
+    at
 }
 
 fn click(h: &mut H, at: Pos2, button: PointerButton) {
@@ -51,7 +53,7 @@ fn click(h: &mut H, at: Pos2, button: PointerButton) {
     h.run_steps(3);
 }
 
-/// The labels of the rows of the open popup menus (the menu bar's titles are not in a popup).
+/// The labels of the rows of the open popup menus.
 fn menu_rows(h: &H) -> Vec<String> {
     let is_row = |role: Role| matches!(role, Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio);
     h.query_all_by_role(Role::Menu)

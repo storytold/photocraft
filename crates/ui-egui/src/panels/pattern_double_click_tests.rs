@@ -90,6 +90,26 @@ fn a_single_click_opens_no_rename_and_adds_no_layer() -> Result<(), String> {
     Ok(())
 }
 
+/// The Patterns and Gradients commands open their panels in the window, and a floating panel's rows take a double click.
+#[test]
+fn the_window_commands_open_the_patterns_and_gradients_panels() -> Result<(), String> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48}))?;
+    crate::panels::panel_docking::probe::only_documents(&mut app);
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    let ctx = h.ctx.clone();
+    for (panel, preset) in [("gradients", "Black, White"), ("patterns", PATTERN)] {
+        assert!(h.query_by_label(preset).is_none(), "{panel} is closed at first");
+        crate::menus::invoke(h.state_mut(), &ctx, &format!("window.panel.{panel}"), json!({"show": true}))?;
+        crate::menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": panel}))?;
+        h.run_steps(6);
+        assert!(h.query_by_label(preset).is_some(), "{panel} shows its presets");
+    }
+    click(&mut h, PATTERN, 2);
+    assert_eq!(rename_field(&h).as_deref(), Some(PATTERN));
+    Ok(())
+}
+
 /// Not measured in the reference: a double click on a group row keeps what it did before.
 #[test]
 fn a_double_click_on_a_group_row_opens_no_rename_and_changes_no_document() -> Result<(), String> {

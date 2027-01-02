@@ -95,6 +95,12 @@ fn history(h: &H) -> usize {
     h.state().session.active().unwrap().history.past_len()
 }
 
+/// No preset is selected, so the next click on a row selects one, as in a new window.
+fn forget_preset(h: &mut H) {
+    h.state_mut().ui.presets_ui.selected.remove(TOOL_PRESETS.id);
+    h.run_steps(2);
+}
+
 fn list_focused(h: &H) -> bool {
     focus::is_focused(&h.ctx, PresetBrowser::<PresetKey>::list_id(browser_id(TOOL_PRESETS)))
 }
@@ -142,6 +148,8 @@ fn space_after_a_row_click_is_the_temporary_hand_and_changes_no_option() {
 fn delete_and_backspace_after_a_row_click_clear_the_selected_pixels() {
     let mut h = window();
     for k in [Key::Delete, Key::Backspace] {
+        forget_preset(&mut h);
+        assert_eq!(alpha(&h, 150, 140), 1.0, "the layer is whole before {k:?}");
         click_row(&mut h, BRUSH_ROW);
         let steps = history(&h);
         press(&mut h, k);
@@ -158,6 +166,7 @@ fn delete_and_backspace_after_a_row_click_clear_the_selected_pixels() {
 fn enter_commits_and_escape_cancels_a_live_crop_after_a_row_click() {
     let mut h = window();
     for (k, crops) in [(Key::Escape, false), (Key::Enter, true)] {
+        forget_preset(&mut h);
         draw_crop(&mut h);
         click_row(&mut h, CROP_ROW);
         assert!(crate::crop_ui::pending(h.state()), "the crop is still live after the click");
@@ -206,4 +215,27 @@ fn a_list_reached_with_tab_still_works_by_keyboard() {
     assert!(list_focused(&h), "and the list keeps the focus");
     press(&mut h, Key::Space);
     assert!((opacity(&h) - 0.5).abs() < 1e-3, "Space applies the focused preset: {}", opacity(&h));
+}
+
+/// The keys of the row's rename stay in its field and reach neither the document nor the tools.
+#[test]
+fn the_keys_of_a_rename_do_not_reach_the_canvas() {
+    let mut h = window();
+    let steps = history(&h);
+    for (k, renamed) in [(Key::Escape, false), (Key::Enter, true)] {
+        let at = row(&h, BRUSH_ROW).center();
+        h.event(Event::PointerMoved(at));
+        h.step();
+        for pressed in [true, false, true, false] {
+            button(&mut h, at, PointerButton::Primary, pressed);
+        }
+        h.run_steps(6);
+        h.event(Event::Text("Night".into()));
+        h.run_steps(2);
+        press(&mut h, k);
+        let names = &h.state().session.presets().tool_presets;
+        assert_eq!(names.iter().any(|preset| preset.name == "Night"), renamed, "{k:?}");
+        assert_eq!((h.state().ui.tool, history(&h)), (Tool::Brush, steps), "{k:?} changes no tool and no document");
+        h.run_steps(PAST_DOUBLE_CLICK);
+    }
 }
