@@ -117,6 +117,12 @@ pub struct DocM {
     /// Top-level layers taken out of artboards, whose effects keep their artboard frame.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from_artboard: Vec<u64>,
+    /// Artboard Auto-size Canvas option (#30865); on in older files.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub artboard_auto_size_canvas: bool,
+    /// Artboard Shrinkwrap Canvas on Save option (#30865); on in older files.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub artboard_shrinkwrap_on_save: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,6 +219,9 @@ pub struct VideoDataM {
     /// Timeline frame the clip starts at (missing in older files = 0).
     #[serde(default)]
     pub start: usize,
+    /// How far the layer was moved since the footage came in (missing in older files = not moved).
+    #[serde(default)]
+    pub moved: (i32, i32),
 }
 
 /// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.
@@ -405,6 +414,8 @@ pub enum ContentM {
         vector_preview: Option<VectorPreviewM>,
         #[serde(default, skip_serializing_if = "is_false")]
         svgz_as_vector: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_layers: bool,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,
         cache: Option<SurfaceM>,
@@ -452,6 +463,10 @@ fn full_density() -> f32 {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn yes() -> bool {
