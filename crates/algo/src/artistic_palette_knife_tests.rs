@@ -167,4 +167,26 @@ fn palette_knife_checker_softness_detail_tiling_and_grayscale() {
     }
     let gout = render_with(&gray, Rect::new(0, 0, 64, 64), 25.0, 3.0, 0.0, 256);
     assert!((gout[(32 * 64 + 32) * 2] - 32.0 / 63.0).abs() < 0.03);
+
+    // Near-white gradient adjacent to a saturated patch must not show a hard seam.
+    let seam = rgb_surface(128, 128, |x, y| if x < 64 { [0.97 + 0.03 * y as f32 / 127.0, 1.0, 1.0, 1.0] } else { [0.8, 0.1, 0.1, 1.0] });
+    let seam_out = render_with(&seam, Rect::new(0, 0, 128, 128), 25.0, 3.0, 0.0, 128);
+    let max_g_jump = (40..80usize).map(|y| (seam_out[((y + 1) * 128 + 58) * 4 + 1] - seam_out[(y * 128 + 58) * 4 + 1]).abs()).fold(0.0, f32::max);
+    assert!(max_g_jump < 0.04, "unexpected hard seam in green channel near (58,y): {max_g_jump}");
+
+    // Colored 8px checker keeps texture instead of flattening into a uniform average.
+    let color_chk = rgb_surface(128, 128, |x, y| if ((x / 8) + (y / 8)) % 2 == 0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 1.0] });
+    let color_out = render_with(&color_chk, Rect::new(0, 0, 128, 128), 25.0, 3.0, 0.0, 128);
+    let r_vals: Vec<f32> = (32..96usize).flat_map(|y| (32..96usize).map(|x| color_out[(y * 128 + x) * 4]).collect::<Vec<_>>()).collect();
+    let r_mean = r_vals.iter().sum::<f32>() / r_vals.len() as f32;
+    let r_sd = (r_vals.iter().map(|v| (v - r_mean).powi(2)).sum::<f32>() / r_vals.len() as f32).sqrt();
+    assert!(r_sd > 0.10, "colored checker lost texture (red sd={r_sd})");
+
+    // Softness scales continuously across intermediate settings (no dead 1..=3 range or plateau on 4..=10).
+    let soft1 = render_with(&bw_scene, BOUNDS, 25.0, 3.0, 1.0, 256);
+    let soft5 = render_with(&bw_scene, BOUNDS, 25.0, 3.0, 5.0, 256);
+    let sd_1 = chk_sd(&soft1);
+    let sd_5 = chk_sd(&soft5);
+    assert!(sd_1 < sd_0 - 0.005, "Softness 1 must soften beyond Softness 0 (sd0={sd_0}, sd1={sd_1})");
+    assert!(sd_5 < sd_1 - 0.02 && sd_5 > sd_10 + 0.02, "Softness 5 must lie between 1 and 10 (sd1={sd_1}, sd5={sd_5}, sd10={sd_10})");
 }

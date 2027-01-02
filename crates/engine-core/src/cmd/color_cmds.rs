@@ -2604,7 +2604,19 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
-    let profile = proof_profile(s, &name, &doc)?;
+    // The setup's own profile stays when it names a file that is gone, so OK in the dialog keeps
+    // it as it is (#27936); another profile that cannot be read is refused.
+    let profile = match proof_profile(s, &name, &doc) {
+        Ok(profile) => profile,
+        // A Color Blindness or Legacy Macintosh RGB proof keeps the setup's profile too; the plates name Working CMYK.
+        // Under an automation gate nothing falls back: the setup is not read (that could read the working space's file)
+        // and the refusal stands.
+        Err(e) if s.authorize.is_some() => return Err(e),
+        Err(e) => {
+            let current = s.color().proof(id).setup;
+            if current.name == name { current.profile } else { return Err(e) }
+        }
+    };
     let intent = intent_param(p)?;
     let setup = ProofSetup {
         name,

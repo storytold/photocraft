@@ -1014,28 +1014,50 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.fill")?;
-    let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
-    let contents = fill_contents(s, p, mode)?;
     let feather = f64p(p, "feather").unwrap_or(0.0) as f32;
     let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
     let id = layer_id(s, p)?;
-    let keep_alpha = keeps_alpha(s, p, id, mode)?;
     let percent = f64p(p, "opacity").unwrap_or(100.0);
-    // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency, with History and in an
-    // Indexed Color document, where a colour fills as Edit › Fill does.
-    let indexed = s.active().is_some_and(|st| indexed_table(&st.doc).is_some());
-    let as_edit_fill = keep_alpha || indexed || matches!(contents, FillContents::History(_));
-    let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
-    let opacity = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let mask_target = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
+    let (mode, contents, keep_alpha, opacity) = if mask_target {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let (mode, alpha_paint) = crate::pixel_fill::parse_fill_mode("path.fill", p, Some(doc.mode))?;
+        crate::pixel_fill::check_gray_target_mode("path.fill", "a layer mask", mode)?;
+        crate::pixel_fill::check_mode_available("path.fill", doc, mode)?;
+        if alpha_paint.is_some() {
+            return Err(bad("path.fill", "Behind and Clear need a target with transparency"));
+        }
+        // A mask takes the colour as a grey in the document's own terms, never the CMYK inks.
+        let rgba = match fill_contents(s, p, mode)? {
+            FillContents::Color(rgba, _) => crate::color_cmds::swatch_in_doc(s, rgba),
+            FillContents::Inks(Source::Cmyk { rgba, .. } | Source::Color(rgba)) => rgba,
+            FillContents::Inks(_) => return Err(bad("path.fill", "that colour is not available on a layer mask")),
+            FillContents::History(_) => return Err(bad("path.fill", "History is not available on a layer mask")),
+        };
+        (mode, FillContents::Color(rgba, Source::Color(rgba)), false, crate::pixel_fill::fill_opacity(mode, percent))
+    } else {
+        let mode = p.get("mode").and_then(Value::as_str).and_then(parse_blend).unwrap_or(BlendMode::Normal);
+        let contents = fill_contents(s, p, mode)?;
+        let keep_alpha = keeps_alpha(s, p, id, mode)?;
+        // Dissolve takes a whole percent in Edit › Fill, so also here with Preserve Transparency, with History and in an
+        // Indexed Color document, where a colour fills as Edit › Fill does.
+        let indexed = s.active().is_some_and(|st| indexed_table(&st.doc).is_some());
+        let as_edit_fill = keep_alpha || indexed || matches!(contents, FillContents::History(_));
+        let percent = if as_edit_fill && mode == BlendMode::Dissolve { percent.round() } else { percent };
+        (mode, contents, keep_alpha, (percent / 100.0).clamp(0.0, 1.0) as f32)
+    };
     s.edit("Fill Path", |doc, _| {
         // The layer's own refusals come first, so they are what the user sees when the fill would be empty too.
         let locks = doc.effective_locks(id);
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if locks.pixels || locks.all {
-            return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
-        }
-        if l.surface_mut().is_none() {
-            return Err(EngineError::Other("Fill Path needs a pixel layer".into()));
+        // A mask target answers to the mask's own locks, which the mask fill checks.
+        if !mask_target {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            if locks.pixels || locks.all {
+                return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+            }
+            if l.surface_mut().is_none() {
+                return Err(EngineError::Other("Fill Path needs a pixel layer".into()));
+            }
         }
         let lock = locks.transparency;
         let canvas = doc.bounds();
@@ -1067,6 +1089,21 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(selection) = doc.selection.as_ref() {
             let mask = sel::mask_from_surface(Some(selection), area);
             cov.iter_mut().zip(&mask).for_each(|(c, m)| *c *= m);
+        }
+        if mask_target {
+            let FillContents::Color(_, source) = &contents else { return Err(bad("path.fill", "History is not available on a layer mask")) };
+            // Use Edit › Fill's layer mask lock checks and rounding.
+            let (surf, _) = crate::channel_cmds::target_surface(doc, Some(id), p)?;
+            let coverage = sel::try_mask_to_surface(&cov, area)?;
+            blend_into(
+                surf,
+                area,
+                source,
+                Some(&coverage),
+                Blend { mode, opacity, keep_alpha: false, restore: false, threshold: false, mask_target: true, opacity_steps: false },
+            )?;
+            surf.prune();
+            return Ok(());
         }
         let cmyk = CmykSpace::for_profile(doc.icc_profile.as_ref());
         let table = indexed_table(doc);
