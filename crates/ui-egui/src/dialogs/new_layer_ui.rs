@@ -139,10 +139,13 @@ pub(crate) fn open_from_footer(app: &mut PhotocraftApp, request: &Value) -> Resu
 /// "clipping", as in the reference application (#18168).
 const CLIPPING_P: usize = 32;
 
-fn properties_rows(name: String, mode_row: Param, opacity_row: Param) -> Vec<Param> {
+/// `name_key`: whether Name carries the access key N (Pattern Fill's form always does; New Layer gives it up while its
+/// neutral fill box, which also has N, is enabled).
+fn properties_rows(name: String, mode_row: Param, opacity_row: Param, name_key: bool) -> Vec<Param> {
+    // Layer names are not limited to the single-line field's default 1024 characters.
+    let name_row = Param::new("name", tl!("Name:"), ParamKind::text(name)).max_chars(usize::MAX).beside_next();
     vec![
-        // Layer names are not limited to the single-line field's default 1024 characters.
-        Param::new("name", tl!("Name:"), ParamKind::text(name)).max_chars(usize::MAX).beside_next().access_key('N'),
+        if name_key { name_row.access_key('N') } else { name_row },
         color_param().access_key('C'),
         // Underline the first "p" of "clipping", as for New Layer.
         Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)).access_key_at('P', CLIPPING_P),
@@ -164,9 +167,12 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
         // The rows of the reference application: Name and Color, the clipping check box, Mode and Opacity, then the
         // neutral fill and its swatch; OK and Cancel stand in a column on the right. Each row has the reference
-        // application's Alt+letter access key (#18168); Name and the neutral fill share N, and a press reaches the
-        // next enabled one after the focused row.
-        let mut rows = properties_rows(name.clone(), mode_row.clone(), opacity_row.clone());
+        // application's Alt+letter access key (#18168); Name and the neutral fill share N (see below).
+        // The form cycles presses of a shared letter, so a second Alt+N would leave the neutral box for Name (#26988):
+        // while the box is enabled Name gives up N and every Alt+N toggles the box, as in the reference application;
+        // while it is greyed (or the mode has no neutral colour) Alt+N focuses Name.
+        let neutral_enabled = neutral_color(mode(fields)).is_some();
+        let mut rows = properties_rows(name.clone(), mode_row.clone(), opacity_row.clone(), !neutral_enabled);
         rows.extend([
             Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false))
                 .enabled_when_in("mode", neutral_modes)
@@ -222,7 +228,7 @@ pub(crate) fn open_pattern(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     let opacity_row = new_layer_opacity_param(app.ctx());
     let captured = pattern_insertion(app).ok_or("no document open")?;
     Ok(params::open_param_unsaved(app, PATTERN_LAYER, opening, captured, move |fields| {
-        let rows = properties_rows(name.clone(), mode_row.clone(), opacity_row.clone());
+        let rows = properties_rows(name.clone(), mode_row.clone(), opacity_row.clone(), true);
         ParamDialog::command(PATTERN_LAYER, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     }))
 }
