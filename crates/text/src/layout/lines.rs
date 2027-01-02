@@ -540,21 +540,37 @@ fn justify_last(
     out: &mut TextLayout,
     (c0, g0, d0): (usize, usize, usize),
     owners: &Owners,
-    vertical: bool,
+    env: &super::Env<'_>,
+    rtl_tab_start: Option<usize>,
     slack: f32,
-    px: Option<f32>,
     (slots, hangs, (lead, trail)): (&[KernSlot], &[bool], (usize, usize)),
 ) -> f32 {
     if slack <= 0.0 || !slack.is_finite() {
         return 0.0;
     }
     let ids = &owners.clusters;
-    let Some(last_ink) = ids[..ids.len().saturating_sub(trail)].iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
+    let tab = |&i: &usize| slots[i].tab && !hangs[i];
+    // Stretching at the left edge can keep every earlier field anchored on the right.
+    // Bidirectional shaping can place the final logical field elsewhere; stretching the
+    // left edge in that case would choose a different field.
+    let rtl_tab = if let Some(start) = rtl_tab_start {
+        let Some(j) = ids.iter().position(|i| tab(i) && slots[*i].start == start) else { return 0.0 };
+        if ids[..j].iter().any(|&i| !hangs[i] && slots[i].start <= start) || ids[j + 1..].iter().any(|&i| !hangs[i] && slots[i].start > start) {
+            return 0.0;
+        }
+        Some(j)
+    } else {
+        None
+    };
+    let end = rtl_tab.unwrap_or_else(|| ids.len().saturating_sub(trail));
+    let from = rtl_tab.map_or(0, |tab| lead.min(tab));
+    let Some(last_ink) = ids[from..end].iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
+    let last_ink = from + last_ink;
     // The cluster each cluster moves with: a glyphless drawn cluster is a ligature component,
     // which follows its owner in visual order in both directions, and a zero-width one (a
     // zero-width space) is no letter of its own, so it follows the cluster before it. None
     // follows across the start of the final field: that would make it part of the tab.
-    let start = ids[..last_ink].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
+    let start = if rtl_tab.is_some() { from } else { ids[..last_ink].iter().rposition(tab).map_or(0, |i| i + 1) };
     let zero_width = |i: usize| slots[i].advance <= 0.0;
     let mut head: Vec<usize> = Vec::with_capacity(ids.len());
     for (j, &i) in ids.iter().enumerate() {
@@ -563,9 +579,20 @@ fn justify_last(
     }
     let last = head[last_ink];
     // Leading spaces share the slack with interior spaces, including no-break spaces.
-    let space: Vec<bool> = ids.iter().enumerate().map(|(j, &i)| j >= start && slots[i].space && !hangs[i]).collect();
+    // For an RTL field these are to the right of its first ink in visual order.
+    let ink = |&i: &usize| slots[i].ink && !zero_width(i);
+    let first_ink = ids[start..=last_ink].iter().position(ink).map(|i| start + i);
+    let spaces = if let Some(tab) = rtl_tab {
+        let Some(first_ink) = first_ink else { return 0.0 };
+        first_ink + 1..tab
+    } else {
+        start..last_ink
+    };
+    let space: Vec<bool> = ids.iter().enumerate().map(|(j, &i)| spaces.contains(&j) && slots[i].space && !hangs[i]).collect();
     if space.contains(&true) {
-        return widen_spaces(out, (c0, g0, d0), owners, vertical, slack, &space);
+        // A glyph with no advance can keep a blank field at its tab stop. It does
+        // not give the field any letters for those spaces to justify.
+        return if first_ink.is_some() { widen_spaces(out, (c0, g0, d0), owners, env.vertical, slack, &space) } else { 0.0 };
     }
 
     // Spread letters only from the first ink in this field to its last. Keep shifts
@@ -591,7 +618,7 @@ fn justify_last(
                 return slack;
             }
             let dx = if j < first { 0.0 } else { step * rank[j] as f32 };
-            px.map_or(dx, |px| round_to(dx, px).min(slack))
+            env.whole_pixel.map_or(dx, |px| round_to(dx, px).min(slack))
         })
         .collect();
     let grow: Vec<f32> = shift.windows(2).map(|w| w[1] - w[0]).chain([0.0]).collect();
@@ -599,7 +626,7 @@ fn justify_last(
         c.x += dx;
         c.advance += g;
     }
-    Stretch::new(owners, &shift, &grow).apply(&mut out.glyphs[g0..], &mut out.decorations[d0..], vertical);
+    Stretch::new(owners, &shift, &grow).apply(&mut out.glyphs[g0..], &mut out.decorations[d0..], env.vertical);
     slack
 }
 
@@ -1182,7 +1209,25 @@ impl Para<'_> {
     pub(super) fn place_line(&self, optical: &mut crate::optical::Cache, out: &mut TextLayout, line: &Line<'_>, f: &LineFrame, limits: bool) {
         let env = self.env;
         let m = *line.metrics();
-        let slots = collect_kern_slots(line, self);
+        let mut slots = collect_kern_slots(line, self);
+        if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
+            // A trailing zero-width space may have a glyph. Let preceding blanks
+            // hang before measuring and rounding, but only after ink in this field.
+            // An invisible field must keep its tab stop and the field before it fixed.
+            let ends_field = |slot: &KernSlot| {
+                slot.tab || (slot.ink && (slot.first.is_none() || slot.advance != 0.0 || self.text_of(slot.text_range.clone()) != "\u{200B}"))
+            };
+            // Text offsets, not visual slot order, identify the paragraph's trailing blanks.
+            let last_content = slots.iter().filter(|slot| ends_field(slot)).max_by_key(|slot| slot.text_range.end);
+            if let Some(last) = last_content
+                && !last.tab
+            {
+                let end = last.text_range.end;
+                for slot in slots.iter_mut().filter(|slot| slot.start >= end) {
+                    slot.ink = false;
+                }
+            }
+        }
         let mut kern_px = self.kerning(optical, &slots);
         for (kern, slot) in kern_px.iter_mut().zip(&slots) {
             *kern += slot.tsume.kern;
@@ -1192,18 +1237,27 @@ impl Para<'_> {
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
         // Justified lines fill their width, except a paragraph's last unless it is Justify All.
         let fills_width = env.wraps && justified && (!f.last || self.ps.align == TextAlign::JustifyAll);
+        // The placement slots are visual, so find the last RTL tab by its paragraph offset.
+        let rtl_tab_start = if fills_width && f.rtl && f.last {
+            slots.iter().zip(&hangs).filter(|(slot, hang)| slot.tab && !**hang).map(|(slot, _)| slot.start).max()
+        } else {
+            None
+        };
+        // Final RTL tab fields can expand after placement. Start from ordinary spacing so the
+        // tabs and earlier fields do not absorb width compensation before that decision.
+        let fill_before_placement = fills_width && rtl_tab_start.is_none();
         let Fitted { x_scale, squeezed, letters } =
-            if limits { self.fit_to_limits(line, f, &slots, &mut kern_px, &hangs, fills_width) } else { Fitted::default() };
-        let fills_width = fills_width || squeezed;
+            if limits { self.fit_to_limits(line, f, &slots, &mut kern_px, &hangs, fill_before_placement) } else { Fitted::default() };
+        let rounds_as_filled = fill_before_placement || squeezed;
         let (mut exact_kern, mut unjustified) = (None, None);
         if let Some(px) = env.whole_pixel {
-            if fills_width {
+            if rounds_as_filled {
                 exact_kern = Some(kern_px.clone());
             } else if env.wraps {
                 unjustified = Some((kern_px.clone(), px));
             }
             // Rounding each spacing would lose a letter's share below half a pixel to the word spaces.
-            let rounding = match (fills_width, letters) {
+            let rounding = match (rounds_as_filled, letters) {
                 (_, true) => Rounding::Positions,
                 (true, false) => Rounding::FillsWidth,
                 (false, false) => Rounding::Spacing,
@@ -1280,8 +1334,15 @@ impl Para<'_> {
                 if f.hang.0 > 0.0 { placed.iter().position(mark).map_or(0, |i| i + 1) } else { 0 },
                 if f.hang.1 > 0.0 { placed.iter().rposition(mark).map_or(0, |i| placed.len() - i) } else { 0 },
             );
-            if !only_a_mark_behind_tab(&state.owners.clusters, &slots, &hangs, held, f.rtl) {
-                state.extra += justify_last(out, at, &state.owners, env.vertical, slack, env.whole_pixel, (&slots, &hangs, held));
+            // A font can leave U+200B without a glyph. Use the source to keep a
+            // final field containing it from giving its slack to an earlier field.
+            let empty_tab_field = self.tabs.last().filter(|&&tab| line.text_range().contains(&tab)).is_some_and(|&tab| {
+                env.text
+                    .get(self.map_offset(tab + 1)..self.content_end)
+                    .is_some_and(|field| field.contains('\u{200B}') && field.chars().all(|ch| matches!(ch, ' ' | '\u{00A0}' | '\u{200B}')))
+            });
+            if !empty_tab_field && !only_a_mark_behind_tab(&state.owners.clusters, &slots, &hangs, held, f.rtl) {
+                state.extra += justify_last(out, at, &state.owners, env, rtl_tab_start, slack, (&slots, &hangs, held));
             }
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
