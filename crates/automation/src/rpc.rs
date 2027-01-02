@@ -369,15 +369,17 @@ pub fn respond(h: &Mutex<Headless>, line: &str) -> Value {
         return json!({"id": id, "ok": false, "error": "missing `method`"});
     };
     let params = req.get("params").cloned().unwrap_or(Value::Null);
+    // Another connection's doc.render could otherwise collect this request's warnings.
+    let mut session = h.lock().unwrap_or_else(PoisonError::into_inner);
     // Last-resort guard (AGENTS.md, Never crash): a command that panics answers this request
     // with an error instead of taking down the connection (or the whole stdio server). Edits
     // run on a copy of the document (`Session::edit`), so the session stays consistent and a
     // poisoned lock is safe to keep using, the same as the MCP server does.
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.lock().unwrap_or_else(PoisonError::into_inner).handle(method, params)))
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.handle(method, params)))
         .unwrap_or_else(|_| Err(AutomationError::Other(format!("internal error: `{method}` panicked"))));
     // A renderer whose diagnostics panic must not lose the reply either.
-    let diagnostics =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.lock().unwrap_or_else(PoisonError::into_inner).drain_diagnostics())).unwrap_or_default();
+    let diagnostics = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.drain_diagnostics())).unwrap_or_default();
+    drop(session);
     for diagnostic in diagnostics {
         // A broken stderr pipe must not panic the server before it writes the reply.
         let _ = writeln!(std::io::stderr(), "warning: {diagnostic}");
