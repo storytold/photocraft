@@ -258,6 +258,27 @@ fn fade_preview_and_replacement_use_the_same_ink_tones_as_ok() {
     assert_eq!(steps_of(&s), count + 1);
 }
 
+/// An ink blend that moves equal pixels reaches the ones outside the content bounds too.
+#[test]
+fn fade_difference_blends_unchanged_default_ink_pixels_like_the_rest() {
+    let mut s = converted(8);
+    let before = channels(&s);
+    s.execute(BOX_BLUR, json!({"radius": 3})).unwrap();
+    let filtered = channels(&s);
+    let params = json!({"opacity": 100, "mode": "difference"});
+    let preview = crate::edit_menu_cmds::fade_preview(&s, &params).unwrap().render().unwrap();
+    s.execute("edit.fade", params).unwrap();
+    let faded = channels(&s);
+    for i in 0..3 {
+        assert!(preview.channels[i].surface.read_region(CANVAS) == faded[i], "preview ink {i}");
+        for ((&base, &top), &got) in before[i].iter().zip(&filtered[i]).zip(&faded[i]) {
+            // The difference of the light levels, as amounts of ink.
+            let expected = 1.0 - (top - base).abs();
+            assert!((got - expected).abs() <= 1.0 / 255.0, "ink {i}: {got} vs {expected}");
+        }
+    }
+}
+
 /// Nothing is left of a run that fails on a later ink: the edit before it can still be faded.
 #[test]
 fn a_run_that_fails_on_a_later_ink_keeps_the_document_and_the_fade_before_it() {

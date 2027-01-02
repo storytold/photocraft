@@ -158,6 +158,18 @@ fn fade_surface_in(before: &Surface, after: &mut Surface, area: Rect, mode: Blen
     Ok(())
 }
 
+/// Whether an ink blend in `mode` changes a pixel of coverage `v` that the step left as it was,
+/// which Normal and Dissolve never do. Such pixels are not in the content bounds when `v` is the
+/// channel's default.
+fn ink_blend_moves_equal(mode: BlendMode, v: f32) -> bool {
+    if matches!(mode, BlendMode::Normal | BlendMode::Dissolve) {
+        return false;
+    }
+    let tone = [1.0 - v, 1.0 - v, 1.0 - v, 1.0];
+    let blended = photocraft_color::blend::composite(mode, tone, tone, 1.0);
+    (1.0 - blended[0] - v).abs() > 1e-6
+}
+
 /// One layer, mask or channel with its own pixels and bounds before the step.
 struct FadePlane {
     target: FadeTarget,
@@ -228,8 +240,12 @@ fn fade_job(s: &Session, p: &Value) -> Result<FadeJob> {
         if now.format() != before.format() {
             return Err(EngineError::Other("can't fade a step that changed the layer's pixel format".into()));
         }
-        // A uniform mask can change every pixel without storing a single tile.
-        let area = if before.default_pixel() != now.default_pixel() { st.doc.bounds() } else { before.content_bounds().union(&now.content_bounds()) };
+        // A uniform mask can change every pixel without storing a single tile. So can an ink blend
+        // that moves equal default pixels (Difference turns coverage 0 into 1), which then must be
+        // blended over the whole canvas as the pixels inside the content bounds are.
+        let (before_default, now_default) = (before.default_pixel(), now.default_pixel());
+        let moves_default = inks && before_default.first().is_some_and(|&v| ink_blend_moves_equal(mode, v));
+        let area = if before_default != now_default || moves_default { st.doc.bounds() } else { before.content_bounds().union(&now.content_bounds()) };
         planes.push(FadePlane { target, before, area });
         Ok(())
     };
