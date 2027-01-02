@@ -218,11 +218,10 @@ fn wheel(h: &Harness<'static, Box<PhotocraftApp>>, dy: f32, modifiers: Modifiers
     );
 }
 
-/// The document point under screen point `p` (no flip).
+/// The document point under screen point `p`, through the canvas view as its last pass showed it.
 fn doc_at(h: &Harness<'static, Box<PhotocraftApp>>, p: Pos2) -> [f32; 2] {
-    let v = &h.state().ui.views[0];
-    let c = h.state().last_canvas_rect.center();
-    [v.center[0] + (p.x - c.x) / v.zoom, v.center[1] + (p.y - c.y) / v.zoom]
+    let d = crate::canvas::testing::view(h.state()).expect("the canvas has shown").to_doc(p);
+    [d.x as f32, d.y as f32]
 }
 
 /// The whole window (status bar and Navigator included) on a 400 × 300 document.
@@ -253,11 +252,6 @@ fn the_wheel_reaches_12800_percent_and_stops_dead_there() {
     assert_eq!(zoom(&h), 40.0, "4000 % holds: no zoom control clamps it back");
     let r = h.state().last_canvas_rect;
     let p = pos2(r.center().x - 150.0, r.center().y - 90.0);
-    // The document point under `p`, through the canvas view as its last pass showed it.
-    let doc_at = |h: &Harness<'static, Box<PhotocraftApp>>, p: Pos2| {
-        let d = crate::canvas::testing::view(h.state()).expect("the canvas has shown").to_doc(p);
-        [d.x as f32, d.y as f32]
-    };
     h.hover_at(p);
     h.run_steps(2);
     let d0 = doc_at(&h, p);

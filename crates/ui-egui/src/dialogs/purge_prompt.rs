@@ -50,8 +50,8 @@ pub(crate) fn command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, V
     Some(((*command).to_owned(), json!({})))
 }
 
-/// Whether automation may run purge `command`: judged as when sent directly, for an answer that synthetic input gives.
-fn authorized(app: &PhotocraftApp, command: &str) -> Result<(), String> {
+/// Whether automation may run `command`, a purge or another a question holds: judged as when sent directly, for an answer that synthetic input gives.
+pub(super) fn authorized(app: &PhotocraftApp, command: &str) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()

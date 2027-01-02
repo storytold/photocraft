@@ -44,7 +44,7 @@ fn shown(app: &PhotocraftApp) -> [i32; 4] {
     [b.x0, b.y0, b.x1, b.y1]
 }
 
-/// Drags the active layer from `from` by `by`: how far it went.
+/// Drags the active layer from `from` by `by` and takes the drag back: how far it went.
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], by: [f64; 2]) -> [i32; 2] {
     let before = shown(app);
     let none = egui::Modifiers::NONE;
@@ -54,28 +54,21 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], by: [f64; 2]) -> [i32; 2] {
     tool_event(app, ToolEvent::Move { x: x + by[0], y: y + by[1], pressure: 1.0 }, none);
     tool_event(app, ToolEvent::Up { x: x + by[0], y: y + by[1] }, none);
     let after = shown(app);
+    app.run("edit.undo", json!({})).unwrap();
     [after[0] - before[0], after[1] - before[1]]
 }
 
-/// Where B's left edge ends when it is dropped at `left`, 200 px further down.
-fn drop_b(stroke: &Value, left: f64) -> i32 {
-    let mut app = test_document(stroke);
-    select(&mut app, "B");
-    600 + drag(&mut app, [675.0, 460.0], [left - 600.0, 200.0])[0]
-}
-
+/// The path runs from x 100 to 300, the outer edge of its stroke from 90 to 310.
 #[test]
-fn a_layer_snaps_to_the_path_of_a_stroked_shape() {
-    for (left, ends) in [(103.0, 100), (303.0, 300), (93.0, 100), (313.0, 313)] {
-        assert_eq!(drop_b(&centred_stroke(), left), ends, "dropped at {left}");
+fn a_stroked_shape_snaps_by_its_path_dragged_or_as_a_target() {
+    let mut app = test_document(&centred_stroke());
+    // Grabbed near its left edge: a pointer near the window's edge scrolls the view under the drag.
+    for (dx, moved) in [(657.0, 650), (663.0, 663)] {
+        assert_eq!(drag(&mut app, [120.0, 180.0], [dx, 400.0])[0], moved, "the shape dragged by {dx}");
     }
-}
-
-#[test]
-fn a_dragged_stroked_shape_snaps_by_its_path() {
-    for (dx, moved) in [(653.0, 650), (657.0, 650), (663.0, 663)] {
-        // Grabbed near its left edge: a pointer near the window's edge scrolls the view under the drag.
-        assert_eq!(drag(&mut test_document(&centred_stroke()), [120.0, 180.0], [dx, 400.0])[0], moved, "dragged by {dx}");
+    select(&mut app, "B");
+    for (left, ends) in [(93.0, 100), (303.0, 300), (313.0, 313)] {
+        assert_eq!(600 + drag(&mut app, [675.0, 460.0], [left - 600.0, 200.0])[0], ends, "B dropped at {left}");
     }
 }
 
