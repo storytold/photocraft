@@ -2246,3 +2246,5 @@ mod perspective_warp_hints_tests;
 
 #[cfg(test)]
 mod twirl_grid_preview_tests;
+#[cfg(test)]
+mod wave_layout_tests;
