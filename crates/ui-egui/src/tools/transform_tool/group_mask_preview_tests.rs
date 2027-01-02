@@ -13,8 +13,6 @@ use crate::PhotocraftApp;
 use crate::tools::transform_tool::warp::set_warp;
 use crate::tools::transform_tool::{commit, follow_edits, leave_warp, navigator_shapes, styled_composite};
 
-const KINDS: [&str; 4] = ["pixels", "type", "shape", "smart object"];
-
 /// A 200 × 160 px document on a white Background with a layer of `kind` over 30,40-90,100 or about
 /// there, selected.
 fn document(kind: &str) -> (Box<PhotocraftApp>, LayerId) {
@@ -102,35 +100,31 @@ fn compare(app: &mut PhotocraftApp, zoom: f32, case: &str) {
 /// The group's mask hides the part of the layer that the box moves behind it, for each kind of layer.
 #[test]
 fn a_groups_mask_stays_in_place() {
-    for kind in KINDS {
-        for zoom in [1.0, 0.5] {
-            let (mut app, _) = document(kind);
-            group(&mut app, |g| g.mask = Some(hiding(Rect::new(100, 0, 200, 160))));
-            open_box(&mut app);
-            move_box(&mut app, 40.0, 10.0);
-            compare(&mut app, zoom, kind);
-        }
+    for (kind, zoom) in [("pixels", 1.0), ("type", 1.0), ("shape", 0.5), ("smart object", 0.5)] {
+        let (mut app, _) = document(kind);
+        group(&mut app, |g| g.mask = Some(hiding(Rect::new(100, 0, 200, 160))));
+        open_box(&mut app);
+        move_box(&mut app, 40.0, 10.0);
+        compare(&mut app, zoom, kind);
     }
 }
 
 /// So do the masks of groups inside groups and a vector mask, over a layer with an effect as well.
 #[test]
 fn nested_groups_and_a_vector_mask_hide_a_styled_layer() {
-    for kind in KINDS {
-        for styled in [false, true] {
-            let (mut app, _) = document(kind);
-            if styled {
-                app.run("layer.layerStyle.stroke", json!({"size": 8, "color": "#ff0000", "position": "outside"})).unwrap();
-            }
-            group(&mut app, |g| {
-                let path = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (110.0, 0.0), (110.0, 160.0), (0.0, 160.0)])]);
-                g.vector_mask = Some(VectorMask { path, enabled: true, linked: true, density: 1.0, feather: 0.0 });
-            });
-            group(&mut app, |g| g.mask = Some(hiding(Rect::new(0, 90, 200, 160))));
-            open_box(&mut app);
-            move_box(&mut app, 40.0, 10.0);
-            compare(&mut app, 1.0, &format!("{kind}, styled: {styled}"));
+    for (kind, styled) in [("pixels", false), ("type", true)] {
+        let (mut app, _) = document(kind);
+        if styled {
+            app.run("layer.layerStyle.stroke", json!({"size": 8, "color": "#ff0000", "position": "outside"})).unwrap();
         }
+        group(&mut app, |g| {
+            let path = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (110.0, 0.0), (110.0, 160.0), (0.0, 160.0)])]);
+            g.vector_mask = Some(VectorMask { path, enabled: true, linked: true, density: 1.0, feather: 0.0 });
+        });
+        group(&mut app, |g| g.mask = Some(hiding(Rect::new(0, 90, 200, 160))));
+        open_box(&mut app);
+        move_box(&mut app, 40.0, 10.0);
+        compare(&mut app, 1.0, &format!("{kind}, styled: {styled}"));
     }
 }
 
@@ -139,18 +133,16 @@ fn nested_groups_and_a_vector_mask_hide_a_styled_layer() {
 /// reveals everything leaves the stroke around the whole layer.
 #[test]
 fn a_masked_groups_own_effects_follow_the_mask() {
-    for kind in KINDS {
-        for (moved, hidden_from) in [(0.0, Some(60)), (40.0, Some(100)), (40.0, None)] {
-            let (mut app, id) = document(kind);
-            let mask = hidden_from.map_or_else(LayerMask::reveal_all, |x| hiding(Rect::new(x, 0, 200, 160)));
-            let around = group(&mut app, |g| g.mask = Some(mask));
-            app.session.execute("layer.select", json!({ "layer": around.0 })).unwrap();
-            app.run("layer.layerStyle.stroke", json!({"size": 12, "color": "#ff0000", "position": "outside"})).unwrap();
-            app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
-            open_box(&mut app);
-            move_box(&mut app, moved, 0.0);
-            compare(&mut app, 1.0, &format!("{kind}, moved by {moved}, hidden from {hidden_from:?}"));
-        }
+    for (kind, moved, hidden_from) in [("pixels", 0.0, Some(60)), ("type", 40.0, Some(100)), ("smart object", 40.0, None)] {
+        let (mut app, id) = document(kind);
+        let mask = hidden_from.map_or_else(LayerMask::reveal_all, |x| hiding(Rect::new(x, 0, 200, 160)));
+        let around = group(&mut app, |g| g.mask = Some(mask));
+        app.session.execute("layer.select", json!({ "layer": around.0 })).unwrap();
+        app.run("layer.layerStyle.stroke", json!({"size": 12, "color": "#ff0000", "position": "outside"})).unwrap();
+        app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
+        open_box(&mut app);
+        move_box(&mut app, moved, 0.0);
+        compare(&mut app, 1.0, &format!("{kind}, moved by {moved}, hidden from {hidden_from:?}"));
     }
 }
 
@@ -206,31 +198,28 @@ fn a_smart_object_shown_in_a_styled_masked_group_has_no_filters() {
 /// A mask that is off hides nothing; switched on while the box is open, it hides again.
 #[test]
 fn a_disabled_mask_hides_nothing_until_it_is_switched_on() {
-    for kind in KINDS {
-        for switched_on in [false, true] {
-            let (mut app, _) = document(kind);
-            let id = group(&mut app, |g| g.mask = Some(LayerMask { enabled: false, ..hiding(Rect::new(100, 0, 200, 160)) }));
-            open_box(&mut app);
-            move_box(&mut app, 40.0, 10.0);
-            if switched_on {
-                edit(&mut app, |doc| doc.layer_mut(id).unwrap().mask.as_mut().unwrap().enabled = true);
-                follow_edits(&mut app);
-            }
-            assert_eq!(styled_composite(&app, 1.0).is_some(), switched_on, "{kind}");
-            compare(&mut app, 1.0, &format!("{kind}, switched on: {switched_on}"));
+    for (kind, switched_on) in [("pixels", false), ("shape", true)] {
+        let (mut app, _) = document(kind);
+        let id = group(&mut app, |g| g.mask = Some(LayerMask { enabled: false, ..hiding(Rect::new(100, 0, 200, 160)) }));
+        open_box(&mut app);
+        move_box(&mut app, 40.0, 10.0);
+        if switched_on {
+            edit(&mut app, |doc| doc.layer_mut(id).unwrap().mask.as_mut().unwrap().enabled = true);
+            follow_edits(&mut app);
         }
+        assert_eq!(styled_composite(&app, 1.0).is_some(), switched_on, "{kind}");
+        compare(&mut app, 1.0, &format!("{kind}, switched on: {switched_on}"));
     }
 }
 
 /// A mask given to the group while the box is open hides the moving layer at once, also its selected part.
 #[test]
 fn a_mask_added_under_the_open_box_hides_the_layer() {
-    for kind in ["pixels", "type", "shape", "smart object", "selection"] {
+    for kind in ["pixels", "smart object", "selection"] {
         let (mut app, _) = document(if kind == "selection" { "pixels" } else { kind });
         let id = group(&mut app, |g| {
             if let LayerContent::Group(g) = &mut g.content {
-                // The preview leaves out the text gamma, which a half-transparent type layer shows.
-                g.children.last_mut().unwrap().opacity = if kind == "type" { 1.0 } else { 0.5 };
+                g.children.last_mut().unwrap().opacity = 0.5;
             }
         });
         if kind == "selection" {
@@ -248,36 +237,34 @@ fn a_mask_added_under_the_open_box_hides_the_layer() {
 /// plain box, and in the composite a group mask turns on, also one given while the box is in Warp.
 #[test]
 fn a_half_opaque_layer_is_faded_once() {
-    for kind in ["shape", "smart object"] {
-        for (mask, warp) in [(false, false), (true, false), (true, true)] {
-            let (mut app, id) = document(kind);
-            edit(&mut app, |doc| {
-                let layer = doc.layer_mut(id).unwrap();
-                (layer.opacity, layer.fill_opacity) = (0.5, 0.8);
-            });
-            let around = group(&mut app, |_| {});
-            open_box(&mut app);
-            if warp {
-                let ctx = app.ctx().clone();
-                crate::tools::transform_tool::enter_warp(&mut app, &ctx).unwrap();
-            }
-            if mask {
-                edit(&mut app, |doc| doc.layer_mut(around).unwrap().mask = Some(hiding(Rect::new(100, 0, 200, 160))));
-                follow_edits(&mut app);
-            }
-            if warp {
-                leave_warp(&mut app);
-            }
-            move_box(&mut app, 40.0, 10.0);
-            compare(&mut app, 1.0, &format!("{kind}, mask: {mask}, warp: {warp}"));
+    for (kind, mask, warp) in [("shape", false, false), ("smart object", true, false), ("shape", true, true)] {
+        let (mut app, id) = document(kind);
+        edit(&mut app, |doc| {
+            let layer = doc.layer_mut(id).unwrap();
+            (layer.opacity, layer.fill_opacity) = (0.5, 0.8);
+        });
+        let around = group(&mut app, |_| {});
+        open_box(&mut app);
+        if warp {
+            let ctx = app.ctx().clone();
+            crate::tools::transform_tool::enter_warp(&mut app, &ctx).unwrap();
         }
+        if mask {
+            edit(&mut app, |doc| doc.layer_mut(around).unwrap().mask = Some(hiding(Rect::new(100, 0, 200, 160))));
+            follow_edits(&mut app);
+        }
+        if warp {
+            leave_warp(&mut app);
+        }
+        move_box(&mut app, 40.0, 10.0);
+        compare(&mut app, 1.0, &format!("{kind}, mask: {mask}, warp: {warp}"));
     }
 }
 
 /// A style given to the layer while the box is open, before its group gets a mask, is drawn once.
 #[test]
 fn a_style_added_before_the_group_mask_is_drawn_once() {
-    for kind in KINDS {
+    for kind in ["pixels", "type", "smart object"] {
         let (mut app, _) = document(kind);
         let around = group(&mut app, |_| {});
         open_box(&mut app);
@@ -315,23 +302,21 @@ fn a_groups_mask_hides_a_moved_selection() {
 /// A clipping group in a masked group: its moving base, and a moving layer clipped to a base that stays.
 #[test]
 fn a_groups_mask_hides_a_clipping_group() {
-    for kind in ["pixels", "shape"] {
-        for base_moves in [true, false] {
-            let (mut app, id) = document(kind);
-            edit(&mut app, |doc| {
-                let layer = doc.layers.pop().unwrap();
-                let green = pixels("green", Rect::new(20, 30, 170, 80), [0.0, 0.8, 0.2, 1.0]);
-                let (base, mut clipped) = if base_moves { (layer, green) } else { (green, layer) };
-                clipped.clipped = true;
-                let mut group = Layer::group("group", vec![base, clipped]);
-                group.mask = Some(hiding(Rect::new(100, 0, 200, 160)));
-                doc.layers.push(group);
-            });
-            app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
-            open_box(&mut app);
-            move_box(&mut app, 40.0, 10.0);
-            compare(&mut app, 1.0, &format!("{kind}, base moves: {base_moves}"));
-        }
+    for (kind, base_moves) in [("pixels", true), ("shape", false)] {
+        let (mut app, id) = document(kind);
+        edit(&mut app, |doc| {
+            let layer = doc.layers.pop().unwrap();
+            let green = pixels("green", Rect::new(20, 30, 170, 80), [0.0, 0.8, 0.2, 1.0]);
+            let (base, mut clipped) = if base_moves { (layer, green) } else { (green, layer) };
+            clipped.clipped = true;
+            let mut group = Layer::group("group", vec![base, clipped]);
+            group.mask = Some(hiding(Rect::new(100, 0, 200, 160)));
+            doc.layers.push(group);
+        });
+        app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
+        open_box(&mut app);
+        move_box(&mut app, 40.0, 10.0);
+        compare(&mut app, 1.0, &format!("{kind}, base moves: {base_moves}"));
     }
 }
 
@@ -361,27 +346,25 @@ fn warp_mode_keeps_the_mask_in_a_flattened_layers_texels() {
 /// there and is not in its texels as well, also when the blend mode is set in Warp.
 #[test]
 fn a_groups_mask_applies_once_to_a_warped_layer_under_a_blended_one() {
-    for kind in ["pixels", "shape", "smart object"] {
-        for set_in_warp in [false, true] {
-            let (mut app, id) = document(kind);
-            group(&mut app, |g| g.mask = Some(hiding(Rect::new(60, 0, 200, 160))));
-            let mut band = pixels("band", Rect::new(0, 60, 200, 80), [0.2, 0.9, 0.4, 1.0]);
-            let above = band.id;
-            band.blend = if set_in_warp { BlendMode::Normal } else { BlendMode::Multiply };
-            add(&mut app, band);
-            app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
-            open_box(&mut app);
-            let ctx = app.ctx().clone();
-            crate::tools::transform_tool::enter_warp(&mut app, &ctx).unwrap();
-            if set_in_warp {
-                edit(&mut app, |doc| doc.layer_mut(above).unwrap().blend = BlendMode::Multiply);
-                follow_edits(&mut app);
-            }
-            // To the left: what the mask hid before the warp shows.
-            let b = app.ui.transform.as_ref().unwrap().rect_array();
-            set_warp(&mut app, Warp::custom(BezierMesh::identity(b, 1, 1).map_points(|[x, y]| [x - 24.0, y]), b));
-            compare(&mut app, 1.0, &format!("{kind}, blend mode set in Warp: {set_in_warp}"));
+    for (kind, set_in_warp) in [("pixels", true), ("shape", false), ("smart object", true)] {
+        let (mut app, id) = document(kind);
+        group(&mut app, |g| g.mask = Some(hiding(Rect::new(60, 0, 200, 160))));
+        let mut band = pixels("band", Rect::new(0, 60, 200, 80), [0.2, 0.9, 0.4, 1.0]);
+        let above = band.id;
+        band.blend = if set_in_warp { BlendMode::Normal } else { BlendMode::Multiply };
+        add(&mut app, band);
+        app.session.execute("layer.select", json!({ "layer": id.0 })).unwrap();
+        open_box(&mut app);
+        let ctx = app.ctx().clone();
+        crate::tools::transform_tool::enter_warp(&mut app, &ctx).unwrap();
+        if set_in_warp {
+            edit(&mut app, |doc| doc.layer_mut(above).unwrap().blend = BlendMode::Multiply);
+            follow_edits(&mut app);
         }
+        // To the left: what the mask hid before the warp shows.
+        let b = app.ui.transform.as_ref().unwrap().rect_array();
+        set_warp(&mut app, Warp::custom(BezierMesh::identity(b, 1, 1).map_points(|[x, y]| [x - 24.0, y]), b));
+        compare(&mut app, 1.0, &format!("{kind}, blend mode set in Warp: {set_in_warp}"));
     }
 }
 

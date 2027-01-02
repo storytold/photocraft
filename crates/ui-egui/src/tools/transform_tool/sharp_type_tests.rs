@@ -119,7 +119,7 @@ fn type_with_a_mask_keeps_its_texels() {
 }
 
 #[test]
-fn large_type_is_set_again_off_the_ui_frame() {
+fn large_type_is_set_again_off_the_ui_frame_and_a_gesture_drops_the_job() {
     // #25135: setting the type again at a large scale takes long. The frame that sees the scaled
     // box starts it in the background and keeps the stretched texels; they are replaced once it lands.
     let mut h = harness(type_app(10.0));
@@ -134,6 +134,16 @@ fn large_type_is_set_again_off_the_ui_frame() {
     h.run_steps(1);
     assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), before, "the frame keeps the stretched texels");
     assert!(sharp_type::running(h.state()), "the type is being set again in the background");
+    // Back to the size the texels hold: the running job is no longer wanted.
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(0.125, 0.125));
+    h.run_steps(1);
+    assert!(!sharp_type::running(h.state()), "the job is dropped");
+    h.run_steps(2);
+    assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), before, "its texels never replace the moving ones");
+    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
+    h.run_steps(1);
+    assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), before, "the new gesture keeps the stretched texels too");
+    assert!(sharp_type::running(h.state()), "the type is set again for the new gesture");
 
     // Frames as the app runs them install the result once the job is done: no test helper takes it.
     let (mut after, mut drawn) = (before, true);
@@ -152,26 +162,6 @@ fn large_type_is_set_again_off_the_ui_frame() {
     assert!(!sharp_type::running(h.state()), "nothing is set again once the texels match the box");
     h.run_steps(2);
     assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), after);
-}
-
-#[test]
-fn a_gesture_drops_the_type_being_set_again() {
-    // A new gesture changes the scale the type is wanted at: the job's texels are not shown.
-    let mut h = harness(type_app(10.0));
-    h.run_steps(4);
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
-    h.run_steps(4);
-    let before = h.state().transform_preview.as_ref().unwrap().textures.size();
-    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(8.0, 8.0));
-    h.run_steps(1);
-    assert!(sharp_type::running(h.state()));
-    // Back to the size the texels hold: the running job is no longer wanted.
-    h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(0.125, 0.125));
-    h.run_steps(1);
-    assert!(!sharp_type::running(h.state()), "the job is dropped");
-    h.run_steps(2);
-    assert_eq!(h.state().transform_preview.as_ref().unwrap().textures.size(), before, "its texels never replace the moving ones");
 }
 
 #[test]

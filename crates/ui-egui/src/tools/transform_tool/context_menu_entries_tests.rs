@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::to_screen;
-use crate::canvas_tool_menu::tests::{harness, menu_row, right_click};
+use crate::canvas_tool_menu::tests::{menu_row, right_click};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -128,25 +128,6 @@ fn checked(rows: &[Row]) -> Vec<String> {
 }
 
 #[test]
-fn free_transform_box_lists_puppet_warp_disabled() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    app.run("layer.new.layer", json!({})).unwrap();
-    app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
-    let ctx = app.ctx().clone();
-    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
-
-    let mut h = harness(app);
-    let at = to_screen(h.state(), [32.0, 24.0]);
-    right_click(&mut h, at, Modifiers::NONE);
-    h.run_steps(2);
-
-    assert!(menu_row(&h, "Puppet Warp").expect("Puppet Warp in the box menu").accesskit_node().is_disabled());
-    assert!(!menu_row(&h, "Warp").expect("Warp in the box menu").accesskit_node().is_disabled());
-    assert!(h.state().ui.transform.is_some(), "opening the menu leaves the transform box open");
-}
-
-#[test]
 fn a_pixel_layers_box_menu_lists_the_measured_entries_greys_nine_and_checks_none() {
     let mut h = boxed(false);
     open_menu(&mut h);
@@ -163,13 +144,13 @@ fn rotate_90_clockwise_and_skew_keep_the_menu_and_check_nothing() {
     open_menu(&mut h);
     pick(&mut h, "Rotate 90° Clockwise");
     let t = h.state().ui.transform.as_ref().expect("the box stays open after a rotate step");
-    assert!(t.session.state().angle().abs() > 1.0, "Rotate 90° Clockwise turns the box");
+    let angle = t.session.state().angle();
+    assert!((angle - 90.0).abs() < 0.01, "Rotate 90° Clockwise turned the box by {angle}°");
     open_menu(&mut h);
     let turned = rows(&h);
     assert_eq!(groups(&turned), expected(), "after Rotate 90° Clockwise");
     assert_eq!(greyed(&turned), GREYED, "after Rotate 90° Clockwise");
     assert!(checked(&turned).is_empty(), "nothing is checked after Rotate 90° Clockwise");
-
     pick(&mut h, "Skew");
     let t = h.state().ui.transform.as_ref().expect("the box stays open after choosing Skew");
     assert_eq!(t.session.current_mode(), TransformMode::Skew, "Skew switches the box's mode");

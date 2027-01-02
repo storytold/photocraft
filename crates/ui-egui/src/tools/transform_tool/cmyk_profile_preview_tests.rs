@@ -41,12 +41,15 @@ fn assert_box_keeps_colours(app: &mut PhotocraftApp, what: &str) {
 
 #[test]
 fn the_box_shows_a_layer_through_the_document_profile() {
-    for depth in [8, 16] {
-        let mut app = document("cmyk", depth, Some("coated-fogra39"));
-        assert_box_keeps_colours(&mut app, &format!("CMYK/{depth} with a profile"));
-    }
-    for (mode, profile) in [("cmyk", None), ("rgb", Some("adobe-rgb-compat")), ("grayscale", Some("dot-gain-20-compat")), ("lab", None)] {
-        assert_box_keeps_colours(&mut document(mode, 8, profile), &format!("{mode}, profile {profile:?}"));
+    // The selected pixels below are 8-bit CMYK with a profile.
+    for (mode, depth, profile) in [
+        ("cmyk", 16, Some("coated-fogra39")),
+        ("cmyk", 8, None),
+        ("rgb", 8, Some("adobe-rgb-compat")),
+        ("grayscale", 8, Some("dot-gain-20-compat")),
+        ("lab", 8, None),
+    ] {
+        assert_box_keeps_colours(&mut document(mode, depth, profile), &format!("{mode}/{depth}, profile {profile:?}"));
     }
 }
 

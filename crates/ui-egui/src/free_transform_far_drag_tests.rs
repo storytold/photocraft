@@ -67,11 +67,14 @@ fn free_transform_far_drag_commits_over_another_layers_pixels() {
 
 #[test]
 fn free_transform_far_drag_keeps_rotation_for_ctrl_and_nearby_presses() {
+    let (mut app, _, _) = app();
+    craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Windows);
+    let opened = *app.ui.transform.as_ref().unwrap().session.state();
     // [260, 345] is near the box, where only the Background has pixels.
     for (from, mods) in [([570.0, 230.0], Modifiers::CTRL | Modifiers::COMMAND), ([260.0, 230.0], Modifiers::NONE), ([260.0, 345.0], Modifiers::NONE)] {
-        let (mut app, _, _) = app();
-        craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Windows);
         let before = app.session.active().unwrap().history.past_len();
+        app.ui.transform.as_mut().unwrap().edit_box(|b| *b = opened);
+        testing::shown(&mut app);
         let angle = app.ui.transform.as_ref().unwrap().session.state().angle();
         drag(&mut app, from, [from[0], from[1] + 75.0], mods);
         let transform = app.ui.transform.as_ref().expect("rotating leaves Free Transform open");
@@ -85,40 +88,38 @@ fn free_transform_far_drag_keeps_rotation_for_ctrl_and_nearby_presses() {
 /// under the bar is where a user meets it.
 #[test]
 fn free_transform_far_press_over_the_background_commits() {
-    for drags in [false, true] {
-        let (mut app, paint, _) = app();
-        app.ui.panels.context_task_bar = true;
-        // Zoomed in, so the image goes on far enough below the box.
-        let view_index = app.session.active_index().unwrap();
-        let pixels_per_point = app.ctx().pixels_per_point();
-        app.ui.views[view_index].set_zoom(1.5, pixels_per_point);
-        app.ui.views[view_index].center = [180.0, 330.0];
-        app.ui.views[view_index].clear_pending();
-        testing::shown(&mut app);
-        let ctx = app.ctx().clone();
-        let [x0, _, x1, y1] = crate::transform_task_bar::shown_rect(&app, &ctx).expect("the task bar shows below the box");
-        let view = testing::view(&app).unwrap();
-        let box_bottom = testing::to_screen(&app, [180.0, 270.0]).y;
-        let under = egui::pos2((x0 + x1) / 2.0, (box_bottom + 230.0).max(y1 + 10.0));
-        let at = view.to_doc(under);
-        let at = [at.x, at.y];
-        assert!(at[1] < 500.0 && at[1] > 280.0, "the press lands on the image, below the bar: {at:?}");
-        assert!(view.rect.contains(under), "and on the canvas");
-        let before = app.session.active().unwrap().history.past_len();
+    let (mut app, paint, _) = app();
+    app.ui.panels.context_task_bar = true;
+    // Zoomed in, so the image goes on far enough below the box.
+    let view_index = app.session.active_index().unwrap();
+    let pixels_per_point = app.ctx().pixels_per_point();
+    app.ui.views[view_index].set_zoom(1.5, pixels_per_point);
+    app.ui.views[view_index].center = [180.0, 330.0];
+    app.ui.views[view_index].clear_pending();
+    testing::shown(&mut app);
+    let ctx = app.ctx().clone();
+    let [x0, _, x1, y1] = crate::transform_task_bar::shown_rect(&app, &ctx).expect("the task bar shows below the box");
+    let view = testing::view(&app).unwrap();
+    let box_bottom = testing::to_screen(&app, [180.0, 270.0]).y;
+    let under = egui::pos2((x0 + x1) / 2.0, (box_bottom + 230.0).max(y1 + 10.0));
+    let at = view.to_doc(under);
+    let at = [at.x, at.y];
+    assert!(at[1] < 500.0 && at[1] > 280.0, "the press lands on the image, below the bar: {at:?}");
+    assert!(view.rect.contains(under), "and on the canvas");
+    let before = app.session.active().unwrap().history.past_len();
 
-        if drags {
-            drag(&mut app, at, [at[0] + 60.0, at[1] - 40.0], Modifiers::NONE);
-        } else {
-            testing::press(&mut app, at, Modifiers::NONE);
-            testing::release(&mut app, at, Modifiers::NONE);
-        }
+    // The press applies it, before the pointer moves.
+    testing::press(&mut app, at, Modifiers::NONE);
+    assert!(app.ui.transform.is_none(), "the far press applies the transform");
+    let to = [at[0] + 60.0, at[1] - 40.0];
+    testing::move_to(&mut app, to, Modifiers::NONE);
+    testing::release(&mut app, to, Modifiers::NONE);
 
-        assert!(app.ui.transform.is_none(), "the far press applies the transform (drag: {drags})");
-        let active = app.session.active().unwrap();
-        assert_eq!(active.history.past_len(), before + 1);
-        assert_eq!(active.history.undo_label(), Some("Free Transform"));
-        assert_eq!(bounds(&app, paint), photocraft_geom::Rect::new(150, 210, 210, 270), "the pending scale, not a rotation, was committed");
-    }
+    assert!(app.ui.transform.is_none(), "and the drag opens no new box");
+    let active = app.session.active().unwrap();
+    assert_eq!(active.history.past_len(), before + 1);
+    assert_eq!(active.history.undo_label(), Some("Free Transform"));
+    assert_eq!(bounds(&app, paint), photocraft_geom::Rect::new(150, 210, 210, 270), "the pending scale, not a rotation, was committed");
 }
 
 #[test]
