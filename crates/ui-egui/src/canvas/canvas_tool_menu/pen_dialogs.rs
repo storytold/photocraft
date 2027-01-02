@@ -163,7 +163,8 @@ pub(super) const FILL_CONTENTS: [(&str, &str); 7] = [
 
 /// The Fill Path dialog (#29204): Contents, Blending and Rendering.
 pub(super) fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
-    // Fill Path paints the layer's pixels whatever the Channels panel targets.
+    // Preserve Transparency is the layer pixels' state; with a layer mask targeted, `path.fill` fills the mask and
+    // ignores it, while the Mode row greys the modes a mask refuses.
     let forced = forced_preserve_transparency(app, &Value::Null);
     // Opacity is a whole-number field from 1 to 100 with the range alert, as Edit › Fill's is
     // (#14649, #17483, #29246). Its own text reader keeps the minus sign, so -5 gives 1 (not 5),
@@ -196,15 +197,19 @@ pub(super) fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
 /// Fill Path's Mode list (#29225): Edit › Fill's document mode list (with Threshold in Indexed Color and Bitmap) and
 /// Behind/Clear entries. Behind and Clear stay greyed while `path.fill` still fills like Normal for them, and so does
 /// Dissolve outside Indexed Color and Bitmap documents, where `path.fill` already fills with it as Edit › Fill does.
+/// With a layer mask targeted, `path.fill` fills the mask, which takes no colour-only mode: those stay greyed as in
+/// Edit › Fill, so neither a pick nor a remembered mode can leave OK refused.
 fn fill_mode(app: &PhotocraftApp) -> Param {
     let row = with_painting_modes(document_mode_param(app, tl!("Mode:"), true), false);
+    let on_mask = app.with_mask_target("path.fill", json!({})).get("target").and_then(Value::as_str) == Some("mask");
+    let mask_greyed: Vec<String> = if on_mask { crate::dialogs::fill_ui::channel_greyed_keys().collect() } else { Vec::new() };
     let dissolve_works = app.session.active().is_some_and(|st| photocraft_engine::fill_cmds::normal_is_threshold(st.doc.mode));
     let dissolve = BlendMode::Dissolve.key();
     let greyed: Vec<String> = BlendMode::LAYER_MODES
         .iter()
         .map(|m| m.key())
         .chain([BEHIND, CLEAR])
-        .filter(|k| (*k == dissolve && !dissolve_works) || !row.option_enabled(k))
+        .filter(|k| (*k == dissolve && !dissolve_works) || mask_greyed.iter().any(|g| g == k) || !row.option_enabled(k))
         .map(str::to_string)
         .collect();
     row.disabled_options(greyed)

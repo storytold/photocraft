@@ -207,6 +207,13 @@ fn greyed_entries_match_document_and_layer_type_and_cannot_be_chosen() {
             vec![("layer.setProps", json!({"locks": {"transparency": true}}))],
             always_greyed.to_vec(),
         ),
+        // A targeted layer mask takes no colour-only mode, so `path.fill` would refuse them.
+        (
+            "rgb 8 layer mask targeted",
+            json!({"width": 60, "height": 20, "mode": "rgb", "depth": 8, "background": "transparent"}),
+            vec![("layer.layerMask.revealAll", json!({})), ("channel.target", json!({"channel": "mask"}))],
+            always_greyed.iter().chain(gray_or_multi_greyed).copied().collect(),
+        ),
         (
             "rgb 32",
             json!({"width": 60, "height": 20, "mode": "rgb", "depth": 32, "background": "transparent"}),
