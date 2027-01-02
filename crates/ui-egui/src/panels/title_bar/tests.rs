@@ -173,7 +173,7 @@ fn a_double_click_windows_reports_on_the_free_title_bar_maximizes_the_window() {
 #[test]
 fn the_titles_show_the_app_name_and_version_when_asked() {
     use crate::os_window::LaunchIdentity::{NightlyV1, Stable};
-    let version = env!("CARGO_PKG_VERSION");
+    let version = photocraft_engine::build_info::VERSION;
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     assert!(!app.session.prefs().interface.show_app_name_and_version_in_title, "off by default");
     assert_eq!(super::title_text_for(&app, Stable), "PhotoCraft");

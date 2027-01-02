@@ -53,11 +53,11 @@ fn title_text_for(app: &PhotocraftApp, identity: crate::os_window::LaunchIdentit
 }
 
 /// The app's name as the titles show it: with Preferences › Interface › Show App Name and Version in Title on, its
-/// version follows (`PhotoCraft 0.26.0`, `PhotoCraft Nightly 0.26.0`), and the app-drawn title bar names the app after
-/// the document too, as the OS window title always does (#35696).
+/// version follows as About shows it (`PhotoCraft 0.26.0`; a Nightly build with its own build version), and the app-drawn
+/// title bar names the app after the document too, as the OS window title always does (#35696).
 fn app_name(identity: crate::os_window::LaunchIdentity, with_version: bool) -> String {
     let name = crate::os_window::name_for(identity);
-    if with_version { format!("{name} {}", env!("CARGO_PKG_VERSION")) } else { name.to_string() }
+    if with_version { format!("{name} {}", photocraft_engine::build_info::VERSION) } else { name.to_string() }
 }
 
 /// The OS window title retains its channel through document/dirty/preference changes.
