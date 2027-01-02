@@ -95,7 +95,7 @@ fn a_drag_keeps_the_source_and_shows_a_copy_at_the_offset_until_release() {
 #[test]
 fn the_copy_is_only_the_selected_pixels() {
     let mut app = app(Tool::ContentAwareMove);
-    // A blue dot between two selected pieces, inside their bounds but not selected, stays where it is.
+    // One blue dot lies between two selected pieces, inside their bounds but not selected, and one in the narrow piece.
     app.run("select.deselect", json!({})).unwrap();
     app.run("paint.pencil", json!({"points": [[32, 18]], "size": 6, "hardness": 100, "color": "#0000ff"})).unwrap();
     app.run("paint.pencil", json!({"points": [[39, 18]], "size": 4, "hardness": 100, "color": "#0000ff"})).unwrap();
@@ -196,8 +196,10 @@ fn a_drag_under_a_layer_mask_shows_what_release_leaves() {
             let (shown, _) = drag_doc(&mut app).expect("the canvas shows the copy");
             assert_eq!(blue_shown(&shown, 78, 48), shows, "dragging: {case}, sample all layers: {sample_all}");
             let before = app.session.active().unwrap().history.past_len();
+            let journaled = app.session.journal.len();
             tool_event(&mut app, ToolEvent::Up { x: 76.0, y: 46.0 }, egui::Modifiers::NONE);
             assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "release records one step");
+            assert_eq!(app.session.journal.len(), journaled + 1);
             assert_eq!(app.session.journal.last().unwrap().0, "paint.contentAwareMove");
             assert_eq!(blue_shown(&doc(&app), 78, 48), shows, "released: {case}, sample all layers: {sample_all}");
             app.run("edit.undo", json!({})).unwrap();

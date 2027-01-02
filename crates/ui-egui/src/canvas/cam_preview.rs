@@ -388,12 +388,10 @@ fn step(app: &mut PhotocraftApp, now: f64) -> Option<(Arc<Document>, u64)> {
 /// Compute the preview of `params` on a worker thread.
 fn start(app: &PhotocraftApp, params: &Value, key: PreviewKey) -> Option<Running> {
     use photocraft_engine::retouch_cmds;
-    let job = retouch_cmds::content_aware_move_preview(&app.session, params);
+    let budget = retouch_cmds::CONTENT_AWARE_MOVE_PREVIEW_MAX_PIXELS;
     #[cfg(test)]
-    let job = match app.cam_preview.as_ref().and_then(|p| p.pixel_budget) {
-        Some(budget) => retouch_cmds::content_aware_move_preview_with_pixel_budget(&app.session, params, budget),
-        None => job,
-    };
+    let budget = app.cam_preview.as_ref().and_then(|p| p.pixel_budget).unwrap_or(budget);
+    let job = retouch_cmds::content_aware_move_preview_with_pixel_budget(&app.session, params, budget);
     spawn(job.ok()?, key, false)
 }
 

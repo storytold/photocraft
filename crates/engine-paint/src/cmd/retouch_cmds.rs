@@ -37,7 +37,8 @@ pub use pattern_stamp::{
 mod periodic;
 mod remove;
 pub use content_aware_move::{
-    ContentAwarePreview, preview as content_aware_move_preview, preview_with_pixel_budget as content_aware_move_preview_with_pixel_budget,
+    ContentAwarePreview, PREVIEW_MAX_PIXELS as CONTENT_AWARE_MOVE_PREVIEW_MAX_PIXELS, preview as content_aware_move_preview,
+    preview_with_pixel_budget as content_aware_move_preview_with_pixel_budget,
 };
 pub(crate) use patch::admit_refusal as patch_admit_refusal;
 pub use patch::check as patch_check;
