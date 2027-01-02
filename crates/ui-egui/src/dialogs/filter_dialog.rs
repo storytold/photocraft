@@ -2254,6 +2254,16 @@ fn seed_flame_path(app: &PhotocraftApp, command: &str, recorded: Option<&Value>,
     }
 }
 
+/// The first Fibers dialog, and one after a Cancel, opens with a new seed; the seed of the last run is remembered, and
+/// the dialog lays it over this one (#29838).
+fn seed_fibers(command: &str, params: &[Param], fields: &mut DialogFields) {
+    if command == photocraft_engine::filters_ext::FIBERS
+        && let Some(seed) = params.iter().find(|p| p.key == "seed").and_then(|p| field_for(p, &json!(photocraft_engine::filters_ext::fresh_seed())))
+    {
+        fields.set("seed", seed);
+    }
+}
+
 /// Whether the filter draws a new pattern on every run and its dialog previews it.
 fn draws_new_pattern(command: &str) -> bool {
     matches!(command, "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
@@ -2301,13 +2311,7 @@ fn open_as(
             overlay(&params, &own, &mut fields);
         }
     }
-    // The first Fibers dialog, and one after a Cancel, opens with a new seed; the seed of the last run is remembered, and
-    // the dialog lays it over this one (#29838).
-    if command == photocraft_engine::filters_ext::FIBERS
-        && let Some(seed) = params.iter().find(|p| p.key == "seed").and_then(|p| field_for(p, &json!(photocraft_engine::filters_ext::fresh_seed())))
-    {
-        fields.set("seed", seed);
-    }
+    seed_fibers(command, &params, &mut fields);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = match (command, layer) {
