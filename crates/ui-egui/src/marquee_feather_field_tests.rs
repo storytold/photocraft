@@ -126,8 +126,9 @@ fn a_dot_region_reads_its_own_mark_groups_thousands_and_takes_a_lone_comma_as_ze
             (10.0, "-3", Some(0.0)),
             (10.0, "1001", Some(1000.0)),
             // The other decimal mark groups thousands before exactly three digits and is 0 px elsewhere, also after an operator
-            // (#19768). After a lone zero it is read as the decimal mark.
+            // (#19768). Before three digits but after a lone zero it is the decimal mark.
             (10.0, "2,5", Some(0.0)),
+            (10.0, "0,1", Some(0.0)),
             (10.0, "12,50", Some(0.0)),
             (10.0, "*2,5", Some(0.0)),
             (10.0, "/2,5", Some(0.0)),
@@ -150,7 +151,7 @@ fn a_dot_region_reads_its_own_mark_groups_thousands_and_takes_a_lone_comma_as_ze
 }
 
 #[test]
-fn a_comma_region_reads_a_period_as_zero_unless_it_groups_and_keeps_exponents_units_and_sums() {
+fn a_comma_region_reads_a_period_as_zero_unless_it_groups_and_keeps_exponents_units_and_products() {
     check(
         "de-DE",
         &[
@@ -168,6 +169,7 @@ fn a_comma_region_reads_a_period_as_zero_unless_it_groups_and_keeps_exponents_un
             (10.0, "", Some(0.0)),
             (10.0, "2.5", Some(0.0)),
             (10.0, "2.55", Some(0.0)),
+            (10.0, "0.5", Some(0.0)),
             (10.0, "*2.5", Some(0.0)),
             // #19768: a period before three digits groups, except after a lone zero when that period is the number's only mark.
             (10.0, "1.000", Some(1000.0)),
@@ -206,7 +208,7 @@ fn invalid_pixels_restore_the_previous_value_on_enter_or_focus_loss() {
     let (mut f, app) = rig("de-DE", Tool::Lasso);
     type_value(&mut f, "7,5", Key::Enter);
     // Letters no unit holds are tool keys (#18133); `x` is a unit letter that makes no number.
-    for (text, commit) in [("x", Key::Enter), ("10 mm", Key::Enter), ("1 cm", Key::Tab), ("x", Key::Tab)] {
+    for (text, commit) in [("x", Key::Enter), ("1 cm", Key::Tab), ("10 mm", Key::Enter), ("x", Key::Tab)] {
         type_value(&mut f, text, commit);
         near(&app, 7.5);
         let message = alert(&app);

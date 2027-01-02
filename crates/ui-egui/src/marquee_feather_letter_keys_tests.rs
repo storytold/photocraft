@@ -106,9 +106,16 @@ fn a_letter_no_unit_holds_drops_the_draft_and_picks_its_tool() {
     key(&mut h, Key::Enter, Modifiers::NONE);
     assert_eq!(h.state().ui.tool, Tool::RectMarquee, "unit letters pick no tool");
     assert_eq!(h.state().ui.tool_options.feather(Tool::RectMarquee), 12.0);
+    let mark = craft::i18n::Region::system().decimal.filter(|mark| *mark == ',').unwrap_or('.');
+    focus_field(&mut h, "Feather");
+    type_text(&mut h, &format!("12{mark}3"));
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool_options.feather(Tool::RectMarquee), 12.3, "a typed tenth is kept");
+    let selection = h.state().session.active().unwrap().doc.selection.clone();
     focus_field(&mut h, "Feather");
     key(&mut h, Key::ArrowUp, Modifiers::NONE);
-    assert!((h.state().ui.tool_options.feather(Tool::RectMarquee) - 12.1).abs() < 1e-4, "Up adds a tenth");
+    assert!((h.state().ui.tool_options.feather(Tool::RectMarquee) - 12.4).abs() < 1e-4, "Up adds a tenth");
+    assert!(h.state().session.active().unwrap().doc.selection == selection, "the arrow moves no selection");
 }
 
 #[test]

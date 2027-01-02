@@ -147,9 +147,12 @@ fn the_canvas_draws_the_tint_and_follows_every_selection_change() {
     h.run_steps(3);
     assert!(!tint_shown(&h), "Deselect leaves no tint behind");
     h.state_mut().run("select.all", json!({})).unwrap();
+    h.run_steps(1);
     let before = revision(h.state());
     h.state_mut().ui.tool_options.selection_brush_overlay = SelectionOverlayColor::Blue;
     assert_ne!(revision(h.state()), before, "a new colour redraws the tint");
+    h.run_steps(1);
+    assert!(tint_shown(&h), "the new colour shows as the tint");
 }
 
 #[test]
