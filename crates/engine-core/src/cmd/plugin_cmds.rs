@@ -112,6 +112,12 @@ fn plugin_by_id(cmd: &str, p: &Value) -> Result<std::sync::Arc<Plugin>> {
     registry::get(id).ok_or_else(|| err(photocraft_plugins::Error::NotFound(id.into())))
 }
 
+/// Fails unless the plug-in a recorded `plugin.run` smart filter names is installed (waiting for a folder still
+/// loading), as a re-render would otherwise skip the filter and keep the pixels without its effect.
+pub(crate) fn require_installed(params: &Value) -> Result<()> {
+    plugin_by_id(RUN, params).map(drop)
+}
+
 /// [`plugin_by_id`] for a metadata query that runs on the interface thread before a cancellable worker starts (the
 /// preview's scaling): it never waits for a folder that is still loading, so a plug-in that isn't installed yet counts
 /// as missing, as the query's callers expect.

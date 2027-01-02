@@ -82,3 +82,29 @@ fn an_unavailable_source_blocks_only_a_needed_exposure_redraw() {
     .unwrap();
     s.execute("edit.assignProfile", gamma).unwrap();
 }
+
+#[test]
+fn a_visible_plugin_filter_that_is_not_installed_blocks_the_redraw() {
+    let mut s = exposed(8);
+    s.edit("Add plug-in filter", |doc, id| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id.unwrap()).unwrap().content else { panic!("expected a smart object") };
+        let filter = photocraft_doc::SmartFilter {
+            command: "plugin.run".into(),
+            params: json!({"id": "test.assign-exposure.not-installed", "params": {}}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        };
+        sm.smart_filters.push(filter);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.assignProfile", json!({"profile": "sgray"})).unwrap();
+    let old_profile = s.active().unwrap().doc.icc_profile.clone();
+    let before = smart(&s).cache.as_ref().unwrap().read_region(RAMP);
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"})).is_err());
+    assert_eq!(s.active().unwrap().doc.icc_profile, old_profile);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(smart(&s).cache.as_ref().unwrap().read_region(RAMP), before);
+}
