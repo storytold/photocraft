@@ -72,6 +72,8 @@ mod count_record_label_tests;
 mod count_resize_tests;
 #[cfg(test)]
 mod create_layer_bevel_tests;
+#[cfg(test)]
+mod curves_layer_lab_params_tests;
 pub mod cutout_cmds;
 pub mod distort_cmds;
 pub mod document_preset_cmds;
@@ -89,7 +91,11 @@ mod fill_path_empty_tests;
 #[cfg(test)]
 mod fill_path_several_layers_tests;
 #[cfg(test)]
+mod flame_arrangement_tests;
+#[cfg(test)]
 mod flame_history_tests;
+#[cfg(test)]
+mod flame_path_length_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;

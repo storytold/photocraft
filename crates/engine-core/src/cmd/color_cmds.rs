@@ -21,7 +21,7 @@ use craft_cms::convert::CmykConverter;
 use craft_cms::{Builtin, ColorSpace, GamutCheck, Intent, Lut3d, Profile, SampleKind, Transform};
 use photocraft_color::convert::{CmykSpace, with_cmyk_space};
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{DocId, Document, Duotone, Effect, Fill, FxPaint, Layer, LayerContent, TextStyles};
+use photocraft_doc::{DocId, Document, Effect, Fill, FxPaint, Layer, LayerContent, PreparedDuotone, TextStyles};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -64,6 +64,41 @@ pub struct ProofSetup {
     /// What is simulated: the profile itself, one or more of its plates, an RGB display or a
     /// colour vision deficiency (see `proof_sim`).
     pub kind: crate::proof_sim::ProofKind,
+    /// Fixed RGB preset chosen from the `View › Proof Setup` menu (`internetStandardRgb` or
+    /// `monitorRgb`); `None` for Working CMYK, Custom…, and simulation kinds.
+    pub preset: Option<crate::proof_sim::ProofPreset>,
+}
+
+impl ProofSetup {
+    /// Menu item id for the default proof setup (Working CMYK).
+    pub const DEFAULT_MENU_ITEM: &'static str = "view.proofSetup.workingCmyk";
+
+    /// The `View › Proof Setup` menu item id that matches this setup.
+    pub fn menu_item(&self) -> &'static str {
+        use crate::proof_sim::{ProofKind, ProofPreset};
+        match self.kind {
+            ProofKind::Plate(0) => "view.proofSetup.workingCyanPlate",
+            ProofKind::Plate(1) => "view.proofSetup.workingMagentaPlate",
+            ProofKind::Plate(2) => "view.proofSetup.workingYellowPlate",
+            ProofKind::Plate(_) => "view.proofSetup.workingBlackPlate",
+            ProofKind::CmyPlate => "view.proofSetup.workingCmyPlate",
+            ProofKind::LegacyMacintoshRgb => "view.proofSetup.legacyMacintoshRgb",
+            ProofKind::Protanopia => "view.proofSetup.colorBlindnessProtanopia",
+            ProofKind::Deuteranopia => "view.proofSetup.colorBlindnessDeuteranopia",
+            ProofKind::Profile => {
+                if self.intent != Intent::RelativeColorimetric || !self.bpc || self.simulate_paper {
+                    return "view.proofSetup.custom";
+                }
+                match self.preset {
+                    Some(ProofPreset::InternetStandardRgb) if self.name == "srgb" => "view.proofSetup.internetStandardRgb",
+                    Some(ProofPreset::MonitorRgb) if self.name == "srgb" => "view.proofSetup.monitorRgb",
+                    // `proof_setup` resolves `working` and `default` in CMYK mode, so they name the working CMYK too.
+                    None if matches!(self.name.as_str(), "working-cmyk" | "workingCmyk" | "working" | "default") => Self::DEFAULT_MENU_ITEM,
+                    _ => "view.proofSetup.custom",
+                }
+            }
+        }
+    }
 }
 
 impl Default for ProofSetup {
@@ -78,6 +113,7 @@ impl Default for ProofSetup {
             bpc: true,
             simulate_paper: false,
             kind: crate::proof_sim::ProofKind::Profile,
+            preset: None,
         }
     }
 }
@@ -2050,27 +2086,30 @@ pub(crate) fn convert_document_landing(
     Ok(())
 }
 
-/// Turns a Duotone document into the sRGB document it displays as: every gray pixel and colour
-/// value becomes its printed ink colour ([`Duotone::render`], sRGB like the inks), so converting
-/// to a colour mode or with Image › Mode › Grayscale keeps the inks' look.
+/// Turns a Duotone document into sRGB by mapping every layer's gray pixels and colour values to
+/// their printed ink colour ([`PreparedDuotone::render`], sRGB like the inks), so converting to a
+/// colour mode or with Image › Mode › Grayscale preserves the inks' look on opaque layers.
+/// Because inks are applied per layer rather than to the composite, semi-transparent or blended
+/// layers can shift relative to the canvas preview unless flattened first.
 /// Other documents (and Duotone without inks) are left alone.
 fn ink_duotone(doc: &mut Document) {
     if doc.mode != ColorMode::Duotone {
         return;
     }
     let Some(d) = doc.duotone.take_if(|d| !d.inks.is_empty()) else { return };
-    crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |surf, _| *surf = ink_surface(surf, &d));
+    let prepared = d.prepare();
+    crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |surf, _| *surf = ink_surface_prepared(surf, &prepared));
     for l in &mut doc.layers {
         convert_layer_colors(l, ColorMode::Duotone, None, &mut |c| {
             if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
-                let [r, g, b] = d.render(c.c[0]);
+                let [r, g, b] = prepared.render(c.c[0]);
                 *c = Color::rgba(r, g, b, c.alpha);
             }
         });
     }
     convert_style_colors(&mut doc.text_styles, ColorMode::Duotone, &mut |c| {
         if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
-            let [r, g, b] = d.render(c.c[0]);
+            let [r, g, b] = prepared.render(c.c[0]);
             *c = Color::rgba(r, g, b, c.alpha);
         }
     });
@@ -2078,9 +2117,14 @@ fn ink_duotone(doc: &mut Document) {
     doc.icc_profile = Some(Builtin::Srgb.profile().to_bytes());
 }
 
+#[cfg(test)]
+fn ink_surface(s: &Surface, d: &photocraft_doc::Duotone) -> Surface {
+    ink_surface_prepared(s, &d.prepare())
+}
+
 /// The RGB surface of a gray surface's ink colours (same depth and alpha), one parallel pass
 /// over the tiles. Non-gray surfaces are returned unchanged.
-fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
+fn ink_surface_prepared(s: &Surface, d: &PreparedDuotone) -> Surface {
     use rayon::prelude::*;
     let sf = s.format();
     if sf.mode != ColorMode::Grayscale {
@@ -2155,10 +2199,12 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
 /// The transparent Index layer's locks belong only to Indexed mode: leaving it frees them, also from a layer that
 /// no longer has the Background traits. The mode takes no lock of the user's, so these are the conversion's own.
 fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
+    let bounds = doc.bounds();
     if doc.mode == ColorMode::Indexed
         && mode != ColorMode::Indexed
         && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
         && let Some(layer) = doc.layers.first_mut()
+        && (layer.locks.artboard || crate::extra_cmds::layer_has_clear_pixels(layer, bounds))
     {
         layer.locks.transparency = false;
         layer.locks.position = false;
@@ -2692,6 +2738,8 @@ pub(crate) fn flatten_for_conversion(doc: &mut Document, active: &mut Option<pho
     background.locks.position = true;
     *crate::pixels_mut(&mut background)? = surface;
     *active = Some(background.id);
+    // As Flatten Image does: layer-based slices of shown layers survive the merge as user slices.
+    crate::cmd::slice_cmds::keep_layer_slices(doc);
     doc.layers = vec![background].into();
     Ok(())
 }
@@ -2882,7 +2930,9 @@ fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>
 fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
-    let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+    let raw = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk");
+    let preset = crate::proof_sim::ProofPreset::from_id(raw);
+    let name = if preset.is_some() { "srgb" } else { raw }.to_string();
     // The setup's own profile stays when it names a file that is gone, so OK in the dialog keeps
     // it as it is (#27936); another profile that cannot be read is refused.
     let profile = match proof_profile(s, &name, &doc) {
@@ -2904,6 +2954,7 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         bpc: bool_param(p, "bpc", true),
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
+        preset,
     };
     let pv = s.color_mut().proof_mut_replacing(id);
     pv.setup = setup.clone();

@@ -409,10 +409,13 @@ pub(super) fn from(d: &Descriptor) -> Mapped {
     mapped().map_or(Mapped::Unsupported { harmless: false }, |p| step(CMD, p))
 }
 
-/// This export can omit a zero seed, a false `newLayer`, and an empty path from an older dialog.
+/// The settings the text has no key for, given the value the command runs the same as leaving
+/// them out (the settings dialog sends them): seed 0, arrangement 1 (the seed 0 it maps to), no new layer, an
+/// empty path. The text holds arrangement 1 only, so any other arrangement is not written here.
 fn is_default_extra(key: &str, v: &Value) -> bool {
     match key {
         "seed" => v.as_f64() == Some(0.0),
+        "arrangement" => v.as_f64() == Some(1.0),
         "newLayer" => v.as_bool() == Some(false),
         "path" => v.as_str() == Some(""),
         _ => false,
@@ -421,8 +424,9 @@ fn is_default_extra(key: &str, v: &Value) -> bool {
 
 /// Write an imported Flame step back: the recorded descriptor, with only the values changed
 /// since the import rewritten in its text. A step without a recorded descriptor, or with a
-/// setting the text can't hold (a layer, a path, a seed other than 0, a new layer…), is not
-/// written here. A seed of 0, no new layer and a legacy empty path can be omitted from this event.
+/// setting the text can't hold (a layer, a path, a seed other than 0, an arrangement other than
+/// 1, a new layer…), is not written here. A seed of 0, an arrangement of 1, no new layer and an empty
+/// path, as the settings dialog sends them, are the same as leaving them out.
 pub(super) fn to(_: &str, p: &Value) -> Option<Descriptor> {
     let o = p.as_object()?;
     if !pixel_target(p) || o.iter().any(|(k, v)| k != SOURCE && k != "target" && !FIELDS.iter().any(|f| !f.1.is_empty() && f.1 == k) && !is_default_extra(k, v))

@@ -23,7 +23,7 @@ impl PhotocraftApp {
         self.run_typed_with_target(crate::transform_tool::SAVE_FOR_WEB, params, Some(source)).map_err(|error| error.to_string())
     }
 
-    fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+    pub(crate) fn ensure_command_allowed(&mut self, id: &str) -> EngineResult<()> {
         // A command waits for the open live-shape question, which applies only to the document
         // as it was asked.
         if let Some(why) = crate::dialogs::live_shape_prompt::refusal(self, id) {
@@ -38,6 +38,11 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, message });
         }
+        Ok(())
+    }
+
+    fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        self.ensure_command_allowed(id)?;
         // Selecting a layer, also the one already active, shows its own values in the type controls again (#31404).
         if id == "layer.select" {
             self.ui.chosen_type_preset = None;

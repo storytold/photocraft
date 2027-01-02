@@ -339,7 +339,7 @@ pub(crate) mod params {
         captured: Value,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
-        open_with(app, key, fields, captured, Some(SaveKey::named(memory_scope(key))), build)
+        open_with(app, key, fields, captured, Some(SaveKey::named(memory_scope(key))), None, build)
     }
 
     /// [`open_param`] for a dialog that remembers nothing (a spec dialog, a smart edit).
@@ -350,16 +350,29 @@ pub(crate) mod params {
         captured: Value,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
-        open_with(app, key, fields, captured, None, build)
+        open_with(app, key, fields, captured, None, None, build)
     }
 
-    /// The one body of the two openers: `save` is the remember key, when the dialog has one.
+    /// [`open_param_unsaved`] for a sub-dialog of the open dialog `parent`: closing the parent closes it too.
+    pub(crate) fn open_param_child(
+        app: &mut PhotocraftApp,
+        key: &str,
+        fields: DialogFields,
+        parent: DialogId,
+        build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
+    ) -> DialogId {
+        open_with(app, key, fields, Value::Null, None, Some(parent), build)
+    }
+
+    /// The one body of the openers: `save` is the remember key, when the dialog has one, and `parent` the dialog it is
+    /// a sub-dialog of.
     fn open_with(
         app: &mut PhotocraftApp,
         key: &str,
         fields: DialogFields,
         captured: Value,
         save: Option<SaveKey>,
+        parent: Option<DialogId>,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
         let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert" | "view.proofSetup") {
@@ -418,7 +431,10 @@ pub(crate) mod params {
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
         let dialog = if family_for(key).is_some_and(|family| family.check.is_some()) { dialog.held_ok() } else { dialog };
         app.framework.captured.insert(key.to_owned(), captured);
-        app.framework.dialogs.open(dialog)
+        match parent {
+            Some(parent) => app.framework.dialogs.open_child(dialog, parent),
+            None => app.framework.dialogs.open(dialog),
+        }
     }
 
     /// The id the dialog `key` keeps its last Preview choice under for this app run, when it keeps one: each dialog
@@ -492,6 +508,24 @@ pub(crate) mod params {
         }
         answer_held(app);
         answer_requests(app, ctx);
+    }
+
+    /// Place Scale Marker's Length follows the active document's width and scale while it is open (#25870). It runs
+    /// before the host shows the rows, so the pass that takes a typed Length checks it against the document as it is.
+    pub(crate) fn feed_scale_marker_length(app: &PhotocraftApp) {
+        if hosted(app).into_iter().any(|id| is_scale_marker(app, id)) {
+            crate::analysis::dialogs::publish_length_top(app);
+        }
+    }
+
+    /// Whether dialog `id` is Place Scale Marker.
+    pub(super) fn is_scale_marker(app: &PhotocraftApp, id: DialogId) -> bool {
+        key_of(app, id).as_deref() == Some("image.analysis.placeScaleMarker")
+    }
+
+    /// The Length Place Scale Marker `id` holds in its form now.
+    pub(super) fn scale_marker_length(app: &PhotocraftApp, id: DialogId) -> Option<f64> {
+        app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id)?.fields?.get("length")?.as_f64()
     }
 
     /// The ids of the open hosted parameter dialogs.
@@ -604,6 +638,12 @@ pub(crate) mod params {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
             }
+            // Place Scale Marker's Length row words its own alerts (#25870).
+            if key.as_deref() == Some("image.analysis.placeScaleMarker")
+                && let Some(message) = crate::analysis::dialogs::take_length_alert(ctx)
+            {
+                range = Some(craft::ui::dialog::Alert::new(tl!("PhotoCraft"), message));
+            }
             // Paragraph Text Size words its fields' alerts itself, invalid entries included (#29450).
             if key.as_deref().is_some_and(paragraph_text_size::owns)
                 && let Some(alert) = paragraph_text_size::take_alert(ctx)
@@ -646,7 +686,7 @@ pub(crate) mod params {
                 let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());
                 if range.is_some() {
                     let env = craft::ui::runtime::env::Env::of_root(ctx);
-                    range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
+                    range = filter_dialog::rows_range_alert(&env, command, dialog.fields(), &edited).or(range);
                 }
             } else if matches!(key.as_deref(), Some("filter.blur.surfaceBlur" | "layer.newFilterLayer.blur.surfaceBlur"))
                 && let Some(alert) = range.take()
@@ -699,6 +739,10 @@ pub(crate) mod params {
             }
             if key.as_deref() == Some(super::file_forms::CREATE_DROPLET) && footer.as_deref() == Some(super::file_forms::CHOOSE_DROPLET_OUTPUT) {
                 super::file_forms::choose_droplet_output(app, id);
+            }
+            // Script Events Manager's "Add an Event..." entry opens its sub-dialog (#26531).
+            if key.as_deref() == Some(super::file_forms::SCRIPT_EVENTS) {
+                super::file_forms::follow_script_events(app, id);
             }
             if key.as_deref() == Some(super::file_forms::SCRIPT_EVENTS) && footer.as_deref() == Some(super::file_forms::SCRIPT_PATH_PICK) {
                 super::file_forms::browse_script_events_script(app, id);
@@ -1056,6 +1100,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     find_replace_ui::show(app, ui.ctx());
     match_font_ui::show(app, ui.ctx());
     image_processor_ui::feed_source_availability(app, ui.ctx());
+    params::feed_scale_marker_length(app);
     new_doc_ui::with_unit_names(app, ui, history_copy::run_host);
     take_results(app, &ui.ctx().clone());
 }
@@ -1068,6 +1113,12 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
         return Err(format!("no dialog {}", id.value()));
     }
     params::check_frame_dialog(app, id).map_err(|error| error.as_str().to_owned())?;
+    // Place Scale Marker's Length is outside its range, typed and not yet committed by the field or set from outside (#25870).
+    if params::is_scale_marker(app, id)
+        && let Some(refusal) = crate::analysis::dialogs::length_refusal(app, params::scale_marker_length(app, id))
+    {
+        return Err(refusal);
+    }
     // Automation confirming a dialog that stands for a command is judged as that command, whichever way the answer
     // arrives (a control request or synthetic input).
     #[cfg(not(target_arch = "wasm32"))]
@@ -1467,6 +1518,8 @@ mod filter_reset_tests;
 pub(crate) mod find_replace_ui;
 #[cfg(test)]
 mod flame_color_default_tests;
+#[cfg(test)]
+mod flame_path_length_tests;
 #[cfg(test)]
 mod flame_quality_default_tests;
 #[cfg(test)]

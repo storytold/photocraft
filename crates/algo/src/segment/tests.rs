@@ -911,7 +911,7 @@ fn focus_area_selects_sharp_half() {
         [v, v * 0.8, 0.3]
     });
     let s = ImageSampler { img: &img, origin: (0, 0) };
-    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 0.5, 0.0, false).unwrap();
+    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 3.5, 0.01, false).unwrap();
     let (mut l, mut r) = (0usize, 0usize);
     for y in 0..h as i32 {
         for x in 0..w as i32 {
@@ -942,7 +942,7 @@ fn focus_area_snaps_narrow_and_wide_components_without_spill() {
         [v, v, v]
     });
     let s = ImageSampler { img: &img, origin: (0, 0) };
-    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 0.5, 0.0, false).unwrap();
+    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 3.5, 0.01, false).unwrap();
     // Measure tight bounds inside the right half (around the 20 px narrow bar).
     let mut n_bbox: Option<Rect> = None;
     let mut n_count = 0usize;

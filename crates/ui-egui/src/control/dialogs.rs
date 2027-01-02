@@ -481,6 +481,14 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
         return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
     }
+    // Script Events Manager's "Add an Event" sub-dialog is no command, but its OK keeps a custom event in the Script
+    // Events preferences (#26531): it is judged as the manager command it runs, with the values it gives it.
+    if key == crate::dialogs::file_forms::ADD_EVENT {
+        use crate::dialogs::file_forms::{EVENT_LABEL, EVENT_NAME, SCRIPT_EVENTS};
+        let fields = fields_of(app, id);
+        let text = |key: &str| fields.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned();
+        return Some((SCRIPT_EVENTS.to_owned(), json!({"addEvent": {"name": text(EVENT_NAME), "label": text(EVENT_LABEL)}})));
+    }
     // Save As's ICC Profile question is no command, but its OK writes the file it holds back (#26063): it is judged as
     // that Save As, with the picked path and the box's answer.
     if key == crate::save_as_icc_ui::KIND {
@@ -656,10 +664,8 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
     {
         return err(e);
     }
-    for (field, value) in map_request(app, id, field, value) {
-        if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
-            return err(e);
-        }
+    if let Err(e) = apply_field(app, ctx, id, field, value) {
+        return err(e);
     }
     crate::dialogs::take_results(app, ctx);
     ok(Value::Null)
@@ -897,9 +903,9 @@ fn wait_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::dialogs::take_results(app, ctx);
 }
 
-fn apply_field(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field: &str, value: &Value) -> Result<(), String> {
-    for (field, value) in map_request(app, id, field, value.clone()) {
-        app.framework.dialogs.set_json_field(ctx, id, &field, value)?;
+fn apply_field(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field: &str, value: Value) -> Result<(), String> {
+    for (field, value) in map_request(app, id, field, value) {
+        crate::gallery_ui::keeping_patterns(app, id, &field, |app| app.framework.dialogs.set_json_field(ctx, id, &field, value))?;
     }
     Ok(())
 }
@@ -934,14 +940,14 @@ pub(crate) fn workspace_ui(app: &mut PhotocraftApp, ctx: &egui::Context, key: &s
             }
             "set" if value.is_object() => {
                 for (field, value) in value.as_object().into_iter().flatten() {
-                    if let Err(e) = apply_field(app, ctx, id, field, value) {
+                    if let Err(e) = apply_field(app, ctx, id, field, value.clone()) {
                         refusals.push(format!("`{field}`: {e}"));
                     }
                 }
                 Ok(())
             }
             "commit" | "cancel" => Ok(()),
-            field => apply_field(app, ctx, id, field, value),
+            field => apply_field(app, ctx, id, field, value.clone()),
         };
         if let Err(e) = step {
             refusals.push(format!("`{name}`: {e}"));

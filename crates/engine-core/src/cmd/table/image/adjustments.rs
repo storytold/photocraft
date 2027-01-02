@@ -294,7 +294,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 let eyedropped = if matches!(kind.as_str(), "levels" | "curves") { crate::adjust_params::eyedropper_from_params(s, &kind, p)? } else { None };
                 let mut adj = match eyedropped {
                     Some(adj) => adj,
-                    None => crate::adjust_params::from_command_params(&kind, p, None, doc_mode(s))?,
+                    None => {
+                        if kind == "curves" {
+                            crate::adjust_params::check_lab_curves_composite("layer.newAdjustmentLayer.curves", p, doc_mode(s))?;
+                        }
+                        crate::adjust_params::from_command_params(&kind, p, None, doc_mode(s))?
+                    }
                 };
                 if let photocraft_doc::Adjustment::PhotoFilter { preserve_luminosity, .. } = &mut adj
                     && p.get("preserveLuminosity").is_none_or(Value::is_null)
@@ -413,6 +418,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         } else {
                             p.clone()
                         };
+                        check_image_curves_lab(s, &kind, &tone, p)?;
                         crate::adjust_params::from_command_params(&kind, &tone, None, adjust_mode(s, p))?
                     }
                 };
@@ -516,6 +522,13 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     });
     v
+}
+
+fn check_image_curves_lab(s: &crate::Session, kind: &str, tone: &Value, p: &Value) -> crate::Result<()> {
+    if kind == "curves" && crate::color_channels::target(s, p)?.is_none() {
+        crate::adjust_params::check_lab_curves_composite("image.adjustments.curves", tone, adjust_mode(s, p))?;
+    }
+    Ok(())
 }
 
 /// `p` with Color Lookup's defaults: tetrahedral interpolation and dither on, as the reference application applies

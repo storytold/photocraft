@@ -74,6 +74,17 @@ fn index_param(m: &mut Map<String, Value>, k: &str, names: &[&str]) {
     }
 }
 
+/// The command id of Filter › Render › Flame.
+pub const FLAME: &str = "filter.render.flame";
+/// The shortest path length Flame accepts, in pixels (#30275, measured).
+pub const FLAME_MIN_PATH_LENGTH: f64 = 50.0;
+/// The longest path length Flame accepts, in pixels (#30275, from reference message).
+pub const FLAME_MAX_PATH_LENGTH: f64 = 50_000.0;
+/// Flame's refusal of a path shorter than [`FLAME_MIN_PATH_LENGTH`].
+pub const FLAME_PATH_TOO_SHORT: &str = "The path is too short for Flame. Use a path between 50 and 50,000 pixels long.";
+/// Flame's refusal of a path longer than [`FLAME_MAX_PATH_LENGTH`].
+pub const FLAME_PATH_TOO_LONG: &str = "The path is too long for Flame. Use a path between 50 and 50,000 pixels long.";
+
 /// A saved path named by Flame must exist, including on playback (#30270). An omitted or blank
 /// name, `"work"` (case-insensitive), or `"Work Path"` chooses the nonempty work path, then the
 /// first saved path, unless a saved path has exactly that name (PSD import keeps such names),
@@ -93,22 +104,38 @@ pub(crate) fn flame_path<'a>(s: &'a Session, p: &Value) -> Result<Option<&'a pho
     }
 }
 
-/// Flatten the selected path into the polylines Flame follows.
-fn flame_paths(path: &photocraft_doc::Path) -> Option<Vec<Vec<(f32, f32)>>> {
-    let polys: Vec<Vec<(f32, f32)>> = photocraft_vector::flatten_path(path, 0.5)
-        .into_iter()
-        .map(|pl| {
-            let mut v: Vec<(f32, f32)> = pl.pts.iter().map(|&(x, y)| (x as f32, y as f32)).collect();
-            if pl.closed
-                && let Some(&f) = v.first()
-            {
-                v.push(f);
-            }
-            v
-        })
-        .filter(|v| !v.is_empty())
-        .collect();
-    (!polys.is_empty()).then_some(polys)
+/// Flattened subpaths of the path Flame follows (see [`flame_path`]). `None` when the document has
+/// no path.
+fn flame_polylines(s: &Session, p: &Value) -> Result<Option<Vec<photocraft_vector::Polyline>>> {
+    let Some(path) = flame_path(s, p)? else { return Ok(None) };
+    let polys: Vec<photocraft_vector::Polyline> = photocraft_vector::flatten_path(path, 0.5).into_iter().filter(|pl| !pl.pts.is_empty()).collect();
+    Ok((!polys.is_empty()).then_some(polys))
+}
+
+/// Why `polys` is outside Flame's path length limits (`None` when within `[50, 50_000]` px).
+fn path_length_refusal(polys: &[photocraft_vector::Polyline]) -> Option<&'static str> {
+    let total: f64 = polys.iter().map(photocraft_vector::Polyline::length).sum();
+    if total < FLAME_MIN_PATH_LENGTH {
+        Some(FLAME_PATH_TOO_SHORT)
+    } else if !total.is_finite() || total > FLAME_MAX_PATH_LENGTH {
+        Some(FLAME_PATH_TOO_LONG)
+    } else {
+        None
+    }
+}
+
+/// Why Flame can't run on the active document's path: its total length across all subpaths is
+/// outside `[50, 50_000]` pixels (#30275). The menu shows it instead of the dialog. Returns `None`
+/// when the document has no path or when the path is within the limits.
+pub fn flame_path_length_refusal(s: &Session) -> Option<&'static str> {
+    flame_path_length_refusal_for(s, &Value::Null)
+}
+
+/// [`flame_path_length_refusal`] for a call with `params` (evaluating its `path` parameter when
+/// given, otherwise the document's work path or first saved path).
+pub fn flame_path_length_refusal_for(s: &Session, p: &Value) -> Option<&'static str> {
+    let polys = flame_polylines(s, p).ok().flatten()?;
+    path_length_refusal(&polys)
 }
 
 /// Draws `prims` onto the target layer as one undo step.
@@ -156,9 +183,6 @@ fn canvas(s: &Session) -> Result<Rect> {
 /// The swatch Flame's custom colour starts from: RGB 255, 110, 28 (`#ff6e1c`).
 const FLAME_ORANGE: [f32; 4] = [1.0, 110.0 / 255.0, 28.0 / 255.0, 1.0];
 
-/// The Flame command's id.
-pub const FLAME: &str = "filter.render.flame";
-
 /// Steps recorded before #30294 name Flame's fifth type `multipleFlamesVariousLength`; the Flame Type
 /// row only lists `multipleFlamesVariousAngle`, so a dialog must be given the current name.
 pub fn current_flame_type(name: &str) -> &str {
@@ -178,6 +202,12 @@ pub fn current_flame_values(command: &str, values: &mut Map<String, Value>) {
 
 fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     smart_object_refusal(s, "filter.render.flame", p)?;
+    let found = flame_polylines(s, p)?;
+    if let Some(polys) = &found
+        && let Some(why) = path_length_refusal(polys)
+    {
+        return Err(EngineError::Other(why.into()));
+    }
     let mut m = normalized(p, &["color"]);
     current_flame_values(FLAME, &mut m);
     let custom = m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color"));
@@ -194,18 +224,38 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
         let i = ["draft", "low", "medium", "high", "fine"].iter().position(|n| *n == q).unwrap_or(2);
         m.insert("quality".into(), json!(i));
     }
-    whole_numbers(&mut m, &["seed"]);
-    let spec: FlameSpec = spec_from(m)?;
-    let found = flame_path(s, p)?.and_then(flame_paths);
-    let used_path = found.is_some();
-    let paths = found.unwrap_or_else(|| {
-        let c = canvas(s).unwrap_or(Rect::new(0, 0, 1, 1));
-        if spec.flame_type == render2::FlameType::CandleLight {
-            vec![vec![(c.x0 as f32 + c.width() as f32 * 0.5, c.y0 as f32 + c.height() as f32 * 0.75)]]
-        } else {
-            vec![render2::default_flame_path(c)]
+    whole_numbers(&mut m, &["seed", "arrangement"]);
+    if let Some(v) = m.remove("arrangement") {
+        let arrangement: u32 = serde_json::from_value(v).map_err(|e| EngineError::Other(format!("invalid parameters: arrangement: {e}")))?;
+        if !m.contains_key("seed") {
+            m.insert("seed".into(), json!(arrangement.clamp(1, 100) - 1));
         }
-    });
+    }
+    let spec: FlameSpec = spec_from(m)?;
+    let used_path = found.is_some();
+    let paths = found
+        .map(|polys| {
+            polys
+                .into_iter()
+                .map(|pl| {
+                    let mut v: Vec<(f32, f32)> = pl.pts.iter().map(|&(x, y)| (x as f32, y as f32)).collect();
+                    if pl.closed
+                        && let Some(&f) = v.first()
+                    {
+                        v.push(f);
+                    }
+                    v
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            let c = canvas(s).unwrap_or(Rect::new(0, 0, 1, 1));
+            if spec.flame_type == render2::FlameType::CandleLight {
+                vec![vec![(c.x0 as f32 + c.width() as f32 * 0.5, c.y0 as f32 + c.height() as f32 * 0.75)]]
+            } else {
+                vec![render2::default_flame_path(c)]
+            }
+        });
     let prims = render2::flame(&spec, &paths);
     draw(s, "Flame", p, prims, json!({ "usedPath": used_path }))
 }
@@ -311,11 +361,11 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
-            id: "filter.render.flame",
+            id: FLAME,
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousAngle|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine"="medium","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
+            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousAngle|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"arrangement":1..100=1,"seed":u32=0,"quality":"draft|low|medium|high|fine"="medium","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
             enabled: has_doc,
             run: run_flame,
             journal: true,

@@ -55,6 +55,7 @@ mod steps_gradient;
 mod steps_image;
 mod steps_layer;
 mod steps_layer_style;
+mod steps_lens_blur;
 mod steps_lookup;
 mod steps_make;
 mod steps_measurement;
@@ -99,7 +100,7 @@ pub(crate) use steps_content_aware::caf_remembered;
 pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
 #[cfg(test)]
 use steps_doc::crop_from;
-pub use steps_doc::{bitmap_seed_unsupported, paste_keeps_position};
+pub use steps_doc::{bitmap_seed_unsupported, bits32_flatten_unsupported, paste_keeps_position};
 /// The key an imported Flame step keeps its recorded descriptor under: the settings editor hides it (`__`) and its
 /// answer must keep it, or the edited step could no longer be saved back as the recorded event (#30317).
 pub use steps_flame::SOURCE as FLAME_SOURCE;
@@ -228,6 +229,9 @@ mod caf_action_values_tests;
 mod layer_props_tests;
 
 #[cfg(test)]
+mod lens_blur_step_tests;
+
+#[cfg(test)]
 mod layer_effects_set_tests;
 
 #[cfg(test)]
@@ -300,6 +304,8 @@ mod levels_auto_entry_tests;
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]
 mod canvas_size_default_anchor_tests;
 
+#[cfg(test)]
+mod alpha_channel_steps_tests;
 #[cfg(test)]
 mod color_range_sampled_tests;
 #[cfg(test)]

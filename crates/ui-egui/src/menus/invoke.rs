@@ -39,7 +39,8 @@ pub(crate) fn panel_alias(id: &str) -> Option<&'static str> {
 pub(super) fn proof_preset(id: &str) -> Option<&'static str> {
     Some(match id.strip_prefix("view.proofSetup.")? {
         "workingCmyk" => "working-cmyk",
-        "internetStandardRgb" | "monitorRgb" => "srgb",
+        "internetStandardRgb" => "internetStandardRgb",
+        "monitorRgb" => "monitorRgb",
         _ => return None,
     })
 }
@@ -147,6 +148,7 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
         && crate::enable_rules::refusal(app, id, &params).is_none()
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
             .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::grayscale_mode_prompt::ask(app)).flatten())
+            .or_else(|| (id == "image.mode.bits32").then(|| crate::dialogs::grayscale_mode_prompt::ask_bits32(app)).flatten())
             .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::bitmap_to_gray_dialog::ask(app)).flatten())
     {
         return prompt.map(dialog_reply).map_err(EngineError::Other);

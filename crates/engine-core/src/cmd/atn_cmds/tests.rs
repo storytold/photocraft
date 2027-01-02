@@ -1011,12 +1011,17 @@ fn settings_at_the_value_the_event_plays_still_export() {
 
 /// Every exported command has a canonical import, including recorded full-stack navigation.
 #[test]
-/// 32 Bits/Channel with an explicit `flatten` choice (`false` is OK in the mode prompt, `true` is Flatten) has no ATN field, so it is not written as a plain `Dpth` that replays as the merge.
+/// 32 Bits/Channel with `flatten: false` (OK in the mode prompt's discard warning) has no ATN field, so it is not written as a plain `Dpth` that replays as the merge; `flatten: true` is written as Flatten Image then `Dpth`.
 fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
     crate::install().unwrap();
     assert!(export_item("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
-    assert!(export_item("image.mode.bits32", &json!({"flatten": true}), "S").is_none());
+    assert!(convert::export_items("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
     assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
+    let items = convert::export_items("image.mode.bits32", &json!({"flatten": true}), "S").unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].event, AtnEvent::Code(*b"FltI"));
+    assert_eq!(items[1].descriptor.as_ref().and_then(|d| get_num(d, "Dpth")), Some(32.0));
+    assert_eq!(convert::export_items("image.mode.bits32", &json!({}), "S").unwrap().len(), 1);
 }
 
 /// The Bitmap event has no field for a Diffusion Dither step's own grain seed, so saving names the step instead of
@@ -1109,6 +1114,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("filter.pixelate.mosaic", json!({"cellSize":31.5})),
         ("filter.pixelate.pointillize", json!({"cellSize":19})),
         ("filter.blur.gaussianBlur", json!({"radius": 3.5})),
+        ("filter.blur.lensBlur", json!({"depthMap":"channel","depthChannel":2,"shape":"pentagon","radius":7.5,"invert":true})),
         ("filter.sharpen.unsharpMask", json!({"amount": 120, "radius": 1.5, "threshold": 3})),
         ("filter.noise.addNoise", json!({"amount": 12.5, "distribution": "gaussian", "monochromatic": true, "seed": 7})),
         ("filter.noise.median", json!({"radius": 2})),
@@ -1484,6 +1490,8 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layerComp.apply", json!({"comp": {"index": 2}})),
         ("layerComp.apply", json!({"comp": {"id": 7}})),
         ("layerComp.apply", json!({"comp": {"ordinal": "Nxt"}})),
+        ("channel.new", json!({"name": "Alpha", "indicates": "selected", "color": "#00ff00", "opacity": 60})),
+        ("channel.options", json!({"indicates": "masked"})),
         ("channel.newSpot", json!({"name": "Spot 1", "color": "#ff0000", "solidity": 50})),
         ("channel.options", json!({"solidity": 55, "spotOnly": true})),
     ];

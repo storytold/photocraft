@@ -77,6 +77,31 @@ impl ProofKind {
     }
 }
 
+/// Fixed `View › Proof Setup` RGB entry chosen from the menu, distinguishing
+/// Internet Standard RGB and Monitor RGB from each other and from `srgb` picked in `Custom…`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum ProofPreset {
+    InternetStandardRgb,
+    MonitorRgb,
+}
+
+impl ProofPreset {
+    pub fn id(self) -> &'static str {
+        match self {
+            ProofPreset::InternetStandardRgb => "internetStandardRgb",
+            ProofPreset::MonitorRgb => "monitorRgb",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Self> {
+        Some(match s {
+            "internetStandardRgb" => ProofPreset::InternetStandardRgb,
+            "monitorRgb" => ProofPreset::MonitorRgb,
+            _ => return None,
+        })
+    }
+}
+
 /// View › 32-bit Preview Options.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -369,6 +394,7 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
         }
     };
     pv.setup.kind = kind;
+    pv.setup.preset = None;
     pv.enabled = true;
     Ok(json!({"proof": kind.id(), "profile": pv.setup.profile.description, "proofColors": true}))
 }

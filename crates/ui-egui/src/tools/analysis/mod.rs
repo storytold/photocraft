@@ -308,12 +308,19 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "image.analysis.selectDataPoints" => Some(true),
         DEFAULT_SCALE | SET_SCALE => Some(app.session.active().is_some_and(|doc| doc.doc.measurement.scale.is_default() == (id == DEFAULT_SCALE))),
         _ => {
-            // View › Proof Setup simulations: checked while that proof is shown.
+            // View › Proof Setup: always marks the setup in use (even with Proof Colors off),
+            // including Working CMYK, the two sRGB presets and Custom….
             // A check item with no document too: an item's kind never changes (native menus).
-            let kind = id.strip_prefix("view.proofSetup.").and_then(photocraft_engine::proof_sim::ProofKind::from_id)?;
+            let rest = id.strip_prefix("view.proofSetup.")?;
+            let is_entry = matches!(rest, "custom" | "workingCmyk" | "internetStandardRgb" | "monitorRgb")
+                || photocraft_engine::proof_sim::ProofKind::from_id(rest).is_some_and(|k| k != photocraft_engine::proof_sim::ProofKind::Profile);
+            if !is_entry {
+                return None;
+            }
             let Some(d) = app.session.active() else { return Some(false) };
-            let pv = app.session.color().proof(d.doc.id);
-            Some(pv.enabled && pv.setup.kind == kind)
+            let active =
+                app.session.color().proof_ref(d.doc.id).map_or(photocraft_engine::color_cmds::ProofSetup::DEFAULT_MENU_ITEM, |pv| pv.setup.menu_item());
+            Some(active == id)
         }
     }
 }

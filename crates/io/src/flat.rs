@@ -2969,11 +2969,16 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
             // render, per band and before the encoder (#11861 review).
             ctl.check().map_err(|_| IoError::Cancelled)?;
             let mut idx = try_buffer(doc.size.area() as usize, 1)?;
+            // Whether any pixel took the transparent entry: an opaque image with an unused one has nothing to warn of.
+            let mut wrote_transparent = false;
             photocraft_compose::render_bands(doc, doc.bounds(), 0, |band| -> Result<(), IoError> {
                 ctl.check().map_err(|_| IoError::Cancelled)?;
                 for p in &band.px {
                     let i = match table.transparent {
-                        Some(t) if p[3] < 0.5 => t,
+                        Some(t) if p[3] < 0.5 => {
+                            wrote_transparent = true;
+                            t
+                        }
                         _ => *opaque_indices
                             .get(opaque.nearest([p[0], p[1], p[2]]))
                             .ok_or_else(|| IoError::Unsupported("Indexed palette has no opaque entry; add an opaque colour or convert to RGB".into()))?,
@@ -2988,7 +2993,7 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
                 let dpi = Some((doc.resolution_dpi, doc.resolution_dpi));
                 let bytes = codecs::encode_bmp_indexed_with_dpi(doc.size.width, doc.size.height, &idx, &table.colors, dpi)?;
                 let mut warnings = vec![format!("written as an 8-bit palette BMP ({} colours)", table.colors.len())];
-                if let Some(t) = table.transparent {
+                if let Some(t) = table.transparent.filter(|_| wrote_transparent) {
                     warnings.push(format!("BMP has no transparency; transparent pixels are written in the colour of palette entry {t}"));
                 }
                 return Ok(Some(ExportResult { bytes, warnings }));

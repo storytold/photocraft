@@ -775,6 +775,11 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     }
     // A pattern drop the session's authorization refuses leaves the piece floating, whichever layer the drop would edit.
     crate::presets::patterns::authorize_drop(s, id, params)?;
+    // So does a refused click in the Patterns panel (#31571).
+    crate::presets::patterns::authorize_click(s, id, params)?;
+    if crate::presets::patterns::only_selects(s, id, params) {
+        return Ok(None);
+    }
     // A pattern dropped outside the canvas changes nothing, nor does a drop point that is refused, so the piece stays (#31572).
     if crate::presets::patterns::drop_does_nothing(s, id, params) {
         return Ok(None);

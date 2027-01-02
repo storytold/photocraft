@@ -2082,6 +2082,8 @@ mod red_eye_cursor_tests;
 #[cfg(test)]
 mod red_eye_options_bar_tests;
 #[cfg(test)]
+mod reduce_noise_grayscale_tests;
+#[cfg(test)]
 mod reduce_noise_tooltips_tests;
 #[cfg(test)]
 mod reduce_noise_whole_numbers_tests;
@@ -2251,3 +2253,6 @@ mod twirl_grid_preview_tests;
 
 #[cfg(test)]
 mod unsharp_mask_whole_number_tests;
+
+#[cfg(test)]
+mod wave_layout_tests;
