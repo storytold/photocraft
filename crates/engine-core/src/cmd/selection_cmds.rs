@@ -853,7 +853,7 @@ fn modified_mask(m: Vec<f32>, w: usize, h: usize, reach: usize, r: f32, at_bound
     Some(if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) })
 }
 
-/// Whether any pixel on the outermost rows or columns of `m` (`w`?-`h`) is selected.
+/// Whether any pixel on the outermost rows or columns of `m` (`w`×`h`) is selected.
 fn touches_edge(m: &[f32], w: usize, h: usize) -> bool {
     let sel = |x: usize, y: usize| m.get(y * w + x).is_some_and(|v| *v > 0.0);
     (0..w).any(|x| sel(x, 0) || sel(x, h.saturating_sub(1))) || (0..h).any(|y| sel(0, y) || sel(w.saturating_sub(1), y))
