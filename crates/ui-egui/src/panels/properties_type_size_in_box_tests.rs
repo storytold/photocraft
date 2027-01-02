@@ -100,3 +100,34 @@ fn one_type_layers_box_keeps_todays_size() {
     skew_top(&mut h, 40.0);
     assert!((size(&h) - before).abs() < 0.01, "one layer's box was not measured: {}", size(&h));
 }
+
+#[test]
+fn typing_or_stepping_size_during_an_open_box_keeps_the_entered_size() {
+    let mut h = harness();
+    open_skew(&mut h);
+    let grew = skew_top(&mut h, 40.0);
+    let skewed = size(&h);
+    assert!((skewed - 60.0 * grew).abs() < 0.01);
+
+    fn field<'a>(h: &'a H) -> egui_kittest::Node<'a> {
+        h.query_all_by_role(Role::SpinButton)
+            .find(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == "Font size"))
+            .expect("the Character size field")
+    }
+
+    // Typing a target size sets it in the box's scale so the field stays at what was typed.
+    field(&h).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    field(&h).type_text("66");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!((size(&h) - 66.0).abs() < 0.02, "typing 66 should stay 66 pt in the field, got {}", size(&h));
+
+    // Stepping from the shown size steps by 1 pt without re-multiplying by the box factor.
+    field(&h).click();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(4);
+    assert!((size(&h) - 67.0).abs() < 0.02, "stepping up from 66 should reach 67 pt, got {}", size(&h));
+}
