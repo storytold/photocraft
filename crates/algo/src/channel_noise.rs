@@ -225,7 +225,7 @@ mod tests {
                 let mut p = p(vec![40., 40., 40., 0.]);
                 p.distribution = distribution;
                 p.monochromatic = mono;
-                let native = crate::noise::add(&src, r, &ctx, amount, distribution, mono, 71);
+                let native = crate::noise::add(&src, r, &ctx, amount, distribution, mono, 71, false);
                 let ours = apply_with(&s, &p, r, r, None, &Interrupt::NONE).unwrap().read_region(r);
                 for (a, b) in ours.iter().zip(native) {
                     assert!((a - b).abs() < 1e-7);

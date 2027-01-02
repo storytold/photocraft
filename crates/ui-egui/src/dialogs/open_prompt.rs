@@ -40,6 +40,9 @@ pub struct Held {
     pub warnings: Vec<String>,
     /// The file's bytes, for Camera Raw to develop from when there is no path.
     pub bytes: Option<Arc<Vec<u8>>>,
+    /// The file at `path` as the import read it, when it read the path (`None`: it read bytes, or the file changed
+    /// while it was read).
+    pub file: Option<photocraft_io::FileIdentity>,
     /// The tab position a reopened file keeps.
     pub slot: Option<usize>,
     /// The file's place in a set opened together, when it is one of several
@@ -89,6 +92,12 @@ pub struct MemoryPrompt {
 /// Whether a file that just finished reading has to wait: one earlier in the queue does.
 pub fn waiting(app: &PhotocraftApp) -> bool {
     !app.held_opens.is_empty() || !app.held_memory_prompts.is_empty()
+}
+
+/// Whether a file held for a prompt will queue a raw for RAW Develop once it is admitted: a pathless raw
+/// whose bytes were kept, or one developed from its sensor data.
+pub fn raw_waiting(app: &PhotocraftApp) -> bool {
+    app.held_opens.iter().any(|h| h.bytes.is_some() || h.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)))
 }
 
 /// Opens `held` now, or queues it behind the file whose prompt is up.
@@ -309,7 +318,8 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         }
         app.jobs.opens.clear();
         app.jobs.open_bytes.clear();
-        app.jobs.batches.clear();
+        // An SVG in the drop can still be waiting on its own size read or dialog (#8910): its set stays.
+        crate::jobs_ui::keep_batches(app, &crate::svg_open_ui::waiting_batches(app));
         // Files still queued behind the job limit (#23908) belong to the cancelled request too.
         app.jobs.pending_opens.clear();
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
@@ -401,7 +411,8 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     }
     app.sync_document_snap();
     app.sync_document_show();
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object, smart_origins } = held;
+    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, file, slot, order, question, policy_applied, smart_object, smart_origins } =
+        held;
     let modified = action.is_some_and(|action| marks_modified(question.as_ref(), action));
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
@@ -442,7 +453,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
         None => index,
     };
     app.session.set_active(index);
-    crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
+    crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref(), file)?;
     crate::jobs_ui::keep_last_active(app, order);
     Ok(json!({"document": index, "action": action}))
 }
@@ -557,6 +568,8 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
                         error_source: error_source.clone(),
                         slot,
                         order,
+                        // A memory prompt asks about an un-decoded PSD.
+                        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
                     });
                     app.jobs.focus = Some(photocraft_engine::jobs::JobId(job));
                     app.ui.chrome.home = None;
@@ -570,6 +583,8 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
                         error_source: error_source.clone(),
                         slot,
                         order,
+                        // A memory prompt asks about an un-decoded PSD.
+                        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
                     };
                     if let Err(e) = crate::jobs_ui::finish_open_tab(app, &tab, result) {
                         app.ui.status = e;

@@ -146,10 +146,10 @@ row; the action still adds only one Undo entry.
 | `Invr` | invert | Invert | `image.adjustments.invert` |
 | `CpTL` | copyToLayer | Layer Via Copy | `layer.new.layerViaCopy` |
 | `CtTL` | cutToLayer | Layer Via Cut | `layer.new.layerViaCut` |
+| `Bokh` | (code only) | Lens Blur | `filter.blur.lensBlur` |
 | `LnsF` | lensFlare | Lens Flare | `filter.render.lensFlare` |
 | `Lvls` | levels | Levels | `image.adjustments.levels`, `image.autoTone`, `image.autoContrast` |
-| `Mk  ` | make | Make | `image.calculations`, `layer.layerStyle.createLayer`, `layer.new.layer`, `layer.new.group`, `layer.groupLayers`, `layer.new.frameFromLayers` (Layer › New › Frame from Layers), `layer.duplicate`, `layer.new.layerViaCopy`, `layer.new.layerViaCut`, `layer.newFillLayer.solidColor`, `layer.newFillLayer.pattern`, `layer.newFillLayer.gradient`, `layer.newAdjustmentLayer.levels`, `layer.newAdjustmentLayer.curves`, `layer.newAdjustmentLayer.hueSaturation`, `layer.newAdjustmentLayer.brightnessContrast`, `layer.newAdjustmentLayer.threshold`, `layer.newAdjustmentLayer.posterize`, `layer.newAdjustmentLayer.invert`, `layer.newAdjustmentLayer.colorBalance`, `layer.newAdjustmentLayer.vibrance`, `layer.newAdjustmentLayer.exposure`, `layer.newAdjustmentLayer.photoFilter`, `layer.newAdjustmentLayer.blackWhite`, `layer.newAdjustmentLayer.channelMixer`, `layer.newAdjustmentLayer.selectiveColor`, `layer.newAdjustmentLayer.gradientMap`, `layer.layerMask.revealAll`, `layer.layerMask.hideAll`, `layer.layerMask.revealSelection`, `layer.layerMask.hideSelection`, `file.new`, `file.newFromClipboard`, `history.newSnapshot`, `type.convertToShape`, `type.createWorkPath` |
-| `Mk  ` | make | Make | `image.calculations`, `layer.layerStyle.createLayer`, `layer.new.layer`, `layer.new.group`, `layer.groupLayers`, `layer.duplicate`, `layer.new.layerViaCopy`, `layer.new.layerViaCut`, `layer.newFillLayer.solidColor`, `layer.newFillLayer.pattern`, `layer.newFillLayer.gradient`, `layer.newAdjustmentLayer.levels`, `layer.newAdjustmentLayer.curves`, `layer.newAdjustmentLayer.hueSaturation`, `layer.newAdjustmentLayer.brightnessContrast`, `layer.newAdjustmentLayer.threshold`, `layer.newAdjustmentLayer.posterize`, `layer.newAdjustmentLayer.invert`, `layer.newAdjustmentLayer.colorBalance`, `layer.newAdjustmentLayer.vibrance`, `layer.newAdjustmentLayer.exposure`, `layer.newAdjustmentLayer.photoFilter`, `layer.newAdjustmentLayer.blackWhite`, `layer.newAdjustmentLayer.channelMixer`, `layer.newAdjustmentLayer.selectiveColor`, `layer.newAdjustmentLayer.gradientMap`, `layer.layerMask.revealAll`, `layer.layerMask.hideAll`, `layer.layerMask.revealSelection`, `layer.layerMask.hideSelection`, `file.new`, `file.newFromClipboard`, `history.newSnapshot`, `type.convertToShape`, `type.createWorkPath`, `layer.new.artboard` (Layer › New › Artboard), `layer.new.artboardFromLayers` (Layer › New › Artboard from Layers) |
+| `Mk  ` | make | Make | `image.calculations`, `channel.new`, `layer.layerStyle.createLayer`, `layer.new.layer`, `layer.new.group`, `layer.groupLayers`, `layer.new.frameFromLayers` (Layer › New › Frame from Layers), `layer.duplicate`, `layer.new.layerViaCopy`, `layer.new.layerViaCut`, `layer.newFillLayer.solidColor`, `layer.newFillLayer.pattern`, `layer.newFillLayer.gradient`, `layer.newAdjustmentLayer.levels`, `layer.newAdjustmentLayer.curves`, `layer.newAdjustmentLayer.hueSaturation`, `layer.newAdjustmentLayer.brightnessContrast`, `layer.newAdjustmentLayer.threshold`, `layer.newAdjustmentLayer.posterize`, `layer.newAdjustmentLayer.invert`, `layer.newAdjustmentLayer.colorBalance`, `layer.newAdjustmentLayer.vibrance`, `layer.newAdjustmentLayer.exposure`, `layer.newAdjustmentLayer.photoFilter`, `layer.newAdjustmentLayer.blackWhite`, `layer.newAdjustmentLayer.channelMixer`, `layer.newAdjustmentLayer.selectiveColor`, `layer.newAdjustmentLayer.gradientMap`, `layer.layerMask.revealAll`, `layer.layerMask.hideAll`, `layer.layerMask.revealSelection`, `layer.layerMask.hideSelection`, `file.new`, `file.newFromClipboard`, `history.newSnapshot`, `type.convertToShape`, `type.createWorkPath`, `select.toWorkPath`, `layer.new.artboard` (Layer › New › Artboard), `layer.new.artboardFromLayers` (Layer › New › Artboard from Layers), `channel.newSpot` (New Spot Channel) |
 | (string ID only) | animationFramesFromLayers | Make Frames from Layers |  |
 | (string ID only) | matchColor | Match Color | `image.adjustments.matchColor` |
 | `Mxm ` | maximum | Maximum | `filter.other.maximum` |
@@ -193,7 +193,7 @@ row; the action still adds only one Undo entry.
 | (string ID only) | smartBrushWorkspace | Select and Mask | `select.refineEdge` |
 | (string ID only) | autoCutout | Select Subject | `select.subject` |
 | `SlcC` | selectiveColor | Selective Color | `image.adjustments.selectiveColor` |
-| `setd` | set | Set | `select.all`, `select.deselect`, `select.reselect`, `select.loadSelection`, `select.rect`, `select.lasso`, `select.editInQuickMaskMode`, `tools.setColors`, `layer.setProps`, `layer.renameLayer`, `layer.setLabelColor`, `layer.setAdjustment`, `layer.fill.pattern.set`, `gradient.fill.set`, `layer.new.layerFromBackground`, `layer.layerStyle.blendingOptions`, `layer.layerStyle.replace` (a Set of the layer's effects), `layer.smartFilter.blendingOptions`, `image.analysis.setMeasurementScale` (Set Measurement Scale › Custom) |
+| `setd` | set | Set | `select.all`, `select.deselect`, `select.reselect`, `select.loadSelection`, `select.rect`, `select.lasso`, `select.editInQuickMaskMode`, `tools.setColors`, `layer.setProps`, `layer.renameLayer`, `layer.setLabelColor`, `layer.setAdjustment`, `layer.fill.pattern.set`, `gradient.fill.set`, `layer.new.layerFromBackground`, `layer.layerStyle.blendingOptions`, `layer.layerStyle.replace` (a Set of the layer's effects), `layer.smartFilter.blendingOptions`, `image.analysis.setMeasurementScale` (Set Measurement Scale › Custom), `channel.options` (Channel Options, Spot Channel Options) |
 | (string ID only) | adaptCorrect | Shadows/Highlights | `image.adjustments.shadowsHighlights` |
 | `Shrp` | sharpen | Sharpen | `filter.sharpen.sharpen` |
 | `ShrE` | sharpenEdges | Sharpen Edges | `filter.sharpen.sharpenEdges` |
@@ -551,6 +551,23 @@ as one marked not present, do not count), because the replayed step would draw t
 differently. Steps the app itself records for the
 dialog (with Blending Options) are not saved by this mapping.
 
+### Make Work Path from a selection
+
+Make (`Mk  ` / `make`) maps to `select.toWorkPath` when `null` names the `Path`
+class and `From` refers to the current selection (`Chnl.fsel`). The optional
+`Tlrn` value uses pixels (`#Pxl`). Playback defaults to 2 pixels when the key is
+absent and limits supplied values to 0.5–10 pixels. Saving an unchanged step
+preserves the original descriptor, including key order, names, omitted tolerance
+and values outside that range. A step imported with the string event `make` or
+a localised panel name also keeps that event and name. Other units, plain
+numbers, unknown keys and repeated keys leave the step unsupported and preserve
+it for export.
+
+A step made in PhotoCraft with `select.toWorkPath` saves as Make when its
+`tolerance` is absent, `null` (the default) or a number a double holds exactly.
+Any other parameters, such as an integer above 2^53 that a double rounds or an
+extra key, save as PhotoCraft's own command event with the parameters unchanged.
+
 ### Type Create Work Path recordings
 
 Make (`Mk  ` / `make`) maps to `type.createWorkPath` when `null` is the `Path`
@@ -626,6 +643,14 @@ The Vibrance event and adjustment-opacity handling incorporate [@bommerts' contr
 - Paste preserves `As ` path or shape using the original bounded SVG source. Unsupported
   geometry fails instead of silently rasterizing. `As Pxel` plays as an ordinary Paste (or Paste
   in Place), as does omission.
+- New Channel and Channel Options map only the `Chnl` keys `Nm  `, `ClrI`, `Clr ` (an `RGBC` colour
+  with whole 0..255 components) and `Opct` (0..100). A step with another key, a repeated key,
+  a value that does not read back unchanged (or, for Channel Options, a name with leading or trailing
+  whitespace, which the command trims) remains a kept step and stops playback. A native step with
+  a parameter the standard form has no key for (`fill`, an explicit `channel`, `indicates: "spot"`,
+  `solidity`, a fractional `opacity`, or a null Channel Options `color`, which the command plays as red)
+  saves as a `photocraftCommand` native library event instead of a standard event. Channel Options
+  without `channel` acts on the targeted alpha channel.
 
 Generated fixtures verify these native options and their load/save/playback behavior. Conversion order,
 SVG rasterization and placement were not compared with the reference application.
@@ -2579,7 +2604,19 @@ These events only have a string ID (no 4-character code). Steps recorded in newe
 - Event: `` / `focusMask`
 - PhotoCraft command: `select.focusArea`
 
-No parameters: the step carries an empty descriptor.
+| Key | String ID | Type | Unit | Default | Allowed |
+|---|---|---|---|---|---|
+| `` | focusMaskUseAutoInFocusRadius | boolean |  | true |  |
+| `` | focusMaskUseAutoImageNoiseLevel | boolean |  | true |  |
+| `` | focusMaskBinarySegLambda | double |  | 500 |  |
+| `` | focusMaskUseSoftMask | boolean |  | false |  |
+| `` | focusMaskUseAutoBinarySegSigma | boolean |  | true |  |
+| `` | focusMaskPowerLaw | double |  | 1 |  |
+| `` | focusMaskOutput | enumerated |  | selectionOutput.selectionOutputToSelection |  |
+
+An empty descriptor and the 7-key default descriptor both map to `select.focusArea {}`. The two numeric keys must be doubles (`500` and `1`); an integer-typed value stays unsupported, because the step saves doubles. Keys and the output enumeration value (`selectionOutputToSelection`) compare exactly, with no trailing spaces; import accepts any enumeration type for `focusMaskOutput` until the recorded type name is measured. Saving writes the 7 default keys (with `selectionOutput.selectionOutputToSelection`) for `select.focusArea` with no settings or a `mode` of `replace` or `new`.
+
+The in-focus range, image noise level, soften edge and output settings (`focusMaskInFocusRadius`, `focusMaskImageNoiseLevel`, `focusMaskUseSoftMask = true`, non-selection `focusMaskOutput`) stay unsupported until #27010, #27011 and #27014 land. Non-default values of `focusMaskBinarySegLambda`, `focusMaskUseAutoBinarySegSigma` and `focusMaskPowerLaw` (which have no dialog field), partial key sets and unknown or duplicate keys stay unsupported because they are unmeasured.
 
 #### Remove Background (quick action)
 
@@ -2611,6 +2648,9 @@ No parameters: the step carries an empty descriptor.
 | `` | microBrush | double |  | 10 |  |
 | `LghD` | lightDirection | integer |  | -60 |  |
 | `` | specularity | double |  | 1.29999995231628 |  |
+
+PhotoCraft keeps and exports whole-degree angles from -360 through 360. Earlier PhotoCraft readers
+with a -180 through 180 limit clamp angles outside that interval on import.
 
 #### Filter > Sharpen > Smart Sharpen
 

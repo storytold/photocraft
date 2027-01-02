@@ -78,7 +78,8 @@ pub(crate) fn row(command: &str, p: &Param) -> Option<Param> {
         return None;
     }
     let ParamKind::Range { min, max, default, .. } = p.kind else { return None };
-    Some(param(p.key.clone(), p.label.clone(), min, max, default))
+    let label = if p.key == "intensity" { Label::from(tl!("Color Intensity")) } else { p.label.clone() };
+    Some(param(p.key.clone(), label, min, max, default))
 }
 
 /// The row for `key` (`luminance`, `intensity` or `fade`) labelled `label`, a whole number from `min` to `max` that

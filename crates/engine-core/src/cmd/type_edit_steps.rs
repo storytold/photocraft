@@ -113,6 +113,13 @@ impl TypeSteps {
         if self.key.as_deref() == Some(key) && latest == Some(key) { (self.back.len(), self.forward.len()) } else { (0, 0) }
     }
 
+    /// Whether a change the session stepped back from gives text layer `layer` another text than
+    /// it has in `current`: typing was taken back, and not only a style or an antialiasing change.
+    pub fn forward_sets_text(&self, current: &Document, layer: LayerId) -> bool {
+        let now = text_of(current, layer);
+        now.is_some() && self.forward.iter().any(|u| text_of(&u.doc, layer).is_some_and(|t| Some(t) != now))
+    }
+
     /// The session's keystrokes folded into the journal entry at `at`.
     pub(crate) fn folded_into(&mut self, at: usize) {
         self.folded = Some(at);
@@ -135,6 +142,14 @@ impl TypeSteps {
     /// Whether no change is kept.
     pub(crate) fn is_empty(&self) -> bool {
         self.back.is_empty() && self.forward.is_empty()
+    }
+}
+
+/// The text of text layer `layer` in `doc`.
+fn text_of(doc: &Document, layer: LayerId) -> Option<&str> {
+    match &doc.layer(layer)?.content {
+        photocraft_doc::LayerContent::Text(t) => Some(t.text.as_str()),
+        _ => None,
     }
 }
 
@@ -374,8 +389,15 @@ fn edit_step(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(mut target) = target else { return Err(EngineError::Other("the editing session has no step to take".into())) };
     let (back, forward) = (steps.back.len(), steps.forward.len());
     // Save As changes the file's name outside history; a step keeps it, as Undo does.
+    // The non-history artboard canvas options are preserved the same way (#30865).
     if target.name != current.name {
         Arc::make_mut(&mut target).name.clone_from(&current.name);
+    }
+    if target.artboard_auto_size_canvas != current.artboard_auto_size_canvas {
+        Arc::make_mut(&mut target).artboard_auto_size_canvas = current.artboard_auto_size_canvas;
+    }
+    if target.artboard_shrinkwrap_on_save != current.artboard_shrinkwrap_on_save {
+        Arc::make_mut(&mut target).artboard_shrinkwrap_on_save = current.artboard_shrinkwrap_on_save;
     }
     *st.doc_mut() = target;
     st.bump_revision(false);

@@ -1467,7 +1467,7 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
 fn cancelling_the_open_prompt_drops_files_queued_past_the_job_limit() {
     let mut app = identity_app();
     for name in ["late1.png", "late2.png"] {
-        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None });
+        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None, may_be_raw: crate::jobs_ui::RawGuess::not_raw() });
     }
     assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 2);
     assert!(app.jobs.pending_opens.is_empty(), "nothing is left to start once slots free");
@@ -1483,6 +1483,148 @@ fn asynchronous_place_completion_displays_result_warnings() {
     // A frame placement bypasses transform startup but must still display its warnings.
     super::finish_place(&mut app, &egui::Context::default(), place, photocraft_engine::jobs::JobOutcome::Done(json!({"frame":1,"warnings":[warning]})));
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line == warning)));
+}
+
+/// Waits for a file's guess and says whether it may be a raw.
+fn guess_may_be_raw(dir: &std::path::Path, name: &str, bytes: &[u8]) -> bool {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let guess = super::RawGuess::of_path(path.to_str().unwrap());
+    guess.ask();
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
+    guess.may_be_raw()
+}
+
+/// Only a file whose contents are a raw's holds back RAW Develop's filmstrip, whatever its name: a TIFF-based raw
+/// looks like a TIFF but a plain TIFF, a PDF, a PNG and an empty file are not raws, and a DNG is one under any name.
+#[test]
+fn only_other_formats_rule_a_file_out_of_the_raw_filmstrip() {
+    let dng = {
+        use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+        let (w, h) = (48, 32);
+        DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 30000)).build()
+    };
+    let (png, tiff) = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        let export = |name: &str| photocraft_io::export(&doc, name, &Default::default()).unwrap().bytes;
+        (export("a.png"), export("a.tif"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    assert!(guess_may_be_raw(dir.path(), "shot.dng", &dng));
+    assert!(guess_may_be_raw(dir.path(), "shot.raw", &dng));
+    assert!(guess_may_be_raw(dir.path(), "shot.png", &dng), "a raw named .png is a raw");
+    assert!(guess_may_be_raw(dir.path(), "magic.raf", b"FUJIFILMCCD-RAW 0201"));
+    assert!(!guess_may_be_raw(dir.path(), "plain.tif", &tiff), "a plain TIFF is not a raw");
+    assert!(!guess_may_be_raw(dir.path(), "plain.dng", &tiff), "nor is it one named .dng");
+    assert!(!guess_may_be_raw(dir.path(), "a.png", &png));
+    assert!(!guess_may_be_raw(dir.path(), "doc.pdf", b"%PDF-1.7\n1 0 obj"));
+    assert!(!guess_may_be_raw(dir.path(), "empty.raw", b""));
+}
+
+/// A path that can't be read through, or isn't a regular file, stays a possible raw: the open decides.
+#[test]
+fn a_path_that_cannot_be_read_stays_a_possible_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in [dir.path().join("missing.dng"), dir.path().to_path_buf()] {
+        let guess = super::RawGuess::of_path(path.to_str().unwrap());
+        assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
+        assert!(guess.may_be_raw(), "{}", path.display());
+    }
+    assert!(super::RawGuess::maybe_raw().may_be_raw());
+    assert!(!super::RawGuess::not_raw().may_be_raw());
+}
+
+/// Writes a sparse file of `len` bytes that starts with a little-endian TIFF header.
+fn sparse_tiff(dir: &std::path::Path, name: &str, len: u64) -> std::path::PathBuf {
+    let path = dir.join(name);
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(len).unwrap();
+    use std::io::Write;
+    let mut file = file;
+    file.write_all(b"II*\0").unwrap();
+    path
+}
+
+/// A TIFF too large to read whole is not held against RAW Develop: it is ruled out from its size, without being read.
+#[test]
+fn a_tiff_over_the_read_limit_is_not_a_possible_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = sparse_tiff(dir.path(), "huge.tif", 600 << 20);
+    let guess = super::RawGuess::of_path(path.to_str().unwrap());
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
+    assert!(!guess.may_be_raw());
+}
+
+/// A TIFF too large to read whole keeps counting as a possible raw when its extension is a raw format's, as it did
+/// before the guess read contents: a large DNG or 3FR still opens as a raw.
+#[test]
+fn a_tiff_over_the_read_limit_with_a_raw_extension_stays_a_possible_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, raw) in [("huge.dng", true), ("huge.3FR", true), ("huge.fff", true), ("huge.raw", false)] {
+        let path = sparse_tiff(dir.path(), name, 600 << 20);
+        let guess = super::RawGuess::of_path(path.to_str().unwrap());
+        assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "{name}: the guess was never answered");
+        assert_eq!(guess.may_be_raw(), raw, "{name}");
+    }
+}
+
+/// A file queued behind the job limit keeps its guess when it starts: it isn't read a second time.
+#[test]
+fn a_queued_open_hands_its_guess_to_the_open() {
+    let mut app = identity_app();
+    app.background_jobs = true;
+    let guess = super::RawGuess::maybe_raw();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queued.png");
+    let png = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        photocraft_io::export(&doc, "a.png", &Default::default()).unwrap().bytes
+    };
+    std::fs::write(&path, png).unwrap();
+    let path = path.to_str().unwrap().to_string();
+    app.jobs.pending_opens.push_back(super::PendingOpen { path, order: None, may_be_raw: guess.clone() });
+    app.drain_pending_opens();
+    assert!(app.jobs.pending_opens.is_empty());
+    let tab = app.jobs.opens.first().expect("the open started as a job");
+    // The file is a PNG: a fresh guess would end as "not a raw", the queued one never changes.
+    assert!(tab.may_be_raw.wait_settled(std::time::Duration::from_secs(30)));
+    assert!(tab.may_be_raw.may_be_raw(), "the open keeps the queued guess instead of reading the file again");
+}
+
+/// A TIFF queued behind the job limit is not read whole: it stays a possible raw until its open starts, which then
+/// reads it and rules a plain TIFF out. Other files are settled from their first bytes while queued.
+#[test]
+fn a_queued_tiff_is_read_whole_only_once_its_open_starts() {
+    let (png, tiff) = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        let export = |name: &str| photocraft_io::export(&doc, name, &Default::default()).unwrap().bytes;
+        (export("a.png"), export("a.tif"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let queued = |name: &str, bytes: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let path = path.to_str().unwrap().to_string();
+        let guess = super::RawGuess::of_queued_path(&path);
+        assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
+        (path, guess)
+    };
+    let (_, guess) = queued("queued.png", &png);
+    assert!(!guess.may_be_raw());
+    let (_, guess) = queued("queued.tif", &tiff);
+    assert!(guess.may_be_raw(), "a queued TIFF is not read whole");
+    guess.start_whole_read();
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
+    assert!(guess.may_be_raw(), "nothing waits on a raw, so the started open's TIFF is not read");
+    assert!(guess.ask(), "the answer is not there yet");
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
+    assert!(!guess.may_be_raw(), "once asked, the TIFF of the started open is read and found plain");
 }
 
 /// A Gradient Map run as a job warns in the window about a method it doesn't know, as the inline run does.
