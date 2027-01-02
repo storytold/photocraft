@@ -1,13 +1,14 @@
 //! ⇧⌘B and ⇧⌘I while editing text switch to the family's real Bold and Italic, and to the faux style only where the
 //! family has none (#28584). The expected styles were measured in the reference application.
 
-use egui::{Key, Modifiers, vec2};
-use egui_kittest::Harness;
+use egui::{Key, Modifiers};
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::json;
 
 use super::font_commit_tests::renamed_face;
 use crate::PhotocraftApp;
+use crate::canvas::testing;
+use crate::tools::type_tool::commit_tests::edit_active;
 
 const FULL: &str = "Real Style Test Full";
 const TWO: &str = "Real Style Test Two";
@@ -46,24 +47,19 @@ fn bold_and_italic_keys_pick_the_familys_real_styles_before_faux_ones() {
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     let id = app.run("type.create", json!({"text": "AB", "size": 24, "x": 20, "y": 60})).unwrap()["layer"].as_u64().unwrap();
     app.sync_views();
-    let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_context(ctx.clone()).with_size(vec2(1000.0, 700.0)).with_max_steps(64).build_eframe(move |_cc| app);
-    h.run_steps(4);
-    super::edit_active(h.state_mut(), &ctx).unwrap();
-    if let Some(ed) = h.state_mut().ui.text_edit.as_mut() {
+    edit_active(&mut app);
+    if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (0, 2);
     }
-    h.run_steps(3);
     let mut press = |start: serde_json::Value, keys: &str| {
         for mut part in start.as_array().unwrap().iter().cloned() {
             part["layer"] = json!(id);
-            h.state_mut().run("type.setStyle", part).unwrap();
+            app.run("type.setStyle", part).unwrap();
         }
         for key in keys.chars() {
-            h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, if key == 'B' { Key::B } else { Key::I });
-            h.run_steps(2);
+            testing::key(&mut app, if key == 'B' { Key::B } else { Key::I }, Modifiers::COMMAND | Modifiers::SHIFT);
         }
-        runs(h.state(), id)
+        runs(&app, id)
     };
     // Family, style and faux flags at the start, the keys, and the style and faux flags they give.
     let cases = [

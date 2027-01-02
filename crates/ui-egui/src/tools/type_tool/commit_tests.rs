@@ -37,7 +37,8 @@ fn text_of(app: &PhotocraftApp, doc: usize, id: LayerId) -> Option<String> {
 pub(super) fn edit_active(app: &mut PhotocraftApp) {
     let ctx = testing::ctx(app);
     super::edit_active(app, &ctx).unwrap();
-    // The editor shows and takes the keyboard in the next pass.
+    // The editor shows and takes the keyboard in the next pass; its style keys reach it from the pass after that.
+    testing::frame(app);
     testing::frame(app);
 }
 
