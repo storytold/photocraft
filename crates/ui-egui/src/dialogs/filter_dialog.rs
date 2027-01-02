@@ -1749,6 +1749,10 @@ pub(crate) fn range_alert(env: &Env, command: &str, fields: &DialogFields, edite
     Some(craft::ui::dialog::Alert::new(title, message))
 }
 
+#[cfg(test)]
+#[path = "wind_reset_tests.rs"]
+mod wind_reset_tests;
+
 /// The dialog's title: the command's label without its ellipsis.
 pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
@@ -1827,10 +1831,16 @@ fn builder(
     // Bitmap's Custom Pattern row picks from the pattern library, as Edit > Fill's does (#29013).
     let patterns = (command == crate::bitmap_dialog::COMMAND).then(|| crate::panels::preset_browser::pattern_swatches(app));
     move |fields: &mut DialogFields| {
-        let reset = match &fade_opened {
+        let mut reset = match &fade_opened {
             Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
             None => reset.clone(),
         };
+        if key == "filter.stylize.wind" {
+            // Leave these out of the overrides so Reset restores their opening values.
+            for name in ["method", "direction", "seed"] {
+                reset.remove(name);
+            }
+        }
         let params = {
             let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
             let changes = photocraft_engine::installed_profiles::changes();
