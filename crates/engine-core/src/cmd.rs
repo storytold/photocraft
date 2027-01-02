@@ -165,6 +165,7 @@ mod layer_params;
 mod layer_references;
 #[cfg(test)]
 mod layer_style_background_enabled_tests;
+pub mod layout_check_cmds;
 pub mod lens_cmds;
 #[cfg(test)]
 mod lock_layers_group_and_layer_tests;

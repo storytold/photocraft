@@ -216,7 +216,9 @@ pub(crate) struct InfoArgs {
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out", "control"]).required(true).multiple(true)))]
-#[command(after_help = "A series of pictures or many steps should use `photocraft-cli serve`, which keeps one session open.")]
+#[command(
+    after_help = "To hear what is wrong with a layout (text cut, overlapping, off the canvas or hard to read), end with `--cmd document.checkLayout`.\nA series of pictures or many steps should use `photocraft-cli serve`, which keeps one session open."
+)]
 pub(crate) struct RunArgs {
     /// Run a JSON-lines command file against the app on 127.0.0.1:PORT
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..), requires = "file",
