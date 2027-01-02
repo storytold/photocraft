@@ -7,9 +7,10 @@
 
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 
 use crate::Ctx;
-use crate::fxutil::{MAXC, box_blur_n, gauss_blur_n, rgba, set_rgba};
+use crate::fxutil::{MAXC, box_blur_n, rgba, set_rgba};
 use crate::image::Image;
 
 pub(crate) struct DenoiseSpec {
@@ -18,14 +19,156 @@ pub(crate) struct DenoiseSpec {
     pub color: f32,
     pub sharpen: f32,
     pub jpeg: bool,
+    /// Square the unfiltered share of the colour planes. Only 8-bit RGB was measured (#30179);
+    /// the context carries no sample depth, so the caller says whether it applies.
+    pub squared_chroma: bool,
 }
 
 const MAX_LUMA_R: usize = 5;
 const MAX_CHROMA_R: usize = 9;
+/// Passes of Sharpen Details; each reads one pixel further.
+const SHARPEN_PASSES: usize = 3;
+/// Pixels Remove JPEG Artifact reads around each one.
+const BLOCKS_R: usize = 8;
 
-/// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening).
+/// The blocks of a JPEG file are this wide and high.
+const BLOCK: i32 = 8;
+/// Remove JPEG Artifact spreads a step in luma at the border of a block completely up to this size, and not at all from
+/// twice the size on, where it belongs to the picture.
+const BLOCK_STEP: f32 = 12.0 / 255.0;
+/// How much of such a step the pixels on either side take, from the border on.
+const BLOCK_SPREAD: [f32; 4] = [0.5, 0.375, 0.25, 0.125];
+/// A neighbour whose luma differs by this much is on the other side of an edge. Across the border of a block, a step
+/// that [`is_edge_step`] is one already.
+const SAME_AREA: f32 = 45.0 / 255.0;
+
+/// Pixels read beyond an output tile (two box passes per guided filter, the neighbours that [`quietest_steps`] and
+/// [`cross_gradients`] look at, sharpening and the borders of blocks).
 pub(crate) fn reach() -> f32 {
-    (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + 6) as f32
+    (2 * MAX_LUMA_R + 1 + 2 * MAX_CHROMA_R + SHARPEN_PASSES + BLOCKS_R) as f32
+}
+
+/// Whether the step between two pixels beside each other is an edge of the picture: twice [`BLOCK_STEP`] or more. The
+/// margin, far below one 16-bit level, keeps a step of just that size from falling short of it by rounding.
+fn is_edge_step(a: f32, b: f32) -> bool {
+    (a - b).abs() >= 2.0 * BLOCK_STEP - 1e-6
+}
+
+/// Spreads the step between the pixels before `behind` and those from there on, `stride` apart, of which `before` and `after`
+/// exist. Only what the step has on top of the slopes beside it counts, so a smooth ramp stays, and never more than the step
+/// itself: an edge one pixel further on is steep too, but there is nothing to spread. The [`BLOCK_STEP`] limits go by the
+/// whole step, so a soft edge with steep sides is not taken for a small one. On each side the spreading stops at the first
+/// pair of neighbours whose step [`is_edge_step`], so the pixels beyond an edge beside the border stay.
+fn spread_step(luma: &mut [f32], behind: usize, stride: usize, before: usize, after: usize) {
+    if before < 2 || after < 2 {
+        return;
+    }
+    let ahead = |i: usize| behind - (i + 1) * stride;
+    let from = |i: usize| behind + i * stride;
+    let [p0, p1, q0, q1] = [ahead(0), ahead(1), behind, behind + stride].map(|at| luma[at]);
+    let whole = q0 - p0;
+    let extra = (whole - ((p0 - p1) + (q1 - q0)) / 2.0).clamp(whole.min(0.0), whole.max(0.0));
+    let step = extra.signum() * extra.abs().min((2.0 * BLOCK_STEP - whole.abs()).max(0.0));
+    let up_to_edge =
+        |count: usize, at: &dyn Fn(usize) -> usize| (1..count.min(BLOCK_SPREAD.len())).find(|&i| is_edge_step(luma[at(i)], luma[at(i - 1)])).unwrap_or(count);
+    let (before, after) = (up_to_edge(before, &ahead), up_to_edge(after, &from));
+    for (i, share) in BLOCK_SPREAD.into_iter().enumerate() {
+        if i < before {
+            luma[ahead(i)] += step * share;
+        }
+        if i < after {
+            luma[from(i)] -= step * share;
+        }
+    }
+}
+
+/// Which of the three rows or columns around the pixel at `at`, counted in the document, lies beyond a border of blocks.
+fn across_border(at: i32) -> Option<usize> {
+    match at.rem_euclid(BLOCK) {
+        0 => Some(0),
+        7 => Some(2),
+        _ => None,
+    }
+}
+
+/// The value halfway between the one at `at` and the mean of its 3 x 3 pixels of about the same luma. `across_row` and
+/// `across_column` are those of the 3 x 3 pixels beyond a border of blocks: one of them does not count where the step at
+/// that border is an edge.
+fn soften_within_area(luma: &[f32], at: usize, width: usize, across_row: Option<usize>, across_column: Option<usize>) -> f32 {
+    let own = luma[at];
+    let (mut sum, mut weights) = (0.0, 0.0);
+    for (i, row) in [at - width, at, at + width].into_iter().enumerate() {
+        for (j, v) in luma[row - 1..=row + 1].iter().enumerate() {
+            // `luma[row]` and `luma[at - 1 + j]` are the pixels on this side of a border from `v`.
+            if across_column == Some(j) && is_edge_step(*v, luma[row]) || across_row == Some(i) && is_edge_step(*v, luma[at - 1 + j]) {
+                continue;
+            }
+            let weight = (1.0 - ((v - own) / SAME_AREA).powi(2)).max(0.0);
+            sum += weight * v;
+            weights += weight;
+        }
+    }
+    (own + sum / weights) / 2.0
+}
+
+/// Remove JPEG Artifact: makes the borders of the 8 x 8 blocks weaker, which are counted from the document's corner, and
+/// keeps edges. `luma` holds the pixels of `win`.
+fn remove_blocks(luma: &mut [f32], win: Rect) {
+    let (w, h) = (win.width() as usize, win.height() as usize);
+    let borders = |from: i32, to: i32| (from..to).filter(|at| at.rem_euclid(BLOCK) == 0).map(move |at| (at - from) as usize);
+    for row in luma.chunks_exact_mut(w) {
+        for x in borders(win.x0, win.x1) {
+            spread_step(row, x, 1, x, w - x);
+        }
+    }
+    for y in borders(win.y0, win.y1) {
+        for x in 0..w {
+            spread_step(luma, y * w + x, w, y, h - y);
+        }
+    }
+    let spread = luma.to_vec();
+    for y in 1..h.saturating_sub(1) {
+        let across_row = across_border(win.y0 + y as i32);
+        for x in 1..w.saturating_sub(1) {
+            let across_column = across_border(win.x0 + x as i32);
+            if across_row.is_some() || across_column.is_some() {
+                luma[y * w + x] = soften_within_area(&spread, y * w + x, w, across_row, across_column);
+            }
+        }
+    }
+}
+
+/// Sharpen Details, `amount` 0 to 1: each pass adds a share of the difference from the mean of the four neighbours.
+/// The passes and the share are fitted to the noise, lines, dots and edges measured for #31741 at 10 to 100 %. The
+/// effect is proportional to the contrast, so a stronger line stays stronger than a fainter one until black or white
+/// cuts it off. Neighbours count by their `alpha`, so this step draws no rim from the hidden colour of transparent pixels.
+fn sharpen_luma(luma: &mut [f32], alpha: Option<&[f32]>, w: usize, h: usize, amount: f32) {
+    let share = 0.95 * amount.powf(2.2);
+    let mut before = vec![0.0f32; luma.len()];
+    for _ in 0..SHARPEN_PASSES {
+        before.copy_from_slice(luma);
+        for (y, row) in luma.chunks_exact_mut(w).enumerate() {
+            let (here, above, below) = (y * w, y.saturating_sub(1) * w, (y + 1).min(h - 1) * w);
+            for (x, v) in row.iter_mut().enumerate() {
+                let middle = before[here + x];
+                let weight = |at: usize| alpha.map_or(1.0, |a| a[at]);
+                if weight(here + x) <= 0.0 {
+                    continue;
+                }
+                let (mut sum, mut weights) = (0.0, 0.0);
+                for at in [above + x, below + x, here + x.saturating_sub(1), here + (x + 1).min(w - 1)] {
+                    let k = weight(at);
+                    if k > 0.0 {
+                        sum += k * (middle - before[at]);
+                        weights += k;
+                    }
+                }
+                if weights > 0.0 {
+                    *v += share * sum / weights;
+                }
+            }
+        }
+    }
 }
 
 /// Shared first and second moments of a guide (two filtered channels).
@@ -38,19 +181,156 @@ fn guide_moments(g: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     moments
 }
 
+/// Local deviations, in levels, between which the extra smoothing of [`luma_fit`] fades out.
+const SPECK_DEVIATION: f32 = 24.0;
+const LINE_DEVIATION: f32 = 30.0;
+
+/// Shares of the local variation that steps between neighbours account for, between which the extra smoothing of
+/// [`luma_fit`] fades in: noise from pixel to pixel is about 1, a straight edge or line about 0.
+const EDGE_SCATTER: f32 = 0.3;
+const NOISE_SCATTER: f32 = 0.6;
+
+/// The same for the gradients of [`cross_gradients`]: noise from pixel to pixel is above 0.07 in nearly every window, a
+/// straight edge or line at any angle mostly below 0.03.
+const EDGE_GRADIENT: f32 = 0.03;
+const NOISE_GRADIENT: f32 = 0.07;
+
+/// For each window of radius `r`, half the mean squared step between neighbours in the direction where that is
+/// smallest: across, down or along a diagonal. Noise steps in every direction, but an edge or line that runs one of
+/// these ways has one along which nothing changes; [`cross_gradients`] covers the angles between. A pair counts by the
+/// product of its `alpha`.
+fn quietest_steps(g: &[f32], alpha: Option<&[f32]>, w: usize, h: usize, r: usize) -> Vec<f32> {
+    let weight = |at: usize| alpha.map_or(1.0, |a| if a[at] > 0.0 { a[at].min(1.0) } else { 0.0 });
+    // A window without any pair has no variation either.
+    let mut quietest = vec![f32::MAX; g.len()];
+    let mut pairs = vec![0.0f32; g.len() * 2];
+    for (dx, dy) in [(1isize, 0usize), (0, 1), (1, 1), (-1, 1)] {
+        pairs.fill(0.0);
+        for (i, pair) in pairs.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let (x, y) = ((i % w).checked_add_signed(dx).filter(|&x| x < w), i / w + dy);
+            let Some(x) = x.filter(|_| y < h) else { continue };
+            let next = y * w + x;
+            let k = weight(i) * weight(next);
+            *pair = [k, k * (g[next] - g[i]).powi(2)];
+        }
+        box_blur_n(&mut pairs, w, h, 2, r);
+        for (steps, pair) in quietest.iter_mut().zip(pairs.as_chunks::<2>().0) {
+            if pair[0] > 1e-6 {
+                *steps = steps.min(pair[1] / pair[0] / 2.0);
+            }
+        }
+    }
+    quietest
+}
+
+/// For each window of radius `r`, the mean squared gradient across the direction in which the gradients mostly point
+/// (the smaller eigenvalue of the structure tensor). Noise has gradients in every direction, but those of a straight
+/// edge or line, at any angle, are nearly parallel. A pixel has a gradient (Sobel) where its whole 3 x 3 lies in the
+/// buffer and is covered, and it counts by the least `alpha` there; a window without any sets no limit.
+fn cross_gradients(g: &[f32], alpha: Option<&[f32]>, w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut tensor = vec![0.0f32; g.len() * 4];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let at = y * w + x;
+            let (up, down) = (at - w, at + w);
+            let k = alpha
+                .map_or(1.0, |a| [up, at, down].into_iter().flat_map(|mid| &a[mid - 1..=mid + 1]).fold(1.0f32, |k, &a| if a > 0.0 { k.min(a) } else { 0.0 }));
+            if k <= 0.0 {
+                continue;
+            }
+            let gx = (g[up + 1] - g[up - 1] + 2.0 * (g[at + 1] - g[at - 1]) + g[down + 1] - g[down - 1]) / 8.0;
+            let gy = (g[down - 1] - g[up - 1] + 2.0 * (g[down] - g[up]) + g[down + 1] - g[up + 1]) / 8.0;
+            tensor[at * 4..at * 4 + 4].copy_from_slice(&[k, k * gx * gx, k * gy * gy, k * gx * gy]);
+        }
+    }
+    box_blur_n(&mut tensor, w, h, 4, r);
+    tensor
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[k, xx, yy, xy]| if k > 1e-6 { ((xx + yy - (xx - yy).hypot(2.0 * xy)) / 2.0 / k).max(0.0) } else { f32::MAX })
+        .collect()
+}
+
+/// The two measures of scatter in each window: [`quietest_steps`] and [`cross_gradients`].
+fn scatter_measures(g: &[f32], alpha: Option<&[f32]>, w: usize, h: usize, r: usize) -> Vec<(f32, f32)> {
+    quietest_steps(g, alpha, w, h, r).into_iter().zip(cross_gradients(g, alpha, w, h, r)).collect()
+}
+
+/// How much of the extra smoothing a window gets, from its [`scatter_measures`] and variance: all of it where the
+/// variation is scattered noise, none where it is one coherent edge or line. Both measures have to find noise.
+fn scatter((steps, gradient): (f32, f32), variance: f32) -> f32 {
+    let variance = variance.max(1e-12);
+    let steps = crate::fxutil::smoothstep(EDGE_SCATTER, NOISE_SCATTER, steps / variance);
+    steps.min(crate::fxutil::smoothstep(EDGE_GRADIENT, NOISE_GRADIENT, gradient / variance))
+}
+
+/// Slope and offset of the self-guided fit in a window of this `mean` and variance (`covariance` of the guide
+/// with itself). `boost` (0 to 1) raises the noise allowance in flat regions.
+fn luma_fit(mean: f32, covariance: f32, eps: f32, boost: f32) -> [f32; 2] {
+    let variance = covariance.max(0.0);
+    let mut denominator = variance + eps;
+    if boost > 0.0 {
+        // Fit to #30177: at full boost keep at most a third of the local variation.
+        // A deviation of 24 levels still includes isolated specks. By 30 (a thin line
+        // on grey) leave the edge response alone.
+        let speck_variance = (SPECK_DEVIATION / 255.0).powi(2);
+        let line_variance = (LINE_DEVIATION / 255.0).powi(2);
+        if variance < line_variance {
+            let edge = crate::fxutil::smoothstep(speck_variance, line_variance, variance);
+            denominator += 2.0 * variance * boost * (1.0 - edge);
+        }
+    }
+    // Keep the original unclamped numerator, including roundoff below zero.
+    let a = covariance / denominator;
+    [a, mean - a * mean]
+}
+
 /// Self-guided luminance: mean(p) = mean(g), mean(g*p) = mean(g*g).
-fn guided_luma(g: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
+/// `boost` is that of [`luma_fit`].
+fn guided_luma(g: &[f32], w: usize, h: usize, r: usize, eps: f32, boost: f32) -> Vec<f32> {
     let mut ab = guide_moments(g, w, h, r);
-    for pair in ab.as_chunks_mut::<2>().0.iter_mut() {
+    let measures = (boost > 0.0).then(|| scatter_measures(g, None, w, h, r));
+    for (i, pair) in ab.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let mean = pair[0];
-        let covariance = pair[1] - mean * mean;
-        // Keep the original unclamped numerator, including roundoff below zero.
-        let a = covariance / (covariance.max(0.0) + eps);
-        pair[0] = a;
-        pair[1] = mean - a * mean;
+        let variance = pair[1] - mean * mean;
+        let boost = measures.as_ref().map_or(0.0, |measures| boost * scatter(measures[i], variance));
+        *pair = luma_fit(mean, variance, eps, boost);
     }
     box_blur_n(&mut ab, w, h, 2, r);
     g.iter().zip(ab.as_chunks::<2>().0.iter()).map(|(&v, pair)| pair[0] * v + pair[1]).collect()
+}
+
+/// What the stronger smoothing adds to each pixel of a layer with transparency: the change of a self-guided
+/// filter with `boost`, mixed in by `strong`, less the change of the one without, mixed in by `mix`. Both filters
+/// count pixels by their `alpha`, so the hidden colour of transparent pixels adds no dark rim. Transparent pixels
+/// get nothing.
+fn covered_boost(g: &[f32], alpha: &[f32], (w, h, r): (usize, usize, usize), eps: f32, boost: f32, (mix, strong): (f32, f32)) -> Vec<f32> {
+    let mut moments = Vec::with_capacity(g.len() * 3);
+    for (&v, &a) in g.iter().zip(alpha) {
+        let a = if a > 0.0 { a.min(1.0) } else { 0.0 };
+        moments.extend_from_slice(&[a, a * v, a * v * v]);
+    }
+    box_blur_n(&mut moments, w, h, 3, r);
+    let measures = scatter_measures(g, Some(alpha), w, h, r);
+    let mut ab = Vec::with_capacity(g.len() * 2);
+    for (m, &measures) in moments.as_chunks::<3>().0.iter().zip(&measures) {
+        // A window without coverage keeps the pixel, with or without the boost.
+        let [plain, boosted] = if m[0] > 1e-6 {
+            let mean = m[1] / m[0];
+            let variance = (m[2] / m[0] - mean * mean).max(0.0);
+            [0.0, boost * scatter(measures, variance)].map(|boost| luma_fit(mean, variance, eps, boost))
+        } else {
+            [[1.0, 0.0]; 2]
+        };
+        ab.extend_from_slice(&[strong * boosted[0] - mix * plain[0], strong * boosted[1] - mix * plain[1]]);
+    }
+    box_blur_n(&mut ab, w, h, 2, r);
+    g.iter()
+        .zip(alpha)
+        .zip(ab.as_chunks::<2>().0.iter())
+        .map(|((&v, &a), pair)| if a > 0.0 { pair[0] * v + pair[1] - (strong - mix) * v } else { 0.0 })
+        .collect()
 }
 
 /// Chroma planes share the cleaned guide's mean and regularised variance.
@@ -131,48 +411,50 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
             }
         }
     }
-    // JPEG deblocking: soften luma across the 8×8 grid lines (document-anchored).
     if spec.jpeg {
-        let orig = yv.clone();
-        for yy in 1..wh.saturating_sub(1) {
-            for xx in 1..ww - 1 {
-                let (dx, dy) = ((win.x0 + xx as i32).rem_euclid(8), (win.y0 + yy as i32).rem_euclid(8));
-                if dx == 0 || dx == 7 || dy == 0 || dy == 7 {
-                    let mut a = 0.0;
-                    for j in 0..3 {
-                        for k in 0..3 {
-                            a += orig[(yy + j - 1) * ww + xx + k - 1];
-                        }
-                    }
-                    yv[yy * ww + xx] = 0.5 * orig[yy * ww + xx] + 0.5 * a / 9.0;
-                }
-            }
-        }
+        remove_blocks(&mut yv, win);
     }
+    let alpha: Option<Vec<f32>> =
+        (ctx.alpha && (s > 0.0 || sh > 0.0)).then(|| (0..len).map(|i| src.get(win.x0 + (i % ww) as i32, win.y0 + (i / ww) as i32, n - 1)).collect());
     // Luminance: edge-preserving smoothing; Preserve Details shrinks the regularisation.
     if s > 0.0 {
         let r = (1.0 + spec.strength.clamp(0.0, 10.0) * 0.4).round() as usize;
         let keep = spec.preserve.clamp(0.0, 100.0) / 100.0;
         let eps = (0.004 + 0.05 * s).powi(2) * (1.05 - keep);
-        let d = guided_luma(&yv, ww, wh, r.min(MAX_LUMA_R), eps);
-        let k = s.sqrt();
-        for (v, dv) in yv.iter_mut().zip(d) {
-            *v += (dv - *v) * k;
+        // At low Preserve Details, suppress scattered variation in flat regions and
+        // mix in more of the result even at moderate strength. Both changes fade out
+        // by the default Preserve Details setting.
+        let boost = (1.0 - keep / 0.6).max(0.0).powi(2);
+        let r = r.min(MAX_LUMA_R);
+        let mix = s.sqrt();
+        let k = mix + boost * mix * (1.0 - mix);
+        // With transparency among the pixels read, both changes are worked out from the covered pixels alone, on
+        // top of the plain filter. Where all of them are opaque no weighting is needed.
+        if let Some(alpha) = alpha.as_deref().filter(|a| boost > 0.0 && a.iter().any(|&a| a < 1.0)) {
+            let d = guided_luma(&yv, ww, wh, r, eps, 0.0);
+            let added = covered_boost(&yv, alpha, (ww, wh, r), eps, boost, (mix, k));
+            for ((v, dv), add) in yv.iter_mut().zip(d).zip(added) {
+                *v += (dv - *v) * mix + add;
+            }
+        } else {
+            let d = guided_luma(&yv, ww, wh, r, eps, boost);
+            for (v, dv) in yv.iter_mut().zip(d) {
+                *v += (dv - *v) * k;
+            }
         }
     }
     // Chroma: guided by the cleaned luma so colour edges stay put.
     if col > 0.0 && model != Model::Gray {
         let r = (1.0 + col * 8.0).round() as usize;
         let eps = (0.01 + 0.05 * col).powi(2);
-        guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, col);
+        // In 8-bit RGB the middle settings left too much of the original chroma in the mix
+        // (#30179): square the unfiltered share, keeping the same reach and endpoints. Other
+        // modes and depths were not measured and keep the slider fraction.
+        let amount = if spec.squared_chroma { 1.0 - (1.0 - col).powi(2) } else { col };
+        guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, amount);
     }
-    // Sharpen Details: unsharp mask on luma.
     if sh > 0.0 {
-        let mut bl = yv.clone();
-        gauss_blur_n(&mut bl, ww, wh, 1, 1.0);
-        for (v, b) in yv.iter_mut().zip(bl) {
-            *v += (*v - b) * sh * 1.2;
-        }
+        sharpen_luma(&mut yv, alpha.as_deref(), ww, wh, sh);
     }
     let mut res = src.crop(out);
     for (i, p) in res.chunks_exact_mut(n).enumerate() {
@@ -201,6 +483,32 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         }
     }
     res
+}
+
+/// In RGB, weakens the colour part of Reduce Noise's change by the strength of the selection. The mix with the source
+/// that follows weakens all of it by the same strength, so along a soft edge the change of brightness follows the
+/// strength and the change of colour its square, as measured (#31786).
+pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: &Image, ctx: &Ctx) {
+    if ctx.mode != ColorMode::Rgb {
+        return;
+    }
+    let (w, mask, step) = (t.width() as usize, sel.read_region(t), sel.channels().max(1));
+    for (i, px) in data.chunks_exact_mut(src.ch.max(1)).enumerate() {
+        let k = mask.get(i * step).copied().unwrap_or(0.0);
+        let [r, g, b, ..] = px else { return };
+        if k <= 0.0 || k >= 1.0 {
+            continue;
+        }
+        let (x, y) = (t.x0 + (i % w) as i32, t.y0 + (i / w) as i32);
+        let change = [*r - src.get(x, y, 0), *g - src.get(x, y, 1), *b - src.get(x, y, 2)];
+        let brightness = 0.299 * change[0] + 0.587 * change[1] + 0.114 * change[2];
+        for (v, change) in [r, g, b].into_iter().zip(change) {
+            let faded = *v - (change - brightness) * (1.0 - k);
+            if faded.is_finite() {
+                *v = faded;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -242,7 +550,7 @@ mod tests {
                 for r in [0, 1, MAX_LUMA_R, MAX_CHROMA_R, 25] {
                     for eps in [0.000001, 0.0036] {
                         let expected = reference_guided(&g, &g, w, h, r, eps);
-                        let actual = guided_luma(&g, w, h, r, eps);
+                        let actual = guided_luma(&g, w, h, r, eps, 0.0);
                         assert_bits(&actual, &expected);
                         for amount in [0.01, 0.45, 1.0] {
                             let mut actual_p = p.clone();
@@ -274,22 +582,33 @@ mod tests {
             px[2] = (i * 29 % 83) as f32 / 41.0 - 1.0;
         }
         let ctx = Ctx { bounds: rect, mode: ColorMode::Lab, alpha: false };
-        let spec = DenoiseSpec { strength: 6.0, preserve: 30.0, color: 50.0, sharpen: 0.0, jpeg: false };
-        let out = reduce_noise(&src, rect, &ctx, &spec);
+        // The unmeasured modes and depths blend by the slider fraction; 8-bit RGB squares the share.
+        for squared_chroma in [false, true] {
+            let spec = DenoiseSpec { strength: 6.0, preserve: 30.0, color: 50.0, sharpen: 0.0, jpeg: false, squared_chroma };
+            check_chroma_planes(&src, rect, &ctx, &spec, (w, h));
+        }
+    }
+
+    fn check_chroma_planes(src: &Image, rect: Rect, ctx: &Ctx, spec: &DenoiseSpec, (w, h): (usize, usize)) {
+        let out = reduce_noise(src, rect, ctx, spec);
 
         let plane = |c: usize| -> Vec<f32> { src.data.as_chunks::<3>().0.iter().map(|px| px[c]).collect() };
         let (luma, chroma) = (plane(0), [plane(1), plane(2)]);
         let s = spec.strength / 10.0;
         let eps = (0.004 + 0.05 * s).powi(2) * (1.05 - spec.preserve / 100.0);
         let smooth = reference_guided(&luma, &luma, w, h, (1.0 + spec.strength * 0.4).round() as usize, eps);
-        let cleaned: Vec<f32> = luma.iter().zip(&smooth).map(|(&v, &d)| v + (d - v) * s.sqrt()).collect();
+        // These high-contrast windows keep the original regularisation. At 30% Preserve
+        // Details the stronger blend has a quarter of its weight.
+        let mix = s.sqrt() + 0.25 * s.sqrt() * (1.0 - s.sqrt());
+        let cleaned: Vec<f32> = luma.iter().zip(&smooth).map(|(&v, &d)| v + (d - v) * mix).collect();
         let col = spec.color / 100.0;
         let chroma_r = (1.0 + col * 8.0).round() as usize;
         let chroma_eps = (0.01 + 0.05 * col).powi(2);
         let mut expected = vec![cleaned];
         for p in &chroma {
             let filtered = reference_guided(&expected[0], p, w, h, chroma_r, chroma_eps);
-            expected.push(p.iter().zip(filtered).map(|(&v, f)| v + (f - v) * col).collect());
+            let amount = if spec.squared_chroma { 1.0 - (1.0 - col).powi(2) } else { col };
+            expected.push(p.iter().zip(filtered).map(|(&v, f)| v + (f - v) * amount).collect());
         }
         for (c, expected) in expected.iter().enumerate() {
             let actual: Vec<f32> = out.as_chunks::<3>().0.iter().map(|px| px[c]).collect();

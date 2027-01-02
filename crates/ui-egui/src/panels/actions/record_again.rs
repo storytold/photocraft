@@ -49,7 +49,7 @@ fn unchanged(app: &PhotocraftApp, held: &Held) -> Result<(), String> {
 }
 
 /// Open the existing command editor and seed its controls from step `step` of `action`'s recorded values.
-pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Result<Value, String> {
+pub(crate) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Result<Value, String> {
     // The editor's open state is the signal: an editor closed without a result no longer holds anything.
     if app.held_record_again.as_ref().is_some_and(|held| app.framework.dialogs.stack().contains(held.dialog)) {
         return Err(tl!("Confirm or cancel the pending Record Again editor first.").into());
@@ -71,6 +71,8 @@ pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Resul
     authorize(app, &held, COMMAND, &held.selection)?;
     authorize(app, &held, &held.command, &target.params)?;
     let resolved = photocraft_engine::actions_cmds::playback_params(&app.session, &held.command, &target.params).map_err(|e| e.to_string())?;
+    crate::filter_dialog::refuse_recorded_warp_text(app, &held.command, &target.params)?;
+    crate::filter_dialog::refuse_recorded_flame(app, &held.command, &resolved)?;
     app.session.precheck(&held.command, &resolved).map_err(|e| e.to_string())?;
     let dialog = super::open_recorded_editor(app, &held.command, &target.params)?;
     // The editor files its OK for `check` instead of closing, so a refusal reaches the caller and the editor stays.
@@ -78,6 +80,11 @@ pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Resul
     held.dialog = dialog;
     app.held_record_again = Some(held);
     Ok(json!({"dialog": dialog.value()}))
+}
+
+/// The recorded values the Record Again editor `dialog` hides, `None` for any other dialog.
+pub(crate) fn hidden_values(app: &PhotocraftApp, dialog: DialogId) -> Option<&serde_json::Map<String, Value>> {
+    app.held_record_again.as_ref().filter(|held| held.dialog == dialog).map(|held| &held.hidden)
 }
 
 /// Guard both actual preview routes before parsing LUT files or evaluating a command.
@@ -130,7 +137,10 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, dialog: DialogId, command: &str, 
         return Err(tl!("The command permissions changed. Request Record Again again.").into());
     }
     app.session.authorize = held.gate.or(saved);
+    // Its filter runs from a dialog like any other, for Last Filter (#30820).
+    app.session.begin_dialog_run(&held.command);
     let outcome = app.run(COMMAND, request);
+    app.session.end_dialog_run();
     app.session.authorize = saved;
     app.filter_preview = None;
     outcome

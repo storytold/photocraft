@@ -270,12 +270,37 @@ fn overlay_damage_after_a_spot_edit_covers_the_ink() {
         (
             "a fill under the spot",
             |app| {
-                app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+                app.run("edit.fill", json!({"color": "#808080", "target": "pixels"})).unwrap();
             },
             Want::Redraws(all),
         ),
     ];
     check_damage(setup, |app, ctx, since| pass(&OverlayPrep::new(app, ctx, 0, None, None).unwrap().source(app), since), &cases);
+}
+
+/// #15980: painting with a spot channel shown redraws the overlay around the dab, not over the whole canvas.
+#[test]
+fn a_dab_under_a_shown_spot_redraws_only_its_part_of_the_overlay() {
+    let mut app = app_with(1024, 1024, "white");
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 40, "height": 40})).unwrap();
+    app.run("channel.newSpot", json!({"color": "#00ffff"})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 12, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+    app.ui.tool = crate::state::Tool::Brush;
+    let ctx = app.ctx().clone();
+    let mut since = OverlayPrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app).revision();
+    let (down, up) = (crate::canvas::ToolEvent::Down { x: 40.0, y: 40.0, pressure: 1.0 }, crate::canvas::ToolEvent::Up { x: 40.0, y: 40.0 });
+    for (step, event) in [("the live dab", down), ("its commit", up)] {
+        crate::canvas::tool_event(&mut app, event, egui::Modifiers::NONE);
+        let source = OverlayPrep::new(&mut app, &ctx, 0, None, None).unwrap().source(&app);
+        assert_ne!(source.revision(), since, "{step} changes the picture");
+        let damage = source.damage(since).unwrap_or_else(|| panic!("{step}: everything is redrawn"));
+        assert!(damage.width() < 1024 && damage.height() < 1024, "{step}: {damage:?}");
+        if step == "the live dab" {
+            let dab = PixelRect::new(36, 36, 44, 44);
+            assert_eq!(damage.intersect(&dab), dab, "{step}: {damage:?}");
+        }
+        since = source.revision();
+    }
 }
 
 #[test]
@@ -488,6 +513,81 @@ fn channel_views_live_stroke_then_escape(tool: crate::state::Tool, kept: bool) {
         } else {
             assert_eq!(shown(&mut app), view(&app, &original), "{target}: a dropped stroke shows the channel as it was");
         }
+    }
+}
+
+/// A Move drag of a layer as large as an 8 MP document, a Threshold layer on top or none: is the part in view drawn
+/// reduced, with the layer where it was dragged, and the document itself again after the release?
+#[test]
+fn a_costly_drag_shows_the_view_reduced_until_the_release() {
+    use crate::canvas::testing;
+    let m = egui::Modifiers::NONE;
+    for (threshold, zoom) in [(false, None), (false, Some(1.0)), (true, None)] {
+        let case = format!("threshold {threshold}, zoom {zoom:?}");
+        let mut app = app_with(4000, 2000, "white");
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 1800, "y": 0, "width": 2200, "height": 2000})).unwrap();
+        app.run("edit.fill", json!({"color": [1.0, 0.0, 0.0, 1.0]})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        if threshold {
+            let layer = app.session.active().unwrap().active_layer.unwrap();
+            app.run("layer.newAdjustmentLayer.threshold", json!({})).unwrap();
+            app.run("layer.select", json!({"layer": layer.0})).unwrap();
+        }
+        app.ui.tool = crate::state::Tool::Move;
+        app.ui.extras.snap = false;
+        app.ui.view.show.smart_guides = false;
+        testing::open_fitted(&mut app);
+        testing::shown(&mut app);
+        if let Some(zoom) = zoom {
+            app.ui.views[0].zoom = zoom;
+            testing::shown(&mut app);
+        }
+        let ctx = app.ctx().clone();
+        // The composite's size, and whether it is white at two document points in view, 100 pixels apart.
+        let look = |app: &mut PhotocraftApp| {
+            let shown = testing::view(app).map(|view| (app.ui.views[0].zoom, crate::canvas::textures::visible_doc_rect(&view)));
+            let source = CompositePrep::in_view(app, &ctx, 0, None, None, shown).unwrap().source(app);
+            let (size, b) = (source.size(), source.bounds());
+            let at = |x: i32| {
+                let x = i64::from(x - b.x0) * i64::from(size.width) / i64::from(b.width());
+                let y = i64::from(1000 - b.y0) * i64::from(size.height) / i64::from(b.height());
+                read(&source, PixelRect::new(x as i32, y as i32, x as i32 + 1, y as i32 + 1), 1).pixels[0] == Color32::WHITE
+            };
+            (size, [at(1950), at(2050)])
+        };
+        let document = PixelSize::new(4000, 2000);
+        assert_eq!(look(&mut app), (document, [false, false]), "{case}: before the drag");
+        testing::press(&mut app, [2000.0, 1000.0], m);
+        assert_eq!(look(&mut app).0, document, "{case}: a press changes nothing");
+        // The layer's left edge goes from 1800 to 2000.
+        testing::move_to(&mut app, [2100.0, 1000.0], m);
+        testing::move_to(&mut app, [2200.0, 1000.0], m);
+        let (size, white) = look(&mut app);
+        assert_eq!(white, [true, false], "{case}: the layer is where it was dragged");
+        if threshold {
+            assert_eq!(size, document, "{case}: Threshold needs the document's own pixels");
+        } else {
+            assert!(size.width < 1500 && size.height < 1500, "{case}: about the size of the window, not {size:?}");
+            let mut revision = |zoom| {
+                let shown = Some((zoom, DRect::new(0, 0, 4000, 2000)));
+                CompositePrep::in_view(&mut app, &ctx, 0, None, None, shown).unwrap().source(&app).revision()
+            };
+            assert_ne!(revision(0.5), revision(0.25), "{case}: the same area at another size");
+            let part_size = |app: &mut PhotocraftApp| {
+                let shown = Some((0.5, DRect::new(0, 0, 4000, 2000)));
+                CompositePrep::in_view(app, &ctx, 0, None, None, shown).unwrap().source(app).size()
+            };
+            assert_eq!(part_size(&mut app), PixelSize::new(2000, 1000), "{case}: square pixels at 50 %");
+            // A pixel twice as wide is one device pixel wide at 50 %: nothing to average away.
+            app.ui.view.pixel_aspect = "anamorphic2To1".into();
+            app.ui.view.pixel_aspect_correction = true;
+            assert!(app.ui.view.display_aspect() >= 2.0, "{case}: the ratio is on");
+            assert_eq!(part_size(&mut app), PixelSize::new(4000, 2000), "{case}: wide pixels at 50 %");
+            app.ui.view.pixel_aspect_correction = false;
+        }
+        testing::release(&mut app, [2200.0, 1000.0], m);
+        assert_eq!(look(&mut app), (document, [true, false]), "{case}: after the release");
     }
 }
 

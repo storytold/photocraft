@@ -26,9 +26,13 @@ const CMD: &str = "type.createSelection";
 /// What an allocation failure names: the buffers are no longer bounded by the canvas.
 const PURPOSE: &str = "the Type Mask selection";
 /// The history state of a committed Type Mask, named after its tool as the reference application
-/// names it (#12071, #13097). The tools' working layer is relabelled to it as soon as it is made, so
-/// typing never lists New Type Layer.
+/// names it (#12071, #13097). This is the Horizontal Type Mask tool's label: its working layer is
+/// relabelled to it as soon as it is made, so typing never lists New Type Layer. The Vertical Type
+/// Mask tool's working layer is relabelled to [`VERTICAL_TYPE_MASK_LABEL`] instead.
 pub const TYPE_MASK_LABEL: &str = "Type Mask Tool";
+
+/// The history state of a Type Mask made with the Vertical Type Mask tool (#29460).
+pub const VERTICAL_TYPE_MASK_LABEL: &str = "Vertical Type Mask Tool";
 
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
@@ -116,7 +120,7 @@ fn fill_glyphs(doc: &mut Document, target: LayerId, text_area: Rect, mut pixels:
     let (surface, keep_alpha) = crate::channel_cmds::target_surface(doc, Some(target), &Value::Null)?;
     let before = palette.as_ref().map(|_| surface.clone());
     let source = Source::Pixels(text_area, pixels);
-    let blend = Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha, restore: false, threshold: true, mask_target: false };
+    let blend = Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha, restore: false, threshold: true, mask_target: false, opacity_steps: false };
     blend_into(surface, area, &source, selection.as_ref(), blend)?;
     if let (Some(table), Some(before)) = (palette, before) {
         keep_in_color_table(&table, &before, surface, area, keep_alpha);
@@ -154,6 +158,16 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let fill_inks = match p.get("fillInks") {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("fillInks must be true or false"))?,
+    };
+    // #29460: the tool that made the mask names its History state; callers that pass no tool keep
+    // "Type Mask Tool".
+    let vertical_mask_tool = match p.get("tool") {
+        None | Some(Value::Null) => false,
+        Some(v) => match v.as_str() {
+            Some("verticalTypeMask") => true,
+            Some("horizontalTypeMask") => false,
+            _ => return Err(bad("tool must be \"verticalTypeMask\" or \"horizontalTypeMask\"")),
+        },
     };
     let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let layer = crate::commands::explicit_layer(s, p)?;
@@ -221,7 +235,13 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = (text_area.width() as usize).checked_mul(text_area.height() as usize).and_then(|n| n.checked_mul(per_pixel));
     let bytes = bytes.ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
     drop(crate::allocation::capacity::<u8>(bytes, PURPOSE)?);
-    let label = if fill { crate::type_cmds::NEW_TYPE_LAYER_LABEL } else { TYPE_MASK_LABEL };
+    let label = if fill {
+        crate::type_cmds::NEW_TYPE_LAYER_LABEL
+    } else if vertical_mask_tool {
+        VERTICAL_TYPE_MASK_LABEL
+    } else {
+        TYPE_MASK_LABEL
+    };
     let selected = s.edit(label, |doc, active| {
         if let Some((id, pixels)) = paint {
             fill_glyphs(doc, id, text_area, pixels)?;
@@ -267,7 +287,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Type Mask",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillGlyphs":bool=false (Indexed/Bitmap horizontal point Type commit: fill the existing image inside its prior selection, hard-edged (antialias is then none), then select the glyphs; requires removeLayer and operation new; with no single shown, unlocked image layer only the selection is made and the result's "filled" is false),"fillInks":bool=false (an 8-bit Multichannel document: also print the glyphs as 100 % ink into the active channels, through the earlier selection; horizontal point text only, else an error),…without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
+        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillGlyphs":bool=false (Indexed/Bitmap horizontal point Type commit: fill the existing image inside its prior selection, hard-edged (antialias is then none), then select the glyphs; requires removeLayer and operation new; with no single shown, unlocked image layer only the selection is made and the result's "filled" is false),"fillInks":bool=false (an 8-bit Multichannel document: also print the glyphs as 100 % ink into the active channels, through the earlier selection; horizontal point text only, else an error),"tool":"horizontalTypeMask"|"verticalTypeMask"? (the Type Mask tool that made the mask: verticalTypeMask names its History state "Vertical Type Mask Tool"; without it "Type Mask Tool"),…without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
         enabled: has_doc,
         journal: true,
         run: create_selection,

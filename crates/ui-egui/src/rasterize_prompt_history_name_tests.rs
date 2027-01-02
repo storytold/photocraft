@@ -1,11 +1,10 @@
 //! #12888: OK on the type-layer prompt a painting tool raises adds one history state named
-//! "Rasterize Layer", as the reference application does; Layer › Rasterize › Type, the filter
-//! prompt and the shape prompt keep their step names. #17562 measured the same name for the Smart
-//! Object and fill prompts; the shape prompt is still not measured and keeps its own name.
+//! "Rasterize Layer"; Layer › Rasterize › Type and the filter prompt keep their step names. The
+//! Smart Object, fill (#17562) and shape (#27756) prompts use the same name.
 
 use serde_json::{Value, json};
 
-use super::tests::{BLUR, active_content, answer, app_with, click, menu, past, prompt};
+use super::tests::{BLUR, active_content, answer, app_with, choose, click, menu, past, prompt};
 use super::*;
 
 fn step_name(app: &PhotocraftApp) -> Option<String> {
@@ -18,7 +17,7 @@ fn active_layer_content(app: &PhotocraftApp) -> photocraft_doc::LayerContent {
 }
 
 /// A `kind` layer whose prompt is raised by a press of `tool`, or by Gaussian Blur from the menu
-/// when `tool` is `None`, and answered with OK. Returns the app and the history length before.
+/// when `tool` is `None`, and answered with Rasterize. Returns the app and the history length before.
 fn answered(kind: Kind, tool: Option<Tool>) -> (Box<PhotocraftApp>, usize) {
     let mut app = app_with(kind);
     let before = past(&app);
@@ -32,14 +31,17 @@ fn answered(kind: Kind, tool: Option<Tool>) -> (Box<PhotocraftApp>, usize) {
         }
     }
     let id = prompt(&app).unwrap_or_else(|| panic!("{kind:?}/{tool:?}: the prompt opens"));
+    if tool.is_none() {
+        choose(&mut app, id, "proceed").unwrap();
+    }
     answer(&mut app, id);
     assert!(prompt(&app).is_none(), "{kind:?}/{tool:?}: OK closes the prompt");
     (app, before)
 }
 
-/// Each trigger's step name: a painting tool on a type, Smart Object or fill layer is "Rasterize
-/// Layer" (#12888, #17562), the filter prompt keeps "Rasterize Type" (#4303, not measured), and the
-/// shape prompt keeps its command's own step.
+/// Each trigger's step name: a painting tool on a type, Smart Object, fill or shape layer is
+/// "Rasterize Layer" (#12888, #17562, #27756), and the filter prompt keeps "Rasterize Type" (#4303,
+/// not measured).
 #[test]
 fn ok_adds_one_rasterize_state_named_for_its_trigger() {
     for tool in [Tool::PatternStamp, Tool::Brush, Tool::HistoryBrush] {
@@ -56,18 +58,11 @@ fn ok_adds_one_rasterize_state_named_for_its_trigger() {
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(app.session.active().unwrap().history.redo_labels().next(), Some("Rasterize Layer"), "{tool:?}");
     }
-    for kind in [Kind::SmartObject, Kind::Fill] {
+    for kind in [Kind::SmartObject, Kind::Fill, Kind::Shape] {
         let (app, before) = answered(kind, Some(Tool::Brush));
         assert_eq!(past(&app), before + 1, "{kind:?}");
         assert_eq!(step_name(&app).as_deref(), Some("Rasterize Layer"), "{kind:?}");
     }
-    // The shape prompt is *not measured*: it keeps its command's own step name.
-    let mut direct = app_with(Kind::Shape);
-    direct.run(Kind::Shape.command(), json!({})).unwrap();
-    let (app, before) = answered(Kind::Shape, Some(Tool::Brush));
-    assert_eq!(past(&app), before + 1, "Shape");
-    assert_eq!(step_name(&app), step_name(&direct), "Shape");
-    assert_ne!(step_name(&app).as_deref(), Some("Rasterize Layer"), "Shape");
     let (app, before) = answered(Kind::Type, None);
     assert_eq!(past(&app), before + 1, "the filter prompt's Rasterize");
     assert_eq!(step_name(&app).as_deref(), Some("Rasterize Type"));

@@ -1,6 +1,6 @@
 //! #12199: the arrow right of the Gradient tool's gradient preview opens the gradient preset picker (the Gradients
 //! panel's presets, Basics first); a double click selects a preset for the tool and closes it, Escape or a press
-//! outside closes it and selects nothing, and the preview itself still opens the Gradient Editor.
+//! outside closes it and selects nothing, and in Classic gradient the preview itself opens the Gradient Editor.
 
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
@@ -92,7 +92,7 @@ fn a_double_click_selects_the_preset_closes_and_adds_no_history_state() {
     open(&mut h);
     double_click(&mut h, "Black, White");
     assert_eq!(tool_gradient(&h), "Black, White", "the tool draws the picked gradient");
-    assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some("Black, White"), "the panel's selection follows");
+    assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some("Basics\u{1f}Black, White"), "the panel's selection follows");
     assert!(!shown(&h, "Foreground to Transparent"), "the picker closed");
     assert_eq!(steps(&h), before, "no history state");
 }
@@ -130,8 +130,8 @@ fn a_second_click_on_the_arrow_closes_the_picker() {
 }
 
 #[test]
-fn the_preview_still_opens_the_gradient_editor() {
-    let mut h = bar(false);
+fn the_preview_still_opens_the_gradient_editor_in_classic_gradient() {
+    let mut h = bar(true);
     assert!(!crate::panel_docking::is_shown(h.state(), "gradientEditor"));
     h.get_by_label("Gradient picker").click();
     h.run_steps(3);

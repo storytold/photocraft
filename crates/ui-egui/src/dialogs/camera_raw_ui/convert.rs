@@ -1,4 +1,6 @@
 use photocraft_engine::color_cmds::ColorExt;
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
 use std::sync::Arc;
 
 use craft::behavior::PixelSize;
@@ -40,7 +42,7 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
     app.session.set_active(index);
     for step in raw_conversions(d) {
         if step == "colorSpace" {
-            let notice = photocraft_engine::file_cmds::apply_raw_color_space(&mut app.session, &d.color_space).map_err(|e| e.to_string())?;
+            let notice = photocraft_engine::file_cmds::apply_raw_color_space(&mut app.session, d).map_err(|e| e.to_string())?;
             if notice.is_some() {
                 crate::notices::post(
                     app,
@@ -52,11 +54,26 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
             }
             continue;
         }
-        let (id, params) = match step {
-            "bitDepth" => ("image.mode.bits8", json!({})),
-            _ => ("layer.smartObjects.convertToSmartObject", json!({})),
-        };
-        app.session.execute(id, params).map_err(|e| e.to_string())?;
+        if step == "openAsSmartObject" {
+            open_as_smart_object(app)?;
+            continue;
+        }
+        app.session.execute("image.mode.bits8", json!({})).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The active document's photo as a smart object named after the file, without its extension
+/// (#28614), in one step. A layer that has a name already, as after File › Open as Smart Object,
+/// passes it on.
+fn open_as_smart_object(app: &mut PhotocraftApp) -> Result<(), String> {
+    let unnamed = app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.is_background(id)));
+    let step = photocraft_engine::extra_cmds::step_key(&app.session, "rawSmartObject");
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({"coalesce": step})).map_err(|e| e.to_string())?;
+    let file = app.session.active().map(|st| st.doc.name.clone()).unwrap_or_default();
+    let name = std::path::Path::new(&file).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    if unnamed && !name.trim().is_empty() {
+        app.session.execute("layer.renameLayer", json!({"name": name, "coalesce": step})).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -69,11 +86,79 @@ fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[
     let (w, h) = (area.width() as usize, area.height() as usize);
     let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
     let mut proxy = vec![[0.0f32; 4]; pw * ph];
+    let average = |row: &mut Vec<[f32; 4]>, (py, out): (usize, &mut [[f32; 4]])| {
+        // f64: a weighted f32 sample near f32::MAX would overflow to infinity.
+        let mut acc = vec![[0.0f64; 5]; pw];
+        for sy in py * k..((py + 1) * k).min(h) {
+            let weight = if sy == h - 1 { ((py + 1) * k - sy) as f64 } else { 1.0 };
+            let y = area.y0 + sy as i32;
+            surf.read_rgba_into(Rect::new(area.x0, y, area.x1, y + 1), row);
+            for (a, block) in acc.iter_mut().zip(row.chunks(k)) {
+                for q in block {
+                    for c in 0..4 {
+                        a[c] += f64::from(q[c]) * weight;
+                    }
+                    a[4] += weight;
+                }
+            }
+        }
+        for (o, a) in out.iter_mut().zip(&acc) {
+            *o = [0, 1, 2, 3].map(|c| (a[c] / a[4]) as f32);
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    proxy.par_chunks_mut(pw.max(1)).enumerate().for_each_init(|| vec![[0.0f32; 4]; w], average);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut row = vec![[0.0f32; 4]; w];
+        proxy.chunks_mut(pw.max(1)).enumerate().for_each(|item| average(&mut row, item));
+    }
+    proxy
+}
+
+/// Checks that `area` fits the preview size bounds and returns `(area, width, height)`.
+fn bounded_area(area: Rect) -> Result<(Rect, usize, usize), String> {
+    let width = area.x1.checked_sub(area.x0).filter(|n| (1..=1_048_576).contains(n));
+    let height = area.y1.checked_sub(area.y0).filter(|n| (1..=1_048_576).contains(n));
+    let (Some(w), Some(h)) = (width, height) else {
+        return Err("RAW Develop preview bounds are too large".into());
+    };
+    let (w, h) = (w as usize, h as usize);
+    if w.checked_mul(h).is_none_or(|pixels| pixels > 512_000_000) {
+        return Err("RAW Develop preview bounds are too large".into());
+    }
+    Ok((area, w, h))
+}
+
+/// What the preview develops, and its size: the engine filter domain, including pixels outside the
+/// canvas, since spatial Camera Raw stages (vignette, grain, local contrast) must agree with the
+/// committed result.
+pub(super) fn preview_area(canvas: Rect, surf: &photocraft_raster::Surface) -> Result<(Rect, usize, usize), String> {
+    bounded_area(canvas.union(&surf.content_bounds()))
+}
+
+/// `area` of `surf` (`w`×`h`) box-averaged down to at most [`PROXY_SIDE`] pixels on its long side:
+/// the proxy, its size, and the side of the blocks averaged.
+pub(super) fn box_proxy(surf: &photocraft_raster::Surface, area: Rect, w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize, usize) {
+    let k = w.max(h).div_ceil(PROXY_SIDE).max(1);
+    let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
+    let proxy = box_average(surf, area, k);
+    (proxy, pw, ph, k)
+}
+
+/// [`box_average`] for the screen-sized develop, asking `stop` before each source row: `None` when it ended early.
+pub(super) fn box_average_until(surf: &photocraft_raster::Surface, area: Rect, k: usize, stop: &dyn Fn() -> bool) -> Option<Vec<[f32; 4]>> {
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
+    let mut proxy = vec![[0.0f32; 4]; pw * ph];
     let mut row = vec![[0.0f32; 4]; w];
     for py in 0..ph {
         // f64: a weighted f32 sample near f32::MAX would overflow to infinity.
         let mut acc = vec![[0.0f64; 5]; pw];
         for sy in py * k..((py + 1) * k).min(h) {
+            if stop() {
+                return None;
+            }
             let weight = if sy == h - 1 { ((py + 1) * k - sy) as f64 } else { 1.0 };
             let y = area.y0 + sy as i32;
             surf.read_rgba_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
@@ -89,33 +174,103 @@ fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[
             proxy[py * pw + x] = [0, 1, 2, 3].map(|c| (a[c] / a[4]) as f32);
         }
     }
-    proxy
+    Some(proxy)
 }
 
-/// What the preview develops, and its size: the engine filter domain, including pixels outside the
-/// canvas, since spatial Camera Raw stages (vignette, grain, local contrast) must agree with the
-/// committed result.
-pub(super) fn preview_area(canvas: Rect, surf: &photocraft_raster::Surface) -> Result<(Rect, usize, usize), String> {
-    let area = canvas.union(&surf.content_bounds());
-    let width = area.x1.checked_sub(area.x0).filter(|n| (1..=1_048_576).contains(n));
-    let height = area.y1.checked_sub(area.y0).filter(|n| (1..=1_048_576).contains(n));
-    let (Some(w), Some(h)) = (width, height) else {
-        return Err("RAW Develop preview bounds are too large".into());
-    };
-    let (w, h) = (w as usize, h as usize);
-    if w.checked_mul(h).is_none_or(|pixels| pixels > 512_000_000) {
-        return Err("RAW Develop preview bounds are too large".into());
+fn read_coverage_row(coverage: &crate::dialogs::camera_raw_detail_ui::Coverage, r: Rect, out: &mut Vec<f32>) {
+    use crate::dialogs::camera_raw_detail_ui::Coverage as DetailCoverage;
+    match coverage {
+        DetailCoverage::Selection(mask) => {
+            mask.read_region_into(r, out);
+            let ch = mask.channels();
+            if ch > 1 {
+                let w = r.width() as usize;
+                for i in 0..w {
+                    out[i] = out[i * ch];
+                }
+                out.truncate(w);
+            }
+        }
+        DetailCoverage::Mask(mask) => mask.values_into(r, out),
+        DetailCoverage::None => {
+            out.clear();
+            out.resize(r.width() as usize, 1.0);
+        }
     }
-    Ok((area, w, h))
 }
 
-/// `area` of `surf` (`w`×`h`) box-averaged down to at most [`PROXY_SIDE`] pixels on its long side:
-/// the proxy, its size, and the side of the blocks averaged.
-pub(super) fn box_proxy(surf: &photocraft_raster::Surface, area: Rect, w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize, usize) {
-    let k = w.max(h).div_ceil(PROXY_SIDE).max(1);
+fn accumulate_coverage_row(
+    coverage: &crate::dialogs::camera_raw_detail_ui::Coverage,
+    row_rect: Rect,
+    weight: f64,
+    k: usize,
+    row: &mut Vec<f32>,
+    acc: &mut [[f64; 2]],
+) {
+    read_coverage_row(coverage, row_rect, row);
+    for (a, block) in acc.iter_mut().zip(row.chunks(k)) {
+        for &v in block {
+            a[0] += f64::from(v.clamp(0.0, 1.0)) * weight;
+            a[1] += weight;
+        }
+    }
+}
+
+/// `area` of `coverage` averaged over the same `k`×`k` block footprint and clamped bottom edge as
+/// [`box_average`], row-major (`ceil(w/k)` × `ceil(h/k)`). Averaging preserves thin selected
+/// regions regardless of `area`'s origin.
+pub(super) fn box_coverage(coverage: &crate::dialogs::camera_raw_detail_ui::Coverage, area: Rect, k: usize) -> Vec<f32> {
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    if w == 0 || h == 0 || k == 0 {
+        return Vec::new();
+    }
     let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
-    let proxy = box_average(surf, area, k);
-    (proxy, pw, ph, k)
+    let mut out = vec![0.0f32; pw * ph];
+    let average = |row: &mut Vec<f32>, (py, dst): (usize, &mut [f32])| {
+        let mut acc = vec![[0.0f64; 2]; pw];
+        for sy in py * k..((py + 1) * k).min(h) {
+            let weight = if sy == h - 1 { ((py + 1) * k - sy) as f64 } else { 1.0 };
+            let y = area.y0 + sy as i32;
+            accumulate_coverage_row(coverage, Rect::new(area.x0, y, area.x1, y + 1), weight, k, row, &mut acc);
+        }
+        for (o, a) in dst.iter_mut().zip(&acc) {
+            *o = if a[1] > 0.0 { (a[0] / a[1]) as f32 } else { 0.0 };
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    out.par_chunks_mut(pw.max(1)).enumerate().for_each_init(|| Vec::with_capacity(w), average);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut row = Vec::with_capacity(w);
+        out.chunks_mut(pw.max(1)).enumerate().for_each(|item| average(&mut row, item));
+    }
+    out
+}
+
+/// [`box_coverage`] for the screen-sized develop, asking `stop` before each source row: `None` when it ended early.
+pub(super) fn box_coverage_until(coverage: &crate::dialogs::camera_raw_detail_ui::Coverage, area: Rect, k: usize, stop: &dyn Fn() -> bool) -> Option<Vec<f32>> {
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    if w == 0 || h == 0 || k == 0 {
+        return Some(Vec::new());
+    }
+    let (pw, ph) = (w.div_ceil(k), h.div_ceil(k));
+    let mut out = vec![0.0f32; pw * ph];
+    let mut row = Vec::with_capacity(w);
+    for py in 0..ph {
+        let mut acc = vec![[0.0f64; 2]; pw];
+        for sy in py * k..((py + 1) * k).min(h) {
+            if stop() {
+                return None;
+            }
+            let weight = if sy == h - 1 { ((py + 1) * k - sy) as f64 } else { 1.0 };
+            let y = area.y0 + sy as i32;
+            accumulate_coverage_row(coverage, Rect::new(area.x0, y, area.x1, y + 1), weight, k, &mut row, &mut acc);
+        }
+        for (x, a) in acc.iter().enumerate() {
+            out[py * pw + x] = if a[1] > 0.0 { (a[0] / a[1]) as f32 } else { 0.0 };
+        }
+    }
+    Some(out)
 }
 
 /// A raw being opened: what the open-time dialog starts from.
@@ -125,12 +280,6 @@ pub(super) struct RawStart {
     pub(super) original: Option<CameraRaw>,
     /// Camera Raw Defaults › Apply auto tone: the shown settings start from Auto.
     pub(super) auto_tone: bool,
-}
-
-/// The camera tone curve a raw was developed with: Shadows / Highlights act on the raw data in linear light before it, and
-/// the full-size preview retones the whole frame with it, as Open will.
-fn tone_curve(raw: &RawOpen) -> Option<Arc<Vec<[f32; 2]>>> {
-    raw.decoded.as_ref().map(|d| Arc::new(d.tone_curve().to_vec()))
 }
 
 /// The filmstrip tiles of the open-time dialog (one per queued raw, with its rating, label and sort
@@ -198,19 +347,27 @@ fn open_session(
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     // The engine derives the same value for the command (`lens_cmds::camera_raw_cmd`).
     let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(&st.doc);
-    let (area, w, h) = preview_area(canvas, &surf)?;
-    let (proxy, pw, ph, k) = box_proxy(&surf, area, w, h);
-    // Coverage at the centre of each proxy block.
-    let sample = |value: &dyn Fn(i32, i32) -> f32| {
-        (0..ph)
-            .flat_map(|y| (0..pw).map(move |x| (area.x0 + (x * k + k / 2).min(w - 1) as i32, area.y0 + (y * k + k / 2).min(h - 1) as i32)))
-            .map(|(x, y)| value(x, y).clamp(0.0, 1.0))
-            .collect::<Vec<_>>()
+    // Use the engine's filter area so spatial stages (vignette, grain, local contrast, and future
+    // masks/spots/geometry) match what OK commits (#28758).
+    let area = match (&coverage, &target) {
+        (Coverage::Selection, Target::NewFilter(destination)) => photocraft_engine::lens_cmds::camera_raw_filter_area(&st.doc, layer, &surf, destination),
+        _ => canvas.union(&surf.content_bounds()),
     };
-    let selection = match &coverage {
-        Coverage::Selection => st.doc.selection.as_ref().map(|mask| sample(&|x, y| mask.sample_channel(x, y, 0))),
-        Coverage::Mask(mask) => Some(sample(&|x, y| mask.value(x, y))),
-        Coverage::None => None,
+    let (area, w, h) = bounded_area(area)?;
+    let (proxy, pw, ph, k) = box_proxy(&surf, area, w, h);
+    let detail_coverage = match coverage {
+        Coverage::Selection => st
+            .doc
+            .selection
+            .clone()
+            .map(crate::dialogs::camera_raw_detail_ui::Coverage::Selection)
+            .unwrap_or(crate::dialogs::camera_raw_detail_ui::Coverage::None),
+        Coverage::Mask(mask) => crate::dialogs::camera_raw_detail_ui::Coverage::Mask(mask),
+        Coverage::None => crate::dialogs::camera_raw_detail_ui::Coverage::None,
+    };
+    let selection = match &detail_coverage {
+        crate::dialogs::camera_raw_detail_ui::Coverage::None => None,
+        cov => Some(box_coverage(cov, area, k)),
     };
     let source = photocraft_engine::color_cmds::composite_profile(&st.doc);
     let display = app.session.color().canvas_display(&st.doc).map_err(|e| e.to_string())?;
@@ -221,20 +378,7 @@ fn open_session(
     let gray = surf.format().mode == photocraft_color::ColorMode::Grayscale;
     // Builds the GPU pass the first time any Camera Raw dialog opens.
     let gpu = crate::camera_raw_gpu::for_app(app);
-    let detail = crate::dialogs::camera_raw_detail_ui::DetailPreview::new(
-        surf,
-        area,
-        match coverage {
-            Coverage::Selection => st
-                .doc
-                .selection
-                .clone()
-                .map(crate::dialogs::camera_raw_detail_ui::Coverage::Selection)
-                .unwrap_or(crate::dialogs::camera_raw_detail_ui::Coverage::None),
-            Coverage::Mask(mask) => crate::dialogs::camera_raw_detail_ui::Coverage::Mask(mask),
-            Coverage::None => crate::dialogs::camera_raw_detail_ui::Coverage::None,
-        },
-    );
+    let detail = crate::dialogs::camera_raw_detail_ui::DetailPreview::new(surf, area, detail_coverage);
     let navigation = crate::canvas::document_display::navigation(app);
     let checkerboard = crate::canvas::document_display::checkerboard(app);
     let source = Arc::new(PcRawSource::new(SourceInit {
@@ -265,7 +409,9 @@ fn open_session(
             photocraft_algo::camera_raw::auto_tone(&source.proxy, &mut settings);
             start.raw.initial_auto = Some(Arc::new(settings.clone()));
         }
-        source.set_raw_curve(tone_curve(&start.raw));
+        // The curve it was developed with: Shadows / Highlights act on the raw data in linear light before it, and the
+        // full-size preview retones the whole frame with it, as Open will.
+        source.set_raw_curve(start.raw.curve.clone());
         subject = start.raw.name.clone();
         demosaic = Some(to_framework(start.raw.demosaic));
         // A raw shown in place of another needs only its place: the workspace keeps the tiles.
@@ -327,6 +473,10 @@ fn open_session(
 }
 
 #[cfg(test)]
+#[path = "smart_object_name_tests.rs"]
+mod smart_object_name_tests;
+
+#[cfg(test)]
 mod box_average_tests {
     use super::{Rect, box_average};
     use photocraft_color::PixelFormat;
@@ -380,5 +530,45 @@ mod box_average_tests {
         surf.fill_rect(Rect::new(0, 0, 2, 1), &[big, -big, big, 1.0]);
         let got = box_average(&surf, Rect::new(0, 0, 2, 1), 4);
         assert!(got.iter().flatten().all(|v| v.is_finite()), "{got:?}");
+    }
+
+    #[test]
+    fn box_coverage_matches_box_average_footprint_across_partial_edges_and_nonzero_origins() {
+        use super::{box_coverage, box_coverage_until};
+        use crate::dialogs::camera_raw_detail_ui::Coverage as DetailCoverage;
+
+        let mut sel = Surface::new(PixelFormat::GRAY8);
+        // 1-px thin lines starting at odd origin (101, 101) plus a 1-px pixel on the partial far edge.
+        for x in 101..138 {
+            sel.write_pixel(x, 101, &[1.0]);
+        }
+        for y in 101..106 {
+            sel.write_pixel(101, y, &[1.0]);
+        }
+        sel.write_pixel(137, 105, &[1.0]);
+
+        let mut rgba = Surface::new(PixelFormat::RGBA32F);
+        for y in 101..106 {
+            for x in 101..138 {
+                let v = sel.sample_channel(x, y, 0);
+                rgba.write_pixel(x, y, &[v, v, v, 1.0]);
+            }
+        }
+        let cov = DetailCoverage::Selection(sel);
+        for (area, k) in [(Rect::new(101, 101, 138, 106), 2), (Rect::new(101, 101, 138, 106), 4), (Rect::new(101, 101, 138, 106), 7)] {
+            let expected: Vec<f32> = reference(&rgba, area, k).into_iter().map(|p| p[0]).collect();
+            let got = box_coverage(&cov, area, k);
+            let got_until = box_coverage_until(&cov, area, k, &|| false).expect("not stopped");
+            assert_eq!(got.len(), expected.len());
+            assert_eq!(got_until.len(), expected.len());
+            for (i, ((a, b), w)) in got.iter().zip(&got_until).zip(&expected).enumerate() {
+                assert!((a - w).abs() < 1e-5, "{area:?} k={k} idx={i}: box_coverage {a} vs {w}");
+                assert!((b - w).abs() < 1e-5, "{area:?} k={k} idx={i}: box_coverage_until {b} vs {w}");
+            }
+            // Corner block (0, 0) and far partial edge block both retain non-zero coverage.
+            assert!(got[0] > 0.0, "{area:?} k={k}: origin corner must keep thin selection");
+            assert!(*got.last().unwrap() > 0.0, "{area:?} k={k}: partial far edge must keep thin selection");
+        }
+        assert!(box_coverage_until(&cov, Rect::new(101, 101, 138, 106), 2, &|| true).is_none());
     }
 }

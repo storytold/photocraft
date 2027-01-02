@@ -699,7 +699,9 @@ fn default_color(id: &str) -> Option<Descriptor> {
 pub(super) fn gallery_to(id: &str, p: &Value) -> Option<Descriptor> {
     let (code, _, keys) = GALLERY.iter().find(|(_, cmd, _)| *cmd == id)?;
     let allowed: Vec<&str> = keys.iter().map(G::param).chain(["target", RECORDED_EVENT]).collect();
-    if !pixel_target(p) || !p.as_object().is_none_or(|m| m.iter().all(|(k, v)| v.is_null() || allowed.contains(&k.as_str()))) {
+    // Without a seed the step draws a new pattern each time it plays, as with seed 0 (#28820, #28862).
+    let plays_the_same = |k: &str, v: &Value| k == "seed" && v.as_f64() == Some(0.0);
+    if !pixel_target(p) || !p.as_object().is_none_or(|m| m.iter().all(|(k, v)| v.is_null() || allowed.contains(&k.as_str()) || plays_the_same(k, v))) {
         return None;
     }
     let mut d = desc("null").with("GEfk", enm("GEft", code));
@@ -763,13 +765,14 @@ mod tests {
                 assert!(keys.iter().any(|k| k.param() == p.key), "{id}: {} has no key", p.key);
             }
             for k in keys.iter() {
-                let kind = schema.iter().find(|p| p.key == k.param()).map(|p| &p.kind);
+                let p = schema.iter().find(|p| p.key == k.param());
+                let kind = p.map(|p| &p.kind);
                 match (k, kind) {
                     (G::Int(_, param, min, max, default), Some(GalleryParamKind::Range { min: lo, max: hi, default: d })) => {
                         assert_eq!((*min as f32, *max as f32, *default as f32), (*lo, *hi, *d), "{id} {param}");
                     }
                     (G::Enum(_, param, table, default), Some(GalleryParamKind::Choice(choices))) => {
-                        assert_eq!(lookup(table, default), choices.first().copied(), "{id} {param}");
+                        assert_eq!(lookup(table, default), p.map(|p| choices[p.default_choice]), "{id} {param}");
                         assert!(table.iter().all(|(_, ours)| choices.contains(ours)), "{id} {param}");
                     }
                     (G::Bool(_, param, default), Some(GalleryParamKind::Bool(d))) => assert_eq!(default, d, "{id} {param}"),

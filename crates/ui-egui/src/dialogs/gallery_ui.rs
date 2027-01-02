@@ -9,25 +9,28 @@
 //! smart filter on a smart object). Automation drives the open workspace through
 //! `control::dialogs::workspace_ui`.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use craft::behavior::PixelSize;
 use craft::imaging::ui::filter_gallery::{
-    EffectLayer, FilterCatalog, FilterCategory, FilterGalleryEvent, FilterGalleryOpen, FilterGallerySession, FilterGallerySource, FilterGalleryWorkspace,
-    GalleryFilter as CatalogFilter, GalleryThumb,
+    EffectChange, EffectLayer, FilterCatalog, FilterCategory, FilterGalleryEvent, FilterGalleryOpen, FilterGallerySession, FilterGallerySource,
+    FilterGalleryWorkspace, GalleryFilter as CatalogFilter, GalleryThumb, LayerId as EffectId,
 };
 use craft::imaging::ui::wide_angle::PreviewDone;
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::dialog::HostedWorkspace;
 use craft::ui::dialog::{DialogId, DialogResult};
-use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{FieldValue, Param, ParamKind};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::pending::Job;
 use egui::Color32;
 use photocraft_algo::{FilterParams, GALLERY_CATEGORIES, GalleryFilter};
-use photocraft_doc::{DocId, LayerId};
+use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
@@ -104,6 +107,17 @@ impl RasterSource for SharedPicture {
 /// The hosted Filter Gallery dialog.
 pub(crate) type Hosted = HostedWorkspace<FilterGalleryWorkspace>;
 
+/// A setting with the name and the unit it shows, where they differ from what the parser makes of its key (#30060).
+fn named(mut param: Param) -> Param {
+    match param.key.as_str() {
+        "lightDarkBalance" => param.label = Label::from(tl!("Light/Dark Balance")),
+        "numberOfLevels" => param.label = Label::from(tl!("Number of Levels")),
+        "scaling" => return param.unit(UnitKind::Percent),
+        _ => {}
+    }
+    param
+}
+
 /// The engine's gallery filters as the workspace's catalog.
 pub(crate) struct PcCatalog;
 
@@ -120,7 +134,8 @@ impl FilterCatalog for PcCatalog {
 
     fn filter(&self, key: &str) -> Option<CatalogFilter> {
         let f = GalleryFilter::from_key(key)?;
-        let mut params = Param::parse_list(f.params_doc());
+        // The seed of a random pattern is no setting of the window: every run draws a new one.
+        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().filter(|p| p.key != "seed").map(named).collect();
         // The registry notation leaves colour values as `json`, which the parser drops; the effect's own colour is a
         // swatch row (the foreground and background are the session's, set by `uses_colors`).
         if f.params_doc().contains("\"glowColor\":json") {
@@ -128,6 +143,14 @@ impl FilterCatalog for PcCatalog {
         }
         Some(CatalogFilter::new(f.key(), tl!(f.name()).to_string(), f.category(), params).uses_colors(f.uses_colours()))
     }
+}
+
+/// The pattern an effect of a smart filter had when the window opened.
+struct KeptSeed {
+    /// The effect's layer then.
+    layer: EffectId,
+    filter: String,
+    seed: FieldValue,
 }
 
 /// The layer under the effects for the live preview, and the separate browser sample.
@@ -143,10 +166,19 @@ pub(crate) struct PcGallerySource {
     thumb_revision: Revision,
     catalog: PcCatalog,
     preview: SharedPicture,
+    /// The seed of the random patterns, drawn when the window opens, so that OK applies the previewed ones.
+    drawn_seed: u32,
+    /// The effects a smart filter had when the window opened, in their order.
+    kept_seeds: Vec<KeptSeed>,
+    /// For the effect layers of a stack that a script sent, the layers they stand for, whose patterns they have.
+    stands_for: Mutex<HashMap<EffectId, EffectId>>,
+    /// The param it goes into: a smart filter keeps its patterns, a new run is recorded without them.
+    seed_key: &'static str,
 }
 
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
+    /// `kept_seeds` for a smart filter, `None` for a new run.
+    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision, kept_seeds: Option<Vec<KeptSeed>>) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
@@ -158,19 +190,62 @@ impl PcGallerySource {
             thumb_revision,
             catalog: PcCatalog,
             preview,
+            drawn_seed: photocraft_engine::filters_ext::fresh_seed(),
+            seed_key: if kept_seeds.is_some() { "seed" } else { photocraft_engine::filters_ext::DRAWN_SEED },
+            stands_for: Mutex::default(),
+            kept_seeds: kept_seeds.unwrap_or_default(),
         }
     }
 
     /// The command params for `effects`: what OK runs and what the preview renders.
-    pub(crate) fn command_params(&self, effects: &[EffectLayer]) -> Value {
-        let mut effects = serde_json::to_value(effects).unwrap_or(Value::Null);
+    pub(crate) fn command_params(&self, layers: &[EffectLayer]) -> Value {
+        let mut effects = serde_json::to_value(layers).unwrap_or(Value::Null);
         map_glow_colors(&mut effects, egui::ecolor::linear_from_gamma);
+        self.seed_patterns(&mut effects, layers);
         let p = json!({
             "effects": effects,
             "foreground": self.foreground,
             "background": self.background,
         });
         crate::distort_ui::with_filter_target(p, &self.target)
+    }
+
+    /// Gives every effect that draws a random pattern a seed: the one it had in the smart filter, else one drawn for this window
+    /// and this effect layer, so that a layer added as a copy draws its own pattern. A seed set by a script stays.
+    fn seed_patterns(&self, effects: &mut Value, layers: &[EffectLayer]) {
+        let stands_for = self.stands_for.lock().unwrap_or_else(PoisonError::into_inner);
+        for (effect, layer) in effects.as_array_mut().into_iter().flatten().zip(layers) {
+            if !photocraft_engine::gallery_cmds::draws_new_pattern(&layer.filter) {
+                continue;
+            }
+            if let Some(params) = effect["params"].as_object_mut() {
+                params.entry(self.seed_key).or_insert_with(|| {
+                    let own = stands_for.get(&layer.id).copied().unwrap_or(layer.id);
+                    let kept = self.kept_seeds.iter().find(|kept| kept.layer == own && kept.filter == layer.filter);
+                    kept.map_or_else(|| json!(self.seed_of(own)), |kept| json!(kept.seed))
+                });
+            }
+        }
+    }
+
+    /// A script sent the stack `after` in the place of `before`, which gives every layer a new id. The first effect with a filter
+    /// stands for the first one that had it, the second for the second, and so on; any other was added.
+    fn replaced(&self, before: &[EffectLayer], after: &[EffectLayer]) {
+        let mut stands_for = self.stands_for.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut left: Vec<&EffectLayer> = before.iter().collect();
+        for layer in after {
+            if let Some(at) = left.iter().position(|old| old.filter == layer.filter) {
+                let old = left.remove(at).id;
+                let own = stands_for.get(&old).copied().unwrap_or(old);
+                stands_for.insert(layer.id, own);
+            }
+        }
+    }
+
+    fn seed_of(&self, layer: EffectId) -> u32 {
+        let mut hash = DefaultHasher::new();
+        (self.drawn_seed, layer).hash(&mut hash);
+        (hash.finish() as u32).max(1)
     }
 }
 
@@ -271,6 +346,28 @@ pub(crate) struct GalleryApp {
     source: Arc<PcGallerySource>,
 }
 
+/// The stack of the gallery that is open as `dialog`.
+fn stack(app: &PhotocraftApp, dialog: DialogId) -> Option<Vec<EffectLayer>> {
+    app.gallery.as_ref().filter(|g| g.id == dialog)?;
+    Some(app.framework.dialogs.get_by_id::<Hosted>(dialog)?.workspace().session().effects.clone())
+}
+
+/// Runs `set`, which sets the automation field `field` of `dialog`. A stack the gallery gets as a whole keeps its random patterns:
+/// only here it can be told from layers that were added and deleted.
+pub(crate) fn keeping_patterns(
+    app: &mut PhotocraftApp,
+    dialog: DialogId,
+    field: &str,
+    set: impl FnOnce(&mut PhotocraftApp) -> Result<(), String>,
+) -> Result<(), String> {
+    let before = if field == "effects" { stack(app, dialog) } else { None };
+    set(app)?;
+    if let (Some(before), Some(after), Some(g)) = (before, stack(app, dialog), &app.gallery) {
+        g.source.replaced(&before, &after);
+    }
+    Ok(())
+}
+
 /// The open gallery's fields for automation, with the document, layer and smart filter it edits.
 pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
     let g = app.gallery.as_ref()?;
@@ -364,7 +461,11 @@ fn render(src: &Surface, params: &Value) -> Surface {
 fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
     let effects = photocraft_engine::gallery_cmds::effects_from_json(params).unwrap_or_default();
     let fp = FilterParams::FilterGallery { effects };
-    let content = src.content_bounds();
+    let mut content = src.content_bounds();
+    // The command filters a mask or channel over the whole canvas, also where nothing is stored.
+    if photocraft_engine::channel_cmds::gray_target(params).is_some() {
+        content = content.union(&canvas);
+    }
     let area = photocraft_algo::output_area(&fp, content, canvas, None).intersect(&vis);
     let mut full = if area.is_empty() { src.clone() } else { photocraft_algo::apply_in_with(src, &fp, area, canvas, None, canvas.union(&content), ctl)? };
     if let Some(colors) = photocraft_engine::color_channels::explicit(params, src.format().mode.color_channels()).ok()? {
@@ -487,13 +588,28 @@ fn colour_param(p: &Value, key: &str) -> Option<[f32; 4]> {
     Some([c(0, 0.0)?, c(1, 0.0)?, c(2, 0.0)?, c(3, 1.0)?])
 }
 
-/// Opens the dialog on the active layer, starting from the last gallery stack used.
+/// Opens the dialog on the active layer, or on the targeted mask or channel where that layer has no
+/// pixels, starting from the last gallery stack used. A document the
+/// command refuses (its colour mode or bit depth) opens nothing, as OK would be refused there; a
+/// targeted mask or colour channel passes, as the engine allows it.
 pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
-    let (layer, src, _) = crate::distort_ui::active_filter_target(app)?;
+    let params = photocraft_engine::channel_cmds::inject_target(&app.session, KEY, app.with_mask_target(KEY, Value::Null));
+    if let Some(why) = app.session.disabled_reason_with(KEY, &params) {
+        return Err(why);
+    }
+    // A layer without pixels, such as an adjustment layer: its targeted mask or channel is what OK edits (#30210).
+    let active = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id)));
+    let has_pixels = active.is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)));
+    let (layer, src, target) = if has_pixels {
+        crate::distort_ui::active_filter_target(app)?
+    } else {
+        let (layer, src, target) = crate::distort_ui::dialog_source(app, KEY)?;
+        (layer, src.clone(), target)
+    };
     let last = app.session.journal.iter().rev().find(|(id, _)| id == KEY).map(|(_, p)| p.clone());
     let effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    open_on(app, layer, src, effects, [fg, bg], None)
+    open_on(app, layer, src, target, effects, [fg, bg], None)
 }
 
 /// Re-opens Filter Gallery smart filter `index` of smart object `layer` with its recorded stack,
@@ -513,13 +629,15 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
         .ok_or("the smart object's contents are unavailable (missing linked file?)")?;
     let fg = colour_param(&p, "foreground").unwrap_or(app.session.tools.foreground);
     let bg = colour_param(&p, "background").unwrap_or(app.session.tools.background);
-    open_on(app, layer, src, effects_from(&p, &PcCatalog), [fg, bg], Some(index))
+    let effects = effects_from(&p, &PcCatalog);
+    open_on(app, layer, src, json!("pixels"), effects, [fg, bg], Some(index))
 }
 
 fn open_on(
     app: &mut PhotocraftApp,
     layer: LayerId,
     src: Surface,
+    target: Value,
     effects: Vec<EffectLayer>,
     colours: [[f32; 4]; 2],
     smart_filter: Option<usize>,
@@ -528,14 +646,24 @@ fn open_on(
     let canvas = st.doc.bounds();
     let document = st.doc.id;
     let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
-    let target = if smart_filter.is_some() { json!("pixels") } else { crate::distort_ui::colour_set_target(app) };
     let mut session = FilterGallerySession::new(GalleryFilter::ColoredPencil.key(), &PcCatalog);
-    if !effects.is_empty() {
-        session.effects = effects;
+    // The session gives every layer an id of its own.
+    for _ in 1..effects.len() {
+        session.apply(EffectChange::Add, &PcCatalog, &mut 0);
+    }
+    let mut kept_seeds = Vec::new();
+    for (layer, effect) in session.effects.iter_mut().zip(effects) {
+        (layer.filter, layer.fields, layer.visible) = (effect.filter, effect.fields, effect.visible);
+        // The seed goes by the layer, not in its settings, which an added layer copies. A smart filter from before the patterns
+        // were random has none: with seed 0 it keeps its look. The seed of an earlier run is not for this one.
+        let random = photocraft_engine::gallery_cmds::draws_new_pattern(&layer.filter);
+        let seed = if random { layer.fields.remove("seed") } else { None };
+        kept_seeds.push(KeptSeed { layer: layer.id, filter: layer.filter.clone(), seed: seed.unwrap_or(FieldValue::Json(json!(0))) });
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision));
+    let kept_seeds = smart_filter.map(|_| kept_seeds);
+    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision, kept_seeds));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();
@@ -544,5 +672,11 @@ fn open_on(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "filter_gallery_entry_order_tests.rs"]
+mod filter_gallery_entry_order_tests;
+#[cfg(test)]
+#[path = "filter_gallery_labels_tests.rs"]
+mod filter_gallery_labels_tests;
 #[cfg(test)]
 mod tests;

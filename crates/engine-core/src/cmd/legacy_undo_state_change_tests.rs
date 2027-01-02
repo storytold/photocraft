@@ -14,9 +14,8 @@ const TOGGLE: &str = "edit.toggleLastState";
 const BACK: &str = "history.stepBackward";
 const FORWARD: &str = "history.stepForward";
 
-/// The measured history, oldest first; the last one is current. The reference's Select Canvas
-/// is Select All's step here.
-const STEPS: [&str; 8] = ["New", "Select All", "Fill", "Deselect", "Invert", "Gaussian Blur", "New Layer", "New Channel"];
+/// The measured history, oldest first; the last one is current.
+const STEPS: [&str; 8] = ["New", "Select Canvas", "Fill", "Deselect", "Invert", "Gaussian Blur", "New Layer", "New Channel"];
 
 /// A session whose preferences loaded with the box on (`legacy`) or off: the run's undo keys.
 fn run(legacy: bool) -> Session {
@@ -26,7 +25,7 @@ fn run(legacy: bool) -> Session {
     s
 }
 
-/// The measured document: `New | Select All | Fill | Deselect | Invert | Gaussian Blur | New
+/// The measured document: `New | Select Canvas | Fill | Deselect | Invert | Gaussian Blur | New
 /// Layer | New Channel`, made by the commands that record those steps.
 fn measured(legacy: bool) -> Session {
     let mut s = run(legacy);
@@ -164,4 +163,21 @@ fn with_the_box_off_toggle_last_state_and_the_steps_stay_as_today() {
     let history = &s.active().unwrap().history;
     assert!(history.step_run().is_none() && history.held_label().is_none(), "no legacy bookkeeping");
     assert_eq!(listed(&s), names(&STEPS));
+}
+
+#[test]
+fn limit_one_legacy_toggle_names_the_step_it_undoes() {
+    let mut s = run(true);
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.active_mut().unwrap().history.max_states = 1;
+    s.edit("Fill", |doc, _| {
+        doc.name = "F".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(legacy_toggle_label(&s), "Undo Fill");
+    press(&mut s, TOGGLE);
+    assert_eq!(legacy_toggle_label(&s), "Redo Fill");
+    press(&mut s, TOGGLE);
+    assert_eq!(legacy_toggle_label(&s), "Undo Fill");
 }

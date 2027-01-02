@@ -948,23 +948,26 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 }
 
 /// A setting the exported event has no field for is dropped by export, and the step then plays back
-/// as a different edit: Crystallize's `seed` (#7668), Radial Blur's centre, Minimum's and
-/// Maximum's `preserve`, Equalize's `selectedAreaOnly`. Such a step is refused, as one with no
+/// as a different edit: Crystallize's `seed` (#7668), a Radial Blur centre that is non-numeric or
+/// outside 0..1, a fractional Radial Blur amount, a Radial Blur centre together with a layer or
+/// `rasterize: true`, Equalize's `selectedAreaOnly`, Grow's and Similar's `antiAlias: true`. Such a
+/// step is refused, as one with no
 /// equivalent event already is. So is an adjustment edit that names its layer: the event edits the
 /// active one (#8532).
 #[test]
 fn a_setting_the_event_cannot_hold_is_refused() {
     for (id, params) in [
         ("filter.pixelate.crystallize", json!({"cellSize": 5, "seed": 37})),
-        ("filter.blur.radialBlur", json!({"amount": 10, "centerX": 0.25, "centerY": 0.5})),
-        ("filter.other.minimum", json!({"radius": 4, "preserve": "roundness"})),
-        ("filter.other.maximum", json!({"radius": 4, "preserve": "roundness"})),
+        ("filter.blur.radialBlur", json!({"amount": 10, "centerX": "0.25", "centerY": 0.5})),
         ("image.adjustments.equalize", json!({"selectedAreaOnly": false})),
         // Equalize reads `selectedAreaOnly` as a boolean only and refuses the string and null.
         ("image.adjustments.equalize", json!({"selectedAreaOnly": "true"})),
         ("image.adjustments.equalize", json!({"selectedAreaOnly": null})),
         ("layer.setAdjustment", json!({"kind": "exposure", "layer": "Target_existing", "exposure": -0.75, "offset": 0.035, "gamma": 1.37})),
         ("layer.setAdjustment", json!({"kind": "exposure", "document": 2, "exposure": -0.75})),
+        // Grow and Similar carry the tolerance only: smoothing the edge would be lost.
+        ("select.grow", json!({"tolerance": 10, "antiAlias": true})),
+        ("select.similar", json!({"tolerance": 10, "antiAlias": true})),
     ] {
         let mut s = crate::session();
         s.actions_mut().list.push(Action::new("A", vec![ActionStep::new(id, params)])).unwrap();
@@ -999,6 +1002,10 @@ fn settings_at_the_value_the_event_plays_still_export() {
         ("filter.other.maximum", json!({"radius": 4, "preserve": "Roundness"})),
         ("image.adjustments.equalize", json!({"selectedAreaOnly": true})),
         ("image.adjustments.equalize", json!({})),
+        ("select.grow", json!({"tolerance": 10, "antiAlias": false})),
+        ("select.grow", json!({"tolerance": 10})),
+        ("select.similar", json!({"tolerance": 10, "antiAlias": false})),
+        ("select.similar", json!({"tolerance": 10})),
     ] {
         let mut s = crate::session();
         s.actions_mut().list.push(Action::new("A", vec![ActionStep::new(id, params.clone())])).unwrap();
@@ -1008,6 +1015,35 @@ fn settings_at_the_value_the_event_plays_still_export() {
 }
 
 /// Every exported command has a canonical import, including recorded full-stack navigation.
+#[test]
+/// 32 Bits/Channel with `flatten: false` (OK in the mode prompt's discard warning) has no ATN field, so it is not written as a plain `Dpth` that replays as the merge; `flatten: true` is written as Flatten Image then `Dpth`.
+fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
+    crate::install().unwrap();
+    assert!(export_item("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
+    assert!(convert::export_items("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
+    assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
+    let items = convert::export_items("image.mode.bits32", &json!({"flatten": true}), "S").unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].event, AtnEvent::Code(*b"FltI"));
+    assert_eq!(items[1].descriptor.as_ref().and_then(|d| get_num(d, "Dpth")), Some(32.0));
+    assert_eq!(convert::export_items("image.mode.bits32", &json!({}), "S").unwrap().len(), 1);
+}
+
+/// The Bitmap event has no field for a Diffusion Dither step's own grain seed, so saving names the step instead of
+/// losing the seed. The other methods ignore the key.
+#[test]
+fn a_bitmap_step_with_a_grain_seed_is_not_saved_without_it() {
+    let save = |method: &str, skip: bool| {
+        let step = ActionStep::new("image.mode.bitmap", json!({"method": method, "seed": 37}));
+        let mut s = crate::session();
+        s.actions_mut().list.push(Action::new("Dither", vec![step])).unwrap();
+        s.execute("actions.save", json!({"action": "Dither", "skipUnsupported": skip}))
+    };
+    assert!(save("diffusion", false).unwrap_err().to_string().contains("image.mode.bitmap"));
+    assert_eq!(save("diffusion", true).unwrap()["skipped"][0]["id"], json!("image.mode.bitmap"));
+    assert_eq!(save("threshold", false).unwrap()["skipped"], json!([]));
+}
+
 #[test]
 /// Each mapped command retains its parameters through its corresponding ATN descriptor.
 fn every_mapped_command_exports_and_imports_back() {
@@ -1032,6 +1068,11 @@ fn every_mapped_command_exports_and_imports_back() {
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"add","ellipse":true,"antiAlias":false})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"subtract"})),
         ("select.rect", json!({"x":1,"y":2,"width":3,"height":4,"mode":"intersect"})),
+        ("select.saveSelection", json!({"channel": "new", "operation": "new", "name": "Mask"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "replace"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "add"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "subtract"})),
+        ("select.saveSelection", json!({"channel": {"name": "Mask"}, "operation": "intersect"})),
         ("edit.pasteSpecial.pasteInto", json!({})),
         ("edit.pasteSpecial.pasteOutside", json!({})),
         (
@@ -1078,9 +1119,11 @@ fn every_mapped_command_exports_and_imports_back() {
         ("filter.pixelate.mosaic", json!({"cellSize":31.5})),
         ("filter.pixelate.pointillize", json!({"cellSize":19})),
         ("filter.blur.gaussianBlur", json!({"radius": 3.5})),
+        ("filter.blur.lensBlur", json!({"depthMap":"channel","depthChannel":2,"shape":"pentagon","radius":7.5,"invert":true})),
         ("filter.sharpen.unsharpMask", json!({"amount": 120, "radius": 1.5, "threshold": 3})),
         ("filter.noise.addNoise", json!({"amount": 12.5, "distribution": "gaussian", "monochromatic": true, "seed": 7})),
         ("filter.noise.median", json!({"radius": 2})),
+        ("filter.noise.reduceNoise", json!({"strength":7,"preserveDetails":51,"reduceColorNoise":12.5,"sharpenDetails":19,"removeJpegArtifact":true})),
         ("filter.stylize.emboss", json!({"angle": 135, "height": 3, "amount": 100})),
         ("image.calculations", json!({"source1":{"channel":{"color":"red"}},"source2":{"channel":{"color":"green"}},"blending":"add","scale":1,"offset":0})),
         ("image.adjustments.colorLookup", color_lookup_case()),
@@ -1176,6 +1219,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("image.crop", json!({"x": 10, "y": 20, "width": 100, "height": 50, "deleteCroppedPixels": true})),
         ("image.trim", json!({"basedOn": "transparent", "top": true, "bottom": true, "left": false, "right": true})),
         ("image.mode.grayscale", json!({})),
+        ("image.mode.cmyk", json!({"flatten": true})),
         ("image.mode.bits16", json!({})),
         ("layer.duplicate", json!({"name": "copy"})),
         // Duplicate into a new document is a `Mk`, not a `Dplc` (the three shapes of
@@ -1188,6 +1232,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layer.new.layer", json!({"name": "Ink", "opacity": 0.5, "mode": "Multiply"})),
         ("type.convertToShape", json!({})),
         ("type.createWorkPath", json!({})),
+        ("select.toWorkPath", json!({"tolerance": 1.5})),
         (
             "path.set",
             json!({"name":"work","path":{"fillRule":"evenodd","inverted":false,"subpaths":[{"closed":false,"op":"combine","knots":[
@@ -1216,6 +1261,13 @@ fn every_mapped_command_exports_and_imports_back() {
         ("file.automate.conditionalModeChange", json!({"from": ["grayscale", "rgb"], "to": "cmyk"})),
         ("layer.videoLayers.duplicateFrame", json!({})),
         ("layer.videoLayers.deleteFrame", json!({})),
+        ("layer.videoLayers.restoreFrame", json!({})),
+        ("layer.videoLayers.restoreAllFrames", json!({})),
+        ("layer.videoLayers.reloadFrame", json!({})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": true})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": false})),
+        ("layer.videoLayers.newVideoLayerFromFile", json!({"path": LOCAL_FOOTAGE})),
+        ("layer.videoLayers.replaceFootage", json!({"path": LOCAL_FOOTAGE_OTHER})),
         ("file.automate.cropAndStraightenPhotos", json!({})),
         ("file.automate.cropAndStraightenPhotos", json!({"_atnNoTarget": true})),
         ("file.automate.fitImage", json!({"width": 800, "height": 600, "dontEnlarge": true})),
@@ -1226,6 +1278,7 @@ fn every_mapped_command_exports_and_imports_back() {
             json!({"background":"custom","color":[0.25,0.5,0.75],"recordedPreset":"","guideIDs":[],"recordedRect":[2,2,6,6],"changeSizes":8,"changeBackground":1}),
         ),
         ("layer.new.layerViaCopy", json!({})),
+        ("layer.new.layerViaCopy", json!({"pixels": true})),
         ("layer.newFillLayer.solidColor", json!({"color": "#336699"})),
         ("layer.newAdjustmentLayer.hueSaturation", json!({})),
         ("layer.newAdjustmentLayer.threshold", json!({"level": 77})),
@@ -1442,6 +1495,10 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layerComp.apply", json!({"comp": {"index": 2}})),
         ("layerComp.apply", json!({"comp": {"id": 7}})),
         ("layerComp.apply", json!({"comp": {"ordinal": "Nxt"}})),
+        ("channel.new", json!({"name": "Alpha", "indicates": "selected", "color": "#00ff00", "opacity": 60})),
+        ("channel.options", json!({"indicates": "masked"})),
+        ("channel.newSpot", json!({"name": "Spot 1", "color": "#ff0000", "solidity": 50})),
+        ("channel.options", json!({"solidity": 55, "spotOnly": true})),
     ];
     for (id, params) in &cases {
         let item = export_item(id, params, "S").unwrap_or_else(|| panic!("{id} does not export"));
@@ -1525,7 +1582,6 @@ fn every_mapped_command_exports_and_imports_back() {
         "image.imageRotation.flipCanvasHorizontal",
         "image.mode.bits32",
         "image.mode.bits8",
-        "image.mode.cmyk",
         "image.mode.lab",
         "image.mode.multichannel",
         "image.mode.rgb",
@@ -1588,6 +1644,8 @@ fn every_mapped_command_exports_and_imports_back() {
         "filter.sharpen.sharpenMore",
         // Saves back only as the descriptor it was loaded from (loaded_camera_raw_filter_steps_save_back_unchanged).
         "filter.cameraRaw",
+        // Saves back only as the descriptor it was loaded from (flame_tests).
+        "filter.render.flame",
         // Load with the recorded descriptor riding along (gradient_fill_steps_export_and_import_back).
         "gradient.fill.set",
         "layer.newFillLayer.gradient",
@@ -1912,7 +1970,7 @@ fn retouching_set_events_map_to_their_commands() {
         ),
         ("image.adjustments.selectiveColor", json!({"method": "relative", "yellows": [-30, 0, -40, 0], "whites": [0, 0, 0, -10]})),
         ("select.colorRange", json!({"select": "skinTones", "fuzziness": 40})),
-        (PHOTOSHOP_STEP, Value::Null),
+        ("select.colorRange", json!({"labMinimum": [80, 0, 0], "labMaximum": [95, 0, 0], "fuzziness": 40})),
         (PHOTOSHOP_STEP, Value::Null),
         ("layer.layerMask.revealSelection", json!({})),
         ("tools.setColors", json!({"foreground": "#0000ff"})),
@@ -1929,10 +1987,10 @@ fn retouching_set_events_map_to_their_commands() {
             assert_eq!(params, want, "{id}");
         }
     }
-    // Sampled Colors (Lab range), an unknown Color Range key, a Lab colour and an unknown
+    // An unknown Color Range key, a Lab colour and an unknown
     // event stay unsupported rather than play with other values.
     let unsupported: Vec<(&str, usize)> = imp.unsupported.iter().map(|u| (u.event.as_str(), u.step)).collect();
-    assert_eq!(unsupported, [("colorRange", 4), ("colorRange", 5), ("set", 8), ("someFutureEvent", 12)]);
+    assert_eq!(unsupported, [("colorRange", 5), ("set", 8), ("someFutureEvent", 12)]);
     // A legacy PhotoCraft export's `Yllw` yellows still read.
     let legacy = desc("null").with("ClrC", D::List(vec![D::Descriptor(desc("ClrC").with("Clrs", enm("Clrs", "Yllw")).with("Cyn ", pct(5.0)))]));
     assert_eq!(selective_from(&legacy), Some(json!({"yellows": [5.0, 0.0, 0.0, 0.0]})));
@@ -2837,16 +2895,18 @@ fn save_while_recording_includes_pending_steps() {
     assert_eq!(action["steps"].as_array().unwrap().len(), 2, "both steps must be present without duplication");
 }
 
-/// #7233: the Minimum / Maximum descriptor carries the radius only, so a step with Preserve:
-/// Roundness is refused by strict export (and left out, reported, otherwise) instead of replaying
-/// as the default Squareness. Squareness, explicit or by default, still round-trips.
+/// #7233, #30911: Minimum / Maximum with Preserve: Roundness exports with `preserveShape` so it
+/// round-trips as Roundness instead of replaying as the default Squareness. Squareness, explicit
+/// or by default, still round-trips.
 #[test]
 fn minimum_and_maximum_with_roundness_are_not_exported_as_squareness() {
     for id in ["filter.other.minimum", "filter.other.maximum"] {
         let round = Action { name: "Round".into(), steps: vec![ActionStep::new(id, json!({"radius": 2, "preserve": "roundness"}))], ..Default::default() };
-        assert!(export("Audit", &[&round], &[], false).is_err(), "{id}: strict export refuses it");
-        let (_, skipped) = export("Audit", &[&round], &[], true).unwrap();
-        assert_eq!(skipped, vec![Skipped { action: "Round".into(), step: 0, id: id.into() }], "{id}");
+        let (bytes, skipped) = export("Audit", &[&round], &[], false).unwrap();
+        assert!(skipped.is_empty(), "{id}");
+        let imported = import(&bytes).unwrap();
+        let ActionStep { command: got, params } = &imported.actions[0].steps[0];
+        assert_eq!((got.as_str(), params["radius"].as_f64(), params["preserve"].as_str()), (id, Some(2.0), Some("roundness")), "{id}: {params}");
         for p in [json!({"radius": 2}), json!({"radius": 2, "preserve": "squareness"})] {
             let square = Action { name: "Square".into(), steps: vec![ActionStep::new(id, p.clone())], ..Default::default() };
             let (bytes, skipped) = export("Audit", &[&square], &[], false).unwrap();
@@ -2888,18 +2948,13 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
     }
 }
 
-/// #7540-#7542: Feather, Contract and Smooth (and Expand) with Apply Effect at Canvas Bounds, and
-/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase, can't be
-/// written, so strict export refuses them. Their defaults still export and round-trip.
+/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase can't be
+/// written, so strict export refuses it. Its defaults still export and round-trip. (Feather and
+/// Smooth with Apply Effect at Canvas Bounds, #7540-#7542, now carry that choice: see
+/// `feather_canvas_bounds_tests` and `smooth_canvas_bounds_tests`.)
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.expand", "select.modify.smooth"] {
-        assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
-        let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
-        let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
-        assert_eq!(import(&bytes).unwrap().actions[0].steps, vec![ActionStep::new(id, json!({"radius": 2}))]);
-    }
     let bucket = |extra: Value| {
         let mut p = json!({"x": 5, "y": 5, "contents": "pattern", "opacity": 70, "tolerance": 80});
         if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
@@ -2948,6 +3003,8 @@ fn options_the_descriptors_cannot_carry_refuse_strict_export() {
     let refused = [
         ("layer.newFillLayer.solidColor", json!({"color": "#c0603080"})),
         ("layer.newFillLayer.solidColor", json!({"color": "teal"})),
+        ("layer.newFillLayer.solidColor", json!({"mode": "Multiply", "opacity": 0.5})),
+        ("layer.newFillLayer.solidColor", json!({"clipped": false})),
         ("file.new", json!({"width": 24, "height": 18, "background": "black"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "#ab2233"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "backgroundColor", "backgroundColor": [0.2, 0.4, 0.6]})),
@@ -3283,6 +3340,20 @@ fn emboss_saves_as_photoshops_event_and_loads_back() {
     assert_eq!(t.actions().list.actions()[0].steps, vec![ActionStep::new("filter.stylize.emboss", params)]);
 }
 
+/// An action file holds a whole angle: one just short of a whole turn, which points almost to 0, would be saved as 360, which
+/// Emboss draws as 180 (#29756). Such a step is refused, or left out and reported; a whole turn and any other angle are saved.
+#[test]
+fn an_emboss_angle_just_short_of_a_whole_turn_is_not_saved_as_one() {
+    for (angle, saved) in [(359.6, false), (-359.6, false), (359.4, true), (360.0, true), (-360.0, true), (134.6, true)] {
+        let mut s = crate::session();
+        let step = ActionStep::new("filter.stylize.emboss", json!({"angle": angle}));
+        s.actions_mut().list.push(Action::new("Pore", vec![step])).unwrap();
+        assert_eq!(s.execute("actions.save", json!({"action": "Pore"})).is_ok(), saved, "{angle}");
+        let lenient = s.execute("actions.save", json!({"action": "Pore", "skipUnsupported": true})).unwrap();
+        assert_eq!(lenient["skipped"].as_array().unwrap().len(), usize::from(!saved), "{angle}");
+    }
+}
+
 /// A filter recorded against a layer mask must not export as a plain filter that edits the
 /// layer's pixels on replay: Photoshop's descriptor has no field for PhotoCraft's `target`.
 #[test]
@@ -3321,6 +3392,23 @@ fn duplicate_in_place_is_not_exported_as_plain_duplicate() {
         assert!(skipped.is_empty());
         let imported = import(&bytes).unwrap();
         assert_eq!(imported.actions[0].steps, vec![ActionStep::new("layer.duplicate", json!({}))]);
+    }
+}
+
+/// A Paste step in the file has no field for where the copy lands: a paste that keeps its origin (recorded by Edit >
+/// Paste in a view of a part of the canvas) must not export as a plain Paste, which replays centred on the canvas.
+#[test]
+fn paste_that_keeps_its_position_is_not_exported_as_plain_paste() {
+    let kept = Action { name: "Probe".into(), steps: vec![ActionStep::new("edit.paste", json!({"keepPosition": true}))], ..Default::default() };
+    assert!(export("Audit6", &[&kept], &[], false).is_err());
+    let (_, skipped) = export("Audit6", &[&kept], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.paste".into() }]);
+    for params in [json!({}), json!({"keepPosition": false})] {
+        let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("edit.paste", params)], ..Default::default() };
+        let (bytes, skipped) = export("Audit6", &[&plain], &[], false).unwrap();
+        assert!(skipped.is_empty());
+        let imported = import(&bytes).unwrap();
+        assert_eq!(imported.actions[0].steps, vec![ActionStep::new("edit.paste", json!({}))]);
     }
 }
 
@@ -4070,14 +4158,18 @@ fn radial_blur_off_center_strict_export_refuses_silent_recentering() {
         ))
         .unwrap();
     let before_actions = s.actions().list.actions().to_vec();
-    let err = s.execute("actions.save", json!({"action": "OffCenter"}));
-    assert!(err.is_err(), "strict export must reject off-center radial blur rather than silently recentering it");
-    assert_eq!(s.actions().list.actions(), before_actions, "actions list must remain unchanged after rejected save");
-
-    // With skipUnsupported: true, off-center radial blur is skipped
-    let skipped = s.execute("actions.save", json!({"action": "OffCenter", "skipUnsupported": true})).unwrap();
-    assert_eq!(skipped["steps"], 0);
-    assert_eq!(skipped["skipped"][0]["id"], "filter.blur.radialBlur");
+    for skip in [false, true] {
+        let saved = s.execute("actions.save", json!({"action": "OffCenter", "skipUnsupported": skip})).unwrap();
+        assert_eq!(saved["steps"], 1);
+        assert_eq!(saved["skipped"], json!([]));
+        assert_eq!(s.actions().list.actions(), before_actions);
+        let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+        let back = import(&bytes).unwrap();
+        let step = &back.actions[0].steps[0];
+        assert_eq!(step.command, "filter.blur.radialBlur");
+        assert_eq!(step.params["centerX"], 0.1);
+        assert_eq!(step.params["centerY"], 0.2);
+    }
 
     // Radial blur targeting a mask must not export as a plain filter that edits pixels
     s.actions_mut()
@@ -5296,14 +5388,14 @@ fn mapped_shape_creation_is_kept_with_its_geometry_and_stroke() {
 /// Copy and Cut retain all recorded layer options, including labels and fractional opacity.
 #[test]
 fn mapped_copy_cut_layer_options_survive_export() {
-    for (copy, id) in [(true, "layer.new.layerViaCopy"), (false, "layer.new.layerViaCut")] {
+    for (copy, id, params) in [(true, "layer.new.layerViaCopy", json!({"pixels": true})), (false, "layer.new.layerViaCut", json!({}))] {
         let options = desc("Lyr ").with("Nm  ", text("Extracted")).with("Md  ", enm("BlnM", "Mltp")).with("Opct", pct(37.5)).with("Clr ", enm("Clr ", "Bl  "));
         let d = desc("null").with("Nw  ", D::Descriptor(options)).with("Usng", enm("ArSl", "Slct")).with("Cpy ", D::Boolean(copy));
         let loaded = mapped_recording("Mk  ", d);
         assert_eq!(
             loaded.actions[0].steps,
             vec![
-                ActionStep::new(id, json!({})),
+                ActionStep::new(id, params),
                 ActionStep::new("layer.setLabelColor", json!({"color":"blue"})),
                 ActionStep::new("layer.setProps", json!({"name":"Extracted","blend":"Multiply","opacity":0.375}))
             ]
@@ -5727,15 +5819,15 @@ fn smart_sharpen_amount_or_radius_in_another_unit_is_kept() {
     }
 }
 
-/// `filter.sharpen.smartSharpen` takes an amount of 1..500 %, a radius of 0.1..64 px and a noise
+/// `filter.sharpen.smartSharpen` takes an amount of 0..500 %, a radius of 0..64 px and a noise
 /// reduction of 0..100 %. Photoshop clamps a recorded value outside them when the step plays,
-/// so the import clamps it too; a step outside them is not written (#10610).
+/// so the import clamps it too; a step outside them is not written (#10610, #32032).
 #[test]
 fn smart_sharpen_outside_the_commands_limits_is_clamped_on_import_and_refused_on_export() {
     for (key, v, param, want) in [
-        ("Amnt", pct(0.5), "amount", 1.0),
+        ("Amnt", pct(-5.0), "amount", 0.0),
         ("Amnt", pct(500.5), "amount", 500.0),
-        ("Rds ", px(0.05), "radius", 0.1),
+        ("Rds ", px(-0.5), "radius", 0.0),
         ("Rds ", px(64.5), "radius", 64.0),
         ("Rds", px(1000.0), "radius", 64.0),
         ("noiseReduction", pct(-5.0), "reduceNoise", 0.0),
@@ -5744,18 +5836,17 @@ fn smart_sharpen_outside_the_commands_limits_is_clamped_on_import_and_refused_on
         let (id, p) = mapped(newer("smartSharpen", gaussian_sharpen(&[(key, v.clone())])));
         assert_eq!((id.as_str(), &p[param]), ("filter.sharpen.smartSharpen", &json!(want)), "{key:?} = {v:?}");
     }
-    for (amount, radius, noise) in [(1.0, 0.1, 0.0), (500.0, 64.0, 100.0)] {
+    for (amount, radius, noise) in [(0.0, 0.0, 0.0), (500.0, 64.0, 100.0)] {
         let d = gaussian_sharpen(&[("Amnt", pct(amount)), ("Rds ", px(radius)), ("noiseReduction", pct(noise))]);
-        assert_eq!(
-            mapped(newer("smartSharpen", d)),
-            ("filter.sharpen.smartSharpen".to_string(), json!({"amount": amount, "radius": radius, "reduceNoise": noise})),
-            "{amount} {radius}"
-        );
+        let want = json!({"amount": amount, "radius": radius, "reduceNoise": noise});
+        assert_eq!(mapped(newer("smartSharpen", d)), ("filter.sharpen.smartSharpen".to_string(), want.clone()), "{amount} {radius}");
+        let exported = export_item("filter.sharpen.smartSharpen", &want, "S").expect("in-range limits export").descriptor.unwrap();
+        assert_eq!(mapped(newer("smartSharpen", exported)), ("filter.sharpen.smartSharpen".to_string(), want), "{amount} {radius} round-trip");
     }
     for params in [
-        json!({"amount": 0.5}),
+        json!({"amount": -0.5}),
         json!({"amount": 501}),
-        json!({"radius": 0.05}),
+        json!({"radius": -0.05}),
         json!({"radius": 65}),
         json!({"reduceNoise": -1}),
         json!({"reduceNoise": 101}),
@@ -5827,7 +5918,7 @@ fn newer_feature_selection_steps_play() {
 }
 
 /// `filter.stylize.oilPaint` takes a stylization and scale of 0.1..10, a cleanliness, bristle
-/// detail and shine of 0..10 and a light direction of -180..180. Photoshop clamps a recorded
+/// detail and shine of 0..10 and a light direction in whole degrees of -360..360. Photoshop clamps a recorded
 /// value outside them when the step plays, so the import clamps it too; a step outside them is
 /// not written (#10610).
 #[test]
@@ -5843,9 +5934,9 @@ fn oil_paint_outside_the_commands_ranges_is_clamped_on_import_and_refused_on_exp
         ("microBrush", D::Double(10.5), "bristleDetail", 10.0),
         ("specularity", D::Double(-0.5), "shine", 0.0),
         ("specularity", D::Double(10.5), "shine", 10.0),
-        ("LghD", D::Integer(500), "angle", 180.0),
-        ("LghD", D::Integer(-500), "angle", -180.0),
-        ("LghD", D::Integer(181), "angle", 180.0),
+        ("LghD", D::Integer(500), "angle", 360.0),
+        ("LghD", D::Integer(-500), "angle", -360.0),
+        ("LghD", D::Integer(361), "angle", 360.0),
     ] {
         let (id, p) = mapped(newer("oilPaint", desc("null").with(key, v.clone())));
         assert_eq!((id.as_str(), &p[param]), ("filter.stylize.oilPaint", &json!(want)), "{key:?} = {v:?}");
@@ -5877,8 +5968,8 @@ fn oil_paint_outside_the_commands_ranges_is_clamped_on_import_and_refused_on_exp
         json!({"bristleDetail": 11}),
         json!({"shine": -0.5}),
         json!({"shine": 10.5}),
-        json!({"angle": 181}),
-        json!({"angle": -181}),
+        json!({"angle": 361}),
+        json!({"angle": -361}),
         json!({"angle": 1000}),
     ] {
         assert!(export_item("filter.stylize.oilPaint", &params, "S").is_none(), "{params} exported");
@@ -5965,8 +6056,9 @@ fn video_other_and_matting_steps_load_play_and_save_back() {
     // Missing keys are Photoshop's defaults.
     let Mapped::Steps(steps) = other_step("Dntr", desc("null")) else { panic!("kept") };
     assert_eq!(steps[0].1, json!({"eliminate": "oddFields", "createBy": "interpolation"}));
+    // HSB/HSL without settings changes no pixel (#30245): see `hsb_hsl_empty_step_tests`.
     let Mapped::Steps(steps) = other_step("HsbP", desc("null")) else { panic!("kept") };
-    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "hsb"}));
+    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "rgb"}));
 }
 
 /// A step the commands cannot play keeps the Photoshop step: a Custom matrix that is not 5 × 5,
@@ -6086,6 +6178,15 @@ fn custom_outside_the_commands_range_is_kept_and_refused() {
 const LOCAL_MAP: &str = r"C:\máp.psd";
 #[cfg(not(windows))]
 const LOCAL_MAP: &str = "/máp.psd";
+/// Local absolute footage paths on this platform: only such a path maps to a footage step.
+#[cfg(windows)]
+const LOCAL_FOOTAGE: &str = r"C:\v\clip.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE: &str = "/v/clip.mp4";
+#[cfg(windows)]
+const LOCAL_FOOTAGE_OTHER: &str = r"C:\v\other.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE_OTHER: &str = "/v/other.mp4";
 /// [`LOCAL_MAP`] as a `txtu` path, encoded independently of the production path writer.
 #[cfg(windows)]
 const LOCAL_MAP_WIRE: &[u8] = b"txtu\x22\0\0\0\x0b\0\0\0C\0:\0\\\0m\0\xe1\0p\0.\0p\0s\0d\0\0\0";
@@ -6148,6 +6249,7 @@ fn displace_map_paths_a_document_may_not_name_stay_kept_steps() {
 fn unmeasured_displace_stays_opaque_and_lossy_export_is_refused() {
     crate::install().unwrap();
     assert!(!super::menu_item_commands().contains(&"filter.distort.displace"));
+    assert!(!super::menu_item_commands().contains(&"filter.render.flame"));
     let path = r"C:\map.psd";
     let wire = path_value(path);
     let descriptor = displace_descriptor(wire.clone());
@@ -6436,7 +6538,8 @@ fn distort_filter_steps_with_a_wrong_typed_setting_are_kept() {
 }
 
 /// An integer outside the range Photoshop clamps the key to refuses the step: written as is, it
-/// would load back clamped, as another value (#10605).
+/// would load back clamped, as another value (#10605). Wave is written with the closest allowed
+/// value instead (#32483).
 #[test]
 fn distort_filter_steps_outside_photoshops_range_are_refused() {
     for (id, params) in [
@@ -6445,8 +6548,6 @@ fn distort_filter_steps_outside_photoshops_range_are_refused() {
         ("filter.distort.twirl", json!({"angle": 1000})),
         ("filter.distort.zigZag", json!({"ridges": 21})),
         ("filter.distort.zigZag", json!({"ridges": -1})),
-        ("filter.distort.wave", json!({"generators": 0})),
-        ("filter.distort.wave", json!({"amplitudeMax": 1000})),
     ] {
         assert!(export_item(id, &params, "S").is_none(), "{id} {params} exported");
     }
@@ -6517,17 +6618,13 @@ fn distort_filter_steps_with_an_enumeration_of_another_type_are_kept() {
 
 /// Photoshop clamps Wave's wavelengths and amplitudes to 1..999, but `filter.distort.wave`
 /// takes a minimum wavelength of 1..998, a maximum of 2..999 and a minimum amplitude of 1..998.
-/// A value the command rejects keeps the Photoshop step on import and refuses it on export,
-/// rather than mapping a step that fails when it plays; a minimum above its maximum, which the
-/// command takes, maps and plays (#10605).
+/// A value past those keeps the Photoshop step on import, rather than mapping a step that plays
+/// with another value; a minimum above its maximum, which the command takes, maps and plays (#10605).
 #[test]
-fn wave_values_the_command_rejects_are_kept_or_refused() {
+fn wave_values_past_the_commands_range_are_kept() {
     let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
     for (key, n) in [("WLMn", 999), ("WLMn", 5000), ("WLMx", 1), ("WLMx", 0), ("AmMn", 999), ("AmMn", 1200)] {
         assert!(kept(distort("Wave", desc("null").with(key, D::Integer(n)))), "{key} {n} was mapped");
-    }
-    for (param, n) in [("wavelengthMin", 999), ("wavelengthMax", 1), ("amplitudeMin", 999)] {
-        assert!(export_item("filter.distort.wave", &json!({ param: n }), "S").is_none(), "{param} {n} exported");
     }
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
@@ -6571,6 +6668,36 @@ fn pattern_steps_named_only_by_pattern_name_export_the_name() {
     let steps = import(&bytes).unwrap().actions[0].steps.clone();
     assert_eq!(steps[0].command, "layer.newFillLayer.pattern");
     assert_eq!(steps[0].params["pattern"], json!("Checkerboard"), "{}", steps[0].params);
+}
+
+#[test]
+fn pattern_layer_creation_with_unrepresented_properties_refuses_atn_export() {
+    for (key, value) in
+        [("name", json!("Pat X")), ("labelColor", json!("blue")), ("mode", json!("Multiply")), ("opacity", json!(0.5)), ("clipped", json!(true))]
+    {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
+#[test]
+fn pattern_layer_creation_with_explicit_default_properties_refuses_atn_export() {
+    // On a reused empty layer an explicit default resets the layer's own value; the descriptor would leave it alone.
+    for (key, value) in [("labelColor", json!("none")), ("mode", json!("Normal")), ("opacity", json!(1.0)), ("name", json!("Pattern Fill 1"))] {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
+/// A step that leaves the properties out (what an untouched menu form records) loses nothing, and neither does an
+/// unclipped one: a reused layer's clipping is never assigned.
+#[test]
+fn pattern_layer_creation_with_default_properties_still_exports() {
+    for params in [json!({"pattern": "Checkerboard"}), json!({"pattern": "Checkerboard", "clipped": false})] {
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_some(), "{params}");
+    }
 }
 
 /// FredApps review on #10459: a set whose name has surrounding spaces (a Photoshop `.atn` or an
@@ -7343,6 +7470,21 @@ fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
     }
 }
 
+/// #30609: the Photoshop event targets the active layer. A Blending Options step for one smart filter loads back with no
+/// new param (the stored library keeps its format) and plays for the active layer with several layers selected; one
+/// that opts out of the active layer is not written as that event.
+#[test]
+fn smart_filter_blending_options_keep_their_selection_policy_across_save_and_load() {
+    let id = "layer.smartFilter.blendingOptions";
+    for p in [json!({"index": 1, "opacity": 0.5}), json!({"index": 1, "opacity": 0.5, "activeLayer": true})] {
+        let item = export_item(id, &p, "S").unwrap();
+        let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(&item.descriptor.unwrap()) else { panic!("{p}: not a step") };
+        assert_eq!(steps, vec![(id.to_string(), json!({"index": 1, "opacity": 0.5}))], "{p}");
+        assert_eq!(crate::actions_cmds::playback_params(&crate::session(), id, &steps[0].1).unwrap()["activeLayer"], true, "{p}");
+    }
+    assert!(export_item(id, &json!({"index": 1, "opacity": 0.5, "activeLayer": false}), "S").is_none());
+}
+
 /// #23998: a Blend If range whose black pair runs past its white pair (`[100, 200, 50, 150]`) is
 /// valid, so an ATN Blnd carrying it imports, plays and saves back unchanged.
 #[test]
@@ -7627,6 +7769,62 @@ fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
 const ENGINE_COMMAND_IDS: &str = include_str!("../../../../engine/src/install/command_ids.txt");
 
 #[test]
+fn image_size_atn_records_and_replays_reduce_noise() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    session.execute("actions.record", json!({"name":"Resize"})).unwrap();
+    session.execute("image.imageSize", json!({"resample":"preserveDetails","percent":200,"noise":40})).unwrap();
+    session.execute("actions.stop", json!({})).unwrap();
+    let saved = session.execute("actions.save", json!({"action":"Resize"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let file = atn::parse(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    let descriptor = file.actions[0].items[0].descriptor.as_ref().unwrap();
+    assert_eq!(descriptor.get("Nose"), Some(&pct(40.0)));
+
+    let mut playback = crate::session();
+    playback.execute("file.new", json!({"width":6,"height":6})).unwrap();
+    playback.execute("actions.load", json!({"data":saved["data"]})).unwrap();
+    let step = playback.execute("actions.get", json!({"action":"Resize"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(step["noise"], 40);
+    assert_eq!(step["resample"], "preserveDetails");
+    playback.execute("actions.play", json!({"action":"Resize"})).unwrap();
+    assert_eq!(playback.active().unwrap().doc.size.width, 12);
+}
+
+#[test]
+fn image_size_atn_keeps_noise_independent_of_playback_size() {
+    for params in [
+        json!({"width":4,"percent":50,"resample":"preserveDetails","noise":1}),
+        json!({"height":2,"units":"pt","resample":"preserveDetails","noise":100}),
+        json!({"resolution":72,"keepPrintSize":true,"resample":"preserveDetails","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":40}),
+        json!({"percent":100,"resample":"preserveDetails","noise":40}),
+        json!({"percent":200,"resample":"bicubic","noise":40}),
+        json!({"width":80,"resolution":72,"resample":"none","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":0}),
+    ] {
+        assert_eq!(image_size_round_trip(&params).unwrap()["noise"], params["noise"]);
+    }
+}
+
+#[test]
+fn image_size_atn_does_not_silently_drop_malformed_noise() {
+    let params = json!({"percent":200,"resample":"preserveDetails"});
+    assert!(image_size_round_trip(&params).unwrap().get("noise").is_none());
+    for bad in [json!(-1), json!(101), json!(0.5), json!("40"), Value::Null] {
+        let mut invalid = params.clone();
+        invalid["noise"] = bad;
+        assert!(image_size_round_trip(&invalid).is_none());
+    }
+    let item = export_item("image.imageSize", &params, "S").unwrap();
+    let event = event_for(&item.event).unwrap();
+    let descriptor = item.descriptor.unwrap();
+    for bad in [pct(-1.0), pct(101.0), pct(0.5), pct(f64::NAN), px(40.0), D::Boolean(true)] {
+        assert!(matches!((event.from)(&descriptor.clone().with("Nose", bad)), Mapped::Unsupported { harmless: false }));
+    }
+}
+
+#[test]
 fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {
     let id = "image.adjustments.hueSaturation";
     let mut p = json!({"masterValues": {"hue": -30, "lightness": 12}, "colorizeValues": {"hue": 200, "saturation": 50}});
@@ -7644,4 +7842,13 @@ fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {
     let (_, overridden) = group_round_trip(id, &p).unwrap();
     assert_eq!(overridden["hue"], 200.0);
     assert_eq!(overridden["saturation"], 0.0);
+}
+
+/// An ATN step can't say "the whole layer", so such a step is left out instead of replaying as a refused one (#29608).
+#[test]
+fn a_whole_layer_cut_or_clear_is_not_written() {
+    for command in ["edit.cut", "edit.clear"] {
+        assert!(export_item(command, &json!({}), "S").is_some(), "{command}");
+        assert!(export_item(command, &json!({"wholeLayer": true}), "S").is_none(), "{command}");
+    }
 }

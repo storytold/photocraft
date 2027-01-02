@@ -2,6 +2,7 @@
 //! & Gamut, as the canvas does (#21045).
 
 use craft::layers::ui::thumbs::{LayerThumb, ThumbContents};
+use craft::ui::list::ThumbSize;
 use craft::ui::primitives::textures::{ThumbRender, ThumbRequest, ThumbSource};
 use egui::{Color32, ColorImage};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
@@ -85,6 +86,24 @@ fn a_new_grid_colour_reaches_the_thumbnail() {
     assert_ne!(revision(&app), before, "the cached thumbnail follows the new grid colours");
     let thumb = thumbnail(&app, empty);
     assert!(thumb.pixels.iter().all(|&p| !near(p, LIGHT) && !near(p, DARK)), "the old colours are gone");
+}
+
+#[test]
+fn a_picture_without_a_fit_box_keeps_the_cell_size_whatever_the_layers_thumbnail_size() {
+    let (mut app, empty, _) = app(ColorMode::Rgb, SampleType::U8);
+    let key = LayerThumb::pixels(empty, ThumbContents::EntireDocument);
+    let render = |app: &PhotocraftApp, fitted: bool| {
+        let doc = &app.session.active().unwrap().doc;
+        let source = if fitted { PhotoThumbs::new(app, doc) } else { PhotoThumbs::without_fit_box(app, doc) };
+        let ThumbRender::Ready(image) = source.render(&key, &request()) else { panic!("the thumbnail renders synchronously") };
+        image
+    };
+    app.ui.layers_settings.options.thumbnail_size = ThumbSize::Small;
+    let (small, small_fitted) = (render(&app, false), render(&app, true));
+    app.ui.layers_settings.options.thumbnail_size = ThumbSize::Large;
+    let (large, large_fitted) = (render(&app, false), render(&app, true));
+    assert_eq!(small.pixels, large.pixels, "the grid does not follow the Layers panel's thumbnail size");
+    assert_ne!(small_fitted.pixels, large_fitted.pixels, "a Layers row's grid does");
 }
 
 #[test]

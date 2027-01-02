@@ -1,6 +1,7 @@
 //! Smart object interpolation (#12802): change the resampling a placed smart object is rendered with, after it was
-//! placed. Free Transform records it when a request names one (`edit.transform`'s `interpolation`); this command sets
-//! it on its own and re-renders the placement from the source, so the choice can change without a transform.
+//! placed. Without this explicit choice the object is drawn with General › Image Interpolation whenever it is drawn anew
+//! (transformed, moved, its contents saved; #28338); with it, the choice wins. The command re-renders the placement from
+//! the source, so it can change without a transform.
 
 use photocraft_geom::Interpolation;
 
@@ -59,6 +60,9 @@ pub(super) fn set_interpolation(s: &mut Session, p: &Value) -> Result<Value> {
         s,
         "Smart Object Interpolation",
         move |doc, _, ctx| {
+            let mut l = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
+            crate::transform_cmds::follow_redraw(doc, &mut l, interpolation)?;
+            *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = l;
             smart_mut(doc, id)?.interpolation = Some(interpolation);
             refresh_or_fail_in(doc, id, ctx)
         },

@@ -62,8 +62,9 @@ pub(crate) struct Ctx<'a> {
     pub dpi: f32,
     /// The parsed `Txt2` block (type settings EngineData lacks, e.g. optical kerning).
     pub txt2: Option<photocraft_text::engine_data::Value>,
-    /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id).
-    pub filter_effects: Vec<craft_psd::filter_effects::FilterEffectsItem>,
+    /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id;
+    /// the first item of an id wins).
+    pub filter_effects: std::collections::HashMap<String, craft_psd::filter_effects::FilterEffectsItem>,
     /// Filter-mask pixels decoded once per placed id. Each layer applies its own switches to a
     /// surface clone, sharing tile storage even when its enabled/linked state differs.
     pub filter_masks: std::collections::HashMap<String, Option<Surface>>,
@@ -457,7 +458,7 @@ impl Ctx<'_> {
         let surface = if let Some(done) = self.filter_masks.get(placed) {
             done.clone()
         } else {
-            let item = self.filter_effects.iter().find(|i| i.id == placed);
+            let item = self.filter_effects.get(placed);
             let surface = match item.map(|item| crate::smart_map::mask_surface_from_item(item, self.mask_fmt.sample)).transpose() {
                 Ok(surface) => surface.flatten(),
                 Err(e) => {
@@ -605,6 +606,33 @@ impl Ctx<'_> {
         self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but {not_drawn}; {shown}"));
     }
 
+    /// Tells which settings of a Light layer the document does not apply: only 8 and 16-bit RGB documents draw
+    /// Light; elsewhere it shows as Brightness/Contrast with the layer's Contrast. The settings are kept and saved.
+    fn warn_light_not_drawn(&mut self, name: &str, adj: &photocraft_doc::Adjustment) {
+        let photocraft_doc::Adjustment::Light { exposure, contrast, highlights, shadows, whites, blacks } = adj else { return };
+        if photocraft_doc::Adjustment::holds_light(self.fmt.mode, self.fmt.sample) {
+            return;
+        }
+        let others = [exposure, highlights, shadows, whites, blacks].iter().any(|v| **v != 0.0);
+        let clipped = matches!(
+            photocraft_doc::Adjustment::light_as_brightness_contrast(*contrast),
+            photocraft_doc::Adjustment::BrightnessContrast { contrast: kept, .. } if kept != *contrast
+        );
+        let mut lost = Vec::new();
+        if others {
+            lost.push("exposure, highlights, shadows, whites and blacks are not applied");
+        }
+        if clipped {
+            lost.push("the contrast is held within Brightness/Contrast's range there");
+        }
+        if !lost.is_empty() {
+            self.warn(format!(
+                "layer \"{name}\": Light needs an 8 or 16-bit RGB document, so this one is shown as Brightness/Contrast with the contrast: {}; the settings are kept and saved",
+                lost.join(", and ")
+            ));
+        }
+    }
+
     fn layer_from_record(&mut self, rec: &LayerRecord) -> Layer {
         let name = rec.name();
         let fill_key = [b"SoCo", b"GdFl", b"PtFl"].into_iter().find(|k| rec.block(k).is_some());
@@ -635,10 +663,11 @@ impl Ctx<'_> {
             // Kept verbatim for saving, but it renders as nothing: say so rather than open the
             // layer silently without its effect (#1763).
             if matches!(adj, photocraft_doc::Adjustment::Unsupported { .. }) {
-                // Photoshop 2026's Light adjustment shares the Brightness/Contrast key (#6542).
+                // A Light adjustment shares the Brightness/Contrast key (#6542); `adjust_map` reads
+                // the usual form (#6543), so this one is in another brightness mode or lacks a setting.
                 let light = k == b"brit" && adjust_map::is_extended_brit(cged);
                 let why = if light {
-                    " (Light adjustments, with Exposure, Highlights, Shadows, Whites and Blacks, aren't supported yet)".to_string()
+                    " (a setting is missing, or it is in a form PhotoCraft doesn't know)".to_string()
                 } else {
                     adjust_map::unreadable_reason(k, &data).map(|r| format!(" ({r})")).unwrap_or_default()
                 };
@@ -647,6 +676,9 @@ impl Ctx<'_> {
                     if light { "Light" } else { adjust_map::label(k) }
                 ));
             }
+            // Light is read in every mode, but only 8 and 16-bit RGB documents draw it: elsewhere the
+            // compositor shows Brightness/Contrast with its Contrast. Unedited, the block is saved as read.
+            self.warn_light_not_drawn(&name, &adj);
             // Photoshop's CMYK Channel Mixer is checked against its own files, but not yet with
             // Monochrome on (#8047): say so. Unedited, its block is saved back as it was read.
             if matches!(adj, photocraft_doc::Adjustment::ChannelMixer { cmyk: Some(_), monochrome: true, .. }) {
@@ -820,7 +852,7 @@ impl Ctx<'_> {
                     None => {
                         // Every distinct source is kept until the import ends, so what they add up to is
                         // bounded: past the limit the layer keeps its stored pixels, unmixed.
-                        let item = self.filter_effects.iter().find(|i| i.id == p.placed);
+                        let item = self.filter_effects.get(&p.placed);
                         // The surface keeps whole tiles over the item's rect, not its logical pixels.
                         let cost = item
                             .map_or(0, |i| photocraft_raster::tile_storage_bytes(Rect::new(i.rect.left, i.rect.top, i.rect.right, i.rect.bottom), &self.fmt));
@@ -847,6 +879,8 @@ impl Ctx<'_> {
                 crate::linked::embedded_payload_in_blocks(global.iter().map(|(_, key, data)| (key, data.as_slice())), &id).map(|(_, source)| source)
             })
         });
+        // As for the marker below, an unknown payload can be stored ahead of the block.
+        let drawn_interpolation = rec.blocks.iter().filter(|b| b.key == crate::smart_map::METHOD_KEY).find_map(|b| crate::smart_map::read_method(&b.data));
         let mut sm = SmartObject {
             contents_id,
             // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
@@ -862,9 +896,11 @@ impl Ctx<'_> {
             psd_raw: principal(k),
             filters_enabled: stack.enabled,
             filter_mask,
+            filter_mask_deleted: false,
             warp,
             stack_mode: None,
             interpolation: None,
+            drawn_interpolation,
             perspective,
         };
         crate::smart_map::pin_puppet_meshes(&mut sm);
@@ -1488,6 +1524,118 @@ pub(crate) fn merged_to_keep(
     }))
 }
 
+/// The clipping path name that resource 2999's `data` stands for, looked up among the full names
+/// the opened file's paths block lists, so edits to the document don't change the answer. The same
+/// name wins. Otherwise it is the one name whose characters fit the bytes: `?` stands for any
+/// character outside ASCII, and so does a byte outside ASCII, whose meaning depends on the writer's
+/// code page; read as Latin-1 it only tells several such names apart. Such a byte may also be half
+/// of a two-byte character, so it does not stand for a character when the bytes may spell another
+/// name that way. With no such name, or several, the bytes are read as MacRoman.
+pub(crate) fn clipping_path_name(data: &[u8], doc: &Document) -> String {
+    let raw = craft_psd::path::clipping_path_name(data).unwrap_or_default();
+    let read = decode_resource_name(raw);
+    let opened = crate::path_symmetry_map::opened_names(&doc.metadata.psd_global_blocks);
+    if opened.contains(&read) {
+        return read;
+    }
+    let find = |any_byte: bool| {
+        let fits = |c: char, b: u8| c == char::from(b) || (!c.is_ascii() && (b == b'?' || (any_byte && !b.is_ascii())));
+        let mut found = opened.iter().filter(|name| {
+            // A short name holds at most 255 characters.
+            let chars = name.chars().take(255);
+            chars.clone().count() == raw.len() && chars.zip(raw).all(|(c, &b)| fits(c, b))
+        });
+        found.next().filter(|_| found.next().is_none()).cloned()
+    };
+    find(false).or_else(|| find(true).filter(|found| !opened.iter().any(|other| other != found && may_spell(other, raw)))).unwrap_or(read)
+}
+
+/// Whether `raw` may be `name` in a code page that gives a character one or two bytes.
+fn may_spell(name: &str, raw: &[u8]) -> bool {
+    // A writer cuts a longer name at 255 bytes, or at 254 so as not to split a character.
+    let cut = raw.len() >= 254;
+    // The byte positions at which the characters so far can end.
+    let mut ends = vec![0];
+    for c in name.chars() {
+        if cut && ends.contains(&raw.len()) {
+            return true;
+        }
+        let mut next = Vec::new();
+        for &at in &ends {
+            let (first, second) = (raw.get(at).copied(), raw.get(at + 1).copied());
+            if first.is_some_and(|b| c == char::from(b) || (!c.is_ascii() && (b == b'?' || !b.is_ascii()))) {
+                next.push(at + 1);
+            }
+            if !c.is_ascii() && matches!((first, second), (Some(0x81..=0xfe), Some(0x40..=0xfe))) {
+                next.push(at + 2);
+            }
+        }
+        next.sort_unstable();
+        next.dedup();
+        ends = next;
+    }
+    ends.contains(&raw.len())
+}
+
+/// Outcome of trying to import one Photoshop image resource as a saved path, work path or
+/// clipping path.
+enum PathResource {
+    /// Resource id was not a path resource.
+    NotPath,
+    /// Saved path resource (2000–2997): `true` if decoded into `doc.paths`, `false` if kept raw.
+    Saved(bool),
+    /// Work path (1025) or clipping path (2999).
+    Other,
+}
+
+/// Imports one saved-path (2000–2997), work-path (1025) or clipping-path (2999) resource into
+/// `doc`. Damaged path payloads are skipped without failing the import. When
+/// `keep_undecodable_clipping` is true (PSD import), an undecodable clipping-path payload still
+/// records an empty-name entry so re-saving preserves the raw resource bytes verbatim.
+fn import_path_resource(resource: &craft_psd::ImageResource, w: u32, h: u32, doc: &mut Document, keep_undecodable_clipping: bool) -> PathResource {
+    match resource.id {
+        id if crate::vector_map::SAVED_PATHS.contains(&id) => match crate::vector_map::path_from_resource(&resource.data, w, h) {
+            Some(path) => {
+                doc.paths.push(photocraft_doc::NamedPath {
+                    name: decode_resource_name(&resource.name),
+                    path,
+                    psd_raw: Some(Arc::new(resource.data.clone())),
+                    symmetry: None,
+                });
+                PathResource::Saved(true)
+            }
+            None => {
+                doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
+                PathResource::Saved(false)
+            }
+        },
+        crate::vector_map::WORK_PATH => {
+            if let Some(path) = crate::vector_map::path_from_resource(&resource.data, w, h) {
+                doc.work_path = Some(path);
+            }
+            PathResource::Other
+        }
+        crate::vector_map::CLIPPING_PATH => {
+            let raw_name = craft_psd::path::clipping_path_name(&resource.data);
+            if raw_name.is_some() || keep_undecodable_clipping {
+                let name = decode_resource_name(raw_name.unwrap_or_default());
+                doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
+            }
+            doc.metadata.psd_resources.push((resource.id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
+            PathResource::Other
+        }
+        _ => PathResource::NotPath,
+    }
+}
+
+/// Imports saved paths (2000–2997), the work path (1025) and the clipping path (2999) from
+/// Photoshop image resources carried by a flat TIFF (tag 34377) or JPEG (APP13).
+pub(crate) fn import_path_resources(resources: &[craft_psd::ImageResource], w: u32, h: u32, doc: &mut Document) {
+    for resource in resources {
+        import_path_resource(resource, w, h, doc, false);
+    }
+}
+
 /// Reads the document-level metadata; the second value is the allocation failure that stopped a
 /// pattern from being read, which fails the open.
 fn read_initial_metadata(
@@ -1535,26 +1683,13 @@ fn read_initial_metadata(
                     }
                 }
             }
-            id if crate::vector_map::SAVED_PATHS.contains(&id) => {
-                match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
-                    Some(path) => {
+            id if crate::vector_map::SAVED_PATHS.contains(&id) || id == crate::vector_map::WORK_PATH || id == crate::vector_map::CLIPPING_PATH => {
+                if let PathResource::Saved(decoded) = import_path_resource(resource, header.width, header.height, doc, true) {
+                    if decoded {
                         path_ordinals.push(saved_paths);
-                        doc.paths.push(photocraft_doc::NamedPath {
-                            name: String::from_utf8_lossy(&resource.name).into_owned(),
-                            path,
-                            psd_raw: Some(Arc::new(resource.data.clone())),
-                            symmetry: None,
-                        });
                     }
-                    None => doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone()))),
+                    saved_paths += 1;
                 }
-                saved_paths += 1;
-            }
-            crate::vector_map::WORK_PATH => doc.work_path = crate::vector_map::path_from_resource(&resource.data, header.width, header.height),
-            crate::vector_map::CLIPPING_PATH => {
-                let name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(&resource.data).unwrap_or_default()).into_owned();
-                doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
-                doc.metadata.psd_resources.push((resource.id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
             }
             crate::channel_map::ALPHA_IDENTIFIERS if !multichannel => {}
             id if MAPPED_RESOURCES.contains(&id) => {}
@@ -1573,6 +1708,12 @@ fn read_initial_metadata(
         crate::path_symmetry_map::apply(global, &path_ordinals, opened);
     }
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
+    // The clipping path is stored as a short name only: find the saved path it stands for, now
+    // that the paths have their full names. As in the loop above, the last resource wins.
+    let clipping_name = file.resources.iter().rfind(|r| r.id == crate::vector_map::CLIPPING_PATH).map(|r| clipping_path_name(&r.data, doc));
+    if let (Some(name), Some(clipping)) = (clipping_name, doc.clipping_path.as_mut()) {
+        clipping.name = name;
+    }
     // A 16/32-bit file whose layer block can't be parsed would otherwise open as a flattened
     // file without a word (#2700). The raw block is kept, but a PSD save writes the document's
     // own layers in its place (see `psd_export`).
@@ -1685,6 +1826,11 @@ fn psd_to_document_global(
         warnings.push(format!("unknown color mode {}; importing as RGB", h.color_mode.as_u16()));
     }
     let mut doc = Document::new("Untitled", Size::new(h.width, h.height), mode, depth);
+    // A PSB saves by the preference: what the reference application does there is not known.
+    if h.version == craft_psd::Version::Psd {
+        // A file without layers holds only its merged image, whatever its flag says.
+        doc.file_encoding.psd_merged_image = file.has_real_merged_data().map(|real| real || file.layers().is_empty());
+    }
     doc.mask_overlay = mask_overlay(file);
     let (damaged, pattern_error) = read_initial_metadata(file, &global, &mut doc, layered, multichannel, &mut warnings);
 
@@ -1702,7 +1848,7 @@ fn psd_to_document_global(
         fatal_error: None,
         dpi: doc.resolution_dpi,
         txt2: global.iter().find(|(_, k, _)| k == b"Txt2").and_then(|(_, _, d)| photocraft_text::psd::parse_txt2(d)),
-        filter_effects: Vec::new(),
+        filter_effects: Default::default(),
         filter_masks: Default::default(),
         unfiltered: Default::default(),
         unfiltered_bytes: 0,
@@ -1723,7 +1869,11 @@ fn psd_to_document_global(
             return None;
         }
         match craft_psd::filter_effects::FilterEffects::parse(data) {
-            Ok(fx) => cx.filter_effects.extend(fx.items),
+            Ok(fx) => {
+                for item in fx.items {
+                    cx.filter_effects.entry(item.id.clone()).or_insert(item);
+                }
+            }
             Err(e) => cx.warn(format!("smart filter masks ({}) could not be read: {e}", String::from_utf8_lossy(key))),
         }
     }
@@ -2083,6 +2233,10 @@ fn import_extra_channels(import: DecodedImport<'_>, doc: &mut Document, cx: &mut
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "psd_clipping_path_name_tests.rs"]
+mod clipping_path_name_tests;
 
 #[cfg(test)]
 #[path = "psd_import_embedded_smart_source_tests.rs"]

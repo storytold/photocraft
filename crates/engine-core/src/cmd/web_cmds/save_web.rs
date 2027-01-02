@@ -96,9 +96,28 @@ fn html_table_edges(rects: impl Iterator<Item = Rect>) -> (Vec<i32>, Vec<i32>) {
     (xs, ys)
 }
 
+/// Whether a table of images at `rects` needs spacer images to hold its shape: some column has no image of exactly its
+/// width, or some row none of exactly its height (#28224).
+pub(super) fn needs_spacer(rects: &[Rect]) -> bool {
+    let (xs, ys) = html_table_edges(rects.iter().copied());
+    let own = |edges: &[i32], side: fn(&Rect) -> [i32; 2]| {
+        let sides: std::collections::HashSet<[i32; 2]> = rects.iter().map(side).collect();
+        edges.windows(2).all(|edge| sides.contains(edge))
+    };
+    !own(&xs, |r| [r.x0, r.x1]) || !own(&ys, |r| [r.y0, r.y1])
+}
+
+/// What ends the lines of the page on this platform (#28226). The text of a slice keeps its own line ends.
+const PAGE_EOL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+
 /// The HTML table for `cells` (rect, td body) over a `w`×`h` image: one column per distinct x
 /// edge, one row per y edge, colspan/rowspan per slice, and a spacer row fixing column widths.
 fn html_table(title: &str, w: u32, h: u32, cells: &[(Rect, String, String)], spacer: Option<&str>) -> String {
+    html_table_with(PAGE_EOL, title, (w, h), cells, spacer)
+}
+
+/// [`html_table`] with `eol` at the end of its lines.
+pub(super) fn html_table_with(eol: &str, title: &str, (w, h): (u32, u32), cells: &[(Rect, String, String)], spacer: Option<&str>) -> String {
     let (xs, ys) = html_table_edges(cells.iter().map(|(r, _, _)| *r));
     // Sorted and deduplicated: bisect, so a document of many slices is laid out in n log n.
     let col = |x: i32| xs.binary_search(&x).unwrap_or(0);
@@ -126,32 +145,32 @@ fn html_table(title: &str, w: u32, h: u32, cells: &[(Rect, String, String)], spa
         td.push_str(attrs);
         td.push('>');
         td.push_str(body);
-        td.push_str("</td>\n");
+        td.push_str(&format!("</td>{eol}"));
         by_row[r0].push((c0, td));
     }
     let mut s = format!(
-        "<html>\n<head>\n<title>{t}</title>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n</head>\n<body bgcolor=\"#FFFFFF\" leftmargin=\"0\" topmargin=\"0\" marginwidth=\"0\" marginheight=\"0\">\n<!-- Save for Web Slices ({t}) -->\n<table id=\"Table_01\" width=\"{w}\" height=\"{h}\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\">\n",
+        "<html>{eol}<head>{eol}<title>{t}</title>{eol}<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">{eol}</head>{eol}<body bgcolor=\"#FFFFFF\" leftmargin=\"0\" topmargin=\"0\" marginwidth=\"0\" marginheight=\"0\">{eol}<!-- Save for Web Slices ({t}) -->{eol}<table id=\"Table_01\" width=\"{w}\" height=\"{h}\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\">{eol}",
         t = html_escape(title)
     );
     for (j, mut tds) in by_row.into_iter().enumerate() {
         tds.sort_by_key(|(c, _)| *c);
-        s.push_str("\t<tr>\n");
+        s.push_str(&format!("\t<tr>{eol}"));
         for (_, td) in tds {
             s.push_str(&td);
         }
         if let Some(sp) = spacer {
-            s.push_str(&format!("\t\t<td>\n\t\t\t<img src=\"{}\" width=\"1\" height=\"{}\" alt=\"\"></td>\n", html_escape(sp), ys[j + 1] - ys[j]));
+            s.push_str(&format!("\t\t<td>{eol}\t\t\t<img src=\"{}\" width=\"1\" height=\"{}\" alt=\"\"></td>{eol}", html_escape(sp), ys[j + 1] - ys[j]));
         }
-        s.push_str("\t</tr>\n");
+        s.push_str(&format!("\t</tr>{eol}"));
     }
     if let Some(sp) = spacer {
-        s.push_str("\t<tr>\n");
+        s.push_str(&format!("\t<tr>{eol}"));
         for i in 0..nc {
-            s.push_str(&format!("\t\t<td>\n\t\t\t<img src=\"{}\" width=\"{}\" height=\"1\" alt=\"\"></td>\n", html_escape(sp), xs[i + 1] - xs[i]));
+            s.push_str(&format!("\t\t<td>{eol}\t\t\t<img src=\"{}\" width=\"{}\" height=\"1\" alt=\"\"></td>{eol}", html_escape(sp), xs[i + 1] - xs[i]));
         }
-        s.push_str("\t\t<td></td>\n\t</tr>\n");
+        s.push_str(&format!("\t\t<td></td>{eol}\t</tr>{eol}"));
     }
-    s.push_str("</table>\n<!-- End Save for Web Slices -->\n</body>\n</html>\n");
+    s.push_str(&format!("</table>{eol}<!-- End Save for Web Slices -->{eol}</body>{eol}</html>{eol}"));
     s
 }
 
@@ -165,7 +184,11 @@ pub(super) fn save_for_web(s: &mut Session, p: &Value) -> Result<Value> {
 /// only a complete export remembers its settings and fires the export event. A custom writer
 /// that targets the local filesystem must enforce its own path confinement.
 pub fn save_for_web_with_writer(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u8]) -> Result<()>) -> Result<Value> {
-    save_for_web_impl(s, p, write, false)
+    let result = save_for_web_impl(s, p, write, false);
+    // No command ends after this call, so the note that the export fired its events ends here: the next
+    // command fires its own.
+    s.file_menu.events_fired = false;
+    result
 }
 
 /// Settings to seed the Save for Web dialog from on the next launch: `file_menu` is session
@@ -328,7 +351,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         write(&web_derived_path(folder, &name, native_paths)?, &o.bytes)?;
         remember_web_settings(s, cmd, &last_web);
         s.file_menu.last_web = Some(last_web);
-        crate::automate_cmds::fire_event(s, "export");
+        crate::automate_cmds::fire_command_event(s, "export", cmd);
         let path = join(folder, &name);
         return Ok(json!({"files": [path], "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "warnings": warnings}));
     }
@@ -337,7 +360,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         write(path, &o.bytes)?;
         remember_web_settings(s, cmd, &last_web);
         s.file_menu.last_web = Some(last_web);
-        crate::automate_cmds::fire_event(s, "export");
+        crate::automate_cmds::fire_command_event(s, "export", cmd);
         return Ok(json!({"files": [path], "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "warnings": warnings}));
     }
     let dir =
@@ -369,11 +392,20 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let mut files = Vec::new();
     let mut cells: Vec<(Rect, String, String)> = Vec::new();
     let mut total = 0usize;
+    // Whether the HTML table needs spacer images, known before any file is named: its cells are the slices with a piece
+    // on the canvas. Which cells hold a column or row open when some have no image is not known: those tables keep their
+    // spacers.
+    let spaced = html && {
+        let cells: Vec<(&ResolvedSlice, Rect)> = all.iter().map(|r| (r, piece_for(r))).filter(|(_, piece)| !piece.is_empty()).collect();
+        let images_only = cells.iter().all(|(r, _)| picked(r) && r.kind != SliceKind::NoImage);
+        let rects: Vec<Rect> = cells.iter().map(|(_, piece)| *piece).collect();
+        rects.len() > 1 && (!images_only || needs_spacer(&rects))
+    };
     // Output names are unique (case-insensitively, for macOS and Windows file systems): two
-    // slices named alike, or names that sanitize alike, must not overwrite each other. The HTML
-    // page's spacer image is reserved.
+    // slices named alike, or names that sanitize alike, must not overwrite each other. The name
+    // of the HTML page's spacer image is reserved when the page has one.
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if html {
+    if spaced {
         used.insert("spacer.gif".into());
     }
     let mut unique = |stem: &str, ext: &str| {
@@ -430,11 +462,11 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         total += o.bytes.len();
         files.push(out);
         let alt = stored.map_or(String::new(), |s| html_escape(&s.alt));
-        let img = format!("\n\t\t\t<img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"{alt}\">", html_escape(&rel), piece.width(), piece.height());
+        let img = format!("{PAGE_EOL}\t\t\t<img src=\"{}\" width=\"{}\" height=\"{}\" alt=\"{alt}\">", html_escape(&rel), piece.width(), piece.height());
         let body = match stored.filter(|s| safe_slice_url(&s.url)) {
             Some(s) => {
                 let target = if s.target.is_empty() { String::new() } else { format!(" target=\"{}\"", html_escape(&s.target)) };
-                format!("\n\t\t\t<a href=\"{}\"{target}>{img}</a>", html_escape(&s.url))
+                format!("{PAGE_EOL}\t\t\t<a href=\"{}\"{target}>{img}</a>", html_escape(&s.url))
             }
             None => img,
         };
@@ -442,20 +474,21 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     }
     let mut html_path = None;
     if html {
-        let grid = cells.len() > 1;
-        let spacer = grid.then(|| if images.is_empty() { "spacer.gif".to_string() } else { format!("{images}/spacer.gif") });
+        let spacer = spaced.then(|| if images.is_empty() { "spacer.gif".to_string() } else { format!("{images}/spacer.gif") });
         if let Some(sp) = &spacer {
             let gif = photocraft_codecs::web::encode_gif_indexed(1, 1, &[0], &[[0, 0, 0]], Some(0), false).map_err(other)?;
             write(&web_derived_path(&dir, sp, native_paths)?, &gif)?;
         }
-        let page = html_table(&base, wdoc.size.width, wdoc.size.height, &cells, spacer.as_deref());
+        // The page is titled after the document, whatever file name was typed (#28225).
+        let title = portable_generated_stem(slices::base_name(&doc));
+        let page = html_table(&title, wdoc.size.width, wdoc.size.height, &cells, spacer.as_deref());
         let hp = join(&dir, &format!("{base}.html"));
         write(&web_derived_path(&dir, &format!("{base}.html"), native_paths)?, page.as_bytes())?;
         html_path = Some(hp);
     }
     remember_web_settings(s, cmd, &last_web);
     s.file_menu.last_web = Some(last_web);
-    crate::automate_cmds::fire_event(s, "export");
+    crate::automate_cmds::fire_command_event(s, "export", cmd);
     Ok(
         json!({"files": files, "html": html_path, "bytes": total, "slices": chosen.len(), "width": wdoc.size.width, "height": wdoc.size.height, "warnings": warnings}),
     )

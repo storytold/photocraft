@@ -235,6 +235,54 @@ fn history_jumps_wait_for_a_pending_crop() {
     assert_eq!(size(&app), Some((300, 200)));
 }
 
+/// Deleting the selected snapshot returns the document to the snapshot above it (#30344), a History jump, so it waits
+/// for a drawn frame as a click on that snapshot does: from the panel's trash, a drag onto the trash, the panel menu and
+/// `app.run`. Deleting a snapshot that isn't selected moves nothing and still runs.
+#[test]
+fn deleting_the_selected_snapshot_waits_for_a_pending_crop() {
+    use craft::ui::patterns::panels::{HistoryEvent, HistoryKey};
+    use photocraft_engine::actions_cmds::ActionsExt;
+    let size = |app: &PhotocraftApp| app.session.active().map(|st| (st.doc.size.width, st.doc.size.height));
+    let snapshots = |app: &PhotocraftApp| app.session.active().unwrap().snapshots().iter().map(|snap| snap.id).collect::<Vec<_>>();
+    let mut app = app(SampleType::U8);
+    app.run("history.newSnapshot", json!({})).unwrap();
+    app.run("image.canvasSize", json!({"width": 300, "height": 200})).unwrap();
+    app.run("history.newSnapshot", json!({})).unwrap();
+    let ids = snapshots(&app);
+    let (above, selected) = (ids[ids.len() - 2], ids[ids.len() - 1]);
+    crate::panels::history::apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(selected)));
+    assert_eq!(crate::panels::selected_snapshot(&app), Some(selected));
+    let frame = boxed(220.0, 120.0, 290.0, 190.0, 0.0);
+    crate::canvas::testing::frame(&mut app);
+    tool(&mut app).crop_to(frame);
+    assert_eq!(crate::panels::selected_snapshot(&app), Some(selected), "still selected");
+    let delete_on = |app: &PhotocraftApp| {
+        crate::panels::history_menu_ui::command_states(app)
+            .iter()
+            .find(|(command, _)| command.id == "history.deleteState")
+            .is_some_and(|(_, state)| *state == craft::ui::runtime::commands::CommandState::new().enabled(true))
+    };
+    assert!(!delete_on(&app), "the panel menu's Delete is grey");
+    crate::panels::history::apply(&mut app, HistoryEvent::Delete(None));
+    crate::panels::history::apply(&mut app, HistoryEvent::Delete(Some(HistoryKey::Snapshot(selected))));
+    assert!(app.run("history.deleteSnapshot", json!({"snapshot": selected, "selected": true})).is_err(), "app.run waits too");
+    assert_eq!(snapshots(&app), ids, "the selected snapshot stays");
+    assert_eq!(size(&app), Some((300, 200)), "the document stays");
+    assert_eq!(crop_ui::frame(&app), Some(frame), "the frame stays");
+    // An action step (a paced playback resumed under the frame) calls the engine directly and waits too.
+    let step = ("history.deleteSnapshot".to_string(), json!({"snapshot": selected, "selected": true}));
+    let action = craft::automation::actions::Action::new("Delete", vec![step.into()]);
+    app.session.actions_mut().list.push(action).unwrap();
+    let played = app.run("actions.play", json!({"action": "Delete"})).map_or_else(|error| error, |reply| reply.to_string());
+    assert!(played.contains("Commit or cancel the crop first"), "{played}");
+    assert_eq!(snapshots(&app), ids, "the selected snapshot stays");
+    assert_eq!((size(&app), crop_ui::frame(&app)), (Some((300, 200)), Some(frame)));
+    // The snapshot above isn't selected: deleting it moves nothing, so it runs under the frame.
+    crate::panels::history::apply(&mut app, HistoryEvent::Delete(Some(HistoryKey::Snapshot(above))));
+    assert!(!snapshots(&app).contains(&above), "the other snapshot is deleted");
+    assert_eq!((size(&app), crop_ui::frame(&app)), (Some((300, 200)), Some(frame)));
+}
+
 /// Space is the temporary Hand only while no frame is being drawn: `crop_ui::dragging` is the
 /// state the held-tool rule reads, true from the press to the release.
 #[test]
@@ -290,6 +338,7 @@ fn a_pending_crop_greys_the_menus_photoshop_greys() {
         "view.newGuide",
         "window.arrange.tile",
         "window.panel.layers",
+        "plugin.manage",
         "help.about",
     ];
     let greyed = [
@@ -504,7 +553,7 @@ fn the_grown_area_previews_in_the_background_colour_the_crop_fills_it_with() {
     app.ui.tool_options.crop.delete_pixels = true;
 
     app.ui.tool_options.crop.fill = CropFill::ContentAware;
-    assert_eq!(crop_ui::grown_fill(&app, &doc), None, "Content-Aware Fill makes its own pixels");
+    assert_eq!(crop_ui::grown_fill(&app, &doc), Some(red), "Content-Aware Fill makes its pixels on commit only");
     app.ui.tool_options.crop.fill = CropFill::Background;
 
     let mut hidden = doc.clone();

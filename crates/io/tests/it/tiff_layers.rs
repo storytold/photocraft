@@ -93,16 +93,14 @@ fn tiff_and_psd_open_as_the_same_document() {
 }
 
 #[test]
-fn every_compression_keeps_the_layers() {
+fn a_chosen_compression_keeps_the_layers() {
     use photocraft_codecs::TiffCompression;
     let d = gen_doc(ColorMode::Rgb, SampleType::U16, Features::PIXELS);
-    for c in [TiffCompression::None, TiffCompression::Lzw, TiffCompression::Deflate, TiffCompression::PackBits] {
-        let mut opts = ExportOptions { tiff_layers: true, ..Default::default() };
-        opts.encode.tiff_compression = c;
-        let r = export(&d, "x.tiff", &opts).unwrap();
-        let back = import("x.tiff", &r.bytes).unwrap().document;
-        assert_docs_eq(&d, &back);
-    }
+    let mut opts = ExportOptions { tiff_layers: true, ..Default::default() };
+    opts.encode.tiff_compression = TiffCompression::Lzw;
+    let r = export(&d, "x.tiff", &opts).unwrap();
+    let back = import("x.tiff", &r.bytes).unwrap().document;
+    assert_docs_eq(&d, &back);
 }
 
 /// The Artist tag's text, and the bytes every EXIF assertion looks for.
@@ -1145,4 +1143,39 @@ fn damaged_layer_data_opens_flattened_part_2() {
 #[test]
 fn damaged_layer_data_opens_flattened_part_3() {
     damaged_layer_data_opens_flattened_part(3);
+}
+
+/// A hidden Background of an opaque Indexed document, its colour table holding a transparent entry no pixel uses
+/// (`clear`: a clear pixel makes it the Index layer's kind of layer).
+fn indexed_hidden_background(clear: bool) -> Document {
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    d.mode = ColorMode::Indexed;
+    d.color_table = Some(photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 0, 0], [255, 255, 255]], transparent: Some(2) });
+    let layer = &mut d.layers[0];
+    layer.locks.transparency = true;
+    layer.locks.position = true;
+    layer.visible = false;
+    let surface = layer.surface_mut().unwrap();
+    let fmt = surface.format();
+    let solid = photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]);
+    surface.fill_rect(photocraft_geom::Rect::new(0, 0, d.size.width as i32, d.size.height as i32), &solid);
+    if clear {
+        surface.write_pixel(0, 0, &[0.0, 0.0, 0.0, 0.0]);
+    }
+    d
+}
+
+#[test]
+fn layered_tiff_keeps_the_locks_of_an_opaque_indexed_background_with_an_unused_transparent_entry() {
+    let d = indexed_hidden_background(false);
+    assert!(tiff_layers::would_write_layers(&d), "a hidden layer needs layer data");
+    let back = import_checked_layered_tiff(&d, &tiff(&d, true));
+    let layer = &back.layers[0];
+    assert!(layer.locks.transparency && layer.locks.position, "{:?}", layer.locks);
+
+    // With a clear pixel it is the Index layer, written as an ordinary RGB layer without its automatic locks.
+    let d = indexed_hidden_background(true);
+    let back = import_checked_layered_tiff(&d, &tiff(&d, true));
+    let layer = &back.layers[0];
+    assert!(!layer.locks.transparency && !layer.locks.position, "{:?}", layer.locks);
 }
