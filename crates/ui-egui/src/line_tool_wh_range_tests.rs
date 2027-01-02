@@ -14,10 +14,13 @@ fn w_and_h_keep_decimals_and_past_the_range_take_the_closest_end_with_an_alert()
     let mut h = bar(app);
     for (label, typed, want, alerts) in [
         ("W", "2.5", (2.5, 4.0), false),
+        ("W", "400000", (300_000.0, 4.0), true),
         ("W", "-5", (1.0, 4.0), true),
-        ("H", "7.25", (1.0, 7.25), false),
-        ("H", "0", (1.0, 1.0), true),
-        ("H", "400000", (1.0, 300_000.0), true),
+        ("W", "300000", (300_000.0, 4.0), false),
+        ("H", "7.25", (300_000.0, 7.25), false),
+        ("H", "0", (300_000.0, 1.0), true),
+        ("H", "400000", (300_000.0, 300_000.0), true),
+        ("H", "1", (300_000.0, 1.0), false),
     ] {
         assert_eq!(closest(enter(&mut h, label, typed, Key::Tab), ["1", "300000"]), alerts, "{label} {typed}");
         let got = line_size(h.state());
