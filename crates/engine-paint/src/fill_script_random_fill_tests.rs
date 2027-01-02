@@ -127,8 +127,8 @@ fn with_a_selected_path_every_tile_stays_within_max_distance_of_it() {
     // A tile reaches at most half its diagonal (at the largest scale) past its centre.
     let half_diagonal = 0.5 * 20f64.hypot(15.0);
     let mut reached = Vec::new();
-    // Lines across the middle show both sides, one along the top edge how far down a large distance reaches.
-    for (line, distance, seed) in [(40, 0.0, 1), (40, 5.0, 1), (40, 5.0, 9), (2, 50.0, 5)] {
+    // Lines across the middle show both sides, one along the top edge how far down a large distance reaches (50 px, and 100 px, past what 50 px can).
+    for (line, distance, seed) in [(40, 0.0, 1), (40, 5.0, 1), (40, 5.0, 9), (2, 50.0, 5), (2, 100.0, 5)] {
         let mut s = session();
         s.execute("path.set", json!({"name": "Across", "path": {"subpaths": [{"closed": false, "knots": [[10, line], [110, line]]}]}})).unwrap();
         // Density 10, so no gap along the line comes from chance.
@@ -142,6 +142,8 @@ fn with_a_selected_path_every_tile_stays_within_max_distance_of_it() {
     }
     // A larger Max distance spreads the tiles further from the path.
     assert!(reached[3] > reached[1] + 35.0, "{reached:?}");
+    // 100 px reaches past anything a distance of 50 px (or a cap at 50 px) can: the canvas reaches 75 px below the line at y 2.
+    assert!(reached[4] > 50.0 + half_diagonal + 1.0, "{reached:?}");
 }
 
 #[test]
