@@ -321,7 +321,11 @@ fn reconcile_one(app: &mut PhotocraftApp, command: &str) {
         return;
     }
     let edited = match f.get(BASE) {
-        Some(Value::Object(base)) => base.iter().any(|(key, was)| f.get(key).is_none_or(|now| !same(was, now))),
+        Some(Value::Object(base)) => base.iter().any(|(key, was)| match f.get(key) {
+            Some(now) => !same(was, now),
+            // A row the entry left without a value still has none.
+            None => !was.is_null(),
+        }),
         // Without the values the entry gave, nothing says the fields still hold them.
         _ => true,
     };
@@ -385,6 +389,13 @@ pub(crate) fn apply_default(app: &mut PhotocraftApp, id: DialogId, command: &str
 fn apply_saved(app: &mut PhotocraftApp, id: DialogId, command: &str, preset: &Saved) {
     let rows = kept_rows(app, command);
     let (values, skipped) = saved_fields(&rows, preset);
+    // A row without a default that the preset holds no value for was unset when it was saved (Tree's colours): it goes
+    // back to having no value instead of keeping the one a preset picked before left there.
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+        for row in rows.iter().filter(|row| row.kind.default_value().is_none() && !preset.values.contains_key(&row.key)) {
+            dialog.clear_field(&row.key);
+        }
+    }
     apply(app, id, &rows, values, &format!("{USER}{}", preset.name));
     if !skipped.is_empty() {
         let message = crate::i18n::fmt(
@@ -417,7 +428,14 @@ fn apply(app: &mut PhotocraftApp, id: DialogId, rows: &[Param], values: Vec<(Str
         dialog.set_field(key, value);
     }
     let f = fields_map(dialog.fields());
-    let base: Map<String, Value> = rows.iter().filter_map(|row| f.get(&row.key).map(|value| (row.key.clone(), value.clone()))).collect();
+    // A row without a default that has no value is part of the entry too (as null): giving it one is an edit.
+    let base: Map<String, Value> = rows
+        .iter()
+        .filter_map(|row| match f.get(&row.key) {
+            Some(value) => Some((row.key.clone(), value.clone())),
+            None => row.kind.default_value().is_none().then(|| (row.key.clone(), Value::Null)),
+        })
+        .collect();
     dialog.set_field(KEY, FieldValue::Text(entry.to_owned()));
     dialog.set_field(APPLIED, FieldValue::Text(entry.to_owned()));
     dialog.set_field(BASE, FieldValue::Json(Value::Object(base)));
