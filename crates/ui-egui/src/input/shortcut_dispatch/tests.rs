@@ -4,6 +4,7 @@
 //! of key and route is pressed from the places focus usually is (#15678).
 
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::presets::PresetsExt;
 use std::collections::HashSet;
 
 use craft::behavior::{geometry::CropBox, kurbo::Rect};
@@ -196,6 +197,54 @@ fn brush_bracket_repeats_step_size_and_hardness() {
     send(&mut h, Key::CloseBracket, Modifiers::NONE, true, true);
     send(&mut h, Key::CloseBracket, Modifiers::NONE, false, false);
     assert_eq!(h.state().ui.tool_options.magnetic.width, width);
+}
+
+/// #32956: with the Gradient tool the Next Brush key steps the active gradient layer's preset and leaves the brush alone.
+#[test]
+fn period_with_the_gradient_tool_steps_the_layer_preset_not_the_brush() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("gradient.fill.create", json!({"from": [2, 5], "to": [20, 5]})).unwrap();
+    app.run("tools.firstBrush", json!({})).unwrap();
+    app.ui.tool = Tool::Gradient;
+    h.run_steps(2);
+    let state = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let session = &h.state().session;
+        (session.active().unwrap().history.past_len(), session.tools.current_preset.clone())
+    };
+    let (steps, brush) = state(&h);
+    h.key_press(Key::Period);
+    h.run_steps(3);
+    assert_eq!(state(&h), (steps + 1, brush));
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Change gradient preset"));
+}
+
+/// #32956: the key steps through the folders in the order the user dragged them into in the Gradients panel.
+#[test]
+fn period_with_the_gradient_tool_follows_the_folder_order_of_the_gradients_panel() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("gradient.fill.create", json!({"from": [2, 5], "to": [20, 5]})).unwrap();
+    let groups = app.session.presets().gradients.clone();
+    let names: Vec<String> = groups.iter().map(|group| group.name.clone()).collect();
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    let last_of_second = groups[1].all_items().last().unwrap().name.clone();
+    app.run("gradient.presets.select", json!({"preset": last_of_second})).unwrap();
+    // The second folder moves above the first: the first now follows it.
+    app.ui.presets_ui.move_group("gradients", &names, &names[1], Some(&names[0]));
+    app.ui.tool = Tool::Gradient;
+    h.run_steps(2);
+    h.key_press(Key::Period);
+    h.run_steps(3);
+    let app = h.state();
+    let st = app.session.active().unwrap();
+    let Some(photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Gradient { stops, .. })) =
+        st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content)
+    else {
+        panic!("a gradient layer")
+    };
+    let first = groups[0].all_items()[0].fill_stops(fg, bg).0;
+    assert_eq!(stops, &first, "the layer takes the first preset of the folder the panel draws next");
 }
 
 fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {

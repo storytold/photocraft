@@ -123,6 +123,7 @@ const TABLES: &[Table] = &[
     ("mask_view_cmds", crate::mask_view_cmds::specs),
     ("layer_mask_props_cmds", crate::layer_mask_props_cmds::specs),
     ("actions_cmds", crate::actions_cmds::specs),
+    ("asset_library_cmds", crate::asset_library_cmds::specs),
 ];
 
 /// This crate's command tables, in registry order.
@@ -161,7 +162,9 @@ pub fn register(install: &mut Install) {
     install.slot::<Option<crate::print_cmds::PrinterSource>>();
     // store
     install.slot::<craft_tracked::Tracked<crate::presets::PresetState>>();
+    install.slot::<crate::presets::gradients::GivenPresets>();
     install.slot::<Option<crate::preset_store::PresetStore>>();
+    install.slot::<crate::preset_store::UnsavedLibraries>();
 
     let hooks = &mut install.hooks;
 
@@ -243,6 +246,7 @@ pub fn register(install: &mut Install) {
     hooks.document_closing.push(|s, index| {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
             s.presets_mut().clone.forget_doc(id);
+            s.slot_or_default_mut::<crate::presets::gradients::GivenPresets>().forget_doc(id);
         }
     });
     // A native file keeps its document id, so a proof left behind would be found again on reopening (#30841).

@@ -2134,7 +2134,8 @@ pub fn legacy_toggle_label(s: &Session) -> String {
     let Some(history) = s.active().map(|st| &st.history) else { return "Undo".into() };
     let named = |verb: &str, step: Option<&str>| step.map_or_else(|| verb.to_string(), |step| format!("{verb} {step}"));
     match history.legacy_toggle() {
-        LegacyToggle::UndoClear | LegacyToggle::Hold => named("Undo", history.undo_label()),
+        LegacyToggle::UndoClear => named("Undo", history.undo_label()),
+        LegacyToggle::Hold => named("Undo", history.undo_label().or_else(|| history.can_undo().then(|| history.current_label()))),
         LegacyToggle::Restore => named("Redo", history.held_label()),
         LegacyToggle::Revert { .. } => "Undo State Change".into(),
         LegacyToggle::Resume { .. } => "Redo State Change".into(),

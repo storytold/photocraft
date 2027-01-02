@@ -96,10 +96,18 @@ fn turn_sits_flush(doc: &Document) -> bool {
     doc.mode != ColorMode::Indexed && !doc.has_artboards()
 }
 
+/// Where a turned image sits on the new canvas: `flush`, see [`rotation_affine`], and `shift`, its pixels moved after.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seat {
+    pub flush: bool,
+    pub shift: [f64; 2],
+}
+
 /// The map that turns the `old` canvas by `deg` (clockwise on screen, y down: x' = c·x − s·y,
 /// y' = s·x + c·y) about its centre onto the `new` canvas. The centre lands on the middle of the
-/// `new` canvas, or, when `flush`, on the middle of the unrounded turned box (see [`turn_sits_flush`]).
-fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool) -> Affine {
+/// `new` canvas, or, when `flush`, on the middle of the unrounded turned box (see [`turn_sits_flush`]). `shift` moves
+/// the turned image by that many pixels afterwards (zero for every turn but a turned photo copy's).
+fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool, shift: [f64; 2]) -> Affine {
     let (sn, cs) = deg.to_radians().sin_cos();
     let (ow, oh) = (f64::from(old.width), f64::from(old.height));
     let (cx, cy) = (ow / 2.0, oh / 2.0);
@@ -108,7 +116,7 @@ fn rotation_affine(old: Size, new: Size, deg: f64, flush: bool) -> Affine {
     } else {
         (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0)
     };
-    Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy), ny - (sn * cx + cs * cy)] }
+    Affine { m: [cs, sn, -sn, cs, nx - (cs * cx - sn * cy) + shift[0], ny - (sn * cx + cs * cy) + shift[1]] }
 }
 
 pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
@@ -134,6 +142,12 @@ pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
 /// `keep_guides` turns the guides with the canvas (#14508, measured for Image Rotation > Arbitrary)
 /// instead of dropping them, as the turned Crop and the Straighten still do (not measured there).
 pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: bool, keep_guides: bool) -> Result<Value> {
+    rotate_arbitrary_shifted(s, p, image_rotation, keep_guides, [0.0; 2])
+}
+
+/// [`rotate_arbitrary_with`], with the turned image moved by `shift` pixels (right, down) within the new canvas, in the
+/// same resampling: a turned photo copy's crop lands on its exact, unrounded position (#29935).
+pub(crate) fn rotate_arbitrary_shifted(s: &mut Session, p: &Value, image_rotation: bool, keep_guides: bool, shift: [f64; 2]) -> Result<Value> {
     const CMD: &str = "image.rotation.arbitrary";
     // At full precision: an f32 angle can grow the canvas 1 px past what `rotated_size` gives callers.
     let angle = p.get("angle").and_then(Value::as_f64).unwrap_or(0.0);
@@ -184,26 +198,27 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let old = d.size;
         let flush = image_rotation && turn_sits_flush(d);
-        let a = rotation_affine(old, rotated_size(old, deg), deg, flush);
+        let a = rotation_affine(old, rotated_size(old, deg), deg, flush, shift);
         s.set_canvas_map(a, Affine::translate(0.5, 0.5).then(&a).then(&Affine::translate(-0.5, -0.5)));
     }
     let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
     let flush = image_rotation && s.active().is_some_and(|d| turn_sits_flush(&d.doc));
-    s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation, keep_guides });
-    let edit =
-        move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| turn_document(doc, deg, flush, interp, bg, image_rotation, keep_guides);
+    s.set_canvas_step(CanvasStep::Rotate { degrees: deg, flush, interp, image_rotation, keep_guides, shift });
+    let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
+        turn_document(doc, deg, Seat { flush, shift }, interp, bg, image_rotation, keep_guides)
+    };
     crate::jobs::edit_job(s, "Rotate Canvas", edit, |size| json!({"width": size.width, "height": size.height}))
 }
 
 /// Turns the whole document by `deg` degrees clockwise onto a canvas that holds it, the Background over `bg`: the body of
-/// [`rotate_arbitrary_with`], which says what `image_rotation` and `keep_guides` decide. `flush`: see [`rotation_affine`].
+/// [`rotate_arbitrary_with`], which says what `image_rotation` and `keep_guides` decide. `seat`: see [`Seat`].
 /// Returns the new size.
-pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: Interp, bg: [f32; 4], image_rotation: bool, keep_guides: bool) -> Result<Size> {
+pub(crate) fn turn_document(doc: &mut Document, deg: f64, seat: Seat, interp: Interp, bg: [f32; 4], image_rotation: bool, keep_guides: bool) -> Result<Size> {
     let old = doc.size;
     let new = rotated_size(old, deg);
     let (sn, cs) = deg.to_radians().sin_cos();
     let (cx, cy) = (f64::from(old.width) / 2.0, f64::from(old.height) / 2.0);
-    let a = rotation_affine(old, new, deg, flush);
+    let a = rotation_affine(old, new, deg, seat.flush, seat.shift);
     let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
     doc.size = new;
     super::image_cmds::clear_psd_rects(&mut doc.layers);

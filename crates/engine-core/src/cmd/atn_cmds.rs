@@ -301,7 +301,13 @@ mod levels_auto_entry_tests;
 mod canvas_size_default_anchor_tests;
 
 #[cfg(test)]
+mod color_range_sampled_tests;
+#[cfg(test)]
 mod flame_tests;
+
+#[cfg(test)]
+mod spot_channel_steps_tests;
+
 #[cfg(test)]
 mod focus_area_step_tests;
 #[cfg(test)]
