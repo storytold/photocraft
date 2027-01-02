@@ -177,3 +177,31 @@ fn spot_inks_print_in_the_thumbnail() {
         }
     }
 }
+
+/// A 32-bit document can hold infinite samples. Where the document's profile has the composite
+/// converted to sRGB, one reads as a sample of the largest half float does, with its sign: a
+/// pixel that is `+inf` in every channel is white, as a 4.0 one is there and as it is in a
+/// document that needs no conversion; a `-inf` pixel reads as a -4.0 one does; and in a linear
+/// sRGB document one `+inf` sample leaves the other two channels their colour.
+#[test]
+fn an_infinite_sample_reads_as_a_very_large_one_in_a_converted_thumbnail() {
+    const INF: f32 = f32::INFINITY;
+    let centre = |rgb: [f32; 3], profile: Option<craft_cms::Builtin>| {
+        let mut d = doc(ColorMode::Rgb, SampleType::F32, 50, 50, [rgb[0], rgb[1], rgb[2], 1.0], 1.0);
+        d.icc_profile = profile.map(|p| std::sync::Arc::new(p.profile().to_bytes().to_vec()));
+        let (w, h, px) = thumbnail(&export(&d, "x.psd", &ExportOptions::default()).unwrap().bytes).unwrap();
+        px[(h / 2 * w + w / 2) as usize]
+    };
+    let unconverted = centre([INF; 3], None);
+    for (name, profile) in [("ACEScg", craft_cms::Builtin::AcesCg), ("Display P3", craft_cms::Builtin::DisplayP3)] {
+        let infinite = centre([INF; 3], Some(profile));
+        let past_white = centre([4.0; 3], Some(profile));
+        assert!(near(infinite, past_white, 0.02), "{name}: +inf reads {infinite:?}, 4.0 reads {past_white:?}");
+        assert!(near(infinite, unconverted, 0.02), "{name}: +inf reads {infinite:?}, without a conversion {unconverted:?}");
+        let (negative, below_black) = (centre([-INF; 3], Some(profile)), centre([-4.0; 3], Some(profile)));
+        assert!(near(negative, below_black, 0.02), "{name}: -inf reads {negative:?}, -4.0 reads {below_black:?}");
+    }
+    let linear = Some(craft_cms::Builtin::LinearSrgb);
+    let (one, large) = (centre([INF, 0.2, 0.2], linear), centre([1.0e4, 0.2, 0.2], linear));
+    assert!(near(one, large, 0.04), "linear sRGB: one +inf sample reads {one:?}, 1e4 reads {large:?}");
+}

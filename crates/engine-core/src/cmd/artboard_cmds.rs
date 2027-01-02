@@ -2022,6 +2022,17 @@ fn page_to_srgb(one: &Document, px: &mut [[f32; 4]], cmd: &str) -> Result<()> {
     }
     let transform =
         craft_cms::cached(&source, srgb, craft_cms::TransformOptions::default()).map_err(|e| bad(cmd, format!("cannot convert the page to sRGB: {e}")))?;
+    // A 32-bit page can hold infinite samples. Two of them in one pixel give ∞ − ∞ in the transform's matrix, so the
+    // pixel is NaN, and the loop below writes every result that is not finite as black, also the ±∞ one infinite sample
+    // leaves. Taken as the largest half float with its sign (the canvas's texture caps a sample there from above), a
+    // pixel past white stays white. Finite samples and NaN are left as they are.
+    for p in px.iter_mut() {
+        for v in &mut p[..3] {
+            if v.is_infinite() {
+                *v = 65504.0f32.copysign(*v);
+            }
+        }
+    }
     transform.apply(px.as_flattened_mut(), 4).map_err(|e| bad(cmd, format!("cannot convert the page to sRGB: {e}")))?;
     for p in px.iter_mut() {
         for v in &mut p[..3] {
