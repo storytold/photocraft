@@ -1257,13 +1257,37 @@ fn is_empty_layer(l: &Layer, keep_styled: bool) -> bool {
     }
 }
 
+/// For a mixed selection, resolve a single group even when a sibling is active.
+/// Keep the active-layer rule for several groups or a selection inside the group.
+fn mixed_ungroup(s: &Session) -> Option<(LayerId, Vec<LayerId>)> {
+    let d = s.active()?;
+    let selected = d.selected_layers();
+    if selected.len() < 2 {
+        return None;
+    }
+    let mut groups = selected.iter().copied().filter(|id| d.doc.layer(*id).is_some_and(Layer::is_group));
+    let group = groups.next()?;
+    if groups.next().is_some() {
+        return None;
+    }
+    let path = d.doc.path_of(group)?;
+    let others: Vec<_> = selected.iter().copied().filter(|id| *id != group).collect();
+    if others.iter().any(|id| d.doc.path_of(*id).is_some_and(|p| p.starts_with(&path))) {
+        return None;
+    }
+    Some((group, others))
+}
+
 /// Layer › Ungroup Layers: replace the selected group with its children in place, selecting
 /// every former direct child with the topmost one active (#17362). Ungrouping an empty group
 /// next to other layers simply removes it; when it is the only root layer the edit is refused,
 /// as `layer.delete` refuses to drop the last layer (#11118).
 fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
-    let former = s.edit("Ungroup Layers", |doc, active| {
+    let (id, others) = match p.get("layer").is_none().then(|| mixed_ungroup(s)).flatten() {
+        Some(target) => target,
+        None => (layer_param(s, p)?, Vec::new()),
+    };
+    let mut former = s.edit("Ungroup Layers", |doc, active| {
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         let g = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let LayerContent::Group(group) = &g.content else {
@@ -1287,10 +1311,9 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
         *active = top.or_else(|| doc.top_layer());
         Ok(ids)
     })?;
-    // The measured reference row: every former direct child is selected and the first (topmost)
-    // one is active; any other selection is replaced. An empty group leaves today's target
-    // (not measured).
-    if let Some(top) = former.last().copied() {
+    // Keep the topmost former child active, and retain unrelated selected layers.
+    if let Some(top) = former.last().or_else(|| others.last()).copied() {
+        former.extend(others);
         crate::layer_multi_cmds::reselect(s, former, Some(top));
     }
     Ok(Value::Null)
@@ -2086,7 +2109,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Layer"],
             Some("Cmd+Shift+G"),
             r##"{"layer":id?}"##,
-            |s| match active_layer(s)?.is_group() {
+            |s| match active_layer(s)?.is_group() || mixed_ungroup(s).is_some() {
                 true => Ok(()),
                 false => Err("the active layer is not a group".into()),
             },
@@ -2127,6 +2150,10 @@ pub fn specs() -> Vec<CommandSpec> {
 mod delete_empty_last_layer_tests;
 #[cfg(test)]
 mod delete_empty_locked_tests;
+
+#[cfg(test)]
+#[path = "ungroup_mixed_selection_tests.rs"]
+mod ungroup_mixed_selection_tests;
 #[cfg(test)]
 mod delete_empty_masked_styled_tests;
 #[cfg(test)]
