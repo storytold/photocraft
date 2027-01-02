@@ -60,12 +60,18 @@ fn export_keys(library: &[photocraft_engine::presets::Group<photocraft_engine::p
     for key in keys {
         match key {
             PresetKey::Item(name) if super::gradient_of_key(library, name).is_some() => presets.push(super::gradient_path(name)),
-            PresetKey::Group(name) => {
-                let (name, _) = super::panel_group_parts(GRADIENTS, name);
-                if library.iter().any(|group| group.name == name && !group.items.is_empty()) {
-                    groups.push(json!(name));
+            PresetKey::Group(name) => match super::panel_group_parts(GRADIENTS, name) {
+                (subgroup, Some(parent)) => {
+                    if library.iter().any(|group| group.name == parent && group.subgroups.iter().any(|sub| sub.name == subgroup && sub.item_count() > 0)) {
+                        groups.push(json!([parent, subgroup]));
+                    }
                 }
-            }
+                (name, None) => {
+                    if library.iter().any(|group| group.name == name && group.item_count() > 0) {
+                        groups.push(json!(name));
+                    }
+                }
+            },
             PresetKey::GradientFolder(path) => {
                 if let Some((root, folder)) = path.split_first() {
                     let root = super::panel_group_parts(GRADIENTS, root).0;
@@ -248,5 +254,32 @@ mod tests {
         group.subgroups.push(Group::new("B", vec![preset("C")]));
         let keys = [PresetKey::Item(super::super::gradient_component(literal)), PresetKey::Item("A\u{1f}B\u{1f}C".into())];
         assert_eq!(export_keys(&[group], &keys).unwrap()["presets"], json!([[literal], ["A", "B", "C"]]));
+    }
+
+    #[test]
+    fn exporting_a_legacy_subgroup_row_targets_the_subgroup_not_a_top_level_group_with_the_same_name() {
+        let preset = |name: &str| GradientPreset::new(name, &["000000", "ffffff"]);
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut legacy = Group::new("Legacy Gradients", Vec::new());
+        legacy.subgroups.push(Group::new("Pastels", vec![preset("LegacyPastel")]));
+        legacy.subgroups.push(Group::new("EmptySub", Vec::new()));
+        app.session.presets_mut().gradients = vec![Group::new("Pastels", vec![preset("TopPastel")]), legacy];
+
+        let subgroup_key = PresetKey::Group(format!("Legacy Gradients{}Pastels", super::super::SUBGROUP_SEP));
+        let empty_subgroup_key = PresetKey::Group(format!("Legacy Gradients{}EmptySub", super::super::SUBGROUP_SEP));
+        let parent_key = PresetKey::Group("Legacy Gradients".into());
+
+        assert!(export_params(&app, Some(&empty_subgroup_key)).is_none());
+        assert_eq!(export_params(&app, Some(&parent_key)), Some(json!({"groups": ["Legacy Gradients"], "presets": []})));
+
+        let params = export_params(&app, Some(&subgroup_key)).expect("non-empty subgroup should export");
+        assert_eq!(params, json!({"groups": [["Legacy Gradients", "Pastels"]], "presets": []}));
+
+        let exported = app.run(COMMAND, params).unwrap();
+        let bytes = photocraft_engine::paint::tile::b64_decode(exported["data"].as_str().unwrap()).unwrap();
+        let parsed = craft_psd::grd::parse_with_folders(&bytes).unwrap();
+        let names: Vec<_> = parsed.gradients.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["LegacyPastel"]);
+        assert_eq!(parsed.folders, [vec!["Legacy Gradients", "Pastels"]]);
     }
 }
