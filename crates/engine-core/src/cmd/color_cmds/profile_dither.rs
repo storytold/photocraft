@@ -174,13 +174,35 @@ fn convert_with_fallback(doc: &mut Document, untagged: &Profile, dst: &Profile, 
     let from = doc.pixel_format().mode;
     let t = Transform::new(src, dst, intent, bpc).map_err(cms_err)?;
     let format = PixelFormat::new(to_mode, doc.depth, true);
-    let bounds = doc.bounds();
+    if let Err(refusal) = admit(doc, &t, from, format) {
+        return if fallback { convert_document_from(doc, untagged, dst, intent, bpc) } else { Err(refusal) };
+    }
+    pass(doc, &t, from, format)?;
+    doc.mode = to_mode;
+    doc.icc_profile = Some(dst.to_bytes());
+    doc.color_table = None;
+    doc.duotone = None;
+    crate::adjust_params::fit_light_layers(doc);
+    Ok(())
+}
+
+/// The dithered conversion of an 8-bit document through `t`, a transform from the document's mode
+/// to that same mode (a device link or an abstract profile's effect, #27657 and #27658): the
+/// colours change, the mode and the profile stay.
+pub(super) fn convert_through(doc: &mut Document, t: &Transform) -> Result<()> {
+    let from = doc.pixel_format().mode;
+    let format = PixelFormat::new(from, doc.depth, true);
+    admit(doc, t, from, format)?;
+    pass(doc, t, from, format)
+}
+
+/// Refuses a canvas the dither noise cannot address, and an output over the raster budget,
+/// before any surface changes.
+fn admit(doc: &mut Document, t: &Transform, from: ColorMode, format: PixelFormat) -> Result<()> {
     if doc.size.width > i32::MAX as u32 || doc.size.height > i32::MAX as u32 {
-        if fallback {
-            return convert_document_from(doc, untagged, dst, intent, bpc);
-        }
         return Err(bad("the canvas has unaddressable coordinates; disable dithering to use the ordinary conversion"));
     }
+    let bounds = doc.bounds();
     let mut bytes = SCRATCH_BYTES;
     let mut admission = Ok(());
     crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |s, _| {
@@ -188,43 +210,41 @@ fn convert_with_fallback(doc: &mut Document, untagged: &Profile, dst: &Profile, 
             return;
         }
         let to = PixelFormat { alpha: s.format().alpha, ..format };
-        if eligible(s, from, to, &t) {
+        if eligible(s, from, to, t) {
             admission = output_bytes(s, to, bounds).and_then(|additional| {
                 bytes = bytes.checked_add(additional).ok_or_else(|| bad("dither output size overflowed"))?;
                 Ok(())
             });
         }
     });
-    if fallback && (admission.is_err() || bytes > u128::from(crate::image_cmds::MAX_RESAMPLE_BYTES)) {
-        return convert_document_from(doc, untagged, dst, intent, bpc);
-    }
     admission?;
     // This is an output-raster cap, not process peak: the source and history remain retained.
     if bytes > u128::from(crate::image_cmds::MAX_RESAMPLE_BYTES) {
         return Err(bad("dither output exceeds the raster allocation budget; use a smaller canvas or disable dithering"));
     }
+    Ok(())
+}
+
+/// Every surface and model colour of an admitted document through `t`, into `format`'s mode.
+fn pass(doc: &mut Document, t: &Transform, from: ColorMode, format: PixelFormat) -> Result<()> {
+    let bounds = doc.bounds();
     let mut result = Ok(());
     crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |s, _| {
         if result.is_err() {
             return;
         }
         let to = PixelFormat { alpha: s.format().alpha, ..format };
-        if eligible(s, from, to, &t) {
-            result = surface(s, to, &t, bounds).map(|converted| *s = converted);
+        if eligible(s, from, to, t) {
+            result = surface(s, to, t, bounds).map(|converted| *s = converted);
         } else {
-            *s = convert_surface(s, from, to, &t);
+            *s = convert_surface(s, from, to, t);
         }
     });
     result?;
-    let separation = Separation::leaving(doc, to_mode);
+    let separation = Separation::leaving(doc, format.mode);
     for layer in &mut doc.layers {
-        convert_layer_colors(layer, from, separation.as_ref(), &mut |c| convert_color(c, from, to_mode, &t));
+        convert_layer_colors(layer, from, separation.as_ref(), &mut |c| convert_color(c, from, format.mode, t));
     }
-    convert_style_colors(&mut doc.text_styles, from, &mut |c| convert_color(c, from, to_mode, &t));
-    doc.mode = to_mode;
-    doc.icc_profile = Some(dst.to_bytes());
-    doc.color_table = None;
-    doc.duotone = None;
-    crate::adjust_params::fit_light_layers(doc);
+    convert_style_colors(&mut doc.text_styles, from, &mut |c| convert_color(c, from, format.mode, t));
     Ok(())
 }
