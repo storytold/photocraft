@@ -834,7 +834,7 @@ pub const INK_FILTERS: [&str; 29] = [
 /// layer that isn't there), where the filter runner has no layer to start from.
 pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
     INK_FILTERS.contains(&id)
-        && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only())
+        && s.active().is_some_and(|st| (st.channel_view.all_inks || is_lone_halftone_ink(st, id)) && st.doc.is_multichannel_inks_only())
         && addressed_layer(s, params).is_ok()
         && !crate::filters_ext::maps_by_active_document(s, params)
 }
@@ -863,6 +863,14 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
         && params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64) == Some(first as u64)
 }
 
+/// Color Halftone over a Multichannel document whose only channel is an ink (#27381). That ink is screened as ink
+/// whatever the view says: a target set again (the filter preview's, the Channels panel's composite row) or a History
+/// jump clears `all_inks` for a single ink, which is then a target like any other channel (#28413), and the canvas must
+/// not change from what the preview and the first run showed.
+fn is_lone_halftone_ink(st: &DocState, id: &str) -> bool {
+    id == crate::filters::COLOR_HALFTONE && is_lone_channel(&st.doc) && st.doc.channels[0].spot.is_some()
+}
+
 /// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
 /// document is targeted (#19850): the engine's real target there is all of them, as it is every
 /// colour channel while the composite is targeted in RGB. `None` for any other target, for a
@@ -870,7 +878,7 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
 /// [`fans_out_over_inks`]).
 pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
     let st = s.active()?;
-    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(s, id, params) {
+    if !(st.channel_view.all_inks || is_lone_halftone_ink(st, id)) || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(s, id, params) {
         return None;
     }
     if params.get("list").and_then(Value::as_bool) == Some(true) {

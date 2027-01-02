@@ -314,3 +314,25 @@ fn one_ink_alone_is_screened_as_ink() {
         assert!(off <= level * 1.01, "{depth}-bit: alone and beside an empty ink differ by {off}");
     }
 }
+
+/// The one ink is screened as ink whether or not the view still says "every ink": the filter preview targets the
+/// composite again, and a History jump clears the flag for a single ink. The result is the same as right after the
+/// conversion.
+#[test]
+fn one_ink_is_screened_as_ink_when_the_view_lost_every_ink() {
+    let one = || {
+        let mut s = crate::session();
+        picture(&mut s, 8, "grayscale");
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        s
+    };
+    let mut fresh = one();
+    let before = channels(&fresh)[0].clone();
+    fresh.execute(COMMAND, entered()).unwrap();
+    let mut lost = one();
+    lost.active_mut().unwrap().channel_view.all_inks = false;
+    lost.execute(COMMAND, entered()).unwrap();
+    assert_ne!(channels(&fresh)[0], before, "the ink is screened");
+    assert_eq!(channels(&lost)[0], channels(&fresh)[0], "screened as ink, as right after the conversion");
+}
