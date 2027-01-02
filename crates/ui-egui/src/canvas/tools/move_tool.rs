@@ -39,7 +39,7 @@ enum Kind {
     /// The press met a locked layer: nothing moves, and the first drag shows the message.
     Refused,
     /// The press met one locked layer whose drag runs to the release (`move_lock::released_drag`, #19855), or a
-    /// lone Background whose drag can reach another document (#27054): nothing moves, the drag shows where the box would snap
+    /// Background whose drag can reach another document (#27054, #27368): nothing moves, the drag shows where the box would snap
     /// (with a gesture), and the release shows the message.
     LockedDrag,
     /// A single Background can show an offset and offer conversion on release without moving.
@@ -81,8 +81,8 @@ struct Run {
     unsnapped: bool,
     /// The boards outlined in the Smart Guides colour while a dragged board lines up with another (#25459).
     boards: Vec<[f64; 4]>,
-    /// The lone Background under the press, with its document: it stays put here, but a release over another
-    /// document copies it (#27054).
+    /// The Background under the press, with its document: it stays put here, but a release over another document
+    /// copies it (#27054, #27368).
     background: Option<(photocraft_doc::DocId, photocraft_doc::LayerId)>,
 }
 
@@ -127,7 +127,7 @@ pub(crate) struct MoveLayerDrag {
     pub floating_before: Option<Floating>,
     /// The drag moves the selected pixels (they float with it), not whole layers.
     pub moves_selection: bool,
-    /// The lone Background the drag copies to another document, with its own document, whatever the press
+    /// The Background the drag copies to another document, with its own document, whatever the press
     /// did to the layer selection.
     pub background: Option<(photocraft_doc::DocId, photocraft_doc::LayerId)>,
     /// What that Background's drag opens when it comes back to its own document (`None`: nothing).
@@ -204,7 +204,7 @@ impl MoveTool {
         Some((self.run.as_ref()?.shown_rect?, delta))
     }
 
-    /// The drag under way when another document can take it: it moves layers or selected pixels, or it holds the lone
+    /// The drag under way when another document can take it: it moves layers or selected pixels, or it holds the
     /// Background.
     pub(crate) fn layer_drag(&self) -> Option<MoveLayerDrag> {
         let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::Pixels) || r.background.is_some())?;
@@ -633,16 +633,22 @@ fn press_at(
     (ToolAction::Claimed, Some(run))
 }
 
-/// The document's only layer when it is the Background and the Move tool pressed it at `p`: its drag can copy it to
-/// another document (#27054). With Auto-Select off it must be selected, as any layer the tool moves; with it on, a click
-/// or an earlier marquee may have deselected it.
-fn lone_background(app: &PhotocraftApp, p: [f64; 2], mods: Mods) -> Option<(photocraft_doc::DocId, photocraft_doc::LayerId)> {
+/// Whether a Move tool drag of `layer` copies it to another document although it is a Background, which stays put in its
+/// own: with Auto-Select on only while it is the document's only layer (#27054), with it off also below others (#27368).
+pub(crate) fn drags_background(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> bool {
+    doc.is_background(layer) && (!app.ui.tool_options.move_auto_select || doc.layers.len() == 1)
+}
+
+/// The Background the Move tool pressed at `p`, when its drag can copy it to another document ([`drags_background`]).
+/// With Auto-Select off it must be selected, as any layer the tool moves; with it on, a click or an earlier marquee may
+/// have deselected it.
+fn pressed_background(app: &PhotocraftApp, p: [f64; 2], mods: Mods) -> Option<(photocraft_doc::DocId, photocraft_doc::LayerId)> {
     let st = app.session.active()?;
-    let [layer] = st.doc.layers.as_slice() else { return None };
+    let layer = st.doc.layers.first()?;
     (app.ui.tool == Tool::Move
         && !mods.cmd
         && !mods.alt
-        && st.doc.is_background(layer.id)
+        && drags_background(app, &st.doc, layer.id)
         && (app.ui.tool_options.move_auto_select || st.selected_layers() == [layer.id])
         && st.doc.selection.is_none()
         && st.doc.quick_mask.is_none()
@@ -1052,7 +1058,7 @@ impl CanvasTool for MoveRun<'_> {
         let (action, run) = self.scope.with_app(|app| {
             let handed_inside = app.selection_inside_handoff.take() == Some([at.x, at.y]);
             // Asked before the press: Auto-Select's marquee clears the layer selection.
-            let background = lone_background(app, [at.x, at.y], pointer.mods);
+            let background = pressed_background(app, [at.x, at.y], pointer.mods);
             let (action, mut run) = press_at(app, &space.view, [at.x, at.y], zoom, pointer.mods, style, handed_inside);
             // Only from the modes the copy takes: a Duotone drag stays one the lock refuses, at the first move.
             let background = background.filter(|_| app.session.active().is_some_and(|st| photocraft_engine::layer_copy_cmds::layered(st.doc.mode)));
@@ -1143,7 +1149,7 @@ impl CanvasTool for MoveRun<'_> {
         if run.kind == Kind::LockedDrag {
             // The layer stays and no history step is added: the drag ends with the message, its guides kept until the
             // alert closes.
-            // A lone Background converted to an ordinary layer since the press is no longer locked.
+            // A Background converted to an ordinary layer since the press is no longer locked.
             let unlocked = run
                 .background
                 .is_some_and(|(doc, layer)| !self.scope.with_app(|app| app.session.documents().iter().any(|d| d.doc.id == doc && d.doc.is_background(layer))));

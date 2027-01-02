@@ -143,7 +143,8 @@ pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
 /// smart guides and offset readout while nothing moves), or the Background of a document with other layers
 /// (`Some(false)`: no guides). `None` keeps the message at the first move: a ⌘ stand-in, a selection, several layers,
 /// a lock only through a group or a linked layer, a layer with a mask or effects, the Background on its own and zooms
-/// other than 100 % were not measured.
+/// other than 100 % were not measured. The Move tool itself also keeps the press of a Background it can drop in another
+/// document to the release, at every zoom (#27054, #27368).
 pub fn released_drag(app: &PhotocraftApp, standing_in: bool) -> Option<bool> {
     let st = app.session.active()?;
     let [id] = st.selected_layers() else { return None };

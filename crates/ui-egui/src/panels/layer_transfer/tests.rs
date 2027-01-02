@@ -709,6 +709,7 @@ fn assert_background_copied(h: &mut Harness<'_, Box<PhotocraftApp>>, source: usi
     assert_eq!(docs[source].selected_layers(), [docs[source].doc.layers[0].id], "{case}: the source has its layer selected");
     assert!(!h.state().dialog_open(), "{case}: no conversion offer or lock alert");
     assert_eq!(h.state().session.active_index(), Some(0), "{case}: the destination is shown");
+    assert_eq!(h.state().session.documents()[0].history.undo_label(), Some("Drag Layer"), "{case}: the step");
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(h.state().session.documents()[0].doc.layers.len(), 1, "{case}: one Undo removes the copy");
     bounds
@@ -808,4 +809,94 @@ fn a_background_edited_during_its_transfer_is_neither_copied_nor_called_locked()
         assert_eq!(app.session.documents()[0].doc.layers.len(), 1, "{edit} to {dest}: nothing is copied");
         assert!(!app.dialog_open(), "{edit} to {dest}: no stale lock alert");
     }
+}
+
+/// [`flat_documents`] with Auto-Select off, each source's Background selected below a red layer that covers it.
+fn open_covered(modes: &[(&str, u32)]) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = open(flat_documents(modes), false);
+    h.state_mut().ui.tool_options.move_auto_select = false;
+    for source in 1..=modes.len() {
+        show(&mut h, source);
+        let background = h.state().session.active().unwrap().doc.layers[0].id;
+        for (command, params) in [
+            ("layer.new.layer", json!({"name": "above"})),
+            ("select.all", json!({})),
+            ("edit.fill", json!({"color": "#ff0000"})),
+            ("select.deselect", json!({})),
+            ("layer.select", json!({"layer": background.0})),
+        ] {
+            h.state_mut().run(command, params).unwrap();
+        }
+        h.run_steps(1);
+    }
+    h
+}
+
+/// #27368: with Auto-Select off, a selected Background is copied from under other layers too, to another window, tile or
+/// tab, with the grabbed point under the pointer. Released in its own document it still says that it is locked.
+#[test]
+fn a_background_below_other_layers_is_copied_with_auto_select_off() {
+    // 8-bit RGB alone takes the conversion offer when it is lone; below a layer every mode takes the locked drag.
+    let mut h = open_covered(&[("rgb", 8), ("cmyk", 8)]);
+    let over_tab = tab(&h, "dest-doc");
+    for source in [1, 2] {
+        show(&mut h, source);
+        let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+        let drop = h.state().last_canvas_rect.center();
+        assert_background_copied(&mut h, source, &[grab, over_tab, drop]);
+    }
+
+    let mut h = open_covered(&[("rgb", 8)]);
+    let cells = tile(&mut h);
+    show(&mut h, 1);
+    let other = cells.iter().find(|(d, _)| *d == 0).unwrap().1.center();
+    let view = shown_view(&h, 1);
+    let grab = to_screen(&view, 9.0, 11.0);
+    let drop = to_doc(&shown_view(&h, 0), other);
+    let copied = assert_background_copied(&mut h, 1, &[grab, other]);
+    let off = (f64::from(copied.x0) - (drop[0] - 9.0), f64::from(copied.y0) - (drop[1] - 11.0));
+    assert!(off.0.abs() <= 1.0 && off.1.abs() <= 1.0, "the grabbed point lands under the pointer: {copied:?}, dropped at {drop:?}");
+
+    show(&mut h, 1);
+    let before = h.state().session.documents()[1].doc.clone();
+    drag_along(&mut h, &[grab, to_screen(&view, 20.0, 15.0)], Modifiers::NONE);
+    assert!(h.state().dialog_open(), "it is locked in its own document");
+    assert_eq!(*h.state().session.documents()[1].doc, *before);
+}
+
+/// #27368: with Auto-Select on, a drag that starts on the Background below other layers copies nothing, as before.
+#[test]
+fn a_background_below_other_layers_stays_with_auto_select_on() {
+    let mut h = open(flat_documents(&[("rgb", 8)]), false);
+    let background = h.state().session.active().unwrap().doc.layers[0].id;
+    h.state_mut().run("layer.new.layer", json!({"name": "empty"})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": background.0})).unwrap();
+    h.state_mut().ui.tool_options.move_auto_select = true;
+    h.run_steps(1);
+    let over_tab = tab(&h, "dest-doc");
+    let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+    let drop = h.state().last_canvas_rect.center();
+    drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+    assert_eq!(h.state().session.documents()[0].doc.layers.len(), 1, "nothing is copied");
+}
+
+/// #27368: every drag of whole layers into another document is the step "Drag Layer"; selected pixels, which were not
+/// measured, and the Duplicate Layer command keep theirs.
+#[test]
+fn a_drag_of_layers_is_the_step_drag_layer() {
+    let (s, paint) = documents([60, 50]);
+    let mut app = PhotocraftApp::new(s, crate::Services::default());
+    let ctx = app.ctx().clone();
+    let label = |app: &PhotocraftApp| app.session.documents()[1].history.undo_label().map(str::to_owned);
+    assert!(super::begin(&app, &ctx, vec![paint], [6.0, 8.0], None, false, false));
+    super::drop(&mut app, &ctx, 1, super::DropTarget::Tab, false);
+    assert_eq!(label(&app).as_deref(), Some("Drag Layer"));
+    app.session.set_active(0);
+    app.run("select.rect", json!({"x": 7, "y": 8, "width": 3, "height": 4})).unwrap();
+    assert!(super::begin(&app, &ctx, vec![paint], [8.0, 9.0], None, false, false));
+    super::drop(&mut app, &ctx, 1, super::DropTarget::Tab, false);
+    assert_eq!(label(&app).as_deref(), Some("Duplicate Layer"));
+    app.session.set_active(0);
+    app.run("layer.copyToDocument", json!({"document": 1, "layers": [paint.0], "centerOutside": true})).unwrap();
+    assert_eq!(label(&app).as_deref(), Some("Duplicate Layer"));
 }
