@@ -228,6 +228,19 @@ fn dont_show_again_lasts_over_a_restart_until_the_warnings_are_reset() {
 }
 
 #[test]
+fn a_choice_that_cannot_be_saved_says_so_after_the_resize() {
+    let files = Arc::new(MemoryFiles::new());
+    let mut h = harness_over(crate::testing::services_over(&files));
+    type_into(&mut h, "W", "400");
+    click(&mut h, Role::CheckBox, SKIP);
+    files.fail_writes(true);
+    click(&mut h, Role::Button, "Proceed");
+    assert_eq!(size(&h), (400, 600));
+    let ui = &h.state().ui;
+    assert!(ui.status_error && ui.status.starts_with("The preference could not be saved"), "{}", ui.status);
+}
+
+#[test]
 fn the_command_itself_never_asks() {
     let mut h = harness();
     for (method, width) in [("engine.execute", 500), ("ui.menu.invoke", 400)] {

@@ -62,12 +62,13 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
     if answer.choice != PromptChoice::Proceed {
         return true;
     }
-    if answer.skip {
-        alerts::remember_skip(app, PREF);
-    }
     let same = app.session.active().is_some_and(|st| (st.doc.id, st.revision) == (asked.document, asked.revision));
     let resized =
         if same { crate::menus::invoke(app, ctx, COMMAND, asked.size) } else { Err(tl!("The document changed before its canvas could be resized.").into()) };
     alerts::report(app, resized);
+    // After the resize: one that works clears an error from the status bar.
+    if answer.skip {
+        alerts::remember_skip(app, PREF);
+    }
     true
 }
