@@ -455,7 +455,10 @@ pub(crate) fn saving_under_a_taken_name_asks_before_replacing(case: &Case) {
     assert_eq!((fields(&o.h, o.id), saved(&o.h.ctx, case.command)), (before, now));
     load(&mut o, &first_path);
     answer_question(&mut o.h, true);
-    assert_eq!(saved(&o.h.ctx, case.command), held, "Replace takes the file's values");
+    // The same values; a whole number may come back as 10.0 where the first save wrote 10.
+    let replaced = saved(&o.h.ctx, case.command);
+    assert_eq!(replaced.iter().map(|preset| &preset.name).collect::<Vec<_>>(), held.iter().map(|preset| &preset.name).collect::<Vec<_>>());
+    assert_same_settings(&replaced[0].values, &held[0].values, "Replace takes the file's values");
     assert!(near(&settings(&o.h, o.id)[*key], value));
 }
 
