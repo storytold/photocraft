@@ -269,7 +269,7 @@ fn point_controls(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> Option<
 /// What the Move tool's controls last read of a smart object's box, and the document state, layer and
 /// revision they read it at ([`placed_controls`]).
 pub(crate) struct PlacedBoxMemo {
-    key: (photocraft_doc::DocId, u64, photocraft_doc::LayerId),
+    key: (u64, u64, photocraft_doc::LayerId),
     shown: Option<([f64; 4], [[f64; 2]; 4])>,
 }
 
@@ -279,7 +279,7 @@ pub(crate) struct PlacedBoxMemo {
 /// kept for the document revision and layer it was read at. `pressed` as for [`framed_layers`].
 fn placed_controls(app: &mut PhotocraftApp, pressed: bool) -> Option<([f64; 4], [[f64; 2]; 4])> {
     let (key, shown) = {
-        let st = app.session.active()?;
+        let st = app.session.active_tracked()?;
         let layers = framed_layers(app, pressed);
         let [layer] = layers.as_slice() else { return None };
         if photocraft_engine::float_cmds::floating(st).is_some() {
@@ -290,7 +290,8 @@ fn placed_controls(app: &mut PhotocraftApp, pressed: bool) -> Option<([f64; 4], 
         if photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) != [layer.id] {
             return None;
         }
-        let key = (st.doc.id, st.revision, layer.id);
+        // As for point type, a reopened file can reuse both saved ids and its initial revision.
+        let key = (st.source(), st.revision, layer.id);
         if let Some(memo) = app.placed_box_memo.as_ref().filter(|memo| memo.key == key) {
             return memo.shown;
         }

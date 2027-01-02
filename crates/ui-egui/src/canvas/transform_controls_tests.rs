@@ -476,6 +476,37 @@ fn move_transform_controls_follow_a_rotated_smart_object() {
     assert_eq!((t.session.rect(), t.session.quad()), (start, state.quad), "the session opens on the box the controls showed");
 }
 
+/// #9709: reopening a saved document can reuse its layer id and revision. The handles must
+/// surround the selected object in its new position, even when its old box is elsewhere.
+#[test]
+fn reopened_smart_object_shows_handles_at_its_current_placement() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 200, "height": 200, "background": "transparent"})).unwrap();
+    app.session.execute("select.rect", json!({"x": 40, "y": 40, "width": 50, "height": 40})).unwrap();
+    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.session.execute("select.deselect", json!({})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let reopen = |app: &mut PhotocraftApp| {
+        let closed = app.session.close(0).unwrap();
+        app.session.add_document((*closed.doc).clone(), None);
+        app.session.set_active_layer(closed.active_layer);
+        app.sync_views();
+    };
+    reopen(&mut app);
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let before = super::transform_controls::shown_box(&mut app, 0).unwrap();
+    app.session.execute("edit.transform", json!({"dx": 100, "dy": 0})).unwrap();
+    reopen(&mut app);
+    let bounds = frame(&app).unwrap();
+    assert!(bounds.x0 > before.x1, "the object moved clear of the old box");
+    let shown = super::transform_controls::shown_box(&mut app, 0).unwrap();
+    assert_eq!(shown, bounds, "handles follow the reopened object");
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
+    assert_eq!(app.ui.transform.as_ref().unwrap().session.quad(), craft::behavior::geometry::quad::BoxState::from_rect(shown).quad);
+}
+
 /// #24195: a repaint must not wait behind a render using the shared text engine.
 #[test]
 fn transform_controls_reuse_point_type_until_an_edit() {
