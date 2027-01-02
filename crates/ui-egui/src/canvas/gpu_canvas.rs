@@ -950,19 +950,15 @@ impl GpuCanvas {
                 return Err(photocraft_gpu::Unsupported("the GPU compositor stopped (internal error)".into()));
             }
         };
-        // Lost during the refresh: its output can't be trusted.
-        let result = match self.fault() {
-            Some(f) => Err(photocraft_gpu::Unsupported(f.to_string())),
-            None => result,
-        };
-        if result.is_ok() {
+        let result = finish_composite(&self.health, Some(device), result, || {
             d.regenerate_mips(device, queue, res, [region.x0 as u32, region.y0 as u32, region.x1 as u32, region.y1 as u32]);
             if std::env::var_os("PHOTOCRAFT_GPU_SYNC").is_some() {
                 // Benchmarking: wait for the GPU so callers can time the whole refresh.
                 #[cfg(not(target_arch = "wasm32"))]
                 self.health.wait(device, None);
             }
-        } else if fresh {
+        });
+        if result.is_err() && (fresh || !self.health.is_ok()) {
             res.docs.remove(&key);
         }
         res.compositor = Some(comp);
@@ -1292,6 +1288,23 @@ impl GpuCanvas {
     /// document's area is drawn opaque.
     pub fn paint_over(painter: &egui::Painter, rect: egui::Rect, params: ViewParams, checker: Option<CheckerUnder>) {
         painter.add(egui_wgpu::Callback::new_paint_callback(rect, CanvasCallback { rect, params, checker }));
+    }
+}
+
+/// The mip chain is a separate queue submission after the compositor's guard. A device
+/// removed between the two can panic on that submission or report a fault in it (#13529).
+fn finish_composite(
+    health: &DeviceHealth,
+    device: Option<&wgpu::Device>,
+    result: Result<photocraft_gpu::Stats, photocraft_gpu::Unsupported>,
+    submit: impl FnOnce(),
+) -> Result<photocraft_gpu::Stats, photocraft_gpu::Unsupported> {
+    if result.is_ok() {
+        let _ = health.guard(device, submit);
+    }
+    match health.fault() {
+        Some(f) => Err(photocraft_gpu::Unsupported(f.to_string())),
+        None => result,
     }
 }
 
