@@ -268,8 +268,6 @@ impl Headless {
                     }
                 };
                 let png = self.render_png(index_of(&p)?, max)?;
-                // A GPU to CPU fallback is reported with this reply, not on the next save.
-                let warnings = self.drain_diagnostics();
                 let mut reply = match path {
                     Some(path) => {
                         self.write_render(&PathBuf::from(path), &png)?;
@@ -280,6 +278,9 @@ impl Headless {
                         "base64": base64::engine::general_purpose::STANDARD.encode(&png),
                     }),
                 };
+                // A failed write leaves diagnostics queued for the caller. Report a successful
+                // preview's GPU to CPU fallback with its reply, not on the next save.
+                let warnings = self.drain_diagnostics();
                 if !warnings.is_empty()
                     && let Some(object) = reply.as_object_mut()
                 {
