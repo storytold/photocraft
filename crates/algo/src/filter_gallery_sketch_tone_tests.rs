@@ -26,7 +26,8 @@ fn color_and_its_average(color: [f32; 3]) -> ([f32; 3], [f32; 3]) {
 #[test]
 fn sketch_filters_read_a_color_as_the_average_of_its_channels() {
     use GalleryFilter as G;
-    let filters = [G::HalftonePattern, G::ConteCrayon, G::GraphicPen, G::NotePaper, G::Plaster, G::TornEdges, G::Reticulation, G::Stamp, G::ChalkCharcoal];
+    let filters =
+        [G::HalftonePattern, G::ConteCrayon, G::GraphicPen, G::NotePaper, G::Plaster, G::TornEdges, G::Reticulation, G::Stamp, G::ChalkCharcoal, G::Charcoal];
     for filter in filters {
         for color in [[200.0, 50.0, 50.0], [50.0, 200.0, 50.0], [50.0, 50.0, 200.0], [255.0, 128.0, 0.0]] {
             let (rgb, gray) = color_and_its_average(color);
@@ -40,7 +41,7 @@ fn sketch_filters_read_a_color_as_the_average_of_its_channels() {
 fn the_other_toned_sketch_filters_still_read_weighted_luminance() {
     use GalleryFilter as G;
     let (blue, gray) = color_and_its_average([50.0, 50.0, 200.0]);
-    for filter in [G::BasRelief, G::Charcoal, G::Chrome] {
+    for filter in [G::BasRelief, G::Chrome] {
         let worst = worst_difference(&run_flat(filter, blue), &run_flat(filter, gray));
         assert!(worst > 0.02, "{}: blue came out like the gray of its average ({worst})", filter.key());
     }
