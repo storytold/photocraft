@@ -65,6 +65,9 @@ pub struct ExportPresetSettings {
     pub embed_profile: bool,
     /// `"auto"`, `"24"` or `"32"`.
     pub tga_bits: String,
+    /// Lossless TIFF compression. Older presets did not compress TIFF output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiff_compression: Option<String>,
     /// One of [`RESAMPLE`]; presets saved before the choice existed load as the default.
     #[serde(default = "default_resample")]
     pub resample: String,
@@ -74,6 +77,9 @@ impl ExportPresetSettings {
     fn validate(&self) -> std::result::Result<(), String> {
         if !FORMATS.contains(&self.format.as_str()) {
             return Err(format!("format must be one of {}", FORMATS.join(", ")));
+        }
+        if self.tiff_compression.as_deref().is_some_and(|v| !matches!(v, "none" | "zip" | "lzw")) {
+            return Err("tiffCompression must be none, zip or lzw".into());
         }
         if !(1..=100).contains(&self.quality) {
             return Err("quality must be within 1..=100".into());
@@ -249,7 +255,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Export Preset",
             menu: &[],
             shortcut: None,
-            params: r#"{"name":str,"settings":{"format":"png|jpg|webp|tif|tga|ico","quality":1..100,"lossless":bool,"transparency":bool,"scale":1..1000,"width":px,"height":px,"lockAspect":bool,"sizing":"scale|pixels","metadata":"none|exif|all","profile":"document|srgb","embedProfile":bool,"tgaBits":"auto|24|32","resample":"bicubic|bicubicAutomatic|bicubicSharper|bicubicSmoother|bilinear|nearest|preserveDetails"="bicubicAutomatic"}} (a saved name is replaced)"#,
+            params: r#"{"name":str,"settings":{"format":"png|jpg|webp|tif|tga|ico","quality":1..100,"lossless":bool,"transparency":bool,"scale":1..1000,"width":px,"height":px,"lockAspect":bool,"sizing":"scale|pixels","metadata":"none|exif|all","profile":"document|srgb","embedProfile":bool,"tgaBits":"auto|24|32","tiffCompression":"none|zip|lzw","resample":"bicubic|bicubicAutomatic|bicubicSharper|bicubicSmoother|bilinear|nearest|preserveDetails"="bicubicAutomatic"}} (a saved name is replaced)"#,
             enabled: always,
             run: save,
             journal: false,
@@ -358,6 +364,7 @@ mod tests {
         assert!(s.execute("file.export.presets.save", json!({"name": "x", "settings": {"scale": 0}})).is_err());
         assert!(s.execute("file.export.presets.save", json!({"name": "x", "settings": {"metadata": "copyright"}})).is_err());
         assert!(s.execute("file.export.presets.save", json!({"name": "x", "settings": {"profile": "fogra39"}})).is_err());
+        assert!(s.execute("file.export.presets.save", json!({"name": "x", "settings": {"format": "tif", "tiffCompression": "unknown"}})).is_err());
         let err = s.execute("file.export.presets.save", json!({"name": "x", "settings": {"resample": "lanczos"}})).unwrap_err().to_string();
         assert!(err.contains("resample must be one of"), "{err}");
         assert!(s.execute("file.export.presets.save", json!({"name": "x", "settings": {"resample": 3}})).is_err());
