@@ -361,9 +361,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         // Its buttons grey with their commands.
         "adjustments" => version(app, refusals(app)),
-        // Its button and its menu's rows grey while a transform box is open, a job runs on the document, Remove strokes
-        // wait or Compare with Original is on.
-        super::content_credentials::PANEL => version(app, (refusals(app), crate::canvas::compare_split::on(app), app.session.active_job().is_some())),
+        // Its body (the button and the line that says why it is greyed) follows every hold the setting's command reads: a
+        // transform box, a job, a pending crop, waiting Remove strokes, Compare with Original, a pending Perspective Crop.
+        super::content_credentials::PANEL => version(app, (refusals(app), super::content_credentials::holds(app))),
         // Its rows are the installed plug-ins, which grey with their command.
         super::plugins_panel::PANEL => version(app, (photocraft_plugins::registry::revision(), refusals(app))),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),

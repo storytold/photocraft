@@ -322,7 +322,7 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewK
     let count = app.session.documents().len();
     let st = &app.session.documents()[index];
     let (has_path, credentials) = (st.path.is_some(), st.doc.content_credentials);
-    let busy = app.ui.transform.is_some() || app.session.job_on(id).is_some();
+    let busy = app.ui.transform.is_some() || app.session.job_on(id).is_some() || !crate::menus::is_enabled(app, "file.setContentCredentials");
     let items = tab_context_items(id, index, count, can_consolidate(app), has_path, credentials, busy);
     let mut entries = Vec::with_capacity(items.len() + TAB_MENU_SEPARATORS_AFTER.len());
     let mut separate = false;

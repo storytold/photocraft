@@ -63,6 +63,24 @@ fn shown(app: &PhotocraftApp) -> Option<Shown> {
     Some(Shown { doc, on: st.doc.content_credentials, busy })
 }
 
+/// What the panel's body shows of the holds on the setting: whether it can't change now, and whether Preferences can open.
+pub(super) fn holds(app: &PhotocraftApp) -> (bool, bool) {
+    (shown(app).is_some_and(|shown| shown.busy), crate::menus::is_enabled(app, PREFERENCES))
+}
+
+/// Why the setting can't change now, in words: the refusal of the hold that is on.
+fn hold_reason(app: &PhotocraftApp) -> &'static str {
+    if crate::canvas::compare_split::on(app) {
+        tl!("This command is unavailable while you compare with the original. Press Esc to leave the comparison.")
+    } else if crate::retouch_ui::wait::blocks(app, COMMAND) {
+        tl!("Apply or reset the Remove strokes first")
+    } else if crate::perspective_crop_ui::blocks_menu(app, COMMAND) {
+        tl!("This command is unavailable while a Perspective Crop is pending.")
+    } else {
+        tl!("Finish or cancel the running operation first.")
+    }
+}
+
 /// Whether the setting can't change now, for the tests.
 #[cfg(test)]
 pub(super) fn busy(app: &PhotocraftApp) -> bool {
@@ -129,6 +147,14 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         line(ui, tl!("Open a document to see its Content Credentials."));
         return;
     };
+    // A greyed button can't take focus, so the reason is a line of text, not only a tooltip; it is said once when the hold begins.
+    let reason = shown.busy.then(|| hold_reason(app));
+    let held_id = egui::Id::new("content-credentials-held");
+    let held_before = ui.ctx().data(|data| data.get_temp::<bool>(held_id)).unwrap_or(false);
+    ui.ctx().data_mut(|data| data.insert_temp(held_id, shown.busy));
+    if let Some(reason) = reason.filter(|_| !held_before) {
+        craft::ui::runtime::access::announce(ui.ctx(), reason, craft::ui::runtime::access::Politeness::Polite);
+    }
     let mut enable = false;
     Stack::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
         if shown.on {
@@ -137,13 +163,15 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .layout(NoticeLayout::Inline)
                 .show(ui);
             line(ui, tl!("Saved files don't carry them yet."));
+            if let Some(reason) = reason {
+                line(ui, reason);
+            }
             return;
         }
         line(ui, tl!("Content Credentials are off for this document."));
         line(ui, tl!("Content Credentials record how an image was made and edited, so others can check where it came from."));
-        // A greyed button can't take focus, so the reason is a line of text, not only a tooltip.
-        if shown.busy {
-            line(ui, tl!("Finish or cancel the running operation first."));
+        if let Some(reason) = reason {
+            line(ui, reason);
         }
         enable = Button::new(tl!("Enable Content Credentials")).enabled(!shown.busy).sizing(Sizing::FillWidth).show(ui).clicked();
     });

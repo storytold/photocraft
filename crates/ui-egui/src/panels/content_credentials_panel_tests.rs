@@ -229,24 +229,25 @@ fn the_button_is_greyed_while_a_free_transform_is_open() {
 
 /// Something that holds `file.setContentCredentials` without being a transform box: the button and the menu's Disable
 /// row grey, the panel says why, and both come back when it ends.
-fn held_by(start: fn(&mut H), stop: fn(&mut H)) {
+fn held_by(reason: &str, start: fn(&mut H), stop: fn(&mut H)) {
     let greyed = |h: &H| button(h).expect("the button").accesskit_node().is_disabled();
     // The flag off: the button.
     let mut h = harness(&["doc"]);
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
-    assert!(!greyed(&h) && !says(&h, HELD));
+    assert!(!greyed(&h) && !says(&h, reason));
     start(&mut h);
     h.run_steps(6);
     assert!(greyed(&h), "the button is greyed");
-    assert!(says(&h, HELD), "the reason is text: {:?}", names(&h));
+    assert!(says(&h, reason), "the reason of this hold is text: {:?}", names(&h));
     stop(&mut h);
     h.run_steps(6);
-    assert!(!greyed(&h) && !says(&h, HELD), "the button is back");
+    assert!(!greyed(&h) && !says(&h, reason), "the button is back");
     // The flag on: the menu's Disable row.
     h.state_mut().run(COMMAND, json!({"enabled": true})).unwrap();
     h.run_steps(6);
     start(&mut h);
     h.run_steps(6);
+    assert!(says(&h, reason), "with the setting on the reason is text too: {:?}", names(&h));
     open_menu(&mut h);
     let held: Vec<(String, bool)> = entries(&h).into_iter().filter(|(label, _)| label == DISABLE).collect();
     assert_eq!(held, [(DISABLE.to_owned(), false)], "Disable is greyed");
@@ -267,7 +268,7 @@ pub(super) fn compare(h: &mut H, on: bool) {
 #[test]
 fn the_button_and_the_disable_row_are_greyed_while_comparing_with_the_original() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    held_by(|h| compare(h, true), |h| compare(h, false));
+    held_by(&crate::canvas::compare_split::refusal(), |h| compare(h, true), |h| compare(h, false));
 }
 
 #[test]
@@ -275,6 +276,7 @@ fn the_button_and_the_disable_row_are_greyed_while_remove_strokes_wait() {
     use crate::canvas::{ToolEvent, testing, tool_event};
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     held_by(
+        "Apply or reset the Remove strokes first",
         |h| {
             let app = h.state_mut();
             app.ui.tool = crate::state::Tool::Remove;
@@ -287,8 +289,7 @@ fn the_button_and_the_disable_row_are_greyed_while_remove_strokes_wait() {
             assert!(crate::retouch_ui::bar::strokes_wait(app), "strokes wait");
         },
         |h| {
-            // What Reset all strokes does: the strokes go and nothing waits.
-            h.state_mut().remove_pending.clear();
+            crate::retouch_ui::remove_pending_cancel(h.state_mut());
             assert!(!crate::retouch_ui::bar::strokes_wait(h.state()), "the strokes are gone");
         },
     );
@@ -304,15 +305,19 @@ fn a_job_on_the_document_holds_the_setting_until_it_lands() {
     let app = h.state_mut();
     app.run("layer.new.layer", json!({})).unwrap();
     assert!(!super::content_credentials::busy(app), "nothing runs");
+    let idle = super::region_versions::panel(app, super::content_credentials::PANEL);
     app.background_jobs = true;
     crate::menus::invoke(app, &ctx, "filter.blur.gaussianBlur", json!({"radius": 8.0})).unwrap();
     let doc = app.session.active().unwrap().doc.id;
     let job = app.session.job_on(doc).expect("the blur runs as a background job").id;
     assert!(super::content_credentials::busy(app), "the job holds the setting");
+    let running = super::region_versions::panel(app, super::content_credentials::PANEL);
+    assert_ne!(running, idle, "the panel is rebuilt when the job starts");
     app.session.wait_job(job).unwrap();
     crate::jobs_ui::tick(app, &ctx);
     assert!(app.session.job_on(doc).is_none(), "the job landed");
     assert!(!super::content_credentials::busy(app), "the setting is free again");
+    assert_ne!(super::region_versions::panel(app, super::content_credentials::PANEL), running, "and again when it lands");
 }
 
 #[test]
