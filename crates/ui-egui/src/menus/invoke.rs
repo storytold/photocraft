@@ -195,6 +195,8 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     }
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
+    // Select › Subject's question only opens here: the palette notes the command when OK has run it.
+    let subject_question = id == "select.subject" && subject_asks(app, &params);
     let result = match origin {
         Origin::LockShortcut => app.run_typed(id, params),
         Origin::Menu | Origin::LayersPanel => invoke_unguarded_typed(app, ctx, id, params, matches!(origin, Origin::LayersPanel)),
@@ -206,7 +208,7 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
         crate::type_tool::remember_opentype_result(app, &r);
     }
     // The palette's empty-query list (UI-217-7); opening the palette isn't a command to recall.
-    if !matches!(id, "edit.search" | "updates.status") {
+    if !matches!(id, "edit.search" | "updates.status") && !subject_question {
         crate::palette::note_recent(app, id);
     }
     Ok(r)
@@ -1457,6 +1459,12 @@ fn subject_refusal_of(app: &PhotocraftApp, ask: &SubjectAsk) -> Option<String> {
     held_by_mode(app, "select.subject")
 }
 
+/// The command OK on the open question `id` runs, which the automation policy judges it as; `None` for another dialog.
+pub(crate) fn subject_command_of(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    crate::dialogs::alerts::prompt_tag::<SubjectAsk>(app).filter(|_| crate::dialogs::alerts::prompt_tagged::<SubjectAsk>(app) == Some(id))?;
+    Some(("select.subject".to_owned(), json!({})))
+}
+
 /// Why OK on the open question `id` would select nothing, for the control channel, which then leaves the question open
 /// with the refusal as the reply. `None` for another dialog or an OK that can run.
 pub(crate) fn subject_refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
@@ -1485,6 +1493,12 @@ pub(crate) fn answer_subject(app: &mut PhotocraftApp, ctx: &egui::Context, answe
         resume(app);
         return true;
     }
+    // Injected Enter and a click on the drawn OK close the question without `dialogs::confirm`: it is judged here.
+    if let Err(error) = crate::dialogs::purge_prompt::authorized(app, "select.subject") {
+        crate::dialogs::alerts::report_error(app, error);
+        resume(app);
+        return true;
+    }
     // As from the menu without the question: a held Type box drag is applied first, so Select Subject doesn't make it
     // stale. Checked after the revision, which applying it changes.
     crate::type_box_preview::end_drag(app);
@@ -1493,8 +1507,12 @@ pub(crate) fn answer_subject(app: &mut PhotocraftApp, ctx: &egui::Context, answe
     let result = app.run_typed("select.subject", json!({}));
     crate::panels::history::file(app, history);
     match result {
-        Ok(_) if answer.skip => crate::dialogs::alerts::remember_skip(app, SUBJECT_PREF),
-        Ok(_) => {}
+        Ok(_) => {
+            if answer.skip {
+                crate::dialogs::alerts::remember_skip(app, SUBJECT_PREF);
+            }
+            crate::palette::note_recent(app, "select.subject");
+        }
         Err(error) => crate::dialogs::alerts::report_error(app, error.to_string()),
     }
     resume(app);

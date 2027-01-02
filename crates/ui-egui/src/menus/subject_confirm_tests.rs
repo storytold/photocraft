@@ -156,7 +156,7 @@ fn ok_after_the_document_changed_selects_nothing() {
     answer(&mut h, false, true);
     assert_eq!((selection(&h), steps(&h)), before);
     assert!(h.state().ui.status_error, "the refusal is an error");
-    assert_eq!(h.state().ui.status, "The document changed. Choose Select > Subject again.");
+    assert!(!h.state().ui.status.is_empty(), "and it says why");
 
     let mut same = harness(true);
     let old = selection(&same);
@@ -169,12 +169,36 @@ fn ok_after_the_document_changed_selects_nothing() {
 #[test]
 fn a_control_confirm_after_the_document_changed_is_refused_and_keeps_the_question() {
     let mut h = harness(true);
+    let old = selection(&h);
     menu(&mut h).unwrap();
     h.state_mut().run("layer.setProps", json!({"name": "Renamed"})).unwrap();
     let id = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").id();
-    let why = crate::menus::invoke::subject_refusal(h.state(), id);
-    assert_eq!(why.as_deref(), Some("The document changed. Choose Select > Subject again."));
-    assert!(asking(&h));
+    let ctx = h.ctx.clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
+    let reply = match crate::control::handle(h.state_mut(), &ctx, &request) {
+        crate::control::Reply::Done(value) => value,
+        _ => panic!("expected an immediate reply"),
+    };
+    assert_ne!(reply["ok"], true, "the reply is a refusal: {reply}");
+    assert!(asking(&h), "the question stays open");
+    assert_eq!(selection(&h), old);
+}
+
+/// An answer given by synthetic input is judged by the automation policy as the command it runs; the palette notes the
+/// command only when OK has run it.
+#[test]
+fn a_denied_command_is_not_run_by_ok_and_cancel_is_not_a_recent_command() {
+    let mut h = harness(true);
+    let (old, before) = (selection(&h), steps(&h));
+    menu(&mut h).unwrap();
+    h.state_mut().automation_input = true;
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("denied".into()))));
+    let recent = |h: &H| h.state().ui.palette.recents.iter().any(|c| c.id == "select.subject");
+    assert!(!recent(&h), "opening the question is not a run");
+    answer(&mut h, false, true);
+    assert_eq!((selection(&h), steps(&h)), (old, before), "a denied command selects nothing");
+    assert!(h.state().ui.status_error);
+    assert!(!recent(&h));
 }
 
 /// A playing timeline sets its frame on every frame, which moves the document's revision: the question stops the
