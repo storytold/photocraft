@@ -956,14 +956,30 @@ fn import_psd(
     let txt2 = file.global_blocks.iter().find(|b| &b.key == b"Txt2").and_then(|b| photocraft_text::psd::parse_txt2(&b.data));
     // Charged to what this import's allowance has left, while its admission is still held.
     let keep_merged = if nested.get() { None } else { psd_import::merged_to_keep(&file, ctl)? };
-    let (mut document, warnings, psd_damaged, fatal_error) = psd_import::psd_to_document_owned(file, ctl, merged).ok_or(IoError::Cancelled)?;
+    let (mut document, mut warnings, psd_damaged, fatal_error) = psd_import::psd_to_document_owned(file, ctl, merged).ok_or(IoError::Cancelled)?;
     // Source reads and allocation failures fail the entire open; partial layers are discarded.
     if let Some(e) = fatal_error {
         return Err(e);
     }
     *damaged = psd_damaged;
     document.name = name.to_string();
-    text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| IoError::Cancelled)?;
+    // PSD decoding and conversion are finished; release the process-wide decode gate before
+    // preparing type layers so waiting on the shared text engine does not stall other PSD imports.
+    // The caches drawn after that are not in the import's memory estimate and another import may
+    // be admitted meanwhile, so they are limited to what this attempt's allowance has left, read
+    // while the admission is still held (none left when it is unknown). A nested import spends
+    // them from the enclosing attempt's allowance.
+    let mut cache_budget = psd_gate::attempt_remaining().unwrap_or(0);
+    let cache_allowance = cache_budget;
+    drop(admission_guard.into_inner());
+    let unrendered = text_import::prepare_within(&mut document, txt2.as_ref(), &mut cache_budget, ctl).map_err(|_| IoError::Cancelled)?;
+    if unrendered > 0 {
+        warnings.push(format!("PSD: {unrendered} type layers beyond the import's memory limit were left without pixels until they are edited."));
+    }
+    if nested.get() {
+        // The enclosing attempt still holds its admission: charge it what the caches took.
+        psd_gate::consume_attempt_allowance(cache_allowance - cache_budget)?;
+    }
     // The file's merged image shows its layers as they were read; a file whose layers were not
     // all read shows something the document does not have.
     if let Some(keep) = keep_merged.filter(|_| !psd_damaged) {
