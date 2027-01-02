@@ -390,7 +390,7 @@ impl PhotocraftApp {
             }
         }
         if let Some(path) = path {
-            return self.save_to(path, choices);
+            return self.save_to(path, choices, false);
         }
         let st = self.session.active().ok_or("no document")?;
         // PDN imports default to our native format, which preserves Paint.NET's blend modes;
@@ -451,25 +451,27 @@ impl PhotocraftApp {
                 {
                     return r;
                 }
-                let from = app.session.journal.len();
-                let r = app.save_picked(path.clone(), choices)?;
-                if plain_save && own.as_deref() == Some(path.as_str()) {
-                    app.journal_as_plain_save(&path, from);
-                }
-                Ok(r)
+                let own_file = plain_save && own.as_deref() == Some(path.as_str());
+                app.save_picked(path, choices, own_file)
             })
         })
     }
 
     /// [`Self::save_to`] for a path picked in the save dialog: a PDF asks for its standard first,
     /// unless `choices` name one. A path a script names is never asked about.
-    pub(crate) fn save_picked(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
-        if choices.pdf.is_none() && pdf_options_ui::is_pdf_path(&path) {
+    pub(crate) fn save_picked(&mut self, path: String, choices: FormatChoices, plain_save: bool) -> Result<Value, String> {
+        let r = if choices.pdf.is_none() && pdf_options_ui::is_pdf_path(&path) {
             let waiting = pdf_options_ui::Parked { spot_plates: choices.pdf_spot_plates, copy_of: None };
             pdf_options_ui::park(self, path.clone(), "file.saveAs", waiting)?;
-            return Ok(serde_json::json!({"path": path, "warnings": []}));
+            serde_json::json!({"path": path, "warnings": []})
+        } else {
+            self.save_to(path, choices, plain_save)?
+        };
+        // Not written yet: it is recorded as File › Save once its options are answered.
+        if plain_save && let Some(parked) = self.parked_save.as_mut().filter(|parked| parked.record == "file.saveAs") {
+            parked.record = "file.save";
         }
-        self.save_to(path, choices)
+        Ok(r)
     }
 
     /// `settings` for writing `doc` to `path` with the PDF/X choice in `choices`: its output
@@ -493,8 +495,9 @@ impl PhotocraftApp {
         Ok(settings)
     }
 
-    /// [`Self::save_as_with`] once the path is known.
-    pub(crate) fn save_to(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
+    /// [`Self::save_as_with`] once the path is known. `plain_save`: the Save dialog confirmed the document's own
+    /// file for File › Save (see [`Self::save_dialog_flow`]), which is recorded as that, not as a Save As.
+    pub(crate) fn save_to(&mut self, path: String, choices: FormatChoices, plain_save: bool) -> Result<Value, String> {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
@@ -527,6 +530,14 @@ impl PhotocraftApp {
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
+        // Only the path goes from a plain Save's step: a script's format answer stays, so a replay writes the file it
+        // is played on the same way. Any other answer (TIFF layers) keeps the Save As.
+        let other_answer = tiff_layers.is_some() || choices.maximize_compatibility.is_some() || choices.pdf_spot_plates.is_some();
+        if plain_save && !other_answer {
+            let mut step = serde_json::json!({});
+            choices.record(&mut step);
+            return self.write_save(path, tiff_layers, &choices, ("file.save", step));
+        }
         self.save_as_step(path, tiff_layers, choices)
     }
 
@@ -542,14 +553,11 @@ impl PhotocraftApp {
         }
         // The file holds the path being drawn too (#33131).
         crate::vector_ui::save_draft(self)?;
-        let r = self.write_save(path, None, &self.with_own_merged_image(choices.clone()))?;
         // JPEG Options are recorded only where they change something
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
         let mut step = jpeg_options_ui::plain_save_step(choices.jpeg);
-        FormatChoices { jpeg: None, ..choices }.record(&mut step);
-        photocraft_engine::actions_cmds::note_automation_step(&mut self.session, "file.save", &step);
-        self.session.journal.push(("file.save".into(), step));
-        Ok(r)
+        FormatChoices { jpeg: None, ..choices.clone() }.record(&mut step);
+        self.write_save(path, None, &self.with_own_merged_image(choices), ("file.save", step))
     }
 
     /// File › Save over the flat file the document came from, which still holds it
@@ -589,14 +597,11 @@ impl PhotocraftApp {
     /// Targa, DDS or JPEG answer), so an action being recorded keeps it (#2032).
     fn save_as_step(&mut self, path: String, tiff_layers: Option<bool>, choices: FormatChoices) -> Result<Value, String> {
         let mut step = self.save_as_record(&path);
-        let r = self.write_save(path, tiff_layers, &choices)?;
         if let Some(layers) = tiff_layers {
             step["tiffLayers"] = layers.into();
         }
         choices.record(&mut step);
-        photocraft_engine::actions_cmds::note_automation_step(&mut self.session, "file.saveAs", &step);
-        self.session.journal.push(("file.saveAs".into(), step));
-        Ok(r)
+        self.write_save(path, tiff_layers, &choices, ("file.saveAs", step))
     }
 
     /// The `file.saveAs` step that records a Save As of the active document to `path`, taken
@@ -652,54 +657,6 @@ impl PhotocraftApp {
         let stem = self.own_file_stem().ok_or("no document")?;
         let name = format!("{stem}.{ext}");
         Ok(if folder.is_empty() { name } else { std::path::Path::new(folder).join(name).to_string_lossy().into_owned() })
-    }
-
-    /// Re-label the Save As just journaled for `path` as File › Save (see [`Self::save_dialog_flow`]),
-    /// keeping its Targa, DDS, JPEG or TIFF answer so playback writes the file the same way. A save
-    /// parked behind Targa, DDS, JPEG or TIFF Options hasn't been journaled yet: it is recorded as
-    /// File › Save once answered. Only a step journaled at index `from` or later (by this save)
-    /// is re-labeled.
-    pub(crate) fn journal_as_plain_save(&mut self, path: &str, from: usize) {
-        if let Some(parked) = self.parked_save.as_mut().filter(|p| p.path.as_str() == path && p.record == "file.saveAs") {
-            parked.record = "file.save";
-            return;
-        }
-        // Only the path goes: a script's format answer stays, so a replay writes the file it is
-        // played on the same way. Any other answer (TIFF layers) keeps the Save As.
-        // A Save As that kept the document's own name was recorded as its folder (#5305); the
-        // document now has that file, so it resolves back to `path`.
-        let journal = &self.session.journal;
-        let recorded = journal.last().filter(|last| last.0 == "file.saveAs" && journal.len() > from).and_then(|last| self.recorded_save_path(&last.1).ok());
-        if recorded.is_some_and(|r| std::path::Path::new(&r) == std::path::Path::new(path))
-            && let Some(last) = self.session.journal.last_mut()
-            && let Some(step) = last.1.as_object()
-            && step.keys().all(|k| {
-                matches!(
-                    k.as_str(),
-                    "path"
-                        | "folder"
-                        | "extension"
-                        | "tgaBits"
-                        | "ddsCompression"
-                        | "ddsMipmaps"
-                        | "quality"
-                        | "jpegFormat"
-                        | "tiffCompression"
-                        | "tiffTransparency"
-                        | "tiffPyramid"
-                        | "pdfStandard"
-                        | "pdfOutputProfile"
-                        | "pdfBleedMm"
-                        | "pdfConvert"
-                )
-            })
-        {
-            let mut step = step.clone();
-            for k in ["path", "folder", "extension"] {
-                step.remove(k);
-            }
-            *last = ("file.save".into(), Value::Object(step));
-        }
     }
 
     /// Replays a recorded `file.save` / `file.saveAs` / `file.saveACopy` / `file.export.exportAs`
@@ -886,12 +843,12 @@ impl PhotocraftApp {
     /// Writes the active document to a known path. `tiff_layers` is the TIFF Options answer:
     /// `Some(false)` discards the layers and saves a copy. `choices` are the Targa bits per pixel
     /// (`None`: 32 with an alpha channel or transparency, else 24), the DDS options and the JPEG
-    /// Options.
-    fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: &FormatChoices) -> Result<Value, String> {
+    /// Options. `step` is journaled once the file is written.
+    fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: &FormatChoices, step: (&str, Value)) -> Result<Value, String> {
         let copy = self.saves_copy(&path, tiff_layers)?;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
         let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings, false)?;
-        match self.write_document(path.clone(), &settings, copy)? {
+        match self.write_document(path.clone(), &settings, copy, Some(step))? {
             Some((path, warnings)) => Ok(serde_json::json!({"path": path, "warnings": warnings})),
             None => Ok(serde_json::json!({"path": path, "warnings": [], "pending": true, "job": self.jobs.last_started.map(|j| j.0)})),
         }
@@ -918,8 +875,15 @@ impl PhotocraftApp {
     /// document's path unless saving a copy. A copy leaves the original's path and unsaved
     /// changes intact. Returns the path and the export warnings (also shown to the user), or
     /// `None` when the save went to a background job (#2017), which finishes it in
-    /// [`jobs_ui::tick`].
-    pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+    /// [`jobs_ui::tick`]. `step`, the save as the action journal keeps it, is journaled only once
+    /// the file is written (#7889).
+    pub(crate) fn write_document(
+        &mut self,
+        path: String,
+        settings: &ExportSettings,
+        copy: bool,
+        step: Option<(&str, Value)>,
+    ) -> Result<Option<(String, Vec<String>)>, String> {
         // The file holds the committed text and its name, not the layer's provisional "Layer N"
         // (#12047).
         crate::type_tool::commit_before_reading(self);
@@ -934,11 +898,23 @@ impl PhotocraftApp {
             }
             crate::discard_ui::writes(self, doc, copy);
         }
+        // While an action records, the file is written at once, as playback writes it: the step then lands in the
+        // recording in call order and only for a file that was written, whatever the recording does next.
+        let recording = self.session.recording.target.is_some();
         if self.background_jobs
+            && !recording
             && let Some(save) = self.services.save_file.clone()
         {
             // `start_save` checks the memory itself: other callers reach it directly.
-            return jobs_ui::start_save(self, path, None, settings.clone(), copy, save, false);
+            let written = jobs_ui::start_save(self, path, None, settings.clone(), copy, save, false)?;
+            if let Some((id, params)) = step {
+                if written.is_none() {
+                    jobs_ui::journal_when_written(self, (id.into(), params));
+                } else {
+                    self.session.journal.push((id.into(), params));
+                }
+            }
+            return Ok(written);
         }
         if let Some(message) = jobs_ui::save_running_to(self, &path, None, false) {
             return Err(message);
@@ -955,7 +931,13 @@ impl PhotocraftApp {
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
         self.note_merged_image(doc, &path, None, merged, copy, false);
-        self.saved(doc, revision, &path, &warnings, copy);
+        // Before the Save Document scripts, which can stop the recording.
+        let recorded = recording && step.is_some();
+        if let Some((id, params)) = step {
+            photocraft_engine::actions_cmds::note_automation_step(&mut self.session, id, &params);
+            self.session.journal.push((id.into(), params));
+        }
+        self.saved_inner(doc, revision, &path, &warnings, copy, SaveKind::User { recorded });
         Ok(Some((path, warnings)))
     }
 
@@ -1047,7 +1029,7 @@ impl PhotocraftApp {
     /// Record a written save of document `doc` as it was at `revision`: its name, path and saved
     /// state (unless a copy), the status, script events and the warnings.
     pub(crate) fn saved(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
-        self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
+        self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User { recorded: false });
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
@@ -1090,7 +1072,7 @@ impl PhotocraftApp {
         // Automation: only a layered save becomes the document's file; a flat one is a
         // copy, as in the headless server (#2579).
         let (hooks, arm) = match kind {
-            SaveKind::User => (true, true),
+            SaveKind::User { .. } => (true, true),
             SaveKind::Automation => {
                 let holds = self.session.documents().iter().find(|st| st.doc.id == doc).is_some_and(|st| photocraft_engine::file_cmds::holds_at(&st.doc, path));
                 (false, holds)
@@ -1125,7 +1107,7 @@ impl PhotocraftApp {
                         let before = app.session.active().and_then(|st| st.path.clone());
                         match kind {
                             SaveKind::Automation => app.doc_watch.saved_by_automation(doc, path, before.as_deref()),
-                            SaveKind::User => app.doc_watch.saved_by_user(doc),
+                            SaveKind::User { .. } => app.doc_watch.saved_by_user(doc),
                         }
                     }
                     crate::vector_ui::keeping_draft(app, |app| app.session.saved_to(path.to_string()));
@@ -1144,7 +1126,14 @@ impl PhotocraftApp {
                 if hooks {
                     crate::canvas::compare_split::end_before_scripts(app, "saveDocument");
                 }
-                if hooks && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, doc) {
+                let run_hooks = |s: &mut photocraft_engine::CoreSession| photocraft_engine::automate_cmds::document_saved(s, doc);
+                let ran = match kind {
+                    // Playing the recorded save runs them again, so their steps stay out of the action.
+                    SaveKind::User { recorded: true } => photocraft_engine::actions_cmds::outside_recording(&mut app.session, run_hooks),
+                    SaveKind::User { recorded: false } => run_hooks(&mut app.session),
+                    SaveKind::Automation => None,
+                };
+                if let Some(r) = ran {
                     let files = r["files"].as_array().map_or(0, Vec::len);
                     asset_ok = files;
                     asset_dir = r["dir"].as_str().unwrap_or("").to_string();
@@ -1289,12 +1278,8 @@ impl PhotocraftApp {
             if record == "file.saveACopy" {
                 app.record_copy_overwrite(doc, &path, &mut step);
             }
-            app.write_document(path, settings, copy)
+            app.write_document(path, settings, copy, Some((record, step)))
         });
-        if written.is_ok() {
-            photocraft_engine::actions_cmds::note_automation_step(&mut self.session, record, &step);
-            self.session.journal.push((record.into(), step));
-        }
         match written {
             Err(e) => {
                 crate::dialogs::save_all::failed(self, doc, &e);
@@ -2005,7 +1990,7 @@ mod tests {
         assert!(app.replay_save("file.save", &json!({})).is_err(), "a played File › Save waits");
         assert_eq!(writes.load(Ordering::Relaxed), 0, "nothing is written under the running save");
         // The same request path in the working directory is another file: that write goes ahead.
-        app.write_document("t.psd".into(), &ExportSettings::default(), true).expect("a working-directory t.psd isn't the running save's file");
+        app.write_document("t.psd".into(), &ExportSettings::default(), true, None).expect("a working-directory t.psd isn't the running save's file");
         assert_eq!(writes.load(Ordering::Relaxed), 1);
         app.background_jobs = true;
 
@@ -2066,9 +2051,9 @@ mod tests {
             app.background_jobs = false;
             app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
             let same = work.join("t.psd").to_string_lossy().into_owned();
-            assert!(app.write_document(same, &ExportSettings::default(), true).is_err(), "{} names the running save's file", root.display());
+            assert!(app.write_document(same, &ExportSettings::default(), true, None).is_err(), "{} names the running save's file", root.display());
             let other = work.join("u.psd").to_string_lossy().into_owned();
-            assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
+            assert!(app.write_document(other, &ExportSettings::default(), true, None).is_ok(), "another file in the folder is written");
 
             release.store(true, Ordering::Release);
             for _ in 0..200 {
@@ -2177,9 +2162,9 @@ mod tests {
         app.background_jobs = false;
         app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
         let variant = work.join("draft.psd").to_string_lossy().into_owned();
-        assert_eq!(app.write_document(variant, &ExportSettings::default(), true).is_err(), ignores_case, "draft.psd waits only where it names Draft.psd");
+        assert_eq!(app.write_document(variant, &ExportSettings::default(), true, None).is_err(), ignores_case, "draft.psd waits only where it names Draft.psd");
         let other = work.join("other.psd").to_string_lossy().into_owned();
-        assert!(app.write_document(other, &ExportSettings::default(), true).is_ok(), "another file in the folder is written");
+        assert!(app.write_document(other, &ExportSettings::default(), true, None).is_ok(), "another file in the folder is written");
         finish_held_saves(&mut app, &release);
     }
 

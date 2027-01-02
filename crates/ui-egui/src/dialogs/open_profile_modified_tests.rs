@@ -134,7 +134,7 @@ fn saving_a_converted_file_makes_it_unmodified() {
         h.state_mut().run("layer.new.layer", json!({})).unwrap();
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert!(h.state().session.active().unwrap().is_dirty(), "background {background}: undo keeps the conversion");
-        h.state_mut().save_to("/pics/a.png".into(), Default::default()).unwrap();
+        h.state_mut().save_to("/pics/a.png".into(), Default::default(), false).unwrap();
         settle(&mut h);
         assert!(!h.state().session.active().unwrap().is_dirty(), "background {background}: saved");
         let bytes = written.lock().unwrap().clone();

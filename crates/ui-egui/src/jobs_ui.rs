@@ -252,6 +252,8 @@ pub struct SaveJob {
     /// A Close requested while this save was running, with the active document and tool it found. Only a successful
     /// write resumes it.
     close_when_saved: Option<crate::discard_ui::CloseOrigin>,
+    /// The save as the action journal keeps it, journaled only once the file is written (#7889).
+    journal: Option<(String, Value)>,
 }
 
 /// The shell's job bookkeeping.
@@ -968,6 +970,7 @@ fn start_save_typed(
                 ended: false,
                 foreground,
                 close_when_saved: None,
+                journal: None,
             });
             // Control and MCP requests wait on it, as for other jobs.
             app.jobs.last_started = Some(job);
@@ -983,6 +986,14 @@ fn warnings_of(v: &Value) -> Vec<String> {
     v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
+/// Journal `step` once the background save just started has written its file; one that fails or is cancelled journals
+/// nothing.
+pub(crate) fn journal_when_written(app: &mut PhotocraftApp, step: (String, Value)) {
+    if let Some(save) = app.jobs.saves.iter_mut().find(|s| Some(s.job) == app.jobs.last_started) {
+        save.journal = Some(step);
+    }
+}
+
 /// Hold a tab's Close until its in-flight save succeeds. `origin` is what the request found; a Close already held keeps
 /// its own.
 pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId, origin: crate::discard_ui::CloseOrigin) -> bool {
@@ -996,6 +1007,10 @@ pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId, origin: crat
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, label: &str, outcome: JobOutcome) {
     match outcome {
         JobOutcome::Done(v) => {
+            if let Some(step) = save.journal {
+                // Saves are written at once while an action records, so this one began before any recording running now.
+                photocraft_engine::actions_cmds::outside_recording(&mut app.session, |s| s.journal.push(step));
+            }
             #[cfg(not(target_arch = "wasm32"))]
             app.doc_watch.wrote(save.state.version.get().copied());
             app.note_merged_image(save.doc, &save.path, save.location.as_deref(), save.merged_image, save.copy, save.automation);

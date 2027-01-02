@@ -60,10 +60,7 @@ fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
     let HeldSave { doc, path, flat, choices } = held;
     app.with_document(doc, |app| {
         if flat {
-            let from = app.session.journal.len();
-            let r = app.save_picked(path.clone(), choices)?;
-            app.journal_as_plain_save(&path, from);
-            Ok(r)
+            app.save_picked(path, choices, true)
         } else if app.session.active().is_none_or(|st| st.file_to_save() != Some(path.as_str())) {
             // Another document was, or may have been, saved over its file while the prompt was open.
             app.save_dialog_flow(None, choices, true, true)

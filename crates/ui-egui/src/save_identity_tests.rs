@@ -130,7 +130,7 @@ fn adopted_save_replaces_byte_source_name_before_later_detachment() {
     let first = app.active_doc_id().unwrap();
     assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("A.pcraft"));
 
-    app.write_document("copy.pcraft".into(), &ExportSettings::default(), true).unwrap();
+    app.write_document("copy.pcraft".into(), &ExportSettings::default(), true, None).unwrap();
     assert_eq!(app.session.active().unwrap().source_filename.as_deref(), Some("A.pcraft"), "a copy does not adopt its destination");
 
     app.services.write = Some(Box::new(|_, _| Err("disk full".into())));
@@ -250,7 +250,7 @@ fn save_copy_and_export_keep_the_editable_document_identity() {
     app.save_as(Some("original.psd".into())).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     let before = identity(&app);
-    app.write_document("copy.psd".into(), &ExportSettings::default(), true).unwrap();
+    app.write_document("copy.psd".into(), &ExportSettings::default(), true, None).unwrap();
     assert_eq!(identity(&app), before);
     crate::export_dialog::replay(&mut app, &json!({"format": "png", "scale": 100, "path": "export.png"})).unwrap();
     assert_eq!(identity(&app), before);
@@ -420,7 +420,7 @@ fn a_save_adds_one_snapshot_and_a_copy_none() {
     assert_eq!(snapshots(&app).len(), before + 1, "saving an unchanged document adds no duplicate");
 
     app.run("layer.new.layer", json!({})).unwrap();
-    app.write_document("copy.psd".into(), &ExportSettings::default(), true).unwrap();
+    app.write_document("copy.psd".into(), &ExportSettings::default(), true, None).unwrap();
     assert_eq!(snapshots(&app).len(), before + 1, "Save a Copy adds none");
     app.save_as(Some("saved.psd".into())).unwrap();
     assert_eq!(snapshots(&app).len(), before + 2);

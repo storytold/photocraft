@@ -108,6 +108,7 @@ pub struct ActionRecording {
     /// where it began to where it ended (`None` while it runs): never steps of the recorded action, which records the
     /// run as one Browse… step naming the file. A flush the file's commands cause (an `actions.play`, or `actions.move`
     /// of a recorded step) so commits only what was recorded before it. Emptied when a recording starts or stops.
+    /// Also what [`crate::actions_cmds::outside_recording`] leaves out.
     pub script_files: Vec<(usize, Option<usize>)>,
 }
 

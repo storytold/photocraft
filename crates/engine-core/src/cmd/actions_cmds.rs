@@ -820,6 +820,21 @@ pub fn pending_steps(s: &Session, action: usize) -> impl Iterator<Item = &(Strin
         .filter(|(id, p)| recorded(id, p) && (s.recording.record_tools || !tool_stroke(id)))
 }
 
+/// Runs `run` with what it journals left out of the action being recorded, if one is: the commands of a Save Document
+/// script, which playback runs again when it writes the file, or a save that began before the recording (#7889).
+pub fn outside_recording<T>(s: &mut Session, run: impl FnOnce(&mut Session) -> T) -> T {
+    let range = s.recording.target.is_some().then(|| {
+        s.recording.script_files.push((s.journal.len(), None));
+        s.recording.script_files.len() - 1
+    });
+    let out = run(s);
+    // A recording that `run` stopped (or started over) has emptied the list.
+    if let Some(range) = range.and_then(|at| s.recording.script_files.get_mut(at)) {
+        range.1 = Some(s.journal.len());
+    }
+    out
+}
+
 pub(crate) fn flush_recording(s: &mut Session) -> Result<()> {
     let Some((_, idx)) = s.recording.target else { return Ok(()) };
     if s.actions().list.action(idx).is_none() {
