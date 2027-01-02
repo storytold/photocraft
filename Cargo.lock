@@ -1373,7 +1373,7 @@ checksum = "2f77ccd2dfd6403f3ff2c5764e49471f390c2a3700777a15bebd88c9606292bd"
 [[package]]
 name = "craft"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-agent",
  "craft-artcraft-ui",
@@ -1402,6 +1402,7 @@ dependencies = [
  "craft-pages",
  "craft-palette",
  "craft-platform",
+ "craft-plugin-ui",
  "craft-print",
  "craft-proof",
  "craft-quit",
@@ -1425,8 +1426,10 @@ dependencies = [
 [[package]]
 name = "craft-affinity"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
+ "craft-media",
+ "craft-png",
  "crc32fast",
  "flate2",
  "image",
@@ -1436,11 +1439,14 @@ dependencies = [
 [[package]]
 name = "craft-agent"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "base64 0.23.1",
+ "craft-control-protocol",
  "craft-jsonrpc",
  "craft-mcp",
+ "craft-owner-only",
+ "craft-platform",
  "craft-theme",
  "craft-ui",
  "egui",
@@ -1463,7 +1469,7 @@ dependencies = [
 [[package]]
 name = "craft-appkit"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "block2 0.6.2",
  "libc",
@@ -1479,7 +1485,7 @@ dependencies = [
 [[package]]
 name = "craft-artcraft-ui"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-i18n",
@@ -1492,8 +1498,10 @@ dependencies = [
 [[package]]
 name = "craft-atomic"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
+ "craft-owner-only",
+ "craft-win32",
  "rustix 1.1.6",
  "sha2 0.10.9",
  "winapi-util",
@@ -1502,7 +1510,7 @@ dependencies = [
 [[package]]
 name = "craft-audio"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-keymap",
@@ -1517,11 +1525,13 @@ dependencies = [
 [[package]]
 name = "craft-automation"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "base64 0.23.1",
+ "craft-atomic",
  "craft-behavior",
  "craft-control",
+ "craft-control-protocol",
  "craft-host",
  "craft-keymap",
  "craft-platform",
@@ -1542,7 +1552,7 @@ dependencies = [
 [[package]]
 name = "craft-behavior"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "accesskit",
  "bitflags 2.13.2",
@@ -1561,7 +1571,7 @@ dependencies = [
 [[package]]
 name = "craft-browse"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-docpath",
@@ -1580,7 +1590,7 @@ dependencies = [
 [[package]]
 name = "craft-cloud-ui"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "egui",
 ]
@@ -1588,7 +1598,7 @@ dependencies = [
 [[package]]
 name = "craft-cms"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "md-5 0.10.6",
  "rayon",
@@ -1597,12 +1607,12 @@ dependencies = [
 [[package]]
 name = "craft-codepage"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 
 [[package]]
 name = "craft-color"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "serde",
 ]
@@ -1610,7 +1620,7 @@ dependencies = [
 [[package]]
 name = "craft-color-transform"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-cms",
  "craft-color",
@@ -1620,7 +1630,7 @@ dependencies = [
 [[package]]
 name = "craft-color-ui"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-cms",
@@ -1641,12 +1651,13 @@ dependencies = [
 [[package]]
 name = "craft-control"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-ai-agents",
  "craft-atomic",
  "craft-control-protocol",
  "craft-flags",
+ "craft-owner-only",
  "craft-platform",
  "dirs",
  "log",
@@ -1657,9 +1668,10 @@ dependencies = [
 [[package]]
 name = "craft-control-protocol"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-jsonrpc",
+ "craft-win32",
  "getrandom 0.3.4",
  "serde_json",
  "subtle",
@@ -1668,7 +1680,7 @@ dependencies = [
 [[package]]
 name = "craft-crop-geom"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "serde",
 ]
@@ -1676,7 +1688,7 @@ dependencies = [
 [[package]]
 name = "craft-crs"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-metadata",
  "craft-xml",
@@ -1686,7 +1698,7 @@ dependencies = [
 [[package]]
 name = "craft-crw"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1694,7 +1706,7 @@ dependencies = [
 [[package]]
 name = "craft-cutout"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "rayon",
 ]
@@ -1702,7 +1714,7 @@ dependencies = [
 [[package]]
 name = "craft-dds"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "rayon",
 ]
@@ -1710,7 +1722,7 @@ dependencies = [
 [[package]]
 name = "craft-develop"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-cms",
  "craft-color",
@@ -1726,7 +1738,7 @@ dependencies = [
 [[package]]
 name = "craft-develop-model"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-crop-geom",
  "craft-metadata",
@@ -1738,7 +1750,7 @@ dependencies = [
 [[package]]
 name = "craft-dialogs"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "block2 0.6.2",
  "craft-appkit",
@@ -1766,7 +1778,7 @@ dependencies = [
 [[package]]
 name = "craft-docpath"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "serde",
 ]
@@ -1774,7 +1786,7 @@ dependencies = [
 [[package]]
 name = "craft-draw"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-color-ui",
@@ -1793,7 +1805,7 @@ dependencies = [
 [[package]]
 name = "craft-drawingml"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-xml",
  "jiff",
@@ -1805,12 +1817,12 @@ dependencies = [
 [[package]]
 name = "craft-eps"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 
 [[package]]
 name = "craft-file-formats"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-eps",
  "craft-idml",
@@ -1828,7 +1840,7 @@ dependencies = [
 [[package]]
 name = "craft-flags"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-atomic",
  "dirs",
@@ -1839,7 +1851,7 @@ dependencies = [
 [[package]]
 name = "craft-font-catalog"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-appkit",
  "craft-atomic",
@@ -1847,9 +1859,12 @@ dependencies = [
  "craft-font-instructions",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
+ "craft-owner-only",
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
+ "icu_normalizer",
+ "icu_properties",
  "kurbo 0.13.1",
  "notify",
  "rustix 1.1.6",
@@ -1865,7 +1880,7 @@ dependencies = [
 [[package]]
 name = "craft-font-cmap"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "skrifa 0.47.0",
  "thiserror 2.0.21",
@@ -1874,7 +1889,7 @@ dependencies = [
 [[package]]
 name = "craft-font-info"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-font-cmap",
  "icu_locale_core",
@@ -1884,7 +1899,7 @@ dependencies = [
 [[package]]
 name = "craft-font-instructions"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-skrifa",
  "skrifa 0.47.0",
@@ -1893,7 +1908,7 @@ dependencies = [
 [[package]]
 name = "craft-font-manager"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-font-catalog",
@@ -1905,6 +1920,7 @@ dependencies = [
  "craft-fonts-build",
  "craft-host",
  "craft-i18n",
+ "craft-keymap",
  "craft-theme",
  "craft-ui",
  "egui",
@@ -1913,12 +1929,13 @@ dependencies = [
  "serde",
  "skrifa 0.47.0",
  "tempfile",
+ "unicode-segmentation",
 ]
 
 [[package]]
 name = "craft-font-os-fontconfig"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "yeslogic-fontconfig-sys",
 ]
@@ -1926,7 +1943,7 @@ dependencies = [
 [[package]]
 name = "craft-font-os-windows"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "windows 0.62.2",
  "windows-registry",
@@ -1936,7 +1953,7 @@ dependencies = [
 [[package]]
 name = "craft-font-store"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "base64 0.22.1",
  "brotli-decompressor 5.0.3",
@@ -1949,6 +1966,7 @@ dependencies = [
  "craft-win32",
  "craft-zip",
  "flate2",
+ "http",
  "log",
  "pkcs8",
  "rustix 1.1.6",
@@ -1969,7 +1987,7 @@ dependencies = [
 [[package]]
 name = "craft-font-subset"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "brotli 9.1.3",
  "harfbuzz-subset-sys",
@@ -1982,7 +2000,7 @@ dependencies = [
 [[package]]
 name = "craft-fonts-build"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "flate2",
 ]
@@ -1990,7 +2008,7 @@ dependencies = [
 [[package]]
 name = "craft-geom"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "kurbo 0.13.1",
  "serde",
@@ -1999,7 +2017,7 @@ dependencies = [
 [[package]]
 name = "craft-haptics"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "hidapi",
  "log",
@@ -2009,7 +2027,7 @@ dependencies = [
 [[package]]
 name = "craft-heif"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "heic-rs",
  "rayon",
@@ -2018,7 +2036,7 @@ dependencies = [
 [[package]]
 name = "craft-host"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "bitflags 2.13.2",
  "craft-i18n",
@@ -2030,9 +2048,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-http-log"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "craft-i18n"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "brotli 9.1.3",
  "brotli-decompressor 6.3.2",
@@ -2065,7 +2091,7 @@ dependencies = [
 [[package]]
 name = "craft-idml"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-xml",
  "craft-zip",
@@ -2075,7 +2101,7 @@ dependencies = [
 [[package]]
 name = "craft-image-codecs"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "bytemuck",
  "craft-color",
@@ -2084,6 +2110,7 @@ dependencies = [
  "craft-heif",
  "craft-jpeg",
  "craft-metadata",
+ "craft-png",
  "craft-tiff",
  "crc32fast",
  "exr",
@@ -2093,6 +2120,7 @@ dependencies = [
  "image",
  "image-webp",
  "jpeg-encoder",
+ "miniz_oxide 0.8.9",
  "png 0.18.1",
  "rayon",
  "serde_json",
@@ -2107,7 +2135,7 @@ dependencies = [
 [[package]]
 name = "craft-imaging"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-color",
@@ -2128,7 +2156,7 @@ dependencies = [
 [[package]]
 name = "craft-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2136,15 +2164,23 @@ dependencies = [
 [[package]]
 name = "craft-jsonrpc"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
+name = "craft-jxl"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-keymap"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-host",
  "craft-i18n",
@@ -2159,7 +2195,7 @@ dependencies = [
 [[package]]
 name = "craft-kra"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-xml",
  "craft-zip",
@@ -2169,7 +2205,7 @@ dependencies = [
 [[package]]
 name = "craft-layers"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-i18n",
@@ -2183,7 +2219,7 @@ dependencies = [
 [[package]]
 name = "craft-mcp"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-jsonrpc",
  "serde_json",
@@ -2192,7 +2228,7 @@ dependencies = [
 [[package]]
 name = "craft-media"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "libc",
 ]
@@ -2200,7 +2236,7 @@ dependencies = [
 [[package]]
 name = "craft-menu"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2219,7 +2255,7 @@ dependencies = [
 [[package]]
 name = "craft-metadata"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "brotli-decompressor 6.3.2",
  "craft-tiff",
@@ -2232,8 +2268,13 @@ dependencies = [
 [[package]]
 name = "craft-metafile"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
+ "craft-jpeg",
+ "craft-png",
+ "craft-stream-codecs",
+ "craft-tiff",
+ "craft-video",
  "encoding_rs",
  "image",
  "kurbo 0.13.1",
@@ -2243,7 +2284,7 @@ dependencies = [
 [[package]]
 name = "craft-naming"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "serde",
 ]
@@ -2251,7 +2292,7 @@ dependencies = [
 [[package]]
 name = "craft-nightly"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "uds_windows",
  "winsafe",
@@ -2260,7 +2301,7 @@ dependencies = [
 [[package]]
 name = "craft-ora"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-xml",
  "craft-zip",
@@ -2268,9 +2309,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-owner-only"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
+dependencies = [
+ "craft-win32",
+ "exacl",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "craft-pages"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-keymap",
@@ -2286,12 +2337,12 @@ dependencies = [
 [[package]]
 name = "craft-palette"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 
 [[package]]
 name = "craft-pathops"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-geom",
  "kurbo 0.13.1",
@@ -2302,7 +2353,7 @@ dependencies = [
 [[package]]
 name = "craft-pcraft-bundle"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "blake3",
  "craft-atomic",
@@ -2316,7 +2367,7 @@ dependencies = [
 [[package]]
 name = "craft-pcraft-format"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "flate2",
  "serde",
@@ -2327,7 +2378,7 @@ dependencies = [
 [[package]]
 name = "craft-pdf"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "aes 0.9.4",
  "bytemuck",
@@ -2351,7 +2402,7 @@ dependencies = [
 [[package]]
 name = "craft-pdn"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "flate2",
  "thiserror 2.0.21",
@@ -2360,7 +2411,7 @@ dependencies = [
 [[package]]
 name = "craft-platform"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "arboard",
  "async-channel",
@@ -2372,7 +2423,9 @@ dependencies = [
  "craft-atomic",
  "craft-docpath",
  "craft-host",
+ "craft-http-log",
  "craft-i18n",
+ "craft-owner-only",
  "craft-png",
  "craft-theme",
  "craft-tiff",
@@ -2413,15 +2466,27 @@ dependencies = [
 [[package]]
 name = "craft-plist"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "craft-plugin-ui"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
+dependencies = [
+ "craft-i18n",
+ "craft-theme",
+ "craft-ui",
+ "egui",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-png"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "png 0.18.1",
  "thiserror 2.0.21",
@@ -2430,7 +2495,7 @@ dependencies = [
 [[package]]
 name = "craft-print"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2439,6 +2504,7 @@ dependencies = [
  "craft-plist",
  "craft-theme",
  "craft-ui",
+ "craft-win32",
  "craft-winprint-gdi",
  "egui",
  "js-sys",
@@ -2458,7 +2524,7 @@ dependencies = [
 [[package]]
 name = "craft-proof"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "log",
  "miniz_oxide 0.9.1",
@@ -2469,7 +2535,7 @@ dependencies = [
 [[package]]
 name = "craft-ps"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-eps",
  "craft-font-instructions",
@@ -2483,7 +2549,7 @@ dependencies = [
 [[package]]
 name = "craft-psd"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -2494,7 +2560,7 @@ dependencies = [
 [[package]]
 name = "craft-quit"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "dispatch2",
  "egui",
@@ -2507,9 +2573,10 @@ dependencies = [
 [[package]]
 name = "craft-raw"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-crw",
+ "craft-jxl",
  "craft-metadata",
  "craft-tiff",
  "jiff",
@@ -2525,7 +2592,7 @@ dependencies = [
 [[package]]
 name = "craft-review"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "base64 0.23.1",
  "craft-behavior",
@@ -2533,6 +2600,7 @@ dependencies = [
  "craft-i18n",
  "craft-keymap",
  "craft-pages",
+ "craft-png",
  "craft-theme",
  "craft-ui",
  "egui",
@@ -2544,7 +2612,7 @@ dependencies = [
 [[package]]
 name = "craft-settings"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-atomic",
  "craft-host",
@@ -2563,7 +2631,7 @@ dependencies = [
 [[package]]
 name = "craft-skrifa"
 version = "0.47.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "bytemuck",
  "read-fonts 0.44.0",
@@ -2572,7 +2640,7 @@ dependencies = [
 [[package]]
 name = "craft-stream-codecs"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "fax",
  "hayro-ccitt",
@@ -2583,11 +2651,12 @@ dependencies = [
 [[package]]
 name = "craft-svg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-geom",
  "craft-image-codecs",
  "craft-pathops",
+ "craft-png",
  "craft-xml",
  "data-url",
  "flate2",
@@ -2605,7 +2674,7 @@ dependencies = [
 [[package]]
 name = "craft-table"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-keymap",
@@ -2617,7 +2686,7 @@ dependencies = [
 [[package]]
 name = "craft-tablet"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-appkit",
  "craft-wayland",
@@ -2636,8 +2705,9 @@ dependencies = [
 [[package]]
 name = "craft-testkit"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
+ "peak_alloc",
  "process-wrap",
  "rustix 1.1.6",
  "tempfile",
@@ -2647,7 +2717,7 @@ dependencies = [
 [[package]]
 name = "craft-text"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-font-manager",
@@ -2668,7 +2738,7 @@ dependencies = [
 [[package]]
 name = "craft-texture"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2676,7 +2746,7 @@ dependencies = [
 [[package]]
 name = "craft-theme"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "base64 0.23.1",
  "bitflags 2.13.2",
@@ -2692,7 +2762,7 @@ dependencies = [
 [[package]]
 name = "craft-theme-store"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-atomic",
  "craft-behavior",
@@ -2712,7 +2782,7 @@ dependencies = [
 [[package]]
 name = "craft-tiff"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2722,7 +2792,7 @@ dependencies = [
 [[package]]
 name = "craft-time"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2731,7 +2801,7 @@ dependencies = [
 [[package]]
 name = "craft-timeline"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2747,7 +2817,7 @@ dependencies = [
 [[package]]
 name = "craft-tracked"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "serde",
 ]
@@ -2755,7 +2825,7 @@ dependencies = [
 [[package]]
 name = "craft-ui"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-cloud-ui",
  "craft-ui-canvas",
@@ -2769,7 +2839,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-canvas"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-font-catalog",
@@ -2787,7 +2857,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-contract"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "accesskit",
  "craft-behavior",
@@ -2833,7 +2903,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-macros"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2844,7 +2914,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-panels"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2862,7 +2932,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-patterns"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2885,7 +2955,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-shell"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2909,7 +2979,7 @@ dependencies = [
 [[package]]
 name = "craft-ui-widgets"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-behavior",
  "craft-host",
@@ -2929,10 +2999,11 @@ dependencies = [
 [[package]]
 name = "craft-update"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "base64 0.22.1",
  "craft-host",
+ "craft-http-log",
  "craft-theme",
  "craft-ui",
  "dunce",
@@ -2954,13 +3025,23 @@ dependencies = [
  "verifysign",
  "winreg",
  "winsafe",
+ "winx",
  "zip",
+]
+
+[[package]]
+name = "craft-video"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
+dependencies = [
+ "craft-media",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "craft-wayland"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "raw-window-handle",
  "rustix 1.1.6",
@@ -2973,7 +3054,7 @@ dependencies = [
 [[package]]
 name = "craft-webp"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2981,7 +3062,7 @@ dependencies = [
 [[package]]
 name = "craft-win32"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "windows-sys 0.61.2",
  "winsafe",
@@ -2990,7 +3071,7 @@ dependencies = [
 [[package]]
 name = "craft-window"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "craft-appkit",
  "craft-atomic",
@@ -3017,7 +3098,7 @@ dependencies = [
 [[package]]
 name = "craft-winprint-gdi"
 version = "0.1.0"
-source = "git+https://github.com/storytold/winprint.rs?rev=bedb1ab87a049abb64f3dd1c2f904138f97d2183#bedb1ab87a049abb64f3dd1c2f904138f97d2183"
+source = "git+https://github.com/storytold/winprint.rs?rev=e157fbd3e89989cc3deb4db63dd3f527c76673bb#e157fbd3e89989cc3deb4db63dd3f527c76673bb"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -3025,7 +3106,7 @@ dependencies = [
 [[package]]
 name = "craft-xcf"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "crabz2",
  "flate2",
@@ -3036,7 +3117,7 @@ dependencies = [
 [[package]]
 name = "craft-xml"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "quick-xml 0.41.0",
  "serde",
@@ -3046,7 +3127,7 @@ dependencies = [
 [[package]]
 name = "craft-zip"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "flate2",
  "thiserror 2.0.21",
@@ -3448,7 +3529,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "bytemuck",
  "emath",
@@ -3483,7 +3564,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -3520,7 +3601,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "accesskit",
  "ahash",
@@ -3541,7 +3622,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -3560,7 +3641,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -3586,7 +3667,7 @@ dependencies = [
 [[package]]
 name = "egui_extras"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "ahash",
  "egui",
@@ -3600,7 +3681,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3613,7 +3694,7 @@ dependencies = [
 [[package]]
 name = "egui_kittest"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "dify",
  "eframe",
@@ -3639,7 +3720,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "bytemuck",
  "serde",
@@ -3732,7 +3813,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -3752,6 +3833,7 @@ dependencies = [
  "unicode-bidi",
  "unicode-general-category",
  "unicode-properties",
+ "unicode-script",
  "unicode-segmentation",
  "vello_cpu 0.2.0",
 ]
@@ -3759,7 +3841,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 dependencies = [
  "brotli 9.1.3",
  "brotli-decompressor 6.3.2",
@@ -4075,9 +4157,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -4531,7 +4613,7 @@ dependencies = [
 [[package]]
 name = "hayro"
 version = "0.7.1"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "bytemuck",
  "hayro-interpret",
@@ -4561,7 +4643,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.7.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "bitflags 2.13.2",
  "hayro-cmap",
@@ -4579,7 +4661,7 @@ dependencies = [
 [[package]]
 name = "hayro-jbig2"
 version = "0.3.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "fearless_simd",
  "hayro-ccitt",
@@ -4603,7 +4685,7 @@ checksum = "bc2d80da85f31c3fdc0366431f44cfd645a9da1e242ed1f4a61f213d9765660f"
 [[package]]
 name = "hayro-syntax"
 version = "0.7.2"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "flate2",
  "hayro-ccitt",
@@ -5738,7 +5820,7 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 [[package]]
 name = "linesweeper"
 version = "0.5.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "arrayvec",
  "kurbo 0.13.1",
@@ -6883,6 +6965,12 @@ dependencies = [
  "memchr",
  "ryu",
 ]
+
+[[package]]
+name = "peak_alloc"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccc90935a8dd139fdf341762773687a1e361d3f54b396a55d9dd1f7001e484bb"
 
 [[package]]
 name = "pem-rfc7468"
@@ -9925,9 +10013,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -10041,7 +10129,7 @@ dependencies = [
 [[package]]
 name = "vello_common"
 version = "0.0.8"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "bytemuck",
  "fearless_simd",
@@ -10089,7 +10177,7 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.0.8"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 dependencies = [
  "bytemuck",
  "glifo 0.1.1",
@@ -11179,7 +11267,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.2.1"
-source = "git+https://github.com/storytold/winprint.rs?rev=bedb1ab87a049abb64f3dd1c2f904138f97d2183#bedb1ab87a049abb64f3dd1c2f904138f97d2183"
+source = "git+https://github.com/storytold/winprint.rs?rev=e157fbd3e89989cc3deb4db63dd3f527c76673bb#e157fbd3e89989cc3deb4db63dd3f527c76673bb"
 dependencies = [
  "fmt-derive",
  "scopeguard",
@@ -11480,9 +11568,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -11539,9 +11627,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -11748,9 +11836,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.1"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
@@ -11776,9 +11864,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -11790,29 +11878,29 @@ dependencies = [
 [[patch.unused]]
 name = "egui_demo_lib"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 
 [[patch.unused]]
 name = "egui_inspection"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 
 [[patch.unused]]
 name = "egui_system_font_provider"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
+source = "git+https://github.com/storytold/egui.git?rev=45d00d3c4099ede1ba4ea4c9e4f97f3106422df7#45d00d3c4099ede1ba4ea4c9e4f97f3106422df7"
 
 [[patch.unused]]
 name = "hayro-cmap"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 
 [[patch.unused]]
 name = "hayro-postscript"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
 
 [[patch.unused]]
 name = "krilla"
 version = "0.8.2"
-source = "git+https://github.com/storytold/craft-libs?rev=85407fa6e7196f6c7801171c27ee1480f381585f#85407fa6e7196f6c7801171c27ee1480f381585f"
+source = "git+https://github.com/storytold/craft-libs?rev=95f4d8dc1fc639545aed093e2f57406094140fee#95f4d8dc1fc639545aed093e2f57406094140fee"
