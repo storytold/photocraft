@@ -1052,11 +1052,19 @@ fn check_layer_fits(w: u32, h: u32, target_layout: ChannelLayout, csample: CSamp
     crate::memory::check_fits(w, h, needed, available)
 }
 
+/// The bytes of the layer tiles [`image_to_document`] builds for a `w` × `h` image of 8-bit `layout`
+/// pixels.
+pub(crate) fn layer_tile_bytes_u8(w: u32, h: u32, layout: ChannelLayout) -> u64 {
+    let (_, target_layout, _, csample) = flat_target(layout, CSample::U8);
+    tile_bytes(w, h, surface_format(target_layout, csample).bytes_per_pixel() as u64)
+}
+
 /// Refuses `planes` extra one-byte-per-pixel channel surfaces of a `w` × `h` image built beside
-/// pixels that are still live, when the machine can't hold their tiles (see [`check_layer_fits`]
-/// for why, and for the small images that keep opening as they did).
-pub(crate) fn check_planes_fit(w: u32, h: u32, planes: u64, available: Option<u64>) -> Result<(), IoError> {
-    let needed = tile_bytes(w, h, 1).saturating_mul(planes);
+/// pixels that are still live, when the machine can't hold their tiles and the `beside` bytes that
+/// are live with them (see [`check_layer_fits`] for why, and for the small images that keep
+/// opening as they did). `available` is the reading taken before any of them was allocated.
+pub(crate) fn check_planes_fit(w: u32, h: u32, planes: u64, beside: u64, available: Option<u64>) -> Result<(), IoError> {
+    let needed = tile_bytes(w, h, 1).saturating_mul(planes).saturating_add(beside);
     if needed < STREAM_MIN_BYTES {
         return Ok(());
     }

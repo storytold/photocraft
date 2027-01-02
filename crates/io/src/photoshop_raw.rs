@@ -248,8 +248,12 @@ fn import_with_memory(name: &str, bytes: &[u8], layout: &RawLayout, available: O
                 RawKind::Multichannel => return Err(IoError::Unsupported("unexpected multichannel layout".into())),
             };
             if kind == RawKind::RgbWithAlphas {
-                // `image_to_document` checks the RGB layer; the 13 alpha planes come after it.
-                crate::flat::check_planes_fit(layout.width, layout.height, (in_ch - 3) as u64, available)?;
+                // `image_to_document` checks the RGB layer alone, before the alpha planes exist. The planes
+                // are built while the packed copy and the layer's tiles are still live, so all three are
+                // checked together, against the memory free before any of them is allocated.
+                let packed = (n_px as u64).saturating_mul(out_ch as u64);
+                let beside = packed.saturating_add(crate::flat::layer_tile_bytes_u8(layout.width, layout.height, ch_layout));
+                crate::flat::check_planes_fit(layout.width, layout.height, (in_ch - 3) as u64, beside, available)?;
             }
             let owned = pack_interleaved(pixels, n_px, in_ch, out_ch, layout.interleaved, invert)?;
             let img = Image::from_u8(layout.width, layout.height, ch_layout, owned)?;
@@ -263,7 +267,7 @@ fn import_with_memory(name: &str, bytes: &[u8], layout: &RawLayout, available: O
             r
         }
         RawKind::Multichannel => {
-            crate::flat::check_planes_fit(layout.width, layout.height, in_ch as u64, available)?;
+            crate::flat::check_planes_fit(layout.width, layout.height, in_ch as u64, 0, available)?;
             let mut doc = Document::new(name, Size::new(layout.width, layout.height), ColorMode::Multichannel, SampleType::U8);
             let mut background = Layer::raster("Background", doc.pixel_format());
             background.locks.transparency = true;

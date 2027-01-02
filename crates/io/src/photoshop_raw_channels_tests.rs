@@ -224,6 +224,18 @@ fn channel_planes_that_do_not_fit_free_memory_are_refused_before_they_are_built(
 }
 
 #[test]
+fn sixteen_channels_count_the_rgb_layer_and_packed_copy_beside_the_alpha_planes() {
+    // 13 planes of 2048 × 2048 take 52 MiB: free memory that holds them and the reserve, but not the
+    // packed RGB copy (12 MiB) and the layer's tiles (16 MiB) that are live while they are built.
+    let planes = 13u64 * (2048 * 2048);
+    let free = planes + crate::memory::RESERVE + (1 << 20);
+    let bytes = vec![7u8; 2048 * 2048 * 16];
+    let l = layout(2048, 2048, 16, true, false);
+    let err = import_with_memory("big16.raw", &bytes, &l, Some(free)).unwrap_err();
+    assert!(matches!(&err, IoError::Unsupported(m) if m.contains("not enough memory")), "{err}");
+}
+
+#[test]
 fn header_offset_and_hostile_sizes_are_handled_without_panic() {
     let mut with_header = b"HDR!".to_vec();
     with_header.extend_from_slice(&[200, 30, 30]);
