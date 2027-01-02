@@ -41,7 +41,7 @@ use crate::tone::{self, HistSource};
 
 const PREFIX: &str = "image.adjustments.";
 
-/// The shared adjustment host, with a side-button form for Exposure and Posterize.
+/// The shared adjustment host, with a side-button form for Exposure, Posterize and Vibrance.
 pub(crate) struct HostedAdjustDialog {
     inner: FrameworkDialog<DialogValue, AdjustAsk>,
     side: Option<SideForm>,
@@ -431,6 +431,20 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
             base.remove("source");
         }
     }
+    if taken
+        && open.kind == "curves"
+        && let Some(base) = shown.cx.base.as_object_mut()
+    {
+        let key = photocraft_engine::adjust_params::CURVES_GRAY_PICK_MIDPOINTS;
+        match params.get(key) {
+            Some(midpoints) => {
+                base.insert(key.into(), midpoints.clone());
+            }
+            None => {
+                base.remove(key);
+            }
+        }
+    }
     match read {
         Some(value) if change == Change::Edit => *dialog.value_mut() = DialogValue { value, ..shown },
         Some(value) => dialog.seed(DialogValue { value, ..shown }),
@@ -730,7 +744,7 @@ pub(crate) fn open_smart_filter(app: &mut PhotocraftApp, command: &str, params: 
 pub(crate) fn open_smart_filter_checked(app: &mut PhotocraftApp, command: &str, params: &Value, target: Value) -> Result<DialogId, Refused> {
     let completed = complete_params(app, command, params);
     let mut recorded = completed.as_ref().unwrap_or(params).as_object().cloned().unwrap_or_default();
-    recorded.retain(|key, _| !key.starts_with("__"));
+    recorded.retain(|key, _| !key.starts_with("__") || key == photocraft_engine::adjust_params::CURVES_GRAY_PICK_MIDPOINTS);
     let index = target.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or(None)?;
     open_hosted(app, command, Value::Object(recorded), Some((index, target)), Some(params.clone()), false)
 }
@@ -1065,6 +1079,7 @@ fn open_hosted(
     let side = match kind.as_str() {
         "exposure" => Some(("exposure", tl!("Exposure").to_string(), adjust_editors::exposure_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
         "posterize" => Some(("posterize", tl!("Posterize").to_string(), adjust_editors::posterize_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
+        "vibrance" => Some(("vibrance", tl!("Vibrance").to_string(), adjust_editors::vibrance_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
         _ => None,
     }
     .map(|(kind, title, rows)| SideForm { kind, title, rows, open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });

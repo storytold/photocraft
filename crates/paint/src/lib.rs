@@ -19,6 +19,7 @@ use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
 
 pub mod bg_erase;
+pub mod bristle;
 pub mod brush;
 pub mod curve;
 pub mod dynamics;
@@ -36,6 +37,7 @@ pub mod rng;
 pub mod symmetry;
 pub mod tile;
 
+pub use bristle::{BristleShape, BristleTip, MAX_BRISTLE_SIZE};
 pub use brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MAX_BRUSH_SIZE, MAX_SCATTER, MaskMode, Pattern, PatternStyle, Pose, PresetCaptures,
     PresetEraserMode, Scattering, SectionLocks, ShapeDynamics, Smoothing, TargetColor, Texture, TipShape, Transfer,

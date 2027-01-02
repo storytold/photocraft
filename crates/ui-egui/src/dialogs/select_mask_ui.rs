@@ -152,6 +152,8 @@ pub(crate) struct PcSelectMaskSource {
     revision: u64,
     layer: Option<LayerId>,
     target_mask: bool,
+    /// The session takes the document in sRGB ([`crate::select_mask_view::takes_srgb`]), read when the source is built.
+    srgb: bool,
     /// Document pixels per reduced-copy pixel without High Quality Preview.
     k: u32,
     display: Option<Arc<photocraft_engine::display_color::CanvasDisplay>>,
@@ -168,6 +170,7 @@ impl PcSelectMaskSource {
         layer: Option<LayerId>,
         target_mask: bool,
         display: Option<Arc<photocraft_engine::display_color::CanvasDisplay>>,
+        srgb: bool,
     ) -> Self {
         let size = [doc.size.width, doc.size.height];
         let k = u32::try_from((size[0].max(size[1]) as usize).div_ceil(PROXY_SIDE).max(1)).unwrap_or(u32::MAX);
@@ -182,14 +185,15 @@ impl PcSelectMaskSource {
             error: Mutex::new(None),
             last_request: Mutex::new(None),
         });
-        PcSelectMaskSource { doc, revision, layer, target_mask, k, display, image, shared, held_ok_ran: AtomicBool::new(false) }
+        PcSelectMaskSource { doc, revision, layer, target_mask, srgb, k, display, image, shared, held_ok_ran: AtomicBool::new(false) }
     }
 
     /// The source over the active document as it is now.
     fn of_active(app: &PhotocraftApp, layer: Option<LayerId>, target_mask: bool) -> Option<Self> {
         let st = app.session.active()?;
         let display = crate::canvas::canvas_display(app, &st.doc, None).0;
-        Some(Self::new(Arc::clone(&st.doc), st.revision, layer, target_mask, display))
+        let srgb = crate::select_mask_view::takes_srgb(&app.session, &st.doc);
+        Some(Self::new(Arc::clone(&st.doc), st.revision, layer, target_mask, display, srgb))
     }
 
     /// The job's inputs for `request`.
@@ -207,6 +211,7 @@ impl PcSelectMaskSource {
             layer: self.layer,
             k,
             target_mask: self.target_mask,
+            srgb: self.srgb,
             edits: request.session.edits.iter().filter_map(|e| serde_json::to_value(e).ok()).collect(),
             params,
             recipe: request.recipe.clone(),
@@ -269,6 +274,7 @@ struct Job {
     layer: Option<LayerId>,
     k: u32,
     target_mask: bool,
+    srgb: bool,
     /// The edits of the request's session (with Real-Time Refinement, the one being drawn is already in it).
     edits: Vec<Value>,
     /// The refinement params with `refineStrokes`, without `edits`.
@@ -631,7 +637,7 @@ fn compute(job: Job, cancel: &Cancel) -> Result<Computed, String> {
             o.remove("target");
         }
     }
-    let shown = with_engine_cancel(cancel, |ctx| crate::select_mask_view::preview_proxy(doc, layer, &params, &job.recipe, k, Some(ctx)));
+    let shown = with_engine_cancel(cancel, |ctx| crate::select_mask_view::preview_proxy(doc, layer, &params, &job.recipe, job.srgb, k, Some(ctx)));
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
     }

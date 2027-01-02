@@ -223,6 +223,7 @@ fn roundtrips() {
         space: ToneSpace::Rgb,
         black: Vec::new(),
         pencil: false,
+        gray_pick_midpoints: None,
     });
     // CMYK ink curves and levels keep their black record.
     let ink = Adjustment::Curves {
@@ -231,6 +232,7 @@ fn roundtrips() {
         space: ToneSpace::Cmyk,
         black: pts(&[(0, 0), (128, 100), (255, 255)]),
         pencil: false,
+        gray_pick_midpoints: None,
     };
     let b = write(&ink);
     assert_eq!(parse(&b[0].0, &b[0].1, None, Channels::Cmyk), ink);
@@ -929,6 +931,7 @@ fn gray_curves_reads_first_channel_record_into_master() {
         space: ToneSpace::Rgb,
         black: Vec::new(),
         pencil: false,
+        gray_pick_midpoints: None,
     };
     let read = |a: &Adjustment| {
         let b = write(a);

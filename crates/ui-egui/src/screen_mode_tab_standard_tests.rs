@@ -156,10 +156,12 @@ fn tab_in_standard_hides_only_the_editor_chrome_and_keeps_the_window_chrome() {
     // The canvas edges follow the freed bars' own rects (all measured from this layout, never a literal):
     // the pad from an edge to its bar stays the same, so the canvas grew by exactly the bar's rect.
     let pad_top = side(c, 1) - f64::from(options.max.y);
-    let pad_bottom = f64::from(status.min.y) - side(c, 3);
-    assert!(pad_top >= 0.0 && pad_bottom >= 0.0, "before Tab the canvas sits under the options bar and above the status bar");
+    // Only the horizontal scroll bar's strip overlaps the status row.
+    let strip = widget_rect(&h, "Horizontal scroll bar").height();
+    let pad_bottom = f64::from(status.min.y + strip) - side(c, 3);
+    assert!(pad_top >= 0.0 && pad_bottom >= 0.0, "before Tab the picture sits under the options bar and above the status bar");
     assert!((side(g, 1) - (f64::from(options.min.y) + pad_top)).abs() < 0.6, "the canvas top reached up by exactly the options bar's own rect");
-    assert!((f64::from(status.min.y) - side(g, 3) - pad_bottom).abs() < 0.6, "the bottom did not move: the status bar keeps exactly its own room");
+    assert!((f64::from(status.min.y + strip) - side(g, 3) - pad_bottom).abs() < 0.6, "the bottom did not move: the status bar keeps exactly its own room");
     assert!(side(g, 2) > side(c, 2), "and it reaches into the room the panel dock freed");
 
     press_tab(&mut h);
