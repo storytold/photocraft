@@ -1203,6 +1203,10 @@ impl PanelSet {
             app.ui.filter_mask_target = None;
             app.ui.vector_mask_target = m;
             app.ui.mask_target &= !m;
+            if m {
+                // Targeting the vector mask switches Properties to it, as the pixel mask's thumbnail does.
+                app.ui.properties_layer = None;
+            }
             app.sync_mask_targets();
         }
         if let Some(m) = self.filter_mask_target {

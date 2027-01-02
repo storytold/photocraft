@@ -353,6 +353,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                     crate::type_panels_ui::color_picker::pending_key(app),
                     // Its Align To drop-down shows the Move tool's option, which the options bar's Align To also sets.
                     app.ui.tool_options.move_align_to_canvas,
+                    // Which layer's own content Properties shows over a targeted mask: the Gradient tool's preview click
+                    // sets it without a command.
+                    app.ui.properties_layer,
                 ),
             ),
         ),

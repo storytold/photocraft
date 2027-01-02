@@ -251,12 +251,16 @@ fn the_preview_shows_the_fill_layers_rows_while_its_mask_is_targeted() {
         let ctx = h.ctx.clone();
         if vector {
             h.state_mut().run("layer.vectorMask.revealAll", json!({})).unwrap();
+            assert_eq!(h.state().ui.properties_layer, None, "adding a vector mask shows its page in Properties");
             crate::panels::layers_events::run_actions(h.state_mut(), &ctx, vec![("ui.vectorMaskTarget".into(), json!(true))]);
+            assert_eq!(h.state().ui.properties_layer, None, "targeting the vector mask shows its page in Properties");
         } else {
+            // The thumbnail click clears it before it queues the target (`layers_events`).
+            h.state_mut().ui.properties_layer = None;
             crate::panels::layers_events::run_actions(h.state_mut(), &ctx, vec![("ui.maskTarget".into(), json!(true))]);
         }
-        h.state_mut().ui.properties_layer = None;
-        crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
+        // Properties is open on the mask's page when the preview is clicked.
+        crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
         h.run_steps(4);
         let layer = h.state().session.active().unwrap().doc.layer(h.state().session.active().unwrap().active_layer.unwrap()).unwrap().clone();
         let mask_targeted = |h: &H| {
