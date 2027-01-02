@@ -18,12 +18,12 @@ const CLEAR: &str = "Clear Recent Glyphs";
 
 fn click(h: &mut AppHarness, at: Pos2) {
     h.event(Event::PointerMoved(at));
-    h.run_steps(4);
+    h.run_steps(1);
     for pressed in [true, false] {
         h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
         h.run_steps(1);
     }
-    h.run_steps(12);
+    h.run_steps(4);
 }
 
 fn open_menu(h: &mut AppHarness) {

@@ -100,14 +100,17 @@ fn a_hidden_layer_is_asked_about_when_the_run_reaches_it_and_skip_goes_on_with_t
 #[test]
 fn skip_all_passes_later_layers_of_its_kind_in_this_run_and_cancel_ends_a_run() {
     let mut h = harness();
-    open(&mut h, &[
-        ("Low", "Teh cat", false, false),
-        ("Ghost 1", "Frist", true, false),
-        ("Lock 1", "Lockd", false, true),
-        ("Ghost 2", "Secnd", true, false),
-        ("Lock 2", "Thrid", false, true),
-        ("High", "Fourht dog", false, false),
-    ]);
+    open(
+        &mut h,
+        &[
+            ("Low", "Teh cat", false, false),
+            ("Ghost 1", "Frist", true, false),
+            ("Lock 1", "Lockd", false, true),
+            ("Ghost 2", "Secnd", true, false),
+            ("Lock 2", "Thrid", false, true),
+            ("High", "Fourht dog", false, false),
+        ],
+    );
     click(&mut h, "Ignore");
     assert_eq!(asked(&h), Some(("Ghost 1".into(), Pass::Hidden)));
     click(&mut h, "Skip All");
@@ -135,8 +138,7 @@ fn skip_all_passes_later_layers_of_its_kind_in_this_run_and_cancel_ends_a_run() 
 fn headless_list_leaves_hidden_and_locked_layers_out_and_reports_them() {
     let mut s = photocraft_engine::Session::new();
     document(&mut s, &[("Low", "Teh cat", false, false), ("Ghost", "Teh ghost", true, false), ("Lock", "Teh lock", false, true)]);
-    let ids: Vec<u64> =
-        ["Ghost", "Lock"].iter().map(|n| s.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.name == *n).unwrap().2.id.0).collect();
+    let ids: Vec<u64> = ["Ghost", "Lock"].iter().map(|n| s.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.name == *n).unwrap().2.id.0).collect();
     let r = s.execute("edit.checkSpelling", json!({"action": "list"})).unwrap();
     let layers: Vec<u64> = r["misspellings"].as_array().unwrap().iter().map(|m| m["layer"].as_u64().unwrap()).collect();
     assert!(layers.iter().all(|l| !ids.contains(l)), "{r}");
