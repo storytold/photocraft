@@ -220,11 +220,10 @@ const WAVE: &[Key] = &[
 
 const WAVE_UNDEFINED: &[(&str, &str)] = &[("RptE", "repeat"), ("WrpA", "wrap")];
 
-/// `filter.distort.wave`'s own limits where the command plays narrower than Photoshop's 1..999
-/// (the renderer draws at most [`photocraft_algo::MAX_WAVE_GENERATORS`] generators). A value
+/// `filter.distort.wave`'s own limits; the lengths and heights are narrower than Photoshop's 1..999. A value
 /// Photoshop plays but the command plays differently keeps the step on import, rather than mapping
 /// a step that differs when it plays. On export `wave_to` writes a whole value past the limits as
-/// the command plays it; only too many generators, and values that are not whole numbers, are refused.
+/// the command plays it; only values that are not whole numbers are refused.
 const WAVE_COMMAND_LIMITS: &[(&str, f64, f64)] = &[
     ("generators", 1.0, photocraft_algo::MAX_WAVE_GENERATORS as f64),
     ("wavelengthMin", 1.0, 998.0),
@@ -292,7 +291,6 @@ pub(super) fn wave_to(_: &str, p: &Value) -> Option<Descriptor> {
             *value = used;
         }
     }
-    // More generators than PhotoCraft draws are still refused.
     if !p.as_object().is_none_or(wave_command_takes) {
         return None;
     }

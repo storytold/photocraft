@@ -693,20 +693,17 @@ fn distort_filter_params(class: &str, f: &Descriptor) -> Option<J> {
         }
         ("Wave", Some(f)) if exact_keys(f, &WAVE_KEYS) => {
             // PhotoCraft's Wave has no Scale: a scaled wave stays verbatim rather than lose it. The
-            // same for more generators than the renderer models, which would draw fewer than
-            // Photoshop did (and than the file asks for, once its cached pixels are re-rendered).
-            let generators = int(f, "NmbG")?;
-            let modelled = u32::try_from(generators).is_ok_and(|g| (1..=photocraft_algo::MAX_WAVE_GENERATORS).contains(&g));
-            if int(f, "SclH")? != 100 || int(f, "SclV")? != 100 || !modelled {
+            // same for a number outside the command's ranges, which would be drawn as another one than the file asks for.
+            if int(f, "SclH")? != 100 || int(f, "SclV")? != 100 {
                 return None;
             }
             json!({
                 "type": enum_name(f, "Wvtp", "Wvtp", &WAVE_TYPE)?,
-                "generators": generators,
-                "wavelengthMin": int(f, "WLMn")?,
-                "wavelengthMax": int(f, "WLMx")?,
-                "amplitudeMin": int(f, "AmMn")?,
-                "amplitudeMax": int(f, "AmMx")?,
+                "generators": int_in(f, "NmbG", 1, photocraft_algo::MAX_WAVE_GENERATORS as i32)?,
+                "wavelengthMin": int_in(f, "WLMn", 1, 998)?,
+                "wavelengthMax": int_in(f, "WLMx", 2, 999)?,
+                "amplitudeMin": int_in(f, "AmMn", 1, 998)?,
+                "amplitudeMax": int_in(f, "AmMx", 1, 999)?,
                 "undefinedAreas": enum_name(f, "UndA", "UndA", &UNDEFINED_AREAS)?,
                 // `RndS` is a signed long; the seed is its bit pattern.
                 "seed": (int(f, "RndS")? as u32),

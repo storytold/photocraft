@@ -362,8 +362,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
                 Some(s) => Value::Integer(s as i32),
                 None => pi(p, "seed", 0.0),
             };
-            // The renderer draws at most MAX_WAVE_GENERATORS: write what PhotoCraft rendered, so
-            // Photoshop doesn't draw more generators than the user saw.
+            // A count out of range is drawn as the closest allowed one: write what PhotoCraft rendered.
             let generators = pf(p, "generators", 5.0).round().clamp(1.0, f64::from(photocraft_algo::MAX_WAVE_GENERATORS)) as i32;
             d.with("Wvtp", enum_param(p, "type", "sine", "Wvtp", &WAVE_TYPE)?)
                 .with("NmbG", Value::Integer(generators))

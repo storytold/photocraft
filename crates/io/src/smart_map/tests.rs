@@ -998,16 +998,13 @@ fn photoshop_distort_filters_read_and_write_like_photoshop() {
     let f = filter_from_item(&item);
     assert_eq!(f.command, UNSUPPORTED_FILTER);
     assert_eq!(item_for_filter(&f).unwrap().get("Fltr"), item.get("Fltr"));
-    // Unscaled, but with 332 generators (the renderer draws 64 at most), it stays Photoshop's too.
-    let mut unscaled = match item.get("Fltr") {
-        Some(Value::Descriptor(d)) => d.clone(),
-        other => panic!("wave: no Fltr ({other:?})"),
-    };
-    set(&mut unscaled, "SclV", Value::Integer(100));
-    let item = photoshop_fltr_item(unscaled);
-    let f = filter_from_item(&item);
-    assert_eq!(f.command, UNSUPPORTED_FILTER);
-    assert_eq!(item_for_filter(&f).unwrap().get("Fltr"), item.get("Fltr"));
+    // Unscaled, it opens with all of its 332 generators and carries the same settings back (#32441).
+    let ps = unscaled_wave();
+    let f = filter_from_item(&photoshop_fltr_item(ps.clone()));
+    assert_eq!((f.command.as_str(), &f.params["generators"]), ("filter.distort.wave", &json!(332)));
+    let back = item_for_filter(&f).unwrap();
+    let ours = get_desc(&back, "Fltr").unwrap();
+    assert_eq!((&ours.class_id, &ours.items), (&ps.class_id, &ps.items));
 
     // An extra or repeated setting PhotoCraft doesn't model keeps the filter Photoshop's, unchanged.
     let mut fltrs: Vec<Descriptor> = PHOTOSHOP_FLTR.iter().map(|(_, _, hex)| Descriptor::from_bytes(&from_hex(hex).unwrap()).unwrap()).collect();
@@ -1040,10 +1037,9 @@ fn unscaled_wave() -> Descriptor {
 #[test]
 fn wave_maps_up_to_the_generators_the_renderer_models() {
     let max = i32::try_from(photocraft_algo::MAX_WAVE_GENERATORS).unwrap();
-    assert_eq!(max, 64);
     let mut wave = Descriptor::from_bytes(&from_hex(PHOTOSHOP_WAVE).unwrap()).unwrap();
     set(&mut wave, "SclV", Value::Integer(100));
-    for (generators, mapped) in [(1, true), (max, true), (max + 1, false), (999, false), (0, false), (-1, false)] {
+    for (generators, mapped) in [(1, true), (65, true), (max, true), (max + 1, false), (0, false), (-1, false)] {
         set(&mut wave, "NmbG", Value::Integer(generators));
         let item = photoshop_fltr_item(wave.clone());
         let f = filter_from_item(&item);
@@ -1068,12 +1064,26 @@ fn wave_maps_up_to_the_generators_the_renderer_models() {
     }
 }
 
-/// PhotoCraft draws at most `MAX_WAVE_GENERATORS` generators, so a Wave edited past that exports
-/// the 64 it rendered, and a count below 1 exports 1, instead of Photoshop drawing more.
+/// A wavelength or amplitude the command would run as another number keeps the filter Photoshop's, unchanged.
+#[test]
+fn a_wave_outside_the_commands_ranges_stays_unchanged() {
+    for (key, first, last) in [("WLMn", 1, 998), ("WLMx", 2, 999), ("AmMn", 1, 998), ("AmMx", 1, 999)] {
+        for (value, mapped) in [(first - 1, false), (first, true), (last, true), (last + 1, false)] {
+            let mut wave = unscaled_wave();
+            set(&mut wave, key, Value::Integer(value));
+            let item = photoshop_fltr_item(wave);
+            let f = filter_from_item(&item);
+            assert_eq!(f.command == "filter.distort.wave", mapped, "{key} {value}");
+            assert_eq!(get_desc(&item_for_filter(&f).unwrap(), "Fltr").unwrap().items, get_desc(&item, "Fltr").unwrap().items, "{key} {value}");
+        }
+    }
+}
+
+/// A count out of range is drawn as the closest allowed one, so that one is exported; every other count is kept.
 #[test]
 fn wave_export_writes_only_the_generators_the_renderer_draws() {
     let max = i32::try_from(photocraft_algo::MAX_WAVE_GENERATORS).unwrap();
-    for (stored, written) in [(100, max), (999, max), (max + 1, max), (max, max), (5, 5), (1, 1), (0, 1), (-3, 1)] {
+    for (stored, written) in [(100, 100), (max + 1, max), (max, max), (5, 5), (1, 1), (0, 1), (-3, 1)] {
         let wave = sf(
             "filter.distort.wave",
             json!({"type": "sine", "generators": stored, "wavelengthMin": 20, "wavelengthMax": 90, "amplitudeMin": 4, "amplitudeMax": 30}),

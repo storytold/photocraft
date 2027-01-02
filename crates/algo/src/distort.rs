@@ -170,9 +170,8 @@ pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: Sph
     })
 }
 
-/// The most Wave generators the renderer models: it clamps the setting to this, so a file asking
-/// for more (the command allows up to 999) would render differently from how it was authored.
-pub const MAX_WAVE_GENERATORS: u32 = 64;
+/// The most Wave generators: the command's own limit, and all of them are drawn (#32441).
+pub const MAX_WAVE_GENERATORS: u32 = 999;
 
 /// Wave generator settings.
 pub(crate) struct WaveSpec {
@@ -218,16 +217,29 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     // the fractional part of the seam. Other distortions wrap each tap instead.
     let wrap = w.undefined == UndefinedAreas::Wrap;
     let edge = if wrap { Edge::Repeat } else { edge_of(w.undefined) };
-    remap(src, out, ctx, edge, |x, y| {
-        let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
-        let (mut dx, mut dy) = (0.0, 0.0);
-        for &(len, amp, p1, p2) in &gens {
-            dx += amp * shape(w.wave_type, ly, len, p1);
-            dy += amp * shape(w.wave_type, lx, len, p2);
+    // The shift across depends only on the row and the shift down only on the column, so each is summed once.
+    let across: Vec<f32> = (out.y0..out.y1)
+        .map(|y| y as f32 + 0.5 - b.y0 as f32)
+        .map(|ly| gens.iter().fold(0.0, |sum, &(len, amp, phase, _)| sum + amp * shape(w.wave_type, ly, len, phase)))
+        .collect();
+    let down: Vec<f32> = (out.x0..out.x1)
+        .map(|x| x as f32 + 0.5 - b.x0 as f32)
+        .map(|lx| gens.iter().fold(0.0, |sum, &(len, amp, _, phase)| sum + amp * shape(w.wave_type, lx, len, phase)))
+        .collect();
+    // Walked beside the pixels, not looked up by their centres: far from the origin a centre rounds to the next pixel.
+    let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * src.ch);
+    let mut tmp = vec![0.0f32; src.ch];
+    for (y, dx) in (out.y0..out.y1).zip(&across) {
+        for (x, dy) in (out.x0..out.x1).zip(&down) {
+            let (mut sx, mut sy) = (x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+            if wrap {
+                (sx, sy) = (wave_coordinate(sx, b.x0, b.width()), wave_coordinate(sy, b.y0, b.height()));
+            }
+            src.sample(sx, sy, edge, ctx.bounds, ctx.alpha, &mut tmp);
+            res.extend_from_slice(&tmp);
         }
-        let (sx, sy) = (x + dx, y + dy);
-        if wrap { (wave_coordinate(sx, b.x0, b.width()), wave_coordinate(sy, b.y0, b.height())) } else { (sx, sy) }
-    })
+    }
+    res
 }
 
 fn wave_coordinate(position: f32, start: i32, length: u32) -> f32 {
