@@ -823,6 +823,13 @@ pub(crate) fn a_file_naming_some_rows_is_listed_whole(case: &Case) {
     set(&mut o.h, o.id, other, changed.clone());
     load(&mut o, &path);
     assert!(question(&o.h).is_none() && take_alert(&mut o.h).is_none(), "the same file matches its own listing");
+    // The file names one row: the changed one keeps its value, which the preset does not hold, so the menu shows Custom.
+    assert_eq!(menu(&o.h, o.id), CUSTOM);
+    let part = saved(&o.h.ctx, case.command).into_iter().find(|preset| preset.name == "Part").expect("listed");
+    assert!(!near(&part.values[*other], changed), "the listed preset is unchanged: {:?}", part.values);
+    // A file that leaves nothing beside the preset keeps it in the menu.
+    set(&mut o.h, o.id, KEY, json!(format!("{USER}Part")));
+    load(&mut o, &path);
     assert_eq!(menu(&o.h, o.id), format!("{USER}Part"));
 }
 

@@ -581,10 +581,25 @@ fn load(app: &mut PhotocraftApp, id: DialogId, command: &str) -> Result<Value, S
         }
         // A preset already listed with the same values keeps the name it is listed under and its stored values: the
         // file's rows are set and nothing is listed again, so a row the preset holds no value for (an unset colour) does
-        // not take the dialog's current one into the preset.
+        // not take the dialog's current one into the preset. The menu names the preset only when every kept row, one
+        // without a value included, is what the preset holds; a file that names some rows leaves the others as they
+        // were, so it can leave the dialog beside the preset, and the menu then shows Custom.
         if let Some(held) = held {
             let rows = kept_rows(app, &command);
             apply(app, id, &rows, values, &format!("{USER}{}", held.name));
+            let now = values_of(app, id, &command).unwrap_or_default();
+            let alike = rows.iter().all(|row| match (now.get(&row.key), held.values.get(&row.key)) {
+                (Some(now), Some(stored)) => same(now, stored),
+                (None, None) => true,
+                _ => false,
+            });
+            if !alike {
+                set_hidden(app, id, KEY, json!(CUSTOM));
+                set_hidden(app, id, APPLIED, json!(CUSTOM));
+                // The menu changed away from the control that was used.
+                let note = crate::i18n::fmt(tl!("Preset: {name}"), &[("name", tl!("Custom"))]);
+                craft::ui::runtime::access::announce(app.ctx(), note, craft::ui::runtime::access::Politeness::Polite);
+            }
             return Ok(Value::Null);
         }
         finish_replace(app, id, &command, preset, None, Some(values)).or_else(|error| {

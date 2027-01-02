@@ -100,12 +100,19 @@ fn a_colour_without_a_value_is_part_of_the_entry() {
     assert_eq!(testing::menu(&o.h, o.id), format!("{USER}A"));
     assert!(!has(&o, "branchesColor"), "a preset without the colour clears it: {:?}", testing::settings(&o.h, o.id));
 
-    // A colour picked after A was chosen does not enter A when its own file is loaded.
+    // A's own file, loaded while every row is what A holds, leaves A in the menu.
+    testing::load(&mut o, &file_a);
+    assert!(testing::question(&o.h).is_none() && testing::take_alert(&mut o.h).is_none(), "the file matches its own listing");
+    assert_eq!(testing::menu(&o.h, o.id), format!("{USER}A"));
+
+    // A colour picked after A was chosen does not enter A when its own file is loaded, and the menu shows Custom: the
+    // dialog holds a colour A does not.
     testing::set(&mut o.h, o.id, "leavesColor", red.clone());
     testing::load(&mut o, &file_a);
     assert!(testing::question(&o.h).is_none() && testing::take_alert(&mut o.h).is_none(), "the file matches its own listing");
     assert!(!held(&o, "A").values.contains_key("leavesColor"), "{:?}", held(&o, "A").values);
-    assert_eq!(testing::menu(&o.h, o.id), format!("{USER}A"));
+    assert!(has(&o, "leavesColor"), "the file leaves the colour it does not name");
+    assert_eq!(testing::menu(&o.h, o.id), CUSTOM);
 
     // A file that names some rows leaves the others, a colour included, as they are.
     let file = json!({"photocraft": "filterPreset", "version": 1, "command": case.command, "name": "Part", "values": {"leavesAmount": 80}});
