@@ -38,14 +38,20 @@ pub(super) fn hex(c: [f32; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
 }
 
-pub(super) fn stroke_param(app: &PhotocraftApp) -> Value {
-    let o = &app.ui.tool_options;
+pub(crate) fn stroke_param(app: &PhotocraftApp) -> Value {
+    stroke_param_of(app, &app.ui.tool_options)
+}
+
+/// [`stroke_param`] from `o`'s stroke fields, which are those of the active tool's group: `o` is a copy
+/// synced to another group's stroke (`sync_shape_stroke`) to read that group's stroke. `app` is only
+/// the document, for the inks of a CMYK one.
+pub(crate) fn stroke_param_of(app: &PhotocraftApp, o: &ToolOptions) -> Value {
     if o.stroke_width <= 0.0 {
         return Value::Null;
     }
     let mut p = o.shape_stroke.params();
     p["width"] = json!(o.stroke_width);
-    p["color"] = tool_paint_param(app, true);
+    p["color"] = o.shape_stroke_gradient.as_ref().map_or_else(|| solid_paint_param(native_color(app, o.shape_stroke_color, o.shape_stroke_cmyk)), paint_param);
     p
 }
 
