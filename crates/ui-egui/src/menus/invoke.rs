@@ -865,15 +865,32 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             {
                 return Ok(dialog_reply(dialog));
             }
-            let st = app.session.active().ok_or_else(|| no_document("no document"))?;
-            let id = params.get("layer").and_then(Value::as_u64).or(st.active_layer.map(|l| l.0));
+            let (no_selection, active_id) =
+                app.session.active().ok_or_else(|| no_document("no document")).map(|st| (st.selected_layers().is_empty(), st.active_layer.map(|l| l.0)))?;
+            // Bare no-selection fallback, identified without mutating (#30553): an editor
+            // already open is left alone, but explicit and selected routes below still retarget it.
+            let fallback = if params.get("layer").is_none() && no_selection { super::state::rename_no_selection_target(app) } else { None };
+            // A name field stays open after its request is taken, so both the request and the field count.
+            if fallback.is_some() && (app.layers_rename.is_some() || crate::panel_docking::name_field_open(app)) {
+                return Ok(Value::Null);
+            }
+            if fallback.is_some()
+                && let Some(why) = app.session.job_conflict_reason(id)
+            {
+                return Err(EngineError::Other(why));
+            }
+            let id = params.get("layer").and_then(Value::as_u64).or(active_id).or(fallback.map(|target| target.0));
             let id = photocraft_doc::LayerId(id.ok_or_else(|| EngineError::Other("no active layer".into()))?);
-            st.doc.layer(id).ok_or_else(|| EngineError::Other("no such layer".into()))?;
+            app.session.active().is_some_and(|st| st.doc.layer(id).is_some()).then_some(()).ok_or_else(|| EngineError::Other("no such layer".into()))?;
             // The name field is in the Layers panel, which the Home screen does not show.
             if app.home_screen_up() {
                 return Err(EngineError::Other(tl!("Leave the Home screen to rename a layer.").into()));
             }
             crate::panel_docking::show_over_hidden(app, "layers").map_err(EngineError::Other)?;
+            // Only now, past the validity and Home gates, select the fallback layer.
+            if let Some(target) = fallback {
+                app.run_typed("layer.select", json!({"layer": target.0, "mode": "replace"}))?;
+            }
             app.layers_rename = Some(id);
             // The name field needs the layer's row: its closed groups open and the row scrolls into view (#28448).
             app.pending_reveal = Some((id, craft::layers::ui::panel::Groups::Open));
@@ -2084,3 +2101,7 @@ mod type_edit_paste_automation_tests;
 #[cfg(test)]
 #[path = "type_anti_alias_edit_history_tests.rs"]
 mod type_anti_alias_edit_history_tests;
+
+#[cfg(test)]
+#[path = "rename_no_selection_tests.rs"]
+mod rename_no_selection_tests;

@@ -468,7 +468,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if let Some(enabled) = crate::analysis::enabled(app, id) {
         return enabled;
     }
-    if app.ui.text_edit.is_some() && matches!(id, "type.updateAllTextLayers" | "type.replaceAllMissingFonts" | "type.resolveMissingFonts") {
+    if type_edit_greys(app, id) {
         return false;
     }
     // The view command wrapper otherwise uses the engine's document-level availability.
@@ -572,9 +572,37 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // `enable_rules::disabled` greys it with no Warp grid drawn.
         "edit.transform.toggleWarpGuides" => true,
         "edit.defineCustomShape" => define_custom_shape_enabled(app),
+        // Rename Layer with no layer selected takes the top eligible layer instead (#30553),
+        // after every guard above, including the pending-crop and mode/Background ones.
+        "layer.renameLayer" if rename_no_selection_enabled(app) => true,
         // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
         i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),
     }
+}
+
+/// Whether a text edit greys `id` (#30411): the Type-wide updates while text is being edited.
+fn type_edit_greys(app: &PhotocraftApp, id: &str) -> bool {
+    app.ui.text_edit.is_some() && matches!(id, "type.updateAllTextLayers" | "type.replaceAllMissingFonts" | "type.resolveMissingFonts")
+}
+
+/// Whether Rename Layer's no-selection fallback applies: a top eligible layer exists and no
+/// background job holds the document, which the journaled rename would be refused for.
+fn rename_no_selection_enabled(app: &PhotocraftApp) -> bool {
+    rename_no_selection_target(app).is_some() && app.session.job_conflict_reason("layer.renameLayer").is_none()
+}
+
+/// The top layer Rename Layer falls back to with no layer selected: the top root layer,
+/// unless it is a group, an artboard or the Background, which keep today's behaviour, or
+/// the Layers panel's filter does not list it (it has no row for a name field then).
+pub(crate) fn rename_no_selection_target(app: &PhotocraftApp) -> Option<photocraft_doc::LayerId> {
+    let st = app.session.active()?;
+    if !st.selected_layers().is_empty() {
+        return None;
+    }
+    let top = st.doc.layers.last()?;
+    let eligible = !top.is_group() && top.artboard().is_none() && !st.doc.is_background(top.id);
+    let listed = crate::layer_filter_ui::listed_layers(app).is_none_or(|listed| listed.contains(&top.id));
+    (eligible && listed).then_some(top.id)
 }
 
 /// Image › Mode items that carry a checkmark.

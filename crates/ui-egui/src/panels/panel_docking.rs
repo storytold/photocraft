@@ -501,6 +501,13 @@ pub(crate) fn renamed_layer(app: &PhotocraftApp) -> Option<photocraft_doc::Layer
     app.layers_rename.filter(|_| !opening)
 }
 
+/// Whether a text field of the Layers panel (an open name field) had the key focus in the panel's last run, for the
+/// active document.
+pub(crate) fn name_field_open(app: &PhotocraftApp) -> bool {
+    let active = app.session.active().map(|st| st.doc.id);
+    active.is_some() && app.dock_model.layers_name.editing == active
+}
+
 /// Gives up the focus a name field hands to the Layers rows as it closes, while the panel shows over the hidden ones: the
 /// next Tab then brings the other panels back instead of moving on in the panel. `started`: this pass opened the field;
 /// `rows`: the rows' widget; `focused`: it has the focus. A press outside the name field (in another field too) takes the
