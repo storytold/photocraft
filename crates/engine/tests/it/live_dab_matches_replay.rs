@@ -5,18 +5,18 @@ use serde_json::json;
 
 fn setup(depth: u32, mode: &str) -> Session {
     let mut s = Session::new();
-    s.execute("file.new", json!({"width":200,"height":120,"depth":depth,"mode":mode})).unwrap();
+    s.execute("file.new", json!({"width":100,"height":60,"depth":depth,"mode":mode})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.edit("texture", |doc, active| {
         let bounds = doc.bounds();
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         let fmt = surf.format();
         let mut px = Vec::new();
-        for y in 0..120 {
-            for x in 0..200 {
+        for y in 0..60 {
+            for x in 0..100 {
                 px.extend(photocraft_raster::from_rgba(
                     &fmt,
-                    [((x * 7 + y * 3) % 31) as f32 / 31.0, x as f32 / 200.0, y as f32 / 120.0, 0.4 + ((x + y) % 7) as f32 / 12.0],
+                    [((x * 7 + y * 3) % 31) as f32 / 31.0, x as f32 / 100.0, y as f32 / 60.0, 0.4 + ((x + y) % 7) as f32 / 12.0],
                 ));
             }
         }
@@ -73,8 +73,8 @@ fn pressure_shape_and_smoothing_match_replay() {
                 }
                 _ => {}
             }
-            let points = [[40.0, 40.0, 0.1], [65.0, 50.0, 0.4], [100.0, 60.0, 1.0], [140.0, 70.0, 0.7], [60.0, 40.0, 0.2]];
-            let params = json!({"points":points,"size":40,"hardness":70,"strength":80,"opacity":55,"spacing":25});
+            let points = [[20.0, 20.0, 0.1], [32.5, 25.0, 0.4], [50.0, 30.0, 1.0], [70.0, 35.0, 0.7], [30.0, 20.0, 0.2]];
+            let params = json!({"points":points,"size":20,"hardness":70,"strength":80,"opacity":55,"spacing":25});
             s.execute(cmd, params.clone()).unwrap();
             let want = pixels(&s);
             s.execute("edit.undo", json!({})).unwrap();
@@ -109,10 +109,10 @@ fn native_modes_selection_and_lock_match_replay() {
             Ok(())
         })
         .unwrap();
-        s.execute("select.rect", json!({"x":30,"y":20,"width":110,"height":60})).unwrap();
-        let points = [[-10.0, 30.0], [80.0, 50.0], [160.0, 80.0], [60.0, 60.0]];
+        s.execute("select.rect", json!({"x":15,"y":10,"width":55,"height":30})).unwrap();
+        let points = [[-5.0, 15.0], [40.0, 25.0], [80.0, 40.0], [30.0, 30.0]];
         for cmd in cmds_at(i, d) {
-            let params = json!({"points":points,"size":30,"hardness":40,"strength":70,"opacity":37});
+            let params = json!({"points":points,"size":15,"hardness":40,"strength":70,"opacity":37});
             let expected_damage = s.execute(cmd, params.clone()).unwrap()["damage"].clone();
             let want = pixels(&s);
             s.execute("edit.undo", json!({})).unwrap();
@@ -135,9 +135,9 @@ fn native_modes_selection_and_lock_match_replay() {
 #[test]
 fn changed_document_refuses_live_pixels() {
     let mut s = setup(8, "rgb");
-    let p = json!({"points":[[40,40],[80,60]],"size":30});
+    let p = json!({"points":[[20,20],[40,30]],"size":15});
     let live = LiveDab::begin(&s, "paint.blur", &p).unwrap();
-    s.execute("paint.stroke", json!({"points":[[40,40],[80,60]],"color":"#ffffff","size":20})).unwrap();
+    s.execute("paint.stroke", json!({"points":[[20,20],[40,30]],"color":"#ffffff","size":10})).unwrap();
     let mut replay = Session::new();
     replay.add_document((*s.active().unwrap().doc).clone(), None);
     *replay.tools.brush = (*s.tools.brush).clone();
@@ -156,10 +156,10 @@ fn smudge_pickup_matches_full_neighborhood_when_pressure_expands() {
         retouch::{Smudge, apply_dab_stroke},
     };
 
-    let points = [[40.0, 40.0, 0.1], [65.0, 50.0, 0.4], [100.0, 60.0, 1.0], [140.0, 70.0, 0.7], [60.0, 40.0, 0.2]];
+    let points = [[20.0, 20.0, 0.1], [32.5, 25.0, 0.4], [50.0, 30.0, 1.0], [70.0, 35.0, 0.7], [30.0, 20.0, 0.2]];
     for depth in [8, 16, 32] {
         let mut s = setup(depth, "rgb");
-        let params = json!({"points":points,"size":40,"hardness":70,"strength":80,"opacity":55,"spacing":25});
+        let params = json!({"points":points,"size":20,"hardness":70,"strength":80,"opacity":55,"spacing":25});
         let (mut expected, lock) = {
             let st = s.active().unwrap();
             let id = st.active_layer.unwrap();
@@ -169,7 +169,7 @@ fn smudge_pickup_matches_full_neighborhood_when_pressure_expands() {
             brush: photocraft_engine::retouch_cmds::stroke_brush(&s.tools.brush, &params),
             points: points.iter().map(|q| StrokePoint::new(q[0], q[1], q[2] as f32)).collect(),
         };
-        let mut effect = Smudge::new(0.8, None, 40.0).with_alpha(Some(3));
+        let mut effect = Smudge::new(0.8, None, 20.0).with_alpha(Some(3));
         apply_dab_stroke(&mut expected, &stroke, None, lock, 40, |work, fp| effect.dab(work, fp)).unwrap();
         let bounds = s.active().unwrap().doc.bounds();
         let want = expected.read_region(bounds);
@@ -188,8 +188,8 @@ fn pressure_sized_live_dabs_commit_only_the_requested_mask_or_channel() {
     use photocraft_raster::Surface;
 
     let fill = |surface: &mut Surface| {
-        let values: Vec<f32> = (0..120).flat_map(|y| (0..200).map(move |x| ((x * 7 + y * 3) % 31) as f32 / 31.0)).collect();
-        surface.write_region(photocraft_geom::Rect::new(0, 0, 200, 120), &values);
+        let values: Vec<f32> = (0..60).flat_map(|y| (0..100).map(move |x| ((x * 7 + y * 3) % 31) as f32 / 31.0)).collect();
+        surface.write_region(photocraft_geom::Rect::new(0, 0, 100, 60), &values);
     };
     for (d, depth) in DEPTHS.into_iter().enumerate() {
         let mut s = setup(depth, "rgb");
@@ -207,8 +207,8 @@ fn pressure_sized_live_dabs_commit_only_the_requested_mask_or_channel() {
         let before = s.active().unwrap().doc.clone();
         for (i, target) in [json!("mask"), json!({"channel":0}), json!("quickMask")].into_iter().enumerate() {
             for cmd in cmds_at(i, d) {
-                let points = [[40.0, 40.0, 0.1], [65.0, 50.0, 0.4], [100.0, 60.0, 1.0], [140.0, 70.0, 0.7], [60.0, 40.0, 0.2]];
-                let params = json!({"target":target,"points":points,"size":40,"hardness":70,"strength":80,"opacity":55,"spacing":25});
+                let points = [[20.0, 20.0, 0.1], [32.5, 25.0, 0.4], [50.0, 30.0, 1.0], [70.0, 35.0, 0.7], [30.0, 20.0, 0.2]];
+                let params = json!({"target":target,"points":points,"size":20,"hardness":70,"strength":80,"opacity":55,"spacing":25});
                 s.execute(cmd, params.clone()).unwrap();
                 let want = s.active().unwrap().doc.clone();
                 s.execute("edit.undo", json!({})).unwrap();

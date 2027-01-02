@@ -5,29 +5,29 @@ use serde_json::json;
 
 fn setup_reference_doc() -> Session {
     let mut s = Session::new();
-    s.execute("file.new", json!({"width": 400, "height": 300, "depth": 8, "name": "target"})).unwrap();
+    s.execute("file.new", json!({"width": 300, "height": 30, "depth": 8, "name": "target"})).unwrap();
 
-    // Background: left half x 0..200 RGB 200/100/50, right half x 200..400 RGB 50/150/250.
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 300, "mode": "replace"})).unwrap();
+    // Wider than one raster tile (256 px). Background: left half x 0..150 RGB 200/100/50, right half x 150..300 RGB 50/150/250.
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 150, "height": 30, "mode": "replace"})).unwrap();
     s.execute("edit.fill", json!({"color": "#c86432"})).unwrap();
-    s.execute("select.rect", json!({"x": 200, "y": 0, "width": 200, "height": 300, "mode": "replace"})).unwrap();
+    s.execute("select.rect", json!({"x": 150, "y": 0, "width": 150, "height": 30, "mode": "replace"})).unwrap();
     s.execute("edit.fill", json!({"color": "#3296fa"})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
 
-    // Layer "Top": 100x100 square at (150, 100) of 0/255/0 at alpha 128.
+    // Layer "Top": 10x10 square at (145, 10) of 0/255/0 at alpha 128.
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
-    s.execute("select.rect", json!({"x": 150, "y": 100, "width": 100, "height": 100, "mode": "replace"})).unwrap();
+    s.execute("select.rect", json!({"x": 145, "y": 10, "width": 10, "height": 10, "mode": "replace"})).unwrap();
     s.execute("edit.fill", json!({"color": "#00ff00", "opacity": 128.0 * 100.0 / 255.0})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
 
     // Layer "Masked": solid red with a layer mask showing only the left half.
     s.execute("layer.new.layer", json!({"name": "Masked"})).unwrap();
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 300, "mode": "replace"})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 150, "height": 30, "mode": "replace"})).unwrap();
     s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
 
-    // Alpha 1 mask: white rectangle (0,0)-(200,150), black elsewhere.
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 150, "mode": "replace"})).unwrap();
+    // Alpha 1 mask: white rectangle (0,0)-(150,15), black elsewhere.
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 150, "height": 15, "mode": "replace"})).unwrap();
     s.execute("select.saveSelection", json!({"name": "Alpha 1"})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
 
@@ -36,7 +36,7 @@ fn setup_reference_doc() -> Session {
 
 fn sample_u8(s: &Session, chan_idx: usize) -> [u8; 4] {
     let ch = &s.active().unwrap().doc.channels[chan_idx].surface;
-    let pts = [(50, 50), (300, 50), (50, 200), (225, 150)];
+    let pts = [(5, 5), (290, 5), (5, 20), (152, 15)];
     pts.map(|(x, y)| (ch.sample_channel(x, y, 0).clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
