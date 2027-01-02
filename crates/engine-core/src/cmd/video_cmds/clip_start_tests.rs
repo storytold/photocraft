@@ -262,6 +262,9 @@ fn the_start_is_saved_and_older_files_start_at_the_first_frame() {
 #[test]
 fn a_blank_video_layer_starts_at_the_first_frame() {
     let mut s = session(5, 4);
+    // Five frames at one frame per second fill the minimum blank clip.
+    s.execute("timeline.setProps", json!({"fps": 1, "duration": 5})).unwrap();
+    assert_eq!(s.active().unwrap().doc.timeline.as_ref().unwrap().current, 4);
     s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
     assert_eq!(clip(&mut s, 0), json!({"start": 0, "length": 5}));
 }
