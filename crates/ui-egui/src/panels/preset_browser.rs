@@ -1263,16 +1263,27 @@ pub(crate) fn chosen_shape(app: &PhotocraftApp) -> Option<ShapePreset> {
 /// The Custom Shape tool's shape before a command that deletes shapes; `None` for any other command.
 pub(crate) fn shape_before_delete(app: &PhotocraftApp, id: &str, params: &Value) -> Option<ShapePreset> {
     let deletes = matches!(id, "shape.presets.edit" | "edit.presets.presetManager")
-        && matches!(params.get("action").and_then(Value::as_str), Some("delete" | "deleteGroup"));
+        // The engine trims the action, so a padded one deletes too.
+        && matches!(params.get("action").and_then(Value::as_str).map(str::trim), Some("delete" | "deleteGroup"));
     if deletes { chosen_shape(app) } else { None }
 }
 
-/// After a delete, the Custom Shape tool keeps the shape it had `before` ([`shape_before_delete`]) when its key no
-/// longer leads to that shape (#30934).
+/// After a delete, the Custom Shape tool keeps the shape it had `before` ([`shape_before_delete`]) when the library no
+/// longer has it (#30934). A shape still in the library whose key the delete moved (a position that now leads to
+/// another shape of its name) gets its new key instead, so it stays listed and saveable.
 pub(crate) fn keep_deleted_shape(app: &mut PhotocraftApp, before: ShapePreset) {
-    if chosen_shape(app).as_ref() != Some(&before) {
-        app.ui.presets_ui.custom_shape.clear();
-        app.ui.presets_ui.deleted_custom_shape = Some(before);
+    if chosen_shape(app).as_ref() == Some(&before) {
+        return;
+    }
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
+    let survivor = groups.iter().zip(&keys).find_map(|(g, keys)| g.items.iter().position(|s| *s == before).and_then(|ii| keys.get(ii)));
+    match survivor {
+        Some(key) => app.ui.presets_ui.custom_shape = key.clone(),
+        None => {
+            app.ui.presets_ui.custom_shape.clear();
+            app.ui.presets_ui.deleted_custom_shape = Some(before);
+        }
     }
 }
 
@@ -1527,7 +1538,8 @@ pub fn finish_custom_shape(
 ) {
     let deleted = app.ui.presets_ui.deleted_shape().cloned();
     let key = deleted.as_ref().map_or_else(|| app.ui.presets_ui.shape().to_string(), |shape| shape.name.clone());
-    let name = shape_name(&key);
+    // A deleted shape's name is the name itself, not a panel key, even when it looks like one.
+    let name = deleted.as_ref().map_or_else(|| shape_name(&key), |shape| shape.name.clone());
     let mut params = json!({"rect": rect, "keepAspect": keep, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Custom Shape Tool"});
     if let Some((target, op)) = add_to {
         params["addTo"] = json!(target.0);

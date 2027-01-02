@@ -506,7 +506,9 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
             if path.is_empty() {
                 return Err(bad(CMD, "the path is empty"));
             }
-            ShapePreset { name: req_str(p, "preset", CMD)?.to_string(), path, id: None }
+            // As given, as a lookup takes it: a name's own spaces stay ([`preset_name`]).
+            let name = preset_name(p).ok_or_else(|| bad(CMD, "missing `preset`"))?;
+            ShapePreset { name: name.to_string(), path, id: None }
         }
         None => {
             let (gi, ii) = locate(s, p, CMD)?.ok_or_else(|| bad(CMD, "missing `preset` (or `group` and `position`)"))?;

@@ -153,3 +153,71 @@ fn a_tool_preset_stores_no_other_shape() {
     panel(&mut app, PresetEvent::Footer(PresetFooterEvent::Delete));
     assert_eq!(params(&app)["options"]["customShape"], Value::Null);
 }
+
+/// A padded action deletes like the engine takes it, and the tool keeps its shape.
+#[test]
+fn a_padded_action_leaves_the_shape_with_the_tool() {
+    let mut app = app();
+    let diamond = chosen_shape(&app).unwrap();
+    app.run("shape.presets.edit", json!({"action": " delete ", "preset": "Diamond"})).unwrap();
+    assert_kept(&mut app, &diamond, "a padded action");
+}
+
+/// A shape that stays in the library after a command moved its position is re-keyed, not taken for a deleted one.
+#[test]
+fn a_shape_whose_position_shifted_stays_in_the_library() {
+    let mut app = app();
+    let knots = [
+        json!([[10, 10], [90, 10], [50, 80]]),
+        json!([[100, 100], [200, 100], [200, 200], [100, 200]]),
+        json!([[0, 0], [50, 0], [80, 40], [40, 90], [-10, 40]]),
+    ];
+    for knots in knots {
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+        app.run("edit.defineCustomShape", json!({"name": "Mine"})).unwrap();
+    }
+    let groups = all_groups(&app.session);
+    let group = groups.last().unwrap().name.clone();
+    let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).pop().unwrap();
+    app.ui.presets_ui.custom_shape = keys[1].clone();
+    let square = chosen_shape(&app).unwrap();
+    app.run("shape.presets.edit", json!({"action": "delete", "preset": "Mine", "group": group, "position": 0})).unwrap();
+    assert_eq!(chosen_shape(&app), Some(square), "the tool keeps the square");
+    assert!(app.ui.presets_ui.deleted_shape().is_none(), "the square is still in the library");
+    let params = crate::preset_panels::tool_presets::new_params(&app, Tool::CustomShape);
+    assert_eq!(params["options"]["customShape"]["name"], "Mine", "a tool preset still stores it");
+}
+
+/// A deleted shape named like a panel key is drawn in a layer of that name.
+#[test]
+fn a_deleted_name_like_a_key_names_its_layer() {
+    let mut app = app();
+    let literal = "Heart\u{1f}Symbols\u{1f}0";
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": literal})).unwrap();
+    let groups = all_groups(&app.session);
+    let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).pop().unwrap();
+    app.ui.presets_ui.custom_shape = keys.last().unwrap().clone();
+    let shape = chosen_shape(&app).unwrap();
+    assert_eq!(shape.name, literal);
+    panel(&mut app, PresetEvent::Delete(PresetKey::Item(keys.last().unwrap().clone())));
+    assert!(!listed(&app, literal));
+    assert_eq!(chosen_shape(&app), Some(shape));
+    assert_eq!(drag(&mut app).0, format!("{literal} 1"));
+}
+
+/// A shape name's own spaces stay when the tool draws it after a delete.
+#[test]
+fn a_padded_name_keeps_its_spaces() {
+    let mut app = app();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "Badge "})).unwrap();
+    let groups = all_groups(&app.session);
+    let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).pop().unwrap();
+    app.ui.presets_ui.custom_shape = keys.last().unwrap().clone();
+    let badge = chosen_shape(&app).unwrap();
+    assert_eq!(badge.name, "Badge ");
+    app.run("shape.presets.edit", json!({"action": "delete", "preset": "Badge "})).unwrap();
+    assert_eq!(chosen_shape(&app), Some(badge));
+    assert_eq!(drag(&mut app).0, "Badge  1");
+}
