@@ -564,6 +564,19 @@ fn gradient_overlay_keeps_photoshops_stops_midpoints_and_smoothness() {
     assert_eq!(gradient.stops.len(), 3);
 }
 
+/// #35979: an opaque Gradient Overlay whose colours are baked (Smoothness, a method or a midpoint)
+/// keeps the file's two opacity stops. They came back as 97 samples of 100 %, all of which the Layer
+/// Style page showed as opacity stops. A save and a second read keep the two.
+#[test]
+fn opaque_gradient_overlay_keeps_its_two_opacity_stops() {
+    for (mid, intr, method) in [(50, 4096.0, "Gcls"), (50, 4096.0, "Smoo"), (50, 0.0, "Perc"), (30, 0.0, "Gcls"), (50, 0.0, "Gcls")] {
+        let data = three_stop_overlay_lfx2(mid, intr, method);
+        assert_eq!(overlay_opacity(&data), vec![(0.0, 1.0), (1.0, 1.0)], "{method} {intr} midpoint {mid}");
+        let (master, fx) = parse_lfx2(&data).unwrap();
+        assert_eq!(overlay_opacity(&write_lfx2(master, &fx)), vec![(0.0, 1.0), (1.0, 1.0)], "{method} {intr} midpoint {mid}: saved and read again");
+    }
+}
+
 /// CodeRabbit on #18551: a Gradient Overlay whose kept gradient has no opacity stops of its own,
 /// given a translucent ramp afterwards, reads back with that ramp: it is not saved under the kept
 /// method, which would bake it again into a different curve on the next read.
