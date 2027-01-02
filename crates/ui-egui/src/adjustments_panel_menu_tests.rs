@@ -88,6 +88,17 @@ fn a_fired_entry_runs_the_command_and_other_commands_are_not_its_own() {
     assert!(!adjustments_menu_ui::run_fired(&mut app, &ctx, &CommandRef::new("history.stepBackward")));
 }
 
+#[test]
+fn a_row_runs_through_ui_menu_invoke_with_the_params_ui_inspect_lists_for_it() {
+    let mut app = app(true);
+    let ctx = app.ctx().clone();
+    let listed = adjustments_menu_ui::command_states(&app).into_iter().find(|(c, _)| c.id.ends_with(".invert")).unwrap().0;
+    assert_eq!(listed.params, json!({"from": "adjustmentsPanel"}), "the row advertises the marker");
+    let before = app.session.active().unwrap().doc.layers.len();
+    crate::menus::invoke(&mut app, &ctx, listed.id.as_str(), listed.params.clone()).expect("the advertised params run the row");
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), before + 1, "the layer is made at once, as the row does");
+}
+
 fn click(h: &mut H, at: Pos2) {
     h.event(Event::PointerMoved(at));
     h.run_steps(4);

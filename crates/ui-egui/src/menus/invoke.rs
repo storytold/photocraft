@@ -978,6 +978,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if id == "view.newGuidesFromShape" {
         return crate::canvas::rulers::run_adding_guides(app, id, params);
     }
+    // A row of the Adjustments panel's menu, called with the params `ui.inspect` lists for it, runs as the row does (#27421).
+    if let Some(result) = crate::panels::adjustments_menu_ui::run_marked(app, id, &params) {
+        return result;
+    }
     // Current Path from the menu names the path selected in the Paths panel or being drawn with the Pen (#30657);
     // without a name the command reads the Work Path, as scripts and actions rely on.
     let params = crate::vector_ui::with_current_path(app, id, params);

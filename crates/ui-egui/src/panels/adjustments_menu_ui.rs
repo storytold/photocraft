@@ -5,17 +5,21 @@
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
-use serde_json::json;
+use photocraft_engine::Result as EngineResult;
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
 /// The Layer menu's submenu this menu lists.
 const SUBMENU: [&str; 2] = ["Layer", "New Adjustment Layer"];
 
+/// The param that says a fired row is the panel's.
+const FROM: &str = "adjustmentsPanel";
+
 /// The command a row of this menu fires: the Layer menu's command with a param that says it is the panel's. The
 /// Layer menu's own entries (which open the dialog first) fire the bare id, and run through the menu, not through here.
 fn fired(id: &str) -> CommandRef {
-    CommandRef::with_params(id, json!({ "from": "adjustmentsPanel" }))
+    CommandRef::with_params(id, json!({ "from": FROM }))
 }
 
 /// The label the catalogue gives a separator.
@@ -69,4 +73,10 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
         app.ui.status_error = true;
     }
     true
+}
+
+/// `ui.menu.invoke` of a row with the params `ui.inspect` lists for it (`{"from": ...}` alone): the marker is the panel's,
+/// not the engine's, so the command runs as the row does, a layer at once, with no params. `None` for any other call.
+pub(crate) fn run_marked(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
+    (*params == json!({ "from": FROM }) && items().flatten().any(|(_, row)| row == id)).then(|| app.run_typed(id, json!({})))
 }
