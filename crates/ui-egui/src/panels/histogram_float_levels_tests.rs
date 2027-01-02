@@ -110,7 +110,7 @@ fn marker_and_peak(app: &mut Box<PhotocraftApp>, channel: HistChannel) -> (f32, 
     let h = tone::compute_histograms(&app.session.active().unwrap().doc, IMAGE, ToneSpace::Rgb, HistScope::Selection);
     let marks = sampler_markers(app, ColorMode::Rgb, channel);
     assert_eq!(marks.len(), 1);
-    (marks[0].0, peak(crate::panels::histogram_panel::bins(&h, ColorMode::Rgb, channel)))
+    (marks[0].0, peak(crate::panels::histogram_panel::bins(&h, channel)))
 }
 
 #[test]

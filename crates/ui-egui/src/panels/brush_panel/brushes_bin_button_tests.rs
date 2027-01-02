@@ -243,3 +243,14 @@ fn a_preset_that_comes_back_does_not_take_the_bin_from_the_highlighted_row() {
     click_bin(&mut h);
     assert_eq!(names(&h), ["Beta"]);
 }
+
+#[test]
+fn the_bin_asks_about_a_selected_group_and_leaves_the_loaded_preset() {
+    let mut h = panel_over(PresetView::List, &["Alpha", "Beta"]);
+    click_row(&mut h, "Alpha");
+    let group = h.get_by_label("Kit, 2 presets").rect().center();
+    click_with(&mut h, group, PointerButton::Primary, Modifiers::NONE);
+    click_bin(&mut h);
+    assert_eq!(names(&h), ["Alpha", "Beta"], "nothing is deleted without an answer");
+    assert!(crate::dialogs::alerts::prompt_open(h.state()), "the group's own question is asked");
+}

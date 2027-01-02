@@ -1,6 +1,7 @@
 //! What the chrome reads from a document at the cost of a walk, a parse or a list rebuild, computed once per change
 //! of what it reads: the status bar's sizes and profile, the File Info copyright mark of the titles, the empty frames
-//! the canvas marks, whether linked files need watching, the artboard pages, the layers a Move drag takes along and
+//! the canvas marks, whether linked files need watching, whether an Indexed Background is the Index layer (a pixel
+//! scan for an opaque one), the artboard pages, the layers a Move drag takes along and
 //! the pasteboard's uncovered work (once per document revision, the last also per revision of the document the
 //! canvas shows), and the History panel's rows (once per change of the history or its snapshots).
 
@@ -45,6 +46,8 @@ struct Entry {
     copyrighted: Option<bool>,
     empty_frames: Option<Arc<[LayerId]>>,
     has_links: Option<bool>,
+    /// Whether the Background is the transparent Indexed document's Index layer (`is_transparent_index`).
+    transparent_index: Option<bool>,
     pages: Option<(bool, Arc<[PageFrame]>)>,
     moving: Option<MovingLayers>,
     /// The uncovered rects and the display revision of the document they were measured on.
@@ -120,6 +123,16 @@ impl DocQueries {
     /// Whether `st` has linked smart objects, whose files the link watcher scans.
     pub(crate) fn has_linked_files(&self, session: &Session, st: &DocState) -> bool {
         self.with(session, st, |entry, builds| *cached(builds, &mut entry.has_links, || !photocraft_engine::link_watch::linked_files(&st.doc).is_empty()))
+    }
+
+    /// Whether `st` is a transparent Indexed document with an Index layer ([`photocraft_engine::extra_cmds::is_transparent_index`]).
+    /// For an opaque Background that test reads every pixel, so the Layers panel reads it here: once per document
+    /// revision, not once per frame. Any other mode answers without the entry.
+    pub(crate) fn transparent_index(&self, session: &Session, st: &DocState) -> bool {
+        if st.doc.mode != photocraft_doc::ColorMode::Indexed {
+            return false;
+        }
+        self.with(session, st, |entry, builds| *cached(builds, &mut entry.transparent_index, || photocraft_engine::extra_cmds::is_transparent_index(&st.doc)))
     }
 
     /// The canvas's page frames of `st`, rebuilt when the document or the visibility of its names changes.

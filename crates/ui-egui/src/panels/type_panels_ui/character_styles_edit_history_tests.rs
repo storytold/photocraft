@@ -98,8 +98,17 @@ fn a_new_layer_still_being_typed_keeps_new_type_layer() {
     let look = json!({"x": 20, "y": 80, "text": "Hello world", "size": 12, "coalesce": "type-new"});
     let layer = h.state_mut().run("type.create", look).unwrap()["layer"].as_u64().unwrap();
     let document = Some(h.state().session.active().unwrap().doc.id.0);
-    h.state_mut().ui.text_edit =
-        Some(crate::state::TextEdit { layer, document, caret: 5, anchor: 0, session: "type-new".into(), created: true, mask: false, mask_start_mode: None });
+    h.state_mut().ui.text_edit = Some(crate::state::TextEdit {
+        layer,
+        document,
+        caret: 5,
+        anchor: 0,
+        session: "type-new".into(),
+        created: true,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     h.run_steps(4);
     click(&mut h, "Loud");
     assert_eq!(sizes(&h, layer), [30.0, 12.0]);
@@ -151,7 +160,7 @@ fn cancel_takes_back_an_edit_that_deleted_a_paragraph_style() {
     h.run_steps(4);
     // The panel asks first (#31491); this harness draws no dialogs, so the question is turned off.
     crate::dialogs::alerts::remember_skip(h.state_mut(), "type.paragraphStyle.delete.confirmation");
-    click(&mut h, "Delete style");
+    click(&mut h, "Delete the paragraph style");
     assert!(h.state().session.active().unwrap().doc.text_styles.paragraph.is_empty(), "deleted");
     type_x(&mut h, 0, 1);
     assert_eq!(entries(&h)[before.2.len()..], ["Edit Type Layer"], "one state for the whole edit");

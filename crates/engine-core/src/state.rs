@@ -272,6 +272,9 @@ pub struct LogRow {
     pub number: u64,
     /// Data point values by key (see [`COLUMNS`](crate::analysis_cmds::COLUMNS)).
     pub values: Map<String, Value>,
+    /// Whether an RGB document was measured, whose histogram the text export writes to a file of its own (#30804).
+    #[serde(skip)]
+    pub rgb: bool,
 }
 
 /// Session-wide analysis state (`Session::analysis`).
@@ -306,6 +309,16 @@ pub struct FileMenuState {
     pub event_log: Vec<Value>,
     /// Set while event scripts run, so their commands don't fire events recursively.
     pub firing: bool,
+    /// The command now running fired its own events (its built-in event and its custom one), so the end of the
+    /// command fires none. Cleared when the command finishes.
+    pub events_fired: bool,
+    /// Script events are held back while this is set: a job started with them off (an automation request runs with
+    /// them off, and is applied later under the session's own setting), and the inks of one command that fires its
+    /// events once, at its end.
+    pub events_held: bool,
+    /// The commands now running on behalf of another command, as `(requested id, id that runs)`: Last Filter runs as
+    /// the filter it repeats. The end of the running command fires the events of the command that was asked for too.
+    pub requested: Vec<(String, String)>,
 }
 
 // ---------------------------------------------------------------------------------------------

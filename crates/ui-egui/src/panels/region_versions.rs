@@ -328,8 +328,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // Its Transform fields only read while a transform box is open (#17887). The flip buttons also
                 // grey while several colour channels are targeted.
                 (app.ui.transform.is_some(), crate::canvas::multiple_color_target(app)),
-                // A changed box greys the menu's closing rows (#25389).
-                super::properties::masks_flyout::close_held(app),
+                // A changed box greys the menu's closing rows (#25389), and the Mask tab of a new Invert or Posterize
+                // layer adds its vector-mask entries.
+                (super::properties::masks_flyout::close_held(app), super::properties::masks_flyout::lists_vector_mask(app)),
                 // Over several layers they follow the box, also while it is dragged (#19064).
                 app.ui.transform.as_ref().filter(|t| !t.layers.is_empty()).and_then(|_| crate::transform_tool::bar_key(app)),
                 // The Transform fields show a changed Free Transform box's bounds: a type layer's, greyed (#20037), and
@@ -366,6 +367,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "adjustments" => version(app, refusals(app)),
         // Its rows are the installed plug-ins, which grey with their command.
         super::plugins_panel::PANEL => version(app, (photocraft_plugins::registry::revision(), refusals(app))),
+        // A type style's size shows in the type unit, which a document's resolution can change.
+        super::libraries_panel::PANEL => version(app, super::libraries_panel::panel_key(app)),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
             app,
@@ -916,6 +919,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         };
         app.ui.text_edit = Some(edit(0));
         let caret = moved(&mut app, &|app| app.ui.text_edit = Some(edit(2)));
@@ -949,6 +953,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         let (properties, character) = (panel(&app, "properties"), panel(&app, "character"));
         let (document, revision) = {
