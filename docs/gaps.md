@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-28 · **Change:** patch (PSD Camera Raw smart filters keep their original numeric ID, #34744. Previously, G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -41,6 +41,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 ## Feature gaps
 
 ### G1. PSD fidelity and Photoshop acceptance
+- **2026-12-28 (#34744)** PSD and PSB files can use different numeric IDs for Camera Raw. Supported settings now survive hiding and showing the filter, and saving preserves the file’s ID. Unsupported settings still stay opaque.
 - **Done 2026-11-06 (#11529):** Layer > Smart Objects > Replace Contents fills the frame each instance already had — its position, rotation and size kept — as Photoshop does: a PNG replacing `.ai` vector contents no longer renders eight times too large on the old transform. The frame is the placement of the contents' source box, so a *chain* of replacements keeps filling the same frame (it neither creeps smaller nor grows), and it survives `.pcraft` and PSD saves with the transform it is read from. A warp of the contents follows the fit into their new source space, so warped art still spans its warped frame (a stretched fit stores a preset as its exact mesh, a cylinder keeps its `warpCylinder` values). A frame that can't be measured keeps the transform, and contents of another shape are stretched to fill the frame — both reported in `warnings` instead of an empty list. An AI, PDF or EPS replacement file is refused with a message naming `layer.smartObjects.updateVectorSource` rather than `codec: unrecognized image format`; standalone AI, PDF and EPS contents remain unimportable (G10).
 - **Done 2026-10-23 (#8940):** Filter Gallery Halftone Pattern preserves size, contrast and dot/circle/line through PSD/PSB import/export, with the reference application's descriptor keys (`HlSz`, `Cntr`, `ScrT`). Malformed descriptors stay verbatim. Other unsupported gallery effects remain opaque on import or produce an export warning.
 - **Average (2026-10-23):** the existing `Avrg` PSD mapping now has an executable smart-filter path. [Focused tests](average-filter.md#smart-filters) cover the command and re-rendering after discarding cached pixels; the local Photoshop RGB8 oracle is opt-in and does not change corpus floors. Broader filter parity remains open.
@@ -517,6 +518,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-28 | patch | Supported Camera Raw smart filters with a different numeric ID stay editable and retain that ID on save (#34744). No change to estimates. |
 | 2026-12-22 | minor | G8: Dynamic Text in the Block layout, with its toggle in the type task bar and the Type options bar (TYPE-218-11, partial: Circle, Arch and Bow are not drawn yet, #6653); no estimate changed |
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
 | 2026-11-09 | minor | G1: baseline JPEGs open a band of rows at a time into the layer, up to 65,535 px a side (was 2^30 px) on 64-bit Linux where free memory is known, refused when memory is short; elsewhere the 2^30 px cap and the byte budget hold; the #12473 map (48,000 × 34,200 px) opens in 3.5 s at a 7.9 GB peak; no estimate changed |
