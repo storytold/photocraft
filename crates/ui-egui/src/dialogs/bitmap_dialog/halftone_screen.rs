@@ -111,11 +111,43 @@ fn take_parked(ctx: &egui::Context) -> Option<Parked> {
     ctx.data_mut(|data| data.remove_temp::<Option<Parked>>(parked_id())).flatten()
 }
 
+/// Whether the Halftone Screen dialog waits for the Record Again editor `dialog`: the editor closed at its OK, but its
+/// step is still this conversion's to record, so another Record Again must not take its place.
+pub(crate) fn waits_for(app: &PhotocraftApp, dialog: craft::ui::dialog::DialogId) -> bool {
+    let parked = app.ctx().data(|data| data.get_temp::<Option<Parked>>(parked_id())).flatten();
+    parked.is_some_and(|parked| parked.result.id == dialog && matches!(parked.then, Then::RecordAgain)) && waiting(app).is_some()
+}
+
+/// The open Halftone Screen dialog, if any.
+pub(crate) fn waiting(app: &PhotocraftApp) -> Option<craft::ui::dialog::DialogId> {
+    app.framework.dialogs.open_dialogs().into_iter().find(|open| open.key.as_deref() == Some(KEY)).map(|open| open.id)
+}
+
+/// A Bitmap dialog confirmed while a screen is still asked for, with any method, ends the waiting conversion first: a
+/// playing action stops at its step, a Record Again keeps its step, and the dialog closes. The Bitmap dialog's id is the
+/// same for every opening, so the later dialog would otherwise take over the earlier one's action or editor.
+pub(crate) fn supersede(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some(parked) = take_parked(ctx) else { return };
+    release(app, &parked);
+    if let Some(open) = waiting(app) {
+        let _ = crate::dialogs::cancel(app, ctx, open);
+    }
+}
+
+/// Keeps the screen of a conversion that ran: for every document, and the next opening's.
+pub(crate) fn remember(ctx: &egui::Context, fields: &DialogFields) {
+    set_saved_value::<Option<DialogFields>>(ctx, &memory_key(), Some(ParamDialog::remembered(&rows(), fields)));
+}
+
 /// Opens the dialog for the Bitmap dialog confirmed with `result`: `params` are the command parameters that dialog
 /// built and `captured` its per-open state. The fields open with the values the Bitmap dialog carried (the last used
 /// ones, or a recorded step's in its editor) and the unit of the last OK.
 pub(crate) fn open(app: &mut PhotocraftApp, result: ParamResult, params: Value, captured: Value, then: Then) -> Result<Value, String> {
     let ctx = app.ctx().clone();
+    // What the command would refuse at the second OK (a mode it cannot convert) is said at this one, before the screen is
+    // asked for.
+    let spec = photocraft_engine::commands::find(COMMAND).ok_or("the Bitmap command is not installed")?;
+    (spec.enabled)(&app.session)?;
     // The Bitmap dialog is gone, and so is its preview: this dialog has none.
     app.filter_preview = None;
     let (frequency, angle, shape) = last_used(&ctx);
@@ -182,6 +214,10 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, mut parked: Parked, resu
         release(app, &parked);
         return Err("the document the Bitmap dialog was confirmed on is no longer the active one".into());
     }
+    // The unit is not a command parameter; it goes along with the values for what is remembered after the run.
+    if let Some(unit) = result.fields.get(UNIT_KEY).cloned() {
+        parked.result.fields.set(UNIT_KEY, unit);
+    }
     let screen = [FREQUENCY_KEY, ANGLE_KEY, SHAPE_KEY].map(|key| (key, result.fields.get(key).cloned()));
     let Some(object) = parked.params.as_object_mut() else {
         release(app, &parked);
@@ -199,11 +235,7 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, mut parked: Parked, resu
     }
     match parked.then {
         Then::RecordAgain => crate::actions::record_again::confirm(app, parked.result.id, COMMAND, parked.params),
-        Then::Convert(token) => {
-            let reply = filter_dialog::finish(app, ctx, COMMAND, parked.params, &parked.captured, &parked.result, token)?;
-            // Remembered at a successful OK only, for every document.
-            set_saved_value::<Option<DialogFields>>(ctx, &memory_key(), Some(ParamDialog::remembered(&rows(), &result.fields)));
-            Ok(reply)
-        }
+        // The screen is remembered by `filter_dialog::finish` once the conversion ran, before a playing action resumes.
+        Then::Convert(token) => filter_dialog::finish(app, ctx, COMMAND, parked.params, &parked.captured, &parked.result, token),
     }
 }

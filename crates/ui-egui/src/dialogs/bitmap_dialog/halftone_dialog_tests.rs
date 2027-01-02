@@ -1,4 +1,5 @@
 //! #28996: Halftone Screen… asks for Frequency, Angle and Shape in a dialog of its own after the Bitmap dialog's OK.
+use craft::automation::actions::ActionList;
 use craft::ui::dialog::DialogId;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -393,4 +394,118 @@ fn a_second_bitmap_dialog_confirmed_meanwhile_converts_once_with_its_own_output(
     assert!(!app.dialog_open());
     let current = app.session.active().unwrap();
     assert_eq!((current.doc.mode, current.doc.size.width, current.history.past_len()), (ColorMode::Bitmap, 40, history + 1), "the later dialog's Output, once");
+}
+
+/// The refusals the command gives at the second OK are given at the first, before the screen is asked for.
+#[test]
+fn a_document_the_command_refuses_is_refused_at_the_first_ok() {
+    let mut app = app();
+    let id = open(&mut app);
+    set(&mut app, id, "method", json!("halftone"));
+    // The document became a Bitmap one while the dialog was open: there is nothing left to convert.
+    app.run(COMMAND, json!({"method": "threshold"})).unwrap();
+    let before = app.session.active().unwrap().history.past_len();
+    let ctx = app.ctx().clone();
+    let _ = crate::dialogs::confirm(&mut app, &ctx, id);
+    frames(&mut app);
+    assert!(halftone(&app).is_none(), "the screen is not asked for");
+    assert_eq!(app.session.active().unwrap().history.past_len(), before, "nothing ran");
+    assert!(app.ui.status_error, "the refusal is said: {}", app.ui.status);
+}
+
+/// The Halftone Screen dialog confirmed by `ui.dialog.confirm` names itself in the reply: nothing is converted yet.
+#[test]
+fn the_control_reply_of_the_first_ok_names_the_screen_dialog() {
+    use crate::control::{ControlRequest, Reply, handle};
+    let mut app = app();
+    let id = open(&mut app);
+    set(&mut app, id, "method", json!("halftone"));
+    let ctx = app.ctx().clone();
+    let (request, _answer) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
+    let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("replies at once") };
+    let (second, _) = halftone(&app).expect("the Halftone Screen dialog is open");
+    assert!(reply.to_string().contains(&second.value().to_string()), "the reply names the second dialog {}: {reply}", second.value());
+}
+
+/// While the Halftone Screen dialog waits for a Record Again, another Record Again is refused and the first keeps its step.
+#[test]
+fn a_second_record_again_is_refused_while_the_screen_waits() {
+    let recorded = json!({"method": "halftone", "frequency": 60, "angle": 30, "shape": "line"});
+    let mut app = app();
+    let first = record_again(&mut app, recorded.clone());
+    confirm(&mut app, first);
+    let (second, _) = halftone(&app).expect("the Halftone Screen dialog");
+    assert!(crate::actions::record_again::open(&mut app, 0, 0).is_err(), "refused while the screen is asked for");
+    // The answer still records the step it was opened for.
+    set(&mut app, second, "frequency", json!(70));
+    confirm(&mut app, second);
+    assert_eq!(step(&app)["frequency"].as_f64(), Some(70.0));
+    assert!(app.held_record_again.is_none());
+}
+
+/// A Bitmap dialog confirmed while a screen is still asked for, with any method, ends the waiting conversion first: a
+/// playing action stops at its step and a Record Again keeps its step, and the later dialog converts once on its own.
+#[test]
+fn a_later_bitmap_dialog_of_any_method_ends_the_waiting_conversion() {
+    for method in ["threshold", "halftone"] {
+        // A playing action waits.
+        let mut app = app();
+        let first = play_to_the_bitmap_dialog(&mut app);
+        confirm(&mut app, first);
+        assert!(halftone(&app).is_some());
+        let history = app.session.active().unwrap().history.past_len();
+        let later = open(&mut app);
+        set(&mut app, later, "method", json!(method));
+        confirm(&mut app, later);
+        if method == "halftone" {
+            let (second, _) = halftone(&app).expect("the later dialog asks for its own screen");
+            confirm(&mut app, second);
+        }
+        assert!(!app.dialog_open(), "{method}: no dialog is left open");
+        let current = app.session.active().unwrap();
+        assert_eq!((current.doc.mode, current.history.past_len()), (ColorMode::Bitmap, history + 1), "{method}: converted once");
+        assert!(current.doc.selection.is_none(), "{method}: the stopped action did not go on to Select All");
+
+        // A Record Again waits.
+        let recorded = json!({"method": "halftone", "frequency": 60, "angle": 30, "shape": "line"});
+        let mut app = self::app();
+        let first = record_again(&mut app, recorded.clone());
+        confirm(&mut app, first);
+        assert!(halftone(&app).is_some());
+        let later = open(&mut app);
+        set(&mut app, later, "method", json!(method));
+        confirm(&mut app, later);
+        if method == "halftone" {
+            let (second, _) = halftone(&app).expect("the later dialog asks for its own screen");
+            confirm(&mut app, second);
+        }
+        assert!(!app.dialog_open(), "{method}: no dialog is left open");
+        assert!(app.held_record_again.is_none(), "{method}: the editor holds nothing");
+        assert_eq!(step(&app), recorded, "{method}: the recorded step is as it was");
+        assert_eq!(app.session.active().unwrap().doc.mode, ColorMode::Bitmap, "{method}: the later dialog converted the document");
+    }
+}
+
+/// The screen is kept once the conversion ran, also when the playing action cannot go on afterwards (it was edited while
+/// the screen was asked for).
+#[test]
+fn the_screen_is_remembered_when_the_action_cannot_resume() {
+    let mut app = app();
+    let first = play_to_the_bitmap_dialog(&mut app);
+    confirm(&mut app, first);
+    let (second, _) = halftone(&app).expect("the Halftone Screen dialog");
+    let mut file = app.session.actions().list.to_file();
+    file.actions[0].steps[1].params = json!({"edited": true});
+    app.session.actions_mut().list.replace(ActionList::from_file(file));
+    set(&mut app, second, "frequency", json!(20));
+    set(&mut app, second, "angle", json!(0));
+    set(&mut app, second, "shape", json!("square"));
+    let ctx = app.ctx().clone();
+    let _ = crate::dialogs::confirm(&mut app, &ctx, second);
+    frames(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.mode, ColorMode::Bitmap, "the document was converted");
+    new_document(&mut app);
+    to_halftone(&mut app, 72.0);
+    let (_, fields) = halftone(&app).unwrap();
+    assert_eq!((fields["frequency"].as_f64(), fields["angle"].as_f64(), fields["shape"].as_str()), (Some(20.0), Some(0.0), Some("square")), "{fields}");
 }

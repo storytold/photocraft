@@ -739,6 +739,8 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // could not foresee (a value it rejects) is the reply's error, as for the styles question.
     let reports = asks_styles || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key));
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
+    // OK in Bitmap with Halftone Screen… opens the screen's dialog, and the reply names it: nothing is converted yet.
+    let bitmap = key_of(app, id).as_deref() == Some(crate::bitmap_dialog::COMMAND);
     // Yes on the replace or the delete question was judged above (`command_of`), so its answer is not judged again as
     // synthetic input.
     let already_judged = (is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace) || (asks_delete && !declines_delete);
@@ -783,6 +785,8 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
             crate::dialogs::alerts::prompt_tagged::<crate::workspace_ui::DeleteAsk>(app)
         } else if declines_delete {
             delete_workspace_dialog(app)
+        } else if bitmap {
+            crate::bitmap_dialog::halftone_screen::waiting(app)
         } else {
             sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten()
         };
