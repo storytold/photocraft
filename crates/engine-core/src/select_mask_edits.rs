@@ -438,9 +438,9 @@ mod tests {
     }
 
     /// The #8783 review: a size-1 Brush edit from corner to corner of a 100,000 px canvas sweeps
-    /// about 141,000 px but its bounding box is 10 billion; it, a Lasso sliver and an erasing
-    /// stroke paint only the tiles they cross, and keep the selection there was. The eraser paints as
-    /// the brush does, so it takes back a short piece of the line.
+    /// about 141,000 px but its bounding box is 10 billion; it and a Lasso sliver paint
+    /// only the tiles they cross, and keep the selection there was. The eraser paints as the brush does,
+    /// so it only takes back a short piece of the line.
     #[test]
     fn thin_edits_across_a_huge_canvas_paint_only_their_tiles() {
         let doc = Document::new("huge", photocraft_doc::Size::new(100_000, 100_000), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8);
@@ -469,7 +469,8 @@ mod tests {
         let (on_brush, on_lasso) = painted(&edits[1]);
         assert!(on_brush > 0.0 && on_lasso, "both lines");
         let (on_brush, on_lasso) = painted(&edits[2]);
-        assert!(on_brush == 0.0 && on_lasso, "the eraser takes the brush's line back");
+        assert!(on_brush == 0.0 && on_lasso, "the eraser takes a piece of the brush's line back");
+        assert!(s.sample_channel(50_000, 50_000, 0) > 0.0, "and leaves the rest of it");
         assert_huge_canvas_time(t);
         // A zigzag across more tiles than one edit may paint is refused before painting.
         let zigzag: Vec<(f32, f32)> = (0..20).map(|i| (if i % 2 == 0 { 0.0 } else { 99_999.0 }, i as f32 * 5000.0)).collect();

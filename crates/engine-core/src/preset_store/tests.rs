@@ -1110,10 +1110,11 @@ fn several_indexed_patterns_keep_their_own_tables_and_order_through_sync_and_loa
 fn an_index_over_the_byte_limit_writes_no_pattern_files() {
     let mem = MemBackend::default();
     let mut library = crate::pattern_cmds::PatternLibrary::default();
-    // Two patterns that could be written, then one whose name alone fills the index.
-    let mut long = indexed_pattern("c".into(), 2);
-    long.name = "x".repeat(patterns::MAX_PATTERN_INDEX_BYTES as usize);
-    library.items.extend([indexed_pattern("a".into(), 0), indexed_pattern("b".into(), 1), long]);
+    // A pattern that could be written, then two whose names fill the index only together.
+    library.items.extend((0..3).map(|n| indexed_pattern(format!("{n}"), n)));
+    for long in library.items.iter_mut().rev().take(2) {
+        long.name = "x".repeat(patterns::MAX_PATTERN_INDEX_BYTES as usize / 2);
+    }
     let mut files = patterns::PatternFiles::default();
     let mut warnings = Vec::new();
     patterns::sync(&mem, &mut files, &library, &mut warnings);

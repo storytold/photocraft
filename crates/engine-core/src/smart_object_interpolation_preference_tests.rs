@@ -90,7 +90,7 @@ fn the_preference_decides_whatever_method_the_transform_names() {
         (json!({"scaleX": 173, "scaleY": 173}), Pref::Nearest, "bicubic", true),
         (json!({"scaleX": 173, "scaleY": 173}), Pref::BicubicAutomatic, "nearest", false),
         (distort.clone(), Pref::Nearest, "bicubic", true),
-        (distort, Pref::Bilinear, "nearest", false),
+        (distort, Pref::Bilinear, "bicubic", false),
     ] {
         let mut s = smart_lined();
         prefer(&mut s, preference);

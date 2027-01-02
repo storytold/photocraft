@@ -41,6 +41,9 @@ fn a_value_out_of_range_runs_as_the_closest_allowed_one() {
     // The upper radius limit is read from the settings: a layer this small looks the same long before it.
     let settings = |radius| crate::filters::params_for(ID, &json!({"radius": radius})).unwrap();
     assert!(settings(600) == settings(500) && settings(500) != settings(499));
+    let mut stored = json!({"radius": 600}).as_object().unwrap().clone();
+    crate::filters::clamp_to_limits(ID, &mut stored);
+    assert_eq!(stored["radius"].as_f64(), Some(500.0), "the reply and a smart filter hold what runs");
     let limits = [
         (json!({"radius": 0}), json!({"radius": 1})),
         (json!({"radius": 2, "threshold": -5}), json!({"radius": 2, "threshold": 0})),

@@ -52,6 +52,9 @@ fn a_radius_out_of_range_runs_as_the_closest_allowed_one() {
         assert!(given_run.0["radius"].as_f64().is_some_and(|radius| (radius - used).abs() < 1e-3), "the reply names what ran: {}", given_run.0);
         assert_eq!(given_run, run(false, preserve, &json!(used)), "{preserve}: {given} runs as {used}");
     }
+    // A round 500 px is slow to run, so its upper limit is read from the settings.
+    let round = |radius| crate::filters::params_for(ID, &json!({"radius": radius, "preserve": "roundness"})).unwrap();
+    assert!(round(600) == round(500) && round(500) != round(499));
 }
 
 #[test]

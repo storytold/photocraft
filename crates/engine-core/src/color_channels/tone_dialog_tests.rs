@@ -6,7 +6,7 @@ use serde_json::json;
 /// Map inputs, explicit point precedence and native records survive normalization for every
 /// multi-component subset, including full explicit sets and CMYK Black.
 #[test]
-fn tone_dialog_normalization_matches_native_execution() {
+fn tone_dialog_normalization_keeps_the_commands_adjustment() {
     for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
         let count = mode.color_channels();
         let keys = crate::adjust_params::channel_keys(crate::adjust_params::default_space(mode));
