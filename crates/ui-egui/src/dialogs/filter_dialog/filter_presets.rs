@@ -196,9 +196,8 @@ pub(crate) fn row(command: &str) -> Param {
             true => crate::i18n::fmt(tl!("{name} (saved preset)"), &[("name", name)]),
             false => name.to_owned(),
         };
-        entries.extend(
-            presets.iter().map(|preset| entry(&format!("{USER}{}", preset.name), Label::from(label(&preset.name))).description(saved_preset.clone())),
-        );
+        entries
+            .extend(presets.iter().map(|preset| entry(&format!("{USER}{}", preset.name), Label::from(label(&preset.name))).description(saved_preset.clone())));
         entries.push(Entry::separator());
         entries.push(entry(LOAD, Label::from(tl!("Load Preset…").to_string())));
         entries.push(entry(SAVE, Label::from(tl!("Save Preset…").to_string())));

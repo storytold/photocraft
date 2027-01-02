@@ -12,7 +12,7 @@ fn case() -> Case {
     Case {
         command: "filter.render.flame",
         basic: &["flameType", "length", "randomizeLength", "width", "angle", "interval", "adjustIntervalForLoops", "useCustomColor", "color", "quality"],
-        // Seed stands where Arrangement will (#30279); Path and New Layer are our own.
+        // Arrangement (#30279) will stand before Seed; Seed, Path and New Layer are our own and come last.
         advanced: &[
             "turbulent",
             "jag",
@@ -44,6 +44,11 @@ fn the_preview_stands_beside_the_fields_and_nothing_scrolls() {
 #[test]
 fn the_reset_button_restores_both_tabs_and_keeps_the_dialog_open() {
     testing::the_reset_button_restores_both_tabs_and_keeps_the_dialog_open(&case());
+}
+
+#[test]
+fn alt_cancel_resets_both_tabs_and_shows_basic() {
+    testing::alt_cancel_resets_both_tabs_and_shows_basic(&case());
 }
 
 #[test]
