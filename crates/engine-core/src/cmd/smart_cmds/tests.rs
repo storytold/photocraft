@@ -3047,9 +3047,9 @@ fn blur_gallery_pins_are_fractions_of_the_object() {
     assert!(centre > top * 2.0 && centre > bottom * 2.0, "rows: top {top}, centre {centre}, bottom {bottom}");
 }
 
-/// A smart filter re-renders from its params alone, without the document's alpha channels (#7400): Lens Blur refuses an
-/// alpha channel as its depth on a Smart Object, both when it is applied and when a recorded filter's params are edited
-/// (merged or replaced), and the refused edit changes neither the filter nor the history.
+/// A smart filter re-renders from its params alone, without the document's alpha channels (#7400): Lens Blur is not
+/// added to a Smart Object at all (#30688), and a Lens Blur filter a file holds refuses an alpha channel as its depth
+/// when its params are edited (merged or replaced); the refused edit changes neither the filter nor the history.
 #[test]
 fn lens_blur_smart_filter_refuses_an_alpha_channel_depth_on_edit() {
     let mut s = session(8);
@@ -3060,7 +3060,8 @@ fn lens_blur_smart_filter_refuses_an_alpha_channel_depth_on_edit() {
     s.execute("filter.convertForSmartFilters", json!({})).unwrap();
     let channel = json!({"radius": 4, "depthMap": "channel", "depthChannel": 0});
     // Lens Blur is no longer added to a smart object (#30688); a file can still hold one.
-    assert!(s.execute("filter.blur.lensBlur", channel.clone()).is_err());
+    let applied = s.execute("filter.blur.lensBlur", channel.clone()).unwrap_err().to_string();
+    assert!(applied.contains("Lens Blur is not available for smart objects"), "{applied}");
     s.edit("a file that holds a Lens Blur smart filter", |doc, active| {
         let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("smart") };
         sm.smart_filters.push(SmartFilter {
