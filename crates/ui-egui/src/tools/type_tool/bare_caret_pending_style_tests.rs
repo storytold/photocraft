@@ -215,16 +215,19 @@ fn bare_caret_leading_keeps_doing_nothing() {
     testing::key(&mut app, Key::ArrowUp, Modifiers::ALT);
     assert!(app.ui.type_insertion_style.is_none(), "leading sets no pending style");
     crate::tools::type_tool::host::type_text(&mut app, "X");
+    super::commit(&mut app);
     assert_eq!(runs(&app, id), vec![("ABCDXEFGH\nIJKLMNOP".into(), 48.0, 0.0, None)], "auto leading stays untouched");
 
-    // In the same edit both keys do step the leading of a selection, so they reach the editor.
-    let ed = app.ui.text_edit.as_mut().expect("the edit is open");
-    (ed.anchor, ed.caret) = (0, 4);
+    // With a selection both keys work here, so it is the bare caret that makes them do nothing.
+    edit_at_caret(&mut app, 4);
+    app.ui.text_edit.as_mut().expect("the edit is open").anchor = 0;
     testing::frame(&mut app);
-    testing::key(&mut app, Key::ArrowDown, Modifiers::ALT);
-    let down = runs(&app, id);
-    assert_eq!((down[0].0.as_str(), down[1].3), ("ABCD", None), "only the selection steps: {down:?}");
-    testing::key(&mut app, Key::ArrowUp, Modifiers::ALT);
-    let up = runs(&app, id);
-    assert!(up[0].3.is_some() && up[0].3 < down[0].3, "the other key steps back: {up:?}");
+    let mut press = |key| {
+        testing::key(&mut app, key, Modifiers::ALT);
+        let after = runs(&app, id);
+        assert!(after[0].0 == "ABCD" && after[1..].iter().all(|run| run.3.is_none()), "only the selection steps: {after:?}");
+        after[0].3.expect("the key steps the leading")
+    };
+    let down = press(Key::ArrowDown);
+    assert!(press(Key::ArrowUp) < down, "the two keys step opposite ways");
 }
