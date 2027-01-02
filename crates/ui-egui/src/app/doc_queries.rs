@@ -31,9 +31,10 @@ struct Entries {
     builds: u64,
 }
 
-/// The history's generation, the snapshots' generation, the language and catalog the row text was written in, and how
-/// many of the newest rows a Type Mask being typed held back.
-type HistoryKey = (u64, u64, (&'static str, usize), usize);
+/// The history's generation, the snapshots' generation, the language and catalog the row text was written in, how
+/// many of the newest rows a Type Mask being typed held back, and whether Allow Non-Linear History was on: it decides
+/// which states are rows (#30337), and the option changes without the history's generation moving.
+type HistoryKey = (u64, u64, (&'static str, usize), usize, bool);
 
 /// One document's values. Those keyed on the document revision are valid for `revision`; the History rows carry
 /// their own key.
@@ -146,9 +147,10 @@ impl DocQueries {
     }
 
     /// The History panel's rows of `st`, `compute`d when its history or its snapshots change, when the UI language or its
-    /// catalog does (the row text is translated), or when the number of `held` rows does (a Type Mask being typed, #13097).
+    /// catalog does (the row text is translated), when the number of `held` rows does (a Type Mask being typed, #13097),
+    /// or when Allow Non-Linear History does (#30337).
     pub(crate) fn history_rows(&self, session: &Session, st: &DocState, held: usize, compute: impl FnOnce() -> Vec<HistoryRow>) -> Arc<[HistoryRow]> {
-        let key = (st.history.generation(), st.snapshots_generation(), crate::i18n::current_key(), held);
+        let key = (st.history.generation(), st.snapshots_generation(), crate::i18n::current_key(), held, st.history.non_linear);
         self.with(session, st, |entry, builds| match &entry.history {
             Some((at, rows)) if *at == key => rows.clone(),
             _ => built(builds, &mut entry.history, || (key, compute().into())).1.clone(),

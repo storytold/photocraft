@@ -154,20 +154,22 @@ fn a_denied_restore_leaves_a_floating_selection_floating() {
     assert_eq!(snapshot_names(&s).len(), 2);
 }
 
-/// At the History States limit the return drops the oldest state, as the click it is does: the delete keeps the
-/// same states as that click.
+/// At the History States limit the return drops no state, as the click it is drops none: the state of a click is no
+/// row of the History panel and takes no place in History States (#30337). The delete keeps the same states as that
+/// click.
 #[test]
 fn at_the_state_limit_a_selected_delete_keeps_what_a_click_keeps() {
     let limited = || {
         let (mut s, first, snap) = session();
-        let limit = states(&s).len();
+        // The rows: every state but the one the click in `session` made.
+        let limit = states(&s).len() - 1;
         s.active_mut().unwrap().history.max_states = limit;
         (s, first, snap)
     };
     let (mut clicked, first, _) = limited();
     let before = states(&clicked);
     clicked.execute("history.selectSnapshot", json!({"snapshot": first})).unwrap();
-    assert_eq!(states(&clicked).len(), before.len(), "the history is at its limit");
+    assert_eq!(states(&clicked)[..before.len()], before[..], "the history is at its limit, and every state stays");
     let (mut deleted, _, snap) = limited();
     deleted.execute("history.deleteSnapshot", json!({"snapshot": snap, "selected": true})).unwrap();
     assert_eq!(states(&deleted), states(&clicked));

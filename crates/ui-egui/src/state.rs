@@ -786,10 +786,6 @@ pub struct UiState {
     /// (`histogram_panel::persist_options`), not here.
     #[serde(skip)]
     pub histogram: ScopePanelState,
-    /// The History panel's selected snapshot: its document, the snapshot id and where the history
-    /// stood when it was clicked (`history::selected_snapshot`).
-    #[serde(skip)]
-    pub history_snapshot: Option<(DocId, u64, crate::panels::history::HistorySpot)>,
     /// The History row to scroll into view on the next pass (`history::reveal`).
     #[serde(skip)]
     pub history_reveal: Option<craft::ui::patterns::panels::HistoryKey>,
@@ -1012,7 +1008,6 @@ impl Default for UiState {
             color_panel_synced: None,
             swatches: SwatchesState::default(),
             histogram: ScopePanelState::default(),
-            history_snapshot: None,
             history_reveal: None,
             properties_linked: true,
             properties_field_units: Default::default(),

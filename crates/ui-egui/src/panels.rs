@@ -132,8 +132,6 @@ pub(crate) mod toolbar;
 pub mod type_panels_ui;
 pub(super) mod variables_ui;
 
-#[cfg(test)]
-pub(crate) use history::select_snapshot;
 pub(crate) use history::selected_snapshot;
 pub(crate) use info::{SamplerReadouts, sampler_readouts};
 pub(crate) use layers::blend_options;
