@@ -710,7 +710,7 @@ def r_early(ch):
                     yield p, k, f"can fail after line {wrote} already changed the session or document"
                     break
                 if re.search(r"\b(s|session|self|app\.session)\.(edit|edit_with|execute|run_typed)\s*\(", ln) and "return" not in ln \
-                        and re.search(r"\?;|;$", ln):
+                        and ("?;" in ln or ln.rstrip().endswith(";")):
                     wrote = k
 
 

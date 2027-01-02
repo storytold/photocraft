@@ -153,6 +153,9 @@ put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 2;\n")
 put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn long() {\n" + "    far();\n" * 200 + "}\n")
 put("crates/a/src/aa.rs", "pub fn farther() {}\n// a comment names Widg\nstruct WidgetBox;\n")
 put("crates/a/src/loc.rs", "// fn draw is in craft-libs\npub fn flip(a: &mut u8) {\n    *a ^= 1;  // \u26a0\n}\n")
+write_path = "crates/a/src/write.rs"
+put(write_path, "fn save() {\n    s.edit(f); // apply\n    validate()?;\n}\n"
+                "fn dry_run() {\n    // s.edit(f);\n    validate()?;\n}\n")
 put("scripts/long.py", "".join(f"x{i} = {i}\n" for i in range(3_000)))
 git("add", "scripts")
 
@@ -162,6 +165,7 @@ def hits(name):
 
 
 ch, pack = prep(os.path.join(d, "o8"))
+check("a trailing comment keeps a write visible but a commented-out write does not count", hits("early-err") == [(write_path, 3)])
 check("a scorecard and a FLOOR left behind are named", hits("generated-counts") == [(COUNT, 0), (FLOOR, 0)])
 check("a script is in the pack whole", "+x2999 = 2999" in pack and not any("long.py" in x for x in ch.partly))
 got = rp.fetch(ch, ["readers far", "fn calls_far", "show crates/a/src/far.rs 1-3", "show crates/a/src/far.rs 2-3"])
