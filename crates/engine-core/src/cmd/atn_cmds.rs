@@ -145,6 +145,11 @@ fn stop_message(_: &mut Session, p: &Value) -> Result<Value> {
 fn photoshop_step_run(_: &mut Session, p: &Value) -> Result<Value> {
     let name = jstr(p, "name").filter(|n| !n.is_empty()).unwrap_or("this step");
     let event = jstr(p, "event").unwrap_or("?");
+    if let Some(reason) = jstr(p, "reason").filter(|r| !r.is_empty()) {
+        return Err(EngineError::Other(format!(
+            "Photoshop step \"{name}\" ({event}) cannot be played: {reason}; switch it off in the Actions panel to skip it"
+        )));
+    }
     Err(EngineError::Other(format!("Photoshop step \"{name}\" ({event}) has no PhotoCraft equivalent yet; switch it off in the Actions panel to skip it")))
 }
 
@@ -167,7 +172,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Actions…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".atn file"?,"data":base64 bytes?,"set":name? (override the file's set name),"replace":bool=true (replace the actions of a set of the same name; the file's action names are kept, also where another set has one),"encoding":"auto"|label="auto" (the encoding of 8-bit step names: shift_jis, gbk, big5, euc-kr, windows-1252, macintosh…; auto works it out)} → {set, actions:[names], indices:[rows of the loaded actions], steps, unsupported:[{action, step, event, name}], functionKeys:[{action, key}], warnings, encoding}. Photoshop steps PhotoCraft cannot play become actions.photoshopStep steps (kept for Save Actions; they fail at playback with the step's name); tool selections and other steps with no document effect are imported switched off. Layer references by name replay in any document."##,
+            params: r##"{"path":".atn file"?,"data":base64 bytes?,"set":name? (override the file's set name),"replace":bool=true (replace the actions of a set of the same name; the file's action names are kept, also where another set has one),"encoding":"auto"|label="auto" (the encoding of 8-bit step names: shift_jis, gbk, big5, euc-kr, windows-1252, macintosh…; auto works it out)} → {set, actions:[names], indices:[rows of the loaded actions], steps, unsupported:[{action, step, event, name, reason? (why the step cannot play, set for a RAW Develop Filter step of an unsupported process version)}], functionKeys:[{action, key}], warnings, encoding}. Photoshop steps PhotoCraft cannot play become actions.photoshopStep steps (kept for Save Actions; they fail at playback with the step's name, or with its reason when it has one); tool selections and other steps with no document effect are imported switched off. Layer references by name replay in any document."##,
             enabled: always,
             run: load,
             journal: false,
@@ -207,7 +212,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Photoshop Step",
             menu: &[],
             shortcut: None,
-            params: r##"{"event":id,"name":str,"descriptor":base64?,"nameBytes":base64?,"nameBytesLabel":str?} (a step from a .atn file PhotoCraft has no command for: fails at playback, written back by actions.save; nameBytes are the file's own panel-name bytes, written back while name still equals nameBytesLabel)"##,
+            params: r##"{"event":id,"name":str,"descriptor":base64?,"nameBytes":base64?,"nameBytesLabel":str?,"reason":str? (why the step cannot play; shown in the playback error)} (a step from a .atn file PhotoCraft has no command for: fails at playback, written back by actions.save; nameBytes are the file's own panel-name bytes, written back while name still equals nameBytesLabel)"##,
             enabled: always,
             run: photoshop_step_run,
             journal: true,
@@ -310,5 +315,7 @@ mod spot_channel_steps_tests;
 
 #[cfg(test)]
 mod focus_area_step_tests;
+#[cfg(test)]
+mod raw_old_version_tests;
 #[cfg(test)]
 mod save_selection_step_tests;

@@ -57,7 +57,7 @@ fn imported(d: &Descriptor) -> Option<Value> {
             assert!(steps.len() == 1 && steps[0].0 == CMD, "{steps:?}");
             Some(steps[0].1.clone())
         }
-        Mapped::Unsupported { .. } => None,
+        Mapped::Unsupported { .. } | Mapped::UnsupportedReason { .. } => None,
     }
 }
 
