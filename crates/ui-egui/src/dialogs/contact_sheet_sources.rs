@@ -30,7 +30,8 @@ pub(crate) const USE: &str = "source";
 pub(crate) const FILES: &str = "files";
 /// The position of the selected row, from 0; -1 for none. Not a command param.
 pub(crate) const SELECTED: &str = "files.selected";
-/// The row of Use: Open Documents; it holds no value.
+/// The row of Use: Open Documents. Not a command param: it holds the documents open when the dialog opened, which OK
+/// compares with the documents open then and which name a listed document that was closed since.
 pub(crate) const COUNT: &str = "source.count";
 
 /// The alert for OK with Use: Files and nothing listed (our own words: not measured in the reference).
@@ -139,30 +140,42 @@ pub(crate) fn files_row(open: Vec<OpenDocument>) -> Param {
 }
 
 /// The row of Use: Open Documents: "N files selected", N the open documents.
-pub(crate) fn count_row(open: usize) -> Param {
+pub(crate) fn count_row(open: Vec<OpenDocument>) -> Param {
+    let held = FieldValue::List(open.iter().map(|(id, name)| Source::Document { id: id.clone(), name: name.clone() }.to_field()).collect());
+    let count = open.len();
     Param::custom(COUNT, Label::Empty, move |ui, _, _| {
-        let text = crate::i18n::trn(crate::i18n::current(), open as u64, "{n} file selected", "{n} files selected");
+        let text = crate::i18n::trn(crate::i18n::current(), count as u64, "{n} file selected", "{n} files selected");
         Stack::new()
             .show(ui, |ui, _| {
                 Text::new(text.clone()).show(ui);
             })
             .output
     })
-    .opens_with(FieldValue::Number(open as f64))
+    .opens_with(held)
     .visible_when(USE, "openDocuments")
     .full_width()
 }
 
-/// The number of open documents the count row showed when the dialog opened.
-pub(crate) fn counted(fields: &DialogFields) -> Option<usize> {
-    fields.int(COUNT).and_then(|n| usize::try_from(n).ok())
+/// The documents open when the dialog opened, as its count row holds them.
+pub(crate) fn opened_with(fields: &DialogFields) -> Option<Vec<OpenDocument>> {
+    let held = fields.list(COUNT)?;
+    Some(
+        held.iter()
+            .filter_map(|entry| match Source::of_field(entry) {
+                Some(Source::Document { id, name }) => Some((id, name)),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
-/// The listed documents that are no longer open, by the name their row shows.
-pub(crate) fn closed(app: &PhotocraftApp, list: &[Source]) -> Vec<String> {
+/// The listed documents that are no longer open, by the name their row shows: the row takes a name the entry lacks from
+/// the documents open when the dialog opened (`fields` hold them in the count row), and so does this.
+pub(crate) fn closed(app: &PhotocraftApp, fields: &DialogFields, list: &[Source]) -> Vec<String> {
     let open = open_documents(app);
+    let at_opening = opened_with(fields).unwrap_or_default();
     let gone = |source: &&Source| matches!(source, Source::Document { id, .. } if !open.iter().any(|(open_id, _)| open_id == id));
-    list.iter().filter(gone).map(|source| source.shown(&open)).collect()
+    list.iter().filter(gone).map(|source| source.shown(&at_opening)).collect()
 }
 
 /// The listed sources, in list order.
@@ -245,21 +258,6 @@ enum Pressed {
 
 fn draw(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext, open: &[OpenDocument]) -> egui::Response {
     let mut list = listed(fields);
-    // A document set by automation without a name takes the one it has now, so the alert for it, once it is closed,
-    // names it as its row does.
-    let mut named = false;
-    for source in &mut list {
-        if let Source::Document { id, name } = source
-            && name.is_empty()
-            && let Some((_, open_name)) = open.iter().find(|(open_id, _)| open_id == id)
-        {
-            *name = open_name.clone();
-            named = true;
-        }
-    }
-    if named {
-        fields.set(FILES, as_value(&list));
-    }
     let names: Vec<String> = list.iter().map(|source| source.shown(open)).collect();
     let was = selected(fields, list.len());
     let mut selection = was.map_or_else(Selection::default, Selection::single);

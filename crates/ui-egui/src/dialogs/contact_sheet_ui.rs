@@ -75,7 +75,7 @@ fn build_for(saved: &Value, open: &[sources::OpenDocument]) -> Vec<Param> {
             .tooltip(tl!("Images in subfolders will start on a new Contact Sheet"))
             .visible_when(sources::USE, "folder"),
         sources::files_row(open.to_vec()),
-        sources::count_row(open.len()),
+        sources::count_row(open.to_vec()),
         Param::section(tl!("Document")),
         Param::new("units", tl!("Units"), ParamKind::choice(opts(&UNITS), Some("cm".into()))),
         Param::custom(UNITS_SHOWN, Label::Empty, units_row).full_width(),
@@ -105,12 +105,13 @@ fn build_for(saved: &Value, open: &[sources::OpenDocument]) -> Vec<Param> {
 /// The `ParamFamily::check` of the dialog: OK without a folder shows [`NO_FOLDER_ALERT`] over the dialog, which stays
 /// open with its values. A folder that holds no images or is gone still reaches the command and gets its error. With
 /// Use: Files an empty list is asked for the same way ([`sources::NO_FILES_ALERT`]), and so is a listed document that
-/// was closed since it was added; Use: Open Documents needs a document still open.
+/// was closed since it was added; Use: Open Documents needs a document still open, and as many as when the dialog opened,
+/// since the count it shows is that one.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let message: String = match result.fields.text(sources::USE) {
         Some("openDocuments") if app.session.documents().is_empty() => tl!("Open a document first").to_owned(),
         // The count the dialog shows is the one from its opening: the sheet would place another number of documents.
-        Some("openDocuments") if sources::counted(&result.fields).is_some_and(|shown| shown != app.session.documents().len()) => {
+        Some("openDocuments") if sources::opened_with(&result.fields).is_some_and(|shown| shown.len() != app.session.documents().len()) => {
             tl!("The open documents changed since this dialog opened. Close it and open it again.").to_owned()
         }
         Some("openDocuments") => return Ok(()),
@@ -118,7 +119,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
             let list = sources::listed(&result.fields);
             if list.is_empty() {
                 tl!(sources::NO_FILES_ALERT).to_owned()
-            } else if let Some(name) = sources::closed(app, &list).first() {
+            } else if let Some(name) = sources::closed(app, &result.fields, &list).first() {
                 crate::i18n::fmt(tl!("“{name}” is closed. Remove it from the list."), &[("name", name)])
             } else {
                 return Ok(());
@@ -649,6 +650,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
         && let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
     {
         for param in build(&Value::Null) {
+            // The count row holds the documents this dialog opened with: the defaults have none.
+            if param.key == sources::COUNT {
+                continue;
+            }
             if let Some(value) = param.kind.default_value() {
                 d.set_field(param.key.clone(), value);
             }

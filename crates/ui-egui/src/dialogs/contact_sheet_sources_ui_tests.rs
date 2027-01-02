@@ -359,10 +359,29 @@ fn a_closed_document_listed_without_a_name_is_named_as_its_row_names_it() {
         let (mut h, id, _) = files_dialog(2, []);
         let document = h.state().session.documents()[1].doc.id.0.to_string();
         set(&mut h, id, FILES, json!([{"documentId": document}]));
-        h.run_steps(3);
         h.state_mut().run("file.close", json!({"save": false})).unwrap();
         assert!(ok(&mut h, id).is_err(), "OK is held");
         assert_eq!(alerts(&h), ["“Draft 2” is closed. Remove it from the list."]);
+    });
+}
+
+/// Reset… shows the defaults, so Use is Folder and the list is empty, but the documents the dialog opened with stay:
+/// Open Documents still places them.
+#[test]
+fn reset_keeps_the_documents_the_dialog_opened_with() {
+    en(|| {
+        let (mut h, id, _) = files_dialog(2, []);
+        set(&mut h, id, FILES, json!(["/a/one.png"]));
+        let ctx = h.ctx.clone();
+        super::footer(h.state_mut(), &ctx, id, "reset");
+        let prompt = h.state().framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().map(StackDialog::id).expect("Reset… asks first");
+        crate::dialogs::testing::confirm(h.state_mut(), prompt).expect("Yes");
+        h.run_steps(3);
+        assert_eq!(field(&h, id, USE), json!("folder"));
+        assert_eq!(field(&h, id, FILES), json!([]), "the list is empty again");
+        set(&mut h, id, USE, json!("openDocuments"));
+        ok(&mut h, id).expect("OK is accepted");
+        assert_eq!(h.state().session.documents().len(), 3, "the sheet of both documents");
     });
 }
 
