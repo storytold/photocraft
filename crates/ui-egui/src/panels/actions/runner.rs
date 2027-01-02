@@ -301,6 +301,7 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if let Some(object) = values.as_object_mut() {
         photocraft_engine::render_cmds::current_flame_values(id, object);
     }
+    crate::filter_dialog::round_recorded_unsharp_mask(id, &mut values);
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {

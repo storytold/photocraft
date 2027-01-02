@@ -2729,6 +2729,24 @@ fn round_unsharp_mask_fields(fields: &mut DialogFields) -> bool {
     changed
 }
 
+/// A recorded Unsharp Mask step's fractional Amount or Threshold, rounded as the command rounds it (halves to the even
+/// neighbour) before its editor's fields are filled: the whole-number field would round a half up, and an untouched OK
+/// would run a different number than the step does without its dialog (#32357).
+pub(crate) fn round_recorded_unsharp_mask(command: &str, values: &mut Value) {
+    if filter_of(command) != "filter.sharpen.unsharpMask" {
+        return;
+    }
+    let Some(object) = values.as_object_mut() else { return };
+    for key in ["amount", "threshold"] {
+        if let Some(value) = object.get_mut(key)
+            && let Some(number) = value.as_f64()
+            && number.fract() != 0.0
+        {
+            *value = json!(number.round_ties_even());
+        }
+    }
+}
+
 /// An Amount or Threshold remembered with a fraction runs as the whole number Unsharp Mask's field shows (#32357).
 fn apply_whole_unsharp_mask(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if filter_of(command) == "filter.sharpen.unsharpMask" {

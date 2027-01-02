@@ -138,6 +138,28 @@ fn remembered_fractions_apply_as_the_shown_whole_numbers() {
     }
 }
 
+/// A step played with its dialog runs the number the step runs without it: halves go to the even neighbour.
+#[test]
+fn a_recorded_half_opens_as_the_even_number_the_step_runs() {
+    for command in [UNSHARP_MASK, NEW_UNSHARP_MASK_LAYER] {
+        let (mut h, first) = dialog_for(command, |_| {});
+        let ctx = h.ctx.clone();
+        crate::dialogs::cancel(h.state_mut(), &ctx, first).unwrap();
+        h.run_steps(3);
+        for (amount, threshold, whole_amount, whole_threshold) in [(32.5, 15.5, 32.0, 16.0), (33.5, 0.5, 34.0, 0.0), (1.5, 254.5, 2.0, 254.0)] {
+            let step = json!({"amount": amount, "radius": 1.5, "threshold": threshold});
+            let id = crate::panels::actions::open_recorded_editor(h.state_mut(), command, &step).unwrap();
+            h.run_steps(4);
+            assert_eq!(sent_for(&h, id, command, "amount"), whole_amount, "{command} amount {amount}");
+            assert_eq!(sent_for(&h, id, command, "threshold"), whole_threshold, "{command} threshold {threshold}");
+            assert_eq!(sent_for(&h, id, command, "radius"), 1.5);
+            let ctx = h.ctx.clone();
+            crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+            h.run_steps(3);
+        }
+    }
+}
+
 #[test]
 fn scripted_unsharp_mask_rounds_amount_and_threshold_while_keeping_fractional_radius() {
     let run_edge = |color: &str, amount: f64, radius: f64, threshold: f64| -> Vec<f32> {
