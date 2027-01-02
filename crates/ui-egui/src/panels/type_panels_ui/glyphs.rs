@@ -3,6 +3,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use craft::behavior::geometry::TransformMode;
 use craft::font_manager::glyphs::{CATEGORIES, GlyphCell, GlyphSource, GlyphsPanel};
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
@@ -149,11 +150,26 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the app: the font ([`face`]), and whether a glyph has somewhere to go. And what its menu
-/// changes: the order, and whether there are recent glyphs.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, GlyphSort, bool) {
+/// What the panel shows of the app: the font ([`face`]), whether a glyph has somewhere to go, and whether an open
+/// transform box greys the font lists. And what its menu changes: the order, and whether there are recent glyphs.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, bool, GlyphSort, bool) {
     let panels = &app.ui.type_panels;
-    (face(app), can_insert(app), panels.glyph_sort, panels.glyph_settings.recent.is_empty())
+    (face(app), can_insert(app), type_box_open(app), panels.glyph_sort, panels.glyph_settings.recent.is_empty())
+}
+
+/// Whether a type layer of the shown document is in Free Transform, which greys the font and style lists (#30293).
+/// The preview names the box's document: another tab does not inherit it. Not measured, so the lists stay enabled: a
+/// box in another mode (Scale, Rotate, Warp and the like), over several layers, of Content-Aware Scale or of an open
+/// text edit, and one that moves a selection outline, a mask or a path.
+fn type_box_open(app: &PhotocraftApp) -> bool {
+    let (Some(t), Some(preview), Some(st)) = (&app.ui.transform, &app.transform_preview, app.session.active()) else { return false };
+    let shown_here = preview.session == t.id && preview.doc.id == st.doc.id;
+    let layer_alone = !t.selection && t.target.is_none() && t.path.is_none() && t.layers.iter().all(|&id| id == t.layer);
+    let free = t.content_aware.is_none() && t.session.warp().is_none() && t.session.current_mode() == TransformMode::Free;
+    shown_here
+        && layer_alone
+        && free
+        && st.doc.layer(photocraft_doc::LayerId(t.layer)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
 }
 
 /// The family and style of `st`, as the panel names them.
@@ -236,12 +252,14 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let was = face(app);
     let (mut family, mut style) = was.clone();
     let can = can_insert(app);
+    let font_lists = !type_box_open(app);
     let families = type_tool::families_unless_scanning();
     let styles = type_tool::styles_unless_scanning(&family);
     let source = PhotoGlyphs(app.ui.type_panels.glyph_sort);
     let out = GlyphsPanel::new(tl!("Glyphs"), &source, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
         .families(&families)
         .styles(&styles)
+        .font_lists_enabled(font_lists)
         .can_insert(can)
         .show(ui);
     if out.font_changed {
@@ -363,6 +381,10 @@ fn insert_in(app: &mut PhotocraftApp, g: &str, own: Option<(&str, &str)>) -> boo
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_transform_tests.rs"]
+mod glyphs_transform_tests;
 
 #[cfg(test)]
 #[path = "glyphs_flyout_tests.rs"]
