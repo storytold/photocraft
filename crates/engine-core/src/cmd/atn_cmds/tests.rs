@@ -43,6 +43,24 @@ fn blend_modes_accept_photoshop_string_ids_and_export_canonical_ids() {
     }
 }
 
+#[test]
+fn smart_filter_blending_refuses_to_drop_a_visibility_change() {
+    let id = "layer.smartFilter.blendingOptions";
+    let show = ActionStep::new(id, json!({"index": 0, "opacity": 0.75, "showFilter": true}));
+    let blend = ActionStep::new(id, json!({"index": 1, "blend": "Darken", "showFilter": false}));
+    let action = Action::new("Blend", vec![show, blend]);
+    let error = export("S", &[&action], &[], false).unwrap_err();
+    assert!(error.contains(id) && error.contains("skipUnsupported"), "{error}");
+
+    let (bytes, skipped) = export("S", &[&action], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Blend".into(), step: 0, id: id.into() }]);
+    let imported = import(&bytes).unwrap();
+    let steps = &imported.actions[0].steps;
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].command, id);
+    assert_eq!(steps[0].params, json!({"index": 1, "blend": "Darken"}));
+}
+
 /// #8454: a Set and a Make layer step whose blend mode is stored as a Photoshop stringID import
 /// with that mode (a Set was unsupported, a Make silently fell back to Normal).
 #[test]

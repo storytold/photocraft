@@ -1064,7 +1064,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         crate::perf_report::COMMAND => crate::perf_report::invoke(app, &params).map_err(EngineError::Other),
         #[cfg(target_arch = "wasm32")]
         "help.performanceReport" => Err(EngineError::Other(tl!("The performance report needs the desktop app.").to_owned())),
-        "layer.smartFilter.blendingOptions" if params.get("blend").is_none() && params.get("opacity").is_none() => {
+        "layer.smartFilter.blendingOptions"
+            if params.get("blend").is_none() && params.get("opacity").is_none() && params.get("showFilter").and_then(Value::as_bool) != Some(true) =>
+        {
             let st = app.session.active().ok_or_else(|| no_document("no document open"))?;
             let layer = params
                 .get("layer")

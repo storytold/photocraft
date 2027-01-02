@@ -1015,7 +1015,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.blendingOptions",
             "Blending Options…",
             SF,
-            r##"{"layer":id?,"index":u32? (0 = bottom; default top),"blend":str?,"opacity":0..1?,"activeLayer":bool=false (true: a call that names no `layer` edits the active layer, whatever else is selected, as a Photoshop action's step that targets the active layer needs; action playback treats a stored step that sets neither `layer` nor `activeLayer` as true)}"##,
+            r##"{"layer":id?,"index":u32? (0 = bottom; default top),"blend":str?,"opacity":0..1?,"showFilter":bool? (show the filter if the stack is enabled),"activeLayer":bool=false (true: a call that names no `layer` edits the active layer, whatever else is selected, as a Photoshop action's step that targets the active layer needs; action playback treats a stored step that sets neither `layer` nor `activeLayer` as true)}"##,
             menu_has_smart_filters,
             blending_options
         ),

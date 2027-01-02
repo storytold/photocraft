@@ -1686,7 +1686,8 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
             // The event targets the active layer, and an imported step without `activeLayer` plays as one for it
             // (`playback_params`). A step that opts out of that (`false`) would change its meaning in a saved file, so it
             // stays a kept step instead (#30609).
-            if p.get("layer").is_some() || p.get("activeLayer").and_then(Value::as_bool) == Some(false) {
+            // An ATN filterFX blend event cannot also reveal the filter.
+            if p.get("layer").is_some() || p.get("activeLayer").and_then(Value::as_bool) == Some(false) || jbool(p, "showFilter") == Some(true) {
                 return None;
             }
             let index = u32::try_from(p.get("index")?.as_u64()?).ok()?.checked_add(1)?;
