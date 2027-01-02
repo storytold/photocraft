@@ -30,8 +30,9 @@ pub(crate) enum CanvasStep {
     /// Image Rotation by a right angle, or a flip.
     Turn(Turn),
     /// Image Rotation by any other angle, clockwise in degrees. `flush`: the turned image starts at the canvas's corner.
-    /// `keep_guides`: the guides turn with the canvas; a turned Crop and a Straighten drop them.
-    Rotate { degrees: f64, flush: bool, interp: Interp, image_rotation: bool, keep_guides: bool },
+    /// `keep_guides`: the guides turn with the canvas; a turned Crop and a Straighten drop them. `shift`: the turned image
+    /// then moves by this many pixels (a turned photo copy's sub-pixel origin).
+    Rotate { degrees: f64, flush: bool, interp: Interp, image_rotation: bool, keep_guides: bool, shift: [f64; 2] },
     /// A new resolution, then with `resample` a new size in pixels (`scale_styles`: layer effects follow it).
     /// `cmd` is the command that resampled: Image Size samples the edges of a layer in its own way.
     /// `noise`: how much noise Image Size took out while it enlarged.
@@ -703,8 +704,16 @@ impl CanvasStep {
         // image's (a conversion is no canvas step).
         match self {
             Self::Turn(turn) => canvas_geom::turn_canvas(doc, *turn),
-            Self::Rotate { degrees, flush, interp, image_rotation, keep_guides } => {
-                crate::mode_cmds::turn_document(doc, *degrees, *flush, *interp, [0.0; 4], *image_rotation, *keep_guides)?;
+            Self::Rotate { degrees, flush, interp, image_rotation, keep_guides, shift } => {
+                crate::mode_cmds::turn_document(
+                    doc,
+                    *degrees,
+                    crate::mode_cmds::Seat { flush: *flush, shift: *shift },
+                    *interp,
+                    [0.0; 4],
+                    *image_rotation,
+                    *keep_guides,
+                )?;
             }
             Self::Resize { cmd, resolution, resample, scale_styles, noise } => {
                 if let Some(dpi) = resolution {

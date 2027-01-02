@@ -41,7 +41,7 @@ use crate::tone::{self, HistSource};
 
 const PREFIX: &str = "image.adjustments.";
 
-/// The shared adjustment host, with a side-button form for Exposure and Posterize.
+/// The shared adjustment host, with a side-button form for Exposure, Posterize and Vibrance.
 pub(crate) struct HostedAdjustDialog {
     inner: FrameworkDialog<DialogValue, AdjustAsk>,
     side: Option<SideForm>,
@@ -1116,6 +1116,7 @@ fn open_hosted(
     let side = match kind.as_str() {
         "exposure" => Some(("exposure", tl!("Exposure").to_string(), adjust_editors::exposure_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
         "posterize" => Some(("posterize", tl!("Posterize").to_string(), adjust_editors::posterize_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
+        "vibrance" => Some(("vibrance", tl!("Vibrance").to_string(), adjust_editors::vibrance_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
         _ => None,
     }
     .map(|(kind, title, rows)| SideForm { kind, title, rows, open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });

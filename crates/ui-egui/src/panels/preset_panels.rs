@@ -53,6 +53,14 @@ pub struct PresetUi {
     pub(crate) gradient_selection: Option<craft::behavior::Selection<super::preset_browser::PresetKey>>,
     /// Custom Shape tool: the shape it draws.
     pub custom_shape: String,
+    /// The outline of the shape `custom_shape` named when it was chosen. A key with a position that holds another
+    /// shape of the same name later (an action or a script deleted or defined shapes) is not taken for the chosen one
+    /// ([`super::preset_browser::shape_at_as`]). Not saved: a restored session keeps the key alone.
+    #[serde(skip)]
+    pub(crate) custom_shape_path: Option<photocraft_doc::vector::Path>,
+    /// The outline of the shape the Shapes panel's selection named when it was selected, as `custom_shape_path`.
+    #[serde(skip)]
+    pub(crate) selected_shape_path: Option<photocraft_doc::vector::Path>,
     /// Custom Shape tool: the layer its last drag placed, in that document; with that tool active the
     /// canvas box and its eight handles go on that layer alone (#13472). Never restored into another session.
     #[serde(skip)]

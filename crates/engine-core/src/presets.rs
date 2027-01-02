@@ -604,7 +604,9 @@ pub(crate) fn find_loc<T: Named>(groups: &[Group<T>], name: &str, group: Option<
     None
 }
 
-/// Resolve an exact row path, retaining the legacy name/group lookup when absent.
+/// Resolve an exact row path, retaining the legacy name/group lookup when absent. A path is `[name]` (the first
+/// top-level preset of that name), `[group, name]` (a top-level preset of that group: the row of a library that holds
+/// the same names in several groups) or `[group, subgroup, name]`.
 pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Value) -> Option<Loc> {
     let Some(path) = p.get("presetPath") else {
         return find_loc(groups, name, str_param(p, "group"));
@@ -612,6 +614,11 @@ pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Valu
     let parts: Vec<&str> = path.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
     match parts.as_slice() {
         [item] if *item == name => groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|i| i.name() == name).map(|ii| Loc::Top(gi, ii))),
+        [group, item] if *item == name => groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.name == *group)
+            .find_map(|(gi, g)| g.items.iter().position(|i| i.name() == name).map(|ii| Loc::Top(gi, ii))),
         [parent, subgroup, item] if *item == name => groups.iter().enumerate().filter(|(_, g)| g.name == *parent).find_map(|(gi, g)| {
             g.subgroups
                 .iter()
