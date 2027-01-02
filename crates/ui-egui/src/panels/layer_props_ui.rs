@@ -492,12 +492,12 @@ fn reset_transform_enabled(app: &PhotocraftApp, layer: &Layer) -> Option<bool> {
     matches!(layer.content, LayerContent::Smart(_)).then(|| crate::menus::is_enabled(app, RESET_TRANSFORM))
 }
 
-/// Whether a smart object's position is locked (Lock All or Lock Position, its own or a group's around it, as the move
-/// commands count them): its W, H, X and Y are greyed then, as the reference application greys them, instead of
-/// looking usable while the command refuses what is typed (#31375).
+/// Whether a smart object's position is locked (Lock All or Lock Position, its own or a group's around it, as
+/// `edit.transform` counts them, which every W, H, X and Y edit runs): its fields are greyed then, as the reference
+/// application greys them, instead of looking usable while the command refuses what is typed (#31375).
 fn smart_position_locked(app: &PhotocraftApp, layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Smart(_))
-        && app.session.active().is_some_and(|st| photocraft_engine::layer_multi_cmds::locked_for_move(&st.doc, layer.id))
+        && app.session.active().is_some_and(|st| photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id))
 }
 
 /// The Transform section's props: its key and what it reads, which the key stands for.

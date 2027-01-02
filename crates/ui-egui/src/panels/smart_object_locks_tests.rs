@@ -68,6 +68,8 @@ fn lock_all_greys_the_fields_and_the_refused_buttons_but_none_disappears() {
         assert!(greyed(&h, label), "{label}");
     }
     assert!(h.query_by_label("Rasterize Smart Object").is_some(), "no button disappears");
+    let rasterize = h.get_by_role_and_label(egui::accesskit::Role::Button, "Rasterize Smart Object");
+    assert_eq!(rasterize.accesskit_node().is_disabled(), !crate::menus::is_enabled(h.state(), "layer.rasterize.smartObject"), "it stays as its command reports it");
 }
 
 #[test]
