@@ -123,7 +123,7 @@ fn w_then_h_scale_the_line_in_its_own_frame_as_scale_paths_steps() {
 
 #[test]
 fn what_is_no_size_changes_nothing_and_one_under_the_arrowhead_minimum_says_why() {
-    // A zero is clamped to 1 px (#19759, `line_tool_wh_range_tests`).
+    // A zero or negative value is clamped to 1 px (#19759, `line_tool_wh_range_tests`).
     let mut h = arrow_bar();
     let before = (arrow(&h), steps(h.state()));
     for (label, typed) in [("W", "NaN"), ("H", "inf")] {

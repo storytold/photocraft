@@ -8,7 +8,7 @@ use egui::Key;
 use photocraft_doc::LiveShape;
 use photocraft_doc::vector::Knot;
 
-use super::testing::{bar, drag, enter, field, find, live, new_app, outline, pick, steps};
+use super::testing::{bar, closest, drag, enter, field, find, live, new_app, outline, pick, steps};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -87,11 +87,11 @@ fn the_radius_field_sets_the_tools_own_radius_in_range_and_no_active_polygon() {
     assert!(radius.left() > sides.right() && (radius.center().y - sides.center().y).abs() < 1.0, "Radius right after Sides");
 
     for (typed, want, alerts) in [("12.5", 12.5, false), ("99999999", 150_000.0, true), ("-5", 0.0, true), ("30", 30.0, false)] {
-        assert_eq!(enter(&mut h, "Radius", typed, Key::Tab).is_some(), alerts, "{typed}");
+        assert_eq!(closest(enter(&mut h, "Radius", typed, Key::Tab), ["0", "150000"]), alerts, "{typed}");
         let o = &h.state().ui.tool_options;
         assert_eq!((o.polygon_corner_radius, o.corner_radius), (want, 0.0), "{typed}: the Rectangle's radius stays");
     }
-    enter(&mut h, "Radius", "abc", Key::Tab);
+    assert_eq!(enter(&mut h, "Radius", "abc", Key::Tab), None);
     assert_eq!(h.state().ui.tool_options.polygon_corner_radius, 30.0, "the last valid value stays");
     assert_eq!((live(h.state()), outline(h.state()), steps(h.state())), before, "the active polygon keeps its corners and no History state is added");
 

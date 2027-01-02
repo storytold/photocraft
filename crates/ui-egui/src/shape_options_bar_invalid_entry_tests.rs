@@ -62,10 +62,10 @@ fn a_shape_field_reads_the_region_s_mark_and_keeps_the_leading_number_of_other_t
     line(&mut h);
     check(&mut h, "W", "100,5", Enter, 100.5, false);
     check(&mut h, "W", "100.5", Tab, 100.0, true);
-    check(&mut h, "W", "50%", Enter, 50.0, true);
-    check(&mut h, "W", "abc", Tab, 50.0, true);
+    check(&mut h, "W", "30%", Enter, 30.0, true);
+    check(&mut h, "W", "abc", Tab, 30.0, true);
     check(&mut h, "H", "12,5", Tab, 12.5, false);
-    check(&mut h, "H", "1.000", Enter, 1.0, true);
+    check(&mut h, "H", "2.000", Enter, 2.0, true);
 
     let mut h = bar_in(new_app(Tool::Rectangle), "en-US");
     check(&mut h, "Stroke width", "12.5", Enter, 12.5, false);

@@ -25,9 +25,10 @@ fn up_and_down_keep_the_values_decimals_and_stop_at_the_end_of_the_range() {
         assert!((fraction(a) - fraction(b)).abs() < 1e-3, "the decimals stay: {before:?} to {after:?}");
     }
 
-    enter(&mut h, "W", "299999.5", Key::Enter);
+    assert_eq!(enter(&mut h, "W", "299999.5", Key::Enter), None);
     assert_eq!(step(&mut h, "W", Modifiers::SHIFT, Key::ArrowUp), None);
-    enter(&mut h, "H", "1.5", Key::Enter);
+    assert_eq!(enter(&mut h, "H", "1.5", Key::Enter), None);
+    assert!((line_size(h.state()).1 - 1.5).abs() < 1e-6);
     assert_eq!(step(&mut h, "H", Modifiers::SHIFT, Key::ArrowDown), None);
     let end = line_size(h.state());
     assert!((end.0 - 300_000.0).abs() < 1e-6 && (end.1 - 1.0).abs() < 1e-6, "the steps stop at the ends: {end:?}");

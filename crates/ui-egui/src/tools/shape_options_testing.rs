@@ -5,7 +5,7 @@ use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::vector::Knot;
-use photocraft_doc::{LayerContent, LayerId, LiveShape};
+use photocraft_doc::{LayerContent, LayerId, LiveShape, ShapeLayer};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -82,6 +82,7 @@ pub(super) fn enter_parts(h: &mut Bar, label: &str, parts: &[&str], commit: Key)
     for part in parts {
         h.event(egui::Event::Text((*part).into()));
         h.run_steps(1);
+        assert!(messages(h).is_empty(), "{label}: no alert before the commit");
     }
     h.key_press(commit);
     h.run_steps(3);
@@ -97,7 +98,7 @@ pub(super) fn messages(h: &Bar) -> Vec<String> {
 pub(super) fn answer(h: &mut Bar) -> Option<String> {
     let open = messages(h);
     assert!(open.len() <= 1, "one alert, {open:?}");
-    let values = |h: &Bar| (h.state().ui.tool_options.clone(), steps(h.state()));
+    let values = |h: &Bar| (h.state().ui.tool_options.clone(), shape(h.state()).and_then(|s| s.live.clone()), steps(h.state()));
     if let Some(id) = crate::dialogs::alerts::alerts(h.state()).first().copied() {
         let before = values(h);
         crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
@@ -106,6 +107,14 @@ pub(super) fn answer(h: &mut Bar) -> Option<String> {
         assert!(values(h) == before, "the value was there before OK: {open:?}");
     }
     open.into_iter().next()
+}
+
+/// Whether `alert` opened, which says that the closest value of `range` was taken.
+pub(super) fn closest(alert: Option<String>, range: [&str; 2]) -> bool {
+    let Some(alert) = alert else { return false };
+    assert!(alert.ends_with("Closest value inserted."), "{alert}");
+    assert_eq!(numbers(&alert), range, "{alert}");
+    true
 }
 
 /// The numbers an alert names.
@@ -127,16 +136,22 @@ pub(super) fn active(app: &PhotocraftApp) -> LayerId {
     app.session.active().unwrap().active_layer.unwrap()
 }
 
+/// The active layer's shape, if it is a shape layer.
+fn shape(app: &PhotocraftApp) -> Option<&ShapeLayer> {
+    match &app.session.active()?.doc.layer(active(app))?.content {
+        LayerContent::Shape(shape) => Some(shape),
+        _ => None,
+    }
+}
+
 /// The active shape layer's live shape.
 pub(super) fn live(app: &PhotocraftApp) -> LiveShape {
-    let LayerContent::Shape(shape) = &app.session.active().unwrap().doc.layer(active(app)).unwrap().content else { panic!("a shape layer") };
-    shape.live.clone().expect("a live shape")
+    shape(app).and_then(|s| s.live.clone()).expect("a live shape")
 }
 
 /// The anchors and handles of the active shape layer's outline.
 pub(super) fn outline(app: &PhotocraftApp) -> Vec<Knot> {
-    let LayerContent::Shape(shape) = &app.session.active().unwrap().doc.layer(active(app)).unwrap().content else { panic!("a shape layer") };
-    shape.path.subpaths[0].knots.clone()
+    shape(app).expect("a shape layer").path.subpaths[0].knots.clone()
 }
 
 /// The active live line's length and thickness.

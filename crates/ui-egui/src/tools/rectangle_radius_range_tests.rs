@@ -4,14 +4,14 @@
 
 use egui::Key;
 
-use super::testing::{bar, enter, new_app};
+use super::testing::{bar, closest, enter, new_app};
 use crate::state::Tool;
 
 #[test]
 fn a_radius_past_the_range_takes_the_closest_value_and_alerts() {
     let mut h = bar(new_app(Tool::Rectangle));
     for (typed, want, alerts) in [("12.5", 12.5, false), ("-5", 0.0, true), ("200000", 150_000.0, true)] {
-        assert_eq!(enter(&mut h, "Radius", typed, Key::Tab).is_some(), alerts, "{typed}");
+        assert_eq!(closest(enter(&mut h, "Radius", typed, Key::Tab), ["0", "150000"]), alerts, "{typed}");
         assert_eq!(h.state().ui.tool_options.corner_radius, want, "{typed}");
     }
 }
