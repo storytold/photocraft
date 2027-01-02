@@ -80,9 +80,11 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     Ok(CasPlan { doc, layer: id, region, dst, amount: if amount.is_finite() { amount } else { 1.0 }, protect, skin_tones })
 }
 
-/// The scaled pixels: `img` (`w`×`h`, `fmt`) seam-carved to `nw`×`nh` where the protection
-/// (`protect`, one value per pixel, and the skin tones when asked) steers the seams, blended with
-/// a plain resample by `amount` (0..1). Checks `ctx` for cancellation before every seam.
+/// The scaled pixels: `img` (`w`×`h`, `fmt`) scaled to `nw`×`nh`, the share `amount` (0..1) of the change in size by
+/// seam carving, where the protection (`protect`, one value per pixel, and the skin tones when asked) steers the
+/// seams, and the rest by a plain resample. Amount 0 is the plain resample, 1 the carving alone; in between every
+/// object stays one object, where a blend of the two results would show each twice (#30919). Checks `ctx` for
+/// cancellation before every seam.
 #[allow(clippy::too_many_arguments)]
 fn cas_pixels(
     ctx: &crate::jobs::JobCtx,
@@ -106,18 +108,40 @@ fn cas_pixels(
         });
     }
     ctx.check()?;
-    let carved = if amount > 0.0 {
-        ctx.stage(0.05, 0.95, label, |ctl| carve_with(w, h, n, img, protect.as_deref(), nw, nh, ctl)).map_err(|_| EngineError::Cancelled)?
+    let (cw, ch) = carve_size((w, h), (nw, nh), amount);
+    let carved: std::borrow::Cow<[f32]> = if (cw, ch) == (w, h) {
+        img.into()
     } else {
-        Vec::new()
+        ctx.stage(0.05, 0.95, label, |ctl| carve_with(w, h, n, img, protect.as_deref(), cw, ch, ctl)).map_err(|_| EngineError::Cancelled)?.into()
     };
-    let plain = if amount < 1.0 { resize_bilinear(w, h, n, img, nw, nh) } else { Vec::new() };
-    Ok(match (carved.is_empty(), plain.is_empty()) {
-        (false, true) => carved,
-        (true, false) => plain,
-        _ => carved.iter().zip(&plain).map(|(c, l)| l + (c - l) * amount).collect::<Vec<f32>>(),
-    })
+    Ok(if (cw, ch) == (nw, nh) { carved.into_owned() } else { resize_bilinear(cw, ch, n, &carved, nw, nh) })
 }
+
+/// The size the carving takes a `w`×`h` area to: `amount` (0..1) of the way from its size to `nw`×`nh`. When one side
+/// grows and the other shrinks, that size can hold far more pixels than the area before or after (60000 × 1 to
+/// 1 × 60000 at Amount 50 is 30001 × 30001); both sides then shrink in proportion until it holds no more than the
+/// larger of the two.
+fn carve_size((w, h): (usize, usize), (nw, nh): (usize, usize), amount: f32) -> (usize, usize) {
+    let amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 1.0 };
+    let part = |from: usize, to: usize| ((from as f64 + (to as f64 - from as f64) * f64::from(amount)).round() as usize).max(1);
+    let (cw, ch) = (part(w, nw), part(h, nh));
+    let bound = w.saturating_mul(h).max(nw.saturating_mul(nh)).max(1);
+    let area = cw.saturating_mul(ch);
+    if area <= bound {
+        return (cw, ch);
+    }
+    let s = (bound as f64 / area as f64).sqrt();
+    let (mut cw, mut ch) = (((cw as f64 * s).floor() as usize).max(1), ((ch as f64 * s).floor() as usize).max(1));
+    // Rounding up to 1 px can still leave one side over: take the other one down.
+    if cw.saturating_mul(ch) > bound {
+        if cw == 1 { ch = bound } else { cw = (bound / ch).max(1) }
+    }
+    (cw, ch)
+}
+
+#[cfg(test)]
+#[path = "content_aware_scale_amount_tests.rs"]
+mod content_aware_scale_amount_tests;
 
 pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let CasPlan { doc, layer: id, region, dst, amount, protect: protect_mask, skin_tones } = cas_plan(s, p)?;
