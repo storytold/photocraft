@@ -287,6 +287,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::workspace_ui::ReplaceAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::canvas_clip_warning::CanvasClipAsk, &[CANCEL]),
     prompt!(crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk, &[("rasterize", "proceed"), ("dontRasterize", "alternate"), CANCEL]),
     prompt!(crate::dialogs::warp_grid_prompt::WarpGridAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::warp_text_faux_bold_prompt::WarpFauxBold, &[("ok", "proceed"), CANCEL]),
@@ -418,6 +419,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     // OK on Purge's question is judged as the purge it holds back.
     if !answers_cancel(app, id)
         && let Some(command) = crate::dialogs::purge_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
+    // So is Proceed on the Properties panel's question before it cuts the canvas.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::canvas_clip_warning::command_of(app, id)
     {
         return Some(command);
     }

@@ -252,12 +252,19 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     for (id, params) in run {
         let params = if params.is_null() { json!({}) } else { params };
+        if crate::dialogs::canvas_clip_warning::ask(app, &id, &params) {
+            continue;
+        }
         if let Err(e) = crate::menus::invoke(app, &ctx, &id, params) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_clip_warning_tests.rs"]
+mod canvas_clip_warning_tests;
 
 #[cfg(test)]
 #[path = "document_mode_menu_tests.rs"]
