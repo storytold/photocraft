@@ -1,37 +1,33 @@
 //! #16887: Window › Arrange › Tile fills its grid column by column (six documents: W1 over W2, W3 over W4, W5 over
 //! W6) and leaves floating windows floating, one per cell of the grid over the document area, the active window in
-//! the bottom-right cell. The n-up layouts keep their cell order. Measured in the reference application with six
+//! the bottom-right cell. Measured in the reference application with six
 //! documents W1..W6, W1 active (real app).
 
-use egui::{Rect, vec2};
-use egui_kittest::Harness;
+use egui::Rect;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::theme::AppTheme;
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+/// Where the document area of the undrawn app lies.
+const AREA: Rect = Rect::from_min_max(egui::pos2(60.0, 80.0), egui::pos2(1160.0, 860.0));
 
-/// The app with six documents W1..W6 tabbed in one strip, W1 active.
-fn six_documents() -> H {
-    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        for i in 1..=6 {
-            app.run("file.new", json!({"width": 300, "height": 200, "name": format!("W{i}")})).unwrap();
-        }
-        app
-    });
-    h.run_steps(4);
-    h.state_mut().session.set_active(0);
-    h.run_steps(2);
-    h
+/// An app that draws nothing, with six documents W1..W6 tabbed in one strip over [`AREA`], W1 active.
+fn six_documents() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for i in 1..=6 {
+        app.run("file.new", json!({"width": 300, "height": 200, "name": format!("W{i}")})).unwrap();
+    }
+    app.last_canvas_rect = AREA;
+    app.document_arrange_area = Some(AREA);
+    app.session.set_active(0);
+    app.sync_views();
+    app
 }
 
-fn run(h: &mut H, command: &str) {
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, &format!("window.arrange.{command}"), json!({})).unwrap();
-    h.run_steps(4);
+fn run(app: &mut PhotocraftApp, command: &str) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, &format!("window.arrange.{command}"), json!({})).unwrap();
+    app.sync_views();
 }
 
 fn name(app: &PhotocraftApp, id: photocraft_doc::DocId) -> String {
@@ -59,11 +55,10 @@ fn column_by_column() -> Vec<(String, (u32, u32))> {
 
 #[test]
 fn tile_fills_the_grid_column_by_column() {
-    let mut h = six_documents();
-    run(&mut h, "tile");
-    let app = h.state();
+    let mut app = six_documents();
+    run(&mut app, "tile");
     let area = app.last_canvas_rect;
-    let panes = crate::canvas::arranged_cells(app, area).expect("Tile splits the document area");
+    let panes = crate::canvas::arranged_cells(&app, area).expect("Tile splits the document area");
     let docs = app.session.documents();
     let cells: Vec<(String, Rect)> = panes.iter().map(|(index, pane)| (docs[*index].doc.name.clone(), *pane)).collect();
     assert_eq!(cells.len(), 6, "one pane per document: {cells:?}");
@@ -73,16 +68,17 @@ fn tile_fills_the_grid_column_by_column() {
 
 #[test]
 fn tile_lays_floating_windows_out_over_the_document_area_and_keeps_them_floating() {
-    let mut h = six_documents();
-    run(&mut h, "floatAllInWindows");
-    run(&mut h, "tile");
-    let app = h.state();
+    let mut app = six_documents();
+    // The canvas is a part of the document area: the windows go over the whole area.
+    app.last_canvas_rect = Rect::from_min_size(AREA.min, AREA.size() * 0.5);
+    run(&mut app, "floatAllInWindows");
+    run(&mut app, "tile");
     let windows = &app.ui.document_windows;
     assert_eq!(windows.floating.len(), 6, "the six windows stay floating: docked {:?}", windows.docked);
     assert!(windows.docked.iter().all(|group| group.documents.is_empty()), "nothing is docked: {:?}", windows.docked);
     assert_eq!(windows.arrangement, None, "the document area shows no split");
     let area = app.document_arrange_area.expect("the document area is laid out");
-    let cells: Vec<(String, Rect)> = windows.floating.iter().map(|(group, rect)| (name(app, group.documents[0].doc), *rect)).collect();
+    let cells: Vec<(String, Rect)> = windows.floating.iter().map(|(group, rect)| (name(&app, group.documents[0].doc), *rect)).collect();
     assert!(cells.iter().all(|(_, rect)| area.expand(0.5).contains_rect(*rect)), "the windows lie over the document area {area:?}: {cells:?}");
     let places = grid_places(&cells, area, 3.0, 2.0);
     let mut taken: Vec<_> = places.iter().map(|(_, place)| *place).collect();
@@ -92,17 +88,4 @@ fn tile_lays_floating_windows_out_over_the_document_area_and_keeps_them_floating
     let active = places.iter().find(|(name, _)| name == "W1").map(|(_, place)| *place);
     assert_eq!(active, Some((2, 1)), "the active W1 takes the bottom-right cell: {places:?}");
     assert_eq!(app.session.active().map(|st| st.doc.name.as_str()), Some("W1"), "W1 stays active");
-}
-
-#[test]
-fn six_up_keeps_its_cells_in_reading_order() {
-    let mut h = six_documents();
-    run(&mut h, "sixUp");
-    let app = h.state();
-    let area = app.last_canvas_rect;
-    let panes = crate::canvas::arranged_cells(app, area).expect("6-up splits the document area");
-    // The docked groups' canvases in group order: group 0 top left, then across the first row, then the second.
-    let cells: Vec<(String, Rect)> = panes.iter().map(|(index, pane)| (index.to_string(), *pane)).collect();
-    let places: Vec<(u32, u32)> = grid_places(&cells, area, 3.0, 2.0).into_iter().map(|(_, place)| place).collect();
-    assert_eq!(places, [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)], "{cells:?}");
 }

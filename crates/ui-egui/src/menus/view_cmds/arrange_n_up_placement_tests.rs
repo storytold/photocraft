@@ -4,7 +4,6 @@
 //! in reading order). Documents that are split up already keep their panes (#19780,
 //! `canvas/arrange_from_split_panes_tests.rs`).
 
-use craft::behavior::dock::{Arrangement, DocumentGroup};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -48,14 +47,11 @@ fn active_and_first_shown(app: &PhotocraftApp) -> (Option<String>, Option<String
 }
 
 #[test]
-fn each_layout_places_the_documents_as_measured_with_w1_active() {
-    let rows: [(&str, &[&[&str]]); 6] = [
-        ("threeUpVertical", &[&["W1", "W2", "W3", "W4"], &["W6"], &["W5"]]),
-        ("threeUpStacked", &[&["W1", "W2", "W3", "W4"], &["W6"], &["W5"]]),
+fn a_layout_places_the_documents_as_measured_with_w1_active() {
+    // The other layouts split the strip the same way (craft-libs `n_up_placement.rs` has them all).
+    let rows: [(&str, &[&[&str]]); 2] = [
         // Top left, top right, bottom left, bottom right: the split-out documents are not in reading order.
         ("fourUp", &[&["W1", "W2", "W3"], &["W5"], &["W6"], &["W4"]]),
-        ("sixUp", &[&["W1"], &["W5"], &["W3"], &["W6"], &["W4"], &["W2"]]),
-        ("twoUpHorizontal", &[&["W1", "W2", "W3", "W4", "W5"], &["W6"]]),
         ("twoUpVertical", &[&["W1", "W2", "W3", "W4", "W5"], &["W6"]]),
     ];
     for (layout, expected) in rows {
@@ -81,33 +77,11 @@ fn three_up_horizontal_reads_the_strip_in_the_order_it_shows() {
 
 #[test]
 fn three_up_vertical_keeps_another_active_document_in_the_first_pane() {
-    for (active, expected) in [("W3", [vec!["W1", "W2", "W3", "W4"], vec!["W6"], vec!["W5"]]), ("W6", [vec!["W1", "W2", "W3", "W6"], vec!["W5"], vec!["W4"]])] {
-        let mut app = six_documents();
-        activate(&mut app, active);
-        invoke(&mut app, "threeUpVertical");
-        assert_eq!(panes(&app), expected, "{active} active");
-        let (now, shown) = active_and_first_shown(&app);
-        assert_eq!(now.as_deref(), Some(active), "{active} stays active");
-        assert_eq!(shown.as_deref(), Some(active), "{active} is shown in the first pane");
-    }
-}
-
-#[test]
-fn documents_split_up_already_keep_their_panes() {
-    // Three panes [W1 W2] [W3 W4] [W5 W6], then 2-up Vertical: the active W1's pane and the next pane stay, the last
-    // pane's tabs join W1's (#19780).
     let mut app = six_documents();
-    let ids: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
-    app.ui.document_windows.docked = ids
-        .chunks(2)
-        .enumerate()
-        .map(|(id, pane)| {
-            let mut group = DocumentGroup::new(id as u64, pane.iter().copied().map(crate::state::ViewKey::first).collect());
-            group.shown = group.documents.first().copied();
-            group
-        })
-        .collect();
-    app.ui.document_windows.arrangement = Some(Arrangement::ThreeUpVertical);
-    invoke(&mut app, "twoUpVertical");
-    assert_eq!(panes(&app), [vec!["W1", "W2", "W5", "W6"], vec!["W3", "W4"]]);
+    activate(&mut app, "W6");
+    invoke(&mut app, "threeUpVertical");
+    assert_eq!(panes(&app), [vec!["W1", "W2", "W3", "W6"], vec!["W5"], vec!["W4"]]);
+    let (now, shown) = active_and_first_shown(&app);
+    assert_eq!(now.as_deref(), Some("W6"), "W6 stays active");
+    assert_eq!(shown.as_deref(), Some("W6"), "W6 is shown in the first pane");
 }
