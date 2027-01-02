@@ -76,6 +76,8 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// The button the stroke was pressed with: its release ends the stroke, another button's does not.
+    pub(crate) button: PointerButton,
     /// The pressure an Eraser tap ended with, set at its release: the next erasing ⇧-click line starts from it, while the
     /// tap's dab has the peak pressure (#28526).
     pub(super) tap_end_pressure: Option<f64>,
@@ -118,6 +120,7 @@ impl PaintStroke {
             pointer_at: None,
             view_angle: 0.0,
             pen: false,
+            button: PointerButton::Primary,
             tap_end_pressure: None,
             build_up: false,
             raw_start: start,
@@ -676,6 +679,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     stroke.line = from.is_some();
     stroke.view_angle = cx.space().map_or(0.0, |space| crate::brush_cursor::tip_view_angle(app, tool, space.view.rotation));
     stroke.pen = pointer.kind == PointerKind::Pen;
+    stroke.button = button;
     stroke.build_up = app.session.tools.brush.build_up;
     stroke.automated = app.automation_input && !super::tools::person_press(app.ctx());
     // A stored Clear or Behind that the target refuses paints as Normal (#17552), so it chains
@@ -723,6 +727,18 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     ToolAction::Claimed
 }
 
+/// The window library's name for `button`, if it has one.
+fn egui_button(button: PointerButton) -> Option<egui::PointerButton> {
+    match button {
+        PointerButton::Primary => Some(egui::PointerButton::Primary),
+        PointerButton::Secondary => Some(egui::PointerButton::Secondary),
+        PointerButton::Middle => Some(egui::PointerButton::Middle),
+        PointerButton::Extra1 => Some(egui::PointerButton::Extra1),
+        PointerButton::Extra2 => Some(egui::PointerButton::Extra2),
+        _ => None,
+    }
+}
+
 impl CanvasTool for PaintTool<'_> {
     /// Keeps the brush tip cursor in step with the brush and repeats a held pen's point. A Mixer
     /// stroke whose document or revision moved on is dropped (its uncommitted paint belongs to the
@@ -751,7 +767,19 @@ impl CanvasTool for PaintTool<'_> {
                 crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt, stroke.line);
             }
             rebase_live_stroke(app, stroke);
-            if stroke.tool != Tool::HistoryBrush {
+            // A pass that moves the pointer brings the stroke's time itself. Its repeat would come before the moves, at
+            // the old place: on a 60 Hz screen a pass comes more than the wait after the last move, so every moving pen
+            // would be taken for a held one and its curve broken at each frame (#22398). Only the stroke's own moves
+            // count: a hover after its button's release in the same pass does not reach it; a barrel button's click
+            // during the stroke does not end it.
+            let button = egui_button(stroke.button);
+            let moves = app.ctx().input(|i| {
+                i.events
+                    .iter()
+                    .take_while(|e| !matches!(e, egui::Event::PointerButton { pressed: false, button: b, .. } if button.is_none_or(|button| *b == button)))
+                    .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+            });
+            if stroke.tool != Tool::HistoryBrush && !moves {
                 repeat_held_point(app, stroke, now_ms);
             }
         });
