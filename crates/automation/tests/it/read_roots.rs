@@ -48,6 +48,125 @@ impl Drop for Roots {
     }
 }
 
+/// An app-authored flattened PDF for source protection and workspace scope tests.
+fn scan_pdf_bytes() -> Vec<u8> {
+    let mut headless = Headless::new();
+    headless.command_run("file.new", json!({"width": 8, "height": 4, "background": "#ff0000"})).unwrap();
+    files::save_bytes(&headless.session.active().unwrap().doc, "scan.pdf", None, &Default::default()).unwrap().0
+}
+
+/// A single 8×4 image with margins, no other marks and a different rendered size.
+fn single_image_pdf() -> Vec<u8> {
+    use std::fmt::Write as _;
+
+    let draw = "q 8 0 0 4 4 4 cm /Scan Do Q";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 16 12] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R >>",
+        &format!("<< /Length {} >>\nstream\n{draw}\nendstream", draw.len()),
+        "<< /Type /XObject /Subtype /Image /Width 8 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 32 >>\nstream\n0123456789abcdef0123456789abcdef\nendstream",
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut table = String::from("xref\n0 6\n0000000000 65535 f \n");
+    for (index, object) in objects.iter().enumerate() {
+        writeln!(table, "{:010} 00000 n ", pdf.len()).unwrap();
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+    }
+    let offset = pdf.len();
+    writeln!(pdf, "{table}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF").unwrap();
+    pdf.into_bytes()
+}
+
+#[test]
+fn pdf_sources_are_read_only_even_when_disguised_and_hard_linked() {
+    let roots = Roots::new("pdf-source-protection");
+    let bytes = scan_pdf_bytes();
+    for name in ["scan.pdf", "disguised.png"] {
+        let source = roots.work.join(name);
+        let alias = roots.work.join(format!("alias-{name}"));
+        std::fs::write(&source, &bytes).unwrap();
+        std::fs::hard_link(&source, &alias).unwrap();
+        for (scoped, mut headless) in [(false, Headless::trusted_local()), (true, roots.headless())] {
+            headless.handle("doc.open", json!({"path": source})).unwrap();
+            assert!(headless.session.active().unwrap().source_read_only);
+            assert!(headless.session.active().unwrap().path.is_none());
+            for target in [&source, &alias] {
+                let error = headless.handle("doc.save", json!({"path": target})).unwrap_err().to_string();
+                assert!(error.contains("read-only input"), "{error}");
+                assert_eq!(std::fs::read(target).unwrap(), bytes);
+            }
+            if scoped {
+                let outside = roots.outside.join("escaped.pcraft");
+                assert!(headless.handle("doc.save", json!({"path": outside})).is_err());
+                assert!(!outside.exists());
+            }
+            // Saving an editable copy is still allowed, and that new file can be saved again.
+            let copy = roots.work.join(format!("{scoped}-{name}.pcraft"));
+            headless.handle("doc.save", json!({"path": copy})).unwrap();
+            headless.handle("doc.save", json!({})).unwrap();
+            assert_eq!(std::fs::read(&source).unwrap(), bytes);
+            assert_eq!(std::fs::read(&alias).unwrap(), bytes);
+        }
+    }
+}
+
+/// Explicit Auto supplies an Import PDF answer; omission alone can extract the native scan.
+#[test]
+fn pdf_scan_shortcut_distinguishes_omitted_layers_from_explicit_auto() {
+    let roots = Roots::new("pdf-scan-auto");
+    std::fs::write(roots.library.join("scan.pdf"), single_image_pdf()).unwrap();
+    let open = |params| roots.headless().handle("doc.open", params).unwrap()["width"].as_u64().unwrap();
+    let native = open(json!({"path": "scan.pdf"}));
+    let auto = open(json!({"path": "scan.pdf", "layers": "auto"}));
+    let rendered = open(json!({"path": "scan.pdf", "layers": "render"}));
+    assert_eq!(native, 8);
+    assert_eq!(auto, rendered);
+    assert!(rendered > native);
+}
+
+#[test]
+fn pdf_layers_options_preserve_open_and_place_read_scope() {
+    let roots = Roots::new("pdf-layer-scope");
+    let bytes = scan_pdf_bytes();
+    let source = roots.library.join("scan.pdf");
+    let outside = roots.outside.join("scan.pdf");
+    std::fs::write(&source, &bytes).unwrap();
+    std::fs::write(&outside, &bytes).unwrap();
+    let mut headless = roots.headless();
+    // Requiring editable layers cannot silently flatten an untagged scan.
+    assert!(headless.handle("doc.open", json!({"path": "scan.pdf", "layers": "layers"})).is_err());
+    assert!(headless.session.documents().is_empty());
+    for mode in ["auto", "render"] {
+        assert!(headless.handle("doc.open", json!({"path": outside, "layers": mode})).is_err());
+        assert!(headless.session.documents().is_empty());
+    }
+    headless.handle("doc.open", json!({"path": "scan.pdf", "layers": "render"})).unwrap();
+    headless.handle("doc.close", json!({})).unwrap();
+    headless.handle("doc.new", json!({"width": 8, "height": 4})).unwrap();
+    let before = snapshot(&mut headless);
+    for params in [json!({"path": outside, "layers": "render"}), json!({"path": "scan.pdf", "layers": "layers"})] {
+        assert!(headless.handle("doc.place", params).is_err());
+        assert_eq!(snapshot(&mut headless), before);
+    }
+    headless.handle("doc.place", json!({"path": "scan.pdf", "layers": "render"})).unwrap();
+    let smart = headless
+        .session
+        .active()
+        .unwrap()
+        .doc
+        .walk()
+        .into_iter()
+        .find_map(|(_, _, layer)| match &layer.content {
+            photocraft_doc::LayerContent::Smart(smart) => Some(smart),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(smart.pdf_selection().unwrap().mode, photocraft_doc::PdfImportMode::Render);
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    assert_eq!(std::fs::read(&outside).unwrap(), bytes);
+}
+
 fn layered_bytes(width: u32, background: &str) -> Vec<u8> {
     let mut headless = Headless::new();
     headless.command_run("file.new", json!({"width": width, "height": 5, "background": background})).unwrap();

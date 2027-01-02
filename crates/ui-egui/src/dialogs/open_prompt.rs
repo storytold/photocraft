@@ -312,10 +312,10 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         }
         app.jobs.opens.clear();
         app.jobs.open_bytes.clear();
-        // An SVG in the drop can still be waiting on its own size read or dialog (#8910): its set stays.
-        crate::jobs_ui::keep_batches(app, &crate::svg_open_ui::waiting_batches(app));
+        app.jobs.pdf_reads.clear();
         // Files still queued behind the job limit (#23908) belong to the cancelled request too.
         app.jobs.pending_opens.clear();
+        crate::jobs_ui::cancel_batches_except_dialogs(app);
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
         return Ok(json!({"cancelled": dropped}));

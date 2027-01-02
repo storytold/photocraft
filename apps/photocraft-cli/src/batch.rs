@@ -20,6 +20,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
+/// Recognizes existing files supported by the document importers or readable raster codecs.
 pub(crate) fn is_input(p: &Path) -> bool {
     p.is_file() && p.file_name().is_some_and(|name| photocraft_engine::file_cmds::openable_name(&name.to_string_lossy()))
 }
@@ -161,6 +162,14 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             import_warnings = serde_json::from_value(opened["warnings"].clone()).unwrap_or_default();
             for warning in &import_warnings {
                 let _ = writeln!(err, "warning: {}: {warning}", input.display());
+            }
+            if photocraft_engine::file_cmds::same_file(input, &target) {
+                if h.session.active().is_some_and(|state| state.source_read_only) {
+                    return Err(CliError::Other(format!("not written: {} is a read-only input", target.display())));
+                }
+                if !a.in_place {
+                    return Err(CliError::OutIsInput(target.clone()));
+                }
             }
             for (id, p) in &actions {
                 if photocraft_engine::actions_cmds::shell_view_command(id)

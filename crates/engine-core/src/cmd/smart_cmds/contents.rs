@@ -55,22 +55,20 @@ impl Fit {
 }
 
 /// Swaps shared contents, keeping each instance's transform and filters, and re-renders.
-/// `fit` places the new contents against the frame they replace ([`Fit`]); the commands that only
-/// re-point at the *same* artwork pass `None`. `alone` changes only the layer `p` names and gives it
+/// Relink replaces the shared artwork. Convert to Linked (`alone`) changes only the layer `p` names and gives it
 /// contents of its own, so the copies it shared contents with keep theirs, and so does an open
 /// contents editor for them (#26917).
 pub(super) fn set_source(
     s: &mut Session,
     p: &Value,
     label: &str,
-    keep_psd: bool,
     alone: bool,
     make: impl FnOnce(&Metadata, &SmartSource) -> Result<SmartSource>,
 ) -> Result<Value> {
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let new = make(&doc.metadata, &smart(doc, id)?.source)?;
-    set_shared_source(s, id, label, keep_psd, new, None, alone)
+    set_shared_source(s, id, label, new, None, alone)
 }
 
 /// The name of `source`'s file without its extension, as Replace Contents and Relink to File match it against layer
@@ -95,8 +93,25 @@ fn source_stem(meta: &Metadata, source: &SmartSource, relinking: bool) -> Option
     (!stem.is_empty()).then(|| stem.to_string())
 }
 
+/// Identify whether the replacement keeps the PDF projection. Validate embedded bytes before fitting;
+/// relinking validates the linked file in `refresh_link_or_fail_in`, which supplies the named error
+/// for the relink dialog and rolls back the edit on failure.
+fn validate_replacement(meta: &Metadata, source: &SmartSource, pdf_import: Option<super::PdfImportOptions>) -> Result<bool> {
+    let Some((file_name, bytes)) = source_bytes(meta, source) else {
+        return Ok(matches!(source, SmartSource::Linked { path } if std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))));
+    };
+    let is_pdf = photocraft_io::imports_as_pdf(&file_name, &bytes);
+    if matches!(source, SmartSource::Embedded { .. }) {
+        decode_source(&file_name, &bytes, pdf_import.filter(|_| is_pdf))?;
+    }
+    Ok(is_pdf)
+}
+
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
-fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
+fn set_shared_source(s: &mut Session, id: LayerId, label: &str, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    // Convert to Linked writes the same source bytes, so its projection and preview remain valid.
+    let clear_pdf_import = !alone && !validate_replacement(&doc.metadata, &new, smart(doc, id)?.pdf_selection())?;
     // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
     // left on the replaced contents' box.
     let keep_placement = fit == Some(Fit::None);
@@ -112,9 +127,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
         let mut warnings = std::collections::BTreeSet::new();
         let replacement = if replacing || relinking { source_stem(&doc.metadata, &new, relinking) } else { None };
         for &instance in &changed {
-            if !keep_psd {
-                restate_psd_placement(doc, instance)?;
-            }
+            restate_psd_placement(doc, instance)?;
             let sm = smart(doc, instance)?;
             let new_name = replacement.as_ref().and_then(|stem| {
                 let old = source_stem(&doc.metadata, &sm.source, relinking)?;
@@ -132,12 +145,15 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
+            if clear_pdf_import {
+                sm.pdf_import = None;
+            }
             if alone {
                 sm.contents_id = SmartContentsId::fresh();
+            } else {
+                sm.vector_preview = None;
             }
-            if !keep_psd {
-                detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
-            }
+            detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             if let Some(fit) = fit {
                 warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?);
             }
@@ -159,18 +175,24 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
         let remaining = if alone { instances(doc, contents_id) } else { Vec::new() };
         Ok((doc.id, contents_id, changed, remaining, warnings))
     })?;
-    if let Some(&keeper) = remaining.first() {
-        // The copies that kept the contents keep their open editor, so it can still save into
-        // them; it never reaches the layer that now has contents of its own. An editor opened
-        // from that layer is re-pointed at a copy that stayed.
-        for l in s.smart_links.iter_mut().filter(|l| l.parent == parent && l.contents_id == contents_id && l.layer == id) {
-            l.layer = keeper;
+    // A source conversion can leave copies behind, but an editor must follow a copy of its
+    // own projection, never another page that merely shares the original contents identity.
+    let doc = &s.docs.iter().find(|state| state.doc.id == parent).ok_or(EngineError::NoDocument)?.doc;
+    s.smart_links.retain_mut(|link| {
+        if link.parent != parent || (link.contents_id != contents_id && !changed.contains(&link.layer)) {
+            return true;
         }
-    } else {
-        // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
-        // document open, but the next Edit Contents opens the replacement source.
-        s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
-    }
+        let keeper = remaining.iter().copied().find(|instance| smart(doc, *instance).is_ok_and(|sm| link.matches(parent, sm)));
+        if let Some(keeper) = keeper {
+            if changed.contains(&link.layer) {
+                link.layer = keeper;
+            }
+            true
+        } else {
+            // Keep the editor document open, but it must not overwrite the new contents.
+            false
+        }
+    });
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
@@ -266,7 +288,7 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
 const SHAPE_SLACK: f64 = 1e-3;
 
 /// The contents' box in source pixels: what the placement maps into the document, so the frame
-/// the art stands in. Contents PhotoCraft can't decode itself (a native AI, PDF or EPS vector
+/// the art stands in. Contents PhotoCraft can't decode itself (unsupported native AI or EPS artwork
 /// with no display preview, #11529) keep the frame their PSD placed layer recorded.
 ///
 /// This is also why the frame needs no extra state on the object: it is the placement of the current
@@ -682,8 +704,7 @@ pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, byt
 /// [`replace_contents_bytes`] with the new contents placed as `fit` says.
 pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
     super::lock_all(s, &replace_targets_of(s, id)?)?;
-    decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit), false)
+    set_shared_source(s, id, "Replace Contents", SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit), false)
 }
 
 /// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its
@@ -701,6 +722,7 @@ pub(crate) fn replace_placed_contents(
     let sm = smart_mut(doc, id)?;
     sm.contents_id = SmartContentsId::fresh();
     sm.source = source;
+    sm.pdf_import = None;
     sm.vector_preview = None;
     sm.transform = transform;
     sm.perspective = None;
@@ -733,7 +755,8 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
         crate::file_cmds::write_file(path, &bytes)?;
         return Ok(json!({"path": path, "fileName": name, "bytes": bytes.len(), "converted": false}));
     }
-    let (contents, mut warnings) = decode_source_with_warnings(&name, &bytes)?;
+    let pdf_import = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?.pdf_selection();
+    let (contents, mut warnings) = decode_source_with_warnings(&name, &bytes, pdf_import)?;
     let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
         .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
     crate::file_cmds::write_file(path, &r.bytes)?;
@@ -768,18 +791,18 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     super::lock_all(s, &[id])?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let parent = st.doc.id;
-    let contents_id = smart(&st.doc, id)?.contents_id;
-    // Already open for editing: switch to that document rather than opening another copy.
-    if let Some(index) =
-        s.smart_links.iter().find(|l| l.parent == parent && l.contents_id == contents_id).and_then(|l| s.documents().iter().position(|d| d.doc.id == l.child))
-    {
+    let sm = smart(&st.doc, id)?;
+    let contents_id = sm.contents_id;
+    let pdf_import = sm.pdf_selection();
+    // Each projection has its own editor, even when the PDF bytes share one source identity.
+    if let Some(index) = s.smart_links.iter().find(|link| link.matches(parent, sm)).and_then(|link| s.documents().iter().position(|d| d.doc.id == link.child)) {
         s.set_active(index);
         return Ok(json!({"document": index, "parentLayer": id.0}));
     }
-    let source = &smart(&st.doc, id)?.source;
+    let source = &sm.source;
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, source)?
         .ok_or_else(|| other("the smart object's contents are unavailable"))?;
-    let (mut child, warnings) = decode_source_with_warnings(&name, &bytes)?;
+    let (mut child, warnings) = decode_source_with_warnings(&name, &bytes, pdf_import)?;
     // Bundles keep their document id; each open copy needs its own.
     child.id = DocId::fresh();
     child.name = name;
@@ -800,7 +823,7 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
     s.smart_links.retain(|l| l.child != child_id);
-    s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id, opened_size });
+    s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id, opened_size, original_contents_id: contents_id, pdf_import });
     Ok(json!({"document": index, "parentLayer": id.0, "warnings": warnings}))
 }
 
@@ -893,10 +916,31 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     s.active = Some(parent);
     s.note_active_change();
     let r = s.edit("Update Smart Objects", |doc, _| {
-        let ids = instances(doc, link.contents_id);
-        if ids.is_empty() {
-            return Err(other("the smart object's instances were removed"));
-        }
+        // Undo can restore the original PDF family after materialization, even if the layer
+        // that opened the editor was since removed. Only surviving instances owned by this
+        // editor can choose the family to update.
+        let layers = doc.walk();
+        let contents_id = layers
+            .iter()
+            .find_map(|(_, _, layer)| match &layer.content {
+                LayerContent::Smart(sm) if link.matches(doc.id, sm) => Some(sm.contents_id),
+                _ => None,
+            })
+            .ok_or_else(|| other("the smart object's instances were removed"))?;
+        let mut has_other_projection = false;
+        let ids: Vec<LayerId> = layers
+            .into_iter()
+            .filter_map(|(_, _, layer)| match &layer.content {
+                LayerContent::Smart(sm) if sm.contents_id == contents_id && link.matches(doc.id, sm) => Some(layer.id),
+                LayerContent::Smart(sm) if sm.contents_id == contents_id => {
+                    has_other_projection = true;
+                    None
+                }
+                _ => None,
+            })
+            .collect();
+        let materializes_projection = contents_id == link.original_contents_id && link.pdf_import.is_some();
+        let detached_contents_id = (has_other_projection || materializes_projection).then(SmartContentsId::fresh);
         let new = [0.0, 0.0, f64::from(child.size.width), f64::from(child.size.height)];
         let mut warnings = Vec::new();
         for id in ids {
@@ -935,6 +979,11 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
             let file_name = png_name.clone().unwrap_or_else(|| format!("{stem}.pcraft"));
             sm.source = SmartSource::Embedded { file_name, bytes: bytes.clone() };
+            sm.pdf_import = None;
+            sm.vector_preview = None;
+            if let Some(contents_id) = detached_contents_id {
+                sm.contents_id = contents_id;
+            }
             sm.drawn_interpolation = Some(preference);
             sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
@@ -943,16 +992,19 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             crate::transform_cmds::follow_box_map(fmt, doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?, map, method)?;
             refresh_or_fail(doc, id)?;
         }
-        Ok(warnings)
+        Ok((warnings, detached_contents_id.unwrap_or(contents_id)))
     });
     s.active = prev;
     s.note_active_change();
     s.restore_use_order(used);
-    let warnings = r?;
+    let (warnings, contents_id) = r?;
+    if let Some(link) = s.smart_links.iter_mut().find(|candidate| candidate.child == child.id) {
+        link.contents_id = contents_id;
+    }
     // The saved contents are still the file's contents, edited, so the origin applies to them too.
     // The entry for the earlier bytes stays: Undo of the update puts those bytes back.
     if let Some(origin) = link_base {
-        s.note_smart_origin(link.parent, link.contents_id, origin, &bytes);
+        s.note_smart_origin(link.parent, contents_id, origin, &bytes);
     }
     // Contents saved as a file of their own stay changed: that file doesn't hold these edits (#27790).
     if let Some(st) = s.docs.get_mut(index)

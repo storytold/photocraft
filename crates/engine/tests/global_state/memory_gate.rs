@@ -106,10 +106,10 @@ fn smart_object_render_that_does_not_fit_is_refused_by_name() {
     let bytes = std::fs::read(&path).unwrap();
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
     room.set(Some(SMALL));
-    let err = photocraft_engine::smart_cmds::source_image("src.png", &bytes, fmt).unwrap_err().to_string();
+    let err = photocraft_engine::smart_cmds::source_image("src.png", &bytes, fmt, None).unwrap_err().to_string();
     assert!(err.contains("Not enough memory to render the smart object \u{201c}src.png\u{201d}"), "{err}");
     room.set(None);
-    assert!(photocraft_engine::smart_cmds::source_image("src.png", &bytes, fmt).is_ok());
+    assert!(photocraft_engine::smart_cmds::source_image("src.png", &bytes, fmt, None).is_ok());
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn layered_psd_is_refused_before_decode_without_changing_the_document() {
         assert_eq!(state(&s), before);
     }
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
-    assert!(photocraft_engine::smart_cmds::source_image("layers.psd", &bytes, fmt).is_err());
+    assert!(photocraft_engine::smart_cmds::source_image("layers.psd", &bytes, fmt, None).is_err());
 
     // The layers make the need bigger but bounded, so the error names it.
     let err = s.execute("file.placeEmbedded", json!({"path": path})).unwrap_err().to_string();
@@ -152,7 +152,7 @@ fn layered_psd_is_refused_before_decode_without_changing_the_document() {
         assert!(s.execute(cmd, json!({"path": path})).unwrap_err().to_string().contains("Not enough memory"));
         assert_eq!(state(&s), before);
     }
-    assert!(photocraft_engine::smart_cmds::source_image("layers.psd", &bytes, fmt).is_err());
+    assert!(photocraft_engine::smart_cmds::source_image("layers.psd", &bytes, fmt, None).is_err());
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn small_flat_psd_still_places_and_renders() {
     s.execute("file.placeEmbedded", json!({"path": path})).unwrap();
     assert_eq!(state(&s).2, before.2 + 1);
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
-    assert!(photocraft_engine::smart_cmds::source_image("flat.psd", &bytes, fmt).is_ok());
+    assert!(photocraft_engine::smart_cmds::source_image("flat.psd", &bytes, fmt, None).is_ok());
     drop(room);
 }
 
@@ -198,7 +198,7 @@ fn a_psd_with_image_resources_places_and_renders_when_it_fits() {
         let bytes = builder.to_bytes().unwrap();
         // No color-mode data for RGB, then a non-empty image resources section.
         assert_ne!(&bytes[30..34], &[0u8; 4][..], "{name} has image resources");
-        assert!(photocraft_engine::smart_cmds::source_image(name, &bytes, fmt).is_ok(), "{name}");
+        assert!(photocraft_engine::smart_cmds::source_image(name, &bytes, fmt, None).is_ok(), "{name}");
         let path = dir.path().join(name);
         std::fs::write(&path, &bytes).unwrap();
         let before = state(&s);

@@ -31,7 +31,7 @@ fn svgz_fallback_rejects_preview_only_affinity_without_changing_smart_contents()
         assert!(ordinary.preview_only && ordinary.source_read_only);
         assert_eq!(ordinary.document.size, Size::new(2, 1));
         assert!(crate::file_cmds::import(name, &source).unwrap_err().to_string().contains("embedded preview"));
-        assert!(decode_source(name, &source).unwrap_err().to_string().contains("embedded preview"));
+        assert!(decode_source(name, &source, None).unwrap_err().to_string().contains("embedded preview"));
         let mut session = session(8);
         paint(&mut session);
         let id = LayerId(convert(&mut session));
@@ -49,7 +49,7 @@ fn svgz_fallback_rejects_preview_only_affinity_without_changing_smart_contents()
         assert!(Arc::ptr_eq(&bytes, &old_bytes));
     }
     // A complete non-SVG source still reaches its normal engine decoder.
-    assert_eq!(decode_source("complete.png", &png).unwrap().size, Size::new(2, 1));
+    assert_eq!(decode_source("complete.png", &png, None).unwrap().size, Size::new(2, 1));
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn non_svg_smart_contents_preserve_typed_psd_budget_refusals() {
         photocraft_io::psd_budget::with_test_estimate_charge(hard + 1, || {
             // This is the real IO admission error, not a mock import result.
             assert!(matches!(photocraft_io::import("source.psd", &psd), Err(photocraft_io::IoError::PsdImportBudget { .. })));
-            match decode_source("source.psd", &psd).unwrap_err() {
+            match decode_source("source.psd", &psd, None).unwrap_err() {
                 EngineError::PsdHardBudget { name, required, limit, .. } => {
                     assert_eq!(name, "source.psd");
                     assert!(required > hard);
@@ -82,7 +82,7 @@ fn a_psd_over_the_budget_is_named_once_in_the_unreadable_contents_error() {
     let hard = photocraft_io::memory::resolve_budget(snapshot, None).hard_limit;
     photocraft_io::memory::with_mock_memory(snapshot, || {
         photocraft_io::psd_budget::with_test_estimate_charge(hard + 1, || {
-            let error = super::super::decode_source_classified("source.psd", &psd, false).unwrap_err().to_string();
+            let error = super::super::decode_source_classified("source.psd", &psd, false, None).unwrap_err().to_string();
             assert_eq!(error.matches("source.psd").count(), 1, "{error}");
             assert!(error.contains("hard limit"), "the memory reason is kept: {error}");
         });
@@ -94,7 +94,7 @@ fn smart_svg(bytes: Vec<u8>) -> SmartObject {
 }
 
 fn old_stack_key(bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode) -> source::CacheKey {
-    let mut key = source::cache_key(bytes, fmt);
+    let mut key = source::cache_key(bytes, fmt, None);
     key.0 = *blake3::hash(&[&key.0[..], b"stack:", mode.id().as_bytes()].concat()).as_bytes();
     key
 }
@@ -116,7 +116,7 @@ fn gzipped_svg_stack_retains_ordinary_import_for_misnamed_sources() {
         let mut smart = SmartObject::new(SmartSource::Embedded { file_name: name.into(), bytes: bytes.clone() }, Affine::IDENTITY, None);
         let ordinary = photocraft_io::import(name, &bytes).unwrap();
         assert!(ordinary.warnings.iter().any(|warning| warning.contains("embedded image was omitted")));
-        assert!(decode_source(name, &bytes).is_err());
+        assert!(decode_source(name, &bytes, None).is_err());
         smart.stack_mode = Some(photocraft_doc::StackMode::Mean);
         let rendered = render(doc, &smart).unwrap().unwrap();
         assert_eq!(rendered.rgba(1, 1), [1., 0., 0., 1.]);
@@ -159,7 +159,7 @@ fn reset_transform_keeps_existing_svgz_with_an_omitted_image() {
         })
         .unwrap();
 
-        assert!(decode_source(name, &bytes).is_err());
+        assert!(decode_source(name, &bytes, None).is_err());
         let ordinary = photocraft_io::import(name, &bytes).unwrap();
         assert!(ordinary.warnings.iter().any(|warning| warning.contains("embedded image was omitted")));
         let existing = render(&s.active().unwrap().doc, &active_smart(&s)).unwrap().unwrap();
@@ -254,12 +254,12 @@ fn complete_svgz_replacement_keeps_encoded_bytes_and_existing_encoding_refusals(
         let (name, retained) = contents_of(&after.doc, id).unwrap();
         assert_eq!(name, source_name);
         assert_eq!(retained.as_slice(), bytes);
-        let decoded = decode_source(&name, &retained).unwrap();
+        let decoded = decode_source(&name, &retained, None).unwrap();
         assert_eq!(decoded.size, Size::new(2, 2));
         assert_eq!(photocraft_compose::flatten(&decoded).get(1, 1), [1., 0., 0., 1.]);
     }
     for name in ["explicit.af", "explicit.AF", ".af"] {
-        assert!(decode_source(name, &bytes).is_err(), "{name}: the explicit Affinity route must retain priority");
+        assert!(decode_source(name, &bytes, None).is_err(), "{name}: the explicit Affinity route must retain priority");
     }
     // The shared classifier reads UTF-16, but the app's SVG parser still requires
     // UTF-8. Recognition must not turn an existing format refusal into success.
@@ -270,7 +270,7 @@ fn complete_svgz_replacement_keeps_encoded_bytes_and_existing_encoding_refusals(
         }
         let encoded = gzip(&encoded);
         assert!(photocraft_io::import("unsupported.svgz", &encoded).is_err());
-        assert!(decode_source("unsupported.svgz", &encoded).is_err());
+        assert!(decode_source("unsupported.svgz", &encoded, None).is_err());
     }
 }
 
@@ -332,7 +332,7 @@ fn svg_stack_rejects_incomplete_pixels_repeatedly_but_ordinary_placement_keeps_w
     assert!(warnings[0].contains("embedded image was omitted"));
     smart.stack_mode = Some(photocraft_doc::StackMode::Mean);
     for _ in 0..2 {
-        assert!(stack_image("Stack completeness.svg", &bytes, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).is_err());
+        assert!(stack_image("Stack completeness.svg", &bytes, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean, None).is_err());
         assert!(render(doc, &smart).is_err());
         assert!(render_with_warnings(doc, &smart).is_err());
         assert_eq!(source_box(doc, &smart), None);
@@ -352,7 +352,7 @@ fn svg_stack_does_not_reuse_incomplete_legacy_source_or_filter_stages() {
     poisoned.fill_rect(Rect::new(0, 0, 2, 2), &[0., 1., 0., 1.]);
     let key = old_stack_key(&bytes, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean);
     source::cache_put(key, source::SourceImage { surface: Arc::new(poisoned), bounds: Rect::new(0, 0, 2, 2) });
-    assert!(stack_image("Stack completeness.svg", &bytes, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).is_err());
+    assert!(stack_image("Stack completeness.svg", &bytes, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean, None).is_err());
 
     let mut poisoned = Surface::new(doc.pixel_format());
     poisoned.fill_rect(Rect::new(0, 0, 2, 2), &[0., 1., 0., 1.]);
@@ -393,7 +393,7 @@ fn complete_svg_stack_keeps_mean_pixels_across_source_stage_and_warning_render_c
         assert_eq!(pixel[3], 1.0);
     };
     for _ in 0..2 {
-        let source = stack_image("Complete.svg", bytes, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).unwrap();
+        let source = stack_image("Complete.svg", bytes, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean, None).unwrap();
         check_mean(source.surface.rgba(1, 1));
         let strict = render(&doc, &smart).unwrap().unwrap();
         check_mean(strict.rgba(1, 1));
@@ -451,7 +451,7 @@ fn speculative_svgz_failure_preserves_non_svg_dicom_admission() {
         assert!(!photocraft_io::is_svg_input(name, &bytes));
         assert!(photocraft_io::try_import_smart_object_svg(name, &bytes, 24_000_000).unwrap().is_none());
         let ordinary = photocraft_io::import(name, &bytes).unwrap();
-        let decoded = decode_source(name, &bytes).unwrap();
+        let decoded = decode_source(name, &bytes, None).unwrap();
         for doc in [&ordinary.document, &decoded] {
             assert_eq!(doc.size, Size::new(2, 1));
             let pixels = photocraft_compose::flatten(doc);
@@ -466,7 +466,7 @@ fn speculative_svgz_failure_preserves_non_svg_dicom_admission() {
     let preamble = gzip(&[0xff]);
     nontext[..preamble.len()].copy_from_slice(&preamble);
     assert!(photocraft_io::try_import_smart_object_svg("nontext.dcm", &nontext, 24_000_000).unwrap().is_none());
-    let decoded = decode_source("nontext.dcm", &nontext).unwrap();
+    let decoded = decode_source("nontext.dcm", &nontext, None).unwrap();
     assert_eq!(photocraft_compose::flatten(&decoded).get(0, 0), [1., 0., 0., 1.]);
     assert_eq!(photocraft_compose::flatten(&decoded).get(1, 0), [0., 1., 0., 1.]);
     let valid = gzip(br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>"#);
@@ -474,7 +474,7 @@ fn speculative_svgz_failure_preserves_non_svg_dicom_admission() {
         for name in ["broken.svgz", "broken.svg"] {
             assert!(photocraft_io::is_svg_input(name, &damaged));
             assert!(photocraft_io::try_import_smart_object_svg(name, &damaged, 24_000_000).is_err());
-            assert!(decode_source(name, &damaged).is_err());
+            assert!(decode_source(name, &damaged, None).is_err());
         }
     }
 }
@@ -487,7 +487,7 @@ fn extension_recognized_plain_svg_rejects_omissions_but_keeps_png_admission() {
     assert!(photocraft_io::is_svg_input("contents.svg", &bytes));
     let ordinary = photocraft_io::import("contents.svg", &bytes).unwrap();
     assert!(ordinary.warnings.iter().any(|warning| warning.contains("embedded image was omitted")));
-    assert!(decode_source("contents.svg", &bytes).unwrap_err().to_string().contains("incomplete smart object contents"));
+    assert!(decode_source("contents.svg", &bytes, None).unwrap_err().to_string().contains("incomplete smart object contents"));
     let mut s = session(8);
     paint(&mut s);
     let id = LayerId(convert(&mut s));
@@ -507,7 +507,7 @@ fn extension_recognized_plain_svg_rejects_omissions_but_keeps_png_admission() {
 
     let mut complete = vec![b' '; 4096];
     complete.extend_from_slice(br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="2" height="1" fill="red"/></svg>"#);
-    let decoded = decode_source("complete.svg", &complete).unwrap();
+    let decoded = decode_source("complete.svg", &complete, None).unwrap();
     assert_eq!(decoded.size, Size::new(2, 1));
     assert_eq!(photocraft_compose::flatten(&decoded).get(1, 0), [1., 0., 0., 1.]);
 
@@ -515,7 +515,7 @@ fn extension_recognized_plain_svg_rejects_omissions_but_keeps_png_admission() {
     let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
     assert!(!photocraft_io::is_svg_input("misnamed.svg", &png));
     assert!(photocraft_io::try_import_smart_object_svg("misnamed.svg", &png, 24_000_000).unwrap().is_none());
-    let decoded = decode_source("misnamed.svg", &png).unwrap();
+    let decoded = decode_source("misnamed.svg", &png, None).unwrap();
     assert_eq!(decoded.size, Size::new(2, 1));
     let pixels = photocraft_compose::flatten(&decoded);
     assert_eq!(pixels.get(0, 0), [1., 0., 0., 1.]);

@@ -317,7 +317,7 @@ impl Headless {
         if let Filesystem::Workspace(workspace) = &self.filesystem {
             return workspace.replaces_file(requested, source);
         }
-        self.saved_source_of(requested).is_some_and(|target| target == source)
+        self.saved_source_of(requested).is_some_and(|target| file_cmds::same_file(target, source))
     }
 
     /// `requested` was just written from document `saver`, a copy or not, and is the file `written`. Any other open
@@ -373,7 +373,7 @@ impl Headless {
     /// of `file.placeEmbedded`, which reads an ambient path and is therefore refused in
     /// automation (#2810). `path` resolves beneath the read root the way `open` resolves one,
     /// and `params` carries the command's own options (`scale`, `fit`, `center`,
-    /// `approveHighMemory`).
+    /// `approveHighMemory`, and PDF `layers`).
     pub fn place(&mut self, index: Option<usize>, path: &str, params: &Value) -> Result<Value, AutomationError> {
         self.on_doc(index, |this| {
             let mut opts = params.as_object().cloned().unwrap_or_default();
@@ -544,6 +544,29 @@ impl Headless {
         let i = self.doc_index(index)?;
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
         self.session.own_mask_overlay(i);
+        // Commit the parent first. Only a child without its own file is now fully saved.
+        let mut committed = if path.is_none() && format.is_none() { photocraft_engine::smart_cmds::commit_child(&mut self.session, i)? } else { None };
+        if let Some(warnings) = &committed
+            && self.session.documents()[i].path.is_none()
+        {
+            return Ok(json!({"smartContents": true, "warnings": warnings}));
+        }
+        let (target, mut warnings) = self.save_file(i, path, format, opts).inspect_err(|_| {
+            if let Some(notes) = &mut committed {
+                self.pending_diagnostics.append(notes);
+            }
+        })?;
+        let mut result = json!({"path": target.to_string_lossy()});
+        if let Some(notes) = committed {
+            result["smartContents"] = json!(true);
+            warnings.extend(notes);
+        }
+        result["warnings"] = json!(warnings);
+        Ok(result)
+    }
+
+    /// Write an explicit export or a document's own file through the session's authority.
+    fn save_file(&mut self, i: usize, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<(PathBuf, Vec<String>), AutomationError> {
         let (stored_path, doc) = {
             let state = &self.session.documents()[i];
             (state.path.clone(), state.doc.clone())
@@ -569,6 +592,11 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        let state = &self.session.documents()[i];
+        let source = self.sources.get(&doc.id.0).map(PathBuf::as_path).or_else(|| state.import_source_path.as_deref().map(Path::new));
+        if state.source_read_only && source.is_some_and(|source| self.replaces_source(target_text, source)) {
+            return Err(AutomationError::BadRequest(format!("not written: {} is a read-only input", target.display())));
+        }
         let effective =
             format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()));
         if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref())
@@ -661,7 +689,7 @@ impl Headless {
                 })?;
             }
         }
-        Ok(json!({ "path": target.to_string_lossy(), "warnings": warnings }))
+        Ok((target, warnings))
     }
 
     /// Write rendered bytes through the configured write authority.

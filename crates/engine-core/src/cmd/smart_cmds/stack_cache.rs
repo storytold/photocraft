@@ -40,6 +40,10 @@ pub const BUDGET: usize = 256 << 20;
 pub(super) fn placed_key(bytes: &[u8], fmt: PixelFormat, sm: &SmartObject, canvas: Rect) -> StageKey {
     let mut h = blake3::Hasher::new();
     h.update(bytes);
+    if let Some(options) = &sm.pdf_import {
+        h.update(b"\0pdf-import\0");
+        h.update(&options.key_bytes());
+    }
     for v in sm.transform.m {
         h.update(&v.to_bits().to_le_bytes());
     }

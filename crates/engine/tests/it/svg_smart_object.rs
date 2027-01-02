@@ -22,6 +22,7 @@ fn red(s: &photocraft_raster::Surface, x: i32, y: i32) -> f32 {
     px[0]
 }
 
+/// Enlarged SVG placement keeps crisp vector edges and embeds contents that decode as shape layers.
 #[test]
 fn placed_svg_is_sharp_at_its_placement_scale_and_opens_as_shapes() {
     let mut s = Session::new();
@@ -41,7 +42,7 @@ fn placed_svg_is_sharp_at_its_placement_scale_and_opens_as_shapes() {
 
     // Edit Contents on this smart object: the embedded source opens as shape layers.
     let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!("embedded") };
-    let inner = photocraft_engine::smart_cmds::decode_source(file_name, bytes).unwrap();
+    let inner = photocraft_engine::smart_cmds::decode_source(file_name, bytes, None).unwrap();
     assert_eq!(inner.layers.len(), 2);
     assert!(inner.layers.iter().all(|l| matches!(l.content, LayerContent::Shape(_))));
 }

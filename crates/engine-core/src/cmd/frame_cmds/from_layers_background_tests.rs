@@ -71,7 +71,7 @@ fn check_empty_frame(visible: bool) -> Result<()> {
     let LayerContent::Smart(smart) = &child.content else { return Err(EngineError::Other("expected a Smart Object".into())) };
     assert!(smart.cache.as_ref().is_some_and(|surface| surface.content_bounds().is_empty()));
     let SmartSource::Embedded { file_name, bytes } = &smart.source else { return Err(EngineError::Other("expected an embedded source".into())) };
-    let source = crate::smart_cmds::decode_source(file_name, bytes)?;
+    let source = crate::smart_cmds::decode_source(file_name, bytes, None)?;
     assert_eq!(source.layers.len(), 1);
     assert_eq!(source.layers[0].name, "Empty");
     assert!(source.layers[0].visible, "editing the embedded layer should show its new pixels");

@@ -527,7 +527,7 @@ fn smart_object_contents_match_the_picture_with_a_shape_past_the_canvas() {
     let smart = crate::cmd::smart_cmds::layers_to_smart(&d, "Shape", d.layers.to_vec()).unwrap();
     let LayerContent::Smart(so) = &smart.content else { panic!("not a Smart Object") };
     let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &so.source else { panic!("not embedded") };
-    let inner = crate::cmd::smart_cmds::decode_source(file_name, bytes).unwrap();
+    let inner = crate::cmd::smart_cmds::decode_source(file_name, bytes, None).unwrap();
     let (x, y) = (so.transform.m[4] as i32, so.transform.m[5] as i32);
     let mut cold = render(&inner, Rect::from_xywh(-x, -y, W as u32, H as u32));
     cold.rect = d.bounds();

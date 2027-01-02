@@ -16,6 +16,14 @@ pub(super) fn contents_uuid(contents_id: SmartContentsId, bytes: &[u8]) -> Strin
     crate::smart_map::uuid_from(identity.finalize().as_bytes())
 }
 
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct ConvertedSourceKey {
+    pub(super) contents: SmartContentsId,
+    pub(super) bytes: [u8; 32],
+    pub(super) linked: bool,
+    pub(super) projection: Option<[u8; 35]>,
+}
+
 type OwnedSourceHash = (std::sync::Arc<Vec<u8>>, [u8; 32]);
 
 #[cfg(test)]
@@ -43,9 +51,9 @@ pub(super) struct SmartOut {
     pub(super) prune_ok: bool,
     /// Files to embed.
     pub(super) add: Vec<crate::linked::LinkedFile>,
-    /// Sources converted so far, by contents identity, bytes and whether they were read from a
-    /// link (`Err` = can't be embedded).
-    pub(super) converted: std::collections::HashMap<(SmartContentsId, [u8; 32], bool), Result<Source, String>>,
+    /// Sources converted so far, by contents identity, bytes, linked-file policy and PDF projection
+    /// (`Err` = can't be embedded).
+    pub(super) converted: std::collections::HashMap<ConvertedSourceKey, Result<Source, String>>,
     /// Only immutable embedded owners are memoized for this export; pinning prevents address reuse.
     pub(super) embedded_hashes: std::collections::HashMap<usize, OwnedSourceHash>,
     /// Each placed layer has its own id, even when it duplicates an imported layer.

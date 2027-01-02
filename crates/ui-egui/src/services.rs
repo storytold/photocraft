@@ -157,6 +157,9 @@ fn pdf_spot_plates_param(params: &Value, cmd: &str) -> Result<Option<bool>, Stri
     photocraft_engine::file_cmds::pdf_spot_plates_param(params, cmd).map(Some).map_err(|e| e.to_string())
 }
 
+/// Decode bytes with source protection and structured memory errors for UI and control opens.
+pub type TypedImportFn = fn(&str, &[u8], &photocraft_io::ImportOptions) -> photocraft_engine::Result<photocraft_io::ImportResult>;
+
 /// Decode a file: (document, warnings about anything approximated or dropped).
 pub type ImportFn = Box<dyn Fn(&str, &[u8], &photocraft_io::ImportOptions) -> Result<(Document, Vec<String>), String>>;
 
@@ -447,8 +450,6 @@ pub struct AutomationReadResult {
 }
 /// Read bytes through the desktop control session's authorized read roots.
 pub type AutomationReadFn = Box<dyn FnMut(&str) -> photocraft_engine::Result<AutomationReadResult>>;
-/// Imports authorized bytes while retaining a memory refusal's byte counts for control clients.
-pub type AutomationImportFn = fn(&str, &[u8], &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)>;
 
 /// Write bytes through the desktop control session's authorized write root.
 pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> photocraft_engine::Result<()>>;
@@ -694,7 +695,9 @@ pub struct Services {
     /// The opened settings store and what opening it reported; `None` in the web build.
     #[cfg(not(target_arch = "wasm32"))]
     pub settings: Option<(craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport)>,
-    /// Decode a file's bytes into a document (PSD, PNG, JPEG, …).
+    /// Decode bytes with the host's error handling and the decoder's Save policy.
+    pub import_typed: Option<TypedImportFn>,
+    /// Simple decoder for hosts without `import_typed`. PDFs need the full IO result.
     pub import: Option<ImportFn>,
     /// Encode a document for a file name (format chosen by extension).
     pub export: Option<ExportFn>,
@@ -736,7 +739,6 @@ pub struct Services {
     /// How often [`Self::set_automation`] installed the automation services: a reader that was
     /// refused a read learns that the authority may answer differently now.
     pub automation_generation: u64,
-    pub automation_import: Option<AutomationImportFn>,
     pub automation_write: Option<AutomationWriteFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation

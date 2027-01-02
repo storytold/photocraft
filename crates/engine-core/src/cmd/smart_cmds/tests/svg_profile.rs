@@ -39,8 +39,8 @@ fn svg_smart_rerender_checks_embedded_raster_dimensions() {
 #[test]
 fn svg_smart_contents_and_stack_open_many_shapes_as_layers() {
     let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\">{}</svg>", "<rect width=\"256\" height=\"256\"/>".repeat(400));
-    assert_eq!(decode_source("Clipboard.svg", svg.as_bytes()).unwrap().layers.len(), 400);
-    assert!(stack_image("Clipboard.svg", svg.as_bytes(), PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).is_ok());
+    assert_eq!(decode_source("Clipboard.svg", svg.as_bytes(), None).unwrap().layers.len(), 400);
+    assert!(stack_image("Clipboard.svg", svg.as_bytes(), PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean, None).is_ok());
 }
 
 /// Stack Mode renders a float frame per layer: an SVG whose shapes would need more than 1 GiB of
@@ -48,8 +48,8 @@ fn svg_smart_contents_and_stack_open_many_shapes_as_layers() {
 #[test]
 fn svg_stack_mode_refuses_frames_past_its_budget() {
     let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\">{}</svg>", "<rect width=\"10\" height=\"10\"/>".repeat(40));
-    assert_eq!(decode_source("Many.svg", svg.as_bytes()).unwrap().layers.len(), 40);
-    let error = stack_image("Many.svg", svg.as_bytes(), PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).unwrap_err();
+    assert_eq!(decode_source("Many.svg", svg.as_bytes(), None).unwrap().layers.len(), 40);
+    let error = stack_image("Many.svg", svg.as_bytes(), PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean, None).unwrap_err();
     assert!(error.to_string().contains("Stack Mode"), "{error}");
 }
 
@@ -130,7 +130,7 @@ fn svg_warp_frame_uses_bounded_bounds() {
     assert_eq!(source_box(&doc, &smart), Some(bounds), "a warped SVG keeps its frame");
     let warped = render(&doc, &smart).unwrap().unwrap();
     assert!((warped.pixel(10, 10)[2] - 0x99 as f32 / 255.0).abs() < 0.01, "the bounded warp render draws the SVG");
-    assert_eq!(decode_source("Clipboard.svg", svg.as_bytes()).unwrap().layers.len(), 400);
+    assert_eq!(decode_source("Clipboard.svg", svg.as_bytes(), None).unwrap().layers.len(), 400);
     smart.warp = None;
     smart.stack_mode = Some(photocraft_doc::StackMode::Mean);
     assert_eq!(source_box(&doc, &smart), Some(bounds), "Stack Mode gets the layered import's frame");
@@ -151,6 +151,8 @@ fn svg_warp_frame_uses_bounded_bounds() {
     assert_eq!(frame(&over_limit), Some([0.0, 0.0, 4000.0, 6001.0]));
 }
 
+/// SVG render caches distinguish destination profiles and preserve corrected colors through
+/// transforms, warps, and native save/reopen at every sample depth.
 #[test]
 fn svg_smart_render_cache_tracks_destination_profile_and_transform() {
     for depth in DEPTHS {
@@ -183,7 +185,7 @@ fn svg_smart_render_cache_tracks_destination_profile_and_transform() {
         assert!((warped.pixel(10, 8)[0] - corrected.pixel(3, 3)[0]).abs() < 0.01, "warp must keep corrected colours");
         linear.layers = vec![Layer::new("Saved SVG", LayerContent::Smart(smart.clone()))].into();
         let saved = encode_source(&linear).unwrap();
-        let reopened = decode_source("saved.pcraft", &saved).unwrap();
+        let reopened = decode_source("saved.pcraft", &saved, None).unwrap();
         let LayerContent::Smart(restored) = &reopened.layers[0].content else { panic!("smart object lost on save") };
         assert_eq!(restored.source, smart.source);
         assert_eq!(restored.transform, smart.transform);
@@ -228,9 +230,9 @@ fn svg_stack_and_source_caches_refuse_omitted_images() {
         let imported = photocraft_io::svg::import_svg_bounded_images("Omitted.svg", svg.as_bytes(), 24_000_000).unwrap();
         assert!(imported.warnings.iter().any(|w| w.contains("embedded image was omitted")));
         for _ in 0..2 {
-            assert!(decode_source("Omitted.svg", svg.as_bytes()).is_err());
-            assert!(source_image("Omitted.svg", svg.as_bytes(), PixelFormat::RGBA32F).is_err());
-            assert!(stack_image("Omitted.svg", svg.as_bytes(), PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).is_err());
+            assert!(decode_source("Omitted.svg", svg.as_bytes(), None).is_err());
+            assert!(source_image("Omitted.svg", svg.as_bytes(), PixelFormat::RGBA32F, None).is_err());
+            assert!(stack_image("Omitted.svg", svg.as_bytes(), PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean, None).is_err());
         }
         let s = session(8);
         let mut smart = SmartObject::new(SmartSource::Embedded { file_name: "Omitted.svg".into(), bytes: Arc::new(svg.into_bytes()) }, Affine::IDENTITY, None);
@@ -238,7 +240,7 @@ fn svg_stack_and_source_caches_refuse_omitted_images() {
         assert!(render(&s.active().unwrap().doc, &smart).is_err());
         assert!(render_with_warnings(&s.active().unwrap().doc, &smart).is_err(), "Stack Mode must not suppress layered import omissions");
     }
-    assert!(stack_image("Complete.svg", SVG, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).is_ok());
+    assert!(stack_image("Complete.svg", SVG, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean, None).is_ok());
 }
 
 /// The commands that turn SVG contents into layers say which shapes came out as pixels.

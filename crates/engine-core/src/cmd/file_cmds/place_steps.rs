@@ -38,9 +38,8 @@ pub(crate) struct PlaceSteps {
     /// Where the placed image lands, known once it is decoded.
     plan: Plan,
     warnings: Vec<String>,
-    /// The contents of an embedded smart object that places one page of a PDF (`page`): that
-    /// page alone, as a `.pcraft` bundle (its file name and bytes), in place of the whole file.
-    page_source: Option<(String, Arc<Vec<u8>>)>,
+    /// A password-authorized PDF is stored as native contents, never with its password.
+    native_source: Option<(String, Arc<Vec<u8>>)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -71,7 +70,7 @@ impl PlaceSteps {
     /// `fine` cuts the work into pieces of a few milliseconds, as a session without worker
     /// threads needs; without it each stage is one unit of work.
     pub(crate) fn new(input: PlaceInput, fine: bool) -> Self {
-        Self { input, bytes: Arc::new(Vec::new()), fine, stage: Stage::Decode, plan: Plan::default(), warnings: Vec::new(), page_source: None }
+        Self { input, bytes: Arc::new(Vec::new()), fine, stage: Stage::Decode, plan: Plan::default(), warnings: Vec::new(), native_source: None }
     }
 
     /// An import error as the engine reports it: a cancel stays one and a refused memory budget
@@ -167,21 +166,17 @@ impl PlaceSteps {
             )));
         }
         self.warnings = imported.warnings;
-        // The importer says when it read only some of a PDF's pages; with `page` that one page is
-        // what was asked for, so it is no warning (#13136). Its DPI and page-limit warnings stay.
-        if self.input.page.is_some() {
+        // The importer says when it read only some of a PDF's pages; with Import PDF answers the
+        // page or image they picked is what was asked for, so it is no warning (#13136). Its DPI and page-limit warnings stay.
+        if self.input.opts.pdf.is_some() {
             self.warnings.retain(|w| !(w.starts_with("PDF has ") && w.contains("; imported pages ")));
         }
         let src = imported.document;
-        // A smart object renders its contents again (after a transform, in a frame, in Edit
-        // Contents). Holding the whole PDF it would show every page there, so one placed page
-        // keeps only that page as its contents (#13136).
-        if let Some(page) = self.input.page
-            && self.input.linked.is_none()
-            && (self.input.smart || self.input.frame.is_some())
-        {
+        // Passwords authorize this import only. Persist the decoded selection, not encrypted
+        // source bytes that could not be reopened without retaining the password.
+        if self.input.opts.pdf.as_ref().is_some_and(|pdf| pdf.password.is_some()) && (self.input.smart || self.input.frame.is_some()) {
             let contents = crate::smart_cmds::encode_source(&src)?;
-            self.page_source = Some((format!("{} Page {page}.pcraft", stem(&self.input.name)), Arc::new(contents)));
+            self.native_source = Some((format!("{}.pcraft", stem(&self.input.name)), Arc::new(contents)));
         }
         let (w, h) = (src.size.width as f64, src.size.height as f64);
         let (cw, ch) = self.input.canvas;
@@ -288,12 +283,13 @@ impl PlaceSteps {
         let smart = input.smart || input.frame.is_some();
         let label = place_label(input.linked.is_some(), smart);
         let content = if smart {
-            let source = match (&input.linked, &self.page_source) {
+            let source = match (&input.linked, &self.native_source) {
                 (Some(path), _) => SmartSource::Linked { path: path.clone() },
-                (None, Some((page_file, contents))) => SmartSource::Embedded { file_name: page_file.clone(), bytes: Arc::clone(contents) },
+                (None, Some((file_name, contents))) => SmartSource::Embedded { file_name: file_name.clone(), bytes: Arc::clone(contents) },
                 (None, None) => SmartSource::Embedded { file_name: file_name(&input.name), bytes: Arc::clone(&self.bytes) },
             };
             let mut so = SmartObject::new(source, placement, px);
+            so.pdf_import = input.pdf_import.map(std::sync::Arc::new);
             so.source_size = input.linked.as_ref().map(|_| photocraft_geom::Size::new(w as u32, h as u32));
             so.svgz_as_vector = input.linked.is_none() && self.bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(&input.name, &self.bytes);
             // A vector source (SVG) or a frame's image renders at its placement scale instead of

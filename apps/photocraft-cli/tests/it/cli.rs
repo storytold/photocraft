@@ -2220,6 +2220,43 @@ fn convert_opens_a_raw_at_the_raw_defaults_resolution() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// `--resolution NaN` (or inf) is refused; JSON has no NaN, so it used to turn into `null`, count
+/// as absent and silently open the PDF at 300 ppi.
+#[test]
+fn a_non_finite_pdf_resolution_is_refused() {
+    let d = tmp("pdf-nan-resolution");
+    let pdf = d.join("doc.pdf");
+    std::fs::write(
+        &pdf,
+        b"%PDF-1.7
+",
+    )
+    .unwrap();
+    for bad in ["NaN", "inf", "-inf"] {
+        let o = bin().args(["info"]).arg(&pdf).arg(format!("--resolution={bad}")).output().unwrap();
+        assert!(!o.status.success(), "{bad} was accepted");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("resolution"), "{bad}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// `--pdf-dpi`/`--pdf-pages`/`--pdf-editable` (the artboard import) and Import PDF's answers (`--page`, …) pick
+/// different imports: given together, `convert` refuses rather than dropping one set.
+#[test]
+fn convert_refuses_artboard_and_import_pdf_flags_together() {
+    let d = tmp("pdf-mixed-flags");
+    let (pdf, out) = (d.join("doc.pdf"), d.join("out.png"));
+    std::fs::write(&pdf, b"%PDF-1.7\n").unwrap();
+    let mixed_sets: [&[&str]; 3] = [&["--pdf-dpi", "72", "--page", "1"], &["--pdf-pages", "1-2", "--crop", "mediaBox"], &["--pdf-editable", "--page", "1"]];
+    for mixed in mixed_sets {
+        let o = bin().arg("convert").arg(&pdf).arg(&out).args(mixed).output().unwrap();
+        assert!(!o.status.success(), "{mixed:?} was accepted");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("use one set"), "{mixed:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(!out.exists(), "{mixed:?}: nothing is written");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// `--out=-image.png` writes `-image.png`; `--out -image.png` is a usage error and writes nothing.
 #[test]
 fn a_value_starting_with_a_dash_is_written_with_equals() {
@@ -2860,6 +2897,173 @@ fn run_photomerge_warns_which_input_could_not_be_aligned() {
     assert_eq!(stderr.matches("Photomerge could not align").count(), 1, "{stderr}");
     assert!(output.is_file());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A PDF source is never an in-place Batch target, including a hard-linked output.
+#[test]
+fn batch_never_overwrites_a_pdf_source() {
+    let d = tmp("batch-pdf-output-alias");
+    let input = d.join("in");
+    let alias = d.join("alias");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&alias).unwrap();
+    let source = input.join("page.pdf");
+    ok(bin().args(["run", "--new", r#"{"width":4,"height":2,"background":"white"}"#, "--out"]).arg(&source));
+    let original = std::fs::read(&source).unwrap();
+    let actions = d.join("actions.json");
+    std::fs::write(&actions, "[]").unwrap();
+    let batch = |out: &Path, in_place: bool| {
+        let mut command = bin();
+        command.args(["batch", "--actions"]).arg(&actions).args(["--in"]).arg(&input).args(["--out"]).arg(out);
+        if in_place {
+            command.arg("--in-place");
+        }
+        command.output().unwrap()
+    };
+    for result in [batch(&input, true), {
+        std::fs::hard_link(&source, alias.join("page.pdf")).unwrap();
+        batch(&alias, false)
+    }] {
+        let (stdout, stderr) = (String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        assert_eq!(result.status.code(), Some(1), "{stdout}{stderr}");
+        assert!(stdout.contains("0 succeeded, 1 failed"), "{stdout}");
+        assert!(stderr.contains("not written"), "{stderr}");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+    let output = d.join("output");
+    let result = batch(&output, false);
+    assert!(result.status.success(), "{}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+    assert!(std::fs::read(output.join("page.pdf")).unwrap().starts_with(b"%PDF-"));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Content identification prevents a PDF disguised as PNG from becoming a Batch Save target.
+#[test]
+fn batch_never_overwrites_a_pdf_named_png() {
+    let d = tmp("batch-pdf-magic");
+    let input = d.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    let template = d.join("template.pdf");
+    ok(bin().args(["run", "--new", r#"{"width":4,"height":2,"background":"white"}"#, "--out"]).arg(&template));
+    let source = input.join("page.png");
+    std::fs::write(&source, std::fs::read(&template).unwrap()).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let actions = d.join("actions.json");
+    std::fs::write(&actions, "[]").unwrap();
+    let result = bin().args(["batch", "--actions"]).arg(&actions).args(["--in"]).arg(&input).args(["--out"]).arg(&input).arg("--in-place").output().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+    assert_eq!(result.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(stdout.contains("0 succeeded, 1 failed"), "{stdout}");
+    assert!(stderr.contains("not written"), "{stderr}");
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// In-place conversion and command output cannot overwrite PDF bytes through hard-link aliases.
+#[test]
+fn convert_and_run_never_overwrite_pdf_sources_even_in_place() {
+    let d = tmp("pdf-in-place");
+    let template = d.join("template.pdf");
+    ok(bin().args(["run", "--new", r#"{"width":4,"height":2,"background":"white"}"#, "--out"]).arg(&template));
+    let original = std::fs::read(&template).unwrap();
+    for name in ["source.pdf", "source.png"] {
+        let source = d.join(name);
+        std::fs::write(&source, &original).unwrap();
+        let alias = d.join(format!("alias-{name}"));
+        std::fs::hard_link(&source, &alias).unwrap();
+        for command in ["convert", "run"] {
+            let mut c = bin();
+            c.arg(command).arg(&source);
+            if command == "run" {
+                c.arg("--out");
+            }
+            let result = c.arg(&alias).arg("--in-place").output().unwrap();
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(1), "{command}: {stderr}");
+            assert!(stderr.contains("read-only input"), "{command}: {stderr}");
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+        }
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Open As retains import-only provenance, also when action playback opens the document.
+#[test]
+fn run_open_as_never_overwrites_pdf_sources() {
+    let d = tmp("run-open-as-pdf-source");
+    let source = d.join("source.pdf");
+    ok(bin().args(["run", "--new", r#"{"width":4,"height":2,"background":"white"}"#, "--out"]).arg(&source));
+    let original = std::fs::read(&source).unwrap();
+    std::fs::hard_link(&source, d.join("hard.pdf")).unwrap();
+    let mut targets = vec![PathBuf::from("source.pdf"), PathBuf::from("./source.pdf"), source.clone(), PathBuf::from("hard.pdf")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&source, d.join("soft.pdf")).unwrap();
+        targets.push(PathBuf::from("soft.pdf"));
+    }
+    for nested in [false, true] {
+        let run = |target: &Path, in_place: bool| {
+            let mut command = bin();
+            command.current_dir(&d).args(["run", "--new", r#"{"width":4,"height":4}"#]);
+            let import = json!({"path": "source.pdf", "layers": "render"});
+            if nested {
+                let insert = json!({"action": "Import PDF", "id": "file.openAs", "params": import, "at": 0}).to_string();
+                command
+                    .args(["--cmd", "actions.record", "--params", r#"{"name":"Import PDF"}"#, "--cmd", "actions.stop"])
+                    .args(["--cmd", "actions.insert", "--params", &insert])
+                    .args(["--cmd", "actions.play", "--params", r#"{"action":"Import PDF"}"#]);
+            } else {
+                command.args(["--cmd", "file.openAs", "--params", &import.to_string()]);
+            }
+            command.arg("--out").arg(target).args(["--format", "png"]);
+            if in_place {
+                command.arg("--in-place");
+            }
+            command.output().unwrap()
+        };
+        for target in &targets {
+            let result = run(target, false);
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(1), "nested={nested}, {}: {stderr}", target.display());
+            assert!(stderr.contains("read-only input"), "nested={nested}, {}: {stderr}", target.display());
+            assert_eq!(std::fs::read(&source).unwrap(), original, "nested={nested}, {}", target.display());
+            assert_eq!(std::fs::read(d.join(target)).unwrap(), original, "the output alias must remain unchanged");
+        }
+        let result = run(Path::new("source.pdf"), true);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "nested={nested}: {stderr}");
+        assert!(stderr.contains("read-only input"), "nested={nested}: {stderr}");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        let output = d.join(format!("result-{nested}.png"));
+        let result = run(&output, false);
+        assert!(result.status.success(), "nested={nested}: {}", String::from_utf8_lossy(&result.stderr));
+        let written = std::fs::read(&output).unwrap();
+        assert!(written.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let (width, height) = photocraft_codecs::decode(&written).unwrap().dimensions();
+        assert!(width > height, "export the imported page, not the initial square document");
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Recursive batches discover nested PDFs, export them and leave their source bytes intact.
+#[test]
+fn recursive_batch_includes_pdf_inputs() {
+    let d = tmp("recursive-pdf");
+    let input = d.join("input");
+    let nested = input.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let source = nested.join("page.pdf");
+    ok(bin().args(["run", "--new", r#"{"width":4,"height":2,"background":"white"}"#, "--out"]).arg(&source));
+    let original = std::fs::read(&source).unwrap();
+    let actions = d.join("actions.json");
+    std::fs::write(&actions, "[]").unwrap();
+    let output = d.join("output");
+    let stdout = ok(bin().args(["batch", "--recursive", "--actions"]).arg(&actions).arg("--in").arg(&input).arg("--out").arg(&output)).stdout;
+    assert!(stdout.contains("1 succeeded, 0 failed"), "{stdout}");
+    assert!(std::fs::read(output.join("page.pdf")).unwrap().starts_with(b"%PDF-"));
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    std::fs::remove_dir_all(d).unwrap();
 }
 
 #[test]

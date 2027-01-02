@@ -93,6 +93,11 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         None => st.active_layer?,
     };
     let LayerContent::Smart(smart) = &st.doc.layer(layer)?.content else { return None };
+    // External editors receive the whole file, not the selected PDF page or image.
+    // The internal editor decodes the persisted projection instead.
+    if smart.pdf_import.is_some() {
+        return None;
+    }
     let bytes = match &smart.source {
         SmartSource::Embedded { bytes, .. } => bytes.as_slice(),
         SmartSource::Linked { path } => photocraft_io::linked::embedded_payload(&st.doc.metadata, path)?.1,
@@ -103,7 +108,7 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     }
     let doc = st.doc.id;
     // Contents already open in PhotoCraft's own editor: the engine switches to that document.
-    if app.session.smart_links.iter().any(|link| link.parent == doc && link.contents_id == smart.contents_id) {
+    if app.session.smart_links.iter().any(|link| link.matches(doc, smart)) {
         return None;
     }
     let result: Result<Value, String> = (|| {
@@ -150,7 +155,7 @@ fn same_target(app: &PhotocraftApp, target: &Target) -> bool {
 }
 
 /// The update command must be enabled and no layer sharing these contents (every placed
-/// instance changes together) may be fully or pixel locked.
+/// instance changes together) may be fully/pixel locked or require a PDF projection.
 fn writable_target(app: &PhotocraftApp, target: &Target) -> bool {
     let Some(st) = app.session.active().filter(|st| st.doc.id == target.doc) else { return false };
     if !app.session.is_enabled_with("layer.smartObjects.updateSvg", &json!({"document":target.doc.0,"layer":target.layer.0})) {
@@ -162,7 +167,7 @@ fn writable_target(app: &PhotocraftApp, target: &Target) -> bool {
         .filter(|(_, _, layer)| matches!(&layer.content, LayerContent::Smart(smart) if json!(smart.contents_id.0) == target.contents_id))
         .all(|(_, _, layer)| {
             let locks = st.doc.effective_locks(layer.id);
-            !locks.all && !locks.pixels
+            !locks.all && !locks.pixels && !matches!(&layer.content, LayerContent::Smart(smart) if smart.pdf_import.is_some())
         })
 }
 
@@ -428,13 +433,26 @@ pub(crate) fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let safe = safe_to_apply(app) && ctx.memory(|memory| memory.top_modal_layer().is_none()) && !ctx.input(|input| input.pointer.any_down());
     let mut editing = std::mem::take(&mut app.smart_svg.editing);
     for mut edit in editing.drain(..) {
-        let exists = app
+        let (exists, internal_edit) = app
             .session
             .documents()
             .iter()
             .find(|st| st.doc.id == edit.target.doc)
-            .and_then(|st| st.doc.layer(edit.target.layer))
-            .is_some_and(|layer| matches!(&layer.content, LayerContent::Smart(smart) if json!(smart.contents_id.0) == edit.target.contents_id));
+            .map(|st| {
+                let exists = st
+                    .doc
+                    .layer(edit.target.layer)
+                    .is_some_and(|layer| matches!(&layer.content, LayerContent::Smart(smart) if json!(smart.contents_id.0) == edit.target.contents_id));
+                // Save-back replaces the whole contents family. Match the engine's
+                // check_instances, including editors of a sibling's different PDF projection.
+                let internal_edit = st.doc.walk().into_iter().any(|(_, _, layer)| {
+                    matches!(&layer.content, LayerContent::Smart(smart)
+                        if json!(smart.contents_id.0) == edit.target.contents_id
+                            && app.session.smart_links.iter().any(|link| link.matches(edit.target.doc, smart)))
+                });
+                (exists, internal_edit)
+            })
+            .unwrap_or((false, false));
         if !exists {
             continue;
         }
@@ -452,7 +470,6 @@ pub(crate) fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if edit.saved.is_none() && edit.session.finished() {
             continue;
         }
-        let internal_edit = app.session.smart_links.iter().any(|link| link.parent == edit.target.doc && json!(link.contents_id.0) == edit.target.contents_id);
         if safe
             && !internal_edit
             && same_target(app, &edit.target)

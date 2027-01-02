@@ -211,12 +211,60 @@ The transport is the framework's control server (`craft::automation::server` in 
 - `app.quit`
 - `agents.settings`: the agent settings the window applies now, saved or not, in their saved form (`readRoot`, `writeRoot`, `controlPort`, `allowAgentControl`, `whenAppClosed`). `photocraft-cli mcp` checks the folders in it against its automation roots before it uses the window
 
+## PDF import
+
+Desktop `app.open` and headless JSON `doc.open` and `doc.place` accept the PDF fields below
+within the configured file roots. Of these PDF fields, MCP `doc_open` and `doc_place` accept
+only `layers`. For example, use the JSON methods to select a page by number.
+The engine commands `file.openAs`, `file.placeEmbedded` and `file.placeLinked` accept the full
+set of PDF fields but read ambient paths, so the control channel refuses them (see
+[Engine commands](#engine-commands)). `"layers":"auto|layers|render"` is independent of
+`"mode"`, which remains the raster colour model (`rgb`, `gray`, `cmyk`, `lab`). CLI `convert`
+and `info` expose `--layers`.
+
+- `auto` (default): recover Photoshop-preserved editing data, or use the existing page renderer
+  when no Photoshop data exists.
+- `layers`: require Photoshop editing data; absence, malformed records or damaged channels fail.
+- `render`: deliberately rasterise the selected page through the existing renderer.
+
+The additional JSON fields are `page`, `resolution`, `crop`, `mode`, `depth`, `antiAlias`,
+`name`, `password`, `image` and `suppressWarnings`. Explicit `image` extraction takes the
+Images path, not the layer path. Raster size/colour choices do not reinterpret preserved layers.
+For example: `app.open {"path":"label.pdf","layers":"render","page":2,"resolution":144,"crop":"cropBox"}`.
+
+All modes accept PDF files up to 512 MiB. To open a one-page scan at the image's own
+pixel size and resolution, omit `layers` and all other PDF options. The shortcut requires
+an unrotated page that does not crop into the image. Even `"layers":"auto"` by itself
+disables the shortcut: it recovers preserved editing data if present and otherwise renders
+the page. Pass `image` to extract an image explicitly.
+
+PDF sources never become the document's Save target, including one-image shortcuts.
+`doc.save`, `app.save` and batch exports refuse to replace the imported PDF, including
+through a hard-link alias. Choose a different output file.
+Placed PDFs retain the full projection in native files and render-cache identity; Replace
+Contents/Relink preserves each shared instance's selection, and Edit Contents commits only
+matching projections. PSD export stores selected PSB contents rather than an ambiguous whole PDF.
+Passwords are not persisted: password-supplied embedded placement stores selected native
+contents; linked placement asks the caller to use embedded placement instead.
+For an open Edit Contents document, scoped `doc.save {}` commits into its parent in memory,
+including after parent undo/redo. If the child has no file of its own, no filesystem write
+grant is needed. If it has a file, the same call also writes that file through the workspace's
+write grant. Supplying `path` explicitly saves or exports to that target without committing
+to the parent. Generic ambient-path `file.save` stays blocked in headless automation.
+
 ## Engine commands
 
 Change the UI language without restarting with `prefs.set`:
 `{"path":"interface.language","value":"fr"}`. Supported codes and preview/apply behaviour
 are documented in [UI localisation](localization.md). `prefs.get` and the existing preference
 store expose and persist the same setting; scripts keep using canonical command IDs.
+
+In native engine sessions, `file.openAs` with `"as":"pdf"` forces PDF decoding, retaining
+Import PDF's `layers`, `page`, `resolution`, `crop`, `mode` and `depth` answers. `"as":"ai"` does the
+same for PDF-based Illustrator files; legacy PostScript AI files use the EPS importer and
+ignore PDF options. Neither mode falls back to a detected raster format. This does not
+grant ambient-path Open As to automation: desktop control still uses `app.open`, and headless
+automation uses `doc.open` beneath its read roots.
 
 `engine.execute` runs any command by id. `engine.commands` (or the engine command `command.list`) lists them all, with labels, menu paths, shortcuts, a parameter description, and whether each is currently enabled (reply shape: [Command list replies](#command-list-replies)). Each row carries `enabled` (bool), `disabledReason` (`null` when enabled, otherwise the precondition that failed, such as `"no document open"`, `"no selection"` or `"the clipboard is empty"`) and `needsDocument` (true when the command is off because no document is open, so the first step is to create or open one; a command may still have its own precondition after that, such as an active text layer. False when enabled or off for another reason). With no document open, nearly every document command reports `enabled: false, needsDocument: true`; plan around `needsDocument` rather than reading `enabled` alone (#3664). An unknown command id or method name fails with up to three near matches, for example ``unknown command `engine.commands`; did you mean `command.list`?``; a protocol method sent through `engine.execute`, or an engine command id sent as a method, says which of the two it is. Examples:
 
@@ -261,6 +309,14 @@ store expose and persist the same setting; scripts keep using canonical command 
 | `actions.rename` | `{"action": name or index, "name": str}` → `{action, index}`. Empty, whitespace-only or duplicate names are rejected and keep the old name. Nested `actions.play` steps that call the action by name and its function key follow the new name. In the desktop panel, double-click an action's name to rename it in place (Enter commits, Esc cancels) |
 
 The Actions list fills the resizable dock group.
+
+The command journal and recorded actions omit PDF passwords, including those inside Batch,
+Browse, Create Droplet and Script Events Manager steps. Inline Browse script text is not
+logged; recording captures the commands it runs. Nested inline Browse commands in droplets
+and event bindings are retained as steps with passwords removed; malformed inline text is
+discarded. The original droplet or event binding keeps the supplied parameters, but replaying
+its creation from a recorded action does not restore passwords. Supply credentials again for
+protected imports. A script referenced by path is read from that path again on replay.
 
 Newly recorded Layers eye gestures resolve their targets by layer name and duplicate-name
 ordinal during playback rather than retaining a document-local layer id. A missing target

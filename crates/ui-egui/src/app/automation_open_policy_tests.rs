@@ -7,8 +7,12 @@ use crate::PhotocraftApp;
 use craft::cms::Builtin;
 use photocraft_engine::color_cmds::ColorExt;
 
+fn imported(document: photocraft_doc::Document) -> photocraft_io::ImportResult {
+    photocraft_io::ImportResult { document, warnings: Vec::new(), source_read_only: false, preview_only: false }
+}
+
 /// The importer: a red document in the profile the file name starts with, in 32 bits when that is a linear one.
-fn import(name: &str, _bytes: &[u8], _options: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(photocraft_doc::Document, Vec<String>)> {
+fn import(name: &str, _bytes: &[u8], _options: &photocraft_io::ImportOptions) -> photocraft_engine::Result<photocraft_io::ImportResult> {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 4, "height": 4, "background": "#ab2323", "depth": if name.starts_with("linear") { 32 } else { 8 }}))?;
     match name {
@@ -32,14 +36,14 @@ fn import(name: &str, _bytes: &[u8], _options: &photocraft_io::ImportOptions) ->
             s.execute("edit.assignProfile", json!({"profile": name.trim_end_matches(".psd")}))?;
         }
     }
-    Ok((photocraft_doc::Document::clone(&s.active().unwrap().doc), Vec::new()))
+    Ok(imported(photocraft_doc::Document::clone(&s.active().unwrap().doc)))
 }
 
 /// An app whose automation reads the root-relative images and the files below `root`.
 fn app(policy: &str, root: &std::path::Path) -> Box<PhotocraftApp> {
     let root = root.to_owned();
     let services = crate::Services {
-        automation_import: Some(import),
+        import_typed: Some(import),
         automation_read: Some(Box::new(move |path: &str| {
             let asked = std::path::Path::new(path);
             if asked.is_absolute() && !asked.starts_with(&root) {
@@ -197,17 +201,15 @@ fn a_document_with_a_color_table_or_inks_is_not_converted() {
         let doc = photocraft_format::load_path(path).map_err(|error| photocraft_engine::EngineError::Other(error.to_string()))?;
         Ok(Some((doc.name.clone(), doc)))
     }));
-    app.services.automation_import = Some(|_, bytes, _| {
-        let doc = photocraft_format::load_from_bytes(bytes).map_err(|error| photocraft_engine::EngineError::Other(error.to_string()))?;
-        Ok((doc, Vec::new()))
-    });
+    app.services.import_typed =
+        Some(|_, bytes, _| photocraft_format::load_from_bytes(bytes).map(imported).map_err(|error| photocraft_engine::EngineError::Other(error.to_string())));
     for (file, mode) in [
         ("indexed.psd", ColorMode::Indexed),
         ("duotone.psd", ColorMode::Duotone),
         ("bitmap.psd", ColorMode::Bitmap),
         ("multichannel.psd", ColorMode::Multichannel),
     ] {
-        let (mut original, _) = import(file, &[], &Default::default()).unwrap();
+        let mut original = import(file, &[], &Default::default()).unwrap().document;
         // Assign Profile is disabled for these modes, but a native file can already carry a tag.
         match mode {
             ColorMode::Bitmap => original.icc_profile = Some(Builtin::GrayGamma22.profile().to_bytes()),
@@ -280,7 +282,7 @@ fn a_failed_transform_warns_and_keeps_the_embedded_profile() {
 
     let mut app = app("convert", std::path::Path::new("/automation-root"));
     app.run("edit.colorSettings", json!({"policyGray": "convert"})).unwrap();
-    let (mut doc, _) = import("duotone.psd", &[], &Default::default()).unwrap();
+    let mut doc = import("duotone.psd", &[], &Default::default()).unwrap().document;
     doc.mode = photocraft_doc::ColorMode::Grayscale;
     doc.duotone = None;
     doc.icc_profile = Some(std::sync::Arc::new(profile));

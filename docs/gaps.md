@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-12-31 · **Last updated:** 2026-12-31 · **Change:** minor (G10: Photoshop-preserved layers through Import PDF, #10210; G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -431,9 +431,14 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 ## File-format gaps
 
 ### G10. Missing and partial file formats
+- **Progress (2026-12-31):** Photoshop-preserved PDF layers open through Auto/Layers alongside
+  the Import PDF page/image renderer (#35836). Corrupt preserved records and
+  damaged channels require explicit Render. Native saves and PSD smart contents retain the
+  selected projection; PDF sources stay read-only, including the single-image shortcut.
+  General PDF-object editing and layered PDF export remain open.
 - **Progress (2026-10-26):** Embedded SVG/PDF-compatible AI/PDF/EPS smart objects can be edited in VectorCraft, including nested PSD payloads. AI/PDF/EPS working copies retain their format with a separate source-bound SVG display preview; native bytes and previews persist through .pcraft and PSD/PSB saves. This does not add standalone EPS/DCS import or establish lossless Adobe round-trip compatibility. See [workflow and limits](embedded-vector-editing.md); estimates and parity percentages are unchanged.
-- **Missing:** JPEG Options' Matte and progressive Scans (FILE-215-19 partial), TIFF Options' JPEG compression, Pixel Order and Byte Order (the rest landed 2026-11-02, #8827), Photoshop PDF read and its vector/text/multi-page
-  write (FILE-215-10, #2541; a single flattened page now saves via Save As / Save a Copy / CLI,
+- **Missing:** JPEG Options' Matte and progressive Scans (FILE-215-19 partial), TIFF Options' JPEG compression, Pixel Order and Byte Order (the rest landed 2026-11-02, #8827), Photoshop PDF vector/text/multi-page
+  write (FILE-215-10; read landed through the Import PDF dialog, #2541; a single flattened page saves via Save As / Save a Copy / CLI,
   2026-10-11, #3401, and as PDF/X-1a, PDF/X-3 or PDF/X-4 for print), AVIF read (#463) and default-build AVIF write, JPEG XL, JPEG 2000 (#1047),
   DICOM, Photoshop EPS write and DCS (generic EPS and AI read since #11631), Pixar, WBMP, MPO/JPS, PICT, Scitex CT, Photoshop
   Raw; spot plates beyond PSD, TIFF and PDF: the spot ink preview's ink order at overlaps and its
@@ -517,6 +522,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-31 | minor | G10: Import PDF recovers Photoshop editing data and keeps source files read-only (#10210, #35836). Layered export remains open; no estimate changed. |
 | 2026-12-22 | minor | G8: Dynamic Text in the Block layout, with its toggle in the type task bar and the Type options bar (TYPE-218-11, partial: Circle, Arch and Bow are not drawn yet, #6653); no estimate changed |
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
 | 2026-11-09 | minor | G1: baseline JPEGs open a band of rows at a time into the layer, up to 65,535 px a side (was 2^30 px) on 64-bit Linux where free memory is known, refused when memory is short; elsewhere the 2^30 px cap and the byte budget hold; the #12473 map (48,000 × 34,200 px) opens in 3.5 s at a 7.9 GB peak; no estimate changed |
@@ -653,6 +659,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-11-04 | minor | G8: PhotoCraft-native PSDs keep stylistic sets and other Txt2-only OpenType flags through save/reopen (#10308); Stylistic Sets menu still #10285 |
 | 2026-11-03 | minor | G8: Type › OpenType › Numerals submenu landed (TYPE-218-5); `.pcraft` keeps figure tags, PSD only `OldStyle`/`onum` for now; Stylistic Sets and font-feature greying still missing |
 | 2026-10-11 | minor | G8: Character panel OpenType buttons landed (TYPE-218-5, #3752); Numerals and Stylistic Sets submenus still missing |
+| 2026-10-17 | minor | G10: PDF read shipped (io::pdf_import, Import PDF dialog as Photoshop's, #2541); FILE-215-10 still partial for the write side |
+| 2026-10-29 | minor | G10: Photoshop PDF preserved layers consolidated with Import PDF (#6990); native/PSD smart projection persistence and source safety; FILE-215-10 remains partial |
 | 2026-10-11 | minor | G10: one-page flattened PDF write shipped (io::pdf, #3401); FILE-215-10 now partial |
 | 2026-10-10 | minor | G2: recorded Tilt-Shift computation/filtered-proxy measurements and limits; gap and estimate remain open
 | 2026-10-11 | minor | G14 Sony metadata/crop progress recorded without closing camera colour or tone gaps |

@@ -227,7 +227,7 @@ fn the_frame_survives_a_pcraft_save_and_reopen() {
     replace(&mut s, &dir, id, "square.png", 20, 20);
     let saved = encode_source(&s.active().unwrap().doc).unwrap();
     let mut s = crate::session();
-    s.add_document(decode_source("Topper.pcraft", &saved).unwrap(), None);
+    s.add_document(decode_source("Topper.pcraft", &saved, None).unwrap(), None);
     let doc = s.active().unwrap().doc.clone();
     let (id, restored) = first_smart(&doc);
     assert!(same_corners(&corners(&doc, &restored), &FRAME), "the reopened frame is the frame: {:?}", corners(&doc, &restored));
@@ -408,17 +408,17 @@ fn a_stretched_fit_keeps_the_warp_bending_the_same_way() {
 
 /// The report's other complaint: an `.ai` file edited elsewhere is refused with
 /// `codec: unrecognized image format`, which says nothing about what to do instead. PhotoCraft
-/// has no AI, PDF or EPS importer, so the refusal names the way out and leaves the document alone.
+/// cannot read this non-PDF AI artwork, so the refusal names the way out and leaves the document alone.
 #[test]
 fn an_edited_ai_replacement_is_refused_with_the_way_out() {
     let dir = temp_dir("ai-sniff");
     let edited = dir.join("Topper edited.ai");
-    std::fs::write(&edited, b"%PDF-1.6\nre-saved by another app").unwrap();
+    std::fs::write(&edited, b"%!PS-Adobe-3.0\nre-saved by another app").unwrap();
     let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
     let before = s.active().unwrap().doc.clone();
     let err = s.execute("layer.smartObjects.replaceContents", json!({"layer": id.0, "path": edited.to_str().unwrap()})).unwrap_err();
     let msg = err.to_string();
-    assert!(msg.contains("doesn't open AI, PDF or EPS artwork"), "{msg}");
+    assert!(msg.contains("doesn't open AI or EPS artwork"), "{msg}");
     assert!(msg.contains("layer.smartObjects.updateVectorSource"), "{msg}");
     assert!(!msg.contains("unrecognized image format"), "{msg}");
     assert_eq!(s.active().unwrap().doc, before, "a refused replace changes nothing");

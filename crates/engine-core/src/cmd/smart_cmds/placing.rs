@@ -672,7 +672,7 @@ fn build_smart(doc: &Document, name: &str, layers: Vec<Layer>, empty_bounds: Opt
     }
     // The encoded native document is non-SVG; match the classified render/bounds path.
     cache_put(
-        in_profile(source_cache_key(&sub.name, &bytes, fmt, Some(false)), &raster_profile(doc)),
+        in_profile(source_cache_key(&sub.name, &bytes, fmt, Some(false), None), &raster_profile(doc)),
         SourceImage { surface: Arc::new(contents), bounds: sub.bounds() },
     );
 
@@ -818,16 +818,20 @@ pub(crate) fn convert_layer(doc: &mut Document, id: LayerId) -> Result<LayerId> 
 /// the parent's instances ([`super::commit_child`]), which would then sit inside the new smart object's contents
 /// and no longer be found, so the edits could only be lost.
 pub(super) fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
-    fn holds(l: &Layer, open: &[SmartContentsId]) -> bool {
-        matches!(&l.content, LayerContent::Smart(sm) if open.contains(&sm.contents_id)) || l.children().is_some_and(|c| c.iter().any(|l| holds(l, open)))
+    fn holds(layer: &Layer, parent: photocraft_doc::DocId, open: &[super::SmartLink]) -> bool {
+        matches!(&layer.content, LayerContent::Smart(sm) if open.iter().any(|link| link.matches(parent, sm)))
+            || layer.children().is_some_and(|children| children.iter().any(|child| holds(child, parent, open)))
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let open: Vec<SmartContentsId> = s.smart_links.iter().filter(|l| l.parent == st.doc.id).map(|l| l.contents_id).collect();
-    if open.is_empty() {
+    if s.smart_links.is_empty() {
         return Ok(());
     }
     let roots = crate::layer_multi_cmds::top_level(&st.doc, ids);
-    if roots.iter().filter_map(|id| st.doc.layer(*id)).any(|l| holds(l, &open)) { Err(other(super::SMART_CONTENTS_OPEN)) } else { Ok(()) }
+    if roots.iter().filter_map(|id| st.doc.layer(*id)).any(|layer| holds(layer, st.doc.id, &s.smart_links)) {
+        Err(other(super::SMART_CONTENTS_OPEN))
+    } else {
+        Ok(())
+    }
 }
 
 /// Whether a layer comp (or the last document state) records `layer` with an opacity above

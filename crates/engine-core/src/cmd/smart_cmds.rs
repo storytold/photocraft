@@ -28,7 +28,9 @@ use std::sync::{Arc, Mutex};
 use photocraft_algo::resample::translate_surface;
 use photocraft_algo::transform::Homography;
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId, LayerMask, Metadata, SmartContentsId, SmartFilter, SmartObject, SmartSource};
+use photocraft_doc::{
+    DocId, Document, Layer, LayerContent, LayerId, LayerMask, Metadata, PdfImportOptions, SmartContentsId, SmartFilter, SmartObject, SmartSource,
+};
 use photocraft_geom::{Affine, Rect, Size};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -70,14 +72,14 @@ pub fn encode_source(doc: &Document) -> Result<Vec<u8>> {
     photocraft_format::save_to_bytes(doc, &Default::default()).map_err(|e| other(format!("can't encode smart object contents: {e}")))
 }
 
-/// Decodes smart-object contents (a `.pcraft` bundle, PSD/PSB, or any flat image format).
-pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
-    decode_source_with_warnings(file_name, bytes).map(|(document, _)| document)
+/// Decodes smart-object contents using their persisted PDF projection.
+pub fn decode_source(file_name: &str, bytes: &[u8], pdf_import: Option<PdfImportOptions>) -> Result<Document> {
+    decode_source_with_warnings(file_name, bytes, pdf_import).map(|(document, _)| document)
 }
 
 /// [`decode_source`] with what an SVG lost on the way in (shapes opened as pixels, say), for the
 /// commands that hand its layers to the user in place of the file.
-fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Document, Vec<String>)> {
+fn decode_source_with_warnings(file_name: &str, bytes: &[u8], pdf_import: Option<PdfImportOptions>) -> Result<(Document, Vec<String>)> {
     if let Some(imported) =
         photocraft_io::try_import_smart_object_svg(file_name, bytes, 24_000_000).map_err(|error| crate::error::io_open_error(file_name, error))?
     {
@@ -85,7 +87,10 @@ fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Documen
     }
     // Non-SVG sources must keep the common engine admission path, including its
     // allocation checkpoint, typed memory refusals and preview-only rejection.
-    crate::file_cmds::import_placed(file_name, bytes).map(|document| (document, Vec::new())).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
+    let options = photocraft_io::ImportOptions { pdf: pdf_import.map(photocraft_io::pdf_import::PdfOpenOptions::from_projection), ..Default::default() };
+    crate::file_cmds::import_placed_with_options(file_name, bytes, &options)
+        .map(|document| (document, Vec::new()))
+        .map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
 
 /// How the error for smart-object contents that can't be read starts: it goes on with the quoted file name, `: ` and why.
@@ -95,7 +100,7 @@ const UNREADABLE_CONTENTS: &str = "can't read smart object contents";
 const UNREADABLE_SVG: &str = "can't render the SVG smart object: ";
 
 /// Reuse the central format decision made by this render operation.
-fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<Document> {
+fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool, pdf_import: Option<PdfImportOptions>) -> Result<Document> {
     if svg {
         // This API has no warning channel. Stack/source caches and contents edits must not
         // turn a partial SVG import into silently complete smart-object contents.
@@ -103,7 +108,8 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
             .map(|imported| imported.document)
             .map_err(|e| unreadable_contents(file_name, &e.to_string()));
     }
-    crate::file_cmds::import_placed(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
+    let options = photocraft_io::ImportOptions { pdf: pdf_import.map(photocraft_io::pdf_import::PdfOpenOptions::from_projection), ..Default::default() };
+    crate::file_cmds::import_placed_with_options(file_name, bytes, &options).map_err(|e| match vector_refusal(file_name, bytes) {
         Some(refusal) => refusal,
         None => {
             // The importer's errors lead with the file's name (`io_open_error`): name it once.
@@ -125,23 +131,26 @@ pub fn is_vector_artwork_reason(reason: &str) -> bool {
     reason.starts_with(VECTOR_ARTWORK)
 }
 
-/// How the refusal of AI, PDF and EPS artwork begins ([`vector_refusal`]).
-const VECTOR_ARTWORK: &str = "PhotoCraft doesn't open AI, PDF or EPS artwork";
+/// How the refusal of unsupported AI or EPS artwork begins ([`vector_refusal`]).
+const VECTOR_ARTWORK: &str = "PhotoCraft doesn't open AI or EPS artwork";
 
 /// The error for contents that can't be read. `reason` must not start with the file's name: callers that know it does strip it first.
 fn unreadable_contents(file_name: &str, reason: &str) -> EngineError {
     other(format!("{UNREADABLE_CONTENTS} \"{file_name}\": {reason}"))
 }
 
-/// The refusal for AI, PDF and EPS artwork that can't be read as smart-object contents. These have no
+/// The refusal for AI and EPS artwork that can't be read as smart-object contents. These have no
 /// PhotoCraft importer: PSD import keeps those bytes only for external editing, and the object's pixels
 /// for display. When such a file can't be read, say so and name the way out, instead of the codec's
 /// `unrecognized image format`, which told a user nothing about their edited `.ai` file (#11529). A file
 /// that reads anyway (a raster mislabeled `.ai`) still reads, as any other extension does. `None` when
 /// the file isn't named or sniffed as such artwork.
 fn vector_refusal(file_name: &str, bytes: &[u8]) -> Option<EngineError> {
+    if photocraft_io::imports_as_pdf(file_name, bytes) {
+        return None;
+    }
     let vector = photocraft_io::vector_preview::is_native_source(bytes)
-        || matches!(file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "ai" | "pdf" | "eps");
+        || matches!(file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "ai" | "eps");
     vector.then(|| {
         other(format!(
             "{UNREADABLE_CONTENTS} \"{file_name}\": {VECTOR_ARTWORK}; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
@@ -865,7 +874,7 @@ pub fn specs() -> Vec<CommandSpec> {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
             let file_name = base_name(&path);
-            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path })).map_err(|e| match e {
+            set_source(s, p, "Relink to File", false, |_, _| Ok(SmartSource::Linked { path })).map_err(|e| match e {
                 // The SVG renderer only sees the file's bytes: name the file here (#31767).
                 EngineError::Other(message) => match message.strip_prefix(UNREADABLE_SVG) {
                     Some(reason) => unreadable_contents(&file_name, reason),
@@ -947,7 +956,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
                 let p = &selected_target(s, p, is_smart);
                 // The reference names the History state "Convert Smart Object to Linked" (#26923).
-                set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
+                set_source(s, p, "Convert Smart Object to Linked", true, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })

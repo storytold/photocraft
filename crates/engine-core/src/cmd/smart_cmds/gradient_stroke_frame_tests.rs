@@ -50,7 +50,7 @@ fn converted_artboard_group_renders_the_same_stroke_after_decoding_contents() {
     let LayerContent::Smart(smart) = &layer.content else { panic!("expected smart object") };
     let SmartSource::Embedded { file_name, bytes } = &smart.source else { panic!("expected embedded contents") };
     let cached = smart.cache.as_ref().unwrap().rgba(20, 170);
-    let contents = decode_source(file_name, bytes).unwrap();
+    let contents = decode_source(file_name, bytes, None).unwrap();
     let group = contents.layers.iter().find(|l| l.name == "gradient group").unwrap();
     assert!(contents.in_artboard(group.id), "the decoded contents retain the group's ancestry");
     let local = area.translate(-(smart.transform.m[4] as i32), -(smart.transform.m[5] as i32));

@@ -14,9 +14,10 @@ fn selected_session(doc: Document, ids: &[LayerId]) -> Session {
     s
 }
 
+/// Decodes the active smart object's embedded document for assertions about its editable contents.
 fn contents(s: &Session) -> Document {
     let SmartSource::Embedded { file_name, bytes } = active_smart(s).source else { panic!() };
-    decode_source(&file_name, &bytes).unwrap()
+    decode_source(&file_name, &bytes, None).unwrap()
 }
 
 #[test]
@@ -152,6 +153,7 @@ fn explicit_layer_converts_only_that_layer_despite_multi_selection() {
     assert_eq!(contents(&s).layers[0].id, a_id);
 }
 
+/// Combined smart contents retain native identity and PSD layer order at every sample depth.
 #[test]
 fn combined_contents_survive_native_and_psd_save_open() {
     for depth in SampleType::ALL {
@@ -172,7 +174,7 @@ fn combined_contents_survive_native_and_psd_save_open() {
         assert_eq!(back.layers.len(), 1);
         let LayerContent::Smart(sm) = &back.layers[0].content else { panic!("PSD lost the smart object") };
         let (name, bytes) = source_bytes(&back.metadata, &sm.source).unwrap();
-        let inner = decode_source(&name, &bytes).unwrap();
+        let inner = decode_source(&name, &bytes, None).unwrap();
         let names: Vec<_> = inner.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Raster(_))).map(|(_, _, l)| l.name.clone()).collect();
         assert_eq!(names, vec!["Bottom", "Top"], "{depth:?}");
     }

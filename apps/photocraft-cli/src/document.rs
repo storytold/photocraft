@@ -43,14 +43,28 @@ pub(crate) fn convert(a: &ConvertArgs, _out: &mut dyn Write, err: &mut dyn Write
     let (input, output) = (&a.input, &a.output);
     let opts = ExportOptions::from(&a.export);
     refuse_overwriting_input(a.in_place, input, output)?;
+    // Import PDF's answers (`--page`, `--image`, `--resolution`, …) open one page or image;
+    // `--pdf-dpi`/`--pdf-pages`/`--pdf-editable` open the pages as artboards. They pick different
+    // imports.
+    let pdf = a.pdf.options()?;
+    if pdf.is_some() && (a.pdf_dpi.is_some() || a.pdf_pages.is_some() || a.pdf_editable) {
+        return Err(CliError::Other(
+            "--pdf-dpi, --pdf-pages and --pdf-editable open the pages as artboards; --layers, --page, --image, --resolution, --crop, --mode, --depth and --no-antialias select the Import PDF policy: use one set".into(),
+        ));
+    }
     let import_opts = photocraft_io::ImportOptions {
         psd_high_memory_approved: a.approve_high_memory,
         pdf_dpi: a.pdf_dpi.unwrap_or(300.0),
-        pdf_pages: a.pdf_pages.as_deref().map(parse_pdf_pages).transpose()?,
+        // Even an explicit --pdf-dpi 300 requests artboards, not the scan shortcut.
+        pdf_pages: a.pdf_pages.as_deref().map(parse_pdf_pages).transpose()?.or_else(|| a.pdf_dpi.map(|_| (1, u32::MAX))),
+        pdf,
         pdf_editable: a.pdf_editable,
         ..Default::default()
     };
     let mut o = files::open_with_options(input, &import_opts)?;
+    if o.source_read_only && photocraft_engine::file_cmds::same_file(input, output) {
+        return Err(CliError::Other(format!("not written: {} is a read-only input", output.display())));
+    }
     // Preferences › Raw Defaults › Resolution at its default, as `run` and `info` open a raw.
     photocraft_engine::file_cmds::raw_defaults(&photocraft_engine::Session::new(), &o.warnings, &mut o.document);
     let mut seen_warnings = std::collections::HashSet::<String>::new();
@@ -72,10 +86,12 @@ pub(crate) fn convert(a: &ConvertArgs, _out: &mut dyn Write, err: &mut dyn Write
     Ok(())
 }
 
+/// Prints document metadata and import/font warnings, omitting transient session history.
 pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
     let file = &a.file;
     let mut h = Headless::trusted_local();
-    let opened = h.open_with_approval(file, a.approve_high_memory)?;
+    let import_opts = photocraft_io::ImportOptions { psd_high_memory_approved: a.approve_high_memory, pdf: a.pdf.options()?, ..Default::default() };
+    let opened = h.open_with_options(file, &import_opts)?;
     let mut doc = match (a.detail, h.session.active()) {
         (true, Some(st)) => photocraft_engine::inspect::document_detail(st),
         _ => h.inspect(None)?,
@@ -168,6 +184,12 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
             refuse_overwriting_input(a.in_place, file, out)?;
         }
         let o = h.open_with_approval(file, a.approve_high_memory)?;
+        if let Some(out) = &a.out
+            && h.session.active().is_some_and(|state| state.source_read_only)
+            && photocraft_engine::file_cmds::same_file(file, out)
+        {
+            return Err(CliError::Other(format!("not written: {} is a read-only input", out.display())));
+        }
         let ws: Vec<String> = serde_json::from_value(o["warnings"].clone()).unwrap_or_default();
         warn_all(err, &ws);
         reported_fonts.extend(ws);

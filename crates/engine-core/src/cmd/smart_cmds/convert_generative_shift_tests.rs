@@ -36,7 +36,7 @@ fn generative_variations_stay_under_the_shown_pixels_in_the_contents() {
     let SmartSource::Embedded { file_name, bytes } = &sm.source else {
         panic!("expected embedded contents");
     };
-    let inner = decode_source(file_name, bytes).unwrap();
+    let inner = decode_source(file_name, bytes, None).unwrap();
 
     let layer = &inner.layers[0];
     let shown = layer.surface().unwrap().content_bounds();

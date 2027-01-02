@@ -1024,6 +1024,7 @@ fn a_linked_fifo_is_not_read() {
     let smart = photocraft_doc::SmartObject {
         contents_id: SmartContentsId::fresh(),
         source: photocraft_doc::SmartSource::Linked { path: fifo.to_string_lossy().into_owned() },
+        pdf_import: None,
         source_size: None,
         transform: photocraft_geom::Affine::IDENTITY,
         smart_filters: vec![],

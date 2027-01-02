@@ -144,6 +144,38 @@ fn drawing_languages_are_isolated_between_threads() {
     });
 }
 
+/// Languages with complete menus translate every Import PDF caption and enumerated choice.
+#[test]
+fn import_pdf_dialog_choices_have_translations() {
+    if !needs_catalogs() {
+        return;
+    }
+    let literals = [
+        "Import PDF",
+        "Pages",
+        "Images",
+        "Page Options",
+        "Crop To:",
+        "Thumbnail Size:",
+        "Bit Depth:",
+        "Layers",
+        "Suppress Warnings",
+        "Open In Reverse Order",
+        "{n} of {total} page(s) selected",
+    ];
+    for language in Lang::all().filter(|language| language.complete_menus()) {
+        let crops = photocraft_io::pdf_import::CropTo::ALL.iter().map(|c| c.label());
+        let sizes = crate::pdf_import_ui::THUMB_SIZES.iter().map(|(_, l)| *l);
+        let modes = crate::pdf_import_ui::MODES.iter().map(|(_, l)| *l);
+        let layers = crate::pdf_import_ui::LAYER_MODES.iter().map(|(_, l)| *l);
+        let depths = crate::pdf_import_ui::DEPTHS.iter().map(|(_, l)| *l);
+        let res = crate::pdf_import_ui::RES_UNITS.iter().map(|(_, l)| *l);
+        for text in literals.into_iter().chain(crops).chain(sizes).chain(modes).chain(layers).chain(depths).chain(res) {
+            assert!(has(language, text), "{}: untranslated {text}", language.code());
+        }
+    }
+}
+
 #[test]
 fn cjk_font_order_follows_the_selected_language() {
     if !needs_catalogs() {

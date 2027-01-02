@@ -277,6 +277,6 @@ fn clipped_contents_do_not_render_the_whole_canvas() {
     assert!(is_smart(doc, layer));
     assert_eq!(layer_bounds(doc, layer), Rect::new(100, 100, 200, 200));
     let (name, bytes) = crate::smart_cmds::contents_of(doc, layer).unwrap();
-    let contents = crate::smart_cmds::decode_source(&name, &bytes).unwrap();
+    let contents = crate::smart_cmds::decode_source(&name, &bytes, None).unwrap();
     assert_eq!((contents.size.width, contents.size.height), (100, 100));
 }

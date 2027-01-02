@@ -248,6 +248,7 @@ fn memory_confirmation_dialog_and_cancel_lifecycle() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -367,6 +368,7 @@ fn memory_confirmation_resume_background_success() {
     });
 }
 
+/// Inline approval rejects a changed source fingerprint before decoding or opening a document.
 #[test]
 fn memory_confirmation_refuses_when_source_changed_inline() {
     let mut app = app();
@@ -392,6 +394,7 @@ fn memory_confirmation_refuses_when_source_changed_inline() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -421,6 +424,7 @@ fn memory_confirmation_refuses_when_source_changed_inline() {
     assert!(app.held_memory_prompts.is_empty());
 }
 
+/// Background approval reports a changed source and clears its open job without creating a document.
 #[test]
 fn memory_confirmation_refuses_when_source_changed_async() {
     let mut app = app();
@@ -446,6 +450,7 @@ fn memory_confirmation_refuses_when_source_changed_async() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -485,11 +490,12 @@ fn memory_confirmation_refuses_when_source_changed_async() {
     assert!(app.ui.status.contains("changed since it was checked"), "the background refusal names the changed identity: {}", app.ui.status);
 }
 
+/// Declining a batch's memory prompt releases its preflight, queue entry and completed batch.
 #[test]
 fn memory_decline_advances_queue_and_cleans_batch() {
     let mut app = app();
     let batch_id = crate::jobs_ui::begin_batch(&mut app);
-    let order = crate::jobs_ui::OpenOrder { batch: batch_id, seq: 0 };
+    let order = crate::jobs_ui::OpenOrder::file(batch_id, 0);
 
     let preflight_id = app
         .session
@@ -505,6 +511,7 @@ fn memory_decline_advances_queue_and_cleans_batch() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -519,12 +526,13 @@ fn memory_decline_advances_queue_and_cleans_batch() {
     assert!(app.prompt_order.is_empty());
 }
 
+/// Canceling one held batch member preserves the others' ordering until the final cancellation.
 #[test]
 fn batch_single_file_cancel_preserves_other_held_memory_orders() {
     let mut app = app();
     let batch_id = crate::jobs_ui::begin_batch(&mut app);
-    let order0 = crate::jobs_ui::OpenOrder { batch: batch_id, seq: 0 };
-    let order1 = crate::jobs_ui::OpenOrder { batch: batch_id, seq: 1 };
+    let order0 = crate::jobs_ui::OpenOrder::file(batch_id, 0);
+    let order1 = crate::jobs_ui::OpenOrder::file(batch_id, 1);
 
     let p0 = app
         .session
@@ -540,6 +548,7 @@ fn batch_single_file_cancel_preserves_other_held_memory_orders() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -557,6 +566,7 @@ fn batch_single_file_cancel_preserves_other_held_memory_orders() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -580,6 +590,7 @@ fn batch_single_file_cancel_preserves_other_held_memory_orders() {
     assert!(app.prompt_order.is_empty());
 }
 
+/// Canceling the whole open queue releases both profile-held documents and pending memory preflights.
 #[test]
 fn profile_cancel_cancels_whole_queue_including_memory_prompts() {
     let mut app = app();
@@ -599,6 +610,7 @@ fn profile_cancel_cancels_whole_queue_including_memory_prompts() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
 
@@ -632,6 +644,7 @@ fn profile_cancel_cancels_whole_queue_including_memory_prompts() {
     assert!(app.session.take_pending_preflight(preflight_id).is_none(), "pending preflight cancelled");
 }
 
+/// Damage and memory prompts are displayed in arrival order, advancing when the current one is canceled.
 #[test]
 fn mixed_prompts_follow_arrival_order_fifo() {
     let mut app = app();
@@ -673,6 +686,7 @@ fn mixed_prompts_follow_arrival_order_fifo() {
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
     crate::open_prompt::arrive_memory(&mut app, preflight_id, "second_mem.psd".into(), None, None, None, None, 7 * gb, Some(10 * gb), false, false);
@@ -708,6 +722,7 @@ fn store_preflight(app: &mut PhotocraftApp, name: &str, required: u64, available
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap()
 }
@@ -938,7 +953,7 @@ fn inline_layered_tiff_prompts_before_decoding_and_opens_or_declines() {
     let snap = photocraft_io::memory::MemorySnapshot { available_ram: Some(5 * gb), swap_free: None, commit_headroom: None };
     photocraft_io::psd_budget::with_test_estimate_charge(3 * gb, || {
         photocraft_io::memory::with_mock_memory(snap, || {
-            let order = crate::jobs_ui::OpenOrder { batch: crate::jobs_ui::begin_batch(&mut app), seq: 0 };
+            let order = crate::jobs_ui::OpenOrder::file(crate::jobs_ui::begin_batch(&mut app), 0);
             app.open_bytes_placed("layered.tif", &bytes, Some(path), None, Some(order)).unwrap();
             // The prompt comes first: nothing is decoded, no tab is opened, and the engine holds
             // the source for the approval. The set order travels with the prompt.
@@ -1145,12 +1160,13 @@ fn check_failed_memory_approval_case(name: &str, file_name: Option<&str>, typed:
             confirm_damage: true,
             smart_object: false,
             origin: None,
+            pdf: None,
         })
         .unwrap();
     let second = store_preflight(&mut app, "next.psd", 1000, Some(4000));
     let batch = crate::jobs_ui::begin_batch(&mut app);
-    let first_order = crate::jobs_ui::OpenOrder { batch, seq: 0 };
-    let second_order = crate::jobs_ui::OpenOrder { batch, seq: 1 };
+    let first_order = crate::jobs_ui::OpenOrder::file(batch, 0);
+    let second_order = crate::jobs_ui::OpenOrder::file(batch, 1);
     crate::open_prompt::arrive_memory(&mut app, first, name.into(), path.clone(), None, None, Some(first_order), 1000, Some(4000), false, false);
     crate::open_prompt::arrive_memory(&mut app, second, "next.psd".into(), None, None, None, Some(second_order), 1000, Some(4000), false, false);
     let dialog = alerts::prompt_tagged::<MemoryTag>(&app).unwrap();

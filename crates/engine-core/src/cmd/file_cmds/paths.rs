@@ -119,8 +119,8 @@ pub fn openable_name(path: &str) -> bool {
 /// TIFF extension, so a save under that name isn't a plain TIFF without its MIP levels.
 #[cfg(not(target_arch = "wasm32"))]
 const OPENABLE: &[&str] = &[
-    "pdn", "ora", "xcf", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "af", "afdesign", "afphoto", "afpub", "dng", "cr2", "nef",
-    "nrw", "arw", "pef", "tx",
+    "pdn", "ora", "xcf", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "pdf", "svg", "svgz", "af", "afdesign", "afphoto", "afpub", "dng", "cr2",
+    "nef", "nrw", "arw", "pef", "tx",
 ];
 
 /// `path` as an absolute path (as given when the working directory can't be told).

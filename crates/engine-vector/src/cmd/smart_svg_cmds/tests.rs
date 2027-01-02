@@ -174,6 +174,24 @@ fn stale_hash_content_identity_wrong_parent_deleted_and_locked_reject() {
     fails_without_edit(&mut s, params);
 }
 
+/// Undoing a PDF projection's save must not let an external editor bypass its open child.
+#[test]
+fn external_edit_rejects_an_open_pdf_projection_after_parent_undo() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 4, "background": "#00ff00"})).unwrap();
+    let pdf = photocraft_io::export(&s.active().unwrap().doc, "page.pdf", &Default::default()).unwrap().bytes;
+    let placed = crate::file_cmds::place_bytes(&mut s, "page.pdf", pdf, None, &json!({"layers": "render", "page": 1, "resolution": 72})).unwrap();
+    let params = json!({"layer": placed["layer"]});
+    let child = s.execute("layer.smartObjects.editContents", params.clone()).unwrap()["document"].as_u64().unwrap() as usize;
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    crate::smart_cmds::commit_child(&mut s, child).unwrap();
+    s.set_active(0);
+    assert!(s.undo());
+    let error = s.execute(EXPORT, params).unwrap_err();
+    assert!(error.to_string().contains("already open in PhotoCraft"), "{error}");
+}
+
+/// External SVG updates and exports reject linked sources and conflicting internal editors.
 #[test]
 fn linked_sources_and_internal_editor_conflicts_reject_without_reads() {
     let (mut s, id) = session(8);
@@ -181,7 +199,15 @@ fn linked_sources_and_internal_editor_conflicts_reject_without_reads() {
     let parent = s.active().unwrap().doc.id;
     let contents_id = smart(&s.active().unwrap().doc, id).unwrap().contents_id;
     let opened_size = s.active().unwrap().doc.size;
-    s.smart_links.push(crate::smart_cmds::SmartLink { child: DocId::fresh(), parent, layer: id, contents_id, opened_size });
+    s.smart_links.push(crate::smart_cmds::SmartLink {
+        child: DocId::fresh(),
+        parent,
+        layer: id,
+        contents_id,
+        opened_size,
+        original_contents_id: contents_id,
+        pdf_import: Default::default(),
+    });
     fails_without_edit(&mut s, params.clone());
     assert!(s.execute(EXPORT, json!({"layer":id.0})).is_err());
     s.smart_links.clear();
@@ -682,6 +708,32 @@ fn native_update_authorizes_filters_on_every_shared_instance_before_editing() {
     let before = s.active().unwrap().doc.clone();
     assert!(s.execute(UPDATE_VECTOR, params).unwrap_err().to_string().contains("denied stored native filter"));
     assert_eq!(s.active().unwrap().doc, before);
+}
+
+/// Linking and re-embedding an edited EPS retain native bytes, vector preview, and rendered cache.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn eps_source_conversions_preserve_native_bytes_and_vector_preview() {
+    let (mut s, id, original) = native_session("eps", 8);
+    let changed = [original.as_slice(), b" edited"].concat();
+    let params = native_request(&mut s, id, "eps", &changed);
+    s.execute(UPDATE_VECTOR, params).unwrap();
+    let before = smart(&s.active().unwrap().doc, id).unwrap().clone();
+    let dir = std::env::temp_dir().join(format!("photocraft-eps-conversion-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("linked.eps");
+    s.execute("layer.smartObjects.convertToLinked", json!({"layer": id.0, "path": path})).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), changed);
+    let linked = smart(&s.active().unwrap().doc, id).unwrap();
+    assert!(matches!(linked.source, SmartSource::Linked { .. }));
+    assert_eq!(linked.vector_preview, before.vector_preview);
+    assert_eq!(linked.cache, before.cache);
+    s.execute("layer.smartObjects.convertToEmbedded", json!({"layer": id.0})).unwrap();
+    let embedded = smart(&s.active().unwrap().doc, id).unwrap();
+    assert!(matches!(&embedded.source, SmartSource::Embedded { bytes, .. } if bytes.as_slice() == changed));
+    assert_eq!(embedded.vector_preview, before.vector_preview);
+    assert_eq!(embedded.cache, before.cache);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A native save keeps the frame the file showed: the source decodes at another size than the

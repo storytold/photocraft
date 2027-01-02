@@ -104,6 +104,7 @@ fn round_trip_reaches_a_fixed_point() {
     assert_eq!(fa.layers(), fb.layers());
 }
 
+/// Preserves smart and shape raw blocks across PSD round trips while replacing stale placement and name entries.
 #[test]
 fn text_shape_smart_raw_blocks_survive() {
     use photocraft_doc::*;
@@ -132,6 +133,7 @@ fn text_shape_smart_raw_blocks_survive() {
             interpolation: Default::default(),
             drawn_interpolation: None,
             perspective: None,
+            pdf_import: None,
         }),
     );
     smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"vmsk", Arc::new(vec![5; 8])), (*b"luni", Arc::new(vec![0; 8]))];
@@ -179,6 +181,7 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
                 contents_id: SmartContentsId::fresh(),
                 vector_preview: None,
                 svgz_as_vector: flag,
+                pdf_import: None,
                 source: SmartSource::Linked { path: String::new() },
                 transform: photocraft_geom::Affine::IDENTITY,
                 smart_filters: vec![],
@@ -219,6 +222,7 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
             svgz_as_vector: true,
+            pdf_import: None,
             source: SmartSource::Linked { path: String::new() },
             transform: photocraft_geom::Affine::IDENTITY,
             smart_filters: vec![],

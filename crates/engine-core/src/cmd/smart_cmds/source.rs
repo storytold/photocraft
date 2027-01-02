@@ -111,14 +111,21 @@ fn cache() -> std::sync::MutexGuard<'static, Vec<CacheEntry>> {
     SOURCE_CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(super) fn cache_key(bytes: &[u8], fmt: PixelFormat) -> CacheKey {
-    (*blake3::hash(bytes).as_bytes(), fmt, None)
+pub(super) fn cache_key(bytes: &[u8], fmt: PixelFormat, pdf_import: Option<super::PdfImportOptions>) -> CacheKey {
+    let mut hash = blake3::Hasher::new();
+    hash.update(bytes);
+    // No answers use the legacy artboard/scan route; even explicit defaults select a projection.
+    if let Some(options) = pdf_import {
+        hash.update(b"\0pdf-import\0");
+        hash.update(&options.key_bytes());
+    }
+    (*hash.finalize().as_bytes(), fmt, None)
 }
 
 /// Keep automatic recognition and caller-supplied classifications separate. The filename
 /// also selects extension-sensitive importers. Neither decision may be bypassed by a hit.
-pub(super) fn source_cache_key(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>) -> CacheKey {
-    let mut key = cache_key(bytes, fmt);
+pub(super) fn source_cache_key(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>, pdf_import: Option<super::PdfImportOptions>) -> CacheKey {
+    let mut key = cache_key(bytes, fmt, pdf_import);
     let mut context = blake3::Hasher::new();
     context.update(b"source-decode-context-v1\0");
     context.update(&[match svg {
@@ -132,7 +139,7 @@ pub(super) fn source_cache_key(file_name: &str, bytes: &[u8], fmt: PixelFormat, 
 }
 
 /// A decoded source may be shared between documents only when its output encoding agrees.
-/// Keep the byte hash intact for source_decode_count and the import context for classification.
+/// Keep the source/projection hash intact and the import context for classification.
 pub(super) fn in_profile(mut key: CacheKey, profile: &Profile) -> CacheKey {
     let mut context = blake3::Hasher::new();
     context.update(b"raster-icc\0");
@@ -174,9 +181,9 @@ fn cache_put_within(key: CacheKey, image: SourceImage, limit: usize) {
     }
 }
 
-/// How many times these contents were decoded at this pixel format (0 = never / evicted).
-pub fn source_decode_count(bytes: &[u8], fmt: PixelFormat) -> u32 {
-    let key = cache_key(bytes, fmt);
+/// How many times this source projection was decoded at this pixel format (0 = never / evicted).
+pub fn source_decode_count(bytes: &[u8], fmt: PixelFormat, pdf_import: Option<super::PdfImportOptions>) -> u32 {
+    let key = cache_key(bytes, fmt, pdf_import);
     cache().iter().filter(|e| e.key.0 == key.0 && e.key.1 == fmt).fold(0u32, |total, e| total.saturating_add(e.decodes))
 }
 
@@ -188,7 +195,7 @@ pub fn source_cache_bytes() -> usize {
 /// Simulate eviction without disturbing other tests using the shared cache.
 #[cfg(test)]
 pub(super) fn evict_source(bytes: &[u8], fmt: PixelFormat) {
-    let digest = cache_key(bytes, fmt).0;
+    let digest = cache_key(bytes, fmt, None).0;
     cache().retain(|entry| entry.key.0 != digest || entry.key.1 != fmt);
 }
 
@@ -544,16 +551,30 @@ pub fn vector_scale(sm: &SmartObject) -> f64 {
 }
 
 /// The composited source image of `bytes` in pixel format `fmt` (decoded once, then cached).
-pub fn source_image(file_name: &str, bytes: &[u8], fmt: PixelFormat) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, None, None)
+pub fn source_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, pdf_import: Option<super::PdfImportOptions>) -> Result<SourceImage> {
+    source_image_inner(file_name, bytes, fmt, None, None, pdf_import)
 }
 
-pub(super) fn source_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: bool, destination: &Profile) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, Some(svg), Some(destination))
+pub(super) fn source_image_classified(
+    file_name: &str,
+    bytes: &[u8],
+    fmt: PixelFormat,
+    svg: bool,
+    destination: &Profile,
+    pdf_import: Option<super::PdfImportOptions>,
+) -> Result<SourceImage> {
+    source_image_inner(file_name, bytes, fmt, Some(svg), Some(destination), pdf_import)
 }
 
-fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>, destination: Option<&Profile>) -> Result<SourceImage> {
-    let mut key = source_cache_key(file_name, bytes, fmt, svg);
+fn source_image_inner(
+    file_name: &str,
+    bytes: &[u8],
+    fmt: PixelFormat,
+    svg: Option<bool>,
+    destination: Option<&Profile>,
+    pdf_import: Option<super::PdfImportOptions>,
+) -> Result<SourceImage> {
+    let mut key = source_cache_key(file_name, bytes, fmt, svg, pdf_import);
     if let Some(profile) = destination {
         key = in_profile(key, profile);
     }
@@ -562,8 +583,8 @@ fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Opti
     }
     crate::memory_gate::ensure(&format!("render the smart object \u{201c}{file_name}\u{201d}"), crate::memory_gate::smart_render_need(bytes))?;
     let doc = match svg {
-        Some(svg) => super::decode_source_classified(file_name, bytes, svg)?,
-        None => decode_source(file_name, bytes)?,
+        Some(svg) => super::decode_source_classified(file_name, bytes, svg, pdf_import)?,
+        None => decode_source(file_name, bytes, pdf_import)?,
     };
     let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt, destination)?), bounds: doc.bounds() };
     cache_put(key, img.clone());
@@ -579,19 +600,19 @@ mod tests {
         let bytes = b"source context regression";
         let fmt = PixelFormat::RGBA8;
         let keys = [
-            source_cache_key("source.png", bytes, fmt, None),
-            source_cache_key("source.dat", bytes, fmt, None),
-            source_cache_key("source.png", bytes, fmt, Some(false)),
-            source_cache_key("source.png", bytes, fmt, Some(true)),
-            cache_key(bytes, fmt),
+            source_cache_key("source.png", bytes, fmt, None, None),
+            source_cache_key("source.dat", bytes, fmt, None, None),
+            source_cache_key("source.png", bytes, fmt, Some(false), None),
+            source_cache_key("source.png", bytes, fmt, Some(true), None),
+            cache_key(bytes, fmt, None),
         ];
         for (i, key) in keys.iter().enumerate() {
             for other in &keys[i + 1..] {
                 assert_ne!(key, other);
             }
         }
-        assert_eq!(keys[0], source_cache_key("source.png", bytes, fmt, None));
-        assert_ne!(keys[0], source_cache_key("source.png", bytes, PixelFormat::RGBA32F, None));
+        assert_eq!(keys[0], source_cache_key("source.png", bytes, fmt, None, None));
+        assert_ne!(keys[0], source_cache_key("source.png", bytes, PixelFormat::RGBA32F, None, None));
     }
 
     #[test]
@@ -599,13 +620,13 @@ mod tests {
         let raster = photocraft_codecs::Image::from_u8(1, 1, photocraft_codecs::ChannelLayout::Rgb, vec![13, 47, 91]).unwrap();
         let png = photocraft_codecs::encode(&raster, photocraft_codecs::Format::Png, &Default::default()).unwrap();
         let name = "source-classification-regression.png";
-        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false, craft_cms::Builtin::Srgb.profile()).unwrap();
+        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false, craft_cms::Builtin::Srgb.profile(), None).unwrap();
         assert_eq!(first.bounds, Rect::new(0, 0, 1, 1));
         assert!(
-            source_image_classified(name, &png, PixelFormat::RGBA8, true, craft_cms::Builtin::Srgb.profile()).is_err(),
+            source_image_classified(name, &png, PixelFormat::RGBA8, true, craft_cms::Builtin::Srgb.profile(), None).is_err(),
             "a warm raster hit must not skip strict SVG decoding"
         );
-        assert!(source_image(name, &png, PixelFormat::RGBA8).is_ok());
+        assert!(source_image(name, &png, PixelFormat::RGBA8, None).is_ok());
     }
     fn image(side: i32) -> SourceImage {
         let mut s = Surface::new(PixelFormat::RGBA8);
@@ -613,9 +634,10 @@ mod tests {
         SourceImage { surface: Arc::new(s), bounds: Rect::new(0, 0, side, side) }
     }
 
+    /// Oversized images are not cached, while an image exactly at the byte limit is retained.
     #[test]
     fn a_source_larger_than_the_limit_is_returned_but_not_cached() {
-        let key = cache_key(b"oversize", PixelFormat::RGBA8);
+        let key = cache_key(b"oversize", PixelFormat::RGBA8, None);
         let img = image(256);
         let bytes = super::super::stack_cache::surface_bytes(&img.surface);
         cache_put_within(key, img.clone(), bytes - 1);

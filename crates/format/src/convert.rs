@@ -148,6 +148,7 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
     }
 }
 
+/// Serializes a layer and its group children, storing binary payloads through the manifest's blob sink.
 fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
     let content = match &l.content {
         LayerContent::Raster(s) => ContentM::Raster { surface: surface_m(s, sink) },
@@ -228,6 +229,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             }),
             warp: s.warp.clone(),
             stack_mode: s.stack_mode,
+            pdf_import: s.pdf_selection(),
             interpolation: s.interpolation,
             drawn_interpolation: s.drawn_interpolation,
             perspective: s.perspective,
@@ -683,6 +685,7 @@ impl Loader<'_> {
                 filter_mask,
                 warp,
                 stack_mode,
+                pdf_import,
                 interpolation,
                 drawn_interpolation,
                 perspective,
@@ -721,6 +724,7 @@ impl Loader<'_> {
                 filter_mask_deleted: false,
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
                 stack_mode: *stack_mode,
+                pdf_import: pdf_import.map(Arc::new),
                 interpolation: *interpolation,
                 drawn_interpolation: *drawn_interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),

@@ -36,7 +36,7 @@ fn inner_doc(s: &Session, id: LayerId) -> Document {
     let SmartSource::Embedded { file_name, bytes } = &sm.source else {
         panic!("expected embedded contents");
     };
-    decode_source(file_name, bytes).unwrap()
+    decode_source(file_name, bytes, None).unwrap()
 }
 
 #[test]

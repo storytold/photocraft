@@ -1929,8 +1929,8 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
     Some(match req.method.as_str() {
         "app.open" => match str_param(p, "path") {
             Some(path) => match p.get("approveHighMemory") {
-                None | Some(Value::Null) => app_open(app, path, false),
-                Some(Value::Bool(approved)) => app_open(app, path, *approved),
+                None | Some(Value::Null) => app_open(app, path, false, p),
+                Some(Value::Bool(approved)) => app_open(app, path, *approved, p),
                 Some(_) => control_error(EngineError::Automation {
                     code: AutomationErrorCode::InvalidParameters,
                     message: "expected boolean for `approveHighMemory`".into(),
@@ -1988,7 +1988,13 @@ fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
 
 /// The `app.open` control method: opens a path through the configured automation read
 /// capability, with optional high-memory approval.
-fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
+fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool, params: &Value) -> Reply {
+    let mut opts = photocraft_engine::jobs::import_options(app.session.prefs());
+    opts.psd_high_memory_approved = approved;
+    opts.pdf = match photocraft_engine::file_cmds::pdf_options(params, "app.open") {
+        Ok(options) => options,
+        Err(error) => return control_error(error),
+    };
     if let Some(outcome) = open_pcraft_directory(app, path) {
         return outcome;
     }
@@ -2004,7 +2010,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
     };
     match opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
         let name = app.open_name(&name);
-        let (warnings, profile) = app.open_automation_bytes_typed(&name, &bytes, approved)?;
+        let (warnings, profile) = app.open_automation_bytes_typed(&name, &bytes, &opts)?;
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
@@ -2023,11 +2029,16 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
                 (save_path, _) => save_path,
             };
             let mut recorded = None;
-            if let Some(state) = app.session.active_mut()
-                && state.path.is_some()
-            {
-                state.path = save_path;
-                recorded = Some((state.doc.id, state.path.clone()));
+            if let Some(state) = app.session.active_mut() {
+                if state.source_read_only {
+                    // The read root may contain the write root: the same request spelling can
+                    // name different files there. Keep the actual input, never a Save target.
+                    state.import_source_path = Some(recent.clone().or_else(|| save_path.clone()).unwrap_or_else(|| path.to_string()));
+                }
+                if state.path.is_some() {
+                    state.path = save_path;
+                    recorded = Some((state.doc.id, state.path.clone()));
+                }
             }
             // `opened_from_listed` stamped the request path; File › Save checks the recorded one for
             // another app's changes, so stamp the file it names, or drop the stamp when it names none.
