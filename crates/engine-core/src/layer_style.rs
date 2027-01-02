@@ -1429,8 +1429,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         // The list's master switch (`layer.setEffectsVisible`, the Layers panel's "Effects" eye)
         // survives the edit unless `effectsVisible` sets it: the dialog models per-effect state,
-        // not the switch (#3648). A layer with no effects yet still has the default
-        // `enabled: true`, so its style shows.
+        // not the switch (#3648). The dialog sends no `effectsVisible`, so a first effect it adds
+        // while Hide All Effects is active keeps today's behaviour too (#30525 leaves it as it was).
         let mut items: Vec<Effect> = list.into_iter().map(|e| e.in_mode(mode)).collect();
         // The dialog's draft carries existing effects in storage order and appends new ones; the
         // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
@@ -1446,6 +1446,16 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({ "layer": id.0, "effects": count }))
+}
+
+/// Switches the list off when a layer gains its first effect while Hide All Effects is active
+/// (#30525). Otherwise the list's master switch stays as it is, a switch the user turned off
+/// included (#3648); Show All Effects turns every list on, empty ones too, so an effect added
+/// after it shows.
+fn hide_first_effect(l: &mut photocraft_doc::Layer, had_effects: bool, effects_hidden: bool) {
+    if effects_hidden && !had_effects && !l.effects.items.is_empty() {
+        l.effects.enabled = false;
+    }
 }
 
 fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
@@ -1473,9 +1483,11 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         }
         // Colours in the document's mode, as Image › Mode keeps them.
         let fx = fx.in_mode(doc.mode);
+        let effects_hidden = doc.effects_hidden;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        // Adding or replacing one effect leaves the list's master switch alone (#3648); a fresh
-        // effects list already has the default `enabled: true`, so a first effect still shows.
+        let had_effects = !l.effects.items.is_empty();
+        // Adding or replacing one effect leaves an existing list's master switch alone (#3648); a
+        // first effect follows Hide All Effects (#30525).
         match l.effects.items.iter_mut().find(|e| same_kind(e, &fx)) {
             Some(slot) if !add => *slot = fx,
             _ => {
@@ -1489,6 +1501,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         // Whatever order they were added in, the stack sits in Photoshop's canonical kind order
         // (drop shadow last); same-kind instances keep their relative order.
         photocraft_doc::sort_effects_canonical(&mut l.effects.items);
+        hide_first_effect(l, had_effects, effects_hidden);
         Ok(())
     })?;
     Ok(json!({ "layer": id.0 }))

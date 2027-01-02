@@ -711,6 +711,9 @@ mod blur_more_transparency_tests;
 mod wind_modes_tests;
 
 #[cfg(test)]
+mod hide_all_effects_new_effect_tests;
+
+#[cfg(test)]
 mod raw_filter_selection_area_tests;
 
 #[cfg(test)]
