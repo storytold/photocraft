@@ -968,6 +968,12 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
+/// An open Crop tool frame is committed by Image › Crop, selection or not (#30441): `Some(a document is open and no
+/// background job would refuse the command)` for that command while a frame is pending, else `None`.
+pub fn commit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    (id == "image.crop" && pending(app)).then(|| app.session.active().is_some() && app.session.job_conflict_reason(id).is_none())
+}
+
 /// Intercepts Undo/Redo/Toggle Last State while the Crop tool owns box history, for every caller (menus, shortcuts, the
 /// control channel).
 pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {

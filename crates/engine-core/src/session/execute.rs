@@ -522,6 +522,10 @@ impl Session {
         if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
             return crate::layer_multi_cmds::can_align_to_canvas(self);
         }
+        // Crop needs a selection only when the call names no rectangle (#30441).
+        if spec.id == "image.crop" && crate::cmd::image_cmds::crop_names_rect(params) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         if let Some(why) = indexed_filter_refusal(self, spec.id, params) {
             return Err(why.into());
         }

@@ -1684,7 +1684,7 @@ async fn invalid_edit_parameters_do_not_modify_the_document() {
         ("image.adjustments.desaturate", json!({"amount": 50}), "unknown parameter"),
         ("image.adjustments.desaturate", json!([]), "object"),
         ("document.pixel", json!({"x": 0}), "y must be a number"),
-        ("image.crop", json!({"deleteCroppedPixels": "false"}), "must be true or false"),
+        ("image.crop", json!({"x": 0, "y": 0, "width": 4, "height": 4, "deleteCroppedPixels": "false"}), "must be true or false"),
     ] {
         let step = json!({"id": id, "params": params});
         let reply = call(&client, "command_run", step.clone()).await;

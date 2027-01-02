@@ -326,6 +326,8 @@ fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         .or_else(|| crate::distort_ui::is_enabled(app, id))
         .or_else(|| crate::crop_ui::is_enabled(app, id))
         .or_else(|| crate::cam_transform::is_enabled(app, id))
+        // Image › Crop commits a pending Crop frame (#30441).
+        .or_else(|| crate::crop_ui::commit_enabled(app, id))
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
