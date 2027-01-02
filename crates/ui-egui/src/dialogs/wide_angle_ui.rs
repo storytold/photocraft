@@ -226,7 +226,7 @@ pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<(), String>
     let st = app.session.active().ok_or("no document")?;
     let frame = st.doc.bounds();
     let document = st.doc.id;
-    let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
+    let name = st.doc.name.clone();
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     let k = w.max(h).div_ceil(PROXY_SIDE).max(1);
     let (pw, ph) = (w.div_ceil(k) as i32, h.div_ceil(k) as i32);
@@ -494,3 +494,7 @@ mod tests {
         assert_eq!(third.verts, first.verts);
     }
 }
+
+#[cfg(test)]
+#[path = "wide_angle_title_tests.rs"]
+mod wide_angle_title_tests;
