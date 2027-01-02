@@ -39,6 +39,25 @@ fn ntsc_colors_with_unexpected_settings_stays_verbatim() {
     }
 }
 
+/// Entries of other writers differ from ours in what isn't a setting: a localized name, the colours in use when the filter was
+/// applied, and colour records whose name is one NUL. They open as the filter, with their blending.
+#[test]
+fn ntsc_colors_of_other_writers_stays_editable() {
+    let colour = |level: f64| {
+        let Value::Descriptor(mut colour) = rgbc(level) else { panic!("a colour is a descriptor") };
+        colour.name = UnicodeString::new_nul("");
+        Value::Descriptor(colour)
+    };
+    let filter = SmartFilter { command: COMMAND.into(), params: json!({}), blend: BlendMode::Multiply, opacity: 0.75, visible: false };
+    for (name, foreground, background) in [("NTSC Colors", colour(0.0), colour(255.0)), ("NTSC-Farben", colour(32.0), rgbc(192.0))] {
+        let mut item = item_for_filter(&filter).unwrap();
+        set(&mut item, "Nm  ", Value::Text(UnicodeString::new_nul(name)));
+        set(&mut item, "FrgC", foreground);
+        set(&mut item, "BckC", background);
+        assert_eq!(filter_from_item(&Descriptor::from_bytes(&item.to_bytes()).unwrap()), filter, "{name}");
+    }
+}
+
 #[test]
 fn ntsc_colors_and_its_blending_survive_a_psd_round_trip() {
     use photocraft_doc::{Document, Layer, LayerContent, SmartSource};
