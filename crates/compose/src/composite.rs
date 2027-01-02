@@ -66,13 +66,22 @@ fn composite_stack_with_filters<A: BufferAlloc>(layers: &[Layer], backdrop: &mut
     }
 
     let mut needed = vec![backdrop.rect; groups.len() + 1];
+    let mut plans: Vec<Option<filter_layer::FilterPlan>> = Vec::with_capacity(groups.len());
+    plans.resize_with(groups.len(), || None);
     for k in (0..groups.len()).rev() {
+        alloc.check()?;
         let (idx, _) = groups[k];
         let base = &layers[idx];
         needed[k] = if base.visible
             && let LayerContent::Filter(filter) = &base.content
         {
-            filter_layer::input_rect(filter, needed[k + 1], cx.canvas)
+            let plan = filter_layer::plan(base, needed[k + 1], cx);
+            let rect = match &plan {
+                filter_layer::FilterPlan::Skip => needed[k + 1],
+                filter_layer::FilterPlan::Apply(_) => filter_layer::input_rect(filter, needed[k + 1], cx.canvas),
+            };
+            plans[k] = Some(plan);
+            rect
         } else {
             needed[k + 1]
         };
@@ -89,7 +98,7 @@ fn composite_stack_with_filters<A: BufferAlloc>(layers: &[Layer], backdrop: &mut
     // Shallow knockouts stop at the bottom of this stack: keep `floor` matched to `work.rect`.
     let mut floor = if !scope.root && advanced::needs_floor(layers) { Some(alloc.clone(&work)?) } else { None };
 
-    for (k, &(idx, end)) in groups.iter().enumerate() {
+    for (k, ((idx, end), plan)) in groups.into_iter().zip(plans).enumerate() {
         alloc.check()?;
         let base = &layers[idx];
         if !base.visible {
@@ -99,7 +108,9 @@ fn composite_stack_with_filters<A: BufferAlloc>(layers: &[Layer], backdrop: &mut
         let out_rect = needed[k + 1];
         match &base.content {
             LayerContent::Filter(_) => {
-                let filter_layer::Prepared { backdrop: mut next, filtered, mask: mv } = filter_layer::prepare_with(base, clipped, work, out_rect, cx, alloc)?;
+                let plan = plan.unwrap_or(filter_layer::FilterPlan::Skip);
+                let filter_layer::Prepared { backdrop: mut next, filtered, mask: mv } =
+                    filter_layer::prepare_with(base, clipped, work, out_rect, plan, cx, alloc)?;
                 if let Some(filtered) = filtered {
                     // Channel restrictions and Blend If hold back the filter's result as they
                     // hold back a pixel layer's (`composite_layer_with`).

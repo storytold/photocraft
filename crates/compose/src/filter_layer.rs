@@ -25,7 +25,7 @@ use photocraft_geom::Rect;
 use super::composite::adjustment_quantum;
 use super::ctx::Ctx;
 use super::extents::{mask_vals, recycle_mask};
-use super::{Buffer, BufferAlloc};
+use super::{Buffer, BufferAlloc, psblend};
 
 /// Runs a filter layer's filter for the compositor.
 pub trait FilterLayerRenderer: Send + Sync {
@@ -116,7 +116,7 @@ pub(crate) fn input_rect(filter: &FilterLayer, out: Rect, canvas: Rect) -> Rect 
 }
 
 /// Recycles a mask buffer if dropped before being handed off.
-struct MaskGuard(Option<Vec<f32>>);
+pub(crate) struct MaskGuard(Option<Vec<f32>>);
 
 impl MaskGuard {
     fn take(&mut self) -> Option<Vec<f32>> {
@@ -130,6 +130,43 @@ impl Drop for MaskGuard {
     }
 }
 
+/// Maximum `out_rect` pixel count for which [`plan`] keeps its precomputed mask buffer alive
+/// across the forward pass; larger expanded rects recycle the buffer immediately and recompute it
+/// in [`prepare_with`] so stacked masked filters do not pin multiple huge masks simultaneously.
+const RETAIN_MASK_MAX_PIXELS: u64 = 256 * 256;
+
+/// Planned execution of a filter layer over its output rectangle.
+pub(crate) enum FilterPlan {
+    /// Fully masked out, transparent, or empty output: skip without expanding the input rect.
+    Skip,
+    /// Active over the output rect, optionally carrying the precomputed mask values for the
+    /// forward pass (`None` when the mask was dropped during planning to bound peak memory).
+    Apply(Option<MaskGuard>),
+}
+
+/// Evaluate whether `layer` can affect `out_rect` before planning its expanded input rect.
+///
+/// Mirrors [`super::composite::blend_adjusted_with`]'s effective coverage calculation so planning
+/// and blending agree on special-fill blend modes. Reuses the computed mask values in
+/// [`prepare_with`] for tile-sized rects, dropping oversized masks to avoid pinning multiple
+/// expanded mask buffers across the pass.
+pub(crate) fn plan(layer: &Layer, out_rect: Rect, cx: &Ctx) -> FilterPlan {
+    if out_rect.is_empty() {
+        return FilterPlan::Skip;
+    }
+    let coverage = if layer.fill_opacity < 1.0 && psblend::fill_is_special(layer.blend) { layer.opacity } else { layer.opacity * layer.fill_opacity };
+    if coverage <= 0.0 {
+        return FilterPlan::Skip;
+    }
+    let mv = MaskGuard(mask_vals(layer, out_rect, cx));
+    if mv.0.as_ref().is_some_and(|values| values.iter().all(|&value| coverage * value <= 0.0)) {
+        return FilterPlan::Skip;
+    }
+    let pixels = (out_rect.width() as u64).saturating_mul(out_rect.height() as u64);
+    let retained = if mv.0.is_none() || pixels <= RETAIN_MASK_MAX_PIXELS { Some(mv) } else { None };
+    FilterPlan::Apply(retained)
+}
+
 /// Output of [`prepare_with`]: the shrunk backdrop, the filter's result over `out_rect` (when the
 /// layer is active), and its mask values over `out_rect`.
 pub(crate) struct Prepared {
@@ -139,14 +176,16 @@ pub(crate) struct Prepared {
 }
 
 /// Run the filter layer `layer` on `backdrop` (which holds the composite beneath it over at least
-/// `input_rect(filter, out_rect, cx.canvas)`), returning the backdrop cropped to `out_rect`, the
-/// filter's result over `out_rect` (or `None` when the layer is skipped or leaves the backdrop
-/// unchanged with no visible clipped layers), and the layer's mask values over `out_rect`.
+/// `input_rect(filter, out_rect, cx.canvas)` when `plan` is [`FilterPlan::Apply`]), returning the
+/// backdrop cropped to `out_rect`, the filter's result over `out_rect` (or `None` when the layer
+/// is skipped or leaves the backdrop unchanged with no visible clipped layers), and the layer's
+/// mask values over `out_rect`.
 pub(crate) fn prepare_with<A: BufferAlloc>(
     layer: &Layer,
     clipped: &[Layer],
     backdrop: Buffer,
     out_rect: Rect,
+    plan: FilterPlan,
     cx: &Ctx,
     alloc: &A,
 ) -> Result<Prepared, A::Error> {
@@ -154,16 +193,20 @@ pub(crate) fn prepare_with<A: BufferAlloc>(
         let backdrop = if backdrop.rect == out_rect { backdrop } else { crop_with(&backdrop, out_rect, alloc)? };
         return Ok(Prepared { backdrop, filtered: None, mask: None });
     };
-    if out_rect.is_empty() {
-        let backdrop = if backdrop.rect == out_rect { backdrop } else { alloc.filled(out_rect, [0.0; 4])? };
-        return Ok(Prepared { backdrop, filtered: None, mask: None });
-    }
-    let opacity = layer.opacity * layer.fill_opacity;
-    let mut mv = MaskGuard(mask_vals(layer, out_rect, cx));
-    if mv.0.as_ref().is_some_and(|values| values.iter().all(|&value| opacity * value <= 0.0)) {
-        let backdrop = if backdrop.rect == out_rect { backdrop } else { crop_with(&backdrop, out_rect, alloc)? };
-        return Ok(Prepared { backdrop, filtered: None, mask: None });
-    }
+    let mut mv = match plan {
+        FilterPlan::Skip => {
+            let backdrop = if backdrop.rect == out_rect {
+                backdrop
+            } else if out_rect.is_empty() {
+                alloc.filled(out_rect, [0.0; 4])?
+            } else {
+                crop_with(&backdrop, out_rect, alloc)?
+            };
+            return Ok(Prepared { backdrop, filtered: None, mask: None });
+        }
+        FilterPlan::Apply(Some(mv)) => mv,
+        FilterPlan::Apply(None) => MaskGuard(mask_vals(layer, out_rect, cx)),
+    };
     let raw_out = RENDERER.get().copied().and_then(|renderer| renderer.apply(filter, &backdrop, cx.canvas));
     // Shrink the backdrop to `out_rect` and drop the wider input before allocating blend buffers.
     let next = if backdrop.rect == out_rect { backdrop } else { crop_with(&backdrop, out_rect, alloc)? };

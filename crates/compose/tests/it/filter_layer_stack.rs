@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use photocraft_color::{BlendMode, Color, ColorMode, SampleType};
 use photocraft_compose::Buffer;
 use photocraft_compose::filter_layer::{FilterLayerRenderer, set_renderer};
-use photocraft_doc::{Document, FilterLayer, Knockout, Layer, LayerContent, Rect, Size};
+use photocraft_doc::{Document, FilterLayer, Knockout, Layer, LayerContent, LayerMask, Rect, Size};
 
 static APPLY_CALLS: AtomicUsize = AtomicUsize::new(0);
+static MAX_INPUT_PIXELS: AtomicUsize = AtomicUsize::new(0);
 static COUNT_LOCK: Mutex<()> = Mutex::new(());
 
 struct TestFilters;
@@ -39,6 +40,7 @@ impl FilterLayerRenderer for TestFilters {
             return None;
         }
         APPLY_CALLS.fetch_add(1, Ordering::Relaxed);
+        MAX_INPUT_PIXELS.fetch_max(input.px.len(), Ordering::Relaxed);
         let rect = input.rect;
         if rect.is_empty() {
             return Some(Buffer::transparent(rect));
@@ -237,4 +239,84 @@ fn shallow_knockout_in_group_with_stacked_filters_has_no_tile_seams() {
         let diff = max_diff(&tiled, &whole);
         assert_eq!(diff, 0.0, "shallow knockout above 5 stacked filters ({tile}-px tiles) differed by {diff}");
     }
+}
+
+#[test]
+fn fully_masked_filter_does_not_expand_input_rect_during_planning() {
+    install();
+    let _guard = COUNT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut doc = Document::with_background("masked-skip", Size::new(512, 512), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    doc.layers.push(square_layer(&doc, "Square", Rect::new(100, 100, 400, 400), [0.0, 0.0, 0.0, 1.0]));
+    // Lower active filter with tiny reach=1.
+    doc.layers.push(filter_layer("test.minimum", 1));
+    // Upper filter with huge reach=200, fully masked out over the interior tile (200..232, 200..232).
+    let mut masked = filter_layer("test.boxBlur", 200);
+    masked.mask = Some(LayerMask::hide_all());
+    doc.layers.push(masked);
+    // Zero-opacity unmasked filter with huge reach=200 above that.
+    let mut zero_op = filter_layer("test.boxBlur", 200);
+    zero_op.opacity = 0.0;
+    doc.layers.push(zero_op);
+
+    APPLY_CALLS.store(0, Ordering::SeqCst);
+    MAX_INPUT_PIXELS.store(0, Ordering::SeqCst);
+    let tile = Rect::new(200, 200, 232, 232);
+    let _out = photocraft_compose::render_tiled(&doc, tile, 64);
+
+    assert_eq!(APPLY_CALLS.load(Ordering::SeqCst), 1, "only the unmasked lower filter should run");
+    // Without skipping masked/transparent filters during planning, the lower filter's input would
+    // expand to (32 + 2*200 + 2*200 + 2)^2 instead of (32 + 2)^2 = 1156 pixels.
+    assert_eq!(MAX_INPUT_PIXELS.load(Ordering::SeqCst), 34 * 34, "masked/zero-opacity filters must not expand the planned rect");
+}
+
+#[test]
+fn masked_lower_filter_visible_in_upper_filter_halo_still_matches_whole_render() {
+    install();
+    let _guard = COUNT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut doc = Document::with_background("halo-mask", Size::new(64, 64), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    doc.layers.push(square_layer(&doc, "Square", Rect::new(14, 14, 50, 50), [0.0, 0.0, 0.0, 1.0]));
+
+    // Lower filter is masked out inside (20..36, 20..36) except in the surrounding halo (16..20, 16..40).
+    let mut lower = filter_layer("test.minimum", 4);
+    let mut mask = LayerMask::hide_all();
+    mask.surface.fill_rect(Rect::new(16, 16, 20, 40), &[1.0]);
+    lower.mask = Some(mask);
+    doc.layers.push(lower);
+
+    // Upper unmasked filter reaches 5px into that halo.
+    doc.layers.push(filter_layer("test.boxBlur", 5));
+
+    let whole = photocraft_compose::render_tiled(&doc, doc.bounds(), 4096);
+    for tile in [7, 16] {
+        let tiled = photocraft_compose::render_tiled(&doc, doc.bounds(), tile);
+        let diff = max_diff(&tiled, &whole);
+        assert!(diff < 1e-5, "masked lower filter active in upper halo ({tile}-px tiles) differed by {diff}");
+    }
+}
+
+#[test]
+fn special_fill_zero_filter_with_reveal_all_mask_is_not_skipped() {
+    install();
+    let _guard = COUNT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let make_doc = |with_mask: bool| {
+        let mut doc = Document::new("special-fill-mask", Size::new(32, 32), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(square_layer(&doc, "Square", Rect::new(8, 8, 24, 24), [0.8, 0.2, 0.1, 1.0]));
+        let mut filter = filter_layer("test.boxBlur", 3);
+        filter.blend = BlendMode::ColorBurn;
+        filter.opacity = 1.0;
+        filter.fill_opacity = 0.0;
+        if with_mask {
+            filter.mask = Some(LayerMask::reveal_all());
+        }
+        doc.layers.push(filter);
+        doc
+    };
+
+    let unmasked = photocraft_compose::render_tiled(&make_doc(false), Rect::new(0, 0, 32, 32), 64);
+    APPLY_CALLS.store(0, Ordering::SeqCst);
+    let masked = photocraft_compose::render_tiled(&make_doc(true), Rect::new(0, 0, 32, 32), 64);
+
+    assert_eq!(APPLY_CALLS.load(Ordering::SeqCst), 1, "reveal-all masked special-fill filter with fill_opacity=0 and opacity>0 must still run");
+    let diff = max_diff(&masked, &unmasked);
+    assert_eq!(diff, 0.0, "reveal-all masked special-fill filter must match unmasked render (diff={diff})");
 }
