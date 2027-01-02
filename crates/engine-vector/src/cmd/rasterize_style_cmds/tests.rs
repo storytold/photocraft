@@ -150,9 +150,6 @@ fn disabled_and_bad_params_fail_gracefully() {
     assert!(s.execute(ID, json!({"layer": u64::MAX})).is_err(), "no such layer");
     assert!(s.execute(ID, json!({"layer": u64::MAX})).is_err(), "no such layer");
     assert_eq!(layer(&s, id).effects.items.len(), 5, "a bad call changes nothing");
-    s.execute("layer.layerStyle.hideAllEffects", json!({})).unwrap();
-    assert!(s.execute(ID, json!({"layer": id})).is_err(), "hidden effects: nothing to bake");
-    s.execute("layer.layerStyle.showAllEffects", json!({})).unwrap();
     let g = s.execute("layer.new.group", json!({})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.layerStyle.stroke", json!({"layer": g})).unwrap();
     assert!(s.execute(ID, json!({"layer": g})).is_err(), "group styles are not baked");

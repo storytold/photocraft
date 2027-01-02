@@ -12,9 +12,13 @@
 //! effect in another mode (a Multiply shadow, a Screen glow) is evaluated against the
 //! transparent backdrop of the isolated layer, so it can look different afterwards; no single
 //! layer of pixels can blend one part Multiply and another Screen.
+//!
+//! Effects hidden with the eye of the layer's Effects row are not drawn, so none of them is baked
+//! (#30590): the content becomes pixels as Rasterize › Type, Shape, Fill Content or Smart Object
+//! makes them, the effects go, and the layer keeps its blending and its masks.
 
 use photocraft_color::BlendMode;
-use photocraft_doc::{BlendRange, Knockout, Layer, LayerContent, LayerId};
+use photocraft_doc::{BlendRange, Effect, Knockout, Layer, LayerContent, LayerId};
 use photocraft_raster::{Surface, from_rgba_into};
 use serde_json::{Value, json};
 
@@ -23,10 +27,12 @@ use crate::{EngineError, Result, Session};
 
 const ID: &str = "layer.rasterize.layerStyle";
 
-/// Whether Rasterize › Layer Style applies to `l`: visible effects on a layer whose content can
-/// become pixels (not a group or an adjustment layer).
+/// Whether Rasterize › Layer Style applies to `l`: an effect that is switched on, on a layer whose
+/// content can become pixels (not a group or an adjustment layer). The eye of the layer's Effects
+/// row does not decide it (#30590): `bake_one` removes effects hidden with it without baking.
+/// Effects that are each switched off are refused, as before (not measured).
 pub fn can_bake(l: &Layer) -> bool {
-    photocraft_compose::effects::has_effects(l) && !matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
+    l.effects.items.iter().any(Effect::enabled) && !matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
 }
 
 /// Some selected layer (or the active one) has effects to bake.
@@ -96,7 +102,9 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         let area = if whole_canvas { d.doc.bounds() } else { photocraft_geom::Rect::EMPTY };
         // A fill layer's bake also covers its effects; refusing that area here saves rendering and
         // converting the whole canvas first. The check after rasterization still covers every kind.
-        let bake = if matches!(l.content, LayerContent::Fill(_)) { render_area(&d.doc, l) } else { photocraft_geom::Rect::EMPTY };
+        // Hidden effects are not baked (#30590), so they ask for no room.
+        let baked_fill = l.effects.enabled && matches!(l.content, LayerContent::Fill(_));
+        let bake = if baked_fill { render_area(&d.doc, l) } else { photocraft_geom::Rect::EMPTY };
         (area, bake, d.doc.pixel_format(), unlock)
     };
     // Preliminary rasterization renders the canvas on its own, before the bake below.
@@ -110,6 +118,21 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         let l = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
         if !matches!(l.content, LayerContent::Raster(_)) {
             return Err(EngineError::Other("the layer could not be rasterized".into()));
+        }
+        if !l.effects.enabled {
+            // Hidden effects drew nothing, so nothing is baked (#30590): the layer keeps its pixels, its
+            // blending and its masks, and only loses the effects.
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            if unlock {
+                l.locks = Default::default();
+            }
+            l.effects.items.clear();
+            l.effects.psd_raw = None;
+            l.effects.reference = None;
+            l.effects.enabled = true;
+            // Preserved Photoshop style data would bring the effects back on export.
+            l.psd_blocks.retain(|(key, _)| !matches!(key, b"lrFX" | b"lmfx"));
+            return Ok(());
         }
         let fmt = doc.pixel_format();
         // Only some modes apply Blend If and excluded channels (the compositor leaves them out in
@@ -207,7 +230,7 @@ fn bake_layers(s: &mut Session, ids: Vec<LayerId>, bake: impl Fn(&mut Session, L
         let mut done = Vec::new();
         for id in ids {
             // Once a styled layer qualifies the selection, plain shapes also become
-            // pixels (#30588). Leave hidden effects and other unstyled kinds alone.
+            // pixels (#30588). Leave effects that are each switched off and other unstyled kinds alone.
             let plain_shape =
                 many && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)) && l.effects.items.is_empty());
             let converted = if plain_shape { crate::extra_cmds::rasterize_one(s, id, Some("shape"), &key)? } else { bake(s, id, &key)? };
@@ -228,7 +251,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Layer Style",
         menu: &["Layer", "Rasterize"],
         shortcut: None,
-        params: r##"{"layer":id?} (no layer: selected layers with effects and any plain shapes selected with them; bakes the effects, fill opacity and masks into the pixels)"##,
+        params: r##"{"layer":id?} (no layer: selected layers with effects and any plain shapes selected with them; bakes the effects, fill opacity and masks into the pixels; effects hidden with the eye of the Effects row are removed unbaked, and the layer keeps its blending and masks)"##,
         enabled,
         run: rasterize_layer_style,
         journal: true,
