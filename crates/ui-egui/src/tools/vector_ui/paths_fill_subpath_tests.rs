@@ -3,9 +3,11 @@
 
 use craft::draw::ui::paths::{PathsCommands, PathsEvent, PathsFooterButton};
 use craft::keymap::Mods;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
 
 use super::paths_panel::apply;
 use super::*;
+use crate::canvas_tool_menu::tests::confirm_hosted;
 use crate::direct_select::PathRef;
 
 /// Sample points inside the rectangle (150, 150), inside the triangle (450, 120), and inside the second path (100, 345).
@@ -44,6 +46,9 @@ fn click_fill(app: &mut PhotocraftApp, row: usize) {
 
 fn row_menu_fill(app: &mut PhotocraftApp, row: usize) {
     apply(app, PathsEvent::command(PathsCommands::FillPath, Some(PathRef::Saved(row))));
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.is_open::<HostedParamDialog>(), "the Fill Path dialog is open");
+    confirm_hosted(app, &ctx);
 }
 
 fn filled(app: &PhotocraftApp) -> [bool; 3] {

@@ -54,6 +54,6 @@ pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: Para
     if let Some(reply) = run(app, "gradient.presets.new", p)
         && let (Some(layer), Some(added)) = (captured["layer"].as_u64(), reply.get("name").and_then(Value::as_str))
     {
-        ring_fill_preset(app, layer, added);
+        ring_fill_preset(app, layer, reply.get("group").and_then(Value::as_str).unwrap_or_default(), added);
     }
 }
