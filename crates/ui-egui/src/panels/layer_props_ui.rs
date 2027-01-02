@@ -1015,6 +1015,7 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
         ],
         LayerContent::Smart(_) => &[
             ("Edit Contents", "layer.smartObjects.editContents"),
+            ("Convert to Linked…", "layer.smartObjects.convertToLinked"),
             ("Convert to Layers", "layer.smartObjects.convertToLayers"),
             ("Rasterize Smart Object", "layer.rasterize.smartObject"),
         ],
@@ -1032,6 +1033,15 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
 pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec<(&'static str, &'static str)> {
     // Round Corners is enabled by any selected path shape, but it is offered only for a displayed shape that is a path.
     let live_shape = matches!(content, LayerContent::Shape(sh) if sh.live.is_some());
+    // Convert to Linked… is offered for an embedded smart object (including a PSD-embedded one) when at most one layer
+    // is selected, not for a linked one (#26977). With several layers selected it would convert only the active layer.
+    let linked_smart = matches!(
+        content,
+        LayerContent::Smart(smart)
+            if !app.session.active().is_some_and(|st| {
+                st.selected_layers().len() < 2 && photocraft_io::linked::is_embedded(&st.doc.metadata, &smart.source)
+            })
+    );
     let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
     if layer.is_some_and(|l| l.video.is_some()) {
         return Vec::new();
@@ -1042,6 +1052,7 @@ pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec
         .copied()
         .filter(|(_, id)| {
             !(live_shape && *id == "shape.roundCorners")
+                && !(linked_smart && *id == "layer.smartObjects.convertToLinked")
                 && !(locked && *id == "layer.removeBackground")
                 && crate::menus::is_live(id)
                 && crate::menus::is_enabled(app, id)
@@ -1093,6 +1104,10 @@ mod quick_actions_collapsed_tests;
 #[cfg(test)]
 #[path = "type_convert_to_frame_tests.rs"]
 mod type_convert_to_frame_tests;
+
+#[cfg(test)]
+#[path = "embedded_properties_convert_to_linked_tests.rs"]
+mod embedded_properties_convert_to_linked_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1195,6 +1210,33 @@ mod tests {
         let path = path["layer"].as_u64().unwrap();
         assert!(shown(&app, path).contains(&"shape.roundCorners"), "a path shape offers Round Corners");
         assert!(crate::filter_dialog::has_dialog("shape.roundCorners"), "Round Corners opens its Radius dialog");
+    }
+
+    /// Convert to Linked… converts only the active layer, so an embedded smart object offers it
+    /// with one layer selected and not with several (#26977).
+    #[test]
+    fn convert_to_linked_is_offered_for_an_embedded_smart_object_with_one_layer_selected_only() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({"name": "Badge"})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let st = app.session.active().unwrap();
+        let smart = st.active_layer.unwrap();
+        let other = st.doc.walk().into_iter().find_map(|(_, _, l)| (l.id != smart).then_some(l.id)).expect("a second layer");
+        let offered = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let content = st.doc.layer(st.active_layer.unwrap()).unwrap().content.clone();
+            visible_quick_actions(app, &content).iter().any(|(_, id)| *id == "layer.smartObjects.convertToLinked")
+        };
+        assert!(offered(&app), "one selected layer offers it");
+
+        app.run("layer.select", json!({"layer": other.0, "mode": "replace"})).unwrap();
+        app.run("layer.select", json!({"layer": smart.0, "mode": "add"})).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.selected_layers().len(), 2);
+        assert_eq!(st.active_layer, Some(smart), "the smart object stays the active layer");
+        assert!(!offered(&app), "several selected layers leave it out of Quick Actions");
     }
 
     #[test]
