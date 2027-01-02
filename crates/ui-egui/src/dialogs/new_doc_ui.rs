@@ -7,7 +7,8 @@ use craft::theme::Srgba;
 use craft::ui::contract::{Bind, SaveKey};
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
-    BackgroundContents, BitDepth, ColorMode as DialogMode, ColorProfiles, DocumentOptions, HostedNewDocument, NewDocumentDialog, PIXEL_ASPECTS, SQUARE_PIXELS,
+    BackgroundContents, BitDepth, ColorMode as DialogMode, ColorProfiles, DocumentOptions, HostedCanvasSize, HostedImageSize, HostedNewDocument,
+    NewDocumentDialog, PIXEL_ASPECTS, SQUARE_PIXELS,
 };
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::env::{Env, UnitKind, UnitWords, Word, WordRows, WordsOverride, with_env};
@@ -39,10 +40,14 @@ const MODES: [(ColorMode, DialogMode); 5] = [
 ];
 
 /// Use the English unit spellings from Print and Info in File › New (#31078), in the hosted dialog and in the legacy
-/// one that the "Use Legacy “New Document” Interface" preference opens instead.
+/// one that the "Use Legacy “New Document” Interface" preference opens instead, and in Image › Image Size and Image ›
+/// Canvas Size (#14782). The names change in everything the dialog host shows while one of these is open.
 /// Override each untranslated name separately so a partially translated language keeps its own names.
 pub(super) fn with_unit_names(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: impl FnOnce(&mut PhotocraftApp, &mut egui::Ui)) {
-    let open = app.framework.dialogs.get::<HostedNewDocument>().is_some() || app.framework.dialogs.get::<super::legacy_new_dialog::LegacyNew>().is_some();
+    let open = app.framework.dialogs.get::<HostedNewDocument>().is_some()
+        || app.framework.dialogs.get::<super::legacy_new_dialog::LegacyNew>().is_some()
+        || app.framework.dialogs.get::<HostedImageSize>().is_some()
+        || app.framework.dialogs.get::<HostedCanvasSize>().is_some();
     if !open {
         return show(app, ui);
     }
