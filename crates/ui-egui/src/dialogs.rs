@@ -166,6 +166,12 @@ pub(crate) mod params {
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
         ParamFamily {
+            check: Some(super::save_as_icc_ui::check),
+            cancel: Some(super::save_as_icc_ui::cancel),
+            document: Some(super::save_as_icc_ui::document),
+            ..ParamFamily::new(super::save_as_icc_ui::owns, super::save_as_icc_ui::run)
+        },
+        ParamFamily {
             check: Some(rename_layers_ui::check),
             document: Some(rename_layers_ui::document),
             ..ParamFamily::new(rename_layers_ui::owns, rename_layers_ui::run)
@@ -356,8 +362,9 @@ pub(crate) mod params {
         save: Option<SaveKey>,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
-        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
-            // These forms describe the opening document; switching tabs must not redirect OK.
+        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert" | "view.proofSetup") {
+            // These forms describe the opening document; switching tabs must not redirect OK. Proof Setup's
+            // values and its kept profile are that document's setup (#27936).
             let mut captured = captured.as_object().cloned().unwrap_or_default();
             captured.insert("frameDocument".into(), serde_json::json!(app.session.active().map(|st| st.doc.id.0)));
             Value::Object(captured)
@@ -476,9 +483,10 @@ pub(crate) mod params {
             if key == image_processor_ui::COMMAND {
                 app.forget_image_processor_source_folder(id);
             }
-            // An OK that went on with an Action can have opened the next step's dialog under the same key: that one keeps
-            // the state it was opened with.
-            if !app.framework.dialogs.stack().contains(id) {
+            // A dialog opened again under the same key replaced this one and holds its own capture (#27936). An OK that went
+            // on with an Action can have opened the next step's dialog under the same key: that one keeps the state it
+            // was opened with.
+            if !app.framework.dialogs.stack().contains(id) && !hosted(app).into_iter().any(|open| key_of(app, open).as_deref() == Some(key.as_str())) {
                 app.framework.captured.remove(&key);
             }
         }
@@ -661,13 +669,12 @@ pub(crate) mod params {
             } else if let Some(alert) = range.take() {
                 range = cell_size_alert(app, ctx, id, key.as_deref(), alert);
             }
-            // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
-            if let Some(alert) = range.filter(|_| key.as_deref() != Some("layer.matting.defringe")) {
-                let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
-                let _ = alerts::show(app, alert);
-            }
+            show_range_alert(app, ctx, id, key.as_deref(), range);
             if let Some(request) = colour {
                 color_picker_ui::open_for_request(app, id, request);
+            }
+            if key.as_deref() == Some(filter_dialog::rows::INDEXED_COLOR) {
+                filter_dialog::rows::follow_pending_matte(app, ctx, id);
             }
             if let Some((row, colour)) = color_picker_ui::answer_for(app, id)
                 && let Some(dialog) = dialog_mut(app, id)
@@ -703,6 +710,45 @@ pub(crate) mod params {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
         }
+    }
+
+    /// Shows the range alert the dialog raised, Tiles through its themed prompt.
+    fn show_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, key: Option<&str>, range: Option<craft::ui::dialog::Alert<'static>>) {
+        // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
+        let Some(alert) = range.filter(|_| key != Some("layer.matting.defringe")) else { return };
+        let alert = filter_dialog::reworded_range_alert(ctx, key.unwrap_or_default(), alert);
+        if key == Some("filter.stylize.tiles") {
+            tiles_range_alert(app, ctx, id, alert);
+        } else {
+            let _ = alerts::show(app, alert);
+        }
+    }
+
+    /// Number Of Tiles and Maximum Offset share the same plain limits. Seed keeps its own alert
+    /// even when the other fields are already at a limit (#32172). Both plain fallbacks reuse
+    /// an open alert with the same message.
+    fn tiles_range_alert(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, alert: craft::ui::dialog::Alert<'static>) {
+        use craft::behavior::IconId;
+        use craft::ui::dialog::{Alert, HostedAlert, PromptChoice, StandardPrompt};
+        use craft::ui::runtime::env::{Env, UnitKind};
+
+        let env = Env::of_root(ctx);
+        let mut bounds = craft::ui::text::RangeAlert::new(0.0, 1.0, 1.0..=99.0);
+        bounds.whole = true;
+        let raised = HostedAlert::new(alert);
+        let original = raised.json_fields();
+        let matches = [None, Some(UnitKind::Percent)].into_iter().any(|unit| {
+            bounds.unit_kind = unit;
+            HostedAlert::new(Alert::range(tl!("PhotoCraft"), &bounds, &env)).json_fields() == original
+        });
+        if matches {
+            let text = contact_sheet_ui::value_message(&env, &bounds.range);
+            let prompt = StandardPrompt::custom(text).title(tl!("Tiles")).icon(IconId::new("error")).button(PromptChoice::Proceed, tl!("OK"));
+            if alerts::open_prompt_under(app, prompt, Some(id)).is_ok() {
+                return;
+            }
+        }
+        let _ = alerts::show_hosted_under(app, raised, None);
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.
@@ -815,6 +861,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_layer_prompt::answer_menu,
     delete_layer_comp_prompt::answer,
     delete_text_styles_prompt::answer,
+    crate::panels::libraries_panel::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -822,14 +869,17 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
     crate::tools::perspective_crop_ui::switch_answer,
+    crate::perspective_ui::answer,
     crate::tools::perspective_crop_ui::invalid_answer,
     live_shape_prompt::answer,
     full_screen_notice::answer,
     video_transform_prompt::answer,
     warp_grid_prompt::answer,
+    liquify_ui::answer_transparency_warning,
     warp_text_faux_bold_prompt::answer,
     crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
+    crate::menus::invoke::answer_frame_limit,
     move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
@@ -841,6 +891,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     flatten_hidden_alert::answer,
     merge_spot_prompt::answer,
     purge_prompt::answer,
+    restore_all_frames_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     convert_profile_smart_alert::answer,
@@ -1261,6 +1312,7 @@ fn carry_forward_shared(prefs: &mut Preferences, host: &Host) {
 
 #[cfg(test)]
 mod add_noise_distribution_tests;
+mod add_noise_slider_scale_tests;
 pub mod adjust_dialog;
 pub mod adjust_editors;
 pub mod adjust_preview;
@@ -1311,6 +1363,8 @@ mod new_brush_remember_tests;
 #[cfg(test)]
 mod new_brush_tip_thumbnail_tests;
 #[cfg(test)]
+mod proof_setup_device_list_tests;
+#[cfg(test)]
 mod shear_scripted_values_tests;
 
 #[cfg(test)]
@@ -1338,6 +1392,8 @@ pub mod color_range_ui;
 pub(crate) mod color_settings_dialog;
 #[cfg(test)]
 mod color_settings_policy_greying_tests;
+#[cfg(test)]
+mod color_table_menu_labels_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
@@ -1434,6 +1490,8 @@ pub(crate) mod image_processor_ui;
 mod image_size_resolution_unit_tests;
 #[cfg(test)]
 mod indexed_color_lists_tests;
+#[cfg(test)]
+mod indexed_color_matte_picker_tests;
 pub mod jpeg_options_ui;
 #[cfg(test)]
 mod layer_delete_menu_confirm_tests;
@@ -1509,6 +1567,7 @@ pub(crate) mod replace_vector_mask_prompt;
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;
 pub mod save_all;
+pub(crate) mod save_as_icc_ui;
 #[path = "save_formats_customize.rs"]
 pub(crate) mod save_formats_customize;
 #[cfg(test)]
@@ -1600,5 +1659,6 @@ mod mezzotint_last_type_tests;
 #[cfg(test)]
 mod purge_confirmation_tests;
 pub(crate) mod purge_prompt;
+pub(crate) mod restore_all_frames_prompt;
 #[cfg(test)]
 mod wind_scripted_values_tests;
