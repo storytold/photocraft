@@ -334,6 +334,9 @@ pub struct Dictionary {
     /// One lowercase key shared with the suggestion buckets.
     by_lower: HashMap<Arc<str>, WordForms>,
     by_len: Vec<SuggestionBucket>,
+    /// Uppercase spellings that expand a letter, such as Straße → STRASSE.
+    /// Lowercasing the suggestion cannot recover the dictionary key.
+    expanded_caps: HashSet<Box<str>>,
 }
 
 struct WordForm {
@@ -427,6 +430,7 @@ impl Dictionary {
     fn from_ranked_words<'a>(words: impl Iterator<Item = (&'a str, u8)>) -> Dictionary {
         let mut word_count = 0;
         let mut by_lower = HashMap::<Arc<str>, WordForms>::new();
+        let mut expanded_caps = HashSet::new();
         for (word, rank) in words {
             if word.is_empty() {
                 continue;
@@ -446,6 +450,9 @@ impl Dictionary {
                     forms.additional.push(form);
                 }
             }
+            if word.chars().any(|c| !c.is_ascii() && c.to_uppercase().len() > 1) {
+                expanded_caps.insert(word.to_uppercase().into_boxed_str());
+            }
             word_count += 1;
         }
         let mut by_len = Vec::<SuggestionBucket>::new();
@@ -457,7 +464,7 @@ impl Dictionary {
             let rank = forms.iter().map(|form| form.rank).min().unwrap_or(forms.first.rank);
             by_len[len].words.push((Arc::clone(lower), rank));
         }
-        Dictionary { word_count, by_lower, by_len }
+        Dictionary { word_count, by_lower, by_len, expanded_caps }
     }
 
     pub fn len(&self) -> usize {
@@ -480,7 +487,7 @@ impl Dictionary {
             return true;
         }
         let Some(forms) = self.by_lower.get(lower.as_str()) else {
-            return false;
+            return self.expanded_caps.contains(w);
         };
         if forms.iter().any(|form| form.spelling(&lower) == w) {
             return true;
@@ -692,6 +699,20 @@ mod tests {
             assert!(d.check(w, &none()), "{w}");
         }
         assert!(!d.check("MOTHER'SX", &none()));
+    }
+
+    #[test]
+    fn all_caps_suggestions_with_expanded_letters_pass_the_check() {
+        let d = Dictionary::from_list("Straße\n\u{fb02}ow\n");
+        let suggestions = d.suggest("STRASE", 1);
+        assert_eq!(suggestions, ["STRASSE"]);
+        assert!(d.check(&suggestions[0], &none()));
+        assert!(d.check("STRAẞE", &none()));
+        assert!(d.check("FLOW", &none()));
+        assert!(!d.check("Strasse", &none()));
+        assert!(!d.check("strasse", &none()));
+        assert_eq!(d.suggest("strase", 8), ["Straße"]);
+        assert_eq!(d.len(), 2);
     }
 
     #[test]
