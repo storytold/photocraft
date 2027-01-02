@@ -339,10 +339,10 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
                 (None, Some(_)) => tol.1,
                 _ => tol.0.min(tol.1),
             };
-            // Two selected type layers show their joined box: the resize is one step on both, about its top left corner
+            // Two selected type layers show their joined box: with the link on, the resize is one step on both, about its top left corner
             // (#31502). It reaches the layers that box is made of, the ones linked to either type layer too, and scales
             // the box the fields show (empty frames left out).
-            let pair = if union { selected_type_pair(app, layer) } else { None };
+            let pair = if union && linked { selected_type_pair(app, layer) } else { None };
             let targets = pair.and_then(|ids| app.session.active().map(|st| photocraft_engine::transform_cmds::box_targets(&st.doc, &ids)));
             let bb = if targets.is_some() { super::properties::several_layers_box(app) } else { current_frame(app, layer.id) };
             if let Some(bb) = bb

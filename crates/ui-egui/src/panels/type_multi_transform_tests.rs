@@ -240,3 +240,17 @@ fn three_type_layers_keep_the_active_layer_alone() {
     assert_eq!(after[1], before[1], "the second layer stays");
     assert_ne!(after[2], before[2], "the active layer moved");
 }
+
+/// The link switched off was not measured: a typed W changes the active layer alone, as it did before.
+#[test]
+fn width_typed_with_the_link_off_keeps_the_active_layer_alone() {
+    let (mut h, [a, b, _]) = harness();
+    select(&mut h, &[a, b]);
+    h.state_mut().ui.properties_linked = false;
+    h.run_steps(2);
+    let before = frames(&mut h, &[a, b]);
+    type_into(&mut h, "Width", "400");
+    let after = frames(&mut h, &[a, b]);
+    assert_eq!(after[0], before[0], "the other layer stays");
+    assert_ne!(after[1], before[1], "the active layer changed");
+}
