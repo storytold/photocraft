@@ -118,6 +118,10 @@ fn parse_value(v: &Value) -> Option<VarValue> {
     }
 }
 
+/// The start of the `coalesce` key of one open Variables dialog, which joins its Apply clicks and OK into one history
+/// state. It belongs to that dialog, so a recorded step does not keep it: each playback would join the one before.
+pub const DIALOG_KEY: &str = "variables-dialog:";
+
 /// Mutate the document's variables without a history step: which data set is active is a note on the
 /// step that applied it, not an edit of its own.
 fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
@@ -265,6 +269,9 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate
                 }
             }
             (VarKind::TextReplacement, VarValue::Text(text)) => {
+                if text.is_empty() {
+                    continue; // Keep the current layer. Whitespace alone still replaces its text.
+                }
                 let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
                 if let Some(l) = doc.layer_mut(def.layer)
                     && let LayerContent::Text(t) = &mut l.content
@@ -1092,6 +1099,7 @@ impl DataSetExport {
         let save = crate::file_cmds::SaveOpts {
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never,
+            psd_disable_compression: file_handling.disable_psd_compression,
             pcraft_full_composite: file_handling.pcraft_full_composite,
             ..Default::default()
         };
@@ -1321,6 +1329,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod edit_history_tests;
+#[cfg(test)]
+mod empty_text_value_tests;
 #[cfg(test)]
 mod export_file_name_chars_tests;
 #[cfg(test)]

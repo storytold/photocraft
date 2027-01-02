@@ -461,7 +461,8 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
 /// A Make Selection step keeps the feather it ran with.
 /// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
-/// three as the document has them now, after the command (#27409).
+/// three as the document has them now, after the command (#27409). The Variables dialog's `coalesce`
+/// key is left out: it names one open dialog ([`crate::variables_cmds::DIALOG_KEY`]).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
     // Playback reads a step without a feather as 0, so one that used the remembered feather names it (#29272).
     if s.recording.target.is_some() && id == "path.toSelection" && p.get("remember") != Some(&Value::Bool(false)) {
@@ -471,6 +472,11 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
         }
         let Some(object) = p.as_object_mut() else { return p };
         object.entry("feather").or_insert_with(|| json!(crate::vector_cmds::make_selection_values(s).0));
+    }
+    if p.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::variables_cmds::DIALOG_KEY))
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("coalesce");
     }
     if s.recording.target.is_some()
         && id == "view.thirtyTwoBitPreviewOptions"

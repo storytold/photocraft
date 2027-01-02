@@ -467,11 +467,11 @@ impl LiveRetouch {
         let pre_surf = surf.clone();
         let gradient_damage =
             if matches!(&paint, LivePaint::History(_)) && super::targets_pixels(p) { crate::brush_cmds::live_damage::Tracker::new(&pre, id) } else { None };
-        let threshold = cmd == "paint.historyBrush" && super::heal::threshold_eligible(s, p, mode);
+        let threshold = cmd == "paint.historyBrush" && super::heal::threshold_eligible(s, p, mode, &stroke.brush);
         // Use the same coverage policy as the command's replay path.
         let renderer = match cmd {
-            "paint.historyBrush" if flag(p, "eraseToHistory", false) => history_eraser_renderer(&stroke, p, surf.format()),
             "paint.historyBrush" if threshold => photocraft_paint::StrokeRenderer::for_history_brush(&super::heal::threshold_brush(&stroke.brush)),
+            "paint.historyBrush" if flag(p, "eraseToHistory", false) => history_eraser_renderer(&stroke, p, surf.format()),
             "paint.historyBrush" => photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush),
             _ => photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0),
         };
@@ -593,7 +593,8 @@ impl LiveRetouch {
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
     /// Airbrush; an Erase to History Airbrush stroke uses the times only while the pointer is
-    /// still): the commands take no tilt.
+    /// still): the commands take no tilt. The History Brush also reads whether the pressure was
+    /// supplied (`pressure_present`), so give each point as the committing command gets it.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let raw_damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -619,9 +620,11 @@ impl LiveRetouch {
                 if timed {
                     point.time = q.time;
                 }
-                // A timed Erase to History commit parses the points' pressure-presence marker
-                // (`parse_brush`), so the live points keep it too and the commit takes these pixels.
-                if self.timed_history_eraser {
+                // The History Brush's command parses the points' pressure-presence marker
+                // (`parse_brush`), so the live points keep it too: Brush Pose pressure then
+                // sizes the preview's dabs as it sizes the committed ones, and a timed Erase to
+                // History commit takes these pixels.
+                if self.timed_history_eraser || self.cmd == "paint.historyBrush" {
                     point.pressure_present = q.pressure_present;
                 }
                 point

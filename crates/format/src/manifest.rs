@@ -213,6 +213,9 @@ pub struct VideoDataM {
     /// Timeline frame the clip starts at (missing in older files = 0).
     #[serde(default)]
     pub start: usize,
+    /// How far the layer was moved since the footage came in (missing in older files = not moved).
+    #[serde(default)]
+    pub moved: (i32, i32),
 }
 
 /// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.

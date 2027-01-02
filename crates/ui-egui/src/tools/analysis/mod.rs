@@ -51,10 +51,14 @@ mod sampler_shift_tests;
 
 #[cfg(test)]
 mod log_row_menu_tests;
+#[cfg(test)]
+mod log_row_number_tests;
 
 #[cfg(test)]
 mod data_points_submenu_tests;
 
+#[cfg(test)]
+mod log_button_strip_tests;
 #[cfg(test)]
 mod log_columns_enabled_points_tests;
 

@@ -395,9 +395,17 @@ pub fn modern_contrast(v: f32, contrast: f32) -> f32 {
     if v <= 0.5 { half(v / 0.5) } else { 1.0 - half((1.0 - v) / 0.5) }
 }
 
-/// Photoshop posterize: `n` equal input bins over 0..=255, output levels
-/// `floor(k * 255 / (n - 1))` (exact on the corpus for 3, 7, 13 and 21 levels).
+/// Equal byte bins. At 32 levels the five high bits expand to a byte by repeating
+/// the top three bits (#25892). Other counts use the floored linear scale.
 pub fn posterize(v: f32, levels: u32) -> f32 {
+    if levels == 32 {
+        let bin = (v.clamp(0.0, 1.0) * 255.0).round() as u32 >> 3;
+        return ((bin << 3) | (bin >> 2)) as f32 / 255.0;
+    }
+    posterize_floor(v, levels)
+}
+
+fn posterize_floor(v: f32, levels: u32) -> f32 {
     let n = levels.clamp(2, 255) as f32;
     let x = (v.clamp(0.0, 1.0) * 255.0).round();
     let bin = (x * n / 256.0).floor().min(n - 1.0);
@@ -411,8 +419,10 @@ pub fn posterize(v: f32, levels: u32) -> f32 {
 /// psd-tools posterize_16bits_rgb.psd and posterize_16bits_grayscale.psd (levels 2 to 21),
 /// which the 8-bit rule missed by up to half the range.
 pub fn posterize_in(v: f32, levels: u32, depth: Option<SampleType>) -> f32 {
-    if depth != Some(SampleType::U16) {
-        return posterize(v, levels);
+    match depth {
+        Some(SampleType::F32) => return posterize_floor(v, levels),
+        Some(SampleType::U8) | None => return posterize(v, levels),
+        Some(SampleType::U16) => {}
     }
     let n = f64::from(levels.clamp(2, 255));
     let x = (f64::from(v.clamp(0.0, 1.0)) * 32768.0).round();

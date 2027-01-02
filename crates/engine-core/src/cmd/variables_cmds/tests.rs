@@ -685,10 +685,10 @@ fn applied_text_takes_the_first_runs_style_and_survives_empty_values() {
     assert_eq!(runs.len(), 1, "the replacement is one run");
     assert_eq!(runs[0].style, first, "in the first run's style");
 
-    // An empty value empties the layer without panicking and keeps the style for later text.
+    // An empty value keeps the previous text and its style for later replacements.
     s.execute("image.applyDataSet", json!({"name": "s1"})).unwrap();
     let empty = text_layer(&s, &id);
-    assert_eq!(empty.text, "");
+    assert_eq!(empty.text, after.text);
     assert_eq!(empty.char_runs()[0].style, first);
     s.execute("image.applyDataSet", json!({"name": "s0"})).unwrap();
     assert_eq!(text_layer(&s, &id).char_runs()[0].style, first);
