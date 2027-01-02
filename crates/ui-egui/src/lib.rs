@@ -377,6 +377,7 @@ use tools::path_components;
 pub use tools::perspective_crop_ui;
 pub use tools::perspective_ui;
 pub use tools::puppet_ui;
+pub(crate) use tools::quick_selection_preview;
 pub use tools::retouch_ui;
 pub use tools::selection_brush_preview;
 pub use tools::shape_controls;
@@ -472,6 +473,8 @@ pub struct PhotocraftApp {
     trail: Option<stroke_trail::Trail>,
     /// The selection a Selection Brush drag will commit, shown while it runs (`selection_brush_preview`).
     selection_brush_preview: Option<selection_brush_preview::Preview>,
+    /// The selection a Quick Selection drag will commit, shown while it runs (`quick_selection_preview`).
+    quick_selection_preview: Option<quick_selection_preview::Preview>,
     /// Remove tool strokes waiting to be applied together (Remove after each stroke off), the
     /// document, layer and channel they belong to, and their tint on the canvas (`retouch_ui`).
     /// Each as a `paint.remove` `strokes` entry: its points and the size, hardness and spacing it

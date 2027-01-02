@@ -1204,6 +1204,16 @@ fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, ho
         RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source(color) as &dyn RasterSource).show_at(ui, rect);
         return;
     }
+    if edges
+        && let Some(preview) = app.session.documents().get(idx).and_then(|st| crate::quick_selection_preview::live(app, st.doc.id))
+        && ants_shown(app, host).is_some()
+    {
+        if let Some(selection) = &preview.selection {
+            let mask = super::outline::SurfaceMask::new(selection, selection.generation(), preview.size);
+            SelectionOverlay::new(label.to_owned(), &mask).visible(true).show_at(ui, rect);
+        }
+        return;
+    }
     let (ants, tinted) = selection_look(app, host);
     // Where a floating piece's selection shows; the tint takes the ants' place there too.
     let offset = ants_shown(app, host).unwrap_or((0, 0));
