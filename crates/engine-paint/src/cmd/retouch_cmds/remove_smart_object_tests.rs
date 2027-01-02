@@ -97,7 +97,7 @@ fn the_removal_is_one_step_and_one_undo_takes_the_fill_and_the_layer_back() {
     let below = order(&s);
     let before = pixels(&s, smart);
     let steps = past(&s);
-    let r = remove_stroke(&mut s, false);
+    let r = remove_stroke(&mut s, true);
     let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
     assert_eq!(past(&s), steps + 1, "one history state");
     assert_eq!(last_step(&s).as_deref(), Some("Remove Tool"));
