@@ -108,12 +108,23 @@ fn press_all(h: &mut Panel, pages: &[&str]) {
 fn a_tools_unused_rows_are_greyed_keep_their_tick_and_take_no_input() {
     let mut h = panel(Tool::Brush);
     let stored = h.state().session.tools.brush.clone();
-    for (tool, unused) in
-        [(Tool::Eraser, &["Color Dynamics", "Wet Edges"][..]), (Tool::CloneStamp, &["Color Dynamics", "Smoothing"]), (Tool::Pencil, &["Wet Edges"])]
-    {
+    // Each tool's greyed rows, and the rows among them that show clear instead of the stored tick: the Pencil's strokes
+    // ignore Build-up (`section_cleared`).
+    for (tool, unused, clear) in [
+        (Tool::Eraser, &["Color Dynamics", "Wet Edges"][..], &[][..]),
+        (Tool::CloneStamp, &["Color Dynamics", "Smoothing"], &[]),
+        (Tool::Pencil, &["Wet Edges", "Build-up"], &["Build-up"]),
+        (Tool::ArtHistoryBrush, &["Build-up"], &[]),
+        (Tool::BackgroundEraser, &["Build-up"], &[]),
+        (Tool::Blur, &["Build-up"], &[]),
+        (Tool::Sharpen, &["Build-up"], &[]),
+        (Tool::Smudge, &["Build-up"], &[]),
+        (Tool::Healing, &["Build-up"], &[]),
+    ] {
         pick(&mut h, tool);
         assert_eq!(greyed(&h), unused, "{tool:?}");
-        assert_eq!(ticked(&h), pages().collect::<Vec<_>>(), "{tool:?}: a greyed row keeps showing its stored tick");
+        let shown: Vec<_> = pages().filter(|page| !clear.contains(page)).collect();
+        assert_eq!(ticked(&h), shown, "{tool:?}: a greyed row keeps showing its stored tick unless it is listed clear");
         press_all(&mut h, unused);
         assert_eq!(h.state().session.tools.brush, stored, "{tool:?}: presses on greyed rows change nothing");
         pick(&mut h, Tool::Brush);

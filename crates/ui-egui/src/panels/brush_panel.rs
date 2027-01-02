@@ -66,6 +66,7 @@ pub(super) fn no_brush_settings(tool: crate::state::Tool) -> bool {
 ///   in Block mode, which erases a fixed square (#25421).
 /// - The Clone Stamp greys Color Dynamics and Smoothing, the Pencil Wet Edges, and the Brush Wet Edges in a Bitmap
 ///   document (#27445).
+/// - The Pencil, Art History Brush, Background Eraser, Blur, Sharpen, Smudge and Healing Brush grey Build-up (#25420).
 ///
 /// Other tools keep every page live. Stored flags are unchanged either way.
 pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, bitmap: bool, i: usize) -> bool {
@@ -79,19 +80,21 @@ pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, bitmap
         (Tool::Eraser, "pencil") => !matches!(i, 5 | 9 | 10),
         (Tool::Eraser, _) => !matches!(i, 5 | 9),
         (Tool::CloneStamp, _) => !matches!(i, 5 | 11),
-        (Tool::Pencil, _) => i != 9,
+        (Tool::Pencil, _) => !matches!(i, 9 | 10),
+        (Tool::ArtHistoryBrush | Tool::BackgroundEraser | Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Healing, _) => i != 10,
         (Tool::Brush, _) => !(bitmap && i == 9),
         _ => true,
     }
 }
 
-/// Whether Brush Settings page `i` shows its box clear whatever its stored flag: Build-up in the
-/// Eraser's Pencil mode, and every page in its Block mode (#25421) and with the tools of [`no_brush_settings`].
+/// Whether Brush Settings page `i` shows its box clear whatever its stored flag: Build-up for the Pencil (whose
+/// strokes ignore it) and in the Eraser's Pencil mode, and every page in its Block mode (#25421) and with the tools of [`no_brush_settings`].
 /// The flag itself is kept, so a tool or mode that uses the page shows it again.
 pub(super) fn section_cleared(tool: crate::state::Tool, eraser_mode: &str, i: usize) -> bool {
     match (tool, eraser_mode) {
         (crate::state::Tool::Eraser, "pencil") => i == 10,
         (crate::state::Tool::Eraser, "block") => true,
+        (crate::state::Tool::Pencil, _) => i == 10,
         _ => no_brush_settings(tool),
     }
 }
