@@ -320,14 +320,28 @@ fn interp(table: &[(f32, f32)], x: f32) -> f32 {
 }
 
 /// Color: the h of the colour-difference gain for positive values, exp(h · F^p). From 40 up, h and
-/// p are fitted to the reference's results at Color 40, 60, 75 and 100 (#26558).
-const COLOR_UP: [(f32, f32); 10] =
-    [(0.0, 0.0), (1.0, 0.1566), (2.0, 0.2271), (5.0, 0.3776), (10.0, 0.5653), (20.0, 0.8669), (40.0, 1.315), (60.0, 1.578), (75.0, 1.747), (100.0, 1.965)];
+/// p are fitted to the reference's results at Color 40, 60, 75 and 100 (#26558). The entry at 300 is for a scripted
+/// Color (#26563): the one measured +300 result is at the gamut's edge, which any h from about 2.8 up gives, so it
+/// goes on along the segment before it; nothing between 100 and 300 was measured.
+const COLOR_UP: [(f32, f32); 11] = [
+    (0.0, 0.0),
+    (1.0, 0.1566),
+    (2.0, 0.2271),
+    (5.0, 0.3776),
+    (10.0, 0.5653),
+    (20.0, 0.8669),
+    (40.0, 1.315),
+    (60.0, 1.578),
+    (75.0, 1.747),
+    (100.0, 1.965),
+    (300.0, 3.709),
+];
 /// The p of the positive gain: 1 up to Color 20, then falling, so small and large corrections
 /// saturate closer together as Color rises.
 const COLOR_UP_POWER: [(f32, f32); 5] = [(20.0, 1.0), (40.0, 0.99), (60.0, 0.94), (75.0, 0.905), (100.0, 0.87)];
-/// … and the h of the gain for negative values, 1 − h · F^[`COLOR_DOWN_POWER`], by −Color.
-const COLOR_DOWN: [(f32, f32); 5] = [(0.0, 0.0), (25.0, 0.494), (50.0, 0.813), (75.0, 1.027), (100.0, 1.212)];
+/// … and the h of the gain for negative values, 1 − h · F^[`COLOR_DOWN_POWER`], by −Color. The entry at 300 is fitted
+/// to the reference's one result at a scripted Color −300 (#26563); nothing between 100 and 300 was measured.
+const COLOR_DOWN: [(f32, f32); 6] = [(0.0, 0.0), (25.0, 0.494), (50.0, 0.813), (75.0, 1.027), (100.0, 1.212), (300.0, 1.70)];
 const COLOR_DOWN_POWER: f32 = 1.26;
 
 /// Midtone: (value, k, p) of k · (Y − ½) · (4Y(1 − Y))^p.
@@ -410,6 +424,8 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     let color = if amounts { p.color } else { 0.0 };
     let positive_color = color >= 0.0;
     let color_gain = if positive_color { interp(&COLOR_UP, color) } else { interp(&COLOR_DOWN, -color) };
+    // The h at Color −100, where the dialog's range ends.
+    let dialog_down_gain = interp(&COLOR_DOWN, 100.0);
     let color_power = if positive_color { interp(&COLOR_UP_POWER, color) } else { COLOR_DOWN_POWER };
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
@@ -419,8 +435,14 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             let y1 = luma([q[0], q[1], q[2]]);
             let yn = y2[y * w + x];
             let f = (yn - y1).abs() / yn.max(y1).max(1e-6);
-            let change = color_gain * f.powf(color_power);
-            let g = if positive_color { change.exp() } else { (1.0 - change).max(0.0) };
+            let fp = f.powf(color_power);
+            // Down to Color −100 the gain stops at grey. A scripted Color past −100 takes the rest of its h below
+            // that, which turns the hue over as in the reference (#26563).
+            let g = if positive_color {
+                (color_gain * fp).exp()
+            } else {
+                (1.0 - color_gain.min(dialog_down_gain) * fp).max(0.0) - (color_gain - dialog_down_gain).max(0.0) * fp
+            };
             let d = [(q[0] - y1) * g, (q[1] - y1) * g, (q[2] - y1) * g];
             // Shorten the colour difference where it would leave 0..=1.
             let mut k = 1.0f32;
@@ -439,13 +461,10 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     });
 }
 
-/// Black and White Clip: one levels mapping for all three channels, so grays stay gray. It is set from every channel
-/// value of the opaque pixels together, so that `black`% of those values reach 0 and `white`% reach 1, and stretches
-/// the image before the curves lift it, as the reference application does (#26554). Clips of 50 % each leave no
-/// range to stretch and threshold the image instead. Levels closer than a thousandth are left alone, which with
-/// both clips set covers an image of one level; a single clip maps such an image to the end it moves, unless the
-/// image lies within a thousandth of the other end.
-fn clip_levels(px: &mut [[f32; 4]], black: f32, white: f32) {
+/// Apply one levels mapping to RGB before the tone curves (#26554). Count three samples for each pixel with positive alpha.
+/// When both clips are at least 50 %, keep the median split. If extended levels meet, use the old ranks for that filter.
+/// Skip the stretch if the resulting bins are less than a thousandth apart.
+fn clip_levels(px: &mut [[f32; 4]], mut black: f32, mut white: f32) {
     if black <= 0.0 && white <= 0.0 {
         return;
     }
@@ -478,10 +497,21 @@ fn clip_levels(px: &mut [[f32; 4]], black: f32, white: f32) {
         }
         (if rev { 0 } else { 4095 }, 0)
     };
-    let (a, b) = (if black > 0.0 { find(black, false) } else { (0, 0) }, if white > 0.0 { find(white, true) } else { (4095, 0) });
-    if (b.0 as f32 - a.0 as f32) / 4095.0 < 1e-3 {
-        return;
-    }
+    let (a, b) = loop {
+        let a = if black > 0.0 { find(black, false) } else { (0, 0) };
+        let b = if white > 0.0 { find(white, true) } else { (4095, 0) };
+        if (b.0 as f32 - a.0 as f32) / 4095.0 >= 1e-3 {
+            break (a, b);
+        }
+        // For unmeasured full or crossed levels, use the ranks that existing filters used (#26554).
+        if black > 50.0 {
+            black = 50.0;
+        } else if white > 50.0 {
+            white = 50.0;
+        } else {
+            return;
+        }
+    };
     // The bins only find the two values: the mapping takes the values themselves, so that levels a few bins apart
     // still reach 0 and 1 and not the distance of a bin centre from them.
     let level = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
@@ -499,11 +529,11 @@ fn clip_levels(px: &mut [[f32; 4]], black: f32, white: f32) {
     }
 }
 
-/// `pct` % (0..=50) of `n`, rounded down, with `pct` taken as the decimal it was written as: the shortest one, of two
+/// `pct` % (0..=100) of `n`, rounded down, with `pct` taken as the decimal it was written as: the shortest one, of two
 /// to nine places, that gives this `f32`. In floating point alone, 29 % of 3000 and 0.01 % of 30000 come out just
 /// under the whole number.
 fn clip_rank(pct: f32, n: u64) -> u64 {
-    let pct = pct.clamp(0.0, 50.0);
+    let pct = pct.clamp(0.0, 100.0);
     for places in 2..=9 {
         let scale = 10u64.pow(places);
         let units = (f64::from(pct) * scale as f64).round();
@@ -568,6 +598,35 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_full_clip_ranks_all_visible_channel_samples() {
+        for n in [1, 3 * 4097 * 4097, u64::MAX] {
+            for pct in [100.0, 250.0] {
+                assert_eq!(clip_rank(pct, n), n);
+            }
+        }
+    }
+
+    #[test]
+    fn crossed_script_clips_keep_the_existing_levels() {
+        let source = [[0.125, 0.5, 0.875, 1.0], [0.25, 0.625, 1.0, 0.5], [0.375, 0.75, 0.0, 1.0], [0.5, 0.0, 1.0, 0.0]];
+        let clip = |black, white| {
+            let mut px = source;
+            clip_levels(&mut px, black, white);
+            px
+        };
+        let split = [[0.0, 1.0, 1.0, 1.0], [0.0, 1.0, 1.0, 0.5], [0.0, 1.0, 0.0, 1.0], source[3]];
+        for (black, white) in [(50.0, 50.0), (70.0, 60.0), (100.0, 50.0), (50.0, 100.0)] {
+            assert_eq!(clip(black, white), split, "{black}/{white}");
+        }
+        // At 70/29 the two ranks select the same sample even though the percentages add to less than 100.
+        for (black, white) in [(70.0_f32, 40.0_f32), (40.0, 70.0), (70.0, 29.0), (100.0, 0.0), (0.0, 100.0)] {
+            let old = clip(black.min(50.0), white.min(50.0));
+            assert_ne!(old, source);
+            assert_eq!(clip(black, white), old, "{black}/{white}");
         }
     }
 

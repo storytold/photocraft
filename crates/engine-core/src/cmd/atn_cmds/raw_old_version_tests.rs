@@ -185,7 +185,7 @@ fn unknown_and_mismatched_process_versions_stay_unplayable() {
         raw_desc(6, PV5_VE).with("Ex12", D::Double(0.5)),
         desc("null").with("PrVN", D::Integer(3)).with("PrVe", D::Integer(PV3_VE)).with("Ex12", D::Double(0.5)),
         raw_desc(3, PV3_VE).with("Ex12", D::Double(0.5)).with("PerV", D::Integer(20)),
-        raw_desc(4, PV4_VE).with("Ex12", D::Double(0.5)).with("RHue", D::Integer(10)),
+        raw_desc(4, PV4_VE).with("Ex12", D::Double(0.5)).with("LNRC", D::Integer(10)),
         raw_desc(4, PV4_VE).with("WBal", enm("WBal", "Atmt")).with("Ex12", D::Double(0.5)),
     ];
     for (idx, d) in rejected.into_iter().enumerate() {

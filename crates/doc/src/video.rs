@@ -34,11 +34,14 @@ pub struct VideoData {
     pub show_altered: bool,
     /// Timeline frame the clip starts at; the layer shows nothing before it.
     pub start: usize,
+    /// How far the layer was moved since the footage came in: the footage's top-left corner in the document. The frames
+    /// hold the moved pixels, so this only places footage that replaces them or is reloaded.
+    pub moved: (i32, i32),
 }
 
 impl VideoData {
     pub fn new(frames: Vec<Surface>, fps: f32) -> Self {
-        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0 }
+        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0, moved: (0, 0) }
     }
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -63,6 +66,7 @@ impl PartialEq for VideoData {
             && self.fps == o.fps
             && self.show_altered == o.show_altered
             && self.start == o.start
+            && self.moved == o.moved
     }
 }
 
