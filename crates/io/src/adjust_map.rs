@@ -220,7 +220,7 @@ pub fn parse(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>, channels: Channels
         }
         (Adjustment::Curves { space, black, .. }, Channels::Cmyk) => {
             *space = ToneSpace::Cmyk;
-            if photocraft_doc::adjust::is_identity_curve(black) {
+            if photocraft_doc::adjust::is_endpoint_line(black) {
                 black.clear();
             }
         }
@@ -249,7 +249,7 @@ pub fn parse(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>, channels: Channels
         (Adjustment::Curves { master, per_channel, pencil, .. }, Channels::Gray) => {
             // The same record-1 layout as Levels above, behind a straight record 0 (#21294). A pencil
             // map always has 256 points from 0 to 1, so a straight one lies on the diagonal.
-            let straight = photocraft_doc::adjust::is_identity_curve(master) || (*pencil && master.iter().all(|p| p.output == p.input));
+            let straight = photocraft_doc::adjust::is_endpoint_line(master) || (*pencil && master.iter().all(|p| p.output == p.input));
             if straight {
                 let line = || vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }];
                 *master = per_channel[0].clone();

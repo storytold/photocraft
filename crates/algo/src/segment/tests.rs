@@ -469,6 +469,26 @@ fn quick_select_with_points_far_off_canvas_selects_nothing() {
 }
 
 #[test]
+fn stroke_reaches_agrees_with_quick_select_at_the_brush_radius() {
+    // The corner pixel (99.5, 99.5) of a 100 x 100 canvas lies exactly 4 px from the first segment
+    // (brush radius 4); the second is the same at radius 1. The squared distance rounds differently
+    // in windows of different origins unless the footprint is measured the same way in each.
+    let img = two_regions(100, 100);
+    let s = ImageSampler { img: &img, origin: (0, 0) };
+    let canvas = Rect::new(0, 0, 100, 100);
+    let strokes: [(&[(f32, f32)], f32); 4] = [
+        (&[(97.5, 106.0), (105.5, 100.0)], 8.0),
+        (&[(102.5, 98.5), (98.5, 101.5)], 2.0),
+        (&[(-3.0, -3.0), (-1.0, -3.0)], 8.0),
+        (&[(50.0, 50.0), (60.0, 50.0)], 8.0),
+    ];
+    for (points, size) in strokes {
+        let selected = quick::quick_select(&s, canvas, points, size).is_some();
+        assert_eq!(quick::stroke_reaches(canvas, points, size), selected, "{points:?} size {size}");
+    }
+}
+
+#[test]
 fn quick_select_cuts_window_sizes_in_parallel_with_the_same_result() {
     // Soft gradients and faint blobs let a selection spread, so most strokes need more than one
     // window size; cutting several at once must keep exactly what one-after-another keeps.
@@ -891,7 +911,7 @@ fn focus_area_selects_sharp_half() {
         [v, v * 0.8, 0.3]
     });
     let s = ImageSampler { img: &img, origin: (0, 0) };
-    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 0.5, 0.0).unwrap();
+    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 3.5, 0.01, false).unwrap();
     let (mut l, mut r) = (0usize, 0usize);
     for y in 0..h as i32 {
         for x in 0..w as i32 {
@@ -902,6 +922,43 @@ fn focus_area_selects_sharp_half() {
     }
     assert!(l as f32 > 0.85 * 80.0 * h as f32, "sharp half {l}");
     assert!((r as f32) < 0.1 * 80.0 * h as f32, "blurred half {r}");
+}
+
+#[test]
+fn focus_area_snaps_narrow_and_wide_components_without_spill() {
+    // 1000 × 1000 working image (step = 1, r = 16, band_in = 17): a 20 px wide bar has a rough
+    // mask narrower than 2*(r+1)+1 = 35 px (eroded core is empty), both solo and next to a large
+    // sharp square. Both components must snap to their exact sharp boundaries.
+    let (w, h) = (1000usize, 1000usize);
+    let large = Rect::new(100, 300, 300, 500);
+    let narrow = Rect::new(690, 200, 710, 800);
+    let img = RgbImage::from_fn(w, h, |x, y| {
+        let (xi, yi) = (x as i32, y as i32);
+        let v = if large.contains(xi, yi) || narrow.contains(xi, yi) {
+            if (x / 10 + y / 10) % 2 == 0 { 20.0 / 255.0 } else { 235.0 / 255.0 }
+        } else {
+            0.8 + 0.01 * (x as f32 / 30.0).sin() * (y as f32 / 25.0).cos()
+        };
+        [v, v, v]
+    });
+    let s = ImageSampler { img: &img, origin: (0, 0) };
+    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 3.5, 0.01, false).unwrap();
+    // Measure tight bounds inside the right half (around the 20 px narrow bar).
+    let mut n_bbox: Option<Rect> = None;
+    let mut n_count = 0usize;
+    for y in 0..h as i32 {
+        for x in 500..w as i32 {
+            let v = reg.at(x, y);
+            assert!(v == 0.0 || v == 1.0, "default must stay strictly binary at ({x}, {y}): {v}");
+            if v >= 0.5 {
+                n_count += 1;
+                let p = Rect::new(x, y, x + 1, y + 1);
+                n_bbox = Some(n_bbox.map_or(p, |r| r.union(&p)));
+            }
+        }
+    }
+    assert_eq!(n_bbox, Some(narrow), "narrow 20 px component must snap without box-mean spill");
+    assert_eq!(n_count, 12_000, "all 20x600 pixels of the narrow bar selected");
 }
 
 // ---------- helpers ----------

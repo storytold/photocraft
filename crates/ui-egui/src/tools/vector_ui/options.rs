@@ -28,7 +28,9 @@ use crate::history_keys;
 struct BarOpen {
     path_options: bool,
     arrows: bool,
-    rect_gear: bool,
+    box_gear: bool,
+    /// The tool the bar last showed: another one starts with its gear closed.
+    tool: Option<Tool>,
 }
 
 /// A label from a translated string.
@@ -74,6 +76,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
+    if open.tool.replace(tool) != Some(tool) {
+        open.box_gear = false;
+    }
     let target = selected_shape(&app.session);
     let path_tool = matches!(tool, Tool::PathSelection | Tool::DirectSelection);
     // Select: which layers' shapes a press picks, one choice for both tools and first on their bars (#13272, #33164).
@@ -142,14 +147,24 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         path_alignment_menu(app, ui);
         path_arrangement_menu(app, ui);
     }
-    if tool == Tool::Rectangle {
-        // The gear: what a drag is kept to (square, fixed size, proportional) and From Center.
+    if let Some(gear) = super::shapes::constraints_of(&app.ui.tool_options, tool) {
+        // The gear: what a drag is kept to (square or circle, fixed size, proportional) and From Center. The Ellipse's
+        // leads with the Path Options it shares with the Pen (#13233).
         Divider::vertical().show(ui);
         let ppi = document_ppi(app);
-        let gear = super::shapes::constraints_of(&app.ui.tool_options);
-        let out = fw::BoxConstraintsPopover::new(Bind::given(gear), Bind::bound(&mut open.rect_gear), ppi).show(ui);
+        let mut popover = fw::BoxConstraintsPopover::new(Bind::given(gear), Bind::bound(&mut open.box_gear), ppi).kind(super::kind_of(tool));
+        if tool == Tool::EllipseShape {
+            popover = popover.path_options(app.ui.tool_options.path_options);
+        }
+        let out = popover.show(ui);
         if let Some(picked) = out.edits.iter().rev().find_map(EditEvent::value) {
-            super::shapes::store_constraints(&mut app.ui.tool_options, picked);
+            super::shapes::store_constraints(&mut app.ui.tool_options, tool, picked);
+        }
+        if let Some(path_options) = out.path_options {
+            app.ui.tool_options.path_options = path_options;
+        }
+        if let Some(request) = &out.pick_color {
+            pick_path_color(app, ui, request.color);
         }
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
@@ -186,6 +201,13 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         Divider::vertical().show(ui);
         super::alignment::shape_tool_option(app, ui);
     }
+}
+
+/// Opens the colour picker for the Path Options' colour, on `color` the gear asked for; with no colour of its own the
+/// gear draws in the theme's overlay line colour, so the picker opens on that.
+fn pick_path_color(app: &mut PhotocraftApp, ui: &egui::Ui, color: Option<Srgba>) {
+    let shown = color.unwrap_or_else(|| Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line));
+    crate::color_picker_ui::open_for(app, "Color Picker (Path Color)", shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
 }
 
 /// The Path Selection bar, in the reference's order (#13808): the selected shape layer's cells (Fill, Stroke, stroke
@@ -275,40 +297,56 @@ fn greyed_size_cells(ui: &mut egui::Ui, link: bool) {
 /// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
 /// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
 /// vector mask is the target. The gear edits the Pen's Path Options, the overlay's line thickness
-/// and colour. Constrain Path Dragging, on Path Selection's bar only, stores its value: its effect was not measured.
+/// and colour. Constrain Path Dragging changes how Direct Selection drags a curve (#13214).
+/// Its effect with Path Selection was not measured.
 fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
     let live = target.filter(|id| {
         matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Layer(t), _)) if t == id.0)
             && super::path_ops::targeted_vector_mask(app).is_none()
     });
     super::alignment::option(app, ui, live, false, live.is_some());
-    let _ = path_options_gear(app, ui, &mut open.path_options);
-    if tool == Tool::PathSelection {
-        Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
+    path_options_gear(app, ui, tool, &mut open.path_options);
+    if tool == Tool::DirectSelection && target.is_some() {
+        Divider::vertical().show(ui);
     }
+    Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
 }
 
-/// The Path Options gear and its popover (the Pen's, Path Selection's and Direct Selection's), bound to the
+/// The Path Options gear and its popover (the Pen's, the Freeform Pen's, Path Selection's and Direct Selection's), bound to the
 /// `path_options` the path overlay draws with. The popover's opener is manual and the pinned
 /// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
 /// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
 /// applied twice. The popover shows on the next pass. Its Color swatch opens the Color Picker,
 /// whose OK stores the colour in `path_options` ([`PickTarget::PathOptionsColor`](crate::color_picker_ui::PickTarget)).
-fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
+/// The Freeform Pen's has Curve Fit in place of Rubber Band, and an alert for an entry it refused (#12828).
+fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut bool) {
     let was = *open;
-    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
+    let line = Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line);
+    let mut fit = app.ui.tool_options.curve_fit;
+    let mut popover =
+        PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).default_color(line);
+    if tool == Tool::FreeformPen {
+        popover = popover.rubber_band(false).curve_fit(Bind::bound(&mut fit));
+    }
+    let out = popover.show(ui, open);
+    // Only a change is written: every write moves the tool options' revision.
+    if fit != app.ui.tool_options.curve_fit {
+        app.ui.tool_options.curve_fit = fit;
+    }
     if clicked(&out.response) && *open == was {
         *open = !was;
         // The popover was drawn this frame with the old flag: draw it again with the new one.
         ui.ctx().request_repaint();
     }
     if let Some(request) = &out.pick_color {
-        // With no colour of its own the gear draws in the theme's overlay line colour: the picker opens on that.
-        let shown = request.color.unwrap_or_else(|| Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line));
-        // Main's title for this picker (#25246).
-        crate::color_picker_ui::open_for(app, "Color Picker (Path Color)", shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
+        pick_path_color(app, ui, request.color);
     }
-    out
+    if let Some(alert) = out.curve_fit_out_of_range {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+    if let Some(alert) = out.curve_fit_invalid_entry {
+        crate::option_cells::invalid_entry_alert(app, ui, &alert);
+    }
 }
 
 /// The Pen, Freeform Pen and Curvature Pen bar.
@@ -368,10 +406,10 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     // selection, so every entry stays greyed, as measured with no path or a single component.
     path_alignment_menu(app, ui);
     path_arrangement_menu(app, ui);
-    if matches!(tool, Tool::Pen | Tool::CurvaturePen) {
+    if matches!(tool, Tool::Pen | Tool::CurvaturePen | Tool::FreeformPen) {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
-        let _ = path_options_gear(app, ui, &mut open.path_options);
+        path_options_gear(app, ui, tool, &mut open.path_options);
     }
     if tool == Tool::Pen {
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
@@ -380,17 +418,6 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     match tool {
         Tool::FreeformPen => {
             Divider::vertical().show(ui);
-            // In a `Field`: a bare control's label only names it, it is not drawn (#16338).
-            let picked = Field::new(label(tl!("Curve Fit:")))
-                .show(ui, |ui, _| {
-                    let field = NumberField::new(label(tl!("Curve Fit:")), Bind::given(Some(f64::from(app.ui.tool_options.curve_fit))));
-                    field.range(0.5..=10.0).unit_kind(UnitKind::Pixels).show(ui).value().copied()
-                })
-                .inner
-                .flatten();
-            if let Some(Some(v)) = picked {
-                app.ui.tool_options.curve_fit = v as f32;
-            }
             let alt = crate::shortcuts::pretty("Alt");
             hint(ui, &crate::i18n::fmt(tl!("Drag: draw freehand · {alt}-click: straight segment · Release on the start point: close"), &[("alt", &alt)]));
         }

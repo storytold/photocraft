@@ -463,8 +463,10 @@ pub struct UiSetParams {
     /// CSV file is set at launch with --stroke-trace, not over this channel). updatesOpen (bool,
     /// the Help › Check for Updates window).
     /// histogramPanel (an object patching view ("compact", "expanded" or "allChannels"), channel
-    /// ("composite", "red", "green", "blue", "cyan", "magenta", "yellow", "black", "a", "b",
-    /// "luminosity" or "colors"), showChannelsInColor, showStatistics and source ("entireImage",
+    /// ("composite", "red", "green", "blue", "cyan", "magenta", "yellow", "black", "lightness",
+    /// "a", "b", "luminosity" or "colors"; a Lab document offers "composite" (the default:
+    /// Lightness, a and b counted together), "lightness", "a" and "b"; one the document's mode
+    /// lacks shows as its composite), showChannelsInColor, showStatistics and source ("entireImage",
     /// "selectedLayer" or "adjustmentComposite") for the Histogram panel), histogramRange ([from,
     /// to] levels 0..255 whose Count and Percentile the panel shows, or null) and histogramRefresh
     /// (true: an Uncached Refresh); `ui.inspect` reports them and the statistics under

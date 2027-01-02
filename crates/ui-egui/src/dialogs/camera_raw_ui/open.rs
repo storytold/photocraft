@@ -38,7 +38,7 @@ pub struct RawOpen {
     pub decoded: Option<std::sync::Arc<photocraft_io::raw::RawDecode>>,
     /// The camera tone curve the dialog's preview develops with. The filmstrip keeps it, so a raw
     /// shown again is not read again.
-    pub(super) curve: Option<std::sync::Arc<Vec<[f32; 2]>>>,
+    pub(super) curve: Option<std::sync::Arc<photocraft_io::raw::RawStage>>,
     /// The crop of the file's sidecar (in the raw's stored orientation): Open re-develops and
     /// crops to it. The settings have no crop, so the dialog previews the whole frame.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
@@ -54,12 +54,27 @@ pub struct RawOpen {
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
     pub(super) original_from_sidecar: bool,
+    /// Fire Open Document once interactive RAW development and history finalization finish.
+    pub(super) notify_open: bool,
+    /// Collapse develop and workflow conversion steps into one opening history state (#28613).
+    /// Kept false for multi-photo filmstrip opens (`filmstrip::open_all`), which retain their
+    /// existing history behavior.
+    pub(super) consolidate_history: bool,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
 /// the import's: only a raw developed from its sensor data qualifies (not a preview fallback).
 pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
     app.session.prefs().raw_defaults.open_in_camera_raw && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE))
+}
+
+/// Whether the open-time dialog still has the raw `document`: queued on its filmstrip, shown, or being developed
+/// by Open (a re-develop or its Camera Raw step that has not landed). Each of these makes the raw the active
+/// document when it ends.
+pub(crate) fn holds_open_raw(app: &PhotocraftApp, document: photocraft_doc::DocId) -> bool {
+    app.raw_shelf.iter().any(|h| h.raw.document == document)
+        || app.raw.as_ref().and_then(|d| d.raw_open.as_ref()).is_some_and(|raw| raw.document == document)
+        || app.raw_redevelop.iter().any(|job| job.raw.document == document)
 }
 
 /// `warnings` without the "developed with default settings" note: the open-time dialog shows
@@ -71,13 +86,16 @@ pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
 /// Queues the open-time dialog for the document whose import completed, independent of the
 /// active tab: the dialog shows on the next frame, or adds it to its filmstrip when it is already
 /// open. A delayed completion for a closed document must not review another photograph.
-/// `warnings` are the import's: its note says which demosaic method the open developed with.
-pub fn queue_open_dialog(
+/// `file` is the file at `path` as the import read it, from the handle it decoded (`None`: the import read bytes, or the
+/// file changed while it was read): the filmstrip reads this raw's thumbnail stage only from that file, never from one
+/// at `path` since. `warnings` are the import's: its note says which demosaic method the open developed with.
+pub fn queue_open_dialog_with_file(
     app: &mut PhotocraftApp,
     document: photocraft_doc::DocId,
     name: &str,
     path: Option<&str>,
     bytes: Option<&std::sync::Arc<Vec<u8>>>,
+    file: Option<photocraft_io::FileIdentity>,
     warnings: &[String],
 ) -> Result<(), String> {
     if document_index(app, document).is_none() {
@@ -108,10 +126,26 @@ pub fn queue_open_dialog(
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
+        notify_open: false,
+        consolidate_history: true,
     };
-    let held = super::filmstrip::HeldRaw::new(app, raw);
+    let mut held = super::filmstrip::HeldRaw::new(app, raw);
+    held.file = file.filter(|_| path.is_some());
     app.raw_shelf.push(held);
     Ok(())
+}
+
+/// [`queue_open_dialog_with_file`] for an open that has no file handle to name: the filmstrip's thumbnail stage is not
+/// read for this raw.
+pub fn queue_open_dialog(
+    app: &mut PhotocraftApp,
+    document: photocraft_doc::DocId,
+    name: &str,
+    path: Option<&str>,
+    bytes: Option<&std::sync::Arc<Vec<u8>>>,
+    warnings: &[String],
+) -> Result<(), String> {
+    queue_open_dialog_with_file(app, document, name, path, bytes, None, warnings)
 }
 
 /// Opens the open-time dialog on a queued raw's (only) layer.
@@ -187,16 +221,16 @@ fn attach_decode(raw: &mut RawOpen) {
         match found.decoded {
             Some(decode) if decode.camera_matching() == raw.camera_matching => {
                 raw.decoded = Some(decode);
-                raw.curve = Some(std::sync::Arc::new(found.tone_curve));
+                raw.curve = Some(std::sync::Arc::new(found.stage));
             }
             // A decode made for another camera matching request has another look and curve.
             Some(_) => {
                 if let Ok(decode) = photocraft_io::raw::RawDecode::with_camera_matching(&b, raw.camera_matching) {
-                    raw.curve = Some(std::sync::Arc::new(decode.tone_curve().to_vec()));
+                    raw.curve = Some(std::sync::Arc::new(decode.raw_stage()));
                     raw.decoded = Some(std::sync::Arc::new(decode));
                 }
             }
-            None => raw.curve = Some(std::sync::Arc::new(found.tone_curve)),
+            None => raw.curve = Some(std::sync::Arc::new(found.stage)),
         }
     }
 }
@@ -256,11 +290,17 @@ pub struct Redevelop {
     remember: bool,
     /// Fire Open Document only after the last worker has released its edit lock.
     notify_open: bool,
-}
-
-/// The sliders a raw open applies while developing, before the tone curve (as Camera Raw does).
-pub(super) fn raw_stage(p: &CameraRaw) -> photocraft_io::raw::Tone {
-    photocraft_io::raw::Tone { shadows: p.shadows, highlights: p.highlights, clarity: p.clarity, texture: p.texture, dehaze: p.dehaze }
+    /// Highest history state id expected when `filter_step` finishes untouched by any
+    /// intervening edit (e.g. a script fired during `poll_jobs`). View-only and selection-only
+    /// revision bumps leave history untouched; `None` when the document was already edited before
+    /// `filter_step` started.
+    expected_history_id: Option<u64>,
+    /// `unrecorded_edits` the document had when `filter_step` started: an edit that adds no history
+    /// state (layer visibility with Make Layer Visibility Changes Undoable off) lands in neither
+    /// the history id nor a revision guard, so it is counted on its own.
+    expected_unrecorded_edits: u64,
+    /// Already finalized by [`prepare_open_events`] before other events in the same poll ran.
+    prepared: Option<Result<(), String>>,
 }
 
 /// Open: re-develop for raw-stage settings, apply the rest, keep the document unmodified.
@@ -339,15 +379,20 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         }
         photocraft_engine::jobs::Started::Job(job) => {
             let defaults = app.session.prefs().raw_defaults.clone();
+            let mut pending_raw = raw.clone();
+            pending_raw.notify_open = false;
             app.raw_redevelop.push(Redevelop {
                 job,
                 params: params.clone(),
-                raw: raw.clone(),
+                raw: pending_raw,
                 filter_step: false,
                 defaults,
                 back_to_filmstrip: None,
                 remember: false,
-                notify_open: false,
+                notify_open: raw.notify_open,
+                expected_history_id: None,
+                expected_unrecorded_edits: 0,
+                prepared: None,
             });
             app.ui.status = label;
             app.ui.status_error = false;
@@ -464,6 +509,14 @@ fn finish_open_raw(
 ) -> Result<Value, String> {
     app.session.set_active(index);
     app.sync_views();
+    let pre_history_id = app.session.documents().get(index).map_or(0, |st| st.history.current_id());
+    let pre_unrecorded_edits = app.session.documents().get(index).map_or(0, |st| st.unrecorded_edits);
+    // A freshly opened or replaced RAW starts at its initial history state with no past/redo/cleared
+    // states and no unrecorded edits, whether or not the dialog changed its develop settings. Any
+    // edit made before the open completes (e.g. a script fired during `poll_jobs` that activated
+    // the RAW while it waited for its dialog) must keep its Undo history and dirty flag, while
+    // view-only or selection-only revision bumps do not count.
+    let untouched = app.session.documents().get(index).is_some_and(|st| st.history.past_len() == 0 && history_untouched(st, 0, 0));
     let mut result = json!({"document": index, "redeveloped": redeveloped.unwrap_or(false)});
     let mut applied = output_sharpening(d, &mut rest);
     applied.extend(raw_conversions(d));
@@ -480,18 +533,25 @@ fn finish_open_raw(
             && let Some(job) = r.get("job").and_then(Value::as_u64)
         {
             let job = photocraft_engine::jobs::JobId(job);
+            let mut pending_raw = raw.clone();
+            pending_raw.notify_open = false;
             app.raw_redevelop.push(Redevelop {
                 job,
                 params: rest.clone(),
-                raw: raw.clone(),
+                raw: pending_raw,
                 filter_step: true,
                 defaults: d.clone(),
                 back_to_filmstrip: None,
                 remember: false,
-                notify_open: false,
+                notify_open: raw.notify_open,
+                expected_history_id: untouched.then(|| pre_history_id.saturating_add(1)),
+                expected_unrecorded_edits: pre_unrecorded_edits,
+                prepared: None,
             });
             result["filter"] = r;
-            mark_unmodified(app, index);
+            if untouched {
+                mark_unmodified(app, index);
+            }
             return Ok(result);
         }
         result["filter"] = r;
@@ -501,7 +561,24 @@ fn finish_open_raw(
     if let Err(e) = apply_raw_conversions(app, index, d) {
         crate::notices::error(app, format!("{}: {e}", raw.name));
     }
-    mark_unmodified(app, index);
+    if untouched {
+        if raw.consolidate_history {
+            finish_open_history(app, index);
+        } else {
+            mark_unmodified(app, index);
+        }
+    }
+    if raw.notify_open {
+        fire_document_opened(app, raw.document);
+        match document_index(app, raw.document) {
+            Some(current) => result["document"] = json!(current),
+            None => {
+                if let Some(obj) = result.as_object_mut() {
+                    obj.remove("document");
+                }
+            }
+        }
+    }
     Ok(result)
 }
 
@@ -537,6 +614,8 @@ pub fn opened_without_dialog(
         read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
+        notify_open: false,
+        consolidate_history: true,
     };
     let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
@@ -596,13 +675,61 @@ fn mark_unmodified(app: &mut PhotocraftApp, index: usize) {
     app.sync_views();
 }
 
-/// A no-dialog open can start a sensor job followed by a filter job. Each completion
-/// transfers the event to the next job, or fires it for the original document once unlocked.
+/// Collapse the develop and workflow conversion steps into the single opening history state
+/// ("Open", or "Open As Smart Object" when opened as a smart object), update the opening
+/// snapshot to the developed document, and mark the document unmodified (#28613).
+fn finish_open_history(app: &mut PhotocraftApp, index: usize) {
+    let active = app.session.active_index();
+    let used = app.session.use_order();
+    app.session.set_active(index);
+    if let Some(st) = app.session.active_mut() {
+        let smart = st.doc.layers.len() == 1 && matches!(st.doc.layers[0].content, photocraft_doc::LayerContent::Smart(_));
+        st.history.clear();
+        st.history.set_current_label(if smart { "Open As Smart Object" } else { "Open" });
+        if st.snapshots().iter().any(|snap| snap.id == 0) {
+            let doc = st.doc.clone();
+            let active_layer = st.active_layer;
+            let selected_layers = st.selected_layers.clone();
+            if let Some(first) = st.snapshots_mut().iter_mut().find(|snap| snap.id == 0) {
+                first.doc = doc;
+                first.layers.active = active_layer;
+                first.layers.selected = selected_layers;
+            }
+        }
+        st.coalesce = None;
+        st.saved_revision = st.revision;
+    }
+    if let Some(i) = active {
+        app.session.set_active(i);
+        app.session.restore_use_order(used);
+    }
+    app.sync_views();
+}
+
+/// A raw open can wait in the open-time RAW dialog or run a sensor job followed by a filter job.
+/// Each stage transfers the Open Document event to the next, or fires it once the final document
+/// is developed and its opening history state is finalized.
 pub(crate) fn document_ready(app: &mut PhotocraftApp, document: photocraft_doc::DocId) {
+    let mut deferred = false;
+    if let Some(held) = app.raw_shelf.iter_mut().find(|held| held.raw.document == document) {
+        held.raw.notify_open = true;
+        deferred = true;
+    }
+    if let Some(raw) = app.raw.as_mut().and_then(|session| session.raw_open.as_mut()).filter(|raw| raw.document == document) {
+        raw.notify_open = true;
+        deferred = true;
+    }
+    if deferred {
+        return;
+    }
     if let Some(job) = app.raw_redevelop.iter_mut().find(|job| job.raw.document == document) {
         job.notify_open = true;
         return;
     }
+    fire_document_opened(app, document);
+}
+
+fn fire_document_opened(app: &mut PhotocraftApp, document: photocraft_doc::DocId) {
     let Some(index) = document_index(app, document) else { return };
     let previous = app.session.active().map(|state| state.doc.id);
     app.session.set_active(index);
@@ -614,6 +741,74 @@ pub(crate) fn document_ready(app: &mut PhotocraftApp, document: photocraft_doc::
         && let Some(index) = document_index(app, id)
     {
         app.session.set_active(index);
+    }
+}
+
+/// Whether a document's history has not advanced past `max_id` and has no undone/cleared states
+/// from an intervening edit or history move, and no edit without a history state changed it since
+/// it had `unrecorded_edits` of them (view-only and selection-only revision bumps leave both
+/// unchanged).
+fn history_untouched(st: &photocraft_engine::DocState, max_id: u64, unrecorded_edits: u64) -> bool {
+    st.history.current_id() <= max_id
+        && st.history.redo_label().is_none()
+        && !st.history.is_cleared()
+        && st.history.held_id().is_none()
+        && st.unrecorded_edits == unrecorded_edits
+}
+
+/// Apply workflow conversions and finalize open history for a finished background `filter.cameraRaw`
+/// step without firing `openDocument` yet. Preserves Undo history and dirty state if an intervening
+/// edit already advanced the document past the filter step itself.
+fn finalize_filter_step(app: &mut PhotocraftApp, pending: &Redevelop, e: &photocraft_engine::jobs::JobEvent) {
+    // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
+    // the document still opens in the workflow's colour space and depth.
+    if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
+        let active = app.session.active_index();
+        let used = app.session.use_order();
+        let untouched = pending
+            .expected_history_id
+            .is_some_and(|max_id| app.session.documents().get(index).is_some_and(|st| history_untouched(st, max_id, pending.expected_unrecorded_edits)));
+        if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
+            crate::notices::error(app, format!("{}: {err}", pending.raw.name));
+        }
+        if let Some(i) = active {
+            app.session.set_active(i);
+            app.session.restore_use_order(used);
+        }
+        if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) && untouched {
+            if pending.raw.consolidate_history {
+                finish_open_history(app, index);
+            } else {
+                mark_unmodified(app, index);
+            }
+        }
+        app.sync_views();
+    }
+}
+
+/// Finalize finished RAW open-pipeline jobs before other events in the same `poll_jobs` batch
+/// dispatch `openDocument` or `saveDocument` scripts. Without this pre-pass, an earlier event's
+/// script in the same poll can activate the unlocked RAW and edit it before `finish_open_history`
+/// runs, causing `finish_open_history` to clear the script's Undo entry.
+pub(crate) fn prepare_open_events(app: &mut PhotocraftApp, events: &[photocraft_engine::jobs::JobEvent]) {
+    for e in events {
+        let Some(at) = app.raw_redevelop.iter().position(|r| r.job == e.id && r.prepared.is_none()) else {
+            continue;
+        };
+        let pending = app.raw_redevelop[at].clone();
+        if pending.filter_step {
+            finalize_filter_step(app, &pending, e);
+            if let Some(slot) = app.raw_redevelop.iter_mut().find(|r| r.job == e.id) {
+                slot.prepared = Some(Ok(()));
+            }
+        } else if let photocraft_engine::jobs::JobOutcome::Done(v) = &e.outcome {
+            // The re-developed replacement stays the active, most recently used document, as when
+            // the completion ran from `on_redevelop_event`.
+            let res = finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults).map(|_| ());
+            if let Some(slot) = app.raw_redevelop.iter_mut().find(|r| r.job == e.id) {
+                slot.prepared = Some(res);
+            }
+        }
     }
 }
 
@@ -629,22 +824,8 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         _ => pending.raw.document,
     });
     if pending.filter_step {
-        // The Camera Raw Defaults' conversions follow the Camera Raw step, whatever its outcome:
-        // the document still opens in the workflow's colour space and depth.
-        if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
-            let active = app.session.active_index();
-            let used = app.session.use_order();
-            if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
-                crate::notices::error(app, format!("{}: {err}", pending.raw.name));
-            }
-            if let Some(i) = active {
-                app.session.set_active(i);
-                app.session.restore_use_order(used);
-            }
-            if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
-                mark_unmodified(app, index);
-            }
-            app.sync_views();
+        if pending.prepared.is_none() {
+            finalize_filter_step(app, &pending, e);
         }
         if let Some(document) = notify {
             document_ready(app, document);
@@ -653,16 +834,22 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         return false;
     }
     match &e.outcome {
-        photocraft_engine::jobs::JobOutcome::Done(v) => match finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults) {
-            Ok(_) => {
-                if pending.remember {
-                    craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+        photocraft_engine::jobs::JobOutcome::Done(v) => {
+            let result = match pending.prepared {
+                Some(res) => res,
+                None => finish_redevelop(app, &pending.params, &pending.raw, v, &pending.defaults).map(|_| ()),
+            };
+            match result {
+                Ok(()) => {
+                    if pending.remember {
+                        craft::imaging::ui::raw_develop::RawDevelopWorkspace::remember_previous(app.ctx(), &pending.params);
+                    }
+                    app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
+                    app.ui.status_error = false;
                 }
-                app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
-                app.ui.status_error = false;
+                Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
             }
-            Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
-        },
+        }
         photocraft_engine::jobs::JobOutcome::Failed(err) => {
             // The document stays open, developed with the defaults; from the dialog, it goes back
             // to the filmstrip with its settings, which may have no sidecar to keep them.
@@ -772,6 +959,18 @@ fn read_raw_file(path: &str) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// [`read_raw_file`], only while the file at `path` is still `file`. It is checked before the path is opened, so a pipe
+/// put there since is never opened, and again after the read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_unchanged_raw_file(path: &str, file: &photocraft_io::FileIdentity) -> Option<Vec<u8>> {
+    let unchanged = || photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).is_ok_and(|now| now == *file);
+    if !unchanged() {
+        return None;
+    }
+    let bytes = read_raw_file(path).ok()?;
+    unchanged().then_some(bytes)
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod read_tests {
     use super::*;
@@ -796,3 +995,7 @@ mod read_tests {
         assert_eq!(bytes.unwrap(), vec![5u8; 6]);
     }
 }
+
+#[cfg(test)]
+#[path = "open_history_tests.rs"]
+mod open_history_tests;

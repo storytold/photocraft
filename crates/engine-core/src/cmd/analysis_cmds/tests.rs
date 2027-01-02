@@ -588,7 +588,10 @@ fn place_scale_marker_builds_one_group_in_one_step() {
     let r = s.execute("image.analysis.placeScaleMarker", json!({"length": 2, "displayText": false, "color": "white", "textPosition": "top"})).unwrap();
     assert_eq!(r["pixels"], 100.0);
     assert!(r["text"].is_null());
-    assert!(s.execute("image.analysis.placeScaleMarker", json!({"length": 100})).is_err(), "wider than the image");
+    let clipped = s.execute("image.analysis.placeScaleMarker", json!({"length": 100})).unwrap();
+    assert_eq!(clipped["barRect"][0], r["barRect"][0], "the left edge stays put");
+    assert_eq!(clipped["barRect"][2], d(&s).bounds().x1, "the right edge is clipped");
+    assert!(s.undo());
     assert!(s.execute("image.analysis.placeScaleMarker", json!({"color": "red"})).is_err());
     assert!(s.undo());
     assert!(s.undo());
