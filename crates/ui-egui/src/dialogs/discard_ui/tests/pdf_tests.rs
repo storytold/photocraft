@@ -80,6 +80,16 @@ fn v2_working_cmyk(app: &mut PhotocraftApp, dir: &std::path::Path) {
     assert_eq!(app.session.color().working(photocraft_doc::ColorMode::Cmyk).version.0, 2, "the printer profile is the working CMYK");
 }
 
+/// A printer profile of another name than the built-in one, set as the working CMYK space.
+fn another_working_cmyk(app: &mut PhotocraftApp, dir: &std::path::Path) {
+    let mut profile = craft::cms::Builtin::CoatedCmyk.profile().clone();
+    profile.description = "Another press".into();
+    let path = dir.join("another.icc");
+    std::fs::write(&path, profile.with_encoded_bytes().to_bytes().as_slice()).unwrap();
+    app.run("edit.colorSettings", json!({"workingCmyk": path.to_string_lossy()})).unwrap();
+    assert_eq!(app.session.color().working(photocraft_doc::ColorMode::Cmyk).description, "Another press");
+}
+
 fn ask(h: &mut Prompted) {
     h.state_mut().save_as(None).unwrap();
     h.run_steps(3);
@@ -145,6 +155,7 @@ fn pdf_x3_is_written_recorded_scripted_and_remembered() {
     ask(&mut h);
     set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
     set(&mut h, "pdfStandard", json!("x3-2002"));
+    set(&mut h, "pdfConvert", json!(true));
     set(&mut h, "pdfBleedMm", json!(3.0));
     for section in ["general", "compression", "output", "summary"] {
         set(&mut h, "section", json!(section));
@@ -155,7 +166,7 @@ fn pdf_x3_is_written_recorded_scripted_and_remembered() {
     h.run_steps(3);
     let (id, step) = h.state().session.journal.last().cloned().expect("a recorded step");
     assert_eq!(id, "file.saveAs");
-    assert_eq!(step, json!({"path": "x.pdf", "pdfStandard": "x3-2002", "pdfOutputProfile": "working-cmyk", "pdfBleedMm": 3.0}));
+    assert_eq!(step, json!({"path": "x.pdf", "pdfStandard": "x3-2002", "pdfOutputProfile": "working-cmyk", "pdfBleedMm": 3.0, "pdfConvert": true}));
 
     let ctx = h.ctx.clone();
     let mut scripted = step.clone();
@@ -202,7 +213,7 @@ fn a_version_4_condition_fits_only_pdf_x4() {
     set(&mut h, "pdfStandard", json!("x4-2008"));
     set(&mut h, "pdfConvert", json!(false));
     press(&mut h, Key::Enter);
-    assert_eq!(writes.borrow().as_slice(), &[("v4.pdf".to_string(), Some(("x4-2008".to_string(), 0.0, true, false)))]);
+    assert_eq!(writes.borrow().as_slice(), &[("v4.pdf".to_string(), Some(("x4-2010".to_string(), 0.0, true, false)))]);
     assert_eq!(h.state().session.journal.last().unwrap().1["pdfConvert"], false);
 }
 
@@ -223,6 +234,115 @@ fn keeping_the_colour_needs_a_standard_and_a_profile_that_allow_it() {
     set(&mut h, "pdfConvert", json!(true));
     press(&mut h, Key::Enter);
     assert_eq!(writes.borrow().len(), 1);
+}
+
+/// #31999: every standard is on offer, and another one starts without a colour conversion where it
+/// allows that, also from a standard whose colour was converted.
+#[test]
+fn another_standard_starts_without_a_conversion_where_it_can() {
+    let (mut h, _writes) = pdf_app("s.pdf");
+    ask(&mut h);
+    let converts = |h: &Prompted| fields(h)["pdfConvert"].as_bool().unwrap();
+    for (standard, converted) in [("x1a2001", true), ("x3-2002", false), ("x4-2010", false), ("x1a2003", true), ("x3-2003", false)] {
+        set(&mut h, "pdfStandard", json!(standard));
+        assert_eq!((fields(&h)["pdfStandard"].as_str(), converts(&h)), (Some(standard), converted));
+    }
+    set(&mut h, "pdfConvert", json!(true));
+    set(&mut h, "pdfStandard", json!("x3-2003"));
+    assert!(converts(&h), "the same standard again keeps the choice");
+    set(&mut h, "pdfStandard", json!("x4-2010"));
+    assert!(!converts(&h));
+}
+
+/// #31999: the output condition's names are typed on the Output page, reach the file and the
+/// recorded step, and come back for the same profile. A registry needs the identifier it lists.
+#[test]
+fn the_output_conditions_names_are_typed_written_and_remembered() {
+    let (mut h, _writes) = pdf_app("n.pdf");
+    let seen: Rc<RefCell<Vec<photocraft_io::PdfXCondition>>> = Rc::default();
+    let exported = seen.clone();
+    h.state_mut().services.export = Some(Box::new(move |_, _, settings| {
+        exported.borrow_mut().push(settings.pdf.x.as_ref().unwrap().condition.clone());
+        Ok((b"null".to_vec(), Vec::new()))
+    }));
+    ask(&mut h);
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2010"));
+    set(&mut h, "section", json!("output"));
+    let mut type_into = |name: &str, text: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, name).focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+    };
+    type_into("Registry Name", "http://www.color.org");
+    type_into("Output Condition", " Sheetfed, matt ");
+    capture(&mut h, "04-condition");
+    assert!(fields(&h)["problem"].as_str().is_some_and(|p| p.contains("identifier")), "{}", fields(&h));
+    set(&mut h, "pdfOutputConditionIdentifier", json!("Custom"));
+    assert!(fields(&h)["problem"].as_str().is_some_and(|p| p.contains("Custom")), "no registry lists it: {}", fields(&h));
+    set(&mut h, "pdfOutputConditionIdentifier", json!("FOGRA39"));
+    assert_eq!(fields(&h)["problem"], Value::Null);
+    assert!(try_set(&mut h, "pdfOutputCondition", json!("two\nlines")).is_err());
+    h.get_by_label("Save PDF").click();
+    h.run_steps(3);
+    let given = |s: &str| Some(s.to_string());
+    let names = photocraft_io::PdfXCondition { text: given("Sheetfed, matt"), identifier: given("FOGRA39"), registry: given("http://www.color.org") };
+    assert_eq!(seen.borrow().as_slice(), [names]);
+    let step = h.state().session.journal.last().cloned().unwrap().1;
+    assert_eq!((&step["pdfOutputCondition"], &step["pdfOutputConditionIdentifier"]), (&json!("Sheetfed, matt"), &json!("FOGRA39")));
+
+    let again = |h: &mut Prompted| {
+        crate::pdf_options_ui::park(h.state_mut(), "again.pdf".into(), "file.saveAs", Default::default()).unwrap();
+        h.run_steps(2);
+        let shown = fields(h)["pdfOutputConditionIdentifier"].clone();
+        press(h, Key::Escape);
+        shown
+    };
+    assert_eq!(again(&mut h), json!("FOGRA39"), "the same profile");
+    let dir = tempfile::tempdir().unwrap();
+    v2_working_cmyk(h.state_mut(), dir.path());
+    let working = h.state().session.color().working(photocraft_doc::ColorMode::Cmyk);
+    assert_eq!(working.description, craft::cms::Builtin::CoatedCmyk.profile().description, "told apart by its data alone");
+    assert_eq!(again(&mut h), json!(""), "the working CMYK is another profile now, which FOGRA39 doesn't name");
+}
+
+/// A name pasted with a tab in it (a spreadsheet cell) is saved on one line, as the save commands take it: the
+/// recorded step plays back.
+#[test]
+fn a_condition_name_pasted_with_a_tab_records_a_step_that_plays_back() {
+    let (mut h, _writes) = pdf_app("t.pdf");
+    ask(&mut h);
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    set(&mut h, "pdfStandard", json!("x4-2010"));
+    set(&mut h, "section", json!("output"));
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Output Condition").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Paste("Press\tA".into()));
+    h.run_steps(2);
+    h.get_by_label("Save PDF").click();
+    h.run_steps(3);
+    let step = h.state().session.journal.last().cloned().unwrap().1;
+    let played = photocraft_engine::file_cmds::pdf_params(&step, "file.saveAs").expect("the step is valid").expect("it has the PDF choices");
+    assert_eq!(played.condition.text.as_deref(), Some("Press A"), "{step}");
+}
+
+/// #31999: the names belong to a profile, so picking another one clears them.
+#[test]
+fn another_output_profile_drops_the_conditions_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, _writes) = pdf_app_with("p.pdf", |app| {
+        app.run("image.mode.cmyk", json!({"profile": "coated-cmyk"})).unwrap();
+        another_working_cmyk(app, dir.path());
+    });
+    ask(&mut h);
+    set(&mut h, "pdfStandard", json!("x4-2010"));
+    set(&mut h, "pdfOutputProfile", json!("document"));
+    set(&mut h, "pdfOutputConditionIdentifier", json!("FOGRA39"));
+    set(&mut h, "pdfOutputProfile", json!("document"));
+    assert_eq!(fields(&h)["pdfOutputConditionIdentifier"], json!("FOGRA39"), "the same profile again");
+    set(&mut h, "pdfOutputProfile", json!("working-cmyk"));
+    assert_eq!(fields(&h)["pdfOutputConditionIdentifier"], json!(""));
 }
 
 /// A bleed that leaves no trim on the page is refused, and Cancel writes nothing.
@@ -358,7 +478,7 @@ fn a_copy_is_refused_while_a_save_writes_the_same_file() {
     // The refused choices are what the next dialog opens on.
     crate::pdf_options_ui::park(h.state_mut(), "again.pdf".into(), "file.saveAs", Default::default()).unwrap();
     h.run_steps(2);
-    assert_eq!(fields(&h)["pdfStandard"], json!("x4-2008"));
+    assert_eq!(fields(&h)["pdfStandard"], json!("x4-2010"));
 }
 
 /// A control client can't open the dialog, which works with the user's files, not the client's.
@@ -407,7 +527,7 @@ fn a_save_over_the_documents_own_pdf_is_recorded_without_its_path() {
     h.run_steps(3);
     assert_eq!(writes.borrow().len(), 1);
     let last = h.state().session.journal.last().cloned().unwrap();
-    assert_eq!(last, ("file.save".to_string(), json!({"pdfStandard": "x4-2008", "pdfOutputProfile": "working-cmyk"})));
+    assert_eq!(last, ("file.save".to_string(), json!({"pdfStandard": "x4-2010", "pdfOutputProfile": "working-cmyk", "pdfConvert": false})));
 }
 
 /// Save As writes the document as it is at Save PDF: a page that changed under the dialog would get
@@ -461,7 +581,7 @@ fn only_the_editor_confirms_the_dialog() {
     assert_eq!(answered(&mut h, &transport, "ui.key", json!({"key": "Enter"}))["ok"], true);
     h.run_steps(3);
     assert!(h.state().parked_save.is_some() && *writes.borrow() == 0, "the save still waits");
-    let picks = [(Role::ComboBox, "Standard"), (Role::ListBoxOption, "PDF/X-4:2008")];
+    let picks = [(Role::ComboBox, "Standard"), (Role::ListBoxOption, "PDF/X-4:2010")];
     for (role, label) in picks {
         let at = h.get_by_role_and_label(role, label).rect().center();
         assert_eq!(answered(&mut h, &transport, "ui.click", json!({"x": at.x, "y": at.y}))["ok"], true);
@@ -472,7 +592,7 @@ fn only_the_editor_confirms_the_dialog() {
         h.get_by_role_and_label(role, label).click();
         h.run_steps(5);
     }
-    assert_eq!(fields(&h)["pdfStandard"], "x4-2008", "the person's do");
+    assert_eq!(fields(&h)["pdfStandard"], "x4-2010", "the person's do");
     h.get_by_label("Save PDF").click();
     h.run_steps(3);
     assert!(h.state().parked_save.is_none() && *writes.borrow() == 1, "the person saves");

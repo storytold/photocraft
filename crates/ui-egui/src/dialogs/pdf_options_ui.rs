@@ -1,8 +1,8 @@
 //! Save as PDF: what File › Save As and Save a Copy ask before they write a PDF picked in the
 //! save dialog. The standard and the PDF version it brings are on top, the sections General,
-//! Compression, Output and Summary beside a list below. The answer is a plain PDF, or PDF/X-1a:2001,
-//! PDF/X-3:2002 or PDF/X-4:2008 for a printer, with the output condition (a CMYK profile), the
-//! colour conversion and the bleed already inside the document. The document is never changed.
+//! Compression, Output and Summary beside a list below. The answer is a plain PDF, or PDF/X-1a,
+//! PDF/X-3 or PDF/X-4 for a printer, with the output condition (a CMYK profile and what the printer
+//! calls it), the colour conversion and the bleed already inside the document. The document is never changed.
 //!
 //! The framework's own PDF dialog (`HostedPdfExport`) is not used: it offers marks, passwords,
 //! downsampling and image codecs that this writer doesn't have, and it can't leave them out.
@@ -30,13 +30,16 @@ use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::windows::WindowHost;
 use craft::ui::sections::{HeaderStrength, Section as Group};
 use craft::ui::style::TypeRole;
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, TextField};
 use egui::Ui;
 use photocraft_color::ColorMode;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::{ColorExt as _, embedded_profile};
-use photocraft_engine::file_cmds::{PdfColor, PdfParams, PdfRequest, same_profile};
-use photocraft_io::{PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output, pdf_x_takes_source, pdf_x_trim_box};
+use photocraft_engine::file_cmds::{MAX_CONDITION_CHARS, PdfColor, PdfParams, PdfRequest, same_profile};
+use photocraft_io::{
+    PDF_X_CUSTOM_CONDITION, PdfXCondition, PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output, pdf_x_takes_source,
+    pdf_x_trim_box,
+};
 use serde_json::{Value, json};
 
 use super::format_prompts::{self, ParkedFormat, ParkedSave};
@@ -52,6 +55,18 @@ const LAST_ANSWER: SaveKey = SaveKey::new("photocraft.file.pdf");
 /// The kept answer: standard id or `"none"`, output profile as a save names it, bleed in
 /// millimetres, and whether colour is converted.
 type Remembered = (String, String, f64, bool);
+/// What the last answer called its output condition, kept between sessions.
+const LAST_CONDITION: SaveKey = SaveKey::new("photocraft.file.pdf.condition");
+
+/// The kept names of an output condition: the profile they were given for, by [`profile_key`],
+/// then the condition, its identifier and the registry (empty: not given).
+type RememberedCondition = (String, String, String, String);
+
+/// A profile by its data (its ICC profile ID): two can share a name and differ in colour.
+fn profile_key(profile: &Profile) -> Option<String> {
+    let id = craft::cms::profile_id(&profile.to_bytes()).ok()?;
+    Some(id.iter().map(|byte| format!("{byte:02x}")).collect())
+}
 
 /// A CMYK profile the output condition can be: its name in the list, how a save names it
 /// (`pdfOutputProfile`: `document`, `working-cmyk` or the file's path) and the profile.
@@ -63,7 +78,7 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// Whether `standard` can embed this profile: PDF/X-1a and PDF/X-3 are PDF 1.3, which knows
+    /// Whether `standard` can embed this profile: PDF/X-1a and PDF/X-3 are PDF 1.3 or 1.4, which know
     /// ICC version 2 only; PDF/X-4 takes version 4 too.
     pub fn fits(&self, standard: PdfXStandard) -> bool {
         standard.takes_icc_version(self.profile.version.0)
@@ -133,6 +148,43 @@ struct Work {
     profile: usize,
     /// The bleed inside the document, in millimetres.
     bleed_mm: f64,
+    /// What the printer calls the output condition.
+    names: Names,
+}
+
+impl Work {
+    /// Another standard starts without a colour conversion where it allows that.
+    fn choose_standard(&mut self, standard: Option<PdfXStandard>) {
+        if standard != self.standard {
+            self.standard = standard;
+            self.keep_colour = standard.is_some_and(PdfXStandard::keeps_icc_colour);
+        }
+    }
+
+    /// Another profile is another printing condition, so the names given for the old one go.
+    fn choose_profile(&mut self, at: usize) {
+        if at != self.profile {
+            self.profile = at;
+            self.names = Names::default();
+        }
+    }
+}
+
+/// The texts of the output condition as typed; empty: not given.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Names {
+    condition: String,
+    identifier: String,
+    registry: String,
+}
+
+impl Names {
+    /// The names as the save takes them. A control character, such as a pasted tab, becomes a space: the save
+    /// commands refuse one, so the recorded step would not play back.
+    fn answer(&self) -> PdfXCondition {
+        let given = |text: &str| Some(text.replace(char::is_control, " ").trim().to_owned()).filter(|text| !text.is_empty());
+        PdfXCondition { text: given(&self.condition), identifier: given(&self.identifier), registry: given(&self.registry) }
+    }
 }
 
 /// What of the document a PDF/X approval rests on: the page the trim is cut from, how the colour is
@@ -219,6 +271,14 @@ impl Facts {
             let template = tl!("This save was asked to keep the spot plates, and {standard} has none. Choose None to keep them.");
             return Some(crate::i18n::fmt(template, &[("standard", standard.name())]));
         }
+        let names = work.names.answer();
+        if names.registry.is_some() && !names.can_be_registered() {
+            return Some(if names.identifier.is_none() {
+                tl!("The registry name belongs to an identifier. Enter the output condition identifier, or clear the registry name.").to_string()
+            } else {
+                tl!("No registry lists the identifier Custom. Enter the printer's output condition identifier, or clear the registry name.").to_string()
+            });
+        }
         // As the file writes it: the trim box is rounded there.
         if pdf_x_trim_box(self.page_pt, millimetres_to_points(work.bleed_mm)).is_none() {
             let (w, h) = self.page_mm();
@@ -272,7 +332,13 @@ impl Facts {
         let convert = Self::converts(work);
         let params = match work.standard {
             None => PdfParams::PLAIN,
-            Some(_) => PdfParams { standard: work.standard, profile: spec.clone(), bleed_mm: work.bleed_mm.clamp(0.0, MAX_BLEED_MM), convert },
+            Some(_) => PdfParams {
+                standard: work.standard,
+                profile: spec.clone(),
+                bleed_mm: work.bleed_mm.clamp(0.0, MAX_BLEED_MM),
+                convert,
+                condition: work.names.answer(),
+            },
         };
         let id = work.standard.map_or("none", PdfXStandard::id).to_owned();
         Some(Answer {
@@ -281,6 +347,7 @@ impl Facts {
             color: self.color.clone(),
             approved: self.approved.clone(),
             remembered: (id, spec.unwrap_or_default(), work.bleed_mm, !work.keep_colour),
+            names: work.names.clone(),
         })
     }
 }
@@ -294,6 +361,7 @@ pub struct Answer {
     color: PdfColor,
     approved: Approved,
     remembered: Remembered,
+    names: Names,
 }
 
 /// The Save as PDF dialog.
@@ -305,10 +373,10 @@ pub struct PdfOptionsDialog {
 
 impl PdfOptionsDialog {
     fn set_standard(&mut self, id: &str) -> Option<()> {
-        self.work.standard = match id {
+        self.work.choose_standard(match id {
             "none" => None,
             id => Some(PdfXStandard::from_id(id)?),
-        };
+        });
         Some(())
     }
 }
@@ -340,8 +408,10 @@ impl StackDialog for PdfOptionsDialog {
                 let standards: Vec<Entry<Option<PdfXStandard>>> = std::iter::once(Entry::new(None, label(tl!("None"))))
                     .chain(PdfXStandard::ALL.iter().map(|s| Entry::new(Some(*s), label(s.name()))))
                     .collect();
-                pick(ui, "standard", tl!("Standard"), &mut work.standard, &standards);
-                value(ui, "compatibility", tl!("Compatibility"), compatibility(work.standard));
+                let mut standard = work.standard;
+                pick(ui, "standard", tl!("Standard"), &mut standard, &standards);
+                work.choose_standard(standard);
+                value(ui, "compatibility", tl!("Compatibility"), &compatibility(work.standard));
             });
             let at = *section;
             let picked = SectionList::new(label(tl!("Sections")), &Sections, at).body_label(label(at.title())).show(
@@ -399,6 +469,9 @@ impl StackDialog for PdfOptionsDialog {
             "pdfOutputProfile": profiles.get(self.work.profile),
             "pdfBleedMm": self.work.bleed_mm,
             "pdfConvert": Facts::converts(&self.work),
+            "pdfOutputCondition": self.work.names.condition,
+            "pdfOutputConditionIdentifier": self.work.names.identifier,
+            "pdfRegistryName": self.work.names.registry,
             "profiles": profiles,
             "problem": self.facts.problem(&self.work),
         }))
@@ -414,7 +487,8 @@ impl StackDialog for PdfOptionsDialog {
             "pdfStandard" => value.as_str().and_then(|id| self.set_standard(id)).ok_or_else(rejects)?,
             "pdfOutputProfile" => {
                 let spec = value.as_str().ok_or_else(rejects)?;
-                self.work.profile = self.facts.candidates.iter().position(|c| c.spec == spec).ok_or_else(rejects)?;
+                let at = self.facts.candidates.iter().position(|c| c.spec == spec).ok_or_else(rejects)?;
+                self.work.choose_profile(at);
             }
             "pdfBleedMm" => self.work.bleed_mm = value.as_f64().filter(|mm| (0.0..=MAX_BLEED_MM).contains(mm)).ok_or_else(rejects)?,
             "pdfConvert" => {
@@ -423,6 +497,16 @@ impl StackDialog for PdfOptionsDialog {
                     return Err("field `pdfConvert` can only be off for PDF/X-3 and PDF/X-4".to_owned());
                 }
                 self.work.keep_colour = !convert;
+            }
+            "pdfOutputCondition" | "pdfOutputConditionIdentifier" | "pdfRegistryName" => {
+                let fits = |text: &&str| text.chars().count() <= MAX_CONDITION_CHARS && !text.contains(char::is_control);
+                let text = value.as_str().filter(fits).ok_or_else(rejects)?.to_owned();
+                let names = &mut self.work.names;
+                match field {
+                    "pdfOutputCondition" => names.condition = text,
+                    "pdfOutputConditionIdentifier" => names.identifier = text,
+                    _ => names.registry = text,
+                }
             }
             _ => return Err(format!("the Save as PDF dialog has no field `{field}`")),
         }
@@ -453,6 +537,13 @@ fn pick<T: Clone + PartialEq + Send + Sync + 'static>(ui: &mut Ui, id: &'static 
     });
 }
 
+/// A line of text in a field, which shows `unset` while it is empty.
+fn text_line(ui: &mut Ui, id: &'static str, name: &str, unset: &str, text: &mut String) {
+    Field::new(label(name)).id_salt(id).show(ui, |ui, _| {
+        TextField::new(label(name), Bind::bound(text)).placeholder(label(unset)).limit(MAX_CONDITION_CHARS).show(ui);
+    });
+}
+
 /// A value that follows from other choices.
 fn value(ui: &mut Ui, id: &'static str, name: &str, text: &str) {
     Field::new(label(name)).id_salt(id).show(ui, |ui, _| {
@@ -466,12 +557,8 @@ fn note(ui: &mut Ui, text: &str) {
 }
 
 /// The PDF version a file of `standard` is.
-fn compatibility(standard: Option<PdfXStandard>) -> &'static str {
-    match standard {
-        None => "PDF 1.4",
-        Some(PdfXStandard::X1a2001 | PdfXStandard::X3_2002) => "PDF 1.3",
-        Some(PdfXStandard::X4) => "PDF 1.6",
-    }
+fn compatibility(standard: Option<PdfXStandard>) -> String {
+    format!("PDF {}", standard.map_or("1.4", PdfXStandard::pdf_version))
 }
 
 fn general(ui: &mut Ui, work: &Work) {
@@ -480,10 +567,10 @@ fn general(ui: &mut Ui, work: &Work) {
             ui,
             match work.standard {
                 None => tl!("A plain PDF for viewing and for printers that don't ask for PDF/X. The image keeps its color and its embedded profile."),
-                Some(PdfXStandard::X1a2001) => {
+                Some(PdfXStandard::X1a2001 | PdfXStandard::X1a2003) => {
                     tl!("For print: all color is CMYK or gray, converted to the printer's output condition. Needs an ICC version 2 profile.")
                 }
-                Some(PdfXStandard::X3_2002) => {
+                Some(PdfXStandard::X3_2002 | PdfXStandard::X3_2003) => {
                     tl!("For print: like PDF/X-1a, but color may also keep its own profile for the printer to convert. Needs ICC version 2 profiles.")
                 }
                 Some(PdfXStandard::X4) => {
@@ -542,7 +629,9 @@ fn output(ui: &mut Ui, facts: &Facts, work: &mut Work) {
             .enumerate()
             .map(|(at, c)| Entry::new(at, if c.fits(standard) { label(&c.label) } else { label(&format!("{} (ICC v{})", c.label, c.profile.version.0)) }))
             .collect();
-        pick(ui, "destination", tl!("Destination"), &mut work.profile, &profiles);
+        let mut at = work.profile;
+        pick(ui, "destination", tl!("Destination"), &mut at, &profiles);
+        work.choose_profile(at);
         if facts.problem(work).is_none() {
             note(
                 ui,
@@ -555,6 +644,14 @@ fn output(ui: &mut Ui, facts: &Facts, work: &mut Work) {
                 },
             );
         }
+    });
+    let profile = destination(facts, work);
+    group(ui, "condition", tl!("Output Condition"), |ui| {
+        let Names { condition, identifier, registry } = &mut work.names;
+        text_line(ui, "outputCondition", tl!("Output Condition"), &profile, condition);
+        text_line(ui, "outputConditionIdentifier", tl!("Output Condition Identifier"), PDF_X_CUSTOM_CONDITION, identifier);
+        text_line(ui, "registryName", tl!("Registry Name"), tl!("None"), registry);
+        note(ui, tl!("Fill these in when the printer names the condition, for example FOGRA39 in the registry http://www.color.org."));
     });
     group(ui, "bleed", tl!("Bleed"), |ui| {
         let name = label(tl!("Bleed"));
@@ -574,9 +671,16 @@ fn summary(ui: &mut Ui, facts: &Facts, work: &Work) {
     let standard = work.standard.map_or_else(|| tl!("None"), |s| s.name());
     group(ui, "settings", tl!("Settings"), |ui| {
         value(ui, "standard", tl!("Standard"), standard);
-        value(ui, "compatibility", tl!("Compatibility"), compatibility(work.standard));
+        value(ui, "compatibility", tl!("Compatibility"), &compatibility(work.standard));
         value(ui, "conversion", tl!("Color Conversion"), conversion(work));
-        value(ui, "destination", tl!("Destination"), &destination(facts, work));
+        let profile = destination(facts, work);
+        value(ui, "destination", tl!("Destination"), &profile);
+        if work.standard.is_some() {
+            let PdfXCondition { text, identifier, registry } = work.names.answer();
+            value(ui, "outputCondition", tl!("Output Condition"), &text.unwrap_or(profile));
+            value(ui, "outputConditionIdentifier", tl!("Output Condition Identifier"), &identifier.unwrap_or_else(|| PDF_X_CUSTOM_CONDITION.to_owned()));
+            value(ui, "registryName", tl!("Registry Name"), registry.as_deref().unwrap_or(tl!("None")));
+        }
         // A PDF/X is one page, the whole canvas; a plain PDF has a page for each artboard.
         let mut pages: Vec<String> = if work.standard.is_none() { facts.artboards_mm.iter().map(|(w, h)| size(*w, *h)).collect() } else { Vec::new() };
         pages.dedup();
@@ -680,6 +784,12 @@ fn dialog(app: &PhotocraftApp, doc: &Document, waiting: &Parked) -> PdfOptionsDi
         work.keep_colour = !convert;
         if let Some(at) = facts.candidates.iter().position(|c| c.spec == spec) {
             work.profile = at;
+            // The working CMYK or a file can hold another profile by now, which these don't name.
+            if let Some((profile, condition, identifier, registry)) = saved_value::<Option<RememberedCondition>>(app.ctx(), &LAST_CONDITION)
+                && facts.candidates.get(at).is_some_and(|c| profile_key(&c.profile).is_some_and(|key| key == profile))
+            {
+                work.names = Names { condition, identifier, registry };
+            }
         }
     }
     PdfOptionsDialog { work, section: Section::default(), facts }
@@ -720,9 +830,13 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// Save PDF: writes the parked save with the answer and journals it.
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer: Answer) {
-    let Answer { params, output, color, approved, remembered } = answer;
+    let Answer { params, output, color, approved, remembered, names } = answer;
     // First, so a save that fails leaves the choices to the next dialog.
     set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
+    // Kept with their profile, the only one they are true for.
+    if let Some(key) = output.as_deref().and_then(profile_key) {
+        set_saved_value(ctx, &LAST_CONDITION, Some((key, names.condition, names.identifier, names.registry)));
+    }
     let mut settings = save.settings(app);
     let mut step = save.step();
     params.record(&mut step);

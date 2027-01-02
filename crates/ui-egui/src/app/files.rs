@@ -708,11 +708,7 @@ impl PhotocraftApp {
                         | "tiffTransparency"
                         | "tiffPyramid"
                         | "embedProfile"
-                        | "pdfStandard"
-                        | "pdfOutputProfile"
-                        | "pdfBleedMm"
-                        | "pdfConvert"
-                )
+                ) || photocraft_engine::file_cmds::PDF_X_PARAMS.contains(&k.as_str())
             })
         {
             let mut step = step.clone();

@@ -5632,15 +5632,15 @@ fn save_a_copy_writes_pdf_x1a_from_its_params() {
 }
 
 /// `file.saveACopy` writes PDF/X-3:2002 and PDF/X-4 from its params: X-4 takes the built-in ICC v4
-/// CMYK and carries XMP; both keep RGB tagged with the document's profile when `pdfConvert` is
-/// false, and X-3 refuses a v4 profile it would have to embed.
+/// CMYK and carries XMP; it keeps RGB tagged with the document's profile unless `pdfConvert` is
+/// true, and X-3 refuses a v4 profile it would have to embed.
 #[test]
 fn save_a_copy_writes_pdf_x3_and_x4_from_its_params() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().to_string_lossy().into_owned();
     let mut s = session(72, 36, 8);
     let x4 = join(&dir, "x4.pdf");
-    s.execute("file.saveACopy", json!({"path": x4, "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk", "pdfConvert": false})).unwrap();
+    s.execute("file.saveACopy", json!({"path": x4, "pdfStandard": "x4-2010", "pdfOutputProfile": "coated-cmyk"})).unwrap();
     let own = json!({"path": join(&dir, "own.pdf"), "pdfStandard": "x4-2008", "pdfOutputProfile": "document"});
     let e = s.execute("file.saveACopy", own).unwrap_err().to_string();
     assert!(e.contains("needs a CMYK document"), "an RGB document has no printer profile of its own: {e}");
@@ -5648,16 +5648,16 @@ fn save_a_copy_writes_pdf_x3_and_x4_from_its_params() {
     let has = |pdf: &[u8], n: &str| pdf.windows(n.len()).any(|w| w == n.as_bytes());
     assert!(pdf.starts_with(b"%PDF-1.6"));
     assert!(has(&pdf, "/GTS_PDFXVersion (PDF/X-4)") && has(&pdf, "<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>"));
-    assert!(has(&pdf, "/ColorSpace [/ICCBased 8 0 R]"), "RGB stays tagged");
+    assert!(has(&pdf, "/ColorSpace [/ICCBased 8 0 R]"), "RGB stays tagged by default");
 
     let converted = join(&dir, "x4c.pdf");
-    s.execute("file.saveACopy", json!({"path": converted, "pdfStandard": "x4", "pdfOutputProfile": "coated-cmyk"})).unwrap();
+    s.execute("file.saveACopy", json!({"path": converted, "pdfStandard": "x4", "pdfOutputProfile": "coated-cmyk", "pdfConvert": true})).unwrap();
     // The exporter writes a PDF to a file named just `pdf` too.
     let bare = join(&dir, "pdf");
     s.execute("file.saveACopy", json!({"path": bare, "pdfStandard": "x4-2008", "pdfOutputProfile": "coated-cmyk"})).unwrap();
     assert!(String::from_utf8_lossy(&std::fs::read(&bare).unwrap()).contains("GTS_PDFX"));
     let pdf = std::fs::read(&converted).unwrap();
-    assert!(has(&pdf, "/ColorSpace /DeviceCMYK") && !has(&pdf, "/ICCBased"), "converted by default");
+    assert!(has(&pdf, "/ColorSpace /DeviceCMYK") && !has(&pdf, "/ICCBased"), "converted when asked");
 
     let x3 = join(&dir, "x3.pdf");
     let e = s.execute("file.saveACopy", json!({"path": x3, "pdfStandard": "x3-2002", "pdfOutputProfile": "coated-cmyk"})).unwrap_err().to_string();
@@ -5685,7 +5685,7 @@ fn pdf_x_keeps_numbers_only_for_the_same_profile_data() {
     let mut d = doc(&s).clone();
     let color = s.color();
     let x = |d: &Document, dest: &Profile, convert: bool| {
-        let params = PdfParams { standard: Some(PdfXStandard::X4), profile: None, bleed_mm: 0.0, convert };
+        let params = PdfParams { standard: Some(PdfXStandard::X4), profile: None, bleed_mm: 0.0, convert, condition: Default::default() };
         let request = PdfRequest::resolve(color, &params).unwrap().unwrap().with_output(&dest.to_bytes()).unwrap();
         request.options_for(d).unwrap().x.unwrap()
     };
@@ -5705,7 +5705,13 @@ fn pdf_x_keeps_numbers_only_for_the_same_profile_data() {
 
 /// The PDF/X-4 params that convert to `profile`.
 fn x4_to(profile: Option<&str>) -> PdfParams {
-    PdfParams { standard: Some(photocraft_io::PdfXStandard::X4), profile: profile.map(str::to_owned), bleed_mm: 0.0, convert: true }
+    PdfParams {
+        standard: Some(photocraft_io::PdfXStandard::X4),
+        profile: profile.map(str::to_owned),
+        bleed_mm: 0.0,
+        convert: true,
+        condition: Default::default(),
+    }
 }
 
 /// An untagged RGB document goes into a PDF/X in the working RGB the session shows it in, not in
@@ -5785,8 +5791,77 @@ fn recording_a_pdf_choice_replaces_the_old_one() {
     PdfParams::PLAIN.record(&mut step);
     assert_eq!(step, json!({"path": "a.pdf", "pdfStandard": "none"}));
     assert!(pdf_params(&step, "file.saveACopy").is_ok(), "the step replays");
-    let x1a = PdfParams { standard: Some(photocraft_io::PdfXStandard::X1a2001), profile: None, bleed_mm: 0.0, convert: true };
-    let mut step = json!({"pdfStandard": "x4-2008", "pdfBleedMm": 3.0, "pdfConvert": false});
+    let x1a = PdfParams { standard: Some(photocraft_io::PdfXStandard::X1a2001), profile: None, bleed_mm: 0.0, convert: true, condition: Default::default() };
+    let mut step = json!({"pdfStandard": "x4-2008", "pdfBleedMm": 3.0, "pdfConvert": false, "pdfOutputConditionIdentifier": "FOGRA39"});
     x1a.record(&mut step);
     assert_eq!(step, json!({"pdfStandard": "x1a2001"}));
+}
+
+/// #31999: PDF/X-3 and PDF/X-4 keep the document's colour unless the save converts it, PDF/X-1a
+/// converts; a recorded step says which, and plays back as the same choices.
+#[test]
+fn pdf_x_starts_without_a_conversion_where_the_standard_allows_it() {
+    for (standard, converts) in [("x1a2001", true), ("x1a2003", true), ("x3-2002", false), ("x3-2003", false), ("x4-2010", false)] {
+        let params = |p: &Value| pdf_params(p, "file.saveACopy").unwrap().expect("PDF/X");
+        let asked = params(&json!({"pdfStandard": standard}));
+        assert_eq!(asked.convert, converts, "{standard}");
+        let mut step = json!({});
+        asked.record(&mut step);
+        assert_eq!(step.get("pdfConvert").and_then(Value::as_bool), (!converts).then_some(false), "{step}");
+        assert_eq!(params(&step), asked, "{step}");
+    }
+}
+
+/// #31999: a PDF/X-4 step recorded while an unset `pdfConvert` meant a conversion still converts when it is played.
+#[test]
+fn a_step_recorded_with_the_2008_id_still_converts() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = session(8, 8, 8);
+    for (id, convert, converted) in [("x4-2008", None, true), ("x4-2008", Some(false), false), ("x4-2010", None, false)] {
+        let mut step = json!({"path": join(&dir, "x.pdf"), "pdfStandard": id, "pdfOutputProfile": "coated-cmyk"});
+        if let Some(convert) = convert {
+            step["pdfConvert"] = json!(convert);
+        }
+        s.execute("file.saveACopy", step.clone()).unwrap();
+        let pdf = std::fs::read(join(&dir, "x.pdf")).unwrap();
+        assert_eq!(pdf.windows(9).any(|w| w == b"/ICCBased"), !converted, "{step}");
+    }
+}
+
+/// #31999: the output condition's names are written by a save, recorded, and refused where they
+/// would say something false.
+#[test]
+fn save_a_copy_names_the_output_condition() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let mut s = session(8, 8, 8);
+    let x4 = |more: Value| {
+        let mut p = json!({"path": join(&dir, "x.pdf"), "pdfStandard": "x4-2010", "pdfOutputProfile": "coated-cmyk"});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p
+    };
+    let names = json!({"pdfOutputCondition": "Sheetfed, matt", "pdfOutputConditionIdentifier": "FOGRA39", "pdfRegistryName": "http://www.color.org"});
+    for bad in [
+        json!({"pdfRegistryName": "http://www.color.org"}),
+        json!({"pdfRegistryName": "http://www.color.org", "pdfOutputConditionIdentifier": "custom"}),
+        json!({"pdfOutputCondition": "  "}),
+        json!({"pdfOutputCondition": "two\nlines"}),
+        json!({"pdfOutputConditionIdentifier": 39}),
+        json!({"pdfOutputCondition": "x".repeat(MAX_CONDITION_CHARS + 1)}),
+    ] {
+        assert!(s.execute("file.saveACopy", x4(bad.clone())).is_err(), "{bad}");
+    }
+    assert!(pdf_params(&names, "file.saveACopy").is_err(), "a plain PDF has no output condition");
+    assert!(std::fs::metadata(join(&dir, "x.pdf")).is_err(), "nothing written");
+
+    s.execute("file.saveACopy", x4(names.clone())).unwrap();
+    let pdf = std::fs::read(join(&dir, "x.pdf")).unwrap();
+    let has = |n: &str| pdf.windows(n.len()).any(|w| w == n.as_bytes());
+    assert!(has("/OutputConditionIdentifier (FOGRA39)") && has("/OutputCondition (Sheetfed, matt)") && has("/RegistryName (http://www.color.org)"));
+    let mut step = json!({});
+    pdf_params(&x4(names.clone()), "file.saveACopy").unwrap().unwrap().record(&mut step);
+    for (key, value) in names.as_object().unwrap() {
+        assert_eq!(&step[key], value, "{key}");
+    }
 }

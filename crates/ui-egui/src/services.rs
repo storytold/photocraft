@@ -10,7 +10,7 @@ pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
 /// `"tiffLayers"`), the PDF standard, output condition and bleed (`"pdfStandard"`,
-/// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`), PSD/PSB Maximize Compatibility (`"maximizeCompatibility"`),
+/// and the other [`photocraft_engine::file_cmds::PDF_X_PARAMS`]), PSD/PSB Maximize Compatibility (`"maximizeCompatibility"`),
 /// and the Save As ICC Profile option (`"embedProfile"` on `file.saveAs` and `file.save`).
 /// With `None`, Save As asks. Automation uses the defaults. A plain Save keeps the PSD compatibility setting
 /// from the file. Other saves use the File Handling preference. The default embeds the ICC profile.

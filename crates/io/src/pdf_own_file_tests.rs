@@ -9,7 +9,7 @@ use photocraft_doc::{AlphaChannel, Artboard, Document, Fill, Group, Layer, Layer
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-use crate::{ExportOptions, ImportOptions, PdfOptions, PdfX, PdfXStandard, export, import_with_options_and_interrupt};
+use crate::{ExportOptions, ImportOptions, PdfOptions, PdfX, PdfXCondition, PdfXStandard, export, import_with_options_and_interrupt};
 
 /// Builds a flat single-layer raster document of `width` x `height` at `dpi` in `mode`, filled
 /// with `pixel` (device channels + alpha 1.0) and a distinct top-left corner pixel `corner`.
@@ -141,6 +141,7 @@ fn pdfx_with_output_intent_keeps_page_rendering() -> Result<(), String> {
                 intent: craft_cms::Intent::RelativeColorimetric,
                 bpc: true,
                 bleed_pt: 4.0,
+                condition: PdfXCondition::UNNAMED,
             }),
         },
         ..Default::default()

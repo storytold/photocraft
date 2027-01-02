@@ -292,12 +292,15 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
 }
 
 /// The PDF a save's params ask for, before its profile is resolved: `"pdfStandard"` (`"none"`,
-/// or a [`photocraft_io::PdfXStandard`] id: `"x1a2001"`, `"x3-2002"`, `"x4-2008"`),
+/// or a [`photocraft_io::PdfXStandard`] id: `"x1a2001"`, `"x1a2003"`, `"x3-2002"`, `"x3-2003"`, `"x4-2010"`),
 /// `"pdfOutputProfile"` (a built-in id, `working-cmyk`, `document`, which only a CMYK document
 /// can answer, or an `.icc`/`.icm` path; unset, a CMYK document's own profile, or the built-in default when it is untagged, else the
 /// working CMYK), `"pdfBleedMm"` (0–50, the bleed already inside the document) and
 /// `"pdfConvert"` (PDF/X-3 and PDF/X-4: `true` converts the colour to the output profile,
-/// `false` keeps it in the document's profile; unset, `true`). Shared by every save that takes
+/// `false` keeps it in the document's profile; unset, `false`, but `true` with the older id
+/// `"x4-2008"`), and the output intent's
+/// `"pdfOutputCondition"`, `"pdfOutputConditionIdentifier"` and `"pdfRegistryName"` (unset, the
+/// profile's description, `Custom` and none). Shared by every save that takes
 /// it (the engine's commands, the app's Save As and recorded actions).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PdfParams {
@@ -308,7 +311,16 @@ pub struct PdfParams {
     /// Convert to the output profile (Convert to Destination) rather than keep the
     /// document's ICC-tagged colour (No Conversion). PDF/X-1a always converts.
     pub convert: bool,
+    /// What the output intent calls the printing condition.
+    pub condition: photocraft_io::PdfXCondition,
 }
+
+/// Every param of [`PdfParams`], as the save commands name them.
+pub const PDF_X_PARAMS: [&str; 7] =
+    ["pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert", "pdfOutputCondition", "pdfOutputConditionIdentifier", "pdfRegistryName"];
+
+/// The most characters a text of the output condition takes.
+pub const MAX_CONDITION_CHARS: usize = 255;
 
 impl PdfParams {
     /// Whether a save that names no file, so writes the document's own file `path`, can take these
@@ -324,13 +336,13 @@ impl PdfParams {
     }
 
     /// A plain PDF, chosen rather than left unset.
-    pub const PLAIN: PdfParams = PdfParams { standard: None, profile: None, bleed_mm: 0.0, convert: true };
+    pub const PLAIN: PdfParams = PdfParams { standard: None, profile: None, bleed_mm: 0.0, convert: true, condition: photocraft_io::PdfXCondition::UNNAMED };
 
     /// Adds these choices to a recorded save step, replacing any PDF choices it already holds (a
     /// stale `pdfOutputProfile` beside `"pdfStandard": "none"` would make the step invalid).
     pub fn record(&self, step: &mut Value) {
         if let Some(o) = step.as_object_mut() {
-            for k in ["pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert"] {
+            for k in PDF_X_PARAMS {
                 o.remove(k);
             }
         }
@@ -345,8 +357,15 @@ impl PdfParams {
         if self.bleed_mm > 0.0 {
             step["pdfBleedMm"] = self.bleed_mm.into();
         }
-        if !self.convert {
-            step["pdfConvert"] = false.into();
+        // Always said where there is a choice: what an unset `pdfConvert` means has changed before.
+        if standard.keeps_icc_colour() {
+            step["pdfConvert"] = self.convert.into();
+        }
+        let photocraft_io::PdfXCondition { text, identifier, registry } = &self.condition;
+        for (key, value) in [("pdfOutputCondition", text), ("pdfOutputConditionIdentifier", identifier), ("pdfRegistryName", registry)] {
+            if let Some(value) = value {
+                step[key] = value.as_str().into();
+            }
         }
     }
 }
@@ -356,18 +375,16 @@ impl PdfParams {
 pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
     let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
-    if !["pdfStandard", "pdfOutputProfile", "pdfBleedMm", "pdfConvert"].iter().any(|k| given(k)) {
+    if !PDF_X_PARAMS.iter().any(|k| given(k)) {
         return Ok(None);
     }
+    let unknown = |v: &Value| bad(format!("`pdfStandard` must be \"none\", {}, got {v}", pdf_x_ids()));
     let standard = match p.get("pdfStandard") {
         None | Some(Value::Null) => None,
         Some(v) => match v.as_str() {
             Some("none") => None,
-            Some(id) => Some(
-                photocraft_io::PdfXStandard::from_id(id)
-                    .ok_or_else(|| bad(format!("`pdfStandard` must be \"none\", \"x1a2001\", \"x3-2002\" or \"x4-2008\", got {v}")))?,
-            ),
-            None => return Err(bad(format!("`pdfStandard` must be \"none\", \"x1a2001\", \"x3-2002\" or \"x4-2008\", got {v}"))),
+            Some(id) => Some(photocraft_io::PdfXStandard::from_id(id).ok_or_else(|| unknown(v))?),
+            None => return Err(unknown(v)),
         },
     };
     let profile = match p.get("pdfOutputProfile") {
@@ -383,10 +400,29 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_bool().ok_or_else(|| bad(format!("`pdfConvert` must be true or false, got {v}")))?),
     };
+    // Steps recorded with the 2008 id left `pdfConvert` out when they converted; they still do.
+    let old_x4 = p.get("pdfStandard").and_then(Value::as_str).is_some_and(|id| ["x4-2008", "x42008"].iter().any(|old| id.eq_ignore_ascii_case(old)));
+    let text = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_str().map(str::trim) {
+            Some(s) if !s.is_empty() && s.chars().count() <= MAX_CONDITION_CHARS && !s.contains(char::is_control) => Ok(Some(s.to_owned())),
+            _ => Err(bad(format!("`{key}` must be a text of 1 to {MAX_CONDITION_CHARS} characters on one line, got {v}"))),
+        },
+    };
+    let condition = photocraft_io::PdfXCondition {
+        text: text("pdfOutputCondition")?,
+        identifier: text("pdfOutputConditionIdentifier")?,
+        registry: text("pdfRegistryName")?,
+    };
     match standard {
-        None if profile.is_some() || bleed_mm > 0.0 || convert.is_some() => {
-            Err(bad("`pdfOutputProfile`, `pdfBleedMm` and `pdfConvert` need a PDF/X `pdfStandard` (\"x1a2001\", \"x3-2002\" or \"x4-2008\")".into()))
-        }
+        None if profile.is_some() || bleed_mm > 0.0 || convert.is_some() || condition != photocraft_io::PdfXCondition::UNNAMED => Err(bad(format!(
+            "`pdfOutputProfile`, `pdfBleedMm`, `pdfConvert`, `pdfOutputCondition`, `pdfOutputConditionIdentifier` and `pdfRegistryName` need a PDF/X `pdfStandard` ({})",
+            pdf_x_ids()
+        ))),
+        Some(_) if condition.registry.is_some() && !condition.can_be_registered() => Err(bad(
+            "`pdfRegistryName` names the registry that lists `pdfOutputConditionIdentifier`; pass that too, other than `Custom`, which no registry lists"
+                .into(),
+        )),
         Some(s) if convert == Some(false) && !s.keeps_icc_colour() => {
             Err(bad(format!("{} converts all colour to the output profile; `\"pdfConvert\": false` needs PDF/X-3 or PDF/X-4", s.name())))
         }
@@ -395,8 +431,15 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
             Err(bad(format!("{} files have no spot plates; leave out `pdfSpotPlates`, or save a plain PDF to keep them", s.name())))
         }
         None => Ok(Some(PdfParams::PLAIN)),
-        Some(s) => Ok(Some(PdfParams { standard: Some(s), profile, bleed_mm, convert: convert.unwrap_or(true) })),
+        Some(s) => Ok(Some(PdfParams { standard: Some(s), profile, bleed_mm, convert: convert.unwrap_or(old_x4 || !s.keeps_icc_colour()), condition })),
     }
+}
+
+/// The ids `"pdfStandard"` takes besides `"none"`, for a message.
+fn pdf_x_ids() -> String {
+    let ids = photocraft_io::PdfXStandard::ALL.map(|s| format!("\"{}\"", s.id()));
+    let [first @ .., last] = &ids;
+    format!("{} or {last}", first.join(", "))
 }
 
 /// PDF/X [`PdfParams`] with the output profile and the colour settings taken from a session,
@@ -415,6 +458,7 @@ pub struct PdfRequest {
     bpc: bool,
     bleed_mm: f64,
     convert: bool,
+    condition: photocraft_io::PdfXCondition,
 }
 
 /// What a PDF/X save takes from Color Settings besides its output profile, as it was when a dialog
@@ -518,6 +562,7 @@ impl PdfRequest {
             bpc: color.settings.bpc,
             bleed_mm: params.bleed_mm,
             convert: params.convert,
+            condition: params.condition.clone(),
         }))
     }
 
@@ -560,6 +605,7 @@ impl PdfRequest {
         Ok(photocraft_io::PdfOptions {
             x: Some(photocraft_io::PdfX {
                 standard: self.standard,
+                condition: self.condition.clone(),
                 profile: dest.to_bytes(),
                 source: source.map(|src| src.to_bytes()),
                 convert,
