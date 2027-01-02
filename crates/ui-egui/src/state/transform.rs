@@ -48,6 +48,8 @@ pub struct SessionWarp {
     /// had on leaving: a smart object's stored warp, edited over its unwarped source (not the render's bounds),
     /// or a warp from a smart object's [`Placed`] box, made in document space.
     pub stored: bool,
+    /// 预览来自已保存 Warp 的原始图像，恒等网格也需要恢复对应的方框纹理。
+    pub stored_source: bool,
     /// The session edits a smart object's stored warp over its unwarped source, so a flat warp removes the stored one:
     /// it is an edit, not an untouched session (#27783). Every later warp of the session keeps this.
     pub replaces_stored: bool,
@@ -83,6 +85,7 @@ impl SessionWarp {
             mesh,
             on_type,
             stored: false,
+            stored_source: false,
             replaces_stored: false,
             flat_over_stored: None,
             entered_from: None,

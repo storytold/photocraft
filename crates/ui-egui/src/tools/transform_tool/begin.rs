@@ -1244,7 +1244,8 @@ fn report_warp(app: &mut PhotocraftApp, warp: SessionWarp, flat: Option<BezierMe
 fn stored_session_warp(doc: &Document, layer: &photocraft_doc::Layer) -> Option<SessionWarp> {
     let LayerContent::Smart(sm) = &layer.content else { return None };
     let flat_over_source = sm.warp.as_ref().is_none_or(Warp::is_identity);
-    let warp = SessionWarp::new(photocraft_engine::warp_cmds::smart_warp_to_edit(doc, layer)?, false).stored();
+    let mut warp = SessionWarp::new(photocraft_engine::warp_cmds::smart_warp_to_edit(doc, layer)?, false).stored();
+    warp.stored_source = true;
     if !warp.warp.is_identity() {
         return Some(warp.replacing_stored());
     }
@@ -1374,7 +1375,17 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if video || (untouched && existing.is_some()) || moves_kind(app, t, |c| matches!(c, LayerContent::Smart(sm) if has_rendered_smart_filters(sm))) {
         finish_preview(app, ctx, true);
     }
-    // Back into Warp mode after leaving it: the texels it showed are kept, unless an edit could not read them again.
+    // Back into Warp mode after leaving it (possibly after an ordinary Warp stashed it): the
+    // texels it showed are kept, unless an edit could not read them again.
+    if untouched
+        && existing.is_some()
+        && let Some(pv) = app.transform_preview.as_mut()
+        && !pv.other_texels.as_ref().is_some_and(|o| o.stored_warp)
+        && pv.saved_stored_warp.is_some()
+    {
+        pv.saved_ordinary_warp = None;
+        pv.other_texels = pv.saved_stored_warp.take();
+    }
     if untouched
         && let Some(w) = &existing
         && app.transform_preview.as_ref().is_some_and(|pv| pv.other_texels.as_ref().is_some_and(|o| o.stored_warp && !o.stale))
@@ -1474,12 +1485,14 @@ fn keep_placed_masks_in_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.ui.transform.as_ref().is_some_and(masked_layer) {
         finish_preview(app, ctx, true);
     }
-    // This is an ordinary Warp: a stored warp is edited without coming here ([`enter_warp`]). The texels kept from
-    // editing one earlier are stale, also for a layer with no mask to keep: leaving would take them for its own.
-    if let Some(pv) = app.transform_preview.as_mut()
-        && pv.other_texels.as_ref().is_some_and(|o| o.stored_warp)
-    {
-        pv.other_texels = None;
+    // This is an ordinary Warp: a stored warp is edited without coming here ([`enter_warp`]). Keep the stored
+    // warp's pair aside for Undo back into that stored warp (#29635), while freeing `other_texels` for this
+    // ordinary Warp.
+    if let Some(pv) = app.transform_preview.as_mut() {
+        pv.saved_ordinary_warp = None;
+        if pv.other_texels.as_ref().is_some_and(|o| o.stored_warp) {
+            pv.saved_stored_warp = pv.other_texels.take();
+        }
     }
     let (Some(t), Some(pv), Some(st)) = (app.ui.transform.as_ref(), app.transform_preview.as_ref(), app.session.active()) else { return };
     if t.selection || t.target.is_some() || t.path.is_some() || pv.styled.is_none() || pv.several.is_some() || !pv.ready() {
@@ -1555,6 +1568,8 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
     let (image, uv) = warp_preview_image_bounds(&drawn_in(&plain, view), id, r, max_side, bare, nearest);
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
+    pv.saved_stored_warp = None;
+    pv.saved_ordinary_warp = None;
     pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true, stale: false });
     true
 }
@@ -1736,16 +1751,16 @@ pub(super) fn apply_edit(app: &mut PhotocraftApp, edit: TransformEdit<SessionWar
     t.session.apply(edit, now)
 }
 
-/// Brings the box's texels back when the session was in Warp (`had_warp`) and is not any more, as
+/// Brings the box's texels back when the session was in Warp (`had_kind`) and is not any more, as
 /// [`leave_warp`] does: Warp's texels carry the unlinked masks (the box's composite applies them in
 /// place) and a stored warp's show the source without it. The box's menu leaves Warp through the
 /// session alone.
-pub(super) fn swap_texels_if_warp_left(app: &mut PhotocraftApp, had_warp: bool) {
-    if had_warp
+pub(super) fn swap_texels_if_warp_left(app: &mut PhotocraftApp, had_kind: super::WarpKind) {
+    if had_kind != super::WarpKind::Box
         && app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_none())
         && let Some(pv) = app.transform_preview.as_mut()
     {
-        swap_mode_texels(pv);
+        super::transition_mode_texels(pv, had_kind, super::WarpKind::Box);
     }
 }
 
@@ -1762,12 +1777,13 @@ pub fn leave_warp(app: &mut PhotocraftApp) {
     }
     let now = app.nudge_bundle.now;
     if let Some(t) = app.ui.transform.as_mut()
-        && t.session.warp().is_some()
+        && let Some(had) = t.session.warp()
     {
+        let had_kind = super::warp_kind(Some(had));
         t.session.apply(TransformEdit::LeaveWarp, now);
         // A stored warp's edit showed the source without it: the box shows the render with it.
         if let Some(pv) = app.transform_preview.as_mut() {
-            swap_mode_texels(pv);
+            super::transition_mode_texels(pv, had_kind, super::WarpKind::Box);
         }
     }
     if let Some(pv) = app.transform_preview.as_mut() {

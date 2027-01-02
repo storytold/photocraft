@@ -105,7 +105,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     let mut turned = None;
     let settings = super::settings(app);
     if let Some(t) = app.ui.transform.as_mut() {
-        let had_warp = t.session.warp().is_some();
+        let had_kind = super::warp_kind(t.session.warp());
         let hint = t.hint_state();
         let angle = crate::haptics::box_angle(t.session.quad());
         let was_dragging = t.session.dragging();
@@ -120,7 +120,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
             ui.ctx().request_repaint();
         }
         // The box's menu can switch Warp off: its texels come back as on [`begin::leave_warp`].
-        begin::swap_texels_if_warp_left(app, had_warp);
+        begin::swap_texels_if_warp_left(app, had_kind);
     }
     if let Some((before, after)) = turned {
         crate::haptics::on_rotation(app, craft::ui::runtime::pointer::mods(ui.ctx()).shift, before, after);
