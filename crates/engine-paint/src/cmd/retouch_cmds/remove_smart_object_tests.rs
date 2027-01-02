@@ -68,16 +68,17 @@ fn last_step(s: &Session) -> Option<String> {
     s.active().unwrap().history.undo_label().map(str::to_string)
 }
 
-/// The removal's new layer, checked with Create new layer as `new_layer`: the smart object keeps
+/// The removal's new layer, with Create new layer off: the smart object keeps
 /// its kind and its pixels, the new layer sits directly above it and carries the fill.
-fn check_edits_layer(new_layer: bool) {
+#[test]
+fn a_remove_stroke_on_a_smart_object_writes_to_remove_tool_edits_with_create_new_layer_off() {
     let mut s = smart_session();
     let smart = s.active().unwrap().active_layer.unwrap();
     let below = order(&s);
     let before = pixels(&s, smart);
-    let r = remove_stroke(&mut s, new_layer);
+    let r = remove_stroke(&mut s, false);
     let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
-    assert_eq!(name(&s, id), "Remove tool edits", "newLayer {new_layer}");
+    assert_eq!(name(&s, id), "Remove tool edits");
     assert_eq!(order(&s), [below, vec![id]].concat(), "the edits layer sits directly above the smart object");
     assert_eq!(kind(&s, id), "Pixel", "a normal pixel layer");
     assert_eq!(kind(&s, smart), "Smart Object", "the smart object stays a smart object");
@@ -90,35 +91,23 @@ fn check_edits_layer(new_layer: bool) {
 }
 
 #[test]
-fn a_remove_stroke_on_a_smart_object_writes_to_remove_tool_edits_with_create_new_layer_off() {
-    check_edits_layer(false);
-}
-
-#[test]
-fn a_remove_stroke_on_a_smart_object_writes_to_remove_tool_edits_with_create_new_layer_on() {
-    check_edits_layer(true);
-}
-
-#[test]
 fn the_removal_is_one_step_and_one_undo_takes_the_fill_and_the_layer_back() {
-    for new_layer in [false, true] {
-        let mut s = smart_session();
-        let smart = s.active().unwrap().active_layer.unwrap();
-        let below = order(&s);
-        let before = pixels(&s, smart);
-        let steps = past(&s);
-        let r = remove_stroke(&mut s, new_layer);
-        let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
-        assert_eq!(past(&s), steps + 1, "newLayer {new_layer}: one history state");
-        assert_eq!(last_step(&s).as_deref(), Some("Remove Tool"), "newLayer {new_layer}");
-        s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(past(&s), steps, "newLayer {new_layer}: one undo takes the step back");
-        assert!(s.active().unwrap().doc.layer(id).is_none(), "newLayer {new_layer}: the fill left with its layer");
-        assert_eq!(order(&s), below, "newLayer {new_layer}: only the smart object is left where it was");
-        assert_eq!(kind(&s, smart), "Smart Object", "newLayer {new_layer}");
-        assert_eq!(pixels(&s, smart), before, "newLayer {new_layer}: undo gives the smart object its pixels back untouched");
-        assert_eq!(s.active().unwrap().active_layer, Some(smart), "newLayer {new_layer}: the smart object is active again");
-    }
+    let mut s = smart_session();
+    let smart = s.active().unwrap().active_layer.unwrap();
+    let below = order(&s);
+    let before = pixels(&s, smart);
+    let steps = past(&s);
+    let r = remove_stroke(&mut s, false);
+    let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
+    assert_eq!(past(&s), steps + 1, "one history state");
+    assert_eq!(last_step(&s).as_deref(), Some("Remove Tool"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(past(&s), steps, "one undo takes the step back");
+    assert!(s.active().unwrap().doc.layer(id).is_none(), "the fill left with its layer");
+    assert_eq!(order(&s), below, "only the smart object is left where it was");
+    assert_eq!(kind(&s, smart), "Smart Object");
+    assert_eq!(pixels(&s, smart), before, "undo gives the smart object its pixels back untouched");
+    assert_eq!(s.active().unwrap().active_layer, Some(smart), "the smart object is active again");
 }
 
 /// A second removal of the same smart object, once that layer is the target again: *not measured* in

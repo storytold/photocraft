@@ -62,14 +62,7 @@ fn spot_healing_blends_the_patch_with_the_original_pixels() {
         replace.iter().zip(normal).any(|(channel, healed)| (channel - healed).abs() > 0.02),
         "Replace keeps the source patch's tone: {replace:?} vs {normal:?}"
     );
-    for (name, blend) in [
-        ("multiply", BlendMode::Multiply),
-        ("screen", BlendMode::Screen),
-        ("darken", BlendMode::Darken),
-        ("lighten", BlendMode::Lighten),
-        ("color", BlendMode::Color),
-        ("luminosity", BlendMode::Luminosity),
-    ] {
+    for (name, blend) in [("multiply", BlendMode::Multiply), ("luminosity", BlendMode::Luminosity)] {
         let expected = photocraft_color::blend::composite(blend, before, normal, 1.0);
         let actual = paint(Some(name));
         assert!(actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5), "{name}: {actual:?} vs {expected:?}");

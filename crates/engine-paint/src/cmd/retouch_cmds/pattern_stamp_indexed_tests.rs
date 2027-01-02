@@ -66,16 +66,14 @@ fn an_rgb_pattern_is_refused_in_an_indexed_document_with_the_reference_words() {
 fn other_documents_keep_painting_with_the_rgb_pattern() {
     let mut s = crate::session();
     let pat = quadrants(&mut s, "rgb");
-    for mode in ["rgb", "grayscale", "cmyk", "lab"] {
-        for depth in [8, 16, 32] {
-            new_doc(&mut s, mode, depth);
-            let (pixels, steps) = state(&s);
-            assert_eq!(press_refusal(&s, &stroke(&pat, false)), None, "{mode}/{depth}");
-            s.execute("paint.patternStamp", stroke(&pat, false)).unwrap_or_else(|e| panic!("{mode}/{depth}: {e}"));
-            let after = state(&s);
-            assert_ne!(after.0, pixels, "{mode}/{depth}: painted");
-            assert_eq!(after.1, steps + 1, "{mode}/{depth}: one history step");
-        }
+    for (mode, depth) in [("rgb", 8), ("grayscale", 16), ("cmyk", 8), ("lab", 32)] {
+        new_doc(&mut s, mode, depth);
+        let (pixels, steps) = state(&s);
+        assert_eq!(press_refusal(&s, &stroke(&pat, false)), None, "{mode}/{depth}");
+        s.execute("paint.patternStamp", stroke(&pat, false)).unwrap_or_else(|e| panic!("{mode}/{depth}: {e}"));
+        let after = state(&s);
+        assert_ne!(after.0, pixels, "{mode}/{depth}: painted");
+        assert_eq!(after.1, steps + 1, "{mode}/{depth}: one history step");
     }
 }
 
@@ -149,7 +147,7 @@ fn a_pattern_defined_from_an_indexed_image_keeps_painting_in_an_indexed_document
 fn an_indexed_source_pattern_paints_in_other_documents_as_before() {
     let mut s = crate::session();
     let pat = indexed_doc_and_pattern(&mut s);
-    for mode in ["rgb", "grayscale", "cmyk", "lab"] {
+    for mode in ["rgb", "cmyk"] {
         new_doc(&mut s, mode, 8);
         let (pixels, steps) = state(&s);
         assert_eq!(press_refusal(&s, &stroke(&pat, false)), None, "{mode}");

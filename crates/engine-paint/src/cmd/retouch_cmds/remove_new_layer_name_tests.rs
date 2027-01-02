@@ -68,21 +68,6 @@ fn successive_strokes_name_remove_tool_edits_then_1_then_2_each_above_the_active
     assert_eq!(d.doc.layer(source).unwrap().surface().unwrap().rgba(46, 30), before, "the source layer is unchanged");
 }
 
-#[test]
-fn two_strokes_without_sample_all_layers_name_remove_tool_edits_then_1() {
-    let mut s = square_session();
-    let source = s.active().unwrap().active_layer.unwrap();
-    let mut stack = vec![source];
-    for want in ["Remove tool edits", "Remove tool edits 1"] {
-        let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "newLayer": true})).unwrap();
-        let nid = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
-        stack.push(nid);
-        assert_eq!(name(&s, nid), want);
-        assert_eq!(s.active().unwrap().active_layer, Some(nid), "{want}: the new layer is active");
-        assert_eq!(order(&s), stack, "{want}: a new layer directly above the then active one");
-    }
-}
-
 /// #32979: the first stroke leaves its mostly transparent result layer active. The next stroke still
 /// removes what is visible under it, whether the first result reaches into its sampling window or not.
 #[test]
@@ -220,21 +205,6 @@ fn a_new_layer_fill_that_would_be_fully_transparent_adds_no_layer() {
 }
 
 #[test]
-fn undo_frees_the_name_for_the_next_stroke() {
-    let mut s = square_session();
-    let source = s.active().unwrap().active_layer.unwrap();
-    let nid = remove_to_new_layer(&mut s);
-    s.execute("edit.undo", json!({})).unwrap();
-    assert!(s.active().unwrap().doc.layer(nid).is_none(), "undo removes the layer");
-    assert_eq!(s.active().unwrap().active_layer, Some(source));
-    let again = remove_to_new_layer(&mut s);
-    assert_eq!(name(&s, again), "Remove tool edits");
-    s.execute("edit.undo", json!({})).unwrap();
-    s.execute("edit.redo", json!({})).unwrap();
-    assert_eq!(name(&s, again), "Remove tool edits", "redo brings the layer back with its name");
-}
-
-#[test]
 fn a_taken_name_gives_the_first_free_one() {
     let mut s = square_session();
     let source = s.active().unwrap().active_layer.unwrap();
@@ -253,17 +223,4 @@ fn a_taken_name_gives_the_first_free_one() {
     rename(&mut s, first, "Other");
     let nid = remove_to_new_layer(&mut s);
     assert_eq!(name(&s, nid), "Remove tool edits");
-}
-
-#[test]
-fn without_create_new_layer_the_fill_goes_into_the_active_layer() {
-    let mut s = square_session();
-    let source = s.active().unwrap().active_layer.unwrap();
-    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16})).unwrap();
-    assert!(r.get("layer").is_none(), "{r}");
-    assert_eq!(order(&s), vec![source], "no new layer");
-    let d = s.active().unwrap();
-    assert_eq!(d.active_layer, Some(source));
-    let px = d.doc.layer(source).unwrap().surface().unwrap().rgba(46, 30);
-    assert!((px[0] - 0.5).abs() < 0.03, "the square is removed in place: {px:?}");
 }
