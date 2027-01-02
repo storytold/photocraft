@@ -295,7 +295,8 @@ fn selection_region(doc: &Document) -> photocraft_geom::Rect {
 /// total. Returns the cache level counted (see [`cache_level`]): 1 when every document pixel
 /// was counted, higher when a downsampled proxy stood in (like Photoshop's histogram cache
 /// levels). A masked count stays exact (level 1) while the selection's counted region fits within
-/// the exact-count limit, and otherwise counts the proxy document with its downsampled mask.
+/// the exact-count limit, and otherwise counts the proxy document with its downsampled mask
+/// (falling back to level 1 if a sparse selection misses every proxy sample).
 ///
 /// The pixels are counted as they are, never blended: an area-averaged thumbnail invented greys
 /// that aren't in the image wherever an edge fell inside one of its cells (#6538). Documents up to
@@ -335,6 +336,11 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
     let d = if level > 1 { photocraft_compose::proxy::proxy_document(&d, proxy_factor(&d, level)) } else { d };
     let region = if level > 1 { selection_region(&d) } else { full_region };
     if region.is_empty() {
+        // A sparse selection with large bounds can miss every nearest-neighbour proxy sample;
+        // fall back to exact counting so we never report 0 for a non-empty selection.
+        if level > 1 && d.selection.is_some() {
+            return composite_bins(doc, source, space, scope, 1, srgb_f32, h);
+        }
         return (level, pixels);
     }
     let sel = d.selection.as_ref();
@@ -380,6 +386,11 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         }
         Ok(())
     });
+    // If the proxy sampled only sub-½ mask values (or only transparent pixels on a masked layer),
+    // fall back to exact counting; `h` is still untouched because nothing passed.
+    if level > 1 && sel.is_some() && pixels == 0 {
+        return composite_bins(doc, source, space, scope, 1, srgb_f32, h);
+    }
     (level, pixels)
 }
 
@@ -1017,5 +1028,37 @@ mod tests {
         assert_eq!(small_hist.pixel_count, 100 * 100);
         assert_eq!(small_hist[0][0], 100 * 100);
         assert_eq!(small_hist[0][255], 0);
+    }
+
+    /// A sparse selection whose bounding box exceeds `exact_limit` can miss every nearest-neighbour
+    /// proxy sample (or only hit sub-½ mask pixels on the proxy grid). In both cases the count must
+    /// fall back to level 1 instead of returning an empty histogram with 0 pixels.
+    #[test]
+    fn sparse_large_bounds_selection_falls_back_to_exact_count() {
+        let s = split_doc(6000, 3000, 2001, None);
+        let doc = s.active().unwrap().doc.as_ref();
+
+        // Case 1: Two 2x2 specks at opposite corners, neither containing a multiple of k = 7
+        // (1..3 and 5990..5992, 2990..2992). Bounding box ~17.9 MP > exact_limit, proxy region empty.
+        let mut off_grid = doc.clone();
+        let mut mask = photocraft_raster::Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[0.0]);
+        mask.fill_rect(photocraft_geom::Rect::from_xywh(1, 1, 2, 2), &[1.0]);
+        mask.fill_rect(photocraft_geom::Rect::from_xywh(5990, 2990, 2, 2), &[1.0]);
+        off_grid.selection = Some(mask);
+        let h1 = compute_histograms(&off_grid, IMAGE, ToneSpace::Rgb, HistScope::Selection);
+        assert_eq!(h1.level, 1, "off-grid sparse selection falls back to exact count");
+        assert_eq!(h1.pixel_count, 8, "both 2x2 specks are counted");
+        assert_eq!(h1[0][0], 4, "left speck is black");
+        assert_eq!(h1[0][255], 4, "right speck is white");
+
+        // Case 2: Same off-grid specks plus an on-grid sub-½ pixel at (0, 0) so the proxy region
+        // is non-empty, yet the proxy count still finds 0 pixels passing >= 0.5.
+        let mut sub_half = off_grid.clone();
+        sub_half.selection.as_mut().unwrap().fill_rect(photocraft_geom::Rect::from_xywh(0, 0, 1, 1), &[0.25]);
+        let h2 = compute_histograms(&sub_half, IMAGE, ToneSpace::Rgb, HistScope::Selection);
+        assert_eq!(h2.level, 1, "sub-half on-grid proxy sample falls back to exact count");
+        assert_eq!(h2.pixel_count, 8, "both 2x2 specks are counted");
+        assert_eq!(h2[0][0], 4, "left speck is black");
+        assert_eq!(h2[0][255], 4, "right speck is white");
     }
 }
