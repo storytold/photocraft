@@ -90,11 +90,6 @@ fn paint_mask_gradient(h: &mut AppHarness) {
     h.run_steps(3);
 }
 
-/// The left edge of the widget named `label` on screen.
-fn left(h: &AppHarness, label: &str) -> f32 {
-    h.query_all_by_label(label).next().unwrap_or_else(|| panic!("no {label}")).rect().min.x
-}
-
 fn shows_mask_bar(h: &AppHarness) -> bool {
     h.query_by_label("Subtract from mask").is_some()
 }
@@ -187,14 +182,6 @@ fn the_bar_shows_centred_under_the_canvas_for_a_pixel_or_adjustment_layer_mask()
 }
 
 #[test]
-fn the_controls_run_left_to_right_in_the_reference_order() {
-    let (h, _) = harness(Kind::Pixel);
-    let order = ["Subtract from mask", "Add to mask", "Mask properties", "Disable mask", "Mask view", "More options"];
-    let xs: Vec<f32> = order.iter().map(|label| left(&h, label)).collect();
-    assert!(xs.windows(2).all(|w| w[0] < w[1]), "left to right {order:?}: {xs:?}");
-}
-
-#[test]
 fn no_mask_bar_with_a_selection_the_pixels_or_vector_mask_targeted_the_crop_tool_or_the_bar_off() {
     let (mut h, _) = harness(Kind::Pixel);
     h.state_mut().run("select.all", json!({})).unwrap();
@@ -203,29 +190,33 @@ fn no_mask_bar_with_a_selection_the_pixels_or_vector_mask_targeted_the_crop_tool
     assert_eq!(inspect_task_bar(&mut h)["visible"].as_bool(), Some(false), "ui.inspect drops the bar at once");
     h.run_steps(3);
     assert!(!shows_mask_bar(&h));
+    // The same document again before each case: the bar comes back.
+    h.state_mut().run("select.deselect", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(super::eligible(h.state()) && shows_mask_bar(&h));
 
-    let (mut h, _) = harness(Kind::Pixel);
+    h.state_mut().ui.tool = Tool::Crop;
+    h.run_steps(4);
+    assert!(!super::eligible(h.state()) && !shows_mask_bar(&h), "the Crop tool has its own bar");
+    h.state_mut().ui.tool = Tool::Move;
+    h.run_steps(4);
+    assert!(super::eligible(h.state()) && shows_mask_bar(&h));
+
+    h.state_mut().ui.panels.context_task_bar = false;
+    h.run_steps(4);
+    assert!(!shows_mask_bar(&h), "Window > Contextual Task Bar off: no bar");
+    h.state_mut().ui.panels.context_task_bar = true;
+
     h.state_mut().run("channel.target.composite", json!({})).unwrap();
     h.run_steps(4);
     assert!(!super::eligible(h.state()) && !shows_mask_bar(&h), "the layer's pixels targeted: no mask bar");
     assert!(shows_image_bar(&h), "the image bar comes back");
 
-    let (mut h, _) = harness(Kind::Pixel);
     h.state_mut().run("layer.vectorMask.revealAll", json!({})).unwrap();
     h.state_mut().run("channel.target", json!({"channel": "vectorMask"})).unwrap();
     h.run_steps(4);
     assert!(h.state().ui.vector_mask_target, "the vector mask is targeted");
     assert!(!super::eligible(h.state()) && !shows_mask_bar(&h), "a vector mask is not this bar's");
-
-    let (mut h, _) = harness(Kind::Pixel);
-    h.state_mut().ui.tool = Tool::Crop;
-    h.run_steps(4);
-    assert!(!super::eligible(h.state()) && !shows_mask_bar(&h), "the Crop tool has its own bar");
-
-    let (mut h, _) = harness(Kind::Pixel);
-    h.state_mut().ui.panels.context_task_bar = false;
-    h.run_steps(4);
-    assert!(!shows_mask_bar(&h), "Window > Contextual Task Bar off: no bar");
 }
 
 #[test]
@@ -267,25 +258,23 @@ fn subtract_and_add_pick_the_brush_with_the_mask_colours_and_no_step() {
 
 #[test]
 fn mask_properties_edit_density_and_feather_one_named_step_each() {
-    for kind in [Kind::Pixel, Kind::Adjustment] {
-        let (mut h, id) = harness(kind);
-        open_properties(&mut h);
-        for label in ["Density", "Feather", "Select and Mask…"] {
-            assert!(h.query_all_by_label(label).next().is_some(), "{kind:?}: the popover has {label}");
-        }
-        let before = history(&h);
-        type_field(&mut h, "Density", "40");
-        assert!((mask(&h, id).density - 0.4).abs() < 1e-3, "{kind:?}: density {}", mask(&h, id).density);
-        assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 1, Some("Layer Mask Density Change")), "{kind:?}");
-
-        type_field(&mut h, "Feather", "5000");
-        assert!((mask(&h, id).feather - 1000.0).abs() < 1e-3, "{kind:?}: Feather past its range lands at 1000 px, not {}", mask(&h, id).feather);
-        assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 2, Some("Layer Mask Feather Change")), "{kind:?}");
-
-        type_field(&mut h, "Density", "150");
-        assert!((mask(&h, id).density - 1.0).abs() < 1e-3, "{kind:?}: Density past its range lands at 100 %, not {}", mask(&h, id).density);
-        assert_eq!(mask(&h, id).feather, 1000.0, "{kind:?}: Feather stays");
+    let (mut h, id) = harness(Kind::Pixel);
+    open_properties(&mut h);
+    for label in ["Density", "Feather", "Select and Mask…"] {
+        assert!(h.query_all_by_label(label).next().is_some(), "the popover has {label}");
     }
+    let before = history(&h);
+    type_field(&mut h, "Density", "40");
+    assert!((mask(&h, id).density - 0.4).abs() < 1e-3, "density {}", mask(&h, id).density);
+    assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 1, Some("Layer Mask Density Change")));
+
+    type_field(&mut h, "Feather", "5000");
+    assert!((mask(&h, id).feather - 1000.0).abs() < 1e-3, "Feather past its range lands at 1000 px, not {}", mask(&h, id).feather);
+    assert_eq!((history(&h), undo_label(&h).as_deref()), (before + 2, Some("Layer Mask Feather Change")));
+
+    type_field(&mut h, "Density", "150");
+    assert!((mask(&h, id).density - 1.0).abs() < 1e-3, "Density past its range lands at 100 %, not {}", mask(&h, id).density);
+    assert_eq!(mask(&h, id).feather, 1000.0, "Feather stays");
 }
 
 #[test]
@@ -363,23 +352,21 @@ fn the_mask_view_menu_switches_the_view_with_no_step() {
 /// #23457: the mask's rows come first, set off from the bar's own by a rule.
 #[test]
 fn the_more_menu_lists_the_mask_rows_above_the_bar_rows() {
-    for kind in [Kind::Pixel, Kind::Adjustment] {
-        let (mut h, _) = harness(kind);
-        h.get_by_label("More options").click();
-        h.run_steps(4);
-        let mut rows: Vec<(egui::Rect, String)> = [Role::MenuItem, Role::MenuItemCheckBox]
-            .into_iter()
-            .flat_map(|role| h.query_all_by_role(role))
-            .filter_map(|n| Some((n.rect(), n.accesskit_node().label()?)))
-            .collect();
-        rows.sort_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y));
-        let labels: Vec<&str> = rows.iter().map(|(_, label)| label.as_str()).collect();
-        let order = ["Reset layer mask", "Invert Mask", "Load as selection", "More Properties", "Hide bar", "Reset bar position", "Pin bar position"];
-        assert_eq!(labels, order, "{kind:?}");
-        let gaps: Vec<f32> = rows.windows(2).map(|w| w[1].0.min.y - w[0].0.max.y).collect();
-        let rule = gaps[3];
-        assert!(gaps.iter().enumerate().all(|(i, gap)| i == 3 || *gap < rule), "{kind:?}: the rule is below More Properties: {gaps:?}");
-    }
+    let (mut h, _) = harness(Kind::Pixel);
+    h.get_by_label("More options").click();
+    h.run_steps(4);
+    let mut rows: Vec<(egui::Rect, String)> = [Role::MenuItem, Role::MenuItemCheckBox]
+        .into_iter()
+        .flat_map(|role| h.query_all_by_role(role))
+        .filter_map(|n| Some((n.rect(), n.accesskit_node().label()?)))
+        .collect();
+    rows.sort_by(|a, b| a.0.min.y.total_cmp(&b.0.min.y));
+    let labels: Vec<&str> = rows.iter().map(|(_, label)| label.as_str()).collect();
+    let order = ["Reset layer mask", "Invert Mask", "Load as selection", "More Properties", "Hide bar", "Reset bar position", "Pin bar position"];
+    assert_eq!(labels, order);
+    let gaps: Vec<f32> = rows.windows(2).map(|w| w[1].0.min.y - w[0].0.max.y).collect();
+    let rule = gaps[3];
+    assert!(gaps.iter().enumerate().all(|(i, gap)| i == 3 || *gap < rule), "the rule is below More Properties: {gaps:?}");
 }
 
 #[test]

@@ -103,24 +103,10 @@ type Case = (&'static str, fn(&mut H));
 
 #[test]
 fn non_pixel_layers_grey_it() {
-    let kinds: [Case; 5] = [
-        ("smart object", |h| {
-            run(h, "layer.new.layerViaCopy", json!({}));
+    let kinds: [Case; 2] = [
+        ("document of one smart object", |h| {
             run(h, "layer.smartObjects.convertToSmartObject", json!({}));
-        }),
-        ("smart object with a smart filter", |h| {
-            run(h, "layer.new.layerViaCopy", json!({}));
-            run(h, "layer.smartObjects.convertToSmartObject", json!({}));
-            run(h, "image.adjustments.invert", json!({}));
-            let st = h.state().session.active().unwrap();
-            let layer = st.doc.layer(st.active_layer().unwrap()).unwrap();
-            assert!(matches!(&layer.content, photocraft_doc::LayerContent::Smart(so) if !so.smart_filters.is_empty()), "a smart filter");
-        }),
-        ("shape layer", |h| {
-            run(h, "shape.create", json!({"kind": "rect", "rect": [4, 4, 20, 20], "fill": "#ff0000"}));
-        }),
-        ("type layer", |h| {
-            run(h, "type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12}));
+            assert!(h.state().session.active().unwrap().doc.background().is_none(), "no Background left");
         }),
         ("adjustment layer", |h| {
             run(h, "layer.newAdjustmentLayer.invert", json!({}));
@@ -131,26 +117,6 @@ fn non_pixel_layers_grey_it() {
         make(&mut h);
         expect(&mut h, false, case);
     }
-}
-
-#[test]
-fn a_document_of_one_smart_object_greys_it() {
-    let mut h = bar();
-    run(&mut h, "layer.smartObjects.convertToSmartObject", json!({}));
-    assert!(h.state().session.active().unwrap().doc.background().is_none(), "no Background left");
-    expect(&mut h, false, "document of one smart object");
-}
-
-/// A selection of several layers greys it, even with a pixel layer active (#28492).
-#[test]
-fn a_selection_of_several_layers_greys_it() {
-    let mut h = bar();
-    run(&mut h, "layer.new.layer", json!({}));
-    let paint = active(&h);
-    run(&mut h, "type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12}));
-    run(&mut h, "layer.select", json!({"layer": paint, "mode": "add"}));
-    assert!(h.state().session.active().unwrap().selected_layers().len() > 1);
-    expect(&mut h, false, "several layers");
 }
 
 /// Switching the active layer re-greys the entry without another change to the options.

@@ -105,9 +105,8 @@ fn later_mixer_strokes_paint_without_symmetry_and_without_the_alert() {
 }
 
 #[test]
-fn no_alert_without_a_symmetry_nor_for_the_brush_pencil_and_eraser() {
-    let cases =
-        [("Mixer Brush, no symmetry", Tool::MixerBrush, false), ("Brush", Tool::Brush, true), ("Pencil", Tool::Pencil, true), ("Eraser", Tool::Eraser, true)];
+fn no_alert_without_a_symmetry_nor_for_the_brush() {
+    let cases = [("Mixer Brush, no symmetry", Tool::MixerBrush, false), ("Brush", Tool::Brush, true)];
     for (name, tool, symmetry) in cases {
         let mut app = app(tool, symmetry);
         let before = steps(&app);

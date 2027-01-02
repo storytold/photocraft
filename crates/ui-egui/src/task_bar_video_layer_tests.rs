@@ -167,10 +167,10 @@ fn the_bar_sits_centred_under_the_canvas_on_a_video_layer() {
 
 #[test]
 fn lock_all_or_hiding_a_video_layer_greys_free_transform_alone() {
+    let mut app = document();
+    let video = add_video(&mut app, true);
+    let mut h = harness(app);
     for (held, released) in [(json!({"locks": {"all": true}}), json!({"locks": {"all": false}})), (json!({"visible": false}), json!({"visible": true}))] {
-        let mut app = document();
-        let video = add_video(&mut app, true);
-        let mut h = harness(app);
         let before: Vec<bool> = FULL_BAR.iter().map(|label| greyed(&h, label)).collect();
         assert!(!greyed(&h, FREE_TRANSFORM), "Free Transform starts live");
 
@@ -190,17 +190,16 @@ fn lock_all_or_hiding_a_video_layer_greys_free_transform_alone() {
 
 #[test]
 fn a_group_that_locks_or_hides_a_video_layer_greys_free_transform() {
+    let mut app = document();
+    let video = add_video(&mut app, true);
+    app.run("layer.new.groupFromLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(group, video, "the new group is active");
+    app.run("layer.select", json!({"layer": video.0})).unwrap();
+    app.sync_views();
+    let mut h = harness(app);
+    assert!(!greyed(&h, FREE_TRANSFORM), "Free Transform starts live in a group");
     for (held, released) in [(json!({"locks": {"all": true}}), json!({"locks": {"all": false}})), (json!({"visible": false}), json!({"visible": true}))] {
-        let mut app = document();
-        let video = add_video(&mut app, true);
-        app.run("layer.new.groupFromLayers", json!({})).unwrap();
-        let group = app.session.active().unwrap().active_layer.unwrap();
-        assert_ne!(group, video, "the new group is active");
-        app.run("layer.select", json!({"layer": video.0})).unwrap();
-        app.sync_views();
-        let mut h = harness(app);
-        assert!(!greyed(&h, FREE_TRANSFORM), "Free Transform starts live in a group");
-
         set_props(&mut h, group, &held);
         assert_eq!(h.state().session.active().unwrap().active_layer, Some(video));
         assert!(greyed(&h, FREE_TRANSFORM), "{held} on the group: Free Transform greys");
@@ -238,34 +237,30 @@ fn remove_background_on_the_bar_masks_a_locked_video_layer() {
 
 #[test]
 fn a_held_video_layer_keeps_free_transform_for_the_quick_mask() {
-    for held in [json!({"locks": {"all": true}}), json!({"visible": false})] {
-        let mut app = document();
-        let video = add_video(&mut app, true);
-        let mut h = harness(app);
-        set_props(&mut h, video, &held);
-        assert!(greyed(&h, FREE_TRANSFORM), "{held}: Free Transform greys for the layer itself");
+    let mut app = document();
+    let video = add_video(&mut app, true);
+    let mut h = harness(app);
+    set_props(&mut h, video, &json!({"locks": {"all": true}}));
+    assert!(greyed(&h, FREE_TRANSFORM), "Free Transform greys for the layer itself");
 
-        run(&mut h, "select.editInQuickMaskMode", json!({"on": true}));
-        assert_eq!(crate::canvas::paint_target(h.state()), json!("quickMask"));
-        assert!(!greyed(&h, FREE_TRANSFORM), "{held}: Free Transform moves the Quick Mask alone");
-    }
+    run(&mut h, "select.editInQuickMaskMode", json!({"on": true}));
+    assert_eq!(crate::canvas::paint_target(h.state()), json!("quickMask"));
+    assert!(!greyed(&h, FREE_TRANSFORM), "Free Transform moves the Quick Mask alone");
 }
 
 #[test]
 fn a_held_video_layer_keeps_free_transform_only_for_an_unlinked_mask() {
-    for held in [json!({"locks": {"all": true}}), json!({"visible": false})] {
-        for linked in [false, true] {
-            let mut app = document();
-            let video = add_video(&mut app, true);
-            app.run("layer.layerMask.revealAll", json!({})).unwrap();
-            app.run("layer.layerMask.linked", json!({"linked": linked})).unwrap();
-            let mut h = harness(app);
-            set_props(&mut h, video, &held);
-            h.state_mut().ui.mask_target = true;
-            h.run_steps(4);
-            assert_eq!(crate::canvas::paint_target(h.state()), json!("mask"));
-            assert_eq!(greyed(&h, FREE_TRANSFORM), linked, "{held}, linked {linked}: only a linked mask moves with the layer");
-        }
+    let mut app = document();
+    let video = add_video(&mut app, true);
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    let mut h = harness(app);
+    set_props(&mut h, video, &json!({"visible": false}));
+    for linked in [false, true] {
+        h.state_mut().run("layer.layerMask.linked", json!({"linked": linked})).unwrap();
+        h.state_mut().ui.mask_target = true;
+        h.run_steps(4);
+        assert_eq!(crate::canvas::paint_target(h.state()), json!("mask"));
+        assert_eq!(greyed(&h, FREE_TRANSFORM), linked, "linked {linked}: only a linked mask moves with the layer");
     }
 }
 

@@ -60,20 +60,12 @@ fn alpha_at(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
 }
 
 #[test]
-fn add_mode_clicks_accumulate() {
+fn add_mode_clicks_accumulate_and_subtract_mode_removes_the_clicked_object() {
     let mut app = app();
     app.ui.set_selection_mode(1);
     click(&mut app, RED, Modifiers::NONE);
     click(&mut app, BLUE, Modifiers::NONE);
-    assert!(selected(&app, RED) && selected(&app, BLUE));
-}
-
-#[test]
-fn subtract_mode_removes_the_clicked_object() {
-    let mut app = app();
-    app.ui.set_selection_mode(1);
-    click(&mut app, RED, Modifiers::NONE);
-    click(&mut app, BLUE, Modifiers::NONE);
+    assert!(selected(&app, RED) && selected(&app, BLUE), "Add mode keeps both");
     app.ui.set_selection_mode(2);
     click(&mut app, RED, Modifiers::NONE);
     assert!(!selected(&app, RED), "red is removed");
@@ -111,13 +103,6 @@ fn new_mode_press_inside_the_selection_deselects_or_moves_the_outline() {
     // Outside the selection a click replaces it.
     click(&mut app, BLUE, Modifiers::NONE);
     assert!(selected(&app, BLUE) && !selected(&app, [340.0, 300.0]));
-}
-
-#[test]
-fn the_mode_stays_new_after_a_selection() {
-    let mut app = app();
-    click(&mut app, RED, Modifiers::NONE);
-    assert_eq!(app.ui.selection_mode(), 0);
 }
 
 #[test]

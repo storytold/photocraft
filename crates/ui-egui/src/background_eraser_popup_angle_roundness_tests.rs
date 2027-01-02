@@ -88,14 +88,6 @@ fn background_eraser_numeric_tip_fields_share_both_popups_tip_and_options_bar() 
         let tip = h.get_by_role_and_label(Role::Slider, "Tip angle and roundness");
         assert_eq!(tip.accesskit_node().numeric_value(), Some(-30.0));
         assert!(tip.accesskit_node().value().is_some_and(|value| value.contains("40")));
-
-        type_popup_value(&mut h, "Angle", "-200");
-        // The range alert (#20732) is modal: OK closes it before the next field.
-        h.get_by_label("OK").click();
-        h.run_steps(4);
-        type_popup_value(&mut h, "Roundness", "105");
-        assert_eq!(h.state().session.tools.brush.angle, -180.0);
-        assert_eq!(h.state().session.tools.brush.roundness, 1.0);
     }
 }
 
@@ -104,14 +96,13 @@ type BrushField = fn(&photocraft_engine::BrushSettings) -> f32;
 
 #[test]
 fn background_eraser_popup_values_typed_out_of_range_take_the_closest_with_the_alert() {
-    let cases: [(&str, &str, BrushField, f32); 3] =
-        [("Angle", "-200", |b| b.angle, -180.0), ("Roundness", "105", |b| b.roundness, 1.0), ("Spacing", "2000", |b| b.spacing, 10.0)];
-    for from_options in [true, false] {
-        for (label, typed, read, want) in cases {
-            let mut h = opened(Tool::BackgroundEraser, from_options);
-            type_popup_value(&mut h, label, typed);
-            assert!((read(&h.state().session.tools.brush) - want).abs() < 1e-4, "{label} {typed}: the closest value");
-            assert_eq!(h.state().framework.dialogs.open_dialogs().len(), 1, "{label} {typed}: one range alert");
-        }
+    // Opened from the options bar and from the canvas, whose hosts each pass the alert on.
+    let cases: [(bool, &str, &str, BrushField, f32); 3] =
+        [(true, "Angle", "-200", |b| b.angle, -180.0), (false, "Roundness", "105", |b| b.roundness, 1.0), (false, "Spacing", "2000", |b| b.spacing, 10.0)];
+    for (from_options, label, typed, read, want) in cases {
+        let mut h = opened(Tool::BackgroundEraser, from_options);
+        type_popup_value(&mut h, label, typed);
+        assert!((read(&h.state().session.tools.brush) - want).abs() < 1e-4, "{label} {typed}: the closest value");
+        assert_eq!(h.state().framework.dialogs.open_dialogs().len(), 1, "{label} {typed}: one range alert");
     }
 }

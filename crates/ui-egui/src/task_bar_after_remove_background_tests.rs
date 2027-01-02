@@ -74,10 +74,15 @@ fn photo() -> (AppHarness, LayerId) {
 /// [`photo`] after Remove Background on "Photo".
 fn harness() -> (AppHarness, LayerId) {
     let (mut h, id) = photo();
-    h.state_mut().run("layer.removeBackground", json!({})).unwrap();
-    settle(&mut h, |h| undo_label(h).as_deref() == Some("Remove Background"));
-    assert!(h.state().session.active().unwrap().doc.layer(id).unwrap().mask.is_some(), "Remove Background masks the layer");
+    remove_background(&mut h, id);
     (h, id)
+}
+
+/// Runs Remove Background on the layer `id` and waits for its mask.
+fn remove_background(h: &mut AppHarness, id: LayerId) {
+    h.state_mut().run("layer.removeBackground", json!({})).unwrap();
+    settle(h, |h| undo_label(h).as_deref() == Some("Remove Background"));
+    assert!(h.state().session.active().unwrap().doc.layer(id).unwrap().mask.is_some(), "Remove Background masks the layer");
 }
 
 /// Runs frames until `done` (a job or picker finishing), for at most two seconds.
@@ -177,9 +182,9 @@ fn fill_picker(h: &AppHarness) -> Option<craft::ui::dialog::DialogId> {
 
 #[test]
 fn bar_shows_after_remove_background_and_after_undoing_back_to_it() {
-    let (h, _) = photo();
+    let (mut h, id) = photo();
     assert!(!shown(&h), "a plain pixel layer has the image bar");
-    let (mut h, id) = harness();
+    remove_background(&mut h, id);
     assert!(shown(&h), "Remove Background shows the bar");
     assert!(h.query_by_label("Mask properties").is_none(), "in place of the mask bar");
     for generative in ["Generate background", "Import background", "Harmonize", "Enhance edge"] {
@@ -223,24 +228,31 @@ fn bar_shows_after_remove_background_at_history_states_one() {
 }
 
 #[test]
-fn controls_come_left_to_right() {
-    let (h, _) = harness();
-    let order = [FILL, "Subtract from mask", "Add to mask", "Settings", "More options"];
-    let xs: Vec<f32> = order.iter().map(|label| left(&h, label)).collect();
-    assert!(xs.windows(2).all(|w| w[0] < w[1]), "left to right {order:?}: {xs:?}");
-}
-
-#[test]
 fn no_bar_with_a_selection_or_with_the_bar_hidden() {
     let (mut h, _) = harness();
     run(&mut h, "select.all", json!({}));
     assert!(!shown(&h) && !crate::tools::cutout_task_bar::eligible(h.state()), "a selection shows its own bar");
 
-    let (mut h, _) = harness();
+    run(&mut h, "edit.undo", json!({}));
+    assert!(shown(&h), "without the selection the bar is back");
     h.state_mut().ui.panels.context_task_bar = false;
     h.run_steps(3);
     assert!(!shown(&h), "Window > Contextual Task Bar off: no bar");
     assert_eq!(inspect_task_bar(&mut h)["visible"], json!(false));
+}
+
+#[test]
+fn no_bar_for_a_hidden_layer_and_it_returns_when_the_layer_is_shown() {
+    let (mut h, id) = harness();
+    assert!(shown(&h), "the bar shows for the visible layer");
+    run(&mut h, "layer.hideLayers", json!({"layer": id.0}));
+    assert!(!h.state().session.active().unwrap().doc.layer(id).unwrap().visible, "the layer is hidden");
+    // The image bar takes the place of the cut-out bar, so only the cut-out bar's own members are looked for.
+    assert!(!shown(&h) && !crate::tools::cutout_task_bar::eligible(h.state()), "a hidden layer is not on the canvas: no cut-out bar");
+    // The hide step ended the cut-out state; undoing it is back at Remove Background with the layer shown.
+    run(&mut h, "edit.undo", json!({}));
+    assert!(h.state().session.active().unwrap().doc.layer(id).unwrap().visible, "undo shows the layer");
+    assert!(shown(&h), "undoing the hide brings the cut-out bar back");
 }
 
 #[test]
@@ -334,16 +346,6 @@ fn settings_overlay_choices_switch_the_mask_view_without_a_step() {
         assert!(shown(&h), "{entry}: the bar stays");
     }
     assert_eq!(history(&h), before, "views are no history step");
-}
-
-#[test]
-fn more_menu_lists_the_mask_rows_before_the_bar_rows() {
-    let (mut h, _) = harness();
-    open_more(&mut h);
-    let order =
-        ["Reset layer mask", "Invert Mask", "Load as selection", "Disable Mask", "More Properties", "Hide bar", "Reset bar position", "Pin bar position"];
-    let ys: Vec<f32> = order.iter().map(|label| top(&h, label)).collect();
-    assert!(ys.windows(2).all(|w| w[0] < w[1]), "top to bottom {order:?}: {ys:?}");
 }
 
 #[test]

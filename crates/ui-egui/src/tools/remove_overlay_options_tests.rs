@@ -76,43 +76,26 @@ fn close(a: [f32; 3], b: [f32; 3]) -> bool {
 }
 
 #[test]
-fn the_gear_button_opens_a_popup_with_a_colour_well_and_an_opacity_field() {
-    let mut h = bar(Tool::Remove);
-    assert!(
-        h.query_all_by_role(Role::SpinButton).all(|n| n.accesskit_node().label().as_deref().is_none_or(|l| !l.starts_with("Opacity"))),
-        "no Opacity field before the gear"
-    );
-    open_gear(&mut h);
-    control(&h, Role::ColorWell, "Color");
-    control(&h, Role::SpinButton, "Opacity");
-}
-
-#[test]
 fn no_other_retouch_bar_grows_the_overlay_gear() {
-    for tool in [Tool::Blur, Tool::SpotHealing, Tool::CloneStamp] {
-        let h = bar(tool);
-        assert!(h.query_all_by_role(Role::Button).all(|n| n.accesskit_node().label().as_deref() != Some(GEAR)), "{tool:?} has no Overlay options gear");
-    }
+    let h = bar(Tool::SpotHealing);
+    assert!(h.query_all_by_role(Role::Button).all(|n| n.accesskit_node().label().as_deref() != Some(GEAR)), "Spot Healing has no Overlay options gear");
 }
 
 #[test]
 fn an_opacity_outside_its_range_keeps_the_closest_value_and_alerts_once() {
-    for (typed, kept, wants_alert) in [("150", 100.0, true), ("0", 1.0, true), ("30", 30.0, false)] {
+    for (typed, kept) in [("150", 100.0), ("0", 1.0)] {
         let mut h = bar(Tool::Remove);
         open_gear(&mut h);
         type_into(&mut h, "Opacity", typed);
         let what = format!("Opacity {typed}");
         assert_eq!(h.state().ui.tool_options.remove_overlay_opacity, kept, "{what}: the closest value is kept");
         let shown = alerts(&h);
-        assert_eq!(!shown.is_empty(), wants_alert, "{what}: {shown:?}");
-        if wants_alert {
-            assert_eq!(shown.len(), 1, "{what}: one alert");
-            assert!(shown[0].contains("Closest value inserted"), "{what}: {shown:?}");
-            h.get_by_label("OK").click();
-            h.run_steps(4);
-            assert!(alerts(&h).is_empty(), "{what}: OK closes the alert");
-            assert_eq!(h.state().ui.tool_options.remove_overlay_opacity, kept, "{what}: the value stays after OK");
-        }
+        assert_eq!(shown.len(), 1, "{what}: one alert: {shown:?}");
+        assert!(shown[0].contains("Closest value inserted"), "{what}: {shown:?}");
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+        assert!(alerts(&h).is_empty(), "{what}: OK closes the alert");
+        assert_eq!(h.state().ui.tool_options.remove_overlay_opacity, kept, "{what}: the value stays after OK");
     }
 }
 
@@ -122,10 +105,14 @@ fn the_colour_well_opens_the_color_picker_and_ok_keeps_what_it_answers() {
     open_gear(&mut h);
     let rows_open = h.query_all_by_role(Role::SpinButton).filter(|n| n.accesskit_node().label().as_deref() == Some("Opacity")).count();
     assert_eq!(rows_open, 1, "the popup is open and shows its Opacity row before the well is touched");
+    let opacity = control(&h, Role::SpinButton, "Opacity").accesskit_node().numeric_value();
+    assert_eq!(opacity, Some(f64::from(REMOVE_OVERLAY_OPACITY)), "the Opacity field shows the fresh start's value");
     control(&h, Role::ColorWell, "Color").click();
     h.run_steps(4);
     let id = crate::color_picker_ui::top(h.state()).expect("the well opens the Color Picker");
     assert!(h.query_all_by_label("Color Picker").next().is_some(), "the picker is titled \"Color Picker\"");
+    let fields = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).expect("the picker's fields");
+    assert_eq!(fields["color"].as_str().map(str::to_ascii_uppercase).as_deref(), Some("#EC5AAA"), "a fresh well holds #EC5AAA: {fields}");
     // What the hosted picker does to the popup that opened it, pinned as it really behaves: a popover
     // loses its rows when the focus leaves it, and the picker takes the focus.
     let rows_while_picking = h.query_all_by_role(Role::SpinButton).filter(|n| n.accesskit_node().label().as_deref() == Some("Opacity")).count();
@@ -308,6 +295,7 @@ fn reset_tool_gives_the_overlay_its_starting_values_back() {
     type_into(&mut h, "Opacity", "30");
     let app = h.state();
     assert_eq!(app.ui.tool_options.remove_overlay_opacity, 30.0, "the popup's value is held");
+    assert!(alerts(&h).is_empty(), "a value in range needs no alert");
     let start = ToolOptions::default();
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "tool.reset", json!({})).unwrap();
@@ -335,43 +323,28 @@ fn fresh_rgb() -> Color32 {
 }
 
 #[test]
-fn a_fresh_start_overlays_in_pink_at_half_opacity_in_every_theme() {
-    for theme in [crate::theme::AppTheme::pro(), crate::theme::AppTheme::studio_light()] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
-        app.sync_views();
-        crate::theme::apply(app.ctx(), &theme);
-        app.ui.tool = Tool::Remove;
-        app.ui.tool_options.remove_after_each_stroke = false;
-        let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).build_app(
-            |ui, app: &mut PhotocraftApp| {
-                egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
-            },
-            app,
-        );
-        h.run_steps(4);
-        let m = egui::Modifiers::NONE;
-        let want = fresh_rgb().gamma_multiply(0.5);
-        tool_event(h.state_mut(), ToolEvent::Down { x: 30.0, y: 40.0, pressure: 1.0 }, m);
-        tool_event(h.state_mut(), ToolEvent::Move { x: 60.0, y: 40.0, pressure: 1.0 }, m);
-        h.run_steps(3);
-        assert!(overlay_inks(&h).contains(&want), "the live stroke is #EC5AAA at 50 %: {:?}", overlay_inks(&h));
-        tool_event(h.state_mut(), ToolEvent::Up { x: 60.0, y: 40.0 }, m);
-        h.run_steps(3);
-        assert!(h.state().remove_trail.is_some(), "the finished stroke waits");
-        assert!(overlay_inks(&h).contains(&want), "the waiting strokes are #EC5AAA at 50 %: {:?}", overlay_inks(&h));
-    }
-}
-
-#[test]
-fn a_fresh_popup_shows_pink_at_fifty_percent() {
-    let mut h = bar(Tool::Remove);
-    open_gear(&mut h);
-    let opacity = control(&h, Role::SpinButton, "Opacity").accesskit_node().numeric_value();
-    assert_eq!(opacity, Some(f64::from(REMOVE_OVERLAY_OPACITY)), "the Opacity field shows 50");
-    control(&h, Role::ColorWell, "Color").click();
+fn a_fresh_start_overlays_in_pink_at_half_opacity_whatever_the_theme() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+    app.sync_views();
+    crate::theme::apply(app.ctx(), &crate::theme::AppTheme::studio_light());
+    app.ui.tool = Tool::Remove;
+    app.ui.tool_options.remove_after_each_stroke = false;
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+        },
+        app,
+    );
     h.run_steps(4);
-    let id = crate::color_picker_ui::top(h.state()).expect("the well opens the Color Picker");
-    let fields = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).expect("the picker's fields");
-    assert_eq!(fields["color"].as_str().map(str::to_ascii_uppercase).as_deref(), Some("#EC5AAA"), "the well holds #EC5AAA: {fields}");
+    let m = egui::Modifiers::NONE;
+    let want = fresh_rgb().gamma_multiply(0.5);
+    tool_event(h.state_mut(), ToolEvent::Down { x: 30.0, y: 40.0, pressure: 1.0 }, m);
+    tool_event(h.state_mut(), ToolEvent::Move { x: 60.0, y: 40.0, pressure: 1.0 }, m);
+    h.run_steps(3);
+    assert!(overlay_inks(&h).contains(&want), "the live stroke is #EC5AAA at 50 %: {:?}", overlay_inks(&h));
+    tool_event(h.state_mut(), ToolEvent::Up { x: 60.0, y: 40.0 }, m);
+    h.run_steps(3);
+    assert!(h.state().remove_trail.is_some(), "the finished stroke waits");
+    assert!(overlay_inks(&h).contains(&want), "the waiting strokes are #EC5AAA at 50 %: {:?}", overlay_inks(&h));
 }

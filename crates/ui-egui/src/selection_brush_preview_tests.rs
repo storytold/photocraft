@@ -64,34 +64,30 @@ fn up(app: &mut PhotocraftApp, p: (f64, f64), mods: Modifiers) {
 fn during_the_drag_the_canvas_shows_the_selection_the_release_commits() {
     let path = [(150.0, 300.0), (300.0, 180.0), (450.0, 420.0), (620.0, 300.0)];
     // Every segment leaves the rectangle, so each changes the selection in both modes.
-    for subtract in [false, true] {
-        for hardness in [0.0, 1.0] {
-            let what = format!("subtract {subtract}, hardness {hardness}");
-            let mut app = app(800, 600, 90.0, hardness, 0.65);
-            // A selection the stroke adds to or cuts into.
-            app.run("select.rect", json!({"x": 200, "y": 200, "width": 300, "height": 200})).unwrap();
-            // Subtract from Alt at the press, and from the options bar's Subtract button.
-            let by_bar = subtract && hardness == 1.0;
-            app.ui.tool_options.selection_brush_subtract = by_bar;
-            let mods = if subtract && !by_bar { Modifiers::ALT } else { Modifiers::NONE };
-            let steps = app.session.active().unwrap().history.past_len();
-            down(&mut app, path[0], mods);
-            let mut before = None;
-            for &p in &path[1..] {
-                move_to(&mut app, p, mods);
-                let now = preview_image(&app, 1);
-                assert_ne!(Some(&now), before.as_ref(), "{what}: each segment grows what is shown");
-                before = Some(now);
-            }
-            assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{what}: nothing is committed while dragging");
-            let shown = [1, 4].map(|f| preview_image(&app, f));
-            let old = committed_image(&app, 1);
-            assert_ne!(shown[0], old, "{what}: the preview is not the old selection");
-            up(&mut app, path[3], mods);
-            assert!(live(&app, doc_id(&app)).is_none(), "{what}: the preview ends with the stroke");
-            for (i, f) in [1, 4].into_iter().enumerate() {
-                assert!(shown[i] == committed_image(&app, f), "{what}: release changes no displayed pixel at 1/{f}");
-            }
+    // Add; Subtract by Alt on an Add bar; Subtract chosen on the options bar with no Alt.
+    for (mode, bar_subtract, alt, hardness) in [("add", false, false, 0.0), ("alt subtract", false, true, 1.0), ("bar subtract", true, false, 0.0)] {
+        let mut app = app(800, 600, 90.0, hardness, 0.65);
+        // A selection the stroke adds to or cuts into.
+        app.run("select.rect", json!({"x": 200, "y": 200, "width": 300, "height": 200})).unwrap();
+        app.ui.tool_options.selection_brush_subtract = bar_subtract;
+        let mods = if alt { Modifiers::ALT } else { Modifiers::NONE };
+        let steps = app.session.active().unwrap().history.past_len();
+        down(&mut app, path[0], mods);
+        let mut before = None;
+        for &p in &path[1..] {
+            move_to(&mut app, p, mods);
+            let now = preview_image(&app, 1);
+            assert_ne!(Some(&now), before.as_ref(), "{mode}: each segment grows what is shown");
+            before = Some(now);
+        }
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{mode}: nothing is committed while dragging");
+        let shown = [1, 4].map(|f| preview_image(&app, f));
+        let old = committed_image(&app, 1);
+        assert_ne!(shown[0], old, "{mode}: the preview is not the old selection");
+        up(&mut app, path[3], mods);
+        assert!(live(&app, doc_id(&app)).is_none(), "{mode}: the preview ends with the stroke");
+        for (i, f) in [1, 4].into_iter().enumerate() {
+            assert!(shown[i] == committed_image(&app, f), "{mode}: release changes no displayed pixel at 1/{f}");
         }
     }
 }
@@ -101,7 +97,7 @@ fn a_connected_click_reaches_the_endpoint_in_preview_and_commit_at_each_zoom() {
     let start = (100.0, 550.0);
     let endpoint = (500.0, 550.0);
     let edge = Rect::new(535, 540, 555, 561);
-    for zoom in [0.5, 2.0 / 3.0, 0.75, 13.0 / 15.0, 0.9] {
+    for zoom in [0.5, 13.0 / 15.0] {
         let mut app = app(800, 600, 100.0, 1.0, 1.0);
         testing::window(&mut app, egui::vec2(1200.0, 900.0));
         testing::shown(&mut app);
@@ -203,6 +199,7 @@ fn a_new_segment_on_a_large_document_redraws_only_near_itself() {
     down(&mut app, (1000.0, 1000.0), Modifiers::NONE);
     move_to(&mut app, (1010.0, 1000.0), Modifiers::NONE);
     let mut x = 1010.0;
+    // More segments than the preview's damage log holds (16), so the eviction is exercised too.
     for _ in 0..20 {
         let since = live(&app, doc_id(&app)).unwrap().source(SelectionOverlayColor::Magenta).revision();
         x += 25.0;

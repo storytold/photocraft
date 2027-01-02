@@ -76,9 +76,9 @@ fn the_icon_lists_eight_fills_in_order() {
 
 #[test]
 fn five_entries_fill_the_selection_at_once() {
+    let mut h = harness();
     for (entry, color) in [("Foreground Color", [0, 0, 255]), ("Background Color", [0, 255, 0]), ("Black", [0; 3]), ("White", [255; 3]), ("50% Gray", [128; 3])]
     {
-        let mut h = harness();
         let before = history(&h);
         pick(&mut h, entry);
         assert!(!h.state().dialog_open(), "{entry}: no dialog");
