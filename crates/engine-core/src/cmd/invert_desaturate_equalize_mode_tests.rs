@@ -53,7 +53,17 @@ fn the_three_entries_follow_the_mode_and_depth_table() {
             if enabled {
                 assert!(result.is_ok(), "{name}: {id} runs: {result:?}");
             } else {
-                assert!(matches!(&result, Err(crate::EngineError::Disabled(_, why)) if !why.is_empty()), "{name}: {id} is refused with a reason: {result:?}");
+                // The reason names the mode or depth that greys it, not some other refusal.
+                let needle = if name == "Bitmap" {
+                    "Bitmap mode"
+                } else if id == DESATURATE && name.starts_with("Grayscale") {
+                    "Grayscale mode"
+                } else if id == DESATURATE && name == "Multichannel" {
+                    "Multichannel mode"
+                } else {
+                    "32-bit"
+                };
+                assert!(matches!(&result, Err(crate::EngineError::Disabled(_, why)) if why.contains(needle)), "{name}: {id} is refused with a reason naming {needle:?}: {result:?}");
                 let after = s.active().unwrap();
                 assert_eq!(after.doc, doc, "{name}: {id} changes nothing");
                 assert_eq!(after.history.past_len(), steps, "{name}: {id} adds no history state");
