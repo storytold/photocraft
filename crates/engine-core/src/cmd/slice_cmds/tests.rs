@@ -340,7 +340,8 @@ fn slice_edit_schemas_name_all_supported_keys() {
         "outsets",
     ];
     let addresses = ["slice", "number"];
-    let set_keys = [&addresses[..], &options[..]].concat();
+    // `slice.set` also takes several slices with one offset (#26902).
+    let set_keys = [&addresses[..], &["slices", "offset"][..], &options[..]].concat();
     let divide_keys = ["slice", "number", "horizontal", "horizontalSize", "vertical", "verticalSize"];
     let cases = [("slice.new", &options[..]), ("slice.set", &set_keys[..]), ("slice.promote", &addresses[..]), ("slice.divide", &divide_keys[..])];
     for (command, expected) in cases {

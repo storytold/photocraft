@@ -1323,7 +1323,7 @@ impl PhotocraftMcp {
     /// Run one command in either backend; `at` is its place in a batch, for progress.
     async fn step(&self, id: String, params: Value, wait: bool, waiter: &mut Waiter, at: (usize, usize)) -> Result<Value, AutomationError> {
         let none = || Err(AutomationError::Other("internal error: no headless session or app bridge".into()));
-        let reports_partial_cancellation = id == "file.automate.batch";
+        let reports_partial_cancellation = matches!(id.as_str(), "file.automate.batch" | photocraft_engine::automate_cmds::CONTACT_SHEET);
         let reports_action_refusal = matches!(id.as_str(), "actions.play" | "actions.conditional");
         // Live mode goes wherever its last resolve pointed: the app, or a headless session.
         let result = match (self.headless_session(), self.bridge_client()) {

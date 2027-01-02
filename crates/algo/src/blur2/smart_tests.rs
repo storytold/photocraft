@@ -3,6 +3,43 @@
 use super::{BlurQuality, Ctx, Image, MAXC, Rect, SmartBlurMode, native, ncol, smart_blur, unpremul_px, xy};
 use photocraft_color::ColorMode;
 
+/// Low's offsets above its dense range, in raster order.
+fn expected_low_offsets(r: f32) -> Vec<(i32, i32)> {
+    // Keep the expected pairings here so the exact comparison can detect changes to them.
+    let expected_y_ranks: [usize; 16] = match r.ceil() as i32 {
+        10 => [13, 4, 11, 7, 5, 15, 10, 0, 8, 12, 1, 14, 6, 3, 9, 2],
+        13 => [3, 4, 14, 7, 5, 15, 1, 0, 12, 10, 11, 13, 6, 8, 9, 2],
+        _ => panic!("no expected Low pairing for radius {r}"),
+    };
+    let coordinates: [_; 16] = std::array::from_fn(|rank| {
+        // Invert the disc's column distribution independently of the production table.
+        let target = std::f64::consts::FRAC_PI_2 * (rank as f64 + 0.125) / 16.0;
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..32 {
+            let x = f64::midpoint(lo, hi);
+            let area = x.asin() + x * (1.0 - x * x).sqrt();
+            if area < target {
+                lo = x;
+            } else {
+                hi = x;
+            }
+        }
+        (f64::midpoint(lo, hi) * f64::from(r)).round() as i32
+    });
+    let mut offs = vec![(0, 0)];
+    for (i, j) in expected_y_ranks.into_iter().enumerate() {
+        for x in [-coordinates[i], coordinates[i]] {
+            for y in [-coordinates[j], coordinates[j]] {
+                if (x * x + y * y) as f32 <= r * r + 0.5 {
+                    offs.push((x, y));
+                }
+            }
+        }
+    }
+    offs.sort_unstable_by_key(|&(x, y)| (y, x));
+    offs
+}
+
 #[allow(clippy::too_many_arguments)]
 fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32, quality: BlurQuality, mode: SmartBlurMode) -> Vec<f32> {
     let n = src.ch;
@@ -40,11 +77,18 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
         BlurQuality::High => 12,
     };
     let stride = ((ri + target - 1) / target).max(1);
-    let offs: Vec<(i32, i32)> = (-ri..=ri)
-        .step_by(stride as usize)
-        .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
-        .filter(|(dx, dy)| (dx * dx + dy * dy) as f32 <= (r * r + 0.5).max(2.0))
-        .collect();
+    let mut offs = Vec::new();
+    if quality == BlurQuality::Low && stride > 1 {
+        offs = expected_low_offsets(r);
+    } else {
+        for y in -ri..=ri {
+            for x in -ri..=ri {
+                if x % stride == 0 && y % stride == 0 && (x * x + y * y) as f32 <= (r * r + 0.5).max(2.0) {
+                    offs.push((x, y));
+                }
+            }
+        }
+    }
     let mut res = src.crop(out);
     let mut q = [0.0f32; MAXC];
     let mut acc = [0.0f32; MAXC];
@@ -172,13 +216,12 @@ fn opaque_rgba_retains_ordered_colour_averages_and_alpha() {
     // A full window includes the scalar border, several interior blocks and a short tail.
     // A narrow crop reads its neighbours from both sides of the output rectangle.
     for out in [win, Rect::new(9, 6, 12, 17)] {
-        for radius in [12.0, 13.0] {
-            let quality = BlurQuality::High;
+        for (radius, quality) in [(12.0, BlurQuality::High), (13.0, BlurQuality::High), (10.0, BlurQuality::Low)] {
             let mode = SmartBlurMode::Normal;
             exact(
                 &smart_blur(&src, out, &ctx, radius, 25.0, quality, mode),
                 &smart_blur_oracle(&src, out, &ctx, radius, 25.0, quality, mode),
-                &format!("opaque RGBA r={radius} {out:?}"),
+                &format!("opaque RGBA {quality:?} r={radius} {out:?}"),
             );
         }
     }

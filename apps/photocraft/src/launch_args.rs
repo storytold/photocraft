@@ -65,6 +65,11 @@ pub(crate) struct LaunchArgs {
     /// The per-process options given on the command line, set by [`parse`].
     #[arg(skip)]
     pub(crate) launch_options: Vec<PerProcess>,
+    /// Only variables ask for the control server, none of its flags does, set by [`parse`]. They
+    /// can outlive the add-on that set them, so a server that can't start then doesn't stop the
+    /// launch (#35237).
+    #[arg(skip)]
+    pub(crate) control_from_env: bool,
 }
 
 /// The variables that aren't a flag's fallback, for the end of `--help`.
@@ -189,6 +194,9 @@ pub(crate) fn parse(mut cmd: Command, args: impl IntoIterator<Item = OsString>) 
         Some(ValueSource::EnvVariable) => *p != PerProcess::InWindowMenus || menus,
         _ => false,
     };
+    let flag = |id: &&str| matches.value_source(id) == Some(ValueSource::CommandLine);
+    launch.control_from_env =
+        launch.control.is_some() && !["control", "control_token", "control_token_file", "automation_read_root", "automation_write_root"].iter().any(flag);
     launch.launch_options = PerProcess::FLAGS.into_iter().filter(given).collect();
     Ok(launch)
 }

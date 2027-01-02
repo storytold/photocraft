@@ -433,7 +433,7 @@ pub fn effects_frame(layer: &Layer, canvas: Rect) -> Rect {
 /// empty rectangle and a white default): Photoshop lays the group's effects out over the whole
 /// document then: a Gradient Overlay on such a group spans the canvas, not its children's
 /// bounds (measured in Photoshop 2026 on a group over a wide band of children).
-fn reveal_all_group_mask(layer: &Layer) -> bool {
+pub fn reveal_all_group_mask(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Group(_))
         && layer.mask.as_ref().is_some_and(|m| m.enabled && m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v >= 0.999))
 }
