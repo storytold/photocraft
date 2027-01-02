@@ -74,6 +74,21 @@ fn non_svg_smart_contents_preserve_typed_psd_budget_refusals() {
     });
 }
 
+#[test]
+fn a_psd_over_the_budget_is_named_once_in_the_unreadable_contents_error() {
+    let source = session(8);
+    let psd = photocraft_io::export(&source.active().unwrap().doc, "source.psd", &Default::default()).unwrap().bytes;
+    let snapshot = photocraft_io::memory::MemorySnapshot { available_ram: Some(4 << 30), swap_free: None, commit_headroom: None };
+    let hard = photocraft_io::memory::resolve_budget(snapshot, None).hard_limit;
+    photocraft_io::memory::with_mock_memory(snapshot, || {
+        photocraft_io::psd_budget::with_test_estimate_charge(hard + 1, || {
+            let error = super::super::decode_source_classified("source.psd", &psd, false).unwrap_err().to_string();
+            assert_eq!(error.matches("source.psd").count(), 1, "{error}");
+            assert!(error.contains("hard limit"), "the memory reason is kept: {error}");
+        });
+    });
+}
+
 fn smart_svg(bytes: Vec<u8>) -> SmartObject {
     SmartObject::new(SmartSource::Embedded { file_name: "Stack completeness.svg".into(), bytes: Arc::new(bytes) }, Affine::IDENTITY, None)
 }
@@ -107,6 +122,26 @@ fn gzipped_svg_stack_retains_ordinary_import_for_misnamed_sources() {
         assert_eq!(rendered.rgba(1, 1), [1., 0., 0., 1.]);
         assert_eq!(source_box(doc, &smart), Some([0., 0., 2., 2.]));
     }
+}
+
+/// A newly placed and an older SVGZ Smart Object can hold the same bytes under the same name; in a 32-bit document
+/// both decode their Stack Mode source at the same format, the older one by ordinary import and the newer one by the
+/// strict SVG path. The older one's cached source must not stand in for the newer one's.
+#[test]
+fn svgz_stack_source_is_cached_per_decode_path() {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&incomplete_svg()).unwrap();
+    let bytes = Arc::new(encoder.finish().unwrap());
+    let session = session(32);
+    let doc = &session.active().unwrap().doc;
+    let mut legacy = SmartObject::new(SmartSource::Embedded { file_name: "Stack key review.svgz".into(), bytes }, Affine::IDENTITY, None);
+    legacy.stack_mode = Some(photocraft_doc::StackMode::Mean);
+    let mut vector = legacy.clone();
+    vector.svgz_as_vector = true;
+    let legacy_px = render(doc, &legacy).unwrap().unwrap().rgba(1, 1);
+    assert!(legacy_px.iter().zip([1., 0., 0., 1.]).all(|(got, want)| (got - want).abs() < 1e-6), "ordinary import keeps the readable pixels: {legacy_px:?}");
+    assert!(render(doc, &vector).is_err(), "the strict SVG path still refuses the incomplete source");
 }
 
 #[test]
@@ -332,7 +367,7 @@ fn svg_stack_does_not_reuse_incomplete_legacy_source_or_filter_stages() {
         opacity: 1.,
         visible: true,
     });
-    let filtered = stack_cache::filter_key(&placed, &smart.smart_filters[0], None);
+    let filtered = stack_cache::filter_key(&placed, &smart.smart_filters[0], None, doc.mode == photocraft_color::ColorMode::Rgb);
     stack_cache::put(filtered, &stage);
     assert!(render(doc, &smart).is_err(), "old deepest filter stages must not bypass strict decoding");
     assert!(render_with_warnings(doc, &smart).is_err());

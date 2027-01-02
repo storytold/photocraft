@@ -11,7 +11,7 @@ use crate::commands::CommandSpec;
 use crate::presets::{always, bad, req_str};
 use crate::{Result, Session};
 
-pub(crate) const MAX_DIMENSION: u32 = 300_000;
+pub const MAX_DIMENSION: u32 = 300_000;
 // What `file.new` creates must reopen: the `.pcraft` loader's default canvas budget covers it (#2935).
 const _: () =
     assert!(photocraft_format::MAX_CANVAS_SIDE >= MAX_DIMENSION && photocraft_format::MAX_CANVAS_PIXELS >= MAX_DIMENSION as u64 * MAX_DIMENSION as u64);
@@ -19,6 +19,9 @@ pub(crate) const MAX_RESOLUTION: f64 = 30_000.0;
 const MAX_PRESETS: usize = 256;
 /// File › New › Recent keeps this many settings, like Photoshop's Recent tab.
 pub const MAX_RECENT: usize = 20;
+/// The display units of a document's size and of its resolution.
+const UNITS: [&str; 6] = ["px", "in", "cm", "mm", "pt", "pica"];
+const RESOLUTION_UNITS: [&str; 2] = ["in", "cm"];
 
 /// The formats accepted by `file.new`, also used when validating saved configurations.
 pub(crate) fn color_mode(mode: &str) -> Option<ColorMode> {
@@ -92,6 +95,9 @@ pub(crate) fn validate_new_params(s: &Session, p: &Value) -> Result<()> {
             "name" => (value.is_string(), "a string".into()),
             "artboard" => (value.is_boolean(), "true or false".into()),
             "profile" => (value.as_str().is_some_and(|v| !v.is_empty()), "working, a built-in profile id or an .icc path".into()),
+            // Display-only: they change the Recent card this creation records, not the document.
+            "unit" => (value.as_str().is_some_and(|v| UNITS.contains(&v)), "px, in, cm, mm, pt or pica".into()),
+            "resolutionUnit" => (value.as_str().is_some_and(|v| RESOLUTION_UNITS.contains(&v)), "in or cm".into()),
             _ => return Err(bad(cmd, format!("unknown parameter `{key}`"))),
         };
         if !valid {
@@ -162,7 +168,7 @@ impl DocumentSettings {
         if self.profile.as_deref().is_some_and(|p| p.trim().is_empty()) {
             return Err("A saved Color Profile needs a profile id or path".into());
         }
-        if !matches!(self.unit.as_str(), "px" | "in" | "cm" | "mm" | "pt" | "pica") || !matches!(self.resolution_unit.as_str(), "in" | "cm") {
+        if !UNITS.contains(&self.unit.as_str()) || !RESOLUTION_UNITS.contains(&self.resolution_unit.as_str()) {
             return Err("Unknown dimension or resolution display unit".into());
         }
         Ok(())
@@ -268,16 +274,37 @@ pub(crate) fn load_recent(value: Value) -> Vec<DocumentSettings> {
     recent
 }
 
-/// Record settings a document was just created with: first in Recent, the oldest dropped past
-/// the cap. An equal older entry stays, as in Photoshop: two documents made alike are two items.
+/// Use the actual pixel dimensions (including file.new's defaults). The display units are the
+/// params' own `unit` and `resolutionUnit`, else those of the newest card.
+pub(crate) fn recent_settings(s: &Session, p: &Value, width: u32, height: u32) -> Result<DocumentSettings> {
+    let mut fields = p.clone();
+    fields["width"] = json!(width);
+    fields["height"] = json!(height);
+    if let Some(last) = s.presets().recent_documents.first() {
+        if p.get("unit").is_none() {
+            fields["unit"] = json!(last.unit);
+        }
+        if p.get("resolutionUnit").is_none() {
+            fields["resolutionUnit"] = json!(last.resolution_unit);
+        }
+    }
+    DocumentSettings::from_params(s, &fields, "file.new")
+}
+
 fn add_recent(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "document.recent.add";
     let settings = DocumentSettings::from_params(s, p.get("settings").unwrap_or(&Value::Null), CMD)?;
+    push_recent(s, settings);
+    Ok(json!({"recent":s.presets().recent_documents}))
+}
+
+/// Record settings a document was just created with: first in Recent, the oldest dropped past
+/// the cap. An equal older entry stays, as in Photoshop: two documents made alike are two items.
+pub(crate) fn push_recent(s: &mut Session, settings: DocumentSettings) {
     let recent = &mut s.presets_mut().recent_documents;
     recent.insert(0, settings);
     recent.truncate(MAX_RECENT);
     presets_changed(s);
-    Ok(json!({"recent":s.presets().recent_documents}))
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {

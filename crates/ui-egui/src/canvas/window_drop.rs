@@ -97,20 +97,31 @@ pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles)
     let at = app.cursor_pos(ctx);
     let mut to = app.drop_to(ctx, at);
     // The files go to the document the canvas shows there, which the drop activates, as a press does: on a pane of
-    // Window › Arrange's n-up or Tile arrangement that pane's document; on the single canvas while the active document
-    // floats, the docked document it shows.
+    // Window › Arrange's n-up or Tile arrangement that pane's view; on the single canvas while the active document
+    // floats, the docked view it shows.
     if matches!(to, DropTo::Canvas { .. })
         && let Some(p) = at
-        && let Some(shown) = match super::arranged_cells(app, app.last_canvas_rect) {
-            Some(cells) => cells.into_iter().find(|(_, cell)| cell.contains(p)).map(|(pane, _)| pane),
-            None => super::tabs::main_canvas_document(app),
-        }
-        && app.session.active_index() != Some(shown)
+        && activate_shown(app, p)
     {
-        app.session.set_active(shown);
         to = app.drop_to(ctx, at);
     }
     app.open_dropped(ctx, files.files, to);
+}
+
+/// Activates the view the canvas shows at `p`. Returns whether another one was active.
+pub(crate) fn activate_shown(app: &mut PhotocraftApp, p: egui::Pos2) -> bool {
+    let shown = match super::document_area::arranged_view_cells(app, app.last_canvas_rect) {
+        Some(cells) => cells
+            .into_iter()
+            .find(|(_, _, cell)| cell.contains(p))
+            .and_then(|(host, d, _)| Some(crate::state::ViewKey { doc: app.session.documents().get(d)?.doc.id, view: host.view })),
+        None => super::tabs::main_canvas_key(app),
+    };
+    let Some(shown) = shown.filter(|shown| super::document_windows::active_key(app) != Some(*shown)) else { return false };
+    super::document_windows::activate_view(app, shown);
+    // Finish the previous document's transform there before checking the new drop target.
+    crate::transform_tool::end_if_left(app);
+    true
 }
 
 #[cfg(test)]

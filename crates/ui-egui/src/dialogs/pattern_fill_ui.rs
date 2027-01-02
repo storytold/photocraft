@@ -42,8 +42,17 @@ pub(crate) struct Session {
     serial: u64,
     document: DocId,
     target: Target,
+    creation_params: Value,
+    /// What the menu's properties form showed for a layer the new fill takes over, when the fill comes from that form.
+    /// Properties left out of `creation_params` rely on it, so a change of it before OK refuses the creation.
+    reuse_baseline: Option<Value>,
     opened: PatternFillOptions,
     preview: Option<Preview>,
+    /// The new layer as the Layers and Properties panels list it while a creation dialog is open (#25825).
+    listed: Option<Listed>,
+    /// The [`listed_key`] whose preview failed and the pattern library it failed with ([`library_key`]), so the same
+    /// values are not previewed again on every pass; a pattern added or replaced since is tried again.
+    unlisted: Option<(ListedKey, u64)>,
     /// The swatches' textures. The picker paints them by id and doesn't ask the texture cache again, so the dialog
     /// owns them until it closes: a cached texture would be freed once the cache is full (#16252).
     _swatch_textures: Vec<egui::TextureHandle>,
@@ -70,6 +79,25 @@ pub(crate) struct Preview {
     key: u64,
 }
 
+/// The document as OK would leave it, kept for the panels while a creation dialog is open: the Layers panel lists the
+/// new layer, selected, above the layer it is inserted over, and Properties shows it, as in the reference
+/// application (#25825). Nothing reaches the session or its history before OK.
+pub(crate) struct Listed {
+    document: DocId,
+    revision: u64,
+    serial: u64,
+    params: Value,
+    /// The pattern library it was built with ([`library_key`]): a pattern replaced since lists the layer again.
+    library: u64,
+    /// The document with the new layer, not converted for display.
+    pub(crate) doc: Arc<Document>,
+    /// The new layer (or the empty pixel layer the fill would take over).
+    pub(crate) layer: LayerId,
+}
+
+/// What a listing is built from: the document, its revision, the dialog's opening and the params OK would send.
+type ListedKey = (DocId, u64, u64, Value);
+
 /// Opens the dialog over `options` and records its session.
 fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, options: PatternFillOptions) -> DialogId {
     app.pattern_fill.opens += 1;
@@ -83,11 +111,22 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .items
         .iter()
         .zip(&swatch_textures)
-        .map(|(p, texture)| PatternSwatch::new(p.id.clone(), p.display_name()).with_picture(texture.id()))
+        .map(|(p, texture)| PatternSwatch::new(p.id.clone(), crate::pattern_names::pattern_label(p)).with_picture(texture.id()))
         .collect();
     let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
-    app.pattern_fill.session = Some(Session { serial, document, target, opened: options, preview: None, _swatch_textures: swatch_textures });
+    app.pattern_fill.session = Some(Session {
+        serial,
+        document,
+        target,
+        creation_params: json!({}),
+        reuse_baseline: None,
+        opened: options,
+        preview: None,
+        listed: None,
+        unlisted: None,
+        _swatch_textures: swatch_textures,
+    });
     id
 }
 
@@ -96,18 +135,27 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let idx = app.session.active_index()?;
     let st = app.session.active()?;
     let layer = st.active_layer?;
-    let LayerContent::Fill(Fill::Pattern { scale, id, angle, link, phase, .. }) = &st.doc.layer(layer)?.content else { return None };
+    let LayerContent::Fill(Fill::Pattern { .. }) = &st.doc.layer(layer)?.content else { return None };
+    // A locked layer is refused before the dialog opens, not at OK (#18346).
+    if let Some(alert) = crate::solid_fill_ui::refuse_locked(app, layer) {
+        return Some(alert);
+    }
+    let st = app.session.active()?;
+    let l = st.doc.layer(layer)?;
+    let LayerContent::Fill(Fill::Pattern { scale, id, angle, link, phase, .. }) = &l.content else { return None };
     let mut options = PatternFillOptions::bitmap(id.clone());
     options.scale = f64::from(*scale) * 100.0;
     options.angle = f64::from(*angle);
     options.link = *link;
-    options.phase = [f64::from(phase.0), f64::from(phase.1)];
+    // The dialog and `SET` take the phase from the document origin; the layer stores it from its anchor.
+    let anchor = photocraft_engine::pattern_cmds::phase_anchor(&st.doc, l, *link);
+    options.phase = [f64::from(phase.0) + f64::from(anchor.0), f64::from(phase.1) + f64::from(anchor.1)];
     let document = st.doc.id;
     Some(start(app, idx, document, Target::Edit(layer), options))
 }
 
 /// Layer › New Fill Layer › Pattern…: the dialog in front of creating the layer, starting from
-/// the Patterns panel's pattern at 100 %, 0° and linked, as in Photoshop.
+/// the library's first pattern at 100 %, 0° and linked, as in Photoshop.
 pub(crate) fn open_new(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     if let Some(Err(why)) = photocraft_engine::commands::find(cmds::CREATE).map(|c| (c.enabled)(&app.session)) {
         return Err(why);
@@ -115,10 +163,24 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let idx = app.session.active_index().ok_or("no document open")?;
     let st = app.session.active().ok_or("no document open")?;
     let (document, insert) = (st.doc.id, st.active_layer);
-    let pattern = photocraft_engine::pattern_cmds::resolve_id(&app.session, "").ok_or("no patterns")?;
+    let pattern = photocraft_engine::pattern_cmds::default_new_fill_id(&app.session).ok_or("no patterns")?;
     // The command inserts above the active layer. It is frozen here so a later layer change cannot
     // silently move the insertion point.
-    Ok(start(app, idx, document, Target::Create { insert }, PatternFillOptions::bitmap(pattern)))
+    let id = start(app, idx, document, Target::Create { insert }, PatternFillOptions::bitmap(pattern));
+    refresh_listed(app);
+    Ok(id)
+}
+
+/// The menu's New Layer step feeds both the preview and the final creation command.
+pub(crate) fn open_new_with_props(app: &mut PhotocraftApp, props: Value, reuse_baseline: Value) -> Result<DialogId, String> {
+    let id = open_new(app)?;
+    if let Some(session) = &mut app.pattern_fill.session {
+        session.creation_params = props;
+        session.reuse_baseline = Some(reuse_baseline);
+    }
+    // The panels' listing was built without the properties.
+    refresh_listed(app);
+    Ok(id)
 }
 
 /// The command and its params: the target plus the values. An edit sends only the keys that differ from
@@ -127,7 +189,7 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 fn command(app: &PhotocraftApp, session: &Session, options: &PatternFillOptions) -> Option<(&'static str, Value)> {
     let (cmd, mut params) = match session.target {
         Target::Edit(layer) => (cmds::SET, json!({"layer": layer.0, "document": session.document.0})),
-        Target::Create { .. } => (cmds::CREATE, json!({})),
+        Target::Create { .. } => (cmds::CREATE, session.creation_params.clone()),
     };
     let create = cmd == cmds::CREATE;
     let o = &session.opened;
@@ -161,11 +223,16 @@ fn target_is_active(app: &PhotocraftApp, session: &Session) -> bool {
     app.session.active().is_some_and(|st| st.doc.id == session.document)
 }
 
-/// A new fill inserts above the active layer frozen when the dialog opened; an edit has no insertion.
+/// A new fill inserts above the active layer frozen when the dialog opened; an edit has no insertion. A fill that
+/// came from the properties form also still has the reuse state that form showed: an empty layer edited meanwhile
+/// would be left alone and the omitted properties would fall back to defaults.
 fn insertion_unchanged(app: &PhotocraftApp, session: &Session) -> bool {
     match session.target {
         Target::Edit(_) => true,
-        Target::Create { insert } => app.session.active().is_some_and(|st| st.active_layer == insert),
+        Target::Create { insert } => {
+            app.session.active().is_some_and(|st| st.active_layer == insert)
+                && session.reuse_baseline.as_ref().is_none_or(|baseline| *baseline == crate::new_layer_ui::reuse_baseline(app))
+        }
     }
 }
 
@@ -268,7 +335,10 @@ pub(crate) fn release(app: &mut PhotocraftApp, mut gesture: PhaseDrag, at: [f64;
 
 /// The host's result of the Pattern Fill dialog: Cancel drops the session, OK commits it.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
-    let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else { return };
+    let Some(result) = app.framework.dialogs.take::<PatternFillDialog>() else {
+        refresh_listed(app);
+        return;
+    };
     let session = app.pattern_fill.session.take();
     if let DialogResult::Ok(options) = result
         && let Some(session) = session
@@ -287,11 +357,91 @@ fn commit(app: &mut PhotocraftApp, session: &Session, options: &PatternFillOptio
     if !insertion_unchanged(app, session) {
         return Err("the layer the new fill would go above changed; reopen Pattern Fill".into());
     }
-    if unchanged(session, options) {
-        return Ok(());
+    let (cmd, mut params) = command(app, session, options).ok_or("invalid Pattern Fill dialog")?;
+    if cmd == cmds::SET {
+        params["recordUnchanged"] = json!(true);
     }
-    let (cmd, params) = command(app, session, options).ok_or("invalid Pattern Fill dialog")?;
     app.run(cmd, params).map(|_| ())
+}
+
+/// What the panels' listing of a creation dialog's new layer is built from: the target document, its revision, the
+/// dialog's opening and the params OK would send. `None` for an edit, or while the document or insertion layer moved.
+fn listed_key(app: &PhotocraftApp) -> Option<ListedKey> {
+    let session = app.pattern_fill.session.as_ref()?;
+    if !matches!(session.target, Target::Create { .. }) || !context_ok(app, session) {
+        return None;
+    }
+    let options = app.framework.dialogs.get::<PatternFillDialog>()?.current();
+    let (cmd, params) = command(app, session, options)?;
+    let st = app.session.active()?;
+    (cmd == cmds::CREATE).then_some((st.doc.id, st.revision, session.serial, params))
+}
+
+/// The new layer as the panels list it while the creation dialog is open: `None` with no such dialog, for an edit,
+/// and while the kept listing is not of the dialog's current values (the panels then show the document as it is).
+pub(crate) fn listed(app: &PhotocraftApp) -> Option<&Listed> {
+    let (document, revision, serial, params) = listed_key(app)?;
+    let l = app.pattern_fill.session.as_ref()?.listed.as_ref()?;
+    (l.document == document && l.revision == revision && l.serial == serial && l.params == params && l.library == library_key(app)).then_some(l)
+}
+
+/// Builds the panels' listing again when the dialog's values, the document or the insertion layer changed since it
+/// was built. Runs after every host pass ([`take`]) and when the dialog opens, so the panels read it as they draw.
+/// Values whose preview failed are tried once, not on every pass.
+fn refresh_listed(app: &mut PhotocraftApp) {
+    if listed(app).is_some() {
+        return;
+    }
+    let key = listed_key(app).map(|key| (key, library_key(app)));
+    if key.is_some() && app.pattern_fill.session.as_ref().is_some_and(|s| s.unlisted == key) {
+        return;
+    }
+    let built = key.clone().and_then(|((document, revision, serial, params), library)| {
+        let st = app.session.active()?;
+        // Out-of-range values typed by automation list no layer; OK reports them.
+        let doc = cmds::preview(&app.session, cmds::CREATE, &params).ok()?;
+        // The command inserts a layer the document did not have, or fills an empty pixel layer in place.
+        let layer = doc.walk().into_iter().map(|(_, _, l)| l.id).find(|id| st.doc.layer(*id).is_none()).or(st.active_layer)?;
+        Some(Listed { document, revision, serial, params, library, doc: Arc::new(doc), layer })
+    });
+    if let Some(session) = app.pattern_fill.session.as_mut() {
+        session.unlisted = if built.is_none() { key } else { None };
+        session.listed = built;
+    }
+}
+
+/// The pattern library a preview reads, as far as a failed one could differ on a later pass: the patterns it holds,
+/// their replaced pixels and the saved ones not read yet. The document's own patterns move its revision.
+fn library_key(app: &PhotocraftApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let patterns = &app.session.patterns;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for pattern in &patterns.items {
+        pattern.id.hash(&mut hasher);
+    }
+    (patterns.pixels_rev, patterns.stored.len()).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What the Layers and Properties panels show of the kept listing, for their versions (`region_versions::panel`): the
+/// listing is built, replaced and dropped with no command and no input to the panels. `None` once Cancel or OK ends
+/// the dialog. The document and its revision are in every panel version already. The key is of the listing the panels
+/// draw ([`listed`]): while the kept one is stale the panels show the document as it is and the key is `None`, so a
+/// rebuilt listing with the same values changes it and the panels draw it.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> Option<(u64, String, u64, u64)> {
+    let l = listed(app)?;
+    Some((l.serial, l.params.to_string(), l.layer.0, l.library))
+}
+
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the command OK would run, while
+/// it previews. The dialog's fields change with no command and no input to the canvas.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, String)> {
+    let options = app.framework.dialogs.get::<PatternFillDialog>()?.current();
+    let session = app.pattern_fill.session.as_ref()?;
+    if !context_ok(app, session) || unchanged(session, options) {
+        return None;
+    }
+    command(app, session, options).map(|(_, params)| (session.serial, params.to_string()))
 }
 
 /// The canvas preview while the dialog is open: the document as OK would leave it.
@@ -325,3 +475,11 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_preview_layer_tests.rs"]
+mod preview_layer_tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_unchanged_ok_tests.rs"]
+mod unchanged_ok_tests;

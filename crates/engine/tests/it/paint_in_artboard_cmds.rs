@@ -136,9 +136,11 @@ mod pdf_include_background_tests {
         }
         // The measured sample: alpha 0 at page pixel 150,60.
         assert_eq!(a[60 * 200 + 150], 0);
-        // The colours inside the red layer stay red (within JPEG tolerance).
+        // The colours inside the red layer stay red (within JPEG tolerance). The default quality keeps the
+        // codec's 2x2 chroma, which bleeds into the 16 px block that holds the layer's edge, so the
+        // probes sit in blocks clear of it.
         let (w, _, px) = colours(colour);
-        for (x, y) in [(30, 30), (70, 60), (110, 90)] {
+        for (x, y) in [(45, 45), (70, 60), (110, 90)] {
             assert!(close(px[(y * w + x) as usize], [220, 30, 30], 12), "({x}, {y}): {:?}", px[(y * w + x) as usize]);
         }
     }

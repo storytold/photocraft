@@ -143,10 +143,12 @@ pub fn path_json(p: &Path) -> Value {
 pub(super) fn fill_json(f: &Fill) -> Value {
     match f {
         Fill::Solid(c) => json!(hex(c)),
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } => json!({ "gradient": {
+        Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } => {
+            json!({ "gradient": {
             "stops": stops.iter().map(|(t, c)| json!([t, hex(c)])).collect::<Vec<_>>(),
-            "angle": angle, "scale": scale * 100.0, "style": format!("{style:?}").to_ascii_lowercase(), "reverse": reverse,
-            "opacityStops": opacity_stops, "midpoints": midpoints, "offset": [offset.0, offset.1], "dither": dither, "align": align } }),
+            "angle": angle, "scale": scale * 100.0, "aspectRatio": aspect_ratio, "style": format!("{style:?}").to_ascii_lowercase(), "reverse": reverse,
+            "opacityStops": opacity_stops, "midpoints": midpoints, "offset": [offset.0, offset.1], "dither": dither, "align": align } })
+        }
         Fill::Pattern { name, scale, .. } => json!({ "pattern": name, "scale": scale * 100.0 }),
     }
 }
@@ -191,7 +193,14 @@ pub(super) fn parse_fill(v: &Value) -> std::result::Result<Option<Fill>, String>
             g.get("reverse").and_then(Value::as_bool).unwrap_or(false),
         );
         // The rest of a gradient, so a read-modify-write (the shape swatches) loses nothing.
-        if let Fill::Gradient { opacity_stops, midpoints, offset, dither, align, .. } = &mut fill {
+        if let Fill::Gradient { aspect_ratio, opacity_stops, midpoints, offset, dither, align, .. } = &mut fill {
+            if let Some(v) = g.get("aspectRatio") {
+                *aspect_ratio = v
+                    .as_f64()
+                    .filter(|v| v.is_finite() && (1.0..=20.0).contains(v))
+                    .map(|v| v as f32)
+                    .ok_or("gradient aspectRatio must be a finite number from 1 to 20")?;
+            }
             let unit = |v: &Value| v.as_f64().map(|n| n.clamp(0.0, 1.0) as f32);
             if let Some(a) = list("opacityStops", "opacity stops")? {
                 *opacity_stops = a.iter().filter_map(|s| Some((unit(s.get(0)?)?, unit(s.get(1)?)?))).collect();
@@ -318,12 +327,12 @@ pub(super) fn live_json(l: &LiveShape) -> Value {
 }
 
 /// Stores the effective radii for the same star geometry used to draw the path.
-pub(super) fn clamp_star_radii(rect: [f64; 4], sides: u32, ratio: f64, outer: f64, inner: f64) -> (f64, f64) {
+pub(super) fn clamp_star_radii(rect: [f64; 4], sides: u32, ratio: f64, fills_box: bool, outer: f64, inner: f64) -> (f64, f64) {
     if !(0.0 < ratio && ratio < 1.0) || (outer == 0.0 && inner == 0.0) {
         return (outer, 0.0);
     }
     let [x, y, w, h] = rect;
-    let sharp = photocraft_vector::shapes::polygon(x, y, w, h, sides, ratio);
+    let sharp = photocraft_vector::shapes::regular_polygon(x, y, w, h, sides, ratio, fills_box);
     photocraft_vector::shapes::star_corner_radii(&sharp.subpaths[0], outer, inner)
 }
 
@@ -359,19 +368,23 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
             LiveShape::Triangle { rect: rect()?, corner_radius }
         }
         "polygon" | "star" => {
-            let (ps, pr, po, pi) = match prev {
-                Some(LiveShape::Polygon { sides, star_ratio, corner_radius, inner_corner_radius, .. }) => {
-                    (*sides, *star_ratio, *corner_radius, *inner_corner_radius)
+            let (ps, pr, po, pi, pf) = match prev {
+                Some(LiveShape::Polygon { sides, star_ratio, corner_radius, inner_corner_radius, fills_box, .. }) => {
+                    (*sides, *star_ratio, *corner_radius, *inner_corner_radius, *fills_box)
                 }
-                _ => (5, if kind == "star" { 0.5 } else { 1.0 }, 0.0, 0.0),
+                _ => (5, if kind == "star" { 0.5 } else { 1.0 }, 0.0, 0.0, false),
             };
             let radius = |key, prior| f64p(p, key).filter(|v| v.is_finite()).map_or(prior, |v| v.clamp(0.0, 1.0e6));
             let sides = f64p(p, "sides").map_or(ps, |v| v.round().clamp(3.0, 100.0) as u32);
             let ratio = f64p(p, "starRatio").map_or(if kind == "star" && pr >= 1.0 { 0.5 } else { pr }, |v| v.clamp(0.01, 1.0));
             let star_ratio = if kind == "polygon" && f64p(p, "starRatio").is_none() { 1.0 } else { ratio };
             let rect = rect()?;
-            let (corner_radius, inner_corner_radius) = clamp_star_radii(rect, sides, star_ratio, radius("cornerRadius", po), radius("innerCornerRadius", pi));
-            LiveShape::Polygon { rect, sides, star_ratio, corner_radius, inner_corner_radius }
+            // The Polygon tool's geometry, which fills `rect` (#13298); off by default, so scripts and
+            // edits of older polygons keep theirs.
+            let fills_box = p.get("fillsBox").and_then(Value::as_bool).unwrap_or(pf);
+            let (corner_radius, inner_corner_radius) =
+                clamp_star_radii(rect, sides, star_ratio, fills_box, radius("cornerRadius", po), radius("innerCornerRadius", pi));
+            LiveShape::Polygon { rect, sides, star_ratio, corner_radius, inner_corner_radius, fills_box }
         }
         "line" => {
             let (pf, pto, pw) = match prev {
@@ -388,19 +401,6 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
                     Some(LiveShape::ArrowLine { start, end, width, length, concavity, .. }) => (*start, *end, *width, *length, *concavity),
                     _ => (false, false, 52.0, 50.0, 0.0),
                 };
-                let dim = |key: &str, fallback: f64, min: f64, max: f64| -> Result<f64> {
-                    let value = match p.get(key) {
-                        Some(v) => v.as_f64().ok_or_else(|| bad(cmd, format!("`{key}` must be numeric")))?,
-                        None => fallback,
-                    };
-                    // Preserve scaled arrowhead dimensions when editing other properties.
-                    let preserved_scaled_size = p.get(key).is_none() && matches!(key, "arrowWidth" | "arrowLength") && value.is_finite();
-                    let value = if preserved_scaled_size { value.max(min) } else { value };
-                    if !value.is_finite() || (!preserved_scaled_size && !(min..=max).contains(&value)) {
-                        return Err(bad(cmd, format!("`{key}` must be within {min}..={max}")));
-                    }
-                    Ok(value)
-                };
                 // Reject invalid flag types rather than silently using defaults.
                 let flag = |key: &str, fallback: bool| -> Result<bool> {
                     match p.get(key) {
@@ -408,14 +408,29 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
                         None => Ok(fallback),
                     }
                 };
+                let (arrow_start, arrow_end) = (flag("arrowStart", ps)?, flag("arrowEnd", pe)?);
+                let dim = |key: &str, fallback: f64, min: f64, max: f64| -> Result<f64> {
+                    let value = match p.get(key) {
+                        Some(v) => v.as_f64().ok_or_else(|| bad(cmd, format!("`{key}` must be numeric")))?,
+                        None => fallback,
+                    };
+                    // Preserve scaled arrowhead dimensions when editing other properties. With both arrowheads off the
+                    // size is not drawn, so a scaled one below the minimum stays as it is, not raised to it.
+                    let preserved_scaled_size = p.get(key).is_none() && matches!(key, "arrowWidth" | "arrowLength") && value.is_finite();
+                    let value = if preserved_scaled_size && (arrow_start || arrow_end) { value.max(min) } else { value };
+                    if !value.is_finite() || (!preserved_scaled_size && !(min..=max).contains(&value)) {
+                        return Err(bad(cmd, format!("`{key}` must be within {min}..={max}")));
+                    }
+                    Ok(value)
+                };
                 LiveShape::ArrowLine {
                     from,
                     to,
                     weight,
-                    start: flag("arrowStart", ps)?,
-                    end: flag("arrowEnd", pe)?,
-                    width: dim("arrowWidth", pwidth, 1.0, 4096.0)?,
-                    length: dim("arrowLength", plen, 1.0, 4096.0)?,
+                    start: arrow_start,
+                    end: arrow_end,
+                    width: dim("arrowWidth", pwidth, 0.1, 10_000.0)?,
+                    length: dim("arrowLength", plen, 0.1, 50_000.0)?,
                     // A whole -50..50 % as in Photoshop (#13258); a shape saved with the old 0..100
                     // range keeps working when another property is edited.
                     concavity: dim("arrowConcavity", if pc.is_finite() { pc.clamp(-50.0, 50.0) } else { 0.0 }, -50.0, 50.0)?.round(),

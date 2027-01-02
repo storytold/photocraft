@@ -158,6 +158,21 @@ fn sample(kind: &str) -> Value {
 /// `colorize` off, so it stays gray.
 const GRAY_COLOUR: [&str; 7] = ["vibrance", "colorBalance", "blackWhite", "photoFilter", "channelMixer", "gradientMap", "selectiveColor"];
 
+/// Kinds the command itself refuses in an 8- or 16-bit Grayscale document (Hue/Saturation is
+/// greyed there, #14749; 32 bit was not measured and keeps it): their dialog never opens, so there
+/// is no preview to composite.
+const GRAY_REFUSED: [&str; 1] = ["hueSaturation"];
+
+/// Whether the command itself refuses `kind` in such a document: [`GRAY_REFUSED`], and Threshold (#26665) and
+/// Posterize (#25893) at 32 bits. Vibrance accepts only the 8- and 16-bit RGB cases here (#26732).
+fn command_refuses(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
+    let float = depth == SampleType::F32;
+    if kind == "vibrance" {
+        return mode != ColorMode::Rgb || float;
+    }
+    (mode == ColorMode::Grayscale && !float && GRAY_REFUSED.contains(&kind)) || (matches!(kind, "threshold" | "posterize") && float)
+}
+
 fn pm(p: &[f32; 4]) -> [f32; 4] {
     [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
 }
@@ -200,6 +215,9 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
                     if !full_sweep && selection != (kind_index + depth_index).is_multiple_of(2) {
                         continue;
                     }
+                    if kind != "vibrance" && command_refuses(kind, mode, depth) {
+                        continue;
+                    }
                     let params = sample(kind);
                     let preview = match preview_document(&doc, target, kind, &params) {
                         Ok(p) => p,
@@ -223,7 +241,13 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
                     let mut s = photocraft_engine::Session::new();
                     s.add_document(doc.clone(), None);
                     s.select_layer(target).unwrap();
-                    s.execute(&format!("image.adjustments.{kind}"), params).unwrap();
+                    let result = s.execute(&format!("image.adjustments.{kind}"), params);
+                    // Keep the GPU/CPU preview comparison even when the pixel command is no longer available.
+                    if command_refuses(kind, mode, depth) {
+                        assert!(result.is_err(), "{what}: the command should refuse it");
+                        continue;
+                    }
+                    result.unwrap();
                     let cmd = photocraft_compose::render(&s.active().unwrap().doc, b).into_px();
                     let d = max_diff(&on_gpu, &cmd, skip);
                     worst = worst.max(d);
@@ -254,7 +278,9 @@ fn clipped_target_preview_composites_on_the_gpu_like_the_command() {
         [(SampleType::U8, false), (SampleType::U16, true), (SampleType::F32, false), (SampleType::U8, true), (SampleType::U16, false), (SampleType::F32, true)];
     for (mode, offset) in [(ColorMode::Rgb, 0), (ColorMode::Grayscale, 3)] {
         for (i, kind) in photocraft_ui_egui::adjust_editors::KINDS.into_iter().enumerate() {
-            let (depth, selection) = PAIRS[(i + offset) % PAIRS.len()];
+            // A kind the command refuses at its pair's depth takes the next pair it accepts, so it keeps its case here.
+            let mut pairs = PAIRS.iter().cycle().skip((i + offset) % PAIRS.len()).take(PAIRS.len());
+            let Some(&(depth, selection)) = pairs.find(|(depth, _)| !command_refuses(kind, mode, *depth)) else { continue };
             let (doc, target) = clipped_document(mode, depth, selection);
             let params = sample(kind);
             let preview = match preview_document(&doc, target, kind, &params) {

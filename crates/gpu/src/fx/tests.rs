@@ -247,7 +247,14 @@ fn a_stroke_uses_the_chamfer_narrow_and_the_exact_field_wide() {
     use photocraft_doc::{FxCommon, FxPaint, StrokeFx, StrokePosition};
     let light = GlobalLight::default();
     let stroke = |size, position| {
-        Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size, position, paint: FxPaint::Color(Color::BLACK), overprint: false })
+        Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size,
+            position,
+            paint: FxPaint::Color(Color::BLACK),
+            overprint: false,
+            fill: Default::default(),
+        })
     };
     // Narrow (< STROKE_CHAMFER_MAX): the chamfer, exactly as before #3646.
     let narrow = program(&stroke(6.0, StrokePosition::Outside), &light, false);
@@ -317,6 +324,136 @@ fn bands_end_at_the_coordinate_ceiling() {
     assert_eq!(bands.len(), 2, "{bands:?}");
     assert_eq!((bands[0].y0, bands[0].y1, bands[1].y1), (i32::MAX - 100, i32::MAX - 36, i32::MAX));
     assert_eq!(super::bands(Rect::new(0, 0, 8, 10), 0).len(), 10, "a zero step still makes progress");
+}
+
+/// #15302: only the Softer Gaussian outer glow averages the contour at subpixel positions.
+/// The source must stay unshifted and the final stage must request the extra input pixel.
+/// Inner Glow's AA is a separate coverage pass; it must not acquire the outer glow's sampling.
+#[test]
+fn anti_aliased_outer_glow_samples_the_blurred_map() {
+    use photocraft_doc::{Contour, FxCommon, FxPaint, Glow, GlowSource, GlowTechnique};
+    let pts: [(f32, f32); 11] = [
+        (0.0, 0.0),
+        (0.117, 0.023),
+        (0.172, 0.055),
+        (0.234, 0.117),
+        (0.305, 0.234),
+        (0.383, 0.414),
+        (0.523, 0.688),
+        (0.617, 0.812),
+        (0.703, 0.891),
+        (0.805, 0.953),
+        (1.0, 1.0),
+    ];
+    let gaussian = Contour::Custom {
+        name: "Gaussian".into(),
+        points: pts.iter().map(|(input, output)| photocraft_doc::adjust::CurvePoint { input: *input, output: *output }).collect(),
+        corners: (0..pts.len()).map(|i| i > 0 && i < pts.len() - 1).collect(),
+    };
+    let glow = |anti_aliased: bool, contour: Contour, technique: GlowTechnique| Glow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        paint: FxPaint::Color(photocraft_color::Color::BLACK),
+        technique,
+        spread: 0.0,
+        size: 10.0,
+        contour,
+        anti_alias: anti_aliased,
+        range: 0.5,
+        jitter: 0.0,
+        noise: 0.0,
+        source: GlowSource::Edge,
+    };
+    fn shift_stages(p: &MapProgram) -> Vec<&Stage> {
+        p.stages.iter().filter(|s| s.kernel == Kernel::MShift).collect()
+    }
+    let light = GlobalLight::default();
+    // An outer Softer glow at Spread 0 normally builds no shift stage at all.
+    let off = program(&Effect::OuterGlow(glow(false, gaussian.clone(), GlowTechnique::Softer)), &light, false);
+    assert_eq!(shift_stages(&off).len(), 0, "an outer glow without Anti-aliased takes no shift stage");
+    let on = program(&Effect::OuterGlow(glow(true, gaussian.clone(), GlowTechnique::Softer)), &light, false);
+    assert!(shift_stages(&on).is_empty(), "a source shift would apply the offset twice");
+    let finish = on.stages.last().unwrap();
+    assert_eq!(finish.kernel, Kernel::MFinish);
+    assert_eq!(finish.p0[2], 2.0, "supersample the contour");
+    assert_eq!(finish.radius, 1, "read the next row and column even across page boundaries");
+    assert_eq!(off.stages.last().unwrap().radius, 0);
+    assert_ne!(on.key, off.key, "the flag has to invalidate the cached program");
+    // Unmeasured cases keep today's stages.
+    let linear = program(&Effect::OuterGlow(glow(true, Contour::Linear, GlowTechnique::Softer)), &light, false);
+    assert_eq!(shift_stages(&linear).len(), 0, "a Linear-contour outer glow still ignores Anti-aliased (#14951 leaves that contour unmeasured)");
+    assert_eq!(linear.stages.last().unwrap().radius, 0);
+    let precise_on = program(&Effect::OuterGlow(glow(true, gaussian.clone(), GlowTechnique::Precise)), &light, false);
+    let precise_off = program(&Effect::OuterGlow(glow(false, gaussian.clone(), GlowTechnique::Precise)), &light, false);
+    assert_eq!(precise_on.key, precise_off.key, "the Precise technique still ignores Anti-aliased (#14951 leaves it unmeasured)");
+    let inner_on = program(&Effect::InnerGlow(glow(true, gaussian.clone(), GlowTechnique::Softer)), &light, false);
+    let inner_off = program(&Effect::InnerGlow(glow(false, gaussian, GlowTechnique::Softer)), &light, false);
+    assert_ne!(inner_on.key, inner_off.key, "the checkbox invalidates the Inner Glow map without moving its source");
+    assert_eq!(shift_stages(&inner_on).len(), 1, "the inner glow keeps its one (invert) stage");
+    assert_eq!(shift_stages(&inner_on)[0].p0, [0.0, 0.0, 0.0, 1.0], "and that stage stays the identity shift");
+}
+
+/// Dilation and identity blurs keep the original program. Every other eligible size needs
+/// the contour footprint, including a nonzero Spread that rounds to zero dilation.
+#[test]
+fn anti_aliased_outer_glow_stage_follows_the_measured_geometry() {
+    use photocraft_doc::{Contour, FxCommon, FxPaint, Glow, GlowSource, GlowTechnique};
+    let pts: [(f32, f32); 11] = [
+        (0.0, 0.0),
+        (0.117, 0.023),
+        (0.172, 0.055),
+        (0.234, 0.117),
+        (0.305, 0.234),
+        (0.383, 0.414),
+        (0.523, 0.688),
+        (0.617, 0.812),
+        (0.703, 0.891),
+        (0.805, 0.953),
+        (1.0, 1.0),
+    ];
+    let gaussian = || Contour::Custom {
+        name: "Gaussian".into(),
+        points: pts.iter().map(|(input, output)| photocraft_doc::adjust::CurvePoint { input: *input, output: *output }).collect(),
+        corners: (0..pts.len()).map(|i| i > 0 && i < pts.len() - 1).collect(),
+    };
+    let glow = |size: f32, spread: f32, anti_aliased: bool| Glow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        paint: FxPaint::Color(photocraft_color::Color::BLACK),
+        technique: GlowTechnique::Softer,
+        spread,
+        size,
+        contour: gaussian(),
+        anti_alias: anti_aliased,
+        range: 0.5,
+        jitter: 0.0,
+        noise: 0.0,
+        source: GlowSource::Edge,
+    };
+    let contour_key = |e: &Effect| {
+        let p = program(e, &GlobalLight::default(), false);
+        assert!(!p.stages.iter().any(|s| s.kernel == Kernel::MShift));
+        let finish = p.stages.last().unwrap();
+        assert_eq!(finish.kernel, Kernel::MFinish);
+        ((finish.p0[2], finish.radius), p.key)
+    };
+    for (size, spread, what) in [
+        (1.0, 0.0, "Size 1 (blur width 1: the identity)"),
+        (2.0, 0.5, "Size 2 Spread 50 % (blur width 1)"),
+        (10.0, 0.5, "Size 10 Spread 50 % (dilates 5 px)"),
+        (10.0, 0.05, "Size 10 Spread 5 % (dilates 1 px too)"),
+    ] {
+        let on = contour_key(&Effect::OuterGlow(glow(size, spread, true)));
+        let off = contour_key(&Effect::OuterGlow(glow(size, spread, false)));
+        assert_eq!(on, off, "the {what} outer glow program moved with Anti-aliased: on {:?}, off {:?}", on.0, off.0);
+    }
+    for size in [1.2, 1.5, 2.0, 3.0, 20.0] {
+        let (mode, _) = contour_key(&Effect::OuterGlow(glow(size, 0.0, true)));
+        assert_eq!(mode, (2.0, 1), "Size {size} at Spread 0 must sample the contour over the pixel");
+    }
+    let thin = contour_key(&Effect::OuterGlow(glow(10.0, 0.04, true)));
+    assert_eq!(thin.0, (2.0, 1), "Spread 4 % dilates nothing (round(0.4) = 0)");
+    let thin_off = contour_key(&Effect::OuterGlow(glow(10.0, 0.04, false)));
+    assert_eq!(thin_off.0, (1.0, 0), "single contour lookup with the flag off");
+    assert_ne!(thin.1, thin_off.1, "the flag still invalidates that program's key");
 }
 
 #[test]
@@ -758,5 +895,89 @@ fn anti_aliased_satin_shifts_both_copies() {
         let mut flag_off = s.clone();
         flag_off.anti_alias = false;
         assert_eq!(shifts(s), shifts(flag_off), "the {what} Satin program moved with Anti-aliased");
+    }
+}
+
+/// An outer Smooth bevel past a straight hard edge (#25694): the CPU's window, in which a partially
+/// covered or bent (curved, diagonal) shape edge withholds the reach, is computed once as a row and a column pass that both shading
+/// stages read.
+#[test]
+fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
+    use crate::plan::Kernel;
+    use photocraft_doc::{Bevel, BevelStyle, BevelTechnique, Contour};
+    let bevel = |style, technique, size, soften| {
+        Effect::BevelEmboss(Bevel {
+            enabled: true,
+            style,
+            technique,
+            depth: 1.0,
+            up: true,
+            size,
+            soften,
+            angle: 90.0,
+            altitude: 30.0,
+            use_global_light: false,
+            gloss_contour: Contour::Linear,
+            gloss_anti_alias: false,
+            highlight: FxCommon::new(BlendMode::Screen, 1.0),
+            highlight_color: photocraft_color::Color::WHITE,
+            shadow: FxCommon::new(BlendMode::Multiply, 1.0),
+            shadow_color: photocraft_color::Color::BLACK,
+            contour: None,
+            texture: None,
+        })
+    };
+    let shading = |e: &Effect| -> Vec<([f32; 4], i32)> {
+        let p = program(e, &GlobalLight::default(), false);
+        p.stages.iter().filter(|s| s.kernel == Kernel::MBevelShade).map(|s| (s.p3, s.radius)).collect()
+    };
+    let window = |e: &Effect| -> Vec<([f32; 4], i32)> {
+        let p = program(e, &GlobalLight::default(), false);
+        p.stages.iter().filter(|s| s.kernel == Kernel::MPartial).map(|s| (s.p0, s.radius)).collect()
+    };
+    // Size 7: the tent blur has radius 6, so the window is 7 px.
+    let hard = bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0);
+    // The row pass reads one more pixel (each window pixel's right and lower neighbour).
+    assert_eq!(window(&hard), vec![([0.0, 7.0, 0.0, 0.0], 8), ([1.0, 7.0, 0.0, 0.0], 7)]);
+    assert_eq!(shading(&hard), vec![([1.0, 0.0, 0.0, 1.0], 1); 2]);
+    // Chisel, softened, other-size, contoured and textured Smooth bevels have no window (or no
+    // reach to restrict): only the measured Size 7 configuration reaches past.
+    let Effect::BevelEmboss(base) = bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0) else { unreachable!() };
+    let contoured =
+        Effect::BevelEmboss(Bevel { contour: Some(photocraft_doc::BevelContour { contour: Contour::Linear, range: 1.0, anti_alias: false }), ..base.clone() });
+    let textured = Effect::BevelEmboss(Bevel {
+        texture: Some(photocraft_doc::BevelTexture {
+            name: "t".into(),
+            id: String::new(),
+            scale: 1.0,
+            depth: 1.0,
+            invert: false,
+            link: true,
+            phase: (0.0, 0.0),
+        }),
+        ..base
+    });
+    // An outer chisel bevel always reaches one pixel past (its flag is on) but has no window.
+    let chisel = bevel(BevelStyle::OuterBevel, BevelTechnique::ChiselHard, 7.0, 0.0);
+    assert!(window(&chisel).is_empty(), "{chisel:?}");
+    let stages = shading(&chisel);
+    assert_eq!(stages.len(), 2, "{chisel:?}");
+    for (p3, _) in stages {
+        assert_eq!((p3[0], p3[3]), (1.0, 0.0), "{chisel:?}");
+    }
+    for e in [
+        bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 2.0),
+        bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 6.0, 0.0),
+        bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 5.0, 0.0),
+        bevel(BevelStyle::Emboss, BevelTechnique::Smooth, 7.0, 0.0),
+        contoured,
+        textured,
+    ] {
+        assert!(window(&e).is_empty(), "{e:?}");
+        let stages = shading(&e);
+        assert_eq!(stages.len(), 2, "{e:?}");
+        for (p3, _) in stages {
+            assert_eq!((p3[0], p3[3]), (0.0, 0.0), "{e:?}: no reach flag, no window flag");
+        }
     }
 }

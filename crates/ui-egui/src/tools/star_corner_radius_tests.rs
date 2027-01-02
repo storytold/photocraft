@@ -30,7 +30,7 @@ fn options_bar_probe() -> egui::Id {
 
 fn bar(record_hits: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let app = new_app();
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1280.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1800.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, app| {
             if record_hits {
                 let _ = inspect::record(ui, options_bar_probe(), |ui| crate::panels::options_bar(app, ui));

@@ -2,8 +2,8 @@
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 use photocraft_color::{BlendMode, Color, ColorMode};
-use photocraft_doc::{Document, Frame, Layer, LayerContent, LayerId, LiveShape, Path, VectorMask};
-use photocraft_geom::Affine;
+use photocraft_doc::{Document, Frame, Knot, Layer, LayerContent, LayerId, LiveShape, Path, VectorMask};
+use photocraft_geom::{Affine, Point};
 use photocraft_vector as vector;
 use serde_json::{Value, json};
 
@@ -70,6 +70,16 @@ fn check_lock(doc: &Document, id: LayerId) -> Result<()> {
     let locks = doc.effective_locks(id);
     if locks.all || locks.position { Err(bad("the frame or its containing group is locked")) } else { Ok(()) }
 }
+/// Whether a lock keeps layer `id` out of a new frame, as measured in the reference (#33938): its
+/// own position lock doesn't when it is a pixel layer or smart object. The kinds and the group
+/// position lock that weren't measured still do.
+pub fn locked_out_of_new_frame(doc: &Document, id: LayerId) -> bool {
+    let Some(path) = doc.path_of(id) else { return false };
+    let locks = doc.locks_at(&path);
+    let image = doc.layer_at(&path).is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)));
+    let position = if image { path.split_last().is_some_and(|(_, parent)| doc.locks_at(parent).position) } else { locks.position };
+    locks.all || position
+}
 /// The largest corner radius a frame takes, in pixels (#13875).
 pub const MAX_FRAME_RADIUS: f64 = 150_000.0;
 
@@ -81,19 +91,64 @@ pub const MAX_FRAME_RADIUS: f64 = 150_000.0;
 /// 1 %: 1 % of the apothem is below that (0.8 % of the radius on five sides, 0.5 % on three).
 /// The sharp star is stretched to the box first and rounded there, in document pixels, so the arcs
 /// stay circular and `radius` is the radius drawn on a frame that isn't square.
-pub fn star_path(sides: u64, percent: f64, radius: f64, w: f64, h: f64) -> Result<Path> {
+/// With `smooth` the inner points become curves between the outer ones (see `smooth_indents`).
+pub fn star_path(sides: u64, percent: f64, radius: f64, smooth: bool, w: f64, h: f64) -> Result<Path> {
     let sides = sides.clamp(3, 100);
     let inner = percent / 100.0 * (std::f64::consts::PI / sides as f64).cos();
+    box_filling_polygon(sides, inner, radius, smooth, w, h)
+}
+
+/// A Triangle or Polygon frame's unit outline (#22430): the polygon (a star below a `star_ratio`
+/// of 1) stretched so its tight box is the frame's `w` × `h` box, as a star frame is, not inscribed
+/// in the box's ellipse; its corners rounded by `radius` px after the stretch.
+fn box_filling_polygon(sides: u64, star_ratio: f64, radius: f64, smooth: bool, w: f64, h: f64) -> Result<Path> {
+    let sides = sides.clamp(3, 100);
     let sharp = vector::shapes::live_path(&LiveShape::Polygon {
         rect: [0.0, 0.0, w, h],
         sides: sides as u32,
-        star_ratio: inner,
+        star_ratio,
         corner_radius: 0.0,
         inner_corner_radius: 0.0,
+        fills_box: false,
     });
     let sized = normalized(&sharp)?.0.transform(&Affine { m: [w, 0.0, 0.0, h, 0.0, 0.0] });
-    let rounded = vector::shapes::round_corners_where(sized, radius, |i| vector::shapes::polygon_rounds_vertex(inner, i));
-    Ok(rounded.transform(&Affine { m: [1.0 / w, 0.0, 0.0, 1.0 / h, 0.0, 0.0] }))
+    // A star's inner points are its odd vertices.
+    let indents: Vec<_> = if smooth { sized.subpaths.iter().flat_map(|sp| sp.knots.iter().skip(1).step_by(2)).map(|k| k.anchor).collect() } else { Vec::new() };
+    let rounded = vector::shapes::round_corners_where(sized, radius, |i| vector::shapes::polygon_rounds_vertex(star_ratio, i));
+    Ok(smooth_indents(rounded, &indents).transform(&Affine { m: [1.0 / w, 0.0, 0.0, 1.0 / h, 0.0, 0.0] }))
+}
+
+/// `path` with each of its `indents` (a star's inner points) turned into a curve between the knots
+/// beside it (#33935), as measured in the reference application: the quadratic curve that has the
+/// inner point as its control point, so its cubic handles reach 2/3 of the way there. The curve
+/// leaves along the old edge, so it meets a rounded outer point's arc without a kink.
+fn smooth_indents(mut path: Path, indents: &[Point]) -> Path {
+    if indents.is_empty() {
+        return path;
+    }
+    let handle = |tip: Point, control: Point| Point::new(tip.x + (control.x - tip.x) * 2.0 / 3.0, tip.y + (control.y - tip.y) * 2.0 / 3.0);
+    for sp in &mut path.subpaths {
+        let mut knots: Vec<Knot> = Vec::with_capacity(sp.knots.len());
+        let mut control = None;
+        for mut knot in sp.knots.drain(..) {
+            if indents.contains(&knot.anchor) {
+                if let Some(tip) = knots.last_mut() {
+                    tip.out_ctrl = handle(tip.anchor, knot.anchor);
+                }
+                control = Some(knot.anchor);
+                continue;
+            }
+            if let Some(c) = control.take() {
+                knot.in_ctrl = handle(knot.anchor, c);
+            }
+            knots.push(knot);
+        }
+        if let (Some(c), Some(first)) = (control, knots.first_mut()) {
+            first.in_ctrl = handle(first.anchor, c);
+        }
+        sp.knots = knots;
+    }
+    path
 }
 
 fn geometry(p: &Value) -> Result<Frame> {
@@ -110,6 +165,12 @@ fn geometry(p: &Value) -> Result<Frame> {
             .as_f64()
             .filter(|r| r.is_finite() && (0.0..=MAX_FRAME_RADIUS).contains(r))
             .ok_or_else(|| bad("radius must be a number from 0 to 150000 pixels"))?,
+    };
+    // Smooth Star Indents (#33935), for Polygon stars. At 100 % the inner points lie on the polygon's
+    // edges, so the curves are those straight edges and the plain polygon is the same outline.
+    let smooth = match p.get("smoothIndents") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("smoothIndents must be true or false"))?,
     };
     let path = match shape {
         "rectangle" | "ellipse" | "triangle" | "polygon" => {
@@ -131,7 +192,9 @@ fn geometry(p: &Value) -> Result<Frame> {
                 }
             };
             if shape == "polygon" && star < 100.0 {
-                star_path(sides, star, radius, f64::from(w), f64::from(h))?
+                star_path(sides, star, radius, smooth, f64::from(w), f64::from(h))?
+            } else if kind == "polygon" {
+                box_filling_polygon(sides, 1.0, radius, false, f64::from(w), f64::from(h))?
             } else if radius > 0.0 && shape != "ellipse" {
                 // Rounded at the frame's size, then scaled into its unit outline, so the corners
                 // stay circular on a frame that isn't square.
@@ -157,6 +220,12 @@ fn geometry(p: &Value) -> Result<Frame> {
     }
     Ok(f)
 }
+
+/// The document-space outline `layer.new.frame` will create from `p`, for its live drag preview.
+pub fn preview_outline(p: &Value) -> Result<Path> {
+    Ok(geometry(p)?.outline())
+}
+
 fn normalized(path: &Path) -> Result<(Path, Affine)> {
     let (x0, y0, x1, y1) = path.control_bounds().ok_or_else(|| bad("the outline is empty"))?;
     let (w, h) = (x1 - x0, y1 - y0);
@@ -194,7 +263,9 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
         let child = match content {
             None => None,
             Some(id) => {
-                check_lock(doc, id)?;
+                if locked_out_of_new_frame(doc, id) {
+                    return Err(bad("the layer or its containing group is locked"));
+                }
                 let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
                 if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
                     || doc.is_background(id)
@@ -205,6 +276,10 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
                     return Err(bad("that layer is already a frame's image"));
                 }
                 let mut child = if matches!(l.content, LayerContent::Smart(_)) { l.clone() } else { crate::smart_cmds::layer_to_smart(doc, l)? };
+                if matches!(l.content, LayerContent::Raster(_)) {
+                    // A framed pixel layer loses its locks; a smart object keeps them (#33938).
+                    child.locks = Default::default();
+                }
                 child.id = id;
                 Some(child)
             }
@@ -277,7 +352,7 @@ fn from_layers_source(s: &Session, p: &Value) -> Result<(Option<(LayerId, bool)>
     let bounds = ids
         .iter()
         .filter_map(|id| st.doc.layer(*id))
-        .map(|l| crate::transform_cmds::transform_frame(&st.doc, l))
+        .map(|l| crate::transform_cmds::shown_frame(&st.doc, l))
         .reduce(|a, b| a.union(&b))
         .filter(|b| !b.is_empty())
         .unwrap_or(st.doc.bounds());
@@ -298,7 +373,13 @@ fn from_layers_geometry(bounds: photocraft_geom::Rect, p: &Value) -> Result<Fram
     // The source can span more than a valid frame. Size the safe unit outline first,
     // then validate the final clipping frame; the embedded content is never resized.
     let mut frame = geometry(&json!({"x":0,"y":0,"width":1,"height":1}))?;
-    frame.transform.m = [w, 0.0, 0.0, h, f64::from(bounds.x0) + (old_w - w) / 2.0, f64::from(bounds.y0) + (old_h - h) / 2.0];
+    // Keep integer sizes on pixel boundaries; a half-pixel origin would add a pixel
+    // to the reported bounds. Keep exact centering for fractional sizes.
+    let offset = |old: f64, new: f64| {
+        let centered = (old - new) / 2.0;
+        if new.fract() == 0.0 { centered.round() } else { centered }
+    };
+    frame.transform.m = [w, 0.0, 0.0, h, f64::from(bounds.x0) + offset(old_w, w), f64::from(bounds.y0) + offset(old_h, h)];
     if !frame.valid() {
         return Err(bad("invalid frame size or position"));
     }
@@ -359,13 +440,31 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // The image keeps the name of the upper layer it holds, not the frame's (#17329).
         let name = children.last().map_or_else(|| group.name.clone(), |upper| upper.name.clone());
-        let image = crate::smart_cmds::layers_to_smart(doc, &name, children)?;
+        // A frame composites its children in isolation. Keep a single image's mode on the
+        // smart object and use it on the frame where it meets the document backdrop (#30564).
+        // Layer effects blend on their own and are baked into the image. The special modes also
+        // blend Fill into their result, from Fill below 100 % or from the layer's own alpha
+        // when Transparency Shapes Layer is off; the frame cannot carry either, so those
+        // sources stay Normal.
+        let blend = match children.as_slice() {
+            [source]
+                if !source.is_group()
+                    && source.blend != BlendMode::PassThrough
+                    && !photocraft_compose::effects::has_effects(source)
+                    && (!photocraft_compose::psblend::fill_is_special(source.blend) || (source.fill_opacity >= 1.0 && source.advanced.transparency_shapes)) =>
+            {
+                source.blend
+            }
+            _ => BlendMode::Normal,
+        };
+        let mut image = crate::smart_cmds::layers_to_smart(doc, &name, children)?;
+        image.blend = blend;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if let Some(children) = l.children_mut() {
             *children = vec![image];
         }
         l.frame = Some(Box::new(f));
-        l.blend = BlendMode::Normal;
+        l.blend = blend;
         refresh(l);
         Ok(())
     });
@@ -391,6 +490,9 @@ pub const FRAME_STROKE_WIDTH: std::ops::RangeInclusive<f64> = 0.0..=288.0;
 /// The history step of the frame task bar's stroke swatch, width and alignment (#19676).
 pub const SET_FRAME_STROKE: &str = "Set Frame Stroke";
 
+/// The history step of a W, H, X or Y change on the Properties panel's frame page (#31351).
+pub const EDIT_FRAME: &str = "Edit Frame";
+
 /// `stroke` with its width clamped to [`FRAME_STROKE_WIDTH`], and the warning naming the clamp when it moved. A
 /// width equal to the frame's `current` one is kept as it is, so restoring a wider stroke the frame already had (a
 /// cancelled swatch preview resends the whole stroke) doesn't narrow it.
@@ -410,19 +512,30 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if !["transform", "stroke", "name"].iter().any(|key| p.get(key).is_some()) {
         return Err(bad("supply transform, stroke or name"));
     }
-    // The Frame tool moves a frame as a "Move" step (#13880), the frame task bar's stroke cells make a "Set Frame
-    // Stroke" step (#19676); every other change is "Frame Properties".
+    // The Frame tool moves a frame as a "Move" step (#13880), the frame task bar's and the frame page's stroke make a
+    // "Set Frame Stroke" step (#19676, #31351), the frame page's W, H, X and Y an "Edit Frame" step (#31351); every
+    // other change is "Frame Properties".
     let step = match p.get("historyName") {
         None | Some(Value::Null) => "Frame Properties",
         Some(v) if v.as_str() == Some("Move") => "Move",
+        Some(v) if v.as_str() == Some(EDIT_FRAME) => {
+            if p.get("transform").is_none() || p.get("stroke").is_some() || p.get("name").is_some() {
+                return Err(bad("`historyName` \"Edit Frame\" takes a transform and no stroke or name"));
+            }
+            EDIT_FRAME
+        }
         Some(v) if v.as_str() == Some(SET_FRAME_STROKE) => {
             if p.get("stroke").is_none() || p.get("transform").is_some() || p.get("name").is_some() {
                 return Err(bad("`historyName` \"Set Frame Stroke\" takes a stroke and no transform or name"));
             }
             SET_FRAME_STROKE
         }
-        Some(_) => return Err(bad("`historyName` must be \"Move\", \"Set Frame Stroke\" or null")),
+        Some(_) => return Err(bad("`historyName` must be \"Move\", \"Set Frame Stroke\", \"Edit Frame\" or null")),
     };
+    set_with_history(s, p, step)
+}
+
+fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
     let id = frame_id(s, p)?;
     let warning = s.edit(step, |doc, _| {
         check_lock(doc, id)?;
@@ -462,18 +575,27 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
 /// key shares with another frame's change is a step still, so taking it back can't drop that change. The documents
 /// share their unchanged tiles, so the comparison doesn't read their pixels.
 fn step_unchanged(st: &crate::DocState) -> bool {
-    st.history.undo_label() == Some(SET_FRAME_STROKE) && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
+    st.history.current_label() == SET_FRAME_STROKE && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
+}
+/// The outline Convert to Frame clips with: a shape's path or the type's glyphs.
+fn outline(doc: &Document, layer: &Layer) -> Option<Path> {
+    match &layer.content {
+        LayerContent::Shape(sh) => Some(sh.path.clone()),
+        LayerContent::Text(t) => Some(crate::type_extra_cmds::text_path(doc, t)),
+        _ => None,
+    }
+}
+/// The width and height Convert to Frame gives `layer` when it is sent no size.
+pub fn convert_size(doc: &Document, layer: &Layer) -> Option<(f64, f64)> {
+    let (_, t) = normalized(&outline(doc, layer)?).ok()?;
+    Some((t.m[0], t.m[3]))
 }
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::vector_cmds::layer_id(s, p)?;
     s.edit("Convert to Frame", |doc, active| {
         check_lock(doc, id)?;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        let outline = match &l.content {
-            LayerContent::Shape(sh) => sh.path.clone(),
-            LayerContent::Text(t) => crate::type_extra_cmds::text_path(doc, t),
-            _ => return Err(bad("select a shape or type layer")),
-        };
+        let outline = outline(doc, l).ok_or_else(|| bad("select a shape or type layer"))?;
         let (path, transform) = normalized(&outline)?;
         let mut f = Frame { path, transform, stroke: None };
         if p.get("width").is_some() || p.get("height").is_some() {
@@ -559,6 +681,20 @@ fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(json!({"layer":id.0,"content":child_id.0}))
 }
+
+/// A rectangle frame keeps the unit rectangle as its outline, in its own coordinate space.
+pub fn is_rectangle(frame: &Frame) -> bool {
+    static UNIT_RECT: std::sync::LazyLock<Path> =
+        std::sync::LazyLock::new(|| crate::vector_cmds::shape_path(&json!({"kind":"rect","rect":[0, 0, 1, 1]})).unwrap_or_default());
+    frame.path == *UNIT_RECT
+}
+
+/// The Frame bar's fit menu applies to an image in a rectangle frame.
+pub fn has_image_fit_menu(layer: &Layer) -> bool {
+    layer.frame.as_ref().is_some_and(|frame| is_rectangle(frame))
+        && layer.children().and_then(|children| children.first()).is_some_and(|child| matches!(child.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
+}
+
 fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     let id = frame_id(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -567,30 +703,43 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     let child = l.children().and_then(|c| c.first()).ok_or_else(|| bad("the frame has no image"))?;
     check_lock(&st.doc, id)?;
     check_lock(&st.doc, child.id)?;
-    // Transparent margins are part of a placed image. Fitting its painted-pixel bounds would
-    // progressively zoom a PNG on every click; use the immutable source canvas instead.
-    if let LayerContent::Smart(smart) = &child.content
-        && smart.warp.is_none()
-        && smart.perspective.is_none()
-        && let Some([x0, y0, x1, y1]) = crate::smart_cmds::source_box(&st.doc, smart)
-    {
+    let mode = p.get("mode").map_or(Some("contentToFrame"), Value::as_str);
+    // Transparent margins belong to the image. Reading the Smart Object's source canvas
+    // keeps repeated fitting from zooming an image in on its painted pixels each time.
+    let smart_source = match &child.content {
+        LayerContent::Smart(smart) if smart.warp.is_none() && smart.perspective.is_none() => crate::smart_cmds::pixel_transform_and_box(&st.doc, smart),
+        _ => None,
+    };
+    // A selected portion of a raster layer already has its own transform semantics.
+    // The Frame bar's fit menu isn't shown with a live pixel selection.
+    if has_image_fit_menu(l) && (mode == Some("centerContent") || st.doc.selection.is_none() || smart_source.is_some()) {
+        let (bounds, source_pose) = smart_source.map_or_else(
+            || {
+                let b = crate::transform_cmds::whole_layer_bounds(&st.doc, child);
+                ([b.x0, b.y0, b.x1, b.y1].map(f64::from), None)
+            },
+            |(pose, bounds)| (bounds, Some(pose)),
+        );
+        let child_id = child.id;
+        return fit_rectangular_image(s, mode, id, child_id, &f, bounds, source_pose);
+    }
+    if mode == Some("centerContent") {
+        return Err(bad("centerContent requires an image in a rectangle frame"));
+    }
+    if let Some((pose, [x0, y0, x1, y1])) = smart_source {
         let (w, h) = (x1 - x0, y1 - y0);
         if w <= 0.0 || h <= 0.0 {
             return Err(bad("the frame image has no canvas"));
         }
-        match p.get("mode").map_or(Some("contentToFrame"), Value::as_str) {
+        match mode {
             Some("frameToContent") => {
-                let transform = smart.transform.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
+                let transform = pose.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
                 return set(s, &json!({"layer":id.0,"transform":transform.m}));
             }
             Some("contentToFrame") => {
-                let [a, b, c, d, _, _] = f.transform.m;
-                let (fw, fh) = (a.hypot(b), c.hypot(d));
-                let k = (fw / w).max(fh / h);
-                let transform =
-                    f.transform.mul(&Affine { m: [k / fw, 0.0, 0.0, k / fh, (1.0 - w * k / fw) / 2.0 - x0 * k / fw, (1.0 - h * k / fh) / 2.0 - y0 * k / fh] });
+                let transform = proportional_pose(&f, x0, y0, w, h);
                 let child_id = child.id;
-                let relative = transform.mul(&smart.transform.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
+                let relative = transform.mul(&pose.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
                 // The same path as `edit.transform`, so the image's linked masks and Smart Filter
                 // mask move with it.
                 return s.edit("Fit Content to Frame", |doc, _| {
@@ -601,11 +750,11 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad("mode must be contentToFrame or frameToContent")),
         }
     }
-    let b = crate::transform_cmds::transform_frame(&st.doc, child);
+    let b = crate::transform_cmds::shown_frame(&st.doc, child);
     if b.is_empty() {
         return Err(bad("the frame content is empty"));
     }
-    match p.get("mode").map_or(Some("contentToFrame"), Value::as_str) {
+    match mode {
         Some("frameToContent") => set(s, &json!({"layer":id.0,"transform":[b.width(),0,0,b.height(),b.x0,b.y0]})),
         Some("contentToFrame") => {
             let [a, bv, c, d, _, _] = f.transform.m;
@@ -627,13 +776,63 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
         _ => Err(bad("mode must be contentToFrame or frameToContent")),
     }
 }
+
+fn proportional_pose(f: &Frame, x0: f64, y0: f64, width: f64, height: f64) -> Affine {
+    let [a, b, c, d, _, _] = f.transform.m;
+    let (fw, fh) = (a.hypot(b), c.hypot(d));
+    let k = (fw / width).max(fh / height);
+    f.transform.mul(&Affine { m: [k / fw, 0.0, 0.0, k / fh, (1.0 - width * k / fw) / 2.0 - x0 * k / fw, (1.0 - height * k / fh) / 2.0 - y0 * k / fh] })
+}
+
+fn fit_rectangular_image(
+    s: &mut Session,
+    mode: Option<&str>,
+    frame: LayerId,
+    child: LayerId,
+    f: &Frame,
+    [x0, y0, x1, y1]: [f64; 4],
+    source_pose: Option<Affine>,
+) -> Result<Value> {
+    let pose = source_pose.unwrap_or(Affine::IDENTITY);
+    let (width, height) = (x1 - x0, y1 - y0);
+    if width <= 0.0 || height <= 0.0 {
+        return Err(bad("the frame content is empty"));
+    }
+    let (step, relative) = match mode {
+        Some("frameToContent") => {
+            let transform = pose.mul(&Affine { m: [width, 0.0, 0.0, height, x0, y0] });
+            return set_with_history(s, &json!({"layer":frame.0,"transform":transform.m}), "Fit Frame to Content");
+        }
+        Some("contentToFrame") => {
+            let transform = proportional_pose(f, x0, y0, width, height);
+            let inverse = pose.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?;
+            ("Fill Content Proportionally", transform.mul(&inverse))
+        }
+        Some("centerContent") => {
+            let center = f.transform.apply(photocraft_geom::Point::new(0.5, 0.5));
+            let source_center = pose.apply(photocraft_geom::Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0));
+            ("Center Content", Affine::translate(center.x - source_center.x, center.y - source_center.y))
+        }
+        _ => return Err(bad("mode must be contentToFrame, frameToContent or centerContent")),
+    };
+    s.edit(step, |doc, _| {
+        // Fill without a usable unwarped Smart Object source box previously used edit.transform,
+        // which takes linked layers along.
+        let targets = if mode == Some("contentToFrame") && source_pose.is_none() { crate::transform_cmds::box_targets(doc, &[child]) } else { vec![child] };
+        for target in targets {
+            crate::transform_cmds::transform_by(doc, target, relative, photocraft_algo::transform::Interp::Bicubic)?;
+        }
+        Ok(json!({"layer":frame.0,"content":child.0}))
+    })
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     let spec = |id, label, params, enabled, run| CommandSpec { id, label, params, menu: &[], shortcut: None, journal: true, enabled, run };
     vec![
         spec(
             "layer.new.frame",
             "New Frame",
-            r#"{"x":i32,"y":i32,"width":u32,"height":u32,"shape":"rectangle|ellipse|triangle|polygon|custom"="rectangle","sides":3..100=5,"radius":0..150000=0 (px; rounds Rectangle, Triangle and Polygon corners),"starRatio":1..100=100 (%, Polygon: below 100 a star filling the box),"path":object?,"stroke":object|null?,"layer":id?,"name":str?} → {layer,frame:[x,y,w,h],shape}"#,
+            r#"{"x":i32,"y":i32,"width":u32,"height":u32,"shape":"rectangle|ellipse|triangle|polygon|custom"="rectangle","sides":3..100=5,"radius":0..150000=0 (px; rounds Rectangle, Triangle and Polygon corners),"starRatio":1..100=100 (%, Polygon: below 100 a star filling the box),"smoothIndents":bool=false (Polygon with starRatio below 100: the inner points become curves),"path":object?,"stroke":object|null?,"layer":id?,"name":str?} → {layer,frame:[x,y,w,h],shape}"#,
             frames_enabled,
             new_frame,
         ),
@@ -650,7 +849,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.frame.set",
             "Frame Properties",
-            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke"?}"#,
+            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke|Edit Frame"?}"#,
             has_doc,
             set,
         ),
@@ -666,7 +865,13 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             set_content,
         ),
-        spec("layer.frame.fit", "Fit Frame / Content", r#"{"layer":id?,"mode":"contentToFrame|frameToContent"="contentToFrame"}"#, has_doc, fit),
+        spec(
+            "layer.frame.fit",
+            "Fit Frame / Content",
+            r#"{"layer":id?,"mode":"contentToFrame|frameToContent|centerContent"="contentToFrame" (centerContent requires an image in a rectangle frame)}"#,
+            has_doc,
+            fit,
+        ),
     ]
 }
 #[cfg(test)]
@@ -676,10 +881,15 @@ mod convert_resize_tests;
 #[cfg(test)]
 mod enabled_by_kind_tests;
 #[cfg(test)]
+#[path = "frame_fit_menu_tests.rs"]
+mod frame_fit_menu_tests;
+#[cfg(test)]
 #[path = "frame_task_bar_stroke_tests.rs"]
 mod frame_task_bar_stroke_tests;
 #[cfg(test)]
 mod from_layers_background_tests;
+#[cfg(test)]
+mod from_layers_blend_tests;
 #[cfg(test)]
 mod from_layers_hidden_tests;
 #[cfg(test)]

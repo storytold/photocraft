@@ -215,16 +215,21 @@ fn dissolve_takes_a_partly_transparent_colour_alpha_as_its_odds() {
 
 #[test]
 fn a_whole_canvas_fill_keeps_its_shared_solid_tiles() {
-    // Two colours in the table, then black over the white 512 × 512 canvas: every 256 px tile is
-    // the fill's one shared tile, and the table step doesn't copy it per tile.
+    // Black and the transparent entry in the table, then black over the 512 × 512 canvas: every
+    // 256 px tile is the fill's one shared tile, and the table step doesn't copy it per tile.
+    // The shared tile is for a layer whose transparency may change, not the Background. New Layer
+    // is not available in Indexed Color (#17370), so that layer is the one the conversion keeps
+    // when Transparency is on, made ordinary by an opacity below 1.
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 512, "height": 512, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": 512, "height": 512, "background": "transparent"})).unwrap();
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
     s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": false})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "adaptive", "dither": "none", "transparency": true})).unwrap();
+    let index = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"layer": index.0, "opacity": 0.5})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
-    // The shared tile is for a layer whose transparency may change, not the Background.
-    s.execute("layer.new.layer", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert!(!st.doc.is_background(st.active_layer.unwrap()), "the conversion keeps a layer, not a Background");
     s.execute(CMD, json!({"contents": "black"})).unwrap();
     let st = s.active().unwrap();
     let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
@@ -250,4 +255,32 @@ fn preserve_transparency_keeps_a_partly_transparent_pixel_alpha() {
         assert!((c[3] - a).abs() < 0.01, "({x}, 50) keeps its alpha {a}, got {}", c[3]);
         assert_eq!([0, 1, 2].map(|i| (c[i] * 255.0).round() as u8), RED, "({x}, 50) takes the table colour");
     }
+}
+
+/// The transparent entry's colour is not a paint colour (#29063): a fill of nearly that colour takes
+/// the nearest other entry, both for one colour and where pixels snap to the table one by one.
+#[test]
+fn an_opaque_fill_never_takes_the_transparent_entry() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 4, "background": "transparent"})).unwrap();
+    let table = photocraft_doc::ColorTable { colors: vec![BLACK, WHITE, [128; 3]], transparent: Some(2) };
+    s.edit("setup", |doc, _| {
+        doc.mode = ColorMode::Indexed;
+        doc.color_table = Some(table.clone());
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let pre = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+    let b = st.doc.bounds();
+
+    s.execute("edit.fill", json!({"contents": "color", "color": "#787878"})).unwrap();
+    assert!(pixels(&s).iter().all(|(_, c)| *c == BLACK));
+
+    let mut surf = pre.clone();
+    let fmt = surf.format();
+    let gray = 120.0 / 255.0;
+    surf.write_region(b, &photocraft_raster::from_rgba(&fmt, [gray, gray, gray, 1.0]).repeat(16));
+    keep_in_color_table(&table, &pre, &mut surf, b, false);
+    assert_eq!(surf.rgba(0, 0), [0.0, 0.0, 0.0, 1.0]);
 }

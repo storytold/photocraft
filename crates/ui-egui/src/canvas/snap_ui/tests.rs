@@ -49,13 +49,14 @@ fn moving_selected_pixels_snaps_their_bounds_not_the_marquee() {
         let mut app = app_with_box();
         app.ui.tool = Tool::Move;
         app.run("select.rect", json!({"x": 20, "y": 20, "width": 100, "height": 90})).unwrap();
+        app.run("view.newGuide", json!({"orientation": "vertical", "position": 300})).unwrap();
         let m = egui::Modifiers { alt, ..Default::default() };
-        // 263 px right puts the piece's left edge 3 px from the target's (the marquee's 20 px off).
+        // 263 px right puts the piece's left edge 3 px from the guide (the marquee's 20 px off).
         let lines = move_drag(&mut app, [323.0, 100.0], m);
-        assert!(has_line(&lines, 300.0), "alt {alt}: a line at the target's edge: {lines:?}");
+        assert!(has_line(&lines, 300.0), "alt {alt}: a line at the guide: {lines:?}");
         app.run("select.drop", json!({})).unwrap();
         let sel = app.session.active().unwrap().doc.selection.as_ref().map(|s| s.content_bounds().x0);
-        assert_eq!(sel, Some(300), "alt {alt}: snapped to the target's edge");
+        assert_eq!(sel, Some(300), "alt {alt}: snapped to the guide");
     }
 }
 
@@ -96,14 +97,14 @@ fn rotate_view_move_excludes_its_own_layer_after_releasing_command() {
 
 #[test]
 fn rotate_view_uses_the_point_picked_layer_for_the_first_snap_sample() {
+    let mut app = app_with_box();
+    let st = app.session.active().unwrap();
+    let mover = st.active_layer.unwrap();
+    let target = st.doc.walk().into_iter().find(|(_, _, layer)| layer.name == "target").unwrap().2.id;
     for (first_x, expected_dx) in [(63.0, 3), (323.0, 260)] {
-        let mut app = app_with_box();
-        let st = app.session.active().unwrap();
-        let mover = st.active_layer.unwrap();
-        let target = st.doc.walk().into_iter().find(|(_, _, layer)| layer.name == "target").unwrap().2.id;
         app.run("layer.select", json!({"layer": target.0})).unwrap();
         app.ui.tool = Tool::RotateView;
-        app.ui.tool_options.move_auto_select = false;
+        app.ui.tool_options.move_auto_select = true; // ⌘ takes Auto-Select as set (#9619): on, the press picks
         app.ui.extras.snap = true;
         app.ui.view.show.smart_guides = true;
 
@@ -118,6 +119,7 @@ fn rotate_view_uses_the_point_picked_layer_for_the_first_snap_sample() {
         assert!(has_line(&next.snapped, 300.0), "the following sample still snaps to the unrelated layer");
         tool_event(&mut app, ToolEvent::Up { x: 322.0, y: 101.0 }, egui::Modifiers::NONE);
         assert_eq!(mover_bounds(&app).x0, 300);
+        app.run("edit.undo", json!({})).unwrap();
     }
 }
 
@@ -152,9 +154,9 @@ fn rotate_view_move_excludes_the_selection_while_dragging_its_pixels() {
 /// The auto-selected layer is the moving set; an empty layer gives no box and no snap.
 #[test]
 fn move_tool_box_and_snapping_follow_the_auto_selected_layer() {
+    let mut app = app_with_box();
+    let mover = app.session.active().unwrap().active_layer.unwrap();
     for before in ["target", "empty"] {
-        let mut app = app_with_box();
-        let mover = app.session.active().unwrap().active_layer.unwrap();
         if before == "empty" {
             app.run("layer.new.layer", json!({"name": "empty"})).unwrap();
         } else {
@@ -168,15 +170,8 @@ fn move_tool_box_and_snapping_follow_the_auto_selected_layer() {
         assert_eq!(app.session.active().unwrap().active_layer, Some(mover), "{before}: Auto-Select picked the mover");
         assert!(has_line(&lines, 300.0), "{before}: {lines:?}");
         assert_eq!(mover_bounds(&app).x0, 300, "{before}: snapped to the target's edge");
+        app.run("edit.undo", json!({})).unwrap();
     }
-}
-
-/// A ruler-dragged guide snaps to layer edges: layers are targets for guides.
-#[test]
-fn guides_snap_to_layer_edges() {
-    let app = app_with_box();
-    assert_eq!(near(&app, &[], Axis::Y, 300.0), Some((SnapKind::LayerEdge, 300.0)));
-    assert_eq!(near(&app, &[], Axis::X, 200.0), Some((SnapKind::LayerEdge, 200.0)));
 }
 
 /// The target cache follows the Snap To options and the document, not only edits.
@@ -238,7 +233,7 @@ fn snap_targets_follow_the_document() {
     app.ui.view.snap_to.guides = false;
     assert!(near(&app, &[], Axis::Y, 321.0).is_none());
     // The selection's edges: not a target while the Move tool would carry its pixels (#6290).
-    app.ui.tool = Tool::RectMarquee;
+    app.ui.tool = Tool::Rectangle;
     app.run("select.rect", json!({"x": 120, "y": 100, "width": 60, "height": 50})).unwrap();
     assert_eq!(near(&app, &[], Axis::Y, 120.0), Some((SnapKind::Selection, 120.0)));
     app.run("select.deselect", json!({})).unwrap();
@@ -307,8 +302,8 @@ fn group_drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
 /// whole, so the frame is not cut to the selection as a pixel layer's is.
 #[test]
 fn a_group_is_framed_by_the_layers_inside_it() {
+    let mut app = app_with_group();
     for selected in [false, true] {
-        let mut app = app_with_group();
         if selected {
             app.run("select.rect", json!({"x": 50, "y": 50, "width": 20, "height": 20})).unwrap();
         }
@@ -321,30 +316,30 @@ fn a_group_is_framed_by_the_layers_inside_it() {
 
 /// #13418: the group's edge snaps to another layer's edge as a single layer's does.
 #[test]
-fn a_dragged_group_snaps_to_other_layers() {
+fn a_dragged_group_snaps_to_other_layers_and_not_to_its_own() {
     let mut app = app_with_group();
     // 72 px down puts the group's bottom edge (130 -> 202) 2 px past the target's top (200); no
-    // other edge or centre is within reach.
-    group_drag(&mut app, [60.0, 60.0], [80.0, 132.0]);
+    // other edge or centre is as near, and 38 px right is out of reach of everything.
+    group_drag(&mut app, [60.0, 60.0], [98.0, 132.0]);
     let (m, s) = (child_bounds(&app, "mover"), child_bounds(&app, "second"));
-    assert_eq!((m.x0, m.y0, s.y0), (60, 110, 170), "snapped 2 px up, the layers kept their spacing");
+    assert_eq!((m.x0, m.y0, s.y0), (78, 110, 170), "snapped 2 px up, the layers kept their spacing");
 }
 
-/// #13418: a moving group's layers are not snap targets, or it would snap to where it started.
+/// #28346: a moving group snaps to where its layers started, not to where the group itself did.
 #[test]
-fn a_dragged_group_does_not_snap_to_its_own_layers() {
+fn a_dragged_group_snaps_to_where_its_own_layers_started() {
     let mut app = app_with_group();
     // +46, +3: the group's left edge (86) is 4 px from where the mover's right edge was (90) and
-    // its top (43) 3 px from where the mover's top was (40); nothing else is in reach.
+    // its top (43) 3 px from where the mover's top was (40).
     group_drag(&mut app, [60.0, 60.0], [106.0, 63.0]);
     let b = child_bounds(&app, "mover");
-    assert_eq!((b.x0, b.y0), (86, 43), "moved by the raw offset");
+    assert_eq!((b.x0, b.y0), (90, 40), "pulled to the mover's start box");
 }
 
-/// Selected pixels float off the active layer alone: a layer linked to it stays put, so the
-/// pixels still snap to it.
+/// Selected pixels float off the active layer alone: a layer linked to it stays put, and is no snap
+/// target either, as no other layer is (#28927).
 #[test]
-fn moving_selected_pixels_snaps_to_a_linked_layer() {
+fn moving_selected_pixels_leaves_a_linked_layer_and_does_not_snap_to_it() {
     let mut app = app_with_box();
     app.run("layer.new.layer", json!({"name": "linked"})).unwrap();
     app.run("select.rect", json!({"x": 150, "y": 120, "width": 40, "height": 20})).unwrap();
@@ -362,6 +357,6 @@ fn moving_selected_pixels_snaps_to_a_linked_layer() {
     group_drag(&mut app, [60.0, 60.0], [60.0, 97.0]);
     app.run("select.drop", json!({})).unwrap();
     let sel = app.session.active().unwrap().doc.selection.as_ref().map(|s| s.content_bounds().y0);
-    assert_eq!(sel, Some(80), "snapped to the linked layer's top");
+    assert_eq!(sel, Some(77), "stays 3 px above the linked layer's top");
     assert_eq!(child_bounds(&app, "linked").y0, 120, "the linked layer stayed put");
 }

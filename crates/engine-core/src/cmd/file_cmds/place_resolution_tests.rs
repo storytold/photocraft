@@ -47,7 +47,7 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 /// The measured case, as PNG and as TIFF: 0.24, 24 × 14.4 px centred on the canvas (188 to 212
-/// across; the box starts on a whole pixel, 143 for the measured 142.8, as every place does).
+/// across; the box keeps the measured 142.8 (#14114), and the pixels start on the whole pixel 143).
 #[test]
 fn a_300_ppi_file_placed_into_72_ppi_comes_in_at_its_physical_size() {
     for name in ["src.png", "src.tif"] {
@@ -56,7 +56,7 @@ fn a_300_ppi_file_placed_into_72_ppi_comes_in_at_its_physical_size() {
         assert!(close(scale, 24.0), "{name}: scale {scale}");
         assert!(close(x0, 188.0) && close(x1, 212.0), "{name}: across {x0}..{x1}");
         assert!(close(x1 - x0, 24.0) && close(y1 - y0, 14.4), "{name}: {}×{}", x1 - x0, y1 - y0);
-        assert!(close(y0, 143.0), "{name}: top {y0}");
+        assert!(close(y0, 142.8), "{name}: top {y0}");
         // The pixels are the resampled 24 × 14.4 (its last row partly covered), not the file's 100 × 60.
         let cache = placed(&s).cache.unwrap().content_bounds();
         assert_eq!((cache.x0, cache.y0, cache.x1, cache.y1), (188, 143, 212, 158), "{name}: rendered pixels");
@@ -77,7 +77,7 @@ fn the_smart_object_keeps_the_full_resolution_contents() {
     }
     let [a, b, c, d, e, f] = so.transform.m;
     assert!(close(a, 0.24) && close(d, 0.24) && close(b, 0.0) && close(c, 0.0), "scaled by 0.24: {:?}", so.transform.m);
-    assert!(close(e, 188.0) && close(f, 143.0), "at 188,143: {:?}", so.transform.m);
+    assert!(close(e, 188.0) && close(f, 142.8), "at 188,142.8: {:?}", so.transform.m);
 
     s.execute("layer.smartObjects.editContents", json!({})).unwrap();
     let contents = &s.active().unwrap().doc;
@@ -132,4 +132,20 @@ fn an_explicit_scale_is_not_changed_by_the_resolution() {
     let (scale, [x0, y0, x1, y1]) = scale_and_bounds(&r);
     assert!(close(scale, 50.0), "scale {scale}");
     assert_eq!([x0, y0, x1, y1], [175.0, 135.0, 225.0, 165.0]);
+}
+
+/// A flat PDF PhotoCraft saved at 72 ppi opens at its saved 120 × 80 px, but placed it has its page's size at the
+/// import resolution, 500 × 333 px at 300 ppi as a PDF from another program has: a 300 ppi document takes it 1:1.
+#[test]
+fn a_72_ppi_photocraft_pdf_placed_into_a_300_ppi_document_comes_in_at_its_page_size() {
+    let source = session(120, 80, 72.0);
+    let bytes = photocraft_io::export(&source.active().unwrap().doc, "src.pdf", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+    let opened = photocraft_io::import("src.pdf", &bytes).unwrap().document;
+    assert_eq!((opened.size.width, opened.size.height), (120, 80), "File › Open keeps the saved size");
+
+    let mut s = session(2000, 1500, 300.0);
+    let r = place_bytes(&mut s, "src.pdf", bytes, None, &json!({"fit": false})).unwrap();
+    let (scale, [x0, y0, x1, y1]) = scale_and_bounds(&r);
+    assert!(close(scale, 100.0), "placed 1:1: {scale}");
+    assert!((x1 - x0 - 500.0).abs() < 1.0 && (y1 - y0 - 333.0).abs() < 1.0, "the page's size: {}×{}", x1 - x0, y1 - y0);
 }

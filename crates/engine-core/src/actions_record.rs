@@ -9,8 +9,12 @@
 //! - any other `layer` id becomes the layer's name when the name is unique in the document, and
 //!   `layer.select` always does (selecting is choosing a layer by name, as Photoshop records
 //!   it); an ambiguous name keeps the id, which still replays on the recording document;
+//! - each id in the `layers` of an Artboard edit becomes the name, with its `occurrence`
+//!   when several artboards share it;
 //! - a mask drop's destination (`layer.layerMask.moveTo`'s `to`) becomes the layer's name, with
 //!   `toOccurrence` when several layers share it;
+//! - a Calculations source or mask in the active document drops its tab index; its layer id becomes
+//!   `{"active": true}` for the active layer, otherwise the layer's name where that is unique;
 //! - the Type tool's keystrokes fold into the `type.create` that made the layer. On an existing
 //!   layer, each replacement stays separate so replay keeps style runs between edited spans.
 //!
@@ -22,6 +26,49 @@ use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::color_cmds::ColorExt;
+
+/// One action on [`ActionRecording::playback_stack`]: its name, and its row (index in the playable
+/// list and set) where known, so an action calling another of the same name (another set's, or
+/// another row of its own set) is not taken for a loop (#26172).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaybackFrame {
+    /// The action's name (the playback's history label comes from the outermost one).
+    pub name: String,
+    /// The index in [`ActionState::playable`](crate::actions_cmds::ActionState::playable) and the set.
+    pub row: Option<(usize, Option<String>)>,
+}
+
+impl PlaybackFrame {
+    /// The frame of the action at `index` of the playable list.
+    pub fn of(index: usize, action: &craft::automation::actions::Action) -> Self {
+        Self { name: action.name.clone(), row: Some((index, action.set.clone())) }
+    }
+
+    /// Whether `self` and `other` are the same action: the same row of the same name, or the same
+    /// name where either row is unknown.
+    pub fn same(&self, other: &PlaybackFrame) -> bool {
+        self.name == other.name && (self.row.is_none() || other.row.is_none() || self.row == other.row)
+    }
+}
+
+impl From<&str> for PlaybackFrame {
+    fn from(name: &str) -> Self {
+        Self { name: name.to_owned(), row: None }
+    }
+}
+
+impl From<String> for PlaybackFrame {
+    fn from(name: String) -> Self {
+        Self { name, row: None }
+    }
+}
+
+impl PartialEq<&str> for PlaybackFrame {
+    fn eq(&self, other: &&str) -> bool {
+        self.name == *other
+    }
+}
 
 /// Action recording and playback state ([`Session::recording`]): what the pipeline reads to
 /// journal steps into a recording, and the depth and step counters that bound playback, batches
@@ -30,6 +77,9 @@ use crate::Session;
 pub struct ActionRecording {
     /// Journal length when recording started, and the action index being recorded into.
     pub target: Option<(usize, usize)>,
+    /// Journal length at `actions.record`. `target`'s start moves past it each time the recording takes what it has so
+    /// far into the action.
+    pub began: usize,
     /// Painting-tool strokes are recorded only when the user enables them for this session.
     pub record_tools: bool,
     /// Bumped by each `actions.record`, so a background job knows whether the recording it was
@@ -37,8 +87,8 @@ pub struct ActionRecording {
     pub take: u64,
     /// Nesting depth of `actions.play`, bounded by the playback stack limit.
     pub playing: u8,
-    /// Active action names, for cycle detection in engine and desktop playback.
-    pub playback_stack: Vec<String>,
+    /// Active actions, for cycle detection in engine and desktop playback.
+    pub playback_stack: Vec<PlaybackFrame>,
     /// Number of steps executed by the current top-level playback tree.
     pub playback_steps: u64,
     /// Set for a batch nested in a played action or another batch: the playback counter it carries
@@ -51,6 +101,14 @@ pub struct ActionRecording {
     pub script_depth: u8,
     /// Steps run by the current top-level script and everything it calls.
     pub script_steps: u64,
+    /// Set while the Image Processor plays an action: it writes the files itself, so a Save step of any action
+    /// played inside is skipped.
+    pub skip_saves: bool,
+    /// The journal entries of each script file run through File › Scripts › Browse… while recording (#13849), from
+    /// where it began to where it ended (`None` while it runs): never steps of the recorded action, which records the
+    /// run as one Browse… step naming the file. A flush the file's commands cause (an `actions.play`, or `actions.move`
+    /// of a recorded step) so commits only what was recorded before it. Emptied when a recording starts or stops.
+    pub script_files: Vec<(usize, Option<usize>)>,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.
@@ -90,7 +148,33 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         return serde_json::json!({"offset": offset});
     }
+    // The Liquify and RAW Develop workspaces capture their target when they open, "pixels" included. A step on
+    // plain pixels records no target, so replay follows what the Channels or Layers panel targets then.
+    if matches!(id, "filter.liquify" | crate::lens_cmds::RAW)
+        && params.get("target").is_some_and(|t| t.as_str() == Some("pixels"))
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("target");
+    }
+    crate::mode_cmds::forget_bitmap_dialog_seed(id, &mut params);
+    // A drop with an artboard active records the board's id, which (like a point on it) means nothing in another document, so
+    // the step places as one without a board does.
+    if matches!(id, "file.placeEmbedded" | "file.placeLinked")
+        && let Some(object) = params.as_object_mut()
+        && object.remove("artboard").is_some_and(|board| !board.is_null())
+    {
+        object.remove("center");
+    }
     let Some(doc) = before.doc.as_deref() else { return params };
+    // The tab menu always names the document by its position; on the active document the step follows whichever is
+    // active at replay (#27779).
+    if id == crate::file_cmds::SET_CONTENT_CREDENTIALS
+        && let Some(index) = params.get("document").and_then(Value::as_u64)
+        && s.documents().iter().position(|st| st.doc.id == doc.id).is_some_and(|active| active as u64 == index)
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("document");
+    }
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()
         && params.get("center").is_none_or(Value::is_null)
@@ -122,6 +206,15 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if matches!(id, "layer.layerMask.moveTo" | "layer.vectorMask.moveTo") {
         portable_mask_destination(doc, &mut params);
     }
+    if id == "image.calculations" {
+        portable_calculations_sources(s, before, doc, &mut params);
+    }
+    if id == "layer.renameLayer" {
+        portable_rename_layers(doc, &before.selected, &mut params);
+    }
+    if id == "layer.artboard.set" {
+        portable_artboards(doc, &mut params);
+    }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
     let only_selected = before.selected.len() <= 1;
@@ -136,6 +229,86 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         obj.insert("layer".into(), Value::String(layer.name.clone()));
     }
     params
+}
+
+/// The two sources and the mask of a Calculations step, nested or as flat keys: one in the document the step ran
+/// on (`target`) follows the document it replays on, its active layer follows the active layer there (the
+/// reference application records no layer for it), and any other layer goes by its name where that is unique.
+/// The lookup runs after the command, whose New Document result is appended and so moves no index.
+fn portable_calculations_sources(s: &Session, before: &Before, target: &Document, params: &mut Value) {
+    let Some(params) = params.as_object_mut() else { return };
+    for key in ["source1", "source2", "mask"] {
+        if let Some(source) = params.get_mut(key).and_then(Value::as_object_mut) {
+            portable_source(s, before, target, source, "document", "layer");
+        } else {
+            portable_source(s, before, target, params, &format!("{key}Document"), &format!("{key}Layer"));
+        }
+    }
+}
+
+fn portable_source(s: &Session, before: &Before, target: &Document, source: &mut serde_json::Map<String, Value>, document_key: &str, layer_key: &str) {
+    let index = source.get(document_key).and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    let (doc, own) = match index {
+        None => (target, true),
+        Some(i) => match s.documents().get(i) {
+            Some(state) if state.doc.id == target.id => {
+                source.remove(document_key);
+                (target, true)
+            }
+            Some(state) => (&*state.doc, false),
+            None => return,
+        },
+    };
+    let Some(layer) = source.get(layer_key).and_then(Value::as_u64).and_then(|id| doc.layer(LayerId(id))) else { return };
+    if own && before.active_layer == Some(layer.id) {
+        source.insert(layer_key.into(), json!({"active": true}));
+    } else if !layer.name.is_empty() && doc.walk().iter().filter(|(_, _, l)| l.name == layer.name).count() == 1 {
+        source.insert(layer_key.into(), json!({"name": layer.name}));
+    }
+}
+
+/// Record the selection when the ordered list represents the whole selection. Otherwise keep the
+/// explicit targets and their order, using the names before the rename changed them.
+fn portable_rename_layers(doc: &Document, selected: &[LayerId], params: &mut Value) {
+    let Some(layers @ Value::Array(_)) = params.get_mut("layers") else { return };
+    let Some(list) = layers.as_array() else { return };
+    let top_down = crate::layer_multi_cmds::layers_top_down(doc, selected);
+    if !top_down.is_empty() && list.len() == top_down.len() && list.iter().zip(top_down).all(|(value, id)| value.as_u64() == Some(id.0)) {
+        *layers = json!("selected");
+        return;
+    }
+
+    let names = crate::layer_multi_cmds::rename_name_index(doc);
+    let portable = list
+        .iter()
+        .map(|value| {
+            let Some(id) = value.as_u64().map(LayerId) else { return value.clone() };
+            let Some(layer) = doc.layer(id) else { return value.clone() };
+            let Some(matching) = names.get(layer.name.as_str()) else { return value.clone() };
+            if matching.len() == 1 {
+                return json!(layer.name);
+            }
+            matching.iter().position(|&found| found == id).map_or_else(|| value.clone(), |occurrence| json!({"name": layer.name, "occurrence": occurrence}))
+        })
+        .collect();
+    *layers = Value::Array(portable);
+}
+
+/// The boards an Artboard edit lists become their names, so the step finds them on another document. A name
+/// several boards share gets its `occurrence` among the boards of that name, in document order: an id could
+/// be another board there. All of them stay listed: a size or background goes to these boards.
+fn portable_artboards(doc: &Document, params: &mut Value) {
+    let Some(list) = params.get_mut("layers").and_then(Value::as_array_mut) else { return };
+    let layers = doc.walk();
+    for value in list {
+        let Some(layer) = value.as_u64().and_then(|id| doc.layer(LayerId(id))) else { continue };
+        let same: Vec<LayerId> = layers.iter().filter(|(_, _, l)| l.artboard().is_some() && l.name == layer.name).map(|(_, _, l)| l.id).collect();
+        match same.iter().position(|id| *id == layer.id) {
+            Some(_) if same.len() == 1 => *value = json!(layer.name),
+            Some(occurrence) => *value = json!({"name": layer.name, "occurrence": occurrence}),
+            None => {}
+        }
+    }
 }
 
 /// A mask drop's `to` id becomes the layer's name, and `toOccurrence` which of several layers of
@@ -210,6 +383,10 @@ pub(crate) fn fold_keystroke(s: &mut Session, id: &str, params: &Value, previous
     }
     let Some(lo) = lp.as_object_mut() else { return Keystroke::None };
     lo.insert("text".into(), Value::String(text));
+    let at = s.journal.len().saturating_sub(1);
+    if let Some(st) = s.active_mut() {
+        st.type_steps.folded_into(at);
+    }
     Keystroke::Folded
 }
 
@@ -228,6 +405,27 @@ pub fn replayable(id: &str) -> bool {
             // every script edit twice (#3057).
             && !matches!(id, "edit.transform.again" | "edit.transform.againCopy" | "file.scripts.browse")
             && (shell_view_command(id) || shell_save_command(id) || crate::commands::find(id).is_some_and(|c| c.journal)))
+}
+
+/// A call that keeps nothing: the Customize Toolbar dialog's preset previews (`edit.toolbar` with
+/// `apply: false`, #23793) and File Info's template operations (`file.fileInfo` with `template`:
+/// list, apply and export) are not steps of the action being recorded. An export that writes a
+/// template file is not a document edit either: replaying it would write that path again without
+/// asking. Only the accepted File Info edit is a step. Saving to a path still writes a file, so
+/// that call is recorded. Neither is a Filter Gallery catalogue query, which would also become the
+/// filter Last Filter repeats (#30204).
+pub fn keeps_nothing(id: &str, params: &Value) -> bool {
+    if crate::gallery_cmds::is_catalogue_query(id, params) {
+        return true;
+    }
+    match id {
+        "edit.toolbar" => {
+            let writes = params.get("savePreset").and_then(|operation| operation.get("path")).and_then(Value::as_str).is_some();
+            params.get("apply").and_then(Value::as_bool) == Some(false) && !writes
+        }
+        "file.fileInfo" => params.get("template").is_some() || params.as_object().is_none_or(serde_json::Map::is_empty),
+        _ => false,
+    }
 }
 
 /// File › Save, Save As and Save a Copy, and File › Export › Export As, recorded by the desktop
@@ -268,8 +466,77 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
     )
 }
 
+/// Video Frames to Layers' params without `askOverLimit`, for every journal entry of the command (#26747).
+pub(crate) fn without_ask_over_limit(id: &str, mut p: Value) -> Value {
+    if id == "file.import.videoFramesToLayers"
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("askOverLimit");
+    }
+    p
+}
+
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
+/// A Make Selection step keeps the feather it ran with.
+/// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
+/// three as the document has them now, after the command (#27409). The Variables dialog's `coalesce`
+/// key is left out: it names one open dialog ([`crate::variables_cmds::DIALOG_KEY`]). Video Frames to Layers keeps
+/// no `askOverLimit`: a played step has no one to answer, so it imports up to the frame limit (#26747).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
+    // Playback reads a step without a feather as 0, so one that used the remembered feather names it (#29272).
+    if s.recording.target.is_some() && id == "path.toSelection" && p.get("remember") != Some(&Value::Bool(false)) {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
+        let Some(object) = p.as_object_mut() else { return p };
+        object.entry("feather").or_insert_with(|| json!(crate::vector_cmds::make_selection_values(s).0));
+    }
+    p = without_ask_over_limit(id, p);
+    if p.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::variables_cmds::DIALOG_KEY))
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("coalesce");
+    }
+    if s.recording.target.is_some()
+        && id == "view.thirtyTwoBitPreviewOptions"
+        && let Some(h) = s.active().and_then(|st| s.color().hdr.get(&st.doc.id))
+    {
+        return json!({
+            "method": if h.highlight_compression { "highlightCompression" } else { "exposureGamma" },
+            "exposure": h.exposure,
+            "gamma": h.gamma,
+        });
+    }
+    // Eyedropper clicks are places on this image. The step keeps the colours they picked, as a Lab box, so that it selects by
+    // them on another one (#26964). A localized selection needs the places.
+    if s.recording.target.is_some()
+        && id == "select.colorRange"
+        && ["points", "subtractPoints"].iter().any(|key| p.get(*key).and_then(Value::as_array).is_some_and(|points| !points.is_empty()))
+        && p.get("select").is_none_or(|select| select == "sampledColors")
+        && p.get("localized").is_none_or(|localized| *localized == Value::Bool(false))
+        && let Ok(samples) = crate::selection_cmds::ColorRangeSamples::new(s, &p)
+        && let Some(object) = p.as_object_mut()
+    {
+        for key in ["color", "colors", "points", "subtractPoints", "order"] {
+            object.remove(key);
+        }
+        let [lo, hi] = samples.recorded_box();
+        object.insert("labMinimum".into(), json!(lo));
+        object.insert("labMaximum".into(), json!(hi));
+    }
+    // A vector paste's view centre belongs to the canvas where it was confirmed. Replay uses the
+    // destination's selection or canvas centre, as when the action is saved and loaded again.
+    if s.recording.target.is_some()
+        && id == "edit.paste"
+        && p.get("as").is_some()
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("viewportCenter");
+    }
+    if s.recording.target.is_some() {
+        crate::channel_cmds::note_slot_numbering(id, &mut p);
+    }
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
         return p;
     }

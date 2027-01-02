@@ -364,16 +364,26 @@ fn use_swatch(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(&color) = sw.color() else {
         return Err(bad(CMD, format!("swatch \"{}\" holds no colour", sw.name)));
     };
+    let role = match target {
+        "foreground" => 0,
+        "background" => 1,
+        t => return Err(bad(CMD, format!("unknown target `{t}` (foreground|background)"))),
+    };
+    let rgb = pick(s, role, color);
+    Ok(json!({"swatch": sw.name, "target": target, "hex": hex(rgb)}))
+}
+
+/// Makes `color` the foreground (`role` 0) or the background colour (1), and returns it in the RGB working space.
+pub(crate) fn pick(s: &mut Session, role: usize, color: SwatchColor) -> [f32; 3] {
     let rgb = SwatchConv::new(s).rgb(&color);
     let c = [rgb[0], rgb[1], rgb[2], 1.0];
-    match target {
-        "foreground" => s.tools.foreground = c,
-        "background" => s.tools.background = c,
-        t => return Err(bad(CMD, format!("unknown target `{t}` (foreground|background)"))),
+    if role == 0 {
+        s.tools.foreground = c;
+    } else {
+        s.tools.background = c;
     }
     // A CMYK swatch keeps its inks (as a colour picked in CMYK does, #4196): the Color Picker
     // shows them and a CMYK document is painted with them, not with the sRGB round trip (#7474).
-    let role = if target == "background" { 1 } else { 0 };
     s.tools.clear_role_cmyk(role);
     // A swatch is a new colour: the HSB the old one was picked as no longer applies, even to the same RGB (#19690).
     s.tools.model_roles[role] = None;
@@ -384,7 +394,7 @@ fn use_swatch(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.remember_role_cmyk(role, inks);
         s.tools.remember_cmyk(rgb, inks);
     }
-    Ok(json!({"swatch": sw.name, "target": target, "hex": hex(rgb)}))
+    rgb
 }
 
 fn reset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -461,8 +471,15 @@ pub fn act_table(bytes: &[u8]) -> std::result::Result<(Vec<String>, Option<u64>)
 }
 
 /// Encode colors as `.act` bytes (at most [`ACT_COLORS`]); the transparent index is kept.
+///
+/// As Photoshop saves a Color Table: the count/transparent trailer follows the 256 colors only
+/// when the table is shorter than 256 colors or has a transparent index, so a full table without
+/// one is the bare 768-byte palette (#14375). A full table's count is left out here; with a
+/// transparent index `craft_psd::act::write` still writes the trailer, with the count 256.
 pub fn act_bytes(colors: &[[u8; 3]], transparent: Option<u16>) -> std::result::Result<Vec<u8>, String> {
-    craft_psd::act::write(colors, Some(colors.len().min(ACT_COLORS) as u16), transparent).map_err(|e| e.to_string())
+    let used = colors.len().min(ACT_COLORS);
+    let count = (used < ACT_COLORS).then_some(used as u16);
+    craft_psd::act::write(colors, count, transparent).map_err(|e| e.to_string())
 }
 
 /// The format an id or extension names (`aco`, `.ACT`, …).
@@ -765,6 +782,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod act_save_format_tests;
 
 #[cfg(test)]
 mod act_zero_count_tests;

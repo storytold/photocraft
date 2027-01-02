@@ -21,6 +21,7 @@ use craft::imaging::ui::scopes::{
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 use craft::ui::runtime::env::Label;
+use craft::ui::style::DataChannel;
 use photocraft_color::ColorMode;
 use photocraft_doc::adjust::ToneSpace;
 use photocraft_doc::{DocId, Document, LayerContent};
@@ -118,7 +119,7 @@ impl HistChannel {
 
     /// The colour the channel draws in; Luminosity and the composite are neutral.
     fn ink(self, mode: ColorMode) -> ChannelColor {
-        self.tone_channel(mode).map_or(ChannelColor::Neutral, |channel| channel.color())
+        self.tone_channel(mode).map_or(ChannelColor::Channel(DataChannel::Luma), |channel| channel.color())
     }
 }
 
@@ -322,6 +323,27 @@ pub fn resolve_source(st: &photocraft_engine::DocState, choice: HistSourceChoice
     }
 }
 
+/// Keeps the fallback to Entire Image: when the selected layer changes within the same document and the stored
+/// choice is Adjustment Composite, which the new layer can't use, the stored choice becomes Entire Image, so
+/// selecting the adjustment layer again doesn't bring Adjustment Composite back. A document switch, the first
+/// frame and a layer that keeps the choice applicable leave the stored choice as it is. The remembered layer
+/// belongs to one opening of a document, told by its admission serial: a reopened file can keep its `DocId`, and
+/// that is a new document, not a layer change, whether the panel was drawn in between or not.
+fn keep_source_fallback(app: &mut PhotocraftApp) {
+    let Some(st) = app.session.active() else { return };
+    let now = (st.doc.id, app.session.document_serial(st.doc.id), st.active_layer);
+    let previous = app.hist_layer.replace(now);
+    let Some((doc, serial, layer)) = previous else { return };
+    if doc != now.0 || serial != now.1 || layer == now.2 {
+        return;
+    }
+    let choice = HistSourceChoice::from_key(&app.ui.histogram.settings.source);
+    if choice == HistSourceChoice::AdjustmentComposite && resolve_source(st, choice).0 != choice {
+        app.ui.histogram.settings.source = HistSourceChoice::EntireImage.key().into();
+        persist_options(app);
+    }
+}
+
 /// Whether Adjustment Composite applies to `st` (an adjustment layer is selected).
 fn adjustment_selected(st: &photocraft_engine::DocState) -> bool {
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)))
@@ -332,9 +354,9 @@ fn max_cache_level(app: &PhotocraftApp) -> u32 {
     app.session.prefs().performance.cache_levels.clamp(1, tone::MAX_CACHE_LEVEL)
 }
 
-/// The source the panel counts: Compact View shows no Source menu and represents the entire image.
+/// The source the panel counts: the one chosen in the larger views, which Compact View keeps (it only has no Source menu).
 fn source_choice(opts: &ScopeSettings) -> HistSourceChoice {
-    if opts.view == ScopeView::Compact { HistSourceChoice::EntireImage } else { HistSourceChoice::from_key(&opts.source) }
+    HistSourceChoice::from_key(&opts.source)
 }
 
 /// The key of the document's histogram the panel wants now, with the space and source it counts.
@@ -365,7 +387,8 @@ fn adjustment_preview(app: &mut PhotocraftApp) -> Option<(Arc<Document>, u64)> {
         return Some(shown);
     }
     app.live_adjust.as_ref()?;
-    let (doc, key) = crate::canvas::display_doc(app, idx);
+    // The histogram counts the document, not what View › Show Active Layer Only draws of it (#9705).
+    let (doc, key) = crate::canvas::display_doc_previews(app, idx, None);
     (key != 0).then_some((doc, key))
 }
 
@@ -402,6 +425,7 @@ fn refresh_sel_key(app: &mut PhotocraftApp) {
 /// it again in 30 ms to land the result: a worker thread cannot wake one settled region, and the
 /// panel's version holds no worker state.
 pub fn update(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    keep_source_fallback(app);
     refresh_sel_key(app);
     let want = want(app);
     // A finished worker lands its histogram in the slot its key names — unless it was computed
@@ -570,15 +594,20 @@ fn scope_channels(h: &Histograms, mode: ColorMode) -> Vec<ScopeChannel<'_>> {
         .collect()
 }
 
-/// The Color Samplers' ticks on the plot: each sampler's level in `channel` (the composite while Colors shows).
-fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChannel) -> Vec<(f32, Label)> {
+/// The Color Samplers' ticks on the plot: each sampler's level in `channel` (the composite while Colors shows). A
+/// 32-bit RGB document's histogram counts sRGB-encoded levels, so its markers encode the unrounded composite the same way.
+pub(crate) fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChannel) -> Vec<(f32, Label)> {
     let mark_channel = if channel == HistChannel::Colors { HistChannel::Composite } else { channel };
+    let encode = app.session.active().is_some_and(|st| tone::encodes_srgb(&st.doc));
     crate::panels::sampler_readouts(app)
         .iter()
         .filter_map(|v| {
-            let rgb = v["rgb"].as_array()?.iter().filter_map(Value::as_f64).map(|c| (c / 255.0) as f32).collect::<Vec<_>>();
-            let (&red, &green, &blue) = (rgb.first()?, rgb.get(1)?, rgb.get(2)?);
-            Some((f32::from(channel_level(mode, mark_channel, [red, green, blue, 1.0])), Label::from(v["number"].to_string())))
+            let list = |key: &str, scale: f64| -> Option<[f32; 3]> {
+                let c = v[key].as_array()?.iter().filter_map(Value::as_f64).map(|c| (c / scale) as f32).collect::<Vec<_>>();
+                Some([*c.first()?, *c.get(1)?, *c.get(2)?])
+            };
+            let rgb = if encode { list("composite", 1.0).or_else(|| list("rgb", 255.0))?.map(tone::srgb_level) } else { list("rgb", 255.0)? };
+            Some((f32::from(channel_level(mode, mark_channel, [rgb[0], rgb[1], rgb[2], 1.0])), Label::from(v["number"].to_string())))
         })
         .collect()
 }
@@ -616,12 +645,23 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     let frame = ScopeFrame::histogram(set);
+    let source_before = app.ui.histogram.settings.source.clone();
     let out = ScopePanel::new(&mut app.ui.histogram).frame(&frame).sources(&sources).markers(&markers).has_selection(has_selection).show(ui);
-    if out.settings_changed {
+    apply_output(app, &source_before, out.settings_changed, out.refresh);
+}
+
+/// What the scope panel's pass asked for. The next `update` recounts for a changed source or channel from the
+/// settings. A new source or Uncached Refresh empties the level readout (the dragged range, so Level, Count and
+/// Percentile); a channel change keeps it.
+pub(crate) fn apply_output(app: &mut PhotocraftApp, source_before: &str, settings_changed: bool, refresh: bool) {
+    if settings_changed {
+        if app.ui.histogram.settings.source != source_before {
+            app.ui.histogram.range = None;
+        }
         persist_options(app);
     }
-    // The next `update` recounts for a changed source or channel from the settings.
-    if out.refresh {
+    if refresh {
+        app.ui.histogram.range = None;
         uncached_refresh(app);
     }
 }
@@ -656,7 +696,10 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let Some(command) = ScopeCommand::from_ref(command) else { return false };
     match ScopePanel::run_command(&mut app.ui.histogram, command) {
-        Some(ScopeMenuAction::Refresh) => uncached_refresh(app),
+        Some(ScopeMenuAction::Refresh) => {
+            app.ui.histogram.range = None;
+            uncached_refresh(app);
+        }
         Some(ScopeMenuAction::SettingsChanged) => persist_options(app),
         _ => {}
     }

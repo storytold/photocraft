@@ -58,7 +58,7 @@ fn selected_outline_uses_the_pixels_immediately_outside_the_layer_at_one_and_two
 }
 
 #[test]
-fn selected_outline_requires_primary_canvas_upright_actual_size_and_one_non_background_layer() {
+fn selected_outline_requires_primary_canvas_upright_actual_size_and_a_non_background_layer() {
     let mut app = document();
     assert!(current(&mut app, Some([675.0, 460.0]), true, false).is_none());
     let space = space(1.0);
@@ -71,11 +71,31 @@ fn selected_outline_requires_primary_canvas_upright_actual_size_and_one_non_back
     assert!(selected_outline_bounds(&app, turned, id, at).is_none());
     let zoomed = CanvasSpace::new(CanvasView::new(space.view.rect, space.view.center, 2.0), 1.0);
     assert!(selected_outline_bounds(&app, zoomed, id, at).is_none());
-    app.run("layer.select", json!({"name": "A", "mode": "add"})).unwrap();
-    assert!(selected_outline_bounds(&app, space, id, at).is_none());
     let background = app.session.active().unwrap().doc.walk().first().unwrap().2.id;
     app.run("layer.select", json!({"layer": background.0})).unwrap();
+    assert!(current(&mut app, Some([675.0, 460.0]), true, false).is_none());
     assert!(selected_outline_bounds(&app, space, id, at).is_none());
+}
+
+/// Several selected layers get one outline, around the box the distances run from (#28932).
+#[test]
+fn several_selected_layers_are_outlined_by_their_common_box() {
+    let mut app = document();
+    app.run("layer.new.layer", json!({"name": "C"})).unwrap();
+    app.run("select.rect", json!({"x": 500, "y": 100, "width": 100, "height": 100})).unwrap();
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.select", json!({"name": "B", "mode": "add"})).unwrap();
+    let space = space(1.0);
+    let id = CanvasHost::primary(&app, 0).canvas_id();
+    let common = Rect::new(500.0, 100.0, 750.0, 520.0);
+    let expected = Some(egui::Rect::from_min_max(pos2(500.0, 100.0), pos2(750.0, 520.0)));
+    // Over the layer that is not selected, over empty canvas and over a selected layer.
+    for (hover, measures) in [(Point::new(375.0, 270.0), true), (Point::new(200.0, 700.0), true), (B.center(), false)] {
+        let measured = current(&mut app, Some([hover.x, hover.y]), true, false);
+        assert_eq!(measured.map(|(from, _)| from), measures.then_some(common), "at {hover:?}");
+        assert_eq!(selected_outline_bounds(&app, space, id, space.view.to_screen(hover)), expected, "at {hover:?}");
+    }
 }
 
 fn collect_guide_rules(shape: &Shape, out: &mut Vec<([Pos2; 2], Stroke)>) {
@@ -118,11 +138,20 @@ fn selected_outline_is_drawn_through_the_canvas_body_even_on_self_hover_and_hide
             assert!(current(h.state_mut(), Some([hover.x, hover.y]), true, false).is_some(), "another layer and empty canvas still measure");
         }
     }
-    h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND | Modifiers::ALT));
-    h.run_steps(2);
-    let mut actual = Vec::new();
-    for shape in &h.output().shapes {
-        collect_guide_rules(&shape.shape, &mut actual);
+    // The view goes on under the status bar, whose controls the pointer is over there.
+    let on_bar = pos2(view.rect.center().x, view.rect.bottom() - 4.0);
+    assert!(view.rect.contains(on_bar) && on_bar.y > h.state().last_canvas_rect.bottom());
+    for (at, modifiers, why) in [
+        (view.to_screen(B.center()), Modifiers::COMMAND | Modifiers::ALT, "Alt suppresses the selection outline along with the measurements"),
+        (on_bar, Modifiers::COMMAND, "nothing is measured from the status bar"),
+    ] {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(at);
+        h.run_steps(2);
+        let mut actual = Vec::new();
+        for shape in &h.output().shapes {
+            collect_guide_rules(&shape.shape, &mut actual);
+        }
+        assert!(actual.is_empty(), "{why}");
     }
-    assert!(actual.is_empty(), "Alt suppresses the selection outline along with the measurements");
 }

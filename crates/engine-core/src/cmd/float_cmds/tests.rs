@@ -2,6 +2,7 @@ use photocraft_geom::Rect;
 use serde_json::json;
 
 use super::*;
+use photocraft_color::{ColorMode, PixelFormat};
 
 /// An 80×60 transparent document whose layer is painted red over (10..30)²; (10..30)² selected.
 fn session() -> (Session, LayerId) {
@@ -63,6 +64,56 @@ fn any_other_command_drops_it_and_undo_puts_it_back() {
     let st = s.active().unwrap();
     assert!(st.doc.selection.is_none() && floating(st).is_none());
     assert!(alpha(&st.doc, id, 12, 12) == 0.0 && alpha(&st.doc, id, 35, 20) == 1.0);
+}
+
+/// Migrate Presets without a file is refused (the automation rule lets it through for the menu item's message box,
+/// #30854), and the refusal leaves a floating piece where it is: no drop, no History step.
+#[test]
+fn migrate_presets_without_a_file_keeps_a_floating_piece() {
+    let (mut s, id) = session();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for params in [json!({}), json!(null), json!({"path": 7})] {
+        assert!(s.execute("edit.presets.migratePresets", params.clone()).is_err(), "{params}");
+        let st = s.active().unwrap();
+        assert_eq!(floating(st).map(|f| (f.layer, f.offset)), Some((id, (15, 0))), "{params}: the piece floats on");
+        assert_eq!((st.history.past_len(), alpha(&st.doc, id, 12, 12)), (steps, 1.0), "{params}: drops nothing");
+    }
+}
+
+/// Copy Fill and Paste Fill act on a shape layer's fill. Refused (on the pixel layer, as from the
+/// shape tools' canvas menu, #13705), they leave a floating piece where it is. Paste Fill on a
+/// shape layer it names goes through: the piece drops first, as before any other command, so the
+/// move isn't lost when the fill change moves the document on.
+#[test]
+fn the_fill_rows_keep_a_floating_piece_only_when_refused() {
+    let (mut s, id) = session();
+    let fill = |s: &Session, layer: u64| match &s.active().unwrap().doc.layer(LayerId(layer)).unwrap().content {
+        photocraft_doc::LayerContent::Shape(shape) => shape.fill.clone(),
+        _ => panic!("layer {layer} is not a shape layer"),
+    };
+    let red = s.execute("shape.create", json!({"kind": "rect", "rect": [50, 5, 10, 10], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("path.style.copyFill", json!({})).unwrap();
+    let green = s.execute("shape.create", json!({"kind": "rect", "rect": [50, 40, 10, 10], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap();
+    assert_ne!(fill(&s, green), fill(&s, red));
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for cmd in ["path.style.copyFill", "path.style.pasteFill"] {
+        assert!(s.execute(cmd, json!({})).is_err(), "{cmd} is refused on the pixel layer");
+        let st = s.active().unwrap();
+        assert_eq!(floating(st).map(|f| (f.layer, f.offset)), Some((id, (15, 0))), "{cmd} leaves the piece floating");
+        assert_eq!((st.history.past_len(), alpha(&st.doc, id, 12, 12)), (steps, 1.0), "{cmd} drops nothing");
+    }
+    // Paste Fill named a shape layer goes through, so the piece drops into the pixel layer first.
+    s.execute("path.style.pasteFill", json!({"layer": green})).unwrap();
+    let st = s.active().unwrap();
+    assert!(floating(st).is_none());
+    assert_eq!(st.history.past_len(), steps + 2, "the Move, then the Paste Fill");
+    assert!(alpha(&st.doc, id, 12, 12) == 0.0 && alpha(&st.doc, id, 27, 12) == 1.0, "the piece landed where it was shown");
+    assert_eq!(st.active_layer, Some(id));
+    assert_eq!(fill(&s, green), fill(&s, red), "the named shape layer took the copied fill");
 }
 
 /// The History panel's Step Backward / Step Forward treat a floating piece like Edit › Undo /
@@ -163,6 +214,38 @@ fn copy_floats_a_duplicate_and_leaves_the_original() {
     s.execute("select.drop", json!({})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert!(alpha(doc, id, 12, 12) == 1.0 && alpha(doc, id, 42, 12) == 1.0, "dropped: both");
+}
+
+#[test]
+fn a_floating_copy_back_at_its_origin_looks_the_same_before_and_after_drop() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 80, "height": 60, "background": "transparent", "depth": depth})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("paint", |doc, _| {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 0.5]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        let sample = json!({"x": 20, "y": 20});
+        let original = s.execute("document.sampleColor", sample.clone()).unwrap();
+        let original_alpha = alpha(&s.active().unwrap().doc, id, 20, 20);
+        s.execute("select.float", json!({"dx": 30, "dy": 10, "copy": true})).unwrap();
+
+        let st = s.active().unwrap();
+        let moved = displayed(st, (0, 0)).unwrap();
+        assert_eq!(alpha(&moved, id, 50, 30), original_alpha, "{depth}-bit: the moved copy is visible");
+        let shown = displayed(st, (-30, -10)).unwrap();
+        assert_eq!(alpha(&shown, id, 20, 20), original_alpha, "{depth}-bit: preview at effective zero offset");
+        assert_eq!(alpha(&shown, id, 50, 30), 0.0, "{depth}-bit: the preview copy came back");
+
+        s.execute("select.float", json!({"dx": -30, "dy": -10})).unwrap();
+        let shown = displayed(s.active().unwrap(), (0, 0)).unwrap();
+        assert_eq!(alpha(&shown, id, 20, 20), original_alpha, "{depth}-bit: the copy returned");
+        assert_eq!(s.execute("document.sampleColor", sample).unwrap(), original, "{depth}-bit: an implicit drop leaves the same pixels");
+        assert!(floating(s.active().unwrap()).is_none(), "{depth}-bit: the sample command dropped the copy");
+    }
 }
 
 #[test]
@@ -348,7 +431,7 @@ fn the_outline_is_what_the_moved_pixels_took() {
 }
 
 /// Where the selection is the moved piece already (the Background, which has no transparency)
-/// or the piece has no outline (a mask, or only transparent pixels), the selection just moves.
+/// or the piece has no outline (a mask), the selection just moves. Only transparent pixels do not float (#27188).
 #[test]
 fn the_selection_just_moves_without_transparency_to_shrink_to() {
     // The Background.
@@ -361,10 +444,15 @@ fn the_selection_just_moves_without_transparency_to_shrink_to() {
     // Only transparent pixels selected.
     let (mut s, _) = session();
     s.execute("select.rect", json!({"x": 40, "y": 5, "width": 10, "height": 10})).unwrap();
-    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
-    assert!(floating(s.active().unwrap()).unwrap().parts.outline().is_none());
+    let steps = s.active().unwrap().history.past_len();
+    for copy in [false, true] {
+        let err = s.execute("select.float", json!({"dx": 5, "dy": 0, "copy": copy})).unwrap_err();
+        assert_eq!(err.to_string(), super::EMPTY_AREA_ERROR);
+        assert!(floating(s.active().unwrap()).is_none());
+    }
     s.execute("select.drop", json!({})).unwrap();
-    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(45, 5, 55, 15), "an empty piece");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 5, 50, 15), "an empty area stays");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
     // The mask: it has no transparency of its own.
     let (mut s, id) = session();
     s.edit("mask", |doc, _| {
@@ -376,6 +464,53 @@ fn the_selection_just_moves_without_transparency_to_shrink_to() {
     s.execute("select.float", json!({"dx": 5, "dy": 0, "target": "mask"})).unwrap();
     s.execute("select.drop", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 5, 50, 45), "the mask");
+}
+
+/// A layer whose default pixel is opaque has pixels where it stores no tile, so its selected area is not empty (#27188).
+#[test]
+fn an_opaque_layer_without_stored_tiles_is_not_an_empty_area() {
+    let (mut s, id) = session();
+    s.edit("opaque default", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = photocraft_raster::Surface::with_default(surface.format(), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    assert!(floating(s.active().unwrap()).is_some());
+    s.execute("edit.undo", json!({})).unwrap();
+    // A hole cleared in it holds no pixels.
+    s.execute("edit.clear", json!({})).unwrap();
+    assert_eq!(s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap_err().to_string(), super::EMPTY_AREA_ERROR);
+}
+
+/// A 32-bit alpha of -0.0 is transparent, though its bytes are not all zero (#27188).
+#[test]
+fn a_negative_zero_alpha_is_an_empty_area() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 32, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().write_pixel(8, 8, &[1.0, 0.0, 0.0, -0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    assert_eq!(s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap_err().to_string(), super::EMPTY_AREA_ERROR);
+}
+
+/// The faintest pixel of a 16-bit layer is a pixel, though its alpha rounds to nothing in an 8-bit selection (#27188).
+#[test]
+fn the_faintest_pixel_is_not_an_empty_area() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 16, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().write_pixel(8, 8, &[1.0, 0.0, 0.0, 1.0 / 65535.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
 }
 
 /// #7538, measured in Photoshop 2025: after moving a soft-edged shape from a loose marquee, the
@@ -562,4 +697,421 @@ fn a_command_refused_for_the_colour_mode_leaves_the_piece_floating() {
     assert_eq!(floating(st).map(|f| f.offset), Some((5, 0)), "the piece still floats");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15));
     assert_eq!(st.history.past_len(), steps, "no History step");
+}
+
+#[test]
+fn float_with_the_mask_target_works_on_adjustment_layer() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint mask", |doc, _| {
+        let m = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+        m.surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    assert!(s.is_enabled_with("select.float", &json!({"target": "mask"})), "mask float is enabled on adjustment layer");
+    assert!(!s.is_enabled("select.float"), "pixel float stays disabled without mask target");
+    let mask_at = |s: &Session, x, y| s.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    // Copy-float moves a duplicate of the selected mask patch and moves the selection with it.
+    s.execute("select.float", json!({"dx": 25, "dy": 0, "copy": true, "target": "mask"})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    assert_eq!(mask_at(&s, 15, 15), 0.0, "original mask patch stays");
+    assert_eq!(mask_at(&s, 40, 15), 0.0, "copied mask patch landed");
+    assert_eq!(mask_at(&s, 70, 15), 1.0, "untouched mask stays white");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(35, 10, 55, 30));
+    // Cut-float moves the selected mask patch and fills the vacated hole with the background colour.
+    s.tools.background = [0.5, 0.5, 0.5, 1.0];
+    s.execute("select.float", json!({"dx": 0, "dy": 20, "copy": false, "target": "mask"})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    assert!((mask_at(&s, 40, 15) - 0.5).abs() < 0.01, "vacated hole takes background colour");
+    assert_eq!(mask_at(&s, 40, 35), 0.0, "cut mask patch moved");
+    // A locked adjustment layer still refuses mask float.
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(id).unwrap().locks.all = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.is_enabled_with("select.float", &json!({"target": "mask"})));
+    // An adjustment layer without a mask refuses mask float.
+    s.edit("drop mask", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        l.locks.all = false;
+        l.mask = None;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.is_enabled_with("select.float", &json!({"target": "mask"})));
+}
+
+#[test]
+fn moving_an_opaque_default_cuts_a_hole_even_without_any_stored_tiles() {
+    for background in [false, true] {
+        let mut s = crate::session();
+        let kind = if background { "white" } else { "transparent" };
+        s.execute("file.new", json!({"width": 40, "height": 40, "background": kind})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.tools.background = [0.0, 0.0, 1.0, 1.0];
+        let red = [1.0, 0.0, 0.0, 1.0];
+        s.edit("opaque default", |doc, _| {
+            let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            *surface = Surface::with_default(surface.format(), &red);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+        s.execute("select.float", json!({"dx": 15})).unwrap();
+        let hole = if background { s.tools.background } else { [0.0; 4] };
+        let preview = displayed(s.active().unwrap(), (0, 0)).unwrap();
+        assert_eq!(preview.layer(id).unwrap().surface().unwrap().rgba(8, 8), hole);
+        s.execute("select.drop", json!({})).unwrap();
+        let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(surface.rgba(8, 8), hole);
+        assert_eq!(surface.rgba(23, 8), red);
+        s.undo();
+        assert_eq!(s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(8, 8), red);
+    }
+}
+
+#[test]
+fn moving_an_opaque_default_alongside_stored_pixels_keeps_both_colours() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 600, "height": 40, "background": "transparent"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let green = [0.0, 1.0, 0.0, 1.0];
+    s.edit("stored pixels and a default", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = Surface::with_default(surface.format(), &red);
+        surface.write_pixel(258, 8, &green);
+        surface.fill_rect(Rect::new(530, 5, 540, 15), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 250, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 280})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let surface = doc.layer(id).unwrap().surface().unwrap();
+    assert_eq!(surface.rgba(253, 8)[3], 0.0);
+    assert_eq!(surface.rgba(258, 8)[3], 0.0);
+    assert_eq!(surface.rgba(533, 8), red);
+    assert_eq!(surface.rgba(538, 8), green);
+    assert_eq!(doc.selection.as_ref().unwrap().content_bounds(), Rect::new(530, 5, 540, 15));
+}
+
+#[test]
+fn moving_an_opaque_default_refuses_an_oversized_select_all_before_cutting() {
+    let (mut s, id) = session();
+    s.edit("large solid layer", |doc, _| {
+        doc.size = photocraft_geom::Size::new(49152, 49152);
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = Surface::with_default(surface.format(), &[1.0; 4]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("select.float", json!({"dx": 1})).unwrap_err();
+    assert!(err.to_string().contains("working memory"), "{err}");
+    let st = s.active().unwrap();
+    assert!(floating(st).is_none());
+    assert_eq!(st.history.past_len(), steps);
+    assert_eq!(st.doc.layer(id).unwrap().surface().unwrap().tile_count(), 0);
+}
+
+/// A `size` × `size` layer in `depth` bits whose default is opaque red, selected by `select`.
+fn red_default_session(size: u32, depth: u32, select: impl FnOnce(&mut Surface)) -> (Session, LayerId, [f32; 4]) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "background": "transparent", "depth": depth})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let red = [1.0, 0.0, 0.0, 1.0];
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    let sel_format = s.active().unwrap().doc.selection.as_ref().unwrap().format();
+    s.edit("opaque default", |doc, _| {
+        doc.size = photocraft_geom::Size::new(size, size);
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = Surface::with_default(surface.format(), &red);
+        let mut sel = Surface::new(sel_format);
+        select(&mut sel);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    (s, id, red)
+}
+
+#[test]
+fn two_distant_painted_pixels_of_a_large_opaque_layer_still_move() {
+    let green = [0.0, 1.0, 0.0, 1.0];
+    for copy in [true, false] {
+        let (mut s, id, _) = red_default_session(16384, 16, |sel| {
+            sel.write_pixel(10, 10, &[1.0]);
+            sel.write_pixel(16380, 16380, &[1.0]);
+        });
+        s.edit("paint", |doc, _| {
+            let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            surface.write_pixel(10, 10, &green);
+            surface.write_pixel(16380, 16380, &green);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.float", json!({"dx": 3, "copy": copy})).unwrap();
+        s.execute("select.drop", json!({})).unwrap();
+        let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(surface.rgba(13, 10), green, "copy {copy}");
+        assert_eq!(surface.rgba(16383, 16380), green, "copy {copy}");
+        assert_eq!(surface.rgba(10, 10), if copy { green } else { [0.0; 4] }, "copy {copy}");
+    }
+}
+
+#[test]
+fn two_distant_selected_pixels_of_a_huge_opaque_layer_are_cut_without_scanning_between_them() {
+    // The rectangle between the two pixels is some 1.3 million tiles: editing the rest of the layer over it would take
+    // minutes, so the test passes by finishing.
+    let (mut s, id, red) = red_default_session(300_000, 8, |sel| {
+        sel.write_pixel(10, 10, &[1.0]);
+        sel.write_pixel(299_990, 299_990, &[1.0]);
+    });
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    assert_eq!(surface.rgba(13, 10), red);
+    assert_eq!(surface.rgba(299_993, 299_990), red);
+    assert_ne!(surface.rgba(10, 10), red, "vacated");
+}
+
+#[test]
+fn a_cut_is_charged_for_the_destination_tiles_a_drag_can_touch() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    let rgba16 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::U16, true);
+    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
+    // Eight two-pixel strips 256 pixels apart, each 490 tile rows tall: 3920 source tiles that a shift by 128 pixels
+    // spreads over 4410 destination tiles.
+    let area = Rect::new(127, 0, 127 + 256 * 7 + 2, 490 * 256);
+    let float = cut_memory_bytes(area, 3920, &rgba16, &gray8, false, CutUse::Float { shared: 0 });
+    assert!(float > MAX_DENSE_BYTES, "{float} bytes of a drag fit");
+    // The same cut counted the old way (four surfaces of the source tiles) was admitted.
+    let source_only = photocraft_raster::stored_tiles_bytes(3920 * 4, &rgba16) + photocraft_raster::stored_tiles_bytes(3920, &gray8);
+    assert!(source_only <= MAX_DENSE_BYTES);
+    // A copy leaves the layer's tiles alone.
+    assert!(cut_memory_bytes(area, 3920, &rgba16, &gray8, true, CutUse::Float { shared: 0 }) < float);
+    // A sparse pair of tiles does not pay for the rectangle between them.
+    let two = cut_memory_bytes(Rect::new(10, 10, 16381, 16381), 2, &rgba16, &gray8, true, CutUse::Float { shared: 0 });
+    assert!(two < MAX_DENSE_BYTES / 100, "{two}");
+    // Just over the limit is refused, the limit itself is admitted.
+    let tile = photocraft_raster::stored_tiles_bytes(1, &rgba16);
+    let tiles = MAX_DENSE_BYTES / tile;
+    let one_tile = Rect::new(0, 0, 1, 1);
+    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, tiles, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 })).is_err());
+    let fit = (MAX_DENSE_BYTES / (tile + photocraft_raster::stored_tiles_bytes(1, &gray8))).min(tiles);
+    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, fit, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 })).is_ok());
+    assert!(refuse_over_limit(one_tile, cut_memory_bytes(one_tile, fit + 1, &rgba16, &gray8, true, CutUse::Transfer { shared: 0 })).is_err());
+}
+
+#[test]
+fn a_transfer_is_not_charged_for_a_drag_preview() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    let rgba8 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::U8, true);
+    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
+    // 23040 px a side: 90 × 90 tiles, fully selected.
+    let area = Rect::new(0, 0, 23040, 23040);
+    let tiles = area.tile_count();
+    assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, false, CutUse::Float { shared: 0 }) > MAX_DENSE_BYTES);
+    assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, true, CutUse::Transfer { shared: 0 }) <= MAX_DENSE_BYTES);
+    // A transfer is still refused when its own buffers don't fit.
+    let huge = Rect::new(0, 0, 49152, 49152);
+    assert!(cut_memory_bytes(huge, huge.tile_count(), &rgba8, &gray8, true, CutUse::Transfer { shared: 0 }) > MAX_DENSE_BYTES);
+}
+
+#[test]
+fn a_large_fully_selected_opaque_layer_copies_to_another_document() {
+    // The layer's own tiles are shared by the piece, so deeper pixels are not charged a copy of each.
+    for depth in [8, 32] {
+        let (mut s, id, _) = red_default_session(23040, depth, |sel| sel.fill_rect(Rect::new(0, 0, 23040, 23040), &[1.0]));
+        s.edit("fill", |doc, _| {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 23040, 23040), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let doc = &s.active().unwrap().doc;
+        let parts = CutParts::for_transfer(doc, id, [1.0; 4]).unwrap();
+        assert!(!parts.selected_pixels().content_bounds().is_empty(), "depth {depth}");
+        assert!(CutParts::new(doc, id, false, [1.0; 4], false).unwrap_err().to_string().contains("working memory"), "depth {depth}");
+    }
+}
+
+#[test]
+fn a_transfer_is_charged_for_the_tiles_it_copies() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    let rgba32 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::F32, true);
+    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
+    let area = Rect::new(0, 0, 23040, 23040);
+    let tiles = area.tile_count();
+    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Transfer { shared: 0 }) > MAX_DENSE_BYTES);
+    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Transfer { shared: tiles }) <= MAX_DENSE_BYTES);
+    // Tiles the selection covers only in part are copied: the layer is not shared there.
+    let (mut s, id, _) = red_default_session(23040, 32, |sel| sel.fill_rect(Rect::new(0, 0, 23040, 23040), &[1.0]));
+    s.edit("fill", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 23040, 23040), &[0.0, 0.0, 1.0, 1.0]);
+        let sel = doc.selection.as_mut().unwrap();
+        sel.fill_rect(Rect::new(10, 10, 11, 11), &[0.0]);
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let (base, sel) = (st.doc.layer(id).unwrap().surface().unwrap(), st.doc.selection.as_ref().unwrap());
+    assert_eq!(shared_tile_count(base, sel, area).unwrap(), tiles - 1);
+}
+
+#[test]
+fn moving_a_dropped_piece_back_from_beyond_the_canvas_restores_the_whole_hole() {
+    for (dx, name) in [(30, "partly beyond the canvas"), (100, "wholly beyond the canvas")] {
+        let (mut s, id, red) = red_default_session(40, 8, |sel| sel.fill_rect(Rect::new(5, 5, 15, 15), &[1.0]));
+        s.execute("select.float", json!({"dx": dx})).unwrap();
+        s.execute("select.drop", json!({})).unwrap();
+        let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(surface.rgba(8, 8)[3], 0.0, "{name}: the hole");
+        assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5 + dx, 5, 15 + dx, 15), "{name}");
+        s.execute("select.float", json!({"dx": -dx})).unwrap();
+        s.execute("select.drop", json!({})).unwrap();
+        let st = s.active().unwrap();
+        let surface = st.doc.layer(id).unwrap().surface().unwrap();
+        for (x, y) in [(5, 5), (8, 8), (14, 14)] {
+            assert_eq!(surface.rgba(x, y), red, "{name}: ({x}, {y}) is back");
+        }
+        assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15), "{name}: the selection keeps its size");
+    }
+}
+
+#[test]
+fn a_selection_that_is_white_by_default_moves_the_whole_canvas() {
+    for hole in [false, true] {
+        let (mut s, id, red) = red_default_session(40, 8, |sel| {
+            *sel = Surface::with_default(sel.format(), &[1.0]);
+            if hole {
+                sel.fill_rect(Rect::new(5, 5, 15, 15), &[0.0]);
+            }
+        });
+        s.execute("select.float", json!({"dx": 15})).unwrap();
+        s.execute("select.drop", json!({})).unwrap();
+        let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(surface.rgba(2, 20)[3], 0.0, "hole {hole}: vacated");
+        assert_eq!(surface.rgba(20, 20), red, "hole {hole}: arrived");
+        // An unselected rectangle stays where it was, under what moves.
+        assert_eq!(surface.rgba(8, 8), if hole { red } else { [0.0; 4] }, "hole {hole}");
+    }
+}
+
+#[test]
+fn a_destination_tile_that_cannot_be_allocated_fails_the_drop_and_leaves_the_piece_floating() {
+    let (mut s, id) = session();
+    s.edit("faint", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(30, 10, 60, 30), &[0.0, 1.0, 0.0, 0.5]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.float", json!({"dx": 20})).unwrap();
+    let before = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+    let steps = s.active().unwrap().history.past_len();
+    crate::allocation::fail_next_for_test();
+    assert!(s.execute("select.drop", json!({})).is_err());
+    let st = s.active().unwrap();
+    assert!(floating(st).is_some(), "the piece floats on");
+    assert_eq!(st.history.past_len(), steps);
+    assert!(*st.doc.layer(id).unwrap().surface().unwrap() == before);
+    s.execute("select.drop", json!({})).unwrap();
+    assert!(floating(s.active().unwrap()).is_none());
+}
+
+#[test]
+fn two_distant_painted_pixels_under_a_tileless_half_selection_move_without_scanning_between_them() {
+    // The rectangle between the pixels is some 1.3 million tiles, and half coverage leaves no whole tile to skip: lifting
+    // the coverage over it would take minutes, so the test passes by finishing.
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let (mut s, id, _) = red_default_session(300_000, 8, |sel| *sel = Surface::with_default(sel.format(), &[0.5]));
+    s.edit("paint", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = Surface::new(surface.format());
+        surface.write_pixel(10, 10, &green);
+        surface.write_pixel(299_990, 299_990, &green);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    for (x, y) in [(10, 10), (299_990, 299_990)] {
+        let left = surface.rgba(x, y)[3];
+        assert!(left > 0.0 && left < 1.0, "half of ({x}, {y}) stays: {left}");
+        let moved = surface.rgba(x + 3, y)[3];
+        assert!(moved > 0.0 && moved < 1.0, "half of ({x}, {y}) moved: {moved}");
+    }
+}
+
+#[test]
+fn an_oversized_mask_cut_under_a_half_selection_is_refused_before_cutting() {
+    let (mut s, id) = session();
+    s.edit("large mask", |doc, _| {
+        doc.size = photocraft_geom::Size::new(57344, 57344);
+        doc.layer_mut(id).unwrap().mask = Some(photocraft_doc::LayerMask::reveal_all());
+        doc.selection = Some(Surface::with_default(doc.selection.as_ref().unwrap().format(), &[0.5]));
+        Ok(())
+    })
+    .unwrap();
+    s.tools.background = [0.0, 0.0, 0.0, 1.0];
+    let before = s.active().unwrap().doc.clone();
+    let (steps, revision) = (s.active().unwrap().history.past_len(), s.active().unwrap().revision);
+    for copy in [false, true] {
+        let err = s.execute("select.float", json!({"dx": 1, "copy": copy, "target": "mask"})).unwrap_err();
+        assert!(err.to_string().contains("working memory"), "copy {copy}: {err}");
+        let st = s.active().unwrap();
+        assert!(floating(st).is_none(), "copy {copy}");
+        assert_eq!((st.history.past_len(), st.revision), (steps, revision), "copy {copy}");
+        assert!(st.doc.layer(id).unwrap().mask == before.layer(id).unwrap().mask, "copy {copy}");
+        assert!(st.doc.selection == before.selection, "copy {copy}");
+    }
+}
+
+#[test]
+fn a_mask_cut_under_a_whole_selection_is_charged_for_the_tiles_that_differ() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    // A selection that is whole by default: the background colour that fills the hole is one shared tile, so only the
+    // piece and the drag's buffers count. Under half coverage every tile of the remainder is its own.
+    let gray8 = PixelFormat::GRAY8;
+    let gray_alpha = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, true);
+    let area = Rect::new(0, 0, 57344, 57344);
+    let tiles = area.tile_count();
+    let moved = 225 * 225;
+    let with = |remainder| cut_storage_bytes(area, tiles, remainder, &gray_alpha, &gray8, None, CutUse::Float { shared: 0 });
+    assert!(with(tiles) > MAX_DENSE_BYTES);
+    assert_eq!(with(0) + photocraft_raster::stored_tiles_bytes(tiles, &gray8), with(tiles));
+    assert_eq!(with(0), photocraft_raster::stored_tiles_bytes(tiles + moved, &gray_alpha) + photocraft_raster::stored_tiles_bytes(moved, &gray8));
+}
+
+#[test]
+fn a_fully_stored_fully_selected_layer_floats_a_duplicate_that_shares_its_tiles() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    let rgba32 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::F32, true);
+    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
+    // 54 × 54 tiles of 1 MiB: charging the piece as a copy too is over the limit, sharing it is not.
+    let size = 13824;
+    let area = Rect::new(0, 0, size, size);
+    let tiles = area.tile_count();
+    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Float { shared: 0 }) > MAX_DENSE_BYTES);
+    assert!(cut_memory_bytes(area, tiles, &rgba32, &gray8, true, CutUse::Float { shared: tiles }) <= MAX_DENSE_BYTES);
+    let (mut s, id, _) = red_default_session(size as u32, 32, |sel| sel.fill_rect(area, &[1.0]));
+    s.edit("fill", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(area, &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let doc = &s.active().unwrap().doc;
+    let copy = CutParts::new(doc, id, true, [1.0; 4], false).unwrap();
+    assert_eq!(copy.selected_pixels().tile_count() as u64, tiles);
+    // A cut edits those tiles, and is still charged for each.
+    assert!(CutParts::new(doc, id, false, [1.0; 4], false).unwrap_err().to_string().contains("working memory"));
 }

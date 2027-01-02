@@ -38,7 +38,11 @@ pub(super) fn apply_reference(
     extent: Option<Rect>,
     tile: i32,
 ) -> Surface {
-    let crate::FilterParams::UnsharpMask { amount, radius, threshold } = *p else { panic!("unsharp params") };
+    let (amount, radius, threshold, gaussian) = match *p {
+        crate::FilterParams::UnsharpMask { amount, radius, threshold } => (amount, radius, threshold, false),
+        crate::FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => (amount, radius, threshold, true),
+        _ => panic!("unsharp params"),
+    };
     let crate::Halo::Radius(halo) = p.halo_for(bounds) else { panic!("radius halo") };
     let fmt = s.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
@@ -54,7 +58,11 @@ pub(super) fn apply_reference(
             Some(e) => Image::read_clamped(s, t.inflate(halo), e),
             None => Image::read(s, t.inflate(halo)),
         };
-        let mut data = reference::unsharp(&src, *t, &ctx, amount, radius, threshold);
+        let mut data = if gaussian {
+            reference::unsharp_gaussian(&src, *t, &ctx, amount, radius, threshold)
+        } else {
+            reference::unsharp(&src, *t, &ctx, amount, radius, threshold)
+        };
         if let Some(sel) = sel {
             crate::mix_selection(&mut data, *t, sel, &src, fmt.alpha);
         }
@@ -161,12 +169,13 @@ fn exact_threshold_boundary_and_degenerate_images() {
         let ctx = Ctx { bounds: out, mode: ColorMode::Rgb, alpha: n % 2 == 0 };
         let src = Image { rect: out, ch: n, data: (0..w * h * n as i32).map(|i| if i % 7 == 0 { -0.0 } else { (i % 17) as f32 / 16.0 }).collect() };
         for radius in [0.0, 0.1, 0.75, 8.5, 64.0] {
-            let k = reference::gaussian_kernel(radius);
+            let k = crate::blur::unsharp_kernel(radius);
             let blurred = reference::conv_sep(&src, out, &k, &k, ctx.alpha);
             for (&o, &b) in src.data.iter().zip(&blurred).take(8) {
                 let boundary = ((o - b).abs() + 1e-6) * 255.0;
                 for threshold in [boundary, f32::from_bits(boundary.to_bits().saturating_sub(1)), f32::from_bits(boundary.to_bits() + 1)] {
-                    same_bits(&unsharp(&src, out, &ctx, 500.0, radius, threshold), &reference::unsharp(&src, out, &ctx, 500.0, radius, threshold));
+                    let expected = reference::unsharp_from_blur(&src, out, &ctx, 500.0, threshold, &blurred);
+                    same_bits(&unsharp(&src, out, &ctx, 500.0, radius, threshold), &expected);
                 }
             }
         }
@@ -210,6 +219,110 @@ fn exact_tiled_selected_outputs_and_cancellation() {
 }
 
 #[test]
+fn smart_sharpen_matches_the_reference_convolution_for_colour_and_coverage() {
+    let area = Rect::new(-9, -3, 501, 20);
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(Rect::new(-9, -3, 475, 20), &[0.4]);
+    selection.fill_rect(Rect::new(427, 1, 473, 12), &[1.0]);
+
+    for format in [PixelFormat::GRAY8, PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let surface = source(area, format);
+        let ctx = Ctx { bounds: area, mode: format.mode, alpha: format.alpha };
+        for (radius, reduce_noise) in [(0.1, 0.0), (1.0, 10.0), (64.0, 100.0)] {
+            let original = Image::read_clamped(&surface, area.inflate((radius * 3.0_f32).ceil() as i32), area);
+            let kernel = reference::gaussian_kernel(radius);
+            let blurred = reference::conv_sep(&original, area, &kernel, &kernel, format.alpha);
+            let mut expected = original.crop(area);
+            let channels = format.channels();
+            for (pixel, blurred) in expected.chunks_exact_mut(channels).zip(blurred.chunks_exact(channels)) {
+                if format.alpha && pixel[channels - 1] <= 0.0 {
+                    continue;
+                }
+                for (i, (original, blurred)) in pixel.iter_mut().zip(blurred).enumerate() {
+                    // Coverage above 1 is only rounding of the weights' sum.
+                    let blurred = if format.alpha && i == channels - 1 { blurred.min(1.0) } else { *blurred };
+                    let delta = *original - blurred;
+                    let keep = 1.0 - reduce_noise / 100.0 * (-(delta.abs() * 40.0)).exp();
+                    *original += 5.0 * delta * keep;
+                }
+                if format.alpha {
+                    pixel[channels - 1] = pixel[channels - 1].clamp(0.0, 1.0);
+                }
+            }
+            same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &expected);
+            crate::mix_selection(&mut expected, area, &selection, &original, format.alpha);
+            let mut expected_surface = surface.clone();
+            expected_surface.write_region(area, &expected);
+            let params = crate::FilterParams::SmartSharpen { amount: 500.0, radius, reduce_noise };
+            let actual = crate::apply_in(&surface, &params, area, area, Some(&selection), area);
+            assert_eq!(actual.to_interleaved(area), expected_surface.to_interleaved(area), "{format:?} at radius {radius}");
+        }
+    }
+}
+
+#[test]
+fn fast_smart_sharpen_keeps_full_resolution_detail_and_matches_the_exact_preview_closely() {
+    let area = Rect::new(-19, -8, 524, 35);
+    let format = PixelFormat::RGBA8;
+    let mut surface = Surface::new(format);
+    for y in area.y0..area.y1 {
+        let row: Vec<_> = (area.x0..area.x1)
+            .flat_map(|x| {
+                let step = if x < 185 { 0.44 } else { 0.55 };
+                let detail = if (x + y).rem_euclid(2) == 0 { 0.01 } else { -0.01 };
+                let alpha = if x < 45 {
+                    0.0
+                } else if x < 340 {
+                    0.5
+                } else {
+                    1.0
+                };
+                [step + detail, step, step - detail, alpha]
+            })
+            .collect();
+        surface.write_region(Rect::new(area.x0, y, area.x1, y + 1), &row);
+    }
+    // The partial selection edges and the change in coverage straddle output tiles.
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(Rect::new(41, area.y0, 508, area.y1), &[0.5]);
+    selection.fill_rect(Rect::new(120, area.y0, 465, area.y1), &[1.0]);
+    let original = surface.to_interleaved(area);
+    for radius in [16.0, 40.0, 64.0] {
+        let params = crate::FilterParams::SmartSharpen { amount: 500.0, radius, reduce_noise: 35.0 };
+        let exact = crate::try_apply_in_with(&surface, &params, area, area, Some(&selection), area, &Interrupt::NONE).unwrap().to_interleaved(area);
+        let fast = crate::try_apply_preview_in_with(&surface, &params, area, area, Some(&selection), area, &Interrupt::NONE).unwrap().to_interleaved(area);
+        assert_ne!(fast, original);
+        assert_eq!(fast.len(), exact.len());
+        for ((fast, exact), original) in fast.as_chunks::<4>().0.iter().zip(exact.as_chunks::<4>().0).zip(original.as_chunks::<4>().0) {
+            // The preview interpolates blurred coverage on the same coarse grid as the colours.
+            for channel in 0..4 {
+                assert!(fast[channel].abs_diff(exact[channel]) <= 2, "radius {radius}: {fast:?} vs {exact:?}");
+            }
+            if exact[0].abs_diff(exact[1]) > original[0].abs_diff(original[1]) + 2 {
+                assert!((fast[0] > fast[1]) == (original[0] > original[1]), "the one-pixel detail was lost");
+            }
+        }
+    }
+}
+
+#[test]
+fn smart_sharpen_cancels_a_stale_preview_before_finishing_its_tile() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    let area = Rect::new(0, 0, 64, 64);
+    let surface = source(area, PixelFormat::RGBA8);
+    let params = crate::FilterParams::SmartSharpen { amount: 500.0, radius: 64.0, reduce_noise: 100.0 };
+    let checks = AtomicUsize::new(0);
+    let reported_progress = AtomicBool::new(false);
+    let cancel = || checks.fetch_add(1, Relaxed) >= 12;
+    let progress = |_| reported_progress.store(true, Relaxed);
+    let ctl = Interrupt::new(&cancel, &progress);
+
+    let result = crate::try_apply_in_with(&surface, &params, area, area, None, area, &ctl);
+    assert!(matches!(result, Err(crate::ApplyError::Cancelled)));
+    assert!(!reported_progress.load(Relaxed), "the stale request finished its only tile");
+}
+
+#[test]
 fn preserve_details_resampling_keeps_the_same_sharpening() {
     use crate::resample::{Resample, resize_surface};
     let src = Rect::new(-3, 2, 19, 17);
@@ -219,7 +332,7 @@ fn preserve_details_resampling_keeps_the_same_sharpening() {
         for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
             let s = source(src, PixelFormat::new(mode, depth, true));
             let resized = resize_surface(&s, sx, sy, Resample::Lanczos);
-            let p = crate::FilterParams::UnsharpMask { amount: 30.0, radius: 0.6 * sx.max(sy) as f32, threshold: 0.0 };
+            let p = crate::FilterParams::UnsharpMaskGaussian { amount: 30.0, radius: 0.6 * sx.max(sy) as f32, threshold: 0.0 };
             let area = crate::output_area(&p, resized.content_bounds(), dst, None);
             let expected = apply_reference(&resized, &p, area, dst, None, None, crate::auto_tile(&p, dst));
             let actual = resize_surface(&s, sx, sy, Resample::PreserveDetails);
@@ -346,7 +459,8 @@ fn unsharp_performance() {
         let tile = crate::auto_tile(&p, area);
         let before = || apply_reference(&surface, &p, area, area, None, Some(area), tile);
         // Isolate the streamed exact path from the new adaptive FFT dispatcher.
-        let after = || crate::apply_tiled_with_impl(&surface, &p, area, area, None, tile, Some(area), &Interrupt::NONE, false).unwrap();
+        let after =
+            || crate::apply_tiled_with_impl(&surface, &p, area, area, None, tile, Some(area), &Interrupt::NONE, crate::ApplyQuality::Reference).unwrap();
         if measure != "paired" {
             let f = if measure == "reference" { &before as &dyn Fn() -> Surface } else { &after as &dyn Fn() -> Surface };
             let mut times = Vec::new();
@@ -439,5 +553,111 @@ fn unsharp_baseline_profile() {
             "{}",
             serde_json::json!({"baseline_tile_radius":radius,"kernel_ms":times[0]*50.0,"convolution_ms":times[1]*50.0,"crop_blend_ms":times[2]*50.0,"total_kernel_ms":times[3]*50.0})
         );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn wide_sharpening_stripes_reuse_the_same_exact_rows_at_clamped_edges() {
+    // Negative origins, a short last band, and stripes meeting both sides of
+    // the image exercise where halo rows are reused or repeated.
+    let extent = Rect::new(-73, -51, 951, 973);
+    let mut surface = source(extent, PixelFormat::RGBA32F);
+    // Include a fully opaque stripe: its blurred alpha is the sequential
+    // kernel sum in both directions, which is not necessarily exactly one.
+    surface.fill_rect(Rect::new(extent.x0, extent.y0, 200, extent.y1), &[0.43, 0.62, 0.51, 1.0]);
+    surface.fill_rect(Rect::new(-55, 107, -23, 211), &[0.58, 0.39, 0.79, 1.0]);
+    let radius = 57.25;
+    let reach = (3.0_f32 * radius).ceil() as i32;
+    let plan = exact::stripe::Plan::new(radius, extent, extent).unwrap();
+    let ctx = Ctx { bounds: extent, mode: ColorMode::Rgb, alpha: true };
+    for rect in [Rect::new(-73, -51, -54, 271), Rect::new(211, 198, 237, 551), Rect::new(932, 590, 951, 973)] {
+        let src = Image::read_clamped(&surface, rect.inflate(reach), extent);
+        let expected = smart_with(&src, rect, &ctx, 435.0, radius, 67.0, &Interrupt::NONE).unwrap();
+        let (originals, actual) = plan.run(&surface, rect, &Interrupt::NONE, smart_combine(435.0, 67.0)).unwrap();
+        same_bits(&originals.data, &src.crop(rect));
+        same_bits(&actual, &expected);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn preview_tiles_share_the_same_blur_across_partial_cells_and_clamped_image_edges() {
+    let extent = Rect::new(-73, -51, 951, 973);
+    let surface = source(extent, PixelFormat::RGBA16);
+    for radius in [16.25, 64.0] {
+        let scale = preview::scale(radius).unwrap();
+        let plan = preview::shared::Grid::prepare(&surface, extent, extent, radius, scale, &Interrupt::NONE).unwrap();
+        for rect in [Rect::new(-73, -51, -38, -24), Rect::new(77, 195, 108, 247), Rect::new(927, 958, 951, 973)] {
+            let reach = exact::halo(radius) + preview::halo(scale);
+            let src = Image::read_clamped(&surface, rect.inflate(reach), extent);
+            let combine = smart_combine(435.0, 67.0);
+            let expected = preview::run(&src, rect, true, radius, scale, &Interrupt::NONE, &combine).unwrap();
+            let actual = plan.render(&Image::read(&surface, rect), rect, true, &Interrupt::NONE, combine).unwrap();
+            same_bits(&actual, &expected);
+        }
+    }
+}
+
+// The plans only exist for areas of at least 1024 px on the shorter side, so the smaller
+// dispatcher tests never reach them. Check the tiled result of such an area against the
+// per-tile kernels over rectangles that straddle the stripe and tile seams.
+#[test]
+fn large_smart_sharpen_areas_match_the_per_tile_kernels_across_stripe_and_tile_seams() {
+    let extent = Rect::new(-37, -29, 1003, 1011);
+    let surface = source(extent, PixelFormat::RGBA32F);
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(extent, &[0.4]);
+    selection.fill_rect(Rect::new(60, -29, 300, 700), &[1.0]);
+    let ctx = Ctx { bounds: extent, mode: ColorMode::Rgb, alpha: true };
+    // The native exact path works in stripes this wide.
+    let stripe = 128;
+    let seams = [
+        Rect::new(extent.x0 + stripe - 9, extent.y0, extent.x0 + stripe + 11, extent.y0 + 40),
+        Rect::new(extent.x0 + 3 * stripe - 5, 500, extent.x0 + 3 * stripe + 7, 530),
+        Rect::new(extent.x1 - 30, extent.y1 - 30, extent.x1, extent.y1),
+        Rect::new(extent.x0 + 1024 - 12, extent.y0 + 1024 - 12, extent.x0 + 1024 + 12, extent.y1),
+        Rect::new(50, 40, 320, 80),
+    ];
+    let params = |radius| crate::FilterParams::SmartSharpen { amount: 435.0, radius, reduce_noise: 67.0 };
+    let mixed = |mut data: Vec<f32>, rect: Rect, src: &Image| {
+        crate::mix_selection(&mut data, rect, &selection, src, true);
+        data
+    };
+
+    let radius = 24.0;
+    let exact = crate::try_apply_in_with(&surface, &params(radius), extent, extent, Some(&selection), extent, &Interrupt::NONE).unwrap();
+    for rect in seams {
+        let src = Image::read_clamped(&surface, rect.inflate(exact::halo(radius)), extent);
+        let expected = mixed(smart_with(&src, rect, &ctx, 435.0, radius, 67.0, &Interrupt::NONE).unwrap(), rect, &src);
+        same_bits(&exact.read_region(rect), &expected);
+    }
+
+    for radius in [24.0, 40.0] {
+        let scale = preview::scale(radius).unwrap();
+        let quick = crate::try_apply_preview_in_with(&surface, &params(radius), extent, extent, Some(&selection), extent, &Interrupt::NONE).unwrap();
+        for rect in seams {
+            let src = Image::read_clamped(&surface, rect.inflate(exact::halo(radius) + preview::halo(scale)), extent);
+            let combine = smart_combine(435.0, 67.0);
+            let expected = mixed(preview::run(&src, rect, true, radius, scale, &Interrupt::NONE, &combine).unwrap(), rect, &src);
+            same_bits(&quick.read_region(rect), &expected);
+        }
+    }
+}
+
+#[test]
+fn filter_halos_repeat_the_nearest_source_sample_including_corners() {
+    let extent = Rect::new(-3, -2, 7, 5);
+    for format in [PixelFormat::GRAY8, PixelFormat::RGBA32F] {
+        let surface = source(extent, format);
+        let original = Image::read(&surface, extent);
+        for rect in [extent.inflate(4), Rect::new(-6, -7, -2, -1), Rect::new(6, 4, 13, 9)] {
+            let halo = Image::read_clamped(&surface, rect, extent);
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    same_bits(halo.px(x, y), original.px(x.clamp(extent.x0, extent.x1 - 1), y.clamp(extent.y0, extent.y1 - 1)));
+                }
+            }
+        }
     }
 }

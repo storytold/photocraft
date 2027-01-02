@@ -81,9 +81,12 @@ fn a_second_view_of_the_same_document_has_no_perspective_crop_quad() -> Result<(
     app.sync_views();
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({}))?;
-    let window = app.ui.window_views.keys().next().copied().ok_or("missing the secondary view created by New Window for Document")?;
-    let primary = CanvasHost::main(0);
-    let secondary = CanvasHost { idx: 0, window: Some(window) };
+    // New Window for Document opens the second view in front (#16893): the first view is now the other one.
+    let first = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+    let front = crate::canvas::document_windows::front_key(&app, 0).ok_or("missing the view created by New Window for Document")?;
+    assert_ne!(front, first, "the new view is in front");
+    let primary = CanvasHost::primary(&app, 0);
+    let secondary = CanvasHost { view: first.view, ..CanvasHost::main(0) };
     app.ui.tool = Tool::PerspectiveCrop;
     app.canvas_tools.perspective.tool.set(Some([Point::new(110.0, 90.0), Point::new(285.0, 90.0), Point::new(285.0, 217.0), Point::new(110.0, 217.0)]));
 
@@ -93,7 +96,7 @@ fn a_second_view_of_the_same_document_has_no_perspective_crop_quad() -> Result<(
         move |ui, app: &mut Box<PhotocraftApp>| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                 let own_view = app.ui.views[0].clone();
-                let copy_view = app.ui.window_views[&window].clone();
+                let Some(copy_view) = app.ui.extra_views.get(first).cloned() else { return };
                 canvas_view(app, ui, primary, own, own_view, true);
                 canvas_view(app, ui, secondary, copy, copy_view, true);
             });

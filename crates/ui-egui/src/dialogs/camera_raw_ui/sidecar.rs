@@ -41,24 +41,47 @@ pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_
 }
 
 /// Read a sidecar for the app's automatic open and filmstrip paths, unless the user chose to
-/// ignore adjacent XMP files. Explicit Load Settings remains a separate file-picker action.
-pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
-    if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { read_sidecar(path) }
+/// ignore adjacent XMP files or `document` is Image Processor's gated first preview (another document
+/// of the same file still reads it). Explicit Load Settings remains a separate file-picker action.
+pub(super) fn read_configured_sidecar(
+    app: &PhotocraftApp,
+    document: photocraft_doc::DocId,
+    path: &str,
+) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars || crate::dialogs::image_processor_ui::first_raw::skips_implicit_sidecar(app, document) {
+        None
+    } else {
+        read_sidecar(path)
+    }
 }
 
-/// Keep the develop settings beside the raw file (Camera Raw Defaults › Write xmp sidecars):
+/// Keep the develop settings beside the raw file (RAW Defaults › Sidecars):
 /// written when the settings aren't the defaults or PhotoCraft's own sidecar is there, so a
 /// file reopens as it was developed. `loaded` are the settings the open started from: nothing
-/// is written when they didn't change. Not for DNGs, never over a sidecar another application
+/// is written when they didn't change, nor the rating and label the open read. Not for DNGs, never over a sidecar another application
 /// wrote (Lightroom's and Bridge's hold crops, masks, ratings and keywords PhotoCraft can't keep),
 /// never for a control or MCP request (it has no authority to write beside the user's files), and
 /// never fatal: a folder that can't be written to is reported in a notice.
 pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw, loaded: Option<&CameraRaw>) {
     let defaults = &app.session.prefs().raw_defaults;
-    if defaults.ignore_xmp_sidecars || !defaults.write_xmp_sidecars || loaded == Some(params) {
+    if defaults.ignore_xmp_sidecars || !defaults.write_xmp_sidecars {
+        return;
+    }
+    // A rating or label given in the dialog is kept even when no setting moved. The marks the
+    // open read are compared as the dialog's tile shows them, so a label it has no colour for isn't
+    // a change, and a sidecar saved elsewhere since the open isn't overwritten.
+    if loaded == Some(params) && shown_marks(&raw.marks) == shown_marks(&raw.read_marks) {
         return;
     }
     store_sidecar(app, raw, params);
+}
+
+/// `marks` as the dialog's tile holds them (`filmstrip::film_item`): a label is one of its colours
+/// or none.
+fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::camera_raw_xmp::Marks {
+    use craft::imaging::ui::raw_develop::RawLabel;
+    let label = marks.label.as_deref().and_then(RawLabel::from_xmp).map(|label| label.xmp_name().to_owned());
+    photocraft_io::camera_raw_xmp::Marks { rating: marks.rating.min(5), label }
 }
 
 /// What [`store_sidecar`] did.
@@ -75,8 +98,7 @@ pub(super) enum Stored {
     Failed,
 }
 
-/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for the explicit Done action, even when automatic writing is
-/// off. Automation and Ignore remain hard stops.
+/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for Open or Done when sidecars are in use.
 pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw) -> Stored {
     if app.automation_input || app.session.authorize.is_some() {
         log::info!("{}: sidecar not written for an automation request", raw.name);
@@ -133,11 +155,31 @@ fn existing_sidecar_is_ours(_: &str) -> Option<bool> {
     None
 }
 
+const DEFAULT_SETTINGS_FILE: &str = "RAW Develop Settings.xmp";
+
+/// The suggested `.xmp` file name for Save Settings…: the shown raw photo's name with `.xmp`, or
+/// [`DEFAULT_SETTINGS_FILE`] in the filter (which has no photo file) or when the photo has no
+/// usable name.
+fn settings_file_name(app: &PhotocraftApp) -> String {
+    let raw = app.raw.as_ref().and_then(|s| s.raw_open.as_ref());
+    let stem = raw.and_then(|raw| file_stem(&raw.name).or_else(|| raw.path.as_deref().and_then(file_stem)));
+    match stem {
+        Some(stem) => format!("{stem}.xmp"),
+        None => DEFAULT_SETTINGS_FILE.to_string(),
+    }
+}
+
+fn file_stem(name: &str) -> Option<String> {
+    let stem = std::path::Path::new(name).file_stem()?.to_string_lossy();
+    (!stem.trim().is_empty()).then(|| stem.into_owned())
+}
+
 /// Save Settings…: the dialog's settings as a Camera Raw `.xmp` settings file.
 pub(super) fn save_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     let current = settings(app).ok_or(tl!("RAW Develop isn't open"))?;
     let bytes = photocraft_io::camera_raw_xmp::save(current).into_bytes();
-    app.pick_save("RAW Develop Settings.xmp", move |app, path| {
+    let suggested = settings_file_name(app);
+    app.pick_save(&suggested, move |app, path| {
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         Ok(json!({"path": path}))
@@ -182,3 +224,7 @@ pub(super) fn report_file_error(app: &mut PhotocraftApp, r: Result<Value, String
         app.ui.status = e;
     }
 }
+
+#[cfg(test)]
+#[path = "save_settings_name_tests.rs"]
+mod save_settings_name_tests;

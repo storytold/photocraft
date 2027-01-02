@@ -1,6 +1,6 @@
 //! Pure guide-layout calculation shared by the command and its non-destructive UI preview.
 
-use photocraft_doc::Guides;
+use photocraft_doc::{GuideColor, Guides};
 use photocraft_geom::Rect;
 use serde_json::Value;
 
@@ -8,8 +8,37 @@ use crate::prefs::Unit;
 use crate::{EngineError, Result, Session};
 
 const COMMAND: &str = "view.newGuideLayout";
+
+/// The commands that clear guides are greyed in a document without any (#31240). Run directly, by a script or a recorded
+/// action, they change nothing there, as before (`Session::precondition`).
+pub(crate) const CLEARING: [&str; 3] = ["view.clearGuides", "view.clearCanvasGuides", "view.clearSelectedArtboardGuides"];
+
+/// What a direct run of a [`CLEARING`] command still needs without guides.
+pub(crate) fn may_clear_nothing(s: &Session, id: &str) -> std::result::Result<(), String> {
+    if id == CLEARING[2] { crate::artboard_cmds::has_active_artboard(s) } else { s.active().map(|_| ()).ok_or_else(|| "no document open".into()) }
+}
+
+/// A run without parameters is a direct one too. The menu asks whether a [`CLEARING`] command is live without any.
+pub(crate) fn direct_params(_: &Session, id: &str, p: &Value) -> Option<Value> {
+    (p.is_null() && CLEARING.contains(&id)).then(|| Value::Object(Default::default()))
+}
+
+/// Whether the document has a guide to clear.
+pub(crate) fn has_guide(s: &Session) -> std::result::Result<(), String> {
+    let guides = &s.active().ok_or("no document open")?.doc.guides;
+    if guides.horizontal.is_empty() && guides.vertical.is_empty() { Err("the document has no guides".into()) } else { Ok(()) }
+}
 const MAX_COUNT: u64 = 1000;
 const MAX_EDGES: u64 = 16_000;
+
+pub(crate) fn preference_color(s: &Session) -> [u8; 3] {
+    crate::prefs::parse_hex(&s.prefs().guides_grid_and_slices.guide_color).unwrap_or([0x4a, 0xff, 0xff])
+}
+
+pub(crate) fn color_new_guides(guides: &mut Guides, first_horizontal: usize, first_vertical: usize, rgb: [u8; 3]) {
+    guides.colors.extend(guides.vertical.iter().skip(first_vertical).map(|&position| GuideColor { vertical: true, position, rgb }));
+    guides.colors.extend(guides.horizontal.iter().skip(first_horizontal).map(|&position| GuideColor { vertical: false, position, rgb }));
+}
 
 fn bad(message: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: COMMAND.into(), msg: message.into() }
@@ -211,12 +240,15 @@ pub fn calculate(s: &Session, p: &Value) -> Result<Layout> {
         // inherit one.
         guides.prune_colors();
     }
+    let color = crate::cmd::edit_cmds::guide_color(p)?.unwrap_or_else(|| preference_color(s));
+    let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
     for x in &added.vertical {
         push_unique(&mut guides.vertical, *x)?;
     }
     for y in &added.horizontal {
         push_unique(&mut guides.horizontal, *y)?;
     }
+    color_new_guides(&mut guides, first_horizontal, first_vertical, color);
     Ok(Layout { added, guides })
 }
 

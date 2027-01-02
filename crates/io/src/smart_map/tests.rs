@@ -296,9 +296,9 @@ fn malformed_smart_sharpen_is_kept_verbatim() {
         with("Amnt", unit(b"#Pxl", 100.0)),
         with("Rds ", Value::Integer(1)),
         with("useLegacy", Value::Integer(0)),
-        with("Amnt", unit(b"#Prc", 0.0)),
+        with("Amnt", unit(b"#Prc", -1.0)),
         with("Amnt", unit(b"#Prc", 501.0)),
-        with("Rds ", unit(b"#Pxl", 0.05)),
+        with("Rds ", unit(b"#Pxl", -0.1)),
         with("Rds ", unit(b"#Pxl", 65.0)),
         with("Rds ", unit(b"#Pxl", f64::NAN)),
         with("noiseReduction", unit(b"#Prc", -1.0)),
@@ -367,8 +367,8 @@ fn malformed_dust_and_scratches_is_kept_verbatim() {
 #[test]
 fn smart_sharpen_and_dust_option_values_round_trip() {
     let mut cases = Vec::new();
-    for amount in [1.0, 100.0, 500.0] {
-        for radius in [0.1, 1.0, 64.0] {
+    for amount in [0.0, 100.0, 500.0] {
+        for radius in [0.0, 1.0, 64.0] {
             for noise in [0.0, 10.0, 100.0] {
                 cases.push(sf("filter.sharpen.smartSharpen", json!({"amount": amount, "radius": radius, "reduceNoise": noise})));
             }
@@ -388,7 +388,7 @@ fn smart_sharpen_and_dust_option_values_round_trip() {
         (
             "filter.sharpen.smartSharpen",
             json!({"amount": 1e9, "radius": -5.0, "reduceNoise": "x"}),
-            json!({"amount": 500.0, "radius": 0.1, "reduceNoise": 10.0}),
+            json!({"amount": 500.0, "radius": 0.0, "reduceNoise": 10.0}),
         ),
         ("filter.sharpen.smartSharpen", json!({"presetKind": "presetKindDefault", "amount": null}), defaults.clone()),
         ("filter.sharpen.smartSharpen", json!(null), defaults.clone()),
@@ -1284,7 +1284,7 @@ fn blur_family_matches_photoshop_shapes() {
     let fltr = |c: &str, p: J| item_for_filter(&sf(c, p)).unwrap().get("Fltr").cloned();
     assert_eq!(fltr("filter.blur.surfaceBlur", json!({})), Some(Value::Descriptor(surface_blur(5.0, 15))));
     assert_eq!(fltr("filter.blur.smartBlur", json!({})), Some(Value::Descriptor(smart_blur(3.0, 25.0, "SBQH", "SBMN"))));
-    assert_eq!(fltr("filter.blur.radialBlur", json!({"centerX": 0.5, "centerY": 0.5})), Some(Value::Descriptor(radial_blur(10, "Spn ", "Gd  "))));
+    assert_eq!(fltr("filter.blur.radialBlur", json!({})), Some(Value::Descriptor(radial_blur(10, "Spn ", "Gd  "))));
 }
 
 /// `d` with `key` set to `v` (replacing the measured value).
@@ -1361,8 +1361,6 @@ fn blur_family_malformed_is_kept_verbatim() {
         ("filter.blur.smartBlur", json!({"mode": 3})),
         ("filter.blur.radialBlur", json!({"method": "twirl"})),
         ("filter.blur.radialBlur", json!({"quality": ["best"]})),
-        ("filter.blur.radialBlur", json!({"centerX": 0.25})),
-        ("filter.blur.radialBlur", json!({"centerY": 1.0})),
         // A centre, or a value, that is there but can't be written as Photoshop would open it.
         ("filter.blur.radialBlur", json!({"centerX": "middle"})),
         ("filter.blur.radialBlur", json!({"centerY": true})),
@@ -1474,7 +1472,7 @@ fn stylize_and_pixelate_filters_open_from_photoshop_shapes() {
     // Photoshop's ranges, and a non-number as the default.
     assert_eq!(
         fltr("filter.stylize.traceContour", json!({})),
-        Some(Value::Descriptor(Descriptor::new("TrcC").with("Lvl ", Value::Integer(128)).with("Edg ", enumv("CntE", "Lwr "))))
+        Some(Value::Descriptor(Descriptor::new("TrcC").with("Lvl ", Value::Integer(128)).with("Edg ", enumv("CntE", "Upr "))))
     );
     assert_eq!(fltr("filter.pixelate.crystallize", json!({})), Some(Value::Descriptor(Descriptor::new("Crst").with("ClSz", Value::Integer(10)))));
     assert_eq!(fltr("filter.pixelate.pointillize", json!({})), Some(Value::Descriptor(Descriptor::new("Pntl").with("ClSz", Value::Integer(5)))));
@@ -1488,7 +1486,7 @@ fn stylize_and_pixelate_filters_open_from_photoshop_shapes() {
         Some(Value::Descriptor(Descriptor::new("TrcC").with("Lvl ", Value::Integer(0)).with("Edg ", enumv("CntE", "Upr "))))
     );
     assert_eq!(
-        fltr("filter.stylize.traceContour", json!({"level": 255.4})),
+        fltr("filter.stylize.traceContour", json!({"level": 255.4, "edge": "lower"})),
         Some(Value::Descriptor(Descriptor::new("TrcC").with("Lvl ", Value::Integer(255)).with("Edg ", enumv("CntE", "Lwr "))))
     );
     let crst = |v: i32| Some(Value::Descriptor(Descriptor::new("Crst").with("ClSz", Value::Integer(v))));
@@ -1499,8 +1497,8 @@ fn stylize_and_pixelate_filters_open_from_photoshop_shapes() {
     assert_eq!(fltr("filter.pixelate.pointillize", json!({"cellSize": "big"})), pntl(5));
     assert_eq!(fltr("filter.pixelate.pointillize", json!({"cellSize": null})), pntl(5));
     assert_eq!(fltr("filter.stylize.traceContour", json!({"level": -40, "edge": "upper"})), trcc(0, "Upr "));
-    assert_eq!(fltr("filter.stylize.traceContour", json!({"level": 255.5})), trcc(255, "Lwr "));
-    assert_eq!(fltr("filter.stylize.traceContour", json!({"level": [128]})), trcc(128, "Lwr "));
+    assert_eq!(fltr("filter.stylize.traceContour", json!({"level": 255.5})), trcc(255, "Upr "));
+    assert_eq!(fltr("filter.stylize.traceContour", json!({"level": [128]})), trcc(128, "Upr "));
 }
 
 #[test]
@@ -1712,8 +1710,7 @@ fn filter_gallery_without_psd_equivalent_is_reported() {
 fn unwritable_filters_are_reported_not_fatal() {
     let stack = FilterStack {
         filters: vec![
-            // Shear's curve isn't mapped to Photoshop's grid yet.
-            sf("filter.distort.shear", json!({"amount": 40})),
+            sf("filter.unknown", json!({})),
             sf("filter.blur.gaussianBlur", json!({"radius": 2.0})),
             sf(UNSUPPORTED_FILTER, json!({"psd": "zz"})),
             sf("image.adjustments.levels", json!({"cyan": {"gamma": 2.0}})),
@@ -1812,6 +1809,19 @@ fn quad_moved_detects_corner_changes() {
         photocraft_algo::transform::Homography::rect_to_quad([0.0, 0.0, 20.0, 10.0], [[3.0, 4.0], [23.0, 4.0], [20.0, 12.0], [3.0, 14.0]]).map(|h| h.0);
     assert!(quad_moved(&template, &spec, spec.warp), "one corner moved (Distort)");
     assert!(quad_moved(&Descriptor::new("null"), &spec, spec.warp), "no stored quad");
+}
+
+#[test]
+fn resaving_a_distant_placed_layer_preserves_a_small_rotation() {
+    let at = Affine::translate(200_000.0, -200_000.0);
+    let mut spec = PlacedSpec { idnt: "id", placed: "pl", transform: at, perspective: None, size: (20.0, 10.0), dpi: 72.0, warp: None, filter_fx: None };
+    let mut warnings = Vec::new();
+    let original = parse_sold(&sold_bytes(None, &spec, &mut warnings)).unwrap();
+    spec.transform = original.transform.mul(&Affine::rotate(0.25_f64.to_radians()));
+    let saved = parse_sold(&sold_bytes(Some(&original.descriptor), &spec, &mut warnings)).unwrap();
+    for (actual, expected) in saved.transform.m.iter().zip(spec.transform.m) {
+        assert!((actual - expected).abs() < 1e-9, "{:?} vs {:?}", saved.transform, spec.transform);
+    }
 }
 
 /// Corrupted placed-layer data and filter descriptors never panic: they parse to something
@@ -1967,8 +1977,11 @@ fn quilt_of(d: &Descriptor) -> Option<&Descriptor> {
 #[test]
 fn a_split_warp_past_the_quilt_limit_keeps_its_placement() {
     use photocraft_geom::warp::BezierMesh;
-    let mut mesh = BezierMesh::identity([0.0, 0.0, 50.0, 25.0], crate::blocks::QUILT_MAX_PATCHES, 1);
-    assert!(mesh.split_u(0.005));
+    // The mesh type itself stops at 64 patches a side, as a quilt does, so past-the-limit meshes are
+    // fitted knot by knot.
+    let patches = crate::blocks::QUILT_MAX_PATCHES + 1;
+    let us: Vec<f64> = (0..=patches).map(|i| i as f64 / patches as f64).collect();
+    let mut mesh = BezierMesh::fit(&|s, t| [50.0 * s, 25.0 * t], us, vec![0.0, 1.0]);
     mesh.points[0] = [-10.0, -5.0];
     let warp = Warp::custom(mesh, [0.0, 0.0, 50.0, 25.0]);
     let transform = Affine { m: [2.0, 0.0, 0.0, 2.0, 120.0, 210.0] };

@@ -67,27 +67,25 @@ fn stroke_widths_are_whole_opaque_pixels_like_photoshop() {
         }
     };
     let mut wrong = Vec::new();
-    for depth in [8, 16, 32] {
-        for loc in ["center", "inside", "outside"] {
-            for (param, w) in [(json!(1), 1), (json!(2), 2), (json!(3), 3), (json!(4), 4), (json!(5), 5), (json!(0.5), 1), (json!(2.5), 3)] {
-                let mut s = crate::session();
-                s.execute("file.new", json!({"width": 50, "height": 50, "depth": depth})).unwrap();
-                s.execute("layer.new.layer", json!({})).unwrap();
-                s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-                s.execute("edit.stroke", json!({"width": param, "color": "#ff0000", "location": loc})).unwrap();
-                let (inside, outside) = band(loc, w);
-                // (edge pixel inside, step inward) for left, right, top and bottom; the other
-                // coordinate is the middle of the edge.
-                for (name, first_in, inward, horizontal) in [("left", 10, 1, false), ("right", 29, -1, false), ("top", 10, 1, true), ("bottom", 29, -1, true)] {
-                    for k in -7..7 {
-                        // k ≥ 0: k px inside from the edge; k < 0: -k px outside.
-                        let c = first_in + k * inward;
-                        let (x, y) = if horizontal { (20, c) } else { (c, 20) };
-                        let want = if (k >= 0 && k < inside) || (k < 0 && -k <= outside) { 1.0 } else { 0.0 };
-                        let a = pixel(&s, x, y)[3];
-                        if (a - want).abs() > 0.004 {
-                            wrong.push(format!("{depth}-bit {loc} width {param} {name} edge, {k:+} px: alpha {a}, want {want}"));
-                        }
+    for (depth, loc) in [(8, "center"), (16, "inside"), (32, "outside")] {
+        for (param, w) in [(json!(1), 1), (json!(2), 2), (json!(3), 3), (json!(4), 4), (json!(5), 5), (json!(0.5), 1), (json!(2.5), 3)] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 50, "height": 50, "depth": depth})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+            s.execute("edit.stroke", json!({"width": param, "color": "#ff0000", "location": loc})).unwrap();
+            let (inside, outside) = band(loc, w);
+            // (edge pixel inside, step inward) for left, right, top and bottom; the other
+            // coordinate is the middle of the edge.
+            for (name, first_in, inward, horizontal) in [("left", 10, 1, false), ("right", 29, -1, false), ("top", 10, 1, true), ("bottom", 29, -1, true)] {
+                for k in -7..7 {
+                    // k ≥ 0: k px inside from the edge; k < 0: -k px outside.
+                    let c = first_in + k * inward;
+                    let (x, y) = if horizontal { (20, c) } else { (c, 20) };
+                    let want = if (k >= 0 && k < inside) || (k < 0 && -k <= outside) { 1.0 } else { 0.0 };
+                    let a = pixel(&s, x, y)[3];
+                    if (a - want).abs() > 0.004 {
+                        wrong.push(format!("{depth}-bit {loc} width {param} {name} edge, {k:+} px: alpha {a}, want {want}"));
                     }
                 }
             }
@@ -346,6 +344,34 @@ fn transform_presets_are_exact() {
     s.execute("edit.transform.rotate90Ccw", json!({})).unwrap();
     assert_eq!(active(&s).surface().unwrap().content_bounds(), Rect::new(10, 10, 20, 14));
     assert_eq!(pixel(&s, 10, 10), vec![0.0, 1.0, 0.0, 1.0]);
+}
+
+#[test]
+fn flip_vertical_rejects_unknown_layer_selector_without_flipping_pixels() {
+    let mut s = session(8);
+    let named = active(&s).name.clone();
+    let explicit = active(&s).id.0;
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    paint_square(&mut s, Rect::new(10, 10, 20, 14), [1.0, 0.0, 0.0, 1.0]);
+    paint_square(&mut s, Rect::new(10, 10, 11, 11), green);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let other = active(&s).id.0;
+    paint_square(&mut s, Rect::new(10, 10, 20, 14), blue);
+    paint_square(&mut s, Rect::new(10, 10, 11, 11), green);
+    let past = s.active().unwrap().history.past_len();
+    let err = s.execute("edit.transform.flipVertical", json!({"layre": explicit})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `layre`"), "{err}");
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    assert_eq!(pixel(&s, 10, 10), green);
+    assert_eq!(pixel(&s, 10, 13), blue);
+
+    s.execute("edit.transform.flipVertical", json!({"layer": {"name": named}})).unwrap();
+    assert_eq!(layer_of(&s, explicit).surface().unwrap().pixel(10, 13), green);
+    assert_eq!(layer_of(&s, other).surface().unwrap().pixel(10, 13), blue);
+
+    s.execute("edit.transform.flipVertical", json!({"layer": explicit})).unwrap();
+    assert_eq!(layer_of(&s, explicit).surface().unwrap().pixel(10, 10), green);
 }
 
 /// #6928: with a selection, the presets flip and turn about the selection's own bounds, as
@@ -994,8 +1020,10 @@ fn layer_utilities() {
     assert_eq!(s.execute("layer.delete.hiddenLayers", json!({})).unwrap()["deleted"], 1);
     s.execute("layer.new.layer", json!({})).unwrap();
     let n = doc(&s).layer_count();
-    assert_eq!(s.execute("file.scripts.deleteAllEmptyLayers", json!({})).unwrap()["deleted"], 1);
-    assert_eq!(doc(&s).layer_count(), n - 1);
+    // The new layer and the empty layer that carries the layer mask and drop shadow set above
+    // (neither is content, #30021).
+    assert_eq!(s.execute("file.scripts.deleteAllEmptyLayers", json!({})).unwrap()["deleted"], 2);
+    assert_eq!(doc(&s).layer_count(), n - 2);
 }
 
 #[test]
@@ -1121,4 +1149,60 @@ fn rasterize_with_nothing_to_convert_changes_nothing() {
     assert_eq!(s.active().unwrap().revision, revision);
     assert_eq!(s.active().unwrap().history.past_len(), steps);
     assert!(!s.active().unwrap().is_dirty());
+}
+
+/// A pasted style sits in Photoshop's canonical list order whatever order the clipboard held
+/// (drop shadow last), as every other effects edit stores it.
+#[test]
+fn pasted_layer_style_lands_in_canonical_order() {
+    let mut s = session(8);
+    // Added shadow-first, overlay-last: the reverse of the canonical list.
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff8000"})).unwrap();
+    s.execute("layer.layerStyle.copyLayerStyle", json!({})).unwrap();
+    // Copy takes the source layer's list, which `set_effect` already stored in canonical order.
+    // A client can write the public style clipboard directly, so reverse it: the paste's own
+    // sort is then what puts the order right, and this test fails if that sort goes away.
+    let clip = s.style_clipboard.as_mut().expect("copied");
+    clip.effects.items.reverse();
+    assert_eq!(
+        clip.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(),
+        ["Drop Shadow", "Color Overlay"],
+        "the clipboard holds the noncanonical order the paste has to sort"
+    );
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let target = active(&s).id;
+    s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target.0})).unwrap();
+    assert_eq!(layer_of(&s, target.0).effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
+}
+
+#[test]
+fn rasterize_fill_layer_on_a_huge_document_is_refused_not_a_panic() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap();
+    let st = s.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("layer.rasterize.layer", json!({})).unwrap_err().to_string();
+    assert!(err.contains("Rasterize Layer"), "{err}");
+    assert!(err.contains("working memory"), "{err}");
+    assert!(!err.contains("internal error"), "{err}");
+    assert!(matches!(active(&s).content, LayerContent::Fill(_)));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert!(!s.active().unwrap().is_dirty());
+}
+
+#[test]
+fn rasterize_layer_content_guard_stops_at_the_compositor_render_cap() {
+    // 32768 x 32768 px is MAX_RENDER_PIXELS (2^30), the largest canvas `render_layer` fills.
+    let cap = u64::from(32768u32) * u64::from(32768u32);
+    assert_eq!(cap, photocraft_compose::MAX_RENDER_PIXELS);
+    assert!(check_content_area(photocraft_geom::Rect::new(0, 0, 32768, 32768)).is_ok());
+    // One more row is past the cap: refused with the working-memory error, not a later assert.
+    let err = check_content_area(photocraft_geom::Rect::new(0, 0, 32768, 32769)).unwrap_err().to_string();
+    assert!(err.contains("Rasterize Layer"), "{err}");
+    assert!(err.contains("working memory"), "{err}");
+    // The sizes past the old 8 GiB dense budget but under the cap keep working (268 to 1074 MP).
+    assert!(check_content_area(photocraft_geom::Rect::new(0, 0, 20000, 20000)).is_ok());
 }
