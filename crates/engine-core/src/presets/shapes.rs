@@ -796,7 +796,7 @@ fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Va
             let name = req_str(p, "preset", cmd)?;
             let to = req_str(p, "to", cmd)?;
             let place = p.get("position").is_some_and(|v| !v.is_null());
-            let source = if place { locate(s, p, cmd)?.filter(|(gi, _)| *gi != stored) } else { library_shape(&s.presets().shapes, p, name, cmd) };
+            let source = if place { locate(s, p, cmd)?.filter(|(gi, _)| *gi != stored) } else { named_shape(&s.presets().shapes, p, cmd) };
             let (gi, ii) = source.ok_or_else(|| none(name))?;
             let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
             let groups = &mut s.presets_mut().shapes;
@@ -804,6 +804,7 @@ fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Va
                 groups.push(Group::new(to, Vec::new()));
             }
             let dest = named_group(groups, p, "to", cmd)?;
+            let to = library(groups).get(dest).map_or_else(|| to.to_string(), |g| g.name.clone());
             let reply = |at: usize| if place { json!({"group": to, "position": at}) } else { json!({"group": to}) };
             // Onto its own place: taking it out and putting it back would move a group that stands beside it.
             let last = library(groups).get(gi).map_or(0, |g| g.items.len().saturating_sub(1));
@@ -823,7 +824,7 @@ fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Va
             let groups = &mut s.presets_mut().shapes;
             let at = named_group(groups, p, "group", cmd)?;
             let to = req_str(p, "name", cmd)?;
-            if req_str(p, "group", cmd)? != to && has_group(groups, to) {
+            if library(groups).get(at).is_some_and(|g| g.name != to) && has_group(groups, to) {
                 return Err(bad(cmd, format!("a group named \"{to}\" already exists")));
             }
             with_group(groups, at, |g| g.name = to.to_string());
@@ -837,6 +838,12 @@ fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Va
         }
         _ => edit_groups(&mut s.presets_mut().shapes, action, p, cmd),
     }
+}
+
+/// [`library_shape`] of the param `preset`: as given first, then trimmed, as [`locate`] reads it.
+fn named_shape(groups: &[Group<ShapePreset>], p: &Value, cmd: &str) -> Option<(usize, usize)> {
+    let name = preset_name(p)?;
+    library_shape(groups, p, name, cmd).or_else(|| library_shape(groups, p, name.trim(), cmd))
 }
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {

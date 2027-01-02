@@ -118,6 +118,8 @@ fn a_group_is_found_by_its_exact_name_and_never_among_the_custom_shapes() {
     edit(&mut s, json!({"action": "move", "preset": "Twin", "group": super::CUSTOM_GROUP, "to": "In"}));
     assert_eq!(edit(&mut s, json!({"action": "delete", "preset": ["Twin"], "group": "In"}))["deleted"], 1);
     assert_eq!(s.edit_state.custom_shapes.len(), 1, "the custom shape stays");
+    s.execute(EDIT, json!({"action": "renameGroup", "group": " Set ", "name": "Set"})).unwrap_err();
+    assert_eq!(edit(&mut s, json!({"action": "move", "preset": " Two ", "to": " Set "}))["group"], " Set ", "the group it went to");
 }
 
 #[test]
