@@ -17,6 +17,7 @@
 use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
 use crate::color_cmds::ColorExt;
 use crate::preset_store::PresetStoreExt;
+use crate::presets::PresetsExt;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
 
@@ -1256,9 +1257,12 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let p = p.clone();
     let (prefs, color, tools, authorize) = (s.prefs.clone(), s.color().settings.clone(), s.tools.clone(), s.authorize);
+    // The newest Recent card gives the sheets' cards their display units, as in the open session.
+    let newest_card = s.presets().recent_documents.first().cloned();
     let work = move |ctx: &crate::jobs::JobCtx| {
         let mut sheets = Session::new();
         sheets.prefs = prefs;
+        sheets.presets_mut().recent_documents = newest_card.into_iter().collect();
         sheets.color_mut().settings = color;
         sheets.tools = tools;
         sheets.authorize = authorize;
@@ -1267,10 +1271,16 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         ctx.checks_items();
         let reply = contact_sheet_run(&mut sheets, &p, &groups, ctx);
         let made: Vec<crate::DocState> = std::mem::take(&mut sheets.docs).into_iter().map(craft_tracked::Tracked::into_inner).collect();
+        // Each sheet recorded one card, newest first; the card the session was seeded with is not one of them.
+        let cards: Vec<_> = sheets.presets().recent_documents.iter().take(made.len()).cloned().collect();
         made.iter().try_for_each(|sheet| sheet.doc.scratch_health()).map_err(EngineError::Other)?;
-        Ok((made, reply, ctx.clone()))
+        Ok((made, cards, reply, ctx.clone()))
     };
-    crate::jobs::run_apart(s, "Contact Sheet II", work, |s, (made, reply, ctx)| {
+    crate::jobs::run_apart(s, "Contact Sheet II", work, |s, (made, cards, reply, ctx)| {
+        // Oldest first, so the newest sheet's card ends up first in Recent.
+        for card in cards.into_iter().rev() {
+            crate::document_preset_cmds::push_recent(s, card);
+        }
         let documents: Vec<usize> = made.into_iter().map(|sheet| contact_sheet_add(s, sheet)).collect();
         let mut reply = reply?;
         // Also one that came while the last sheet was being made.
