@@ -182,10 +182,30 @@ pub fn overflow_warning(doc: &Document) -> Option<String> {
     Some(format!("{n} stored slices past the first {MAX_RESOLVED_SLICES} were ignored"))
 }
 
-/// Rectangles that tile `canvas` minus `taken`. Bare rectangles (as in PSD resource export)
-/// have no slice origins, so keep the general grid partition here.
+/// Rectangles that tile `canvas` minus `taken` with the general grid partition.
 pub fn auto_slices(canvas: Rect, taken: &[Rect]) -> Vec<Rect> {
     partition(canvas, taken, false).1
+}
+
+/// Splits `canvas` into each slice's visible pieces (when `want_owned` is set) and the auto-slice
+/// rectangles around `slices`, trying the interior user/layer column layout before falling back to
+/// the general grid partition.
+fn layout_slices(canvas: Rect, slices: &[Slice], want_owned: bool) -> (Vec<Vec<Rect>>, Vec<Rect>) {
+    let slices = &slices[..slices.len().min(MAX_RESOLVED_SLICES)];
+    if let Some(free) = user_auto_slices(canvas, slices) {
+        let owned = if want_owned { slices.iter().map(|s| vec![s.rect]).collect() } else { Vec::new() };
+        return (owned, free);
+    }
+    let rects: Vec<Rect> = slices.iter().map(|s| s.rect).collect();
+    partition(canvas, &rects, want_owned)
+}
+
+/// Auto-slice rectangles that tile `canvas` around `slices`, using the same layout as
+/// [`resolve_named`]: disjoint interior user and layer-based slices keep their side columns
+/// extending below them, and other layouts fall back to the general grid partition. Slices past
+/// [`MAX_RESOLVED_SLICES`] are ignored, matching [`resolve_named`].
+pub fn auto_slices_for(canvas: Rect, slices: &[Slice]) -> Vec<Rect> {
+    layout_slices(canvas, slices, false).1
 }
 
 /// For disjoint interior user and layer-based slices (#26594, #30834), the side columns continue
@@ -233,6 +253,7 @@ fn user_auto_slices(canvas: Rect, slices: &[Slice]) -> Option<Vec<Rect>> {
         }
     }
     free.extend(open.into_values());
+    free.sort_unstable_by_key(|r| (r.y0, r.x0));
     Some(free)
 }
 
@@ -380,17 +401,9 @@ pub fn resolve(doc: &Document) -> Vec<ResolvedSlice> {
 /// [`resolve`] with the generated names built on `base` instead of the document name, as Save for
 /// Web names them after the file name chosen in its save dialog. Named slices keep their names.
 pub fn resolve_named(doc: &Document, base: &str) -> Vec<ResolvedSlice> {
-    let slices = &doc.slices.list[..doc.slices.list.len().min(MAX_RESOLVED_SLICES)];
+    let (owned, free) = layout_slices(doc.bounds(), &doc.slices.list, true);
     let mut all = Vec::new();
-    let free = if let Some(free) = user_auto_slices(doc.bounds(), slices) {
-        all.extend(slices.iter().enumerate().map(|(i, s)| (Some(i), s.rect)));
-        free
-    } else {
-        let rects: Vec<Rect> = slices.iter().map(|s| s.rect).collect();
-        let (owned, free) = partition(doc.bounds(), &rects, true);
-        all.extend(owned.into_iter().enumerate().flat_map(|(i, pieces)| pieces.into_iter().map(move |p| (Some(i), p))));
-        free
-    };
+    all.extend(owned.into_iter().enumerate().flat_map(|(i, pieces)| pieces.into_iter().map(move |p| (Some(i), p))));
     all.extend(free.into_iter().map(|r| (None, r)));
     all.sort_by_key(|(_, r)| (r.y0, r.x0));
     let single = all.len() == 1;

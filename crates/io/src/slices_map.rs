@@ -104,13 +104,12 @@ pub fn export_resource(doc: &Document, layer_ids: &HashMap<LayerId, u32>) -> (Op
             r
         })
         .collect();
-    let taken: Vec<Rect> = doc.slices.list.iter().map(|s| s.rect).collect();
     let mut used: std::collections::HashSet<u32> = doc.slices.list.iter().map(|s| s.id).collect();
     // Keep the usual above-max numbering when possible; if stored ids include u32::MAX, use the
     // first available id instead of wrapping or colliding with a reserved one.
     let mut next_id = doc.slices.next_id().or(Some(1));
     let mut omitted_auto_slices = false;
-    for r in slices::auto_slices(doc.bounds(), &taken) {
+    for r in slices::auto_slices_for(doc.bounds(), &doc.slices.list) {
         let Some(mut id) = next_id else {
             omitted_auto_slices = true;
             break;
@@ -132,13 +131,16 @@ pub fn export_resource(doc: &Document, layer_ids: &HashMap<LayerId, u32>) -> (Op
     let group_name = if doc.slices.group_name.is_empty() { slices::base_name(doc) } else { doc.slices.group_name.clone() };
     let res = SlicesResource { version: 6, bounds: [0, 0, doc.size.height as i32, doc.size.width as i32], group_name, slices: records };
     let matte = doc.slices.list.iter().any(|s| s.matte);
-    let warnings: Vec<&str> = [
-        (omitted_auto_slices, "auto slices omitted because the slice id space is exhausted"),
-        (matte, "slices with the background Matte saved without a background"),
-    ]
-    .into_iter()
-    .filter_map(|(on, text)| on.then_some(text))
-    .collect();
+    let mut warnings: Vec<String> = Vec::new();
+    if omitted_auto_slices {
+        warnings.push("auto slices omitted because the slice id space is exhausted".into());
+    }
+    if matte {
+        warnings.push("slices with the background Matte saved without a background".into());
+    }
+    if let Some(overflow) = doc.slices.list.len().checked_sub(slices::MAX_RESOLVED_SLICES).filter(|n| *n > 0) {
+        warnings.push(format!("auto slices ignored {overflow} stored slices past the first {}", slices::MAX_RESOLVED_SLICES));
+    }
     (Some(Some(res.to_bytes())), (!warnings.is_empty()).then(|| warnings.join("; ")))
 }
 
@@ -197,5 +199,45 @@ mod tests {
         assert!(ids.contains(&u32::MAX));
         assert!(ids.contains(&1));
         assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len());
+    }
+
+    #[test]
+    fn exported_auto_slices_match_resolved_layout() {
+        let auto_rects_from_psd = |doc: &Document, ids: &HashMap<LayerId, u32>| -> Vec<Rect> {
+            let (resource, warning) = export_resource(doc, ids);
+            assert!(warning.is_none());
+            let data = resource.flatten().expect("a changed document writes a resource");
+            let decoded = SlicesResource::from_bytes(&data).expect("resource is valid");
+            decoded.slices.iter().filter(|s| s.origin == 0).map(|s| Rect::new(s.rect[0], s.rect[1], s.rect[2], s.rect[3])).collect()
+        };
+        let resolved_auto_rects =
+            |doc: &Document| -> Vec<Rect> { slices::resolve(doc).into_iter().filter(|s| s.origin == SliceOrigin::Auto).map(|s| s.rect).collect() };
+
+        // Disjoint interior user slice: side columns extend to the bottom of the canvas (#36306).
+        let mut d = Document::new("tiles.psd", Size::new(67, 49), ColorMode::Rgb, SampleType::U8);
+        d.slices.list.push(Slice { id: 1, rect: Rect::new(11, 12, 26, 23), ..Default::default() });
+        let exported = auto_rects_from_psd(&d, &HashMap::new());
+        assert_eq!(exported, resolved_auto_rects(&d));
+        assert_eq!(exported, vec![Rect::new(0, 0, 67, 12), Rect::new(0, 12, 11, 49), Rect::new(26, 12, 67, 49), Rect::new(11, 23, 26, 49)]);
+
+        // Interior layer-based slice uses the same column layout.
+        let mut layer = Layer::raster("Card", d.pixel_format());
+        layer.psd_id = Some(9);
+        let lid = layer.id;
+        d.layers.push(layer);
+        d.slices.list[0].origin = SliceOrigin::Layer;
+        d.slices.list[0].layer = Some(lid);
+        let ids: HashMap<LayerId, u32> = [(lid, 9)].into_iter().collect();
+        let layer_exported = auto_rects_from_psd(&d, &ids);
+        assert_eq!(layer_exported, resolved_auto_rects(&d));
+        assert_eq!(layer_exported, exported);
+
+        // Edge-touching slice falls back to the general grid partition in both paths.
+        d.slices.list[0].origin = SliceOrigin::User;
+        d.slices.list[0].layer = None;
+        d.slices.list[0].rect = Rect::new(0, 12, 26, 23);
+        let edge_exported = auto_rects_from_psd(&d, &HashMap::new());
+        assert_eq!(edge_exported, resolved_auto_rects(&d));
+        assert_eq!(edge_exported, vec![Rect::new(0, 0, 67, 12), Rect::new(26, 12, 67, 23), Rect::new(0, 23, 67, 49)]);
     }
 }
