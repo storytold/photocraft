@@ -176,13 +176,16 @@ async fn read(db: &IdbDatabase, deadline: f64) -> Result<(Bridge, Vec<String>), 
             break;
         }
         let cursor = value.dyn_into::<web_sys::IdbCursorWithValue>().map_err(|_| "invalid preset cursor")?;
-        seen += 1;
-        if seen > MAX_RECORDS {
-            return Err(format!("browser preset record limit ({MAX_RECORDS}) exceeded"));
-        }
         let key = cursor.key().map_err(js)?;
         // Inspect key length in JS before allocating its Rust String.
         let name = if key.is_string() && js_sys::JsString::from(key.clone()).length() <= 133 { key.as_string().unwrap_or_default() } else { String::new() };
+        // Library files are no part of the preset record limit: that would fail the whole read for a large library.
+        if !is_library_record(&name) {
+            seen += 1;
+            if seen > MAX_RECORDS {
+                return Err(format!("browser preset record limit ({MAX_RECORDS}) exceeded"));
+            }
+        }
         let stored = cursor.value().map_err(js)?;
         if name == ACTIONS_FILE && !stored.is_instance_of::<Blob>() {
             match paired_actions(&stored) {
