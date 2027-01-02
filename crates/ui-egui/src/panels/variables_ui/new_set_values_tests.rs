@@ -29,12 +29,16 @@ fn def(name: &str, layer: u64, ty: &str) -> Value {
 }
 
 fn open(app: Box<PhotocraftApp>) -> H {
+    open_on(app, "image.variables.dataSets")
+}
+
+fn open_on(app: Box<PhotocraftApp>, command: &str) -> H {
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(900.0, 700.0))
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "image.variables.dataSets", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
     h.run_steps(4);
     h
 }
@@ -210,20 +214,24 @@ fn a_sparse_saved_set_keeps_the_fixed_default_for_a_saved_variable() {
     assert_eq!(values(&mut h, 0), [("Badge".into(), flag(true))]);
 }
 
-/// Review of #34224: the exemption is for the variable the document had, not for any variable with a saved name.
+/// Review of #34224: the exemption is for the variable the document had (same name, layer and type), so a variable
+/// re-bound to another layer in the dialog starts from the document when OK fills it.
 #[test]
-fn a_saved_name_rebound_to_a_hidden_layer_starts_from_the_document() {
+fn a_saved_name_rebound_to_a_hidden_layer_starts_from_the_document_on_ok() {
     let (mut app, [photo, badge, _]) = app("Hello", false);
     define(&mut app, vec![def("Badge", photo, "visibility")]);
     app.session.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Sparse", "values": []}]})).unwrap();
-    let mut h = open(app);
-    // The opening fill has given the sparse set its value; take it out so the rebound variable is filled afresh.
-    state(&mut h).data_sets[0].values.clear();
+    let mut h = open_on(app, "image.variables.define");
     let ctx = h.ctx.clone();
     let rebound = json!([def("Badge", badge, "visibility")]);
     h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap().set_json_field(&ctx, "defs", rebound).unwrap();
     h.run_steps(3);
-    assert_eq!(values(&mut h, 0), [("Badge".into(), flag(false))]);
+    let dialog = h.state().top_dialog().expect("the Variables dialog is open");
+    crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+    let doc = &h.state().session.active().unwrap().doc;
+    let got: Vec<_> = doc.variables.data_sets[0].values.iter().map(|v| (v.variable.as_str(), v.value.clone())).collect();
+    use photocraft_doc::variables::Value as V;
+    assert_eq!(got, [("Badge", V::Visibility(false))]);
 }
 
 #[test]

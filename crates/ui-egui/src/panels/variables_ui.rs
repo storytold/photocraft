@@ -255,8 +255,8 @@ impl VariablesState {
     }
 }
 
-/// What makes a variable the one the document already had: its name, bound layer and type. A variable re-added under
-/// the same name, or re-bound or re-typed, is new in effect and starts from the document.
+/// What makes a variable the one the document already had: its name, bound layer and type. A variable whose layer or
+/// type changed in the dialog is new in effect and starts from the document; one re-added unchanged is the saved one.
 type SavedKey = (String, u64, String);
 
 fn saved_key(def: &VarDef) -> SavedKey {
@@ -315,7 +315,7 @@ pub struct VariablesDialog {
     /// The document's layers as they were when the dialog opened, or after its last successful Apply, for a new data
     /// set's starting values.
     now: HashMap<u64, LayerNow>,
-    /// The names of the variables the document held when the dialog opened.
+    /// The (name, layer, type) key of each variable the document held when the dialog opened or after its last Apply.
     saved: HashSet<SavedKey>,
 }
 
@@ -907,6 +907,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                 if let (Some((mut fresh, now)), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
                     fresh.cur = state.cur;
                     fresh.clamp();
+                    dialog.saved = fresh.defs.iter().map(saved_key).collect();
                     dialog.state = fresh;
                     dialog.now = now;
                     dialog.table.values_filled = false;
