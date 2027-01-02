@@ -283,11 +283,15 @@ fn a_proceed_over_the_control_channel_follows_the_automation_command_policy() {
 #[test]
 fn a_document_changed_under_the_question_is_not_cut() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness();
+    let files = Arc::new(MemoryFiles::new());
+    let mut h = harness_over(crate::testing::services_over(&files));
     type_into(&mut h, "W", "400");
+    // A ticked box that cannot be saved does not hide why the canvas kept its size.
+    click(&mut h, Role::CheckBox, SKIP);
+    files.fail_writes(true);
     h.state_mut().run("image.canvasSize", json!({"width": 900, "height": 700})).unwrap();
     let before = steps(&h);
-    press(&mut h, Key::Enter);
+    click(&mut h, Role::Button, "Proceed");
     assert_eq!((size(&h), steps(&h)), ((900, 700), before));
     assert_eq!(h.state().ui.status, "The document changed before its canvas could be resized.");
 }

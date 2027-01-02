@@ -65,10 +65,11 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
     let same = app.session.active().is_some_and(|st| (st.doc.id, st.revision) == (asked.document, asked.revision));
     let resized =
         if same { crate::menus::invoke(app, ctx, COMMAND, asked.size) } else { Err(tl!("The document changed before its canvas could be resized.").into()) };
-    alerts::report(app, resized);
-    // After the resize: one that works clears an error from the status bar.
+    // After the resize, which clears an error from the status bar when it works, and before a refusal is reported, which
+    // must not be hidden by a failed save.
     if answer.skip {
         alerts::remember_skip(app, PREF);
     }
+    alerts::report(app, resized);
     true
 }
