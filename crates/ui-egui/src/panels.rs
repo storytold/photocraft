@@ -42,7 +42,6 @@ mod canvas_preview_keys_tests;
 pub mod channels_panel;
 pub mod chrome_ui;
 pub mod clip_line_ui;
-pub(crate) mod clone_source_menu_ui;
 pub(crate) mod color;
 pub mod color_hud;
 pub mod color_panel_ui;

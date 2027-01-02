@@ -267,9 +267,8 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [TOOL_PRESETS_FLOAT_WIDTH, 380.0], super::preset_panels::tool_presets_panel)
     },
     PanelEntry {
-        rows: super::clone_source_menu_ui::panel_rows,
-        states: super::clone_source_menu_ui::source_states,
-        run: super::clone_source_menu_ui::run_fired,
+        rows: super::preset_panels::clone_source::menu_rows,
+        states: super::preset_panels::clone_source::menu_source_states,
         closing_rows_only: true,
         ..floating(
             "cloneSource",

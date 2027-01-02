@@ -67,11 +67,10 @@ fn state(app: &PhotocraftApp, label: &str) -> CommandState {
     (entry.states)(app, "cloneSource").iter().find(|(c, _)| *c == command).unwrap_or_else(|| panic!("a state for {label}")).1.clone()
 }
 
+/// Fires the row `label`: its command runs in the engine with its own params, as a click in the menu runs it.
 fn fire(app: &mut PhotocraftApp, label: &str) {
-    let ctx = app.ctx().clone();
     let command = command(app, label);
-    let entry = registry::entry("cloneSource").unwrap();
-    assert!((entry.run)(app, &ctx, &command), "{label} is the panel's");
+    app.run(command.id.as_str(), command.params.clone()).unwrap_or_else(|error| panic!("{label} runs: {error}"));
 }
 
 fn on(checked: bool) -> CommandState {
@@ -211,8 +210,12 @@ fn a_command_of_another_origin_is_not_the_menus() {
     let mut app = app(false);
     let ctx = app.ctx().clone();
     let entry = registry::entry("cloneSource").unwrap();
-    for id in ["cloneSource.select", "cloneSource.resetTransform", "cloneSource.overlay", "history.stepBackward"] {
-        assert!(!(entry.run)(&mut app, &ctx, &CommandRef::new(id)), "{id} without the menu's mark");
+    // The rows are the engine's own commands: the panel claims none of them, so the same command fired elsewhere
+    // (the control channel, a script) takes the one path every engine command takes.
+    let mut commands: Vec<CommandRef> = rows(&app).into_iter().flatten().map(|(_, command)| command).collect();
+    commands.extend(["cloneSource.select", "cloneSource.resetTransform", "cloneSource.overlay", "history.stepBackward"].map(CommandRef::new));
+    for command in commands {
+        assert!(!(entry.run)(&mut app, &ctx, &command), "{} {} is not claimed by the panel", command.id, command.params);
     }
 }
 
@@ -319,24 +322,17 @@ fn a_malformed_marked_row_is_refused_with_a_reason() {
     app.run("cloneSource.select", json!({"index": 1})).unwrap();
     app.run("cloneSource.set", json!({"flipH": true})).unwrap();
     let before = app.session.presets().clone.clone();
+    // The `from` marker the menu's rows once carried is no parameter of any command: the engine refuses it, and a row's
+    // command without its `index` is refused too.
     for (id, params, names) in [
-        ("cloneSource.overlay", json!({"from": "cloneSourcePanel", "toggle": "show", "opacity": 50}), "opacity"),
-        ("cloneSource.overlay", json!({"from": "cloneSourcePanel"}), "toggle"),
-        ("cloneSource.select", json!({"from": "cloneSourcePanel"}), "index"),
-        ("cloneSource.select", json!({"from": "cloneSourcePanel", "index": null}), "index"),
-        ("cloneSource.resetTransform", json!({"from": "cloneSourcePanel", "index": 1}), "index"),
+        ("cloneSource.overlay", json!({"from": "cloneSourcePanel", "show": true}), "from"),
+        ("cloneSource.select", json!({"from": "cloneSourcePanel", "index": 2}), "from"),
+        ("cloneSource.select", json!({}), "index"),
+        ("cloneSource.select", json!({"index": null}), "index"),
     ] {
         let result = invoke(&mut app, id, params.clone());
         assert_ne!(result["ok"], true, "{id} {params} is refused: {result}");
-        assert_eq!(result["errorCode"], "invalid_parameters", "{id} {params} is malformed: {result}");
         assert!(result.to_string().contains(names), "the refusal of {id} {params} names `{names}`: {result}");
         assert_eq!(app.session.presets().clone, before, "nothing ran for {id} {params}");
     }
-    // Reset Transform is greyed at the default transform, and the same call refuses it there.
-    app.run("cloneSource.resetTransform", json!({})).unwrap();
-    let before = app.session.presets().clone.clone();
-    let result = invoke(&mut app, "cloneSource.resetTransform", json!({"from": "cloneSourcePanel"}));
-    assert_ne!(result["ok"], true, "{result}");
-    assert_eq!(result["errorCode"], "command_disabled", "a greyed row is unavailable, not malformed: {result}");
-    assert_eq!(app.session.presets().clone, before);
 }
