@@ -304,15 +304,24 @@ type AnswerKey = (u64, u64, u8, [i32; 4]);
 /// unless tiles could not be read: those read as zeros until they recover.
 fn kept_answer(key: AnswerKey, ask: impl FnOnce() -> bool) -> bool {
     use photocraft_raster::spill;
-    const KEPT: usize = 1 << 14;
-    thread_local! {
-        static ANSWERS: std::cell::RefCell<std::collections::HashMap<AnswerKey, bool>> = std::cell::RefCell::default();
-    }
     if let Some(answer) = ANSWERS.with_borrow(|answers| answers.get(&key).copied()) {
         return answer;
     }
     let reads = spill::read_error_generation();
     let answer = ask();
+    keep_answer(key, answer, reads);
+    answer
+}
+
+thread_local! {
+    static ANSWERS: std::cell::RefCell<std::collections::HashMap<AnswerKey, bool>> = std::cell::RefCell::default();
+}
+
+/// Keep `answer` under `key`, unless a tile failed or recovered since `reads` ([`spill::read_error_generation`]) was
+/// taken, when the pixels it rests on may have read as zeros.
+fn keep_answer(key: AnswerKey, answer: bool, reads: u64) {
+    use photocraft_raster::spill;
+    const KEPT: usize = 1 << 14;
     if !spill::any_failed() && spill::check_since(reads).is_ok() {
         ANSWERS.with_borrow_mut(|answers| {
             if answers.len() >= KEPT {
@@ -321,7 +330,19 @@ fn kept_answer(key: AnswerKey, ask: impl FnOnce() -> bool) -> bool {
             answers.insert(key, answer);
         });
     }
-    answer
+}
+
+/// [`interpret_frame`] for a frame that is stored as the interpreted footage of `raw`. With De-Interlace on, that frame
+/// is known not to be painted, so the answer [`pixels_differ_interpreted`] would work out with a full filter pass is
+/// kept now, and the first menu check after the command does not filter every frame again.
+fn interpret_kept(raw: &Surface, deinterlace: Option<photocraft_doc::video::VideoDeinterlace>, bounds: photocraft_geom::Rect) -> Surface {
+    let reads = photocraft_raster::spill::read_error_generation();
+    let interpreted = interpret_frame(raw, deinterlace, bounds);
+    let tag = deinterlace_tag(deinterlace);
+    if tag != 0 {
+        keep_answer((interpreted.generation(), raw.generation(), tag, [bounds.x0, bounds.y0, bounds.x1, bounds.y1]), false, reads);
+    }
+    interpreted
 }
 
 /// The commands that read the frames' pixels to refuse, which a floating piece can change as it drops (Reload Frame
@@ -579,7 +600,7 @@ fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         (doc.pixel_format(), doc.bounds())
     };
     edit_frame(s, "Restore Frame", move |v, cur| {
-        let original = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).map(|f| interpret_frame(f, v.deinterlace, bounds));
+        let original = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).map(|f| interpret_kept(f, v.deinterlace, bounds));
         if let Some(f) = v.frames.get_mut(cur) {
             *f = original.unwrap_or_else(|| blank_of(fmt));
         }
@@ -598,7 +619,7 @@ fn restore_all(s: &mut Session, _p: &Value) -> Result<Value> {
                 .original_frames
                 .as_ref()
                 .and_then(|frames| frames.get(i))
-                .map(|orig| interpret_frame(orig, v.deinterlace, bounds))
+                .map(|orig| interpret_kept(orig, v.deinterlace, bounds))
                 .unwrap_or_else(|| blank_of(fmt));
         }
         Ok(())
@@ -985,7 +1006,10 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_str)
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+    let (fmt, bounds) = {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        (doc.pixel_format(), doc.bounds())
+    };
     let Footage { frames, warnings, fps, fps_stated, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     let fps = fps.filter(|_| fps_stated);
@@ -993,8 +1017,9 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(rate) = fps {
             v.fps = rate;
         }
-        v.original_frames = Some(frames.clone());
-        v.frames = frames;
+        // The layer keeps its De-Interlace setting, so the new footage is shown as the setting interprets it.
+        v.frames = frames.iter().map(|f| interpret_kept(f, v.deinterlace, bounds)).collect();
+        v.original_frames = Some(frames);
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         Ok(())
     })?;
@@ -1039,6 +1064,10 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
             None => v.deinterlace.map(|base| VideoDeinterlace { field: field.unwrap_or(base.field), method: method.unwrap_or(base.method) }),
         };
         let old = v.deinterlace;
+        if old != next && next.is_some() && v.original_frames.is_none() && matches!(v.source, photocraft_doc::VideoSource::File { .. }) {
+            // A footage layer saved without its original frames has nothing to de-interlace from.
+            return Err(bad("this layer has no stored footage to de-interlace; reload its frames first".into()));
+        }
         v.deinterlace = next;
         if old != next
             && let Some(orig) = &v.original_frames
@@ -1046,7 +1075,7 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
             for (frame, raw) in v.frames.iter_mut().zip(orig.iter()) {
                 let prev = interpret_frame(raw, old, bounds);
                 if frame.same_pixels(&prev) {
-                    *frame = interpret_frame(raw, next, bounds);
+                    *frame = interpret_kept(raw, next, bounds);
                 }
             }
         }
@@ -1106,7 +1135,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
             *footage = fresh.clone();
         }
         if unpainted && let Some(shown) = v.frames.get_mut(at) {
-            *shown = interpret_frame(&fresh, setting, bounds);
+            *shown = interpret_kept(&fresh, setting, bounds);
         }
         Ok(())
     })?;
@@ -1456,7 +1485,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, one_video, |s, p| replace_footage(s, p))
         },
         CommandSpec {
-            params: r#"{"fps":number? (omitted or null keeps the current frame rate),"deinterlace":bool? (omitted or null keeps the current setting),"field":"upper|lower"? (default "upper" when turning on),"method":"duplication|interpolation"? (default "interpolation" when turning on)} → {frames}"#,
+            params: r#"{"fps":number? (omitted or null keeps the current frame rate),"deinterlace":bool? (omitted or null keeps the current setting; turning it on or changing it is refused on a file layer saved without its original frames),"field":"upper|lower"? (default "upper" when turning on; ignored while De-Interlace is off),"method":"duplication|interpolation"? (default "interpolation" when turning on; ignored while De-Interlace is off)} → {frames}"#,
             ..spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p))
         },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, reload_frame_enabled, |s, p| reload_frame(s, p)),

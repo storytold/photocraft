@@ -383,3 +383,73 @@ fn restore_commands_stay_disabled_on_unpainted_deinterlaced_footage() {
     assert!(!s.is_enabled(RESTORE_ALL), "Restore All Frames disables after Restore All Frames");
     assert!(!super::several_frames_painted(&s));
 }
+
+#[test]
+fn replace_footage_shows_the_new_footage_as_the_kept_setting_interprets_it() {
+    let mut s = session();
+    let (_dir, id) = load_two_frame_footage(&mut s, "replace-old");
+    s.execute(INTERPRET, json!({"deinterlace": true, "field": "upper", "method": "interpolation"})).unwrap();
+
+    let new_dir = tmpdir("replace-new");
+    write_striped_png(&new_dir.join("f01.png"), &frame1_rows());
+    write_striped_png(&new_dir.join("f02.png"), &frame0_rows());
+    s.execute("layer.videoLayers.replaceFootage", json!({"path": new_dir.to_string_lossy()})).unwrap();
+
+    let originals = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().original_frames.clone().unwrap();
+    assert_eq!(originals.len(), 2);
+    for (idx, raw) in originals.iter().enumerate() {
+        s.execute("timeline.setFrame", json!({"frame": idx})).unwrap();
+        assert_eq!(layer_pixels(&s, id), filter_deinterlace(raw, "evenFields", "interpolation"), "frame {idx} of the replacement is de-interlaced");
+        assert!(!s.is_enabled("layer.videoLayers.restoreFrame"), "frame {idx} of the replacement is not painted");
+    }
+    assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"));
+    assert!(!super::several_frames_painted(&s));
+
+    // A later setting change still follows the replaced footage.
+    s.execute(INTERPRET, json!({"field": "lower"})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+    assert_eq!(layer_pixels(&s, id), filter_deinterlace(&originals[0], "oddFields", "interpolation"));
+}
+
+#[test]
+fn a_footage_layer_without_stored_originals_refuses_to_turn_de_interlace_on() {
+    let mut s = session();
+    let (_dir, id) = load_two_frame_footage(&mut s, "legacy");
+    s.edit("Forget footage", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().original_frames = None;
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+
+    for params in [json!({"deinterlace": true}), json!({"deinterlace": true, "field": "lower"})] {
+        let err = s.execute(INTERPRET, params.clone()).unwrap_err().to_string();
+        assert!(err.contains("no stored footage"), "{err}");
+        let after = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&after.doc, &doc), "refused {params} must not edit doc");
+        assert_eq!(after.history.past_len(), history, "refused {params} must not add history");
+    }
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().deinterlace, None);
+
+    // Turning it off, or changing only the rate, is not a de-interlace change.
+    s.execute(INTERPRET, json!({"deinterlace": false, "fps": 12.0})).unwrap();
+    s.execute(INTERPRET, json!({"fps": 24.0})).unwrap();
+}
+
+#[test]
+fn field_and_method_change_nothing_while_de_interlace_is_off() {
+    let mut s = session();
+    let (_dir, id) = load_two_frame_footage(&mut s, "off-ignores");
+    let before = layer_pixels(&s, id);
+    s.execute(INTERPRET, json!({"field": "lower", "method": "duplication"})).unwrap();
+    s.execute(INTERPRET, json!({"deinterlace": false, "field": "lower"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().deinterlace, None);
+    assert_eq!(layer_pixels(&s, id), before);
+    // The ignored values are not remembered for a later turn-on.
+    s.execute(INTERPRET, json!({"deinterlace": true})).unwrap();
+    assert_eq!(
+        s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().deinterlace,
+        Some(VideoDeinterlace { field: DeinterlaceField::Upper, method: DeinterlaceMethod::Interpolation })
+    );
+}
