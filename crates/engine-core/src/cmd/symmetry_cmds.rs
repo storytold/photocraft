@@ -1088,12 +1088,18 @@ mod tests {
         let preset = PresetSymmetry::new(SymmetryMode::Radial, [200.0, 150.0], 0.0).unwrap().with_axes(5).unwrap();
         let outline = preset.with_axes(7).unwrap();
         let mut path = preset_path(&outline, [400, 300]).unwrap();
-        for subpath in &mut path.subpaths {
-            for knot in &mut subpath.knots {
-                knot.anchor.x += 2.0e-5;
-                knot.anchor.y -= 2.0e-5;
-            }
+        // Rounding moves each spoke's end on its own, so its angle shifts; the first spoke stays put,
+        // as it gives the centre and the turn the reopened symmetry is compared by. Each end moves
+        // 1e-3 px across its spoke (150 to 250 px long): 2e-4 to 4e-4 degrees, past the exact
+        // tolerance and within the stored one.
+        for subpath in path.subpaths.iter_mut().skip(1) {
+            let (start, end) = (subpath.knots.first().unwrap().anchor, subpath.knots.last_mut().unwrap());
+            let (dx, dy) = (end.anchor.x - start.x, end.anchor.y - start.y);
+            let len = dx.hypot(dy);
+            end.anchor.x -= 1.0e-3 * dy / len;
+            end.anchor.y += 1.0e-3 * dx / len;
         }
+        assert!(!draws_every_axis(&outline, &path, 360.0, ANGLE_EPSILON_DEGREES), "the test must move a spoke past the exact tolerance");
         let named = photocraft_doc::NamedPath {
             name: "Radial Symmetry 1".into(),
             path,
