@@ -532,11 +532,12 @@ fn desc_enum<'a>(d: &'a Descriptor, key: &str) -> Option<&'a [u8]> {
 /// the format named by `LUTFormat`). Profile-based lookups (abstract / device link) have no
 /// table and stay [`Adjustment::Unsupported`].
 fn parse_lookup(d: &[u8]) -> Option<Adjustment> {
-    read_lookup(d).ok()
+    read_lookup(d).ok().map(|(lookup, _)| lookup)
 }
 
-/// [`parse_lookup`] with the reason a block can't be read.
-fn read_lookup(d: &[u8]) -> Result<Adjustment, String> {
+/// The lookup and whether its block also carries a compiled profile. The exporter needs
+/// both when deciding to keep this block, so read the potentially large LUT only once.
+pub(crate) fn read_lookup(d: &[u8]) -> Result<(Adjustment, bool), String> {
     match be16(d, 0) {
         Some(1) => {}
         Some(v) => return Err(format!("unknown version {v}")),
@@ -567,7 +568,8 @@ fn read_lookup(d: &[u8]) -> Result<Adjustment, String> {
     let swap_out = desc_enum(&desc, "dataOrder") == Some(b"bgrOrder");
     let swap_in = desc_enum(&desc, "tableOrder") == Some(b"rgbOrder");
     let data = if swap_in || swap_out { reorder_lookup(&lut.data, lut.size, swap_in, swap_out) } else { lut.data };
-    Ok(Adjustment::ColorLookup {
+    let has_profile = matches!(desc.get("profile"), Some(Value::RawData(p)) if !p.is_empty());
+    let lookup = Adjustment::ColorLookup {
         name,
         size: lut.size as u32,
         lut: Some(std::sync::Arc::new(data)),
@@ -575,7 +577,8 @@ fn read_lookup(d: &[u8]) -> Result<Adjustment, String> {
         dither: desc_bool(&desc, "Dthr").unwrap_or(false),
         // Kept so a save embeds the file as loaded (Photoshop never converts it).
         source: Some(LutSource { format, bytes: std::sync::Arc::new(bytes.clone()), data_order_bgr: false, table_order_rgb: false }),
-    })
+    };
+    Ok((lookup, has_profile))
 }
 
 /// A red-fastest `n`³ table with red and blue swapped on its input axes and/or in its outputs.
