@@ -1836,7 +1836,7 @@ fn export_replace_and_linked_contents() {
     );
     let png = dir.join("yellow.png");
     std::fs::write(&png, photocraft_io::export(&png_doc, "png", &Default::default()).unwrap().bytes).unwrap();
-    let r = s.execute("layer.smartObjects.replaceContents", json!({"path": png.to_str().unwrap()})).unwrap();
+    let r = s.execute("layer.smartObjects.replaceContents", json!({"path": png.to_str().unwrap(), "fit": "contents"})).unwrap();
     let sm = active_smart(&s);
     // #11529: the new contents fill the frame the layer had (46 × 33 px at -6, 5) instead of
     // keeping the 1:1 placement, which drew a 4 × 4 px square in its top-left corner. Photoshop

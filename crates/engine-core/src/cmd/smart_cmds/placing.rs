@@ -191,6 +191,10 @@ pub(crate) fn shift_smart(sm: &mut SmartObject, dx: i32, dy: i32) {
     }
 }
 
+/// The resolution PhotoCraft draws AI, PDF and EPS contents at (`photocraft_io::ImportOptions::pdf_dpi`),
+/// so their 100 % in Reset Transforms.
+const VECTOR_PPI: f64 = 300.0;
+
 /// Layer ▸ Smart Objects ▸ Reset Transform, and the same item of the Layers panel menu (#11662):
 /// the placement goes back to 100 % of the current contents' own size with rotation, skew, Distort,
 /// Perspective **and Warp** cleared, centred where the object sits. Measured in the reference
@@ -217,7 +221,12 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // In the contents' pixels, as the re-render below places it.
     let mut in_pixels = sm.clone();
     // Measured once: a linked file read twice may have changed between the reads.
-    let measured = preview_frame_box(&st.doc, sm).or_else(|| source_box(&st.doc, sm));
+    let preview = preview_frame_box(&st.doc, sm);
+    // A native vector's stored preview is in points: 100 % shows it at the resolution PhotoCraft
+    // draws vector contents at, as the reference application does (#29371). Other contents' own
+    // pixels are 100 %.
+    let k = if preview.is_some() { VECTOR_PPI / 72.0 } else { 1.0 };
+    let measured = preview.or_else(|| source_box(&st.doc, sm));
     super::contents::restate_keeping_record(&mut in_pixels, |_| measured);
     let sm = &in_pixels;
     // Already at 100 %, unrotated, unskewed, without Distort, Perspective or Warp (a whole-pixel move
@@ -225,7 +234,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // the item enabled and changes nothing, adding no History state (#18286), so the document's
     // changed flag stays as it was too. Checked after the refusals the step has always made (a filter
     // it can't apply, a layer locked in place), which stay as they were.
-    if sm.warp.is_none() && sm.perspective.is_none() && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
+    if sm.warp.is_none() && sm.perspective.is_none() && sm.transform.m[..4] == [k, 0.0, 0.0, k] {
         if crate::transform_cmds::locked_for_transform(&st.doc, id) {
             let name = st.doc.layer(id).map_or("", |l| l.name.as_str());
             return Err(other(format!("layer \"{name}\" is locked")));
@@ -246,8 +255,8 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         sx += px;
         sy += py;
     }
-    let (dx, dy) = (sx / 4.0 - cx, sy / 4.0 - cy);
-    let to = Affine { m: [1.0, 0.0, 0.0, 1.0, dx, dy] };
+    let (dx, dy) = (sx / 4.0 - k * cx, sy / 4.0 - k * cy);
+    let to = Affine { m: [k, 0.0, 0.0, k, dx, dy] };
     let new = affine_homography(&to);
     // Everything the accumulated transform moved the pixels by, so the linked masks and the Smart
     // Filter mask follow the placement back as they do under Free Transform.
