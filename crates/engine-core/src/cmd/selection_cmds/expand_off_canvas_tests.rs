@@ -243,3 +243,23 @@ fn border_smooth_contract_and_feather_keep_their_canvas_results() {
         assert!(b.x0 >= 0 && b.y0 >= 0 && b.x1 <= WIDTH as i32 && b.y1 <= HEIGHT as i32, "{op}: stays canvas-clipped: {b:?}");
     }
 }
+
+#[test]
+fn a_large_canvas_window_fits_the_expand_budget_by_its_off_canvas_part() {
+    use super::expand_window_fits;
+    // Select All on a 10000 × 7000 (70 MP) document, Expand 10: the window is over 64 Mi pixels in
+    // all, but only the halo lies off the canvas.
+    let canvas = Rect::new(0, 0, 10_000, 7_000);
+    assert!(expand_window_fits(&canvas.inflate(11), &canvas, 10), "the halo of a large canvas fits");
+    // A far-off window has most of its pixels off the canvas.
+    let far = Rect::new(-10_000, -10_000, 10_000, 7_000);
+    assert!(!expand_window_fits(&far, &canvas, 10), "a far-off window keeps the clipped Expand");
+    // Exactly at the budget fits; one pixel over does not.
+    let small = Rect::new(0, 0, 400, 300);
+    let margin = 2 * (10 + 2);
+    let side = (1i32 << 13) - margin;
+    let window = Rect::new(1000, 1000, 1000 + side, 1000 + side);
+    assert!(expand_window_fits(&window, &small, 10), "exactly 64 Mi off-canvas pixels fits");
+    let over = Rect::new(1000, 1000, 1000 + side + 1, 1000 + side);
+    assert!(!expand_window_fits(&over, &small, 10), "over the budget does not fit");
+}
