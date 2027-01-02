@@ -7561,6 +7561,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-plist",
  "craft-psd",
+ "craft-svg",
  "flate2",
  "icu_properties",
  "parley",
