@@ -477,6 +477,10 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 mod tests;
 
 #[cfg(test)]
+#[path = "pattern_fill_tooltips_tests.rs"]
+mod pattern_fill_tooltips_tests;
+
+#[cfg(test)]
 #[path = "pattern_fill_preview_layer_tests.rs"]
 mod preview_layer_tests;
 
