@@ -449,11 +449,13 @@ fn clone_nudge_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) 
     if clone_key_is_anothers(&ctx, arrow, mods) {
         return None;
     }
-    // The pairing the panel lists with Aligned on, which `resolve` takes from `anchor` (and the next aligned stroke with
-    // it): like an edit of the panel's offset fields, the nudge makes it the pairing of `lastAnchor` too (`cloneSource.set`
-    // gives `anchor` and `lastAnchor` the same point). After an unaligned stroke only `lastAnchor` moved, so it is not the one.
-    let slot = app.session.presets().clone.active();
-    let (Some(source), Some(anchor)) = (slot.source, slot.anchor.or(slot.last_anchor)) else { return None };
+    // The pairing the panel lists with Aligned on: its reference is `anchor` when one is set (as for the next aligned
+    // stroke) and else the preview reference `resolve` picks, as for an edit of the panel's offset fields. Like such an
+    // edit, the nudge makes it the pairing of `lastAnchor` too (`cloneSource.set` gives `anchor` and `lastAnchor` the same
+    // point). After an unaligned stroke only `lastAnchor` moved, so it is not the one.
+    let (Some(source), Some(anchor)) = (app.session.presets().clone.active().source, crate::panels::preset_panels::clone_offset_anchor(app)) else {
+        return None;
+    };
     let step = |v: f32| {
         if v > 0.0 {
             1.0

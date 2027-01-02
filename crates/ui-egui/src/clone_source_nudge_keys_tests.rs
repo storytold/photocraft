@@ -363,6 +363,26 @@ fn a_nudge_after_an_unaligned_stroke_moves_the_listed_offset_by_one() {
 }
 
 #[test]
+fn a_nudge_with_no_aligned_pairing_moves_the_listed_preview_offset_by_one() {
+    // The first stroke was unaligned, so no `anchor` is set: with Aligned on, the panel lists the reference under the
+    // pointer, and a nudge moves that listed offset, not the unaligned stroke's.
+    let mut h = window();
+    h.state_mut().ui.tool_options.clone_aligned = false;
+    h.run_steps(1);
+    stamp(&mut h, [70.0, 60.0]);
+    h.state_mut().ui.tool_options.clone_aligned = true;
+    h.event(egui::Event::PointerMoved(screen(&h, 80.0, 60.0)));
+    h.run_steps(2);
+    let readout = |h: &H| crate::panels::preset_panels::clone_offsets::clone_offset_readout(h.state());
+    let before = slot(&h);
+    assert_eq!(before.anchor, None, "no aligned pairing yet");
+    assert_eq!(readout(&h), Some([-64.0, -44.0]), "the panel lists the pointer's reference");
+    key(&mut h, Key::ArrowRight, ALT_SHIFT);
+    assert_eq!(slot(&h).source, before.source, "the source point stays");
+    assert_eq!(readout(&h), Some([-65.0, -44.0]), "the listed offset moves one pixel");
+}
+
+#[test]
 fn the_layers_row_route_bumps_the_panels_and_respects_a_brush_picker() {
     let mut h = paired();
     let mods = craft::keymap::Mods { alt: true, shift: true, ..Default::default() };
