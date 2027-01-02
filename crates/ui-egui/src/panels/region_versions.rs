@@ -688,7 +688,7 @@ where
 /// arranged panes); each view as stored, with the view commands queued for its next pass and its requested zoom motion (an ease or a direct jump); the
 /// document windows, the arrangement and its dividers, and the status item the arranged panes' status bars show; the View menu's options and the panels shown (the scroll bars
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
-/// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
+/// type caret, a picked guide, the samplers, slices, frames and artboards), and a screen pick's start, end and stored sample (the task bars' eyedroppers take them), whose drags and keys change them without a
 /// command; the canvas menu and where the Brush Preset picker is open; whether a dialog is open (it holds back the tools and the task bars); the Layers panel's hovered layer, which the Move tool outlines; the previews a dialog or a panel drag shows
 /// on the canvas (an adjustment's live values or its held previous state, a filter's or Levels' preview, Color Range's mask, the blend mode
 /// the Layers panel's list previews); the previews that follow a dialog's fields or a list's hover (Layer Style's
@@ -734,6 +734,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::crop_task_bar::eligible(app),
         crate::crop_ui::pending(app),
         app.canvas_tools.crop.tool.straighten_armed(),
+        // The shape task bar's eyedropper takes a finished pick inside the cached view (`shape_task_bar::show`).
+        crate::screen_picker::version(app),
     );
     // A Zoom tool held by its key zooms in whatever its direction; a tap's release ends that and changes no tool.
     let zoom_held = crate::spring_tools::holds(app, Tool::Zoom);

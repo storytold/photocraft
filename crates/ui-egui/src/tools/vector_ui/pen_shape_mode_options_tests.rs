@@ -445,6 +445,7 @@ fn screen_picker_completion_advances_options_bar_and_properties_versions() {
     let bar_before = crate::panels::region_versions::options_bar(&app);
     let props_before = crate::panels::region_versions::panel(&app, "properties");
     let grad_before = crate::panels::region_versions::panel(&app, "gradientEditor");
+    let canvas_before = crate::panels::region_versions::canvas(&app);
 
     crate::screen_picker::hold(&mut app, &ctx, ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill), ScreenPickGesture::Clicked);
     assert!(crate::screen_picker::busy(&app));
@@ -454,6 +455,8 @@ fn screen_picker_completion_advances_options_bar_and_properties_versions() {
     assert_ne!(bar_armed, bar_before, "starting a pick moves options_bar version");
     assert_ne!(props_armed, props_before, "starting a pick moves properties version");
     assert_ne!(grad_armed, grad_before, "starting a pick moves gradientEditor version");
+    let canvas_armed = crate::panels::region_versions::canvas(&app);
+    assert_ne!(canvas_armed, canvas_before, "starting a pick moves the canvas version (the task bars' eyedroppers run inside it)");
 
     // Tick starts the StillCapture and settles its colour in the same pass.
     let still_busy = crate::screen_picker::tick(&mut app, &ctx);
@@ -467,6 +470,8 @@ fn screen_picker_completion_advances_options_bar_and_properties_versions() {
     assert_ne!(bar_done, bar_before, "completed options_bar version differs from before the pick");
     assert_ne!(props_done, props_before, "completed properties version differs from before the pick");
     assert_ne!(grad_done, grad_before, "completed gradientEditor version differs from before the pick");
+    let canvas_done = crate::panels::region_versions::canvas(&app);
+    assert_ne!(canvas_done, canvas_armed, "completing a pick moves the canvas version");
     let taken = crate::screen_picker::take(&mut app, ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill));
     assert!(taken.is_some(), "the completed sample waits for its owner");
 }
