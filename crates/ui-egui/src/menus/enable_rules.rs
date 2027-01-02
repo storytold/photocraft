@@ -133,7 +133,11 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crat
             filter || matches!(id, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill")
         }
         // Free Transform converts a lone video layer to a smart object first, so that layer is judged as the smart object.
-        LayerContent::Raster(_) if layer.video.is_some() && selected.len() == 1 => {
+        // A box over several layers (linked ones included) does not convert and keeps the raster rule below.
+        LayerContent::Raster(_)
+            if layer.video.is_some()
+                && photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st)) == [layer.id] =>
+        {
             id == "edit.freeTransform" && photocraft_engine::transform_cmds::locked_once_converted(&st.doc, layer.id)
         }
         LayerContent::Raster(_) => (layer.locks.all || layer.locks.pixels) && id == "edit.freeTransform",

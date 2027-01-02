@@ -207,3 +207,19 @@ fn a_selection_does_not_change_which_locks_stop_a_video_transform() {
         assert!(app.ui.transform.is_some(), "{command}: {}", app.ui.status);
     }
 }
+
+/// A video layer linked to another layer is moved with it by one box that does not convert, so the selection context
+/// menu keeps the raster rule for it.
+#[test]
+fn a_linked_video_layer_keeps_the_raster_rule_in_the_selection_context_menu() {
+    let mut app = video_app();
+    let video = active_layer(&app).id;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": video.0, "mode": "add"})).unwrap();
+    app.run("layer.linkLayers", json!({"linked": true})).unwrap();
+    app.run("layer.select", json!({"layer": video.0})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 4, "width": 14, "height": 12})).unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    assert_eq!(active_layer(&app).id, video);
+    assert!(!crate::enable_rules::selection_menu_layer_blocks(&app, crate::state::Tool::RectMarquee, "edit.freeTransform"));
+}
