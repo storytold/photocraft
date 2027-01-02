@@ -733,6 +733,13 @@ impl PhotocraftApp {
                 }
                 continue;
             }
+            // A contour file on the tab strip joins the contour list; elsewhere it is handled as before (#30931).
+            if matches!(to, DropTo::Slot(_)) && crate::preset_files_ui::is_contour_file(&name) {
+                if let Err(e) = crate::preset_files_ui::add_dropped_contours(self, &name, f.path.as_deref(), f.bytes.as_deref()) {
+                    self.open_failed(&source, &e);
+                }
+                continue;
+            }
             if route == DropRoute::Place {
                 if self.refuse_place().is_some() {
                     continue;
