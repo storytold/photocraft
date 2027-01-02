@@ -208,6 +208,9 @@ const REPLACE_STEP: &str = "Replace Background";
 const REPLACE_MODE: &str = "Replace Background works in 8-bit RGB Color documents only";
 
 /// Why Replace Background is refused once the Background holds more than one colour.
+/// Why Replace Background is refused while a tile of the Background cannot be read back.
+const REPLACE_UNREADABLE: &str = "the Background could not be read back from the scratch disk; try again";
+
 const REPLACE_PAINTED: &str = "the Background has been painted on, or is not a plain pixel layer; Replace Background needs a Background of one colour";
 
 /// The colour of a Background nobody painted on: every canvas pixel of the document's Background holds this one opaque
@@ -223,6 +226,12 @@ pub fn background_fill(doc: &Document) -> Option<[f32; 4]> {
     background_scan(doc)?.fill
 }
 
+/// Whether [`background_fill`] is `None` because a tile failed to read back, not because the Background holds more than
+/// one colour. Nothing is kept for such a Background: asking again reads the tile again.
+pub fn background_unreadable(doc: &Document) -> bool {
+    background_scan(doc).is_some_and(|kept| kept.unreadable)
+}
+
 /// An answer, with the pixels' generation and the canvas size it is for.
 #[derive(Clone, Copy, PartialEq)]
 struct Kept {
@@ -230,6 +239,7 @@ struct Kept {
     canvas: (u32, u32),
     read_errors: u64,
     fill: Option<[f32; 4]>,
+    unreadable: bool,
 }
 
 /// [`background_fill`]'s kept answers, one for each of the last few Backgrounds asked about (a panel and an automation
@@ -251,8 +261,13 @@ fn background_scan(doc: &Document) -> Option<Kept> {
     if let Some(kept) = LAST.with(|all| all.borrow().iter().find(known).copied()) {
         return Some(kept);
     }
-    let fill = one_opaque_colour(surf, doc.bounds());
-    let kept = Kept { pixels, canvas, read_errors, fill };
+    let mut unreadable = false;
+    let fill = one_opaque_colour(surf, doc.bounds(), &mut unreadable);
+    let kept = Kept { pixels, canvas, read_errors, fill, unreadable };
+    if unreadable {
+        // A tile that could not be read is asked again every time: nothing is kept for it.
+        return Some(kept);
+    }
     LAST.with(|all| {
         let mut all = all.borrow_mut();
         if all.len() >= KEPT {
@@ -272,7 +287,9 @@ thread_local! {
 }
 
 /// The one opaque colour every pixel of `surf` inside `canvas` holds, as display RGBA.
-fn one_opaque_colour(surf: &Surface, canvas: Rect) -> Option<[f32; 4]> {
+///
+/// `unreadable` is set when a tile failed to read back, which is also a `None`.
+fn one_opaque_colour(surf: &Surface, canvas: Rect, unreadable: &mut bool) -> Option<[f32; 4]> {
     if canvas.is_empty() {
         return None;
     }
@@ -295,7 +312,10 @@ fn one_opaque_colour(surf: &Surface, canvas: Rect) -> Option<[f32; 4]> {
         if full && shared == Some(std::sync::Arc::as_ptr(tile)) {
             continue;
         }
-        let bytes = tile.try_bytes().ok()?;
+        let Ok(bytes) = tile.try_bytes() else {
+            *unreadable = true;
+            return None;
+        };
         let (x0, x1) = (usize::try_from(inside.x0.checked_sub(whole.x0)?).ok()?, usize::try_from(inside.x1.checked_sub(whole.x0)?).ok()?);
         let (y0, y1) = (usize::try_from(inside.y0.checked_sub(whole.y0)?).ok()?, usize::try_from(inside.y1.checked_sub(whole.y0)?).ok()?);
         for y in y0..y1 {
@@ -384,7 +404,11 @@ fn replaceable(doc: &Document) -> std::result::Result<(), String> {
     if doc.mode != ColorMode::Rgb || doc.depth != SampleType::U8 {
         return Err(REPLACE_MODE.into());
     }
-    background_fill(doc).map(|_| ()).ok_or_else(|| REPLACE_PAINTED.into())
+    match background_scan(doc) {
+        Some(Kept { fill: Some(_), .. }) => Ok(()),
+        Some(Kept { unreadable: true, .. }) => Err(REPLACE_UNREADABLE.into()),
+        _ => Err(REPLACE_PAINTED.into()),
+    }
 }
 
 /// Replace Background's precondition, which is also when Properties › Document enables its Fill control.

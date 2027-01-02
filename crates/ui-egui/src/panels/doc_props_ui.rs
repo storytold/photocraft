@@ -129,6 +129,8 @@ enum FillRow {
     Unpainted([f32; 3]),
     /// A Background that was painted on: both greyed, reading Background Color. The swatch shows that colour.
     Painted([f32; 3]),
+    /// A tile of the Background could not be read back: greyed like a painted one, and the tooltip says why.
+    Unreadable([f32; 3]),
     /// What was not measured keeps the row it had: the one entry Background Color and no swatch. Greyed with a
     /// Background (a document that is not 8-bit RGB); without one it is enabled and runs nothing.
     Unmeasured { enabled: bool },
@@ -145,7 +147,7 @@ impl FillRow {
             Some([r, g, b, _]) => FillRow::Unpainted([r, g, b]),
             None => {
                 let [r, g, b, _] = app.session.tools.background;
-                FillRow::Painted([r, g, b])
+                if photocraft_engine::background_cmds::background_unreadable(doc) { FillRow::Unreadable([r, g, b]) } else { FillRow::Painted([r, g, b]) }
             }
         }
     }
@@ -171,7 +173,11 @@ fn fill_row(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, ask: &mut FillAsk
             return;
         }
         FillRow::Unpainted(rgb) => (FillChoice::of(rgb), true, rgb),
-        FillRow::Painted(rgb) => (FillChoice::BackgroundColor, false, rgb),
+        FillRow::Painted(rgb) | FillRow::Unreadable(rgb) => (FillChoice::BackgroundColor, false, rgb),
+    };
+    let tip = match row {
+        FillRow::Unreadable(_) => tl!("The Background could not be read back from the scratch disk; try again"),
+        _ => tl!("Color of the document's Background layer"),
     };
     let fills = [
         Entry::new(FillChoice::White, tl!("White")),
@@ -187,12 +193,9 @@ fn fill_row(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, ask: &mut FillAsk
             Row::new()
                 .fill_width()
                 .show(ui, |ui, _| {
-                    let swatch = Swatch::new(tl!("Fill Color"), Srgba::from_rgb_array(rgb))
-                        .tooltip(tl!("Color of the document's Background layer"))
-                        .enabled(enabled)
-                        .show(ui);
+                    let swatch = Swatch::new(tl!("Fill Color"), Srgba::from_rgb_array(rgb)).tooltip(tip).enabled(enabled).show(ui);
                     let picked = Select::new(tl!("Fill"), Bind::given(shown), &fills)
-                        .tooltip(tl!("Color of the document's Background layer").to_owned())
+                        .tooltip(tip.to_owned())
                         .sizing(Sizing::FillWidth)
                         .enabled(enabled)
                         .show(ui)
