@@ -217,3 +217,60 @@ fn rows_do_what_the_bar_and_keys_do() {
     let (rows, _) = menu(&mut app, json!({"at": [200.0, 150.0]}));
     assert_eq!(rows.last().map(String::as_str), Some("Show Mesh"));
 }
+
+/// A pen barrel drag past the jitter threshold that ends over the mesh opens no pin menu,
+/// while a stationary barrel tap on the mesh still opens it.
+#[test]
+fn barrel_drag_ending_on_the_mesh_opens_no_pin_menu_but_tap_does() {
+    let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(9), phase, pos, force: None };
+    let primary = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let eframe_harness = || {
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            app.session.execute("file.new", json!({"width": 400, "height": 300, "depth": 8})).unwrap();
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+            app.session
+                .edit("paint", |doc, active| {
+                    doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(50, 50, 350, 250), &[1.0, 0.0, 0.0, 1.0]);
+                    Ok(())
+                })
+                .unwrap();
+            app.sync_views();
+            let ctx = app.ctx().clone();
+            begin(&mut app, &ctx, "edit.puppetWarp").unwrap();
+            let mut was_held = false;
+            app.services.pen_barrel = Some(Box::new(move || {
+                let pressed = !was_held;
+                was_held = true;
+                crate::pen_barrel::BarrelInput { held: true, pressed, clicked: false, tipless: false }
+            }));
+            app
+        });
+        h.run_steps(4);
+        h
+    };
+    let send = |h: &mut Harness<'static, Box<PhotocraftApp>>, events: Vec<egui::Event>| {
+        h.input_mut().events.extend(events);
+        h.step();
+    };
+
+    let mut h = eframe_harness();
+    let from = to_screen(h.state(), [100.0, 120.0]);
+    let to = to_screen(h.state(), [220.0, 120.0]);
+    assert!((to - from).length() > crate::pen_barrel::JITTER);
+    send(&mut h, vec![egui::Event::PointerMoved(from)]);
+    send(&mut h, vec![touch(egui::TouchPhase::Start, from), primary(from, true)]);
+    send(&mut h, vec![egui::Event::PointerMoved(to), touch(egui::TouchPhase::Move, to)]);
+    send(&mut h, vec![touch(egui::TouchPhase::End, to), primary(to, false)]);
+    h.run_steps(2);
+    assert!(session(h.state()).menu.is_none(), "a barrel drag must not open the pin menu");
+
+    let mut h = eframe_harness();
+    let at = to_screen(h.state(), [150.0, 120.0]);
+    send(&mut h, vec![egui::Event::PointerMoved(at)]);
+    send(&mut h, vec![touch(egui::TouchPhase::Start, at), primary(at, true)]);
+    send(&mut h, vec![touch(egui::TouchPhase::End, at), primary(at, false)]);
+    h.run_steps(2);
+    assert!(session(h.state()).menu.is_some(), "a stationary barrel tap on the mesh opens the pin menu");
+}

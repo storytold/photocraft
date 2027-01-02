@@ -335,6 +335,9 @@ struct AddImageFlyout {
     layer: Option<egui::Id>,
     /// The press under way closed the flyout the pointer had opened, so its click does not open it again.
     closed_by_press: bool,
+    /// Where the active secondary (or mapped pen barrel) press began, so a barrel drag ending over
+    /// the button does not toggle the flyout on release.
+    secondary_press_origin: Option<egui::Pos2>,
 }
 
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyouts'
@@ -367,10 +370,32 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool,
     // The button only senses the primary button; the right click reads the runtime pointer (which maps pen barrel presses)
     // and egui's pointer state.
     let pointer = craft::ui::runtime::pointer::frame(ui.ctx());
+    let sec_press = pointer.press.filter(|press| press.button == craft::behavior::PointerButton::Secondary).map(|press| press.origin);
+    let sec_release = pointer.release == Some(craft::behavior::PointerButton::Secondary);
+    let release_first = sec_press.is_some() && sec_release && pointer.buttons.contains(craft::behavior::Buttons::SECONDARY);
+    let release_origin = if release_first {
+        let origin = flyout.secondary_press_origin.take();
+        flyout.secondary_press_origin = sec_press;
+        origin
+    } else {
+        if let Some(origin) = sec_press {
+            flyout.secondary_press_origin = Some(origin);
+        }
+        if sec_release {
+            flyout.secondary_press_origin.take()
+        } else {
+            if !pointer.buttons.contains(craft::behavior::Buttons::SECONDARY) && sec_press.is_none() {
+                flyout.secondary_press_origin = None;
+            }
+            None
+        }
+    };
     let right = button.contains_pointer()
         && ui.input(|i| {
             i.pointer.secondary_clicked()
-                || (!i.pointer.button_released(egui::PointerButton::Secondary) && pointer.release == Some(craft::behavior::PointerButton::Secondary))
+                || (!i.pointer.button_released(egui::PointerButton::Secondary)
+                    && sec_release
+                    && release_origin.is_some_and(|origin| button.rect.contains(origin)))
         });
     let click = clicked(&button);
     let mut step = None;

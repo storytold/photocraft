@@ -402,13 +402,49 @@ fn menu_control(app: &mut PhotocraftApp, menu: &Value) -> Result<Value, String> 
 fn pin_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, output: &PinWarpOutput) {
     let response = output.response();
     let frame = craft::ui::runtime::pointer::frame(ui.ctx());
+    let barrel_state_id = response.id.with("puppet-pin-menu-barrel");
+    let mut barrel = ui.ctx().data(|d| d.get_temp::<Option<(egui::Pos2, bool)>>(barrel_state_id).flatten());
+    let sec_press = frame.press.filter(|press| press.button == craft::behavior::PointerButton::Secondary).map(|press| press.origin);
+    let sec_release = frame.release == Some(craft::behavior::PointerButton::Secondary);
+    let release_pos = sec_release.then_some(frame.pick_pos).flatten();
+    let release_first = sec_press.is_some() && sec_release && frame.buttons.contains(craft::behavior::Buttons::SECONDARY);
+    let check_moved = |state: &mut Option<(egui::Pos2, bool)>, pos: Option<egui::Pos2>| {
+        if let (Some((origin, dragged)), Some(at)) = (state.as_mut(), pos)
+            && (at - *origin).length() > crate::pen_barrel::JITTER
+        {
+            *dragged = true;
+        }
+    };
+    let barrel_tap = if release_first {
+        let ended = barrel.take();
+        let tap = ended.is_some_and(|(origin, dragged)| !dragged && release_pos.is_some_and(|at| (at - origin).length() <= crate::pen_barrel::JITTER));
+        barrel = sec_press.map(|origin| (origin, false));
+        check_moved(&mut barrel, frame.pos.or(frame.pick_pos));
+        tap.then_some(release_pos).flatten()
+    } else {
+        if let Some(origin) = sec_press {
+            barrel = Some((origin, false));
+        }
+        check_moved(&mut barrel, frame.pos.or(frame.pick_pos));
+        if sec_release {
+            let ended = barrel.take();
+            let tap = ended.is_some_and(|(origin, dragged)| !dragged && release_pos.is_some_and(|at| (at - origin).length() <= crate::pen_barrel::JITTER));
+            tap.then_some(release_pos).flatten()
+        } else {
+            if !frame.buttons.contains(craft::behavior::Buttons::SECONDARY) && sec_press.is_none() {
+                barrel = None;
+            }
+            None
+        }
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(barrel_state_id, barrel));
     let right = ui.input(|i| {
         if i.pointer.secondary_clicked() {
             i.pointer.interact_pos()
         } else if i.pointer.button_released(egui::PointerButton::Secondary) {
             None
         } else {
-            (frame.release == Some(craft::behavior::PointerButton::Secondary)).then_some(frame.pick_pos).flatten()
+            barrel_tap
         }
     });
     if let (Some(pos), Some(at)) = (right, output.pointer)

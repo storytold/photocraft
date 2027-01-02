@@ -38,7 +38,7 @@ pub(crate) fn batch_modifiers(raw: &egui::RawInput, held: Modifiers) -> Modifier
 
 /// A pen wobbles while it taps: moves this close to a right press (in points) are held back, so
 /// the tap stays a click (egui counts 6 points of movement as a drag). Farther, it is a right-drag.
-const JITTER: f32 = 12.0;
+pub(crate) const JITTER: f32 = 12.0;
 
 /// A left press turned into a right one.
 #[derive(Clone, Copy, Debug)]
