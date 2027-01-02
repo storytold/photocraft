@@ -44,6 +44,10 @@ fn a_new_group_stands_where_it_was_added() {
     // After the same shape: the newer group comes first. Its name is free in the whole library.
     assert_eq!(edit(&mut s, json!({"action": "newGroup", "parent": "Outer", "index": 1, "name": "Last"}))["group"], "Last 1");
     assert_eq!(shown(&s)[..4], ["Outer:", " One", " Last 1:", " Inner:"]);
+    // The library keeps the groups in the order they stand in, for lists that do not show the places.
+    edit(&mut s, json!({"action": "newGroup", "parent": "Outer", "index": 0, "name": "First"}));
+    let order: Vec<_> = s.presets().shapes[0].subgroups.iter().map(|g| g.name.clone()).collect();
+    assert_eq!(order, ["First", "Last 1", "Inner"]);
     // Without a parent and a place: the last group at the top level, as before.
     assert_eq!(edit(&mut s, json!({"action": "newGroup"}))["group"], "Group");
     assert_eq!(shown(&s).last().unwrap(), "Group:");
@@ -74,6 +78,8 @@ fn a_shape_in_a_nested_group_is_placed_renamed_moved_and_deleted() {
     s.execute(EDIT, json!({"action": "delete", "preset": ["Two", "Nowhere"]})).unwrap_err();
     assert_eq!(edit(&mut s, json!({"action": "delete", "preset": ["Two", "Renamed"]}))["deleted"], 2);
     edit(&mut s, json!({"action": "delete", "preset": "One"}));
+    let error = s.execute(EDIT, json!({"action": "delete", "preset": "Nowhere"})).unwrap_err().to_string();
+    assert!(error.contains("no preset \"Nowhere\""), "{error}");
     assert_eq!(shown(&s), ["Outer:", " Inner:", "  Deepest:", " Four", "Last:"]);
 }
 

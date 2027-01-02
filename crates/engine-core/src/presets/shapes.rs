@@ -713,7 +713,7 @@ fn has_shape(groups: &[Group<ShapePreset>], name: &str) -> bool {
 }
 
 /// Whether a preset group, or one inside it, is named `name`.
-fn has_group(groups: &[Group<ShapePreset>], name: &str) -> bool {
+pub(crate) fn has_group(groups: &[Group<ShapePreset>], name: &str) -> bool {
     library(groups).iter().any(|g| g.name == name)
 }
 
@@ -760,8 +760,8 @@ fn new_group(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let last = s.presets().shapes.iter().map(|g| g.before.min(defined)).max().unwrap_or(0);
     let add = |list: &mut Vec<Group<ShapePreset>>, shapes: usize, last: usize| {
         let before = index.map_or(last, |i| i.min(shapes));
-        // Right after the shape, so before the groups that stood there.
-        let at = index.and_then(|_| list.iter().position(|g| g.before.min(shapes) == before)).unwrap_or(list.len());
+        // Right after the shape, so before the groups that stood there or stand further down.
+        let at = index.and_then(|_| list.iter().position(|g| g.before.min(shapes) >= before)).unwrap_or(list.len());
         list.insert(at, Group { before, ..Group::new(&name, Vec::new()) });
     };
     let groups = &mut s.presets_mut().shapes;
@@ -779,7 +779,11 @@ fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Va
     let none = |name: &str| bad(cmd, format!("no preset \"{name}\""));
     match action {
         "delete" => {
-            let names = p.get("preset").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `preset`"))?;
+            let Some(Value::Array(names)) = p.get("preset") else {
+                let (gi, ii) = named_shape(&s.presets().shapes, p, cmd).ok_or_else(|| none(preset_name(p).unwrap_or_default()))?;
+                drop(take_shape(&mut s.presets_mut().shapes, gi, ii));
+                return Ok(json!({"deleted": 1}));
+            };
             // All or nothing: a missing name deletes none of the others.
             let mut found = Vec::new();
             for name in names.iter().filter_map(Value::as_str) {
@@ -791,6 +795,16 @@ fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Va
                 drop(take_shape(&mut s.presets_mut().shapes, gi, ii));
             }
             Ok(json!({"deleted": found.len()}))
+        }
+        "rename" => {
+            let to = req_str(p, "name", cmd)?;
+            let groups = &mut s.presets_mut().shapes;
+            let (gi, ii) = named_shape(groups, p, cmd).ok_or_else(|| none(preset_name(p).unwrap_or_default()))?;
+            if library(groups).get(gi).and_then(|g| g.items.get(ii)).is_some_and(|i| i.name != to) && has_shape(groups, to) {
+                return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
+            }
+            with_group(groups, gi, |g| g.items.get_mut(ii).map(|item| item.name = to.to_string()));
+            Ok(json!({"name": to}))
         }
         "move" => {
             let name = req_str(p, "preset", cmd)?;
