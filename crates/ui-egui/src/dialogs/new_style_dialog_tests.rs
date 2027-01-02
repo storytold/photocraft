@@ -119,6 +119,17 @@ fn ok_stores_what_is_checked_adds_no_history_and_leaves_a_targets_blending_alone
     assert_eq!((saved.blend, saved.opacity), (Some(BlendMode::Screen), Some(0.4)));
 }
 
+/// `style.presets.new` puts no limit on a style's name, so the dialog does not shorten one.
+#[test]
+fn a_long_name_is_stored_whole() {
+    let mut app = app();
+    let long = "n".repeat(photocraft_engine::brush_preset_cmds::MAX_NAME + 45);
+    let id = press_new(&mut app);
+    set(&mut app, id, "name", json!(long)).unwrap();
+    testing::confirm(&mut app, id).unwrap();
+    assert!(find(&app, &long).is_some(), "the whole name is stored");
+}
+
 #[test]
 fn ok_waits_for_a_box_and_a_name() {
     let mut app = app();

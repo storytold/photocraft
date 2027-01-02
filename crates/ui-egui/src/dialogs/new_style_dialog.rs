@@ -144,7 +144,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, params: Value, blending_changed: boo
                 };
                 preview_row(ui, pick.as_ref())
             }),
-            Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_chars(photocraft_engine::brush_preset_cmds::MAX_NAME).select_on_focus(),
+            Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).select_on_focus(),
             Param::new("includeEffects", tl!("Include Layer Effects"), ParamKind::bool(true)),
             Param::new("includeBlending", tl!("Include Layer Blending Options"), ParamKind::bool(blending_changed)),
         ];
