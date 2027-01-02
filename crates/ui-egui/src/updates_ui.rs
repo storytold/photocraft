@@ -42,6 +42,7 @@ impl Default for Runtime {
             #[cfg(not(target_arch = "wasm32"))]
             updater: stable_updater(crate::os_window::selected_identity(), || {
                 craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
+                    .with_source(std::sync::Arc::new(check_skipping_a_failed_install))
             }),
             #[cfg(not(target_arch = "wasm32"))]
             result_dialog: None,
@@ -49,6 +50,73 @@ impl Default for Runtime {
             outcome_announced: false,
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const FAILED_INSTALL_PREFIX: &str = "PhotoCraft ";
+#[cfg(not(target_arch = "wasm32"))]
+const FAILED_INSTALL_MIDDLE: &str = " was installed a moment ago, but the copy that is running still reports ";
+#[cfg(not(target_arch = "wasm32"))]
+const FAILED_INSTALL_SUFFIX: &str = ", so the installer did not replace it.";
+#[cfg(not(target_arch = "wasm32"))]
+const FAILED_INSTALL_MSG: &str =
+    "PhotoCraft {version} was installed a moment ago, but the copy that is running still reports {running}, so the installer did not replace it.";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn format_failed_install_reason(version: &str, running: &str) -> String {
+    crate::i18n::fmt(FAILED_INSTALL_MSG, &[("version", version), ("running", running)])
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_failed_install_reason(reason: &str) -> Option<(&str, &str)> {
+    let rest = reason.strip_prefix(FAILED_INSTALL_PREFIX)?.strip_suffix(FAILED_INSTALL_SUFFIX)?;
+    let (version, running) = rest.split_once(FAILED_INSTALL_MIDDLE)?;
+    (!version.is_empty() && !running.is_empty()).then_some((version, running))
+}
+
+/// Translates the loop-guard reason produced on the background `update-check` thread on the UI
+/// thread, where `crate::i18n::current()` holds the active UI language (per `AGENTS.md` rule 16,
+/// English is the key and translations live in `storytold/craft-i18n`). Other errors pass through.
+#[cfg(not(target_arch = "wasm32"))]
+fn translate_failed_install_reason(reason: &str) -> String {
+    translate_failed_install_reason_with(reason, crate::i18n::t)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn translate_failed_install_reason_with<'a>(reason: &str, translate: impl FnOnce(&'static str) -> &'a str) -> String {
+    let Some((version, running)) = parse_failed_install_reason(reason) else {
+        return reason.to_owned();
+    };
+    crate::i18n::fmt(translate(FAILED_INSTALL_MSG), &[("version", version), ("running", running)])
+}
+
+/// The `Updater`'s own check, except for a release this copy installed itself a moment ago and
+/// still is not: the install did not take effect here, so offering it again would only loop
+/// (update, restart, the same prompt). The check says why instead (#10477).
+#[cfg(not(target_arch = "wasm32"))]
+fn check_skipping_a_failed_install() -> Result<Option<craft::update::Release>, craft::update::CheckError> {
+    let app = &crate::UPDATE_APP;
+    let running = photocraft_engine::build_info::VERSION;
+    let http = craft::update::Http::new(&format!("{}/Update", app.name))?;
+    let found = craft::update::check_for_update(app, &http, running)?;
+    match found {
+        Some(release) if craft::update::Paths::for_app(app).is_ok_and(|paths| installed_in(&paths, &release.tag)) => {
+            let version = release.tag.trim_start_matches(['v', 'V']);
+            Err(format_failed_install_reason(version, running).into())
+        }
+        found => Ok(found),
+    }
+}
+
+/// Whether the release tagged `tag` is the one this copy installed itself within the last day. The
+/// marker holds the tag as GitHub published it, and releases may be tagged with or without the
+/// `v` (docs/releasing.md), so `tag` matches in either form.
+#[cfg(not(target_arch = "wasm32"))]
+fn installed_in(paths: &craft::update::Paths, tag: &str) -> bool {
+    let bare = tag.trim_start_matches(['v', 'V']);
+    [bare.to_owned(), format!("v{bare}"), format!("V{bare}")]
+        .into_iter()
+        .any(|tag| craft::update::self_update::just_updated_to(paths, &craft::update::Release { tag, ..Default::default() }))
 }
 
 /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
@@ -200,7 +268,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // An available release shows in the updater's prompt instead of the result window.
     let Some(updater) = app.updates_rt.updater.as_ref() else { return };
     let wanted = app.ui.updates_open && *updater.status() != Status::Idle && !updater.prompt_open();
-    let status = updater.status().clone();
+    let status = match updater.status().clone() {
+        Status::Failed(reason) => Status::Failed(translate_failed_install_reason(&reason)),
+        other => other,
+    };
     let dialogs = &mut app.framework.dialogs;
     if wanted {
         if let Ok(id) = dialogs.open_unless_open(UpdateCheckDialog::new(photocraft_engine::build_info::VERSION)) {
@@ -217,7 +288,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The updater's installation progress or error line, for `ui.inspect`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn status_message(app: &PhotocraftApp) -> Option<String> {
-    app.updates_rt.updater.as_ref()?.status_message()
+    let updater = app.updates_rt.updater.as_ref()?;
+    if let Some(msg) = updater.status_message() {
+        return Some(translate_failed_install_reason(&msg));
+    }
+    match updater.status() {
+        craft::update::updater::Status::Failed(reason) => Some(translate_failed_install_reason(reason)),
+        _ => None,
+    }
 }
 
 /// The web build has no updater, so no message.
@@ -476,6 +554,100 @@ mod tests {
         assert!(app.ui.updates_open);
         assert_eq!(call(&mut app, "ui.set", serde_json::json!({"updatesOpen": false}))["ok"], true);
         assert!(!app.ui.updates_open);
+    }
+
+    fn paths() -> (tempfile::TempDir, craft::update::Paths) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = craft::update::Paths::under(dir.path());
+        (dir, paths)
+    }
+
+    /// #10477: a release this copy installed a moment ago is recognised, so the check explains the
+    /// failed install instead of offering the same release again.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_release_installed_a_moment_ago_is_recognised_only_for_that_tag() {
+        let (_dir, paths) = paths();
+        assert!(!installed_in(&paths, "v0.18.0"), "no record");
+        let marker = paths.data.join("self-update.txt");
+        std::fs::create_dir_all(&paths.data).unwrap();
+        let now = craft::update::now();
+        std::fs::write(
+            &marker,
+            format!(
+                "v0.18.0
+{now}
+"
+            ),
+        )
+        .unwrap();
+        assert!(installed_in(&paths, "v0.18.0"));
+        assert!(!installed_in(&paths, "v0.19.0"), "another release is still on offer");
+        std::fs::write(
+            &marker,
+            format!(
+                "v0.18.0
+{}
+",
+                now - 2 * 24 * 3600
+            ),
+        )
+        .unwrap();
+        assert!(!installed_in(&paths, "v0.18.0"), "a day later the record no longer blocks an install");
+        std::fs::write(&marker, "garbage").unwrap();
+        assert!(!installed_in(&paths, "v0.18.0"));
+    }
+
+    /// docs/releasing.md allows tags without the `v`; the marker then holds `0.18.0` while the
+    /// release found is `v0.18.0`, and the loop must still be caught.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_release_with_a_bare_tag_is_recognised_whichever_way_it_is_asked_for() {
+        let (_dir, paths) = paths();
+        std::fs::create_dir_all(&paths.data).unwrap();
+        std::fs::write(
+            paths.data.join("self-update.txt"),
+            format!(
+                "0.18.0
+{}
+",
+                craft::update::now()
+            ),
+        )
+        .unwrap();
+        assert!(installed_in(&paths, "v0.18.0"));
+        assert!(installed_in(&paths, "0.18.0"));
+        assert!(!installed_in(&paths, "v0.19.0"));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn failed_install_reason_is_translated_and_exposed_to_ui_inspect() {
+        let english = format_failed_install_reason("0.18.0", "0.17.0");
+        assert_eq!(parse_failed_install_reason(&english), Some(("0.18.0", "0.17.0")));
+        assert_eq!(
+            translate_failed_install_reason_with(&english, |key| {
+                assert_eq!(key, FAILED_INSTALL_MSG);
+                "PhotoCraft {version} wurde installiert, es läuft jedoch noch {running}."
+            }),
+            "PhotoCraft 0.18.0 wurde installiert, es läuft jedoch noch 0.17.0."
+        );
+        assert_eq!(parse_failed_install_reason("network timeout"), None);
+        assert_eq!(translate_failed_install_reason_with("network timeout", |_| panic!("unrelated errors must not be translated")), "network timeout");
+
+        // End-to-end: a background check failing with the loop-guard reason surfaces through
+        // `status_message` (`ui.inspect`) after `show` polls the updater on the UI thread.
+        let source: craft::update::updater::CheckSource = Arc::new(move || Err(format_failed_install_reason("0.18.0", "0.17.0").into()));
+        let mut app = app();
+        app.updates_rt.updater = Some(craft::update::updater::Updater::new(&crate::UPDATE_APP, "0.17.0").with_source(source));
+        let ctx = app.ctx().clone();
+        menus::invoke(&mut app, &ctx, "help.checkForUpdates", serde_json::json!({})).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while status_message(&app).is_none() && std::time::Instant::now() < deadline {
+            show(&mut app, &ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(status_message(&app).as_deref(), Some(english.as_str()));
     }
 }
 
