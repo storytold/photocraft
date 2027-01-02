@@ -63,6 +63,26 @@ fn a_pupil_under_an_eyelid_of_flash_lit_skin_is_corrected_and_the_skin_is_not() 
 }
 
 #[test]
+fn a_pupil_against_uniform_redder_skin_is_corrected() {
+    for skin in [[225.0, 150.0, 140.0], [170.0, 105.0, 85.0]] {
+        let skin = [skin[0] / 255.0, skin[1] / 255.0, skin[2] / 255.0, 1.0];
+        let mut px = vec![skin; W * H];
+        for row in &mut px.as_chunks_mut::<W>().0[140..160] {
+            row[190..210].fill(RED);
+        }
+        let before = px.clone();
+        assert!(click(&mut px) > 0);
+        for (old, new) in before.iter().zip(&px) {
+            if *old == RED {
+                assert!(new[0] < old[0] && (new[0] - new[1]).abs() < 1e-5);
+            } else {
+                assert_eq!(old, new);
+            }
+        }
+    }
+}
+
+#[test]
 fn peeling_the_skin_between_two_red_blocks_corrects_only_the_clicked_one() {
     // S flash skin, R red, B redder skin, N grey; a click at (2,3). Peeling B leaves two blocks.
     let rows = ["SSSSSSSSSS", "SSSSSSSSSS", "SSRRBBRRSS", "NNRRNNRRNN", "NNNNNNNNNN", "NNNNNNNNNN"];

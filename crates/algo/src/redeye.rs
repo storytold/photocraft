@@ -228,8 +228,8 @@ fn median_redness(px: &[[f32; 4]], mask: &[bool]) -> Option<f32> {
 /// left-out skin, it removes those whose redness is nearer the skin's than the pupil's, and goes
 /// on inward through such pixels. The reference leaves such skin about as it was.
 ///
-/// False when the region is no pupil: its median redness does not beat the skin's by
-/// [`PUPIL_OVER_SKIN`], as for that patch of lid alone on a second click.
+/// A narrowed region must be redder than the surround by [`PUPIL_OVER_SKIN`].
+/// A large gradient can pass that test, so also check the edge after peeling (#33652).
 fn peel_skin(px: &[[f32; 4]], region: &mut [bool], leaked: &[bool], w: usize) -> bool {
     let (Some(skin), Some(core)) = (median_redness(px, leaked), median_redness(px, region)) else { return false };
     let n = region.len();
@@ -251,7 +251,22 @@ fn peel_skin(px: &[[f32; 4]], region: &mut [bool], leaked: &[bool], w: usize) ->
         *slot = false;
         stack.extend(neighbours(i).into_iter().flatten().filter(|&j| on(region, j) && near_skin(j)));
     }
-    true
+    // At a pupil the contrast is concentrated at the boundary. A threshold
+    // through a smooth gradient has little change between adjacent pixels.
+    let mut contacts = 0usize;
+    let mut distinct = 0;
+    for (i, &inside) in region.iter().enumerate() {
+        if !inside {
+            continue;
+        }
+        for j in neighbours(i).into_iter().flatten().filter(|&j| on(leaked, j)) {
+            contacts += 1;
+            if redness(px[i]) - redness(px[j]) >= (core - skin) * 0.25 {
+                distinct += 1;
+            }
+        }
+    }
+    contacts > 0 && distinct >= contacts.div_ceil(2)
 }
 
 /// Darkening at the core for a Darken Amount fraction `t` in 0..=1 (before the redness weight).
