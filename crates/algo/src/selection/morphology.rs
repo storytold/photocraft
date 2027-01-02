@@ -94,7 +94,8 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
         return out;
     }
     // Other shapes, wider bands and fractional ones were not measured: they keep the linear ramp (#26935).
-    let measured = matches!(kind, Kind::Border) && r <= 20.0 && r.fract() == 0.0 && is_one_rectangle(&seeds, cw);
+    let mut outer = if matches!(kind, Kind::Border) && r <= 20.0 && r.fract() == 0.0 { rectangle_distances(&seeds, cw) } else { None };
+    let measured = outer.is_some();
     let distance = |seeds: &[bool]| {
         if r <= 5.0 { edt_bounded(seeds, cw, ch, r + 1.0) } else { edt(seeds, cw, ch) }
     };
@@ -102,7 +103,8 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
     for pass in 0..passes {
         // Drop each distance plane before the next pass. Border never keeps two float
         // distance planes or two seed masks alive together.
-        let d = distance(&seeds);
+        // Only the outside pass uses the sum of the two offsets. The inside keeps its square corners.
+        let d = outer.take().unwrap_or_else(|| distance(&seeds));
         for (y, (src, dst)) in m.chunks_exact(w).zip(out.chunks_exact_mut(w)).skip(b.y0).take(ch).enumerate() {
             let (Some(src), Some(dst), Some(dist)) = (src.get(b.x0..b.x1), dst.get_mut(b.x0..b.x1), d.get(y * cw..(y + 1) * cw)) else { continue };
             for ((v, out), d) in src.iter().zip(dst).zip(dist) {
@@ -124,12 +126,24 @@ pub(super) fn modify(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f
     out
 }
 
-/// Whether the selected pixels of `seeds`, rows of `w`, fill one rectangle.
-fn is_one_rectangle(seeds: &[bool], w: usize) -> bool {
-    let mut rows = seeds.chunks_exact(w).skip_while(|row| !row.contains(&true));
-    let Some(first) = rows.next() else { return false };
-    let runs = first.chunk_by(|a, b| a == b).filter(|run| run.first() == Some(&true)).count();
-    runs == 1 && rows.skip_while(|row| *row == first).all(|row| !row.contains(&true))
+/// Outside one filled rectangle the band cuts corners at 45 degrees (#26936). Use the
+/// thresholded seeds for the bounds, since the cropped window can also include faint pixels.
+fn rectangle_distances(seeds: &[bool], w: usize) -> Option<Vec<f32>> {
+    let top = seeds.iter().position(|v| *v)? / w;
+    let bottom = seeds.iter().rposition(|v| *v)? / w;
+    let mut rows = seeds.chunks_exact(w).skip(top).take(bottom - top + 1);
+    let first = rows.next()?;
+    let left = first.iter().position(|v| *v)?;
+    let right = first.iter().rposition(|v| *v)?;
+    if first[left..=right].contains(&false) || !rows.all(|row| row == first) {
+        return None;
+    }
+    let mut distances = Vec::with_capacity(seeds.len());
+    for y in 0..seeds.len() / w {
+        let dy = y.abs_diff(y.clamp(top, bottom));
+        distances.extend((0..w).map(|x| (dy + x.abs_diff(x.clamp(left, right))) as f32));
+    }
+    Some(distances)
 }
 
 /// Border's strength `d` px from the other side of a rectangle's edge, for whole widths up to 20 px: it falls by a whole

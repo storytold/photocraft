@@ -178,11 +178,12 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     };
     let has_target = !cur.is_null();
     let rows: Vec<TextStyleRow> = styles.iter().map(|s| TextStyleRow::new(s["id"].as_u64().unwrap_or(0), s["name"].as_str().unwrap_or(""))).collect();
-    // With a type layer active, Shift+click applies a character style as a click does and Alt+click does nothing (#27583).
+    // With a type layer active, Shift+click applies a style as a click does. Alt+click does so too on a paragraph style
+    // (#31493) and does nothing on a character style (#27583).
     // A type layer selected along with another kind of active layer, and a text edit, keep the modifiers' other meaning.
     let type_active =
         app.session.active().and_then(|st| st.doc.layer(st.active_layer()?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
-    let layer_clicks = !paragraph && type_active && app.ui.text_edit.is_none();
+    let layer_clicks = type_active && app.ui.text_edit.is_none();
     let kind = if paragraph { TextStyleKind::Paragraph } else { TextStyleKind::Character };
     let label = if paragraph { tl!("Paragraph Styles") } else { tl!("Character Styles") };
 
@@ -218,14 +219,18 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     }
     let list_panel = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
         .layer_clicks(layer_clicks)
-        .alt_click_tip(paragraph)
+        .alt_click_keeps(paragraph)
+        .alt_click_tip(false)
         .current(cur_id, overridden)
         .redefine_unchanged(redefine_unchanged)
         .target(has_target)
         .text_selected(text_selected)
         // Type that uses several styles has no current one, and the row clicked before is not its style.
         .renamable(!paragraph && same_document && (!has_target || cur_id.is_some()))
-        .four_button_footer(!paragraph)
+        .four_button_footer(true)
+        // The Character Styles panel keeps New, and Delete with a style still selected, enabled without a document: #31556
+        // covers the paragraph styles only.
+        .no_document(paragraph && app.session.active().is_none())
         .pick_several(true)
         .empty(tl!("No document"));
     // The runtime's events also hold a key it gave to the list, which egui's input does not.
