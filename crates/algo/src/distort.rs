@@ -95,20 +95,28 @@ fn pinch_shift(d: f32) -> f32 {
     0.795 * (1.0 - d * d).powf(2.05)
 }
 
+/// Where Pinch at `amount` (-100 to 100) reads the point `(u, v)` from, both in the coordinates of the inscribed ellipse
+/// (the centre at 0, its edge at distance 1), or `None` for a point on or outside the edge, which keeps its own place.
+/// The filter and the grid in its dialog (#31629) both map through this.
+pub fn pinch_source(u: f32, v: f32, amount: f32) -> Option<(f32, f32)> {
+    let r = (u * u + v * v).sqrt();
+    if r >= 1.0 {
+        return None;
+    }
+    let k = 1.0 + (amount / 100.0).clamp(-1.0, 1.0) * pinch_shift(r);
+    Some((u * k, v * k))
+}
+
 pub(crate) fn pinch(src: &Image, out: Rect, ctx: &Ctx, amount: f32) -> Vec<f32> {
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
-    let a = (amount / 100.0).clamp(-1.0, 1.0);
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         if hx <= 0.0 || hy <= 0.0 {
             return (x, y);
         }
-        let (u, v) = ((x - cx) / hx, (y - cy) / hy);
-        let r = (u * u + v * v).sqrt();
-        if r >= 1.0 {
-            return (x, y);
+        match pinch_source((x - cx) / hx, (y - cy) / hy, amount) {
+            Some((su, sv)) => (cx + su * hx, cy + sv * hy),
+            None => (x, y),
         }
-        let k = 1.0 + a * pinch_shift(r);
-        (cx + u * k * hx, cy + v * k * hy)
     })
 }
 
@@ -128,44 +136,53 @@ fn sphere(b: Rect) -> (f32, f32, f32, f32) {
     (middle(b.x0, b.width()), middle(b.y0, b.height()), hx * k, hy * k)
 }
 
+/// Where Spherize at `amount` (-100 to 100) in `mode` reads the point `(u, v)` from, both in the coordinates of its
+/// ellipse (the centre at 0, its edge at distance 1), or `None` for a point that keeps its own place: on or outside the
+/// edge, the centre itself, and with Horizontal Only or Vertical Only a point outside the band the mode bends. The filter
+/// and the grid in its dialog (#32044) both map through this.
+pub fn spherize_source(u: f32, v: f32, amount: f32, mode: SpherizeMode) -> Option<(f32, f32)> {
+    let a = (amount / 100.0).clamp(-1.0, 1.0);
+    match mode {
+        SpherizeMode::Normal => {
+            let r = (u * u + v * v).sqrt();
+            if r >= 1.0 || r <= 0.0 {
+                return None;
+            }
+            let k = sphere_1d(r, a) / r;
+            Some((u * k, v * k))
+        }
+        SpherizeMode::HorizontalOnly => (u.abs() < 1.0).then(|| (u.signum() * sphere_1d(u.abs(), a), v)),
+        SpherizeMode::VerticalOnly => (v.abs() < 1.0).then(|| (u, v.signum() * sphere_1d(v.abs(), a))),
+    }
+}
+
 pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: SpherizeMode) -> Vec<f32> {
     let (cx, cy, hx, hy) = sphere(ctx.bounds);
     // The first and the last pixel of a row and a column stay, also along the shorter axis.
     let at_end = |at: f32, start: i32, end: i32| at <= start as f32 + 0.5 || at >= end as f32 - 0.5;
     let b = ctx.bounds;
-    let a = (amount / 100.0).clamp(-1.0, 1.0);
-    if a == 0.0 {
+    if (amount / 100.0).clamp(-1.0, 1.0) == 0.0 {
         // The way there and back over the ellipse would round the coordinates.
         return src.crop(out);
     }
     remap(src, out, ctx, Edge::Repeat, |x, y| {
-        let (dx, dy) = (x - cx, y - cy);
         let (end_x, end_y) = (at_end(x, b.x0, b.x1), at_end(y, b.y0, b.y1));
-        match mode {
-            SpherizeMode::Normal => {
-                if end_x || end_y {
-                    return (x, y);
-                }
-                let (u, v) = (dx / hx, dy / hy);
-                let r = (u * u + v * v).sqrt();
-                if r >= 1.0 || r <= 0.0 {
-                    return (x, y);
-                }
-                let k = sphere_1d(r, a) / r;
-                (cx + u * k * hx, cy + v * k * hy)
-            }
-            SpherizeMode::HorizontalOnly => {
-                if end_x || dx.abs() >= hx {
-                    return (x, y);
-                }
-                (cx + dx.signum() * hx * sphere_1d(dx.abs() / hx, a), y)
-            }
-            SpherizeMode::VerticalOnly => {
-                if end_y || dy.abs() >= hy {
-                    return (x, y);
-                }
-                (x, cy + dy.signum() * hy * sphere_1d(dy.abs() / hy, a))
-            }
+        let stays = match mode {
+            SpherizeMode::Normal => end_x || end_y,
+            SpherizeMode::HorizontalOnly => end_x,
+            SpherizeMode::VerticalOnly => end_y,
+        };
+        if stays {
+            return (x, y);
+        }
+        match spherize_source((x - cx) / hx, (y - cy) / hy, amount, mode) {
+            // Each mode moves only what it bends, so the other coordinate keeps its exact value.
+            Some((su, sv)) => match mode {
+                SpherizeMode::Normal => (cx + su * hx, cy + sv * hy),
+                SpherizeMode::HorizontalOnly => (cx + su * hx, y),
+                SpherizeMode::VerticalOnly => (x, cy + sv * hy),
+            },
+            None => (x, y),
         }
     })
 }

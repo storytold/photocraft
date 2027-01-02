@@ -2574,6 +2574,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let layer_rows = command.strip_prefix("filter.").filter(|_| crate::filter_layer_dialog::is_target(&target));
     let layer_rows = layer_rows.map(|filter| format!("{}{filter}", photocraft_engine::filter_layer::NEW_PREFIX));
     let mut params = params(app, layer_rows.as_deref().unwrap_or(command), spec.params);
+    // A saved ZigZag smart filter is re-rendered over the canvas, not the selection (#32473).
+    if command == "filter.distort.zigZag" {
+        rows::distortion_grid::over_canvas(app, &mut params);
+    }
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
     let reset = reset_values(command, &params, &base);

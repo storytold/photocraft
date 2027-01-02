@@ -98,6 +98,9 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
+        "filter.distort.pinch" => distortion_grid::add_pinch(params),
+        "filter.distort.spherize" => distortion_grid::add_spherize(params),
+        "filter.distort.zigZag" => distortion_grid::add_zigzag(app, params),
         photocraft_engine::render_cmds::PICTURE_FRAME => picture_frame(params),
         _ => {}
     }
@@ -1319,6 +1322,9 @@ fn mezzotint(params: &mut [Param]) {
         *p = p.clone().separated_at(index);
     }
 }
+
+#[path = "distortion_grid.rs"]
+pub(crate) mod distortion_grid;
 
 #[path = "distort_grid.rs"]
 mod distort_grid;
