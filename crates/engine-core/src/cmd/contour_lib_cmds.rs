@@ -199,13 +199,16 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.contours.save";
-    let lib: Vec<&Contour> = match p.get("names") {
-        None | Some(Value::Null) => s.presets().contours.iter().collect(),
+    let lib: Vec<Contour> = match p.get("names") {
+        None | Some(Value::Null) => s.presets().contours.clone(),
         Some(Value::Array(a)) => {
             let mut v = Vec::new();
             for n in a {
                 let n = n.as_str().ok_or_else(|| bad(CMD, "`names` must be strings"))?;
-                v.push(s.presets().contours.iter().find(|c| name_of(c) == n).ok_or_else(|| bad(CMD, format!("no user contour \"{n}\"")))?);
+                // A standard contour, which the Preset Manager lists before the user's, is saved as the pickers draw it
+                // (Save Set…, #26030). A user contour never has a standard contour's name.
+                let found = s.presets().contours.iter().find(|c| name_of(c) == n).cloned().or_else(|| builtin_contour(n));
+                v.push(found.ok_or_else(|| bad(CMD, format!("no contour \"{n}\"")))?);
             }
             v
         }
@@ -214,7 +217,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     if lib.is_empty() {
         return Err(bad(CMD, "there are no user contours to save"));
     }
-    let bytes = contour_to_shc_all(&lib)?;
+    let bytes = contour_to_shc_all(&lib.iter().collect::<Vec<_>>())?;
     let mut out = json!({"count": lib.len(), "bytes": bytes.len()});
     match str_param(p, "path") {
         Some(path) => {
@@ -274,13 +277,17 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Contours…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".shc file"?,"names":[str]?=all} → {count, bytes, path | data (base64 when no path)}"##,
+            params: r##"{"path":".shc file"?,"names":[str]?=all user contours (a standard contour's name saves that contour)} → {count, bytes, path | data (base64 when no path)}"##,
             enabled: always,
             run: save,
             journal: false,
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "preset_manager_contour_files_tests.rs"]
+mod preset_manager_contour_files_tests;
 
 #[cfg(test)]
 mod tests {

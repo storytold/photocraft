@@ -1,6 +1,6 @@
 //! Edit › Presets › Preset Manager and Export/Import Presets, as hosted dialogs read back by `take`.
 
-use craft::ui::contract::{Bind, Entry};
+use craft::ui::contract::{Bind, Entry, SelectMode};
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetRow};
@@ -63,9 +63,26 @@ pub(crate) fn show_tools(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The footer buttons of `kind`: Load… imports Photoshop brushes (.abr), so only Brushes has it.
+/// The footer buttons of `kind`: for Brushes Load… imports brushes (.abr); for Contours Load… appends the contours of
+/// an `.shc` file and Save Set… writes the selected contours to one (#26030).
 fn actions_for(kind: &str) -> Vec<(Label, Option<Label>)> {
-    if kind == "brushes" { vec![(tl!("Load…").into(), Some(tl!("Import brushes (.abr)").into()))] } else { Vec::new() }
+    match kind {
+        "brushes" => vec![(tl!("Load…").into(), Some(tl!("Import brushes (.abr)").into()))],
+        "contours" => vec![(tl!("Load…").into(), None), (tl!("Save Set…").into(), None)],
+        _ => Vec::new(),
+    }
+}
+
+/// The index of Contours' Save Set… in [`actions_for`]: it acts on the selected contours, so it is greyed without one.
+const SAVE_SET: usize = 1;
+
+/// Sets the footer of `kind` on `manager`: its buttons, and for Contours a list that selects several presets with
+/// Save Set… greyed while none is selected.
+fn set_actions(manager: &mut Manager, kind: &str) {
+    manager.actions(actions_for(kind));
+    let contours = kind == "contours";
+    manager.select(if contours { SelectMode::Multi } else { SelectMode::Single });
+    manager.selection_actions(if contours { vec![SAVE_SET] } else { Vec::new() });
 }
 
 /// The names of `kind`'s presets, in order (the manager keys each by its index).
@@ -94,7 +111,7 @@ fn load_rows(app: &mut PhotocraftApp, kind: &str) -> Vec<PresetRow<usize>> {
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
     let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "contours".to_string());
     manager.rows(load_rows(app, "contours"));
-    manager.actions(actions_for("contours"));
+    set_actions(&mut manager, "contours");
     app.framework.dialogs.open(manager)
 }
 
@@ -147,22 +164,149 @@ fn take_manager(app: &mut PhotocraftApp) {
     }
     let kind_changed = taken.kind.is_some();
     let kind = taken.kind.unwrap_or(shown);
+    // Keep the displayed names for Save Set when the library changes outside the manager.
+    let save_only = taken.events.is_empty() && taken.actions.iter().all(|&action| action == SAVE_SET);
+    let mut set: Vec<(usize, String)> = if kind == "contours" && !kind_changed && taken.actions.contains(&SAVE_SET) {
+        let fields = manager.json_fields().unwrap_or_default();
+        manager.selected().into_iter().map(|at| fields["rows"][at].as_str().map(|name| (at, name.to_owned()))).collect::<Option<Vec<_>>>().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     // Events of a pass that also changed the kind name rows of the old list, which the new kind's rows replace.
-    if !kind_changed {
-        for event in taken.events {
-            run_event(app, &kind, event);
+    if !kind_changed && !run_row_events(app, &kind, taken.events, &mut set) {
+        return;
+    }
+    match kind.as_str() {
+        // Load… is Brushes' first and only action.
+        "brushes" if taken.actions.contains(&0) => {
+            let _ = app.open_dialog_file();
+        }
+        "contours" if !kind_changed => {
+            if taken.actions.contains(&0) {
+                let r = load_contours(app);
+                report(app, r);
+            }
+            if taken.actions.contains(&SAVE_SET) && let Err(e) = save_contour_set(app, set) {
+                report(app, Err(e));
+                if save_only {
+                    // A refresh would clear the selection if another command changed the library.
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
+    refresh_names(app, kind_changed.then_some(kind.as_str()));
+}
+
+/// Row events refer to the list shown before this pass. A stale contour list must not edit a different preset.
+fn run_row_events(app: &mut PhotocraftApp, kind: &str, events: Vec<PresetEvent<usize>>, set: &mut [(usize, String)]) -> bool {
+    if kind == "contours" && events.iter().any(|event| matches!(event, PresetEvent::Delete(_) | PresetEvent::Rename { .. })) {
+        let displayed = app.framework.dialogs.get::<Manager>().map(|manager| manager.json_fields().unwrap_or_default()).unwrap_or_default();
+        if displayed["rows"] != json!(load_names(app, kind)) {
+            report(app, Err(tl!("The presets changed. Select them again.").to_string()));
+            refresh_names(app, None);
+            return false;
         }
     }
-    // Load… is the first and only action, offered for Brushes.
-    if taken.actions.contains(&0) {
-        let _ = app.open_dialog_file();
+    let save_renames = !set.is_empty() && events.iter().any(|event| matches!(event, PresetEvent::Rename { .. }));
+    let mut deletes = Vec::new();
+    for event in events {
+        match event {
+            PresetEvent::Delete(row) if kind == "contours" => deletes.push(row),
+            other => run_event(app, kind, other),
+        }
     }
+    // The engine can add a suffix to a name. Read its actual name before any deletion shifts rows.
+    if save_renames {
+        let names = load_names(app, kind);
+        for (index, name) in set {
+            let Some(current) = names.get(*index) else {
+                report(app, Err(tl!("The presets changed. Select them again.").to_string()));
+                refresh_names(app, None);
+                return false;
+            };
+            name.clone_from(current);
+        }
+    }
+    // A deletion does not change the indices of earlier rows.
+    deletes.sort_unstable();
+    deletes.dedup();
+    for row in deletes.into_iter().rev() {
+        run_event(app, kind, PresetEvent::Delete(row));
+    }
+    true
+}
+
+/// Gives the open manager its kind's rows as they are now, and with `new_kind` that kind's footer.
+fn refresh_names(app: &mut PhotocraftApp, new_kind: Option<&str>) {
+    let Some(kind) = app.framework.dialogs.get_mut::<Manager>().map(|manager| manager.kind().clone()) else { return };
     let rows = load_rows(app, &kind);
     if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
         manager.rows(rows);
-        if kind_changed {
-            manager.actions(actions_for(&kind));
+        if let Some(kind) = new_kind {
+            set_actions(manager, kind);
         }
+    }
+}
+
+/// Contours › Load…: a Load dialog for one `.shc` file, whose contours are appended to the user's, names already taken
+/// kept as numbered copies (`layer.layerStyle.contours.load`, append). A damaged file is an error and changes nothing.
+fn load_contours(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let start = crate::file_dialog::last_used_dir(&app.ui.recent_files);
+    app.pick_file_bytes_titled(&["shc"], start, Some(tl!("Load")), Some(tl!("Contours (*.SHC)")), None, |app, name, bytes| {
+        let mut p = crate::swatches_ui::source(&name, &bytes);
+        p["mode"] = json!("append");
+        let r = app.run("layer.layerStyle.contours.load", p)?;
+        refresh_names(app, None);
+        let message = contour_load_message(&name, &r)?;
+        app.ui.status_error = false;
+        app.ui.status = message;
+        Ok(r)
+    })
+}
+
+fn contour_load_message(file: &str, result: &Value) -> Result<String, String> {
+    let loaded = result["loaded"].as_array().ok_or("the import returned no contour list")?.len();
+    let skipped = result["skipped"].as_u64().ok_or("the import returned no skipped count")?;
+    if loaded == 0 {
+        return Err(tl!("The contour library is full. No contours were loaded.").to_string());
+    }
+    let file = crate::file_open::display_name(file);
+    if skipped == 0 {
+        let template = "Loaded contours from {file}";
+        return Ok(crate::i18n::fmt(tl!(template), &[("file", &file)]));
+    }
+    let template = "Contours from {file}: {loaded} loaded, {skipped} skipped.";
+    Ok(crate::i18n::fmt(tl!(template), &[("file", &file), ("loaded", &loaded.to_string()), ("skipped", &skipped.to_string())]))
+}
+
+/// Contours › Save Set…: the contours named by `set` (the selected rows) written to an `.shc` file the user names,
+/// proposed as `Untitled Contours.shc` (`layer.layerStyle.contours.save` with `names`).
+fn save_contour_set(app: &mut PhotocraftApp, set: Vec<(usize, String)>) -> Result<Value, String> {
+    if set.is_empty() {
+        return Err(tl!("Select the contours to save").to_string());
+    }
+    let names: Vec<_> = set.into_iter().map(|(_, name)| name).collect();
+    let r = app.run("layer.layerStyle.contours.save", json!({"names": names}))?;
+    let bytes = r["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the export returned no data")?;
+    app.pick_save("Untitled Contours.shc", move |app, path| {
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        let template = "Saved contours to {file}";
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(tl!(template), &[("file", &crate::file_open::display_name(&path))]);
+        Ok(json!({"path": path}))
+    })
+}
+
+/// Shows a failed file action in the status bar; a cancelled dialog is not a failure.
+fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
+    if let Err(e) = r
+        && e != crate::file_dialog::CANCELLED
+    {
+        app.ui.status_error = true;
+        app.ui.status = e;
     }
 }
 
@@ -270,6 +414,10 @@ fn confirm_io(app: &mut PhotocraftApp, f: &DialogFields) -> Result<Value, String
 #[cfg(test)]
 #[path = "preset_manager_shape_tests.rs"]
 mod preset_manager_shape_tests;
+
+#[cfg(test)]
+#[path = "preset_manager_contour_files_tests.rs"]
+mod preset_manager_contour_files_tests;
 
 #[cfg(test)]
 #[path = "preset_manager_kinds_tests.rs"]
