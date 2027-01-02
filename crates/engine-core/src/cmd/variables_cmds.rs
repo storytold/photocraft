@@ -118,6 +118,10 @@ fn parse_value(v: &Value) -> Option<VarValue> {
     }
 }
 
+/// The start of the `coalesce` key of one open Variables dialog, which joins its Apply clicks and OK into one history
+/// state. It belongs to that dialog, so a recorded step does not keep it: each playback would join the one before.
+pub const DIALOG_KEY: &str = "variables-dialog:";
+
 /// Mutate the document's variables without a history step: which data set is active is a note on the
 /// step that applied it, not an edit of its own.
 fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
@@ -130,6 +134,32 @@ fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
     st.last_damage = Some(photocraft_geom::Rect::EMPTY);
     st.record_damage();
     Ok(())
+}
+
+/// The refusal of a variable name that starts with, or holds, a character [`checked_name`] does not allow (#26717).
+pub const INVALID_NAME: &str =
+    "A variable name must start with a letter, an underscore or a colon, and may contain only letters, digits, periods, hyphens, underscores and colons.";
+/// The refusal of an empty variable name (#26717).
+pub const EMPTY_NAME: &str = "Enter a name for the variable.";
+/// The most characters a variable name keeps; a longer one is cut (#26717).
+pub const MAX_NAME_CHARS: usize = 255;
+
+/// The refusal of a variable name that a variable of another type already has (#26717).
+pub fn different_type(name: &str) -> String {
+    format!("Another variable of a different type is already called \u{201c}{name}\u{201d}.")
+}
+
+/// `name` as it is stored, or the refusal of it (#26717): it must start with a letter (any
+/// script), an underscore or a colon, and hold only letters, digits, period, hyphen, underscore
+/// and colon. A valid name longer than [`MAX_NAME_CHARS`] characters is cut to them.
+pub fn checked_name(name: &str) -> std::result::Result<String, &'static str> {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return Err(EMPTY_NAME) };
+    let starts = first.is_alphabetic() || matches!(first, '_' | ':');
+    if !starts || !chars.all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':')) {
+        return Err(INVALID_NAME);
+    }
+    Ok(name.chars().take(MAX_NAME_CHARS).collect())
 }
 
 /// Edit the variables or data sets as one history state, also when nothing changed, as OK in the
@@ -175,6 +205,27 @@ fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
     }
 }
 
+/// Stores a value whose variable name matches no variable in `defs` under that name as Define keeps it, cut to
+/// [`MAX_NAME_CHARS`] characters, when a variable has the cut name: a client that sends one long name to Define and to
+/// the data sets gets values that match (#26717). A value for a name no variable has, or whose cut name the data set
+/// already holds a value for, stays as sent.
+fn stored_value_names(defs: &[VariableDef], sets: &mut [DataSet]) {
+    let defined = |name: &str| defs.iter().any(|d| d.name == name);
+    for set in sets {
+        let mut held: HashSet<String> = set.values.iter().map(|v| v.variable.clone()).collect();
+        for value in &mut set.values {
+            if defined(&value.variable) {
+                continue;
+            }
+            let Ok(cut) = checked_name(&value.variable) else { continue };
+            if cut != value.variable && defined(&cut) && !held.contains(&cut) {
+                held.insert(cut.clone());
+                value.variable = cut;
+            }
+        }
+    }
+}
+
 // --------------------------------------------------------------------------- commands
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
@@ -193,16 +244,23 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::NoLayer(layer));
         }
         let kind = parse_kind(d).ok_or_else(|| bad("image.variables.define", "a def needs a valid `type`"))?;
-        if defs.iter().any(|e: &VariableDef| e.name == name) {
+        let name = checked_name(name).map_err(|why| bad("image.variables.define", why))?;
+        if let Some(other) = defs.iter().find(|e: &&VariableDef| e.name == name) {
+            if std::mem::discriminant(&other.kind) != std::mem::discriminant(&kind) {
+                return Err(bad("image.variables.define", different_type(&name)));
+            }
             return Err(bad("image.variables.define", format!("duplicate variable `{name}`")));
         }
-        defs.push(VariableDef { name: name.to_string(), layer, kind });
+        defs.push(VariableDef { name, layer, kind });
     }
     // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
     // them up (#26707).
     let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
     // The dialog edits both pages at once: its OK is one command, so one history state.
-    let sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
+    let mut sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
+    if let Some(sets) = &mut sets {
+        stored_value_names(&defs, sets);
+    }
     edit_vars(s, |v| {
         v.defs = defs;
         if let Some(sets) = sets {
@@ -234,9 +292,10 @@ fn parse_data_sets(p: &Value, cmd: &str) -> Result<Vec<DataSet>> {
 }
 
 fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
-    let sets = parse_data_sets(p, "image.variables.dataSets")?;
+    let mut sets = parse_data_sets(p, "image.variables.dataSets")?;
     let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
     edit_vars(s, |v| {
+        stored_value_names(&v.defs, &mut sets);
         if append {
             v.data_sets.extend(sets);
         } else {
@@ -246,9 +305,17 @@ fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
     list(s)
 }
 
+/// The values of a data set that take effect: the first entry for each variable, as `DataSet::get` and the
+/// Data Sets table read it. A later entry for the same variable is kept in the document but never applied,
+/// previewed, exported or checked, so it cannot override an edit or fail an apply the user can't see.
+fn effective_values(set: &DataSet) -> impl Iterator<Item = &DataValue> {
+    let mut seen = HashSet::new();
+    set.values.iter().filter(move |dv| seen.insert(dv.variable.as_str()))
+}
+
 /// Apply one data set's values to the document (visibility, text, pixels). A history step.
 fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate::jobs::JobCtx) -> Result<()> {
-    for dv in &set.values {
+    for dv in effective_values(set) {
         let Some(def) = vars.def(&dv.variable) else { continue };
         match (&def.kind, &dv.value) {
             (VarKind::Visibility, VarValue::Visibility(show)) => {
@@ -257,6 +324,9 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate
                 }
             }
             (VarKind::TextReplacement, VarValue::Text(text)) => {
+                if text.is_empty() {
+                    continue; // Keep the current layer. Whitespace alone still replaces its text.
+                }
                 let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
                 if let Some(l) = doc.layer_mut(def.layer)
                     && let LayerContent::Text(t) = &mut l.content
@@ -396,7 +466,7 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
 /// set would read: whether it is applied or exported, the path is document data.
 fn authorize_pixel_paths(s: &Session, set: &DataSet) -> Result<()> {
     if let Some(auth) = s.authorize {
-        for dv in &set.values {
+        for dv in effective_values(set) {
             if let VarValue::Pixels(path) = &dv.value {
                 auth("image.applyDataSet", &json!({"path": path}))?;
             }
@@ -462,7 +532,7 @@ pub const DATA_SET_FILE_MISSING: &str = "Could not apply data set because the re
 /// Replacement values still apply to locked layers, as in the reference application; partial
 /// locks and a locked group were not measured and keep applying (#14499).
 fn replaces_locked_text(doc: &Document, vars: &Variables, set: &DataSet) -> bool {
-    set.values.iter().any(|dv| {
+    effective_values(set).any(|dv| {
         matches!(dv.value, VarValue::Text(_))
             && vars.def(&dv.variable).is_some_and(|def| {
                 matches!(def.kind, VarKind::TextReplacement) && doc.layer(def.layer).is_some_and(|l| l.locks.all && matches!(l.content, LayerContent::Text(_)))
@@ -1084,6 +1154,7 @@ impl DataSetExport {
         let save = crate::file_cmds::SaveOpts {
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never,
+            psd_disable_compression: file_handling.disable_psd_compression,
             pcraft_full_composite: file_handling.pcraft_full_composite,
             ..Default::default()
         };
@@ -1314,11 +1385,15 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod edit_history_tests;
 #[cfg(test)]
+mod empty_text_value_tests;
+#[cfg(test)]
 mod export_file_name_chars_tests;
 #[cfg(test)]
 mod import_history_tests;
 #[cfg(test)]
 mod import_visibility_tests;
+#[cfg(test)]
+mod name_rules_tests;
 #[cfg(test)]
 mod tests;
 

@@ -9,7 +9,7 @@ use super::{Dither, DocId, Document, EngineError, LayerContent, LayerId, Result,
 pub struct AssetSpec {
     /// Relative output path (folders allowed), extension included.
     pub file: String,
-    /// png8 | png24 | png32 | jpg | gif | webp
+    /// png8 | png24 | png32 | jpg | gif | webp | svg
     pub format: String,
     /// JPEG quality 1..=100.
     pub quality: Option<u8>,
@@ -136,6 +136,7 @@ fn parse_items(name: &str, dpi: f64) -> Vec<std::result::Result<AssetSpec, Strin
                 "png8" => ("png8".to_string(), None),
                 "gif" => ("gif".to_string(), None),
                 "webp" => ("webp".to_string(), None),
+                "svg" => ("svg".to_string(), None),
                 _ => continue,
             }
         };
@@ -420,11 +421,19 @@ fn generate_assets_with(doc: &Document, output_path: impl Fn(&str) -> Result<(St
                     written.insert(key);
                     return Ok(Some(reported));
                 }
+                if spec.format == "svg" {
+                    check_svg_pixels(&rel, wdoc.size.width, wdoc.size.height)?;
+                }
                 let buf = photocraft_compose::flatten(&wdoc);
                 let o = optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?;
                 scratch.check()?;
                 let (out, reported) = output_path(&rel)?;
-                write_file(&out, &o.bytes)?;
+                if spec.format == "svg" {
+                    let id = rel.rsplit(['/', '\\']).next().unwrap_or(&rel);
+                    write_file(&out, &svg_from_png(id, wdoc.size.width, wdoc.size.height, &o.bytes))?;
+                } else {
+                    write_file(&out, &o.bytes)?;
+                }
                 written.insert(key);
                 Ok(Some(reported))
             })();
@@ -435,6 +444,43 @@ fn generate_assets_with(doc: &Document, output_path: impl Fn(&str) -> Result<(St
         }
     }
     (files, errors)
+}
+
+/// PhotoCraft leaves an embedded image out of an SVG when it has more than
+/// [`photocraft_io::svg::MAX_RASTER_PIXELS`] pixels, and scales an SVG down on opening when either side is over
+/// [`photocraft_io::svg::MAX_SIDE`], so the file would reopen without its pixels or at another size: an SVG asset
+/// like that is refused rather than reported as written. Exactly either limit is still fine.
+pub(crate) fn check_svg_pixels(rel: &str, width: u32, height: u32) -> Result<()> {
+    let side_limit = photocraft_io::svg::MAX_SIDE;
+    if width > side_limit || height > side_limit {
+        return Err(other(format!("{rel}: {width}x{height} px has a side over the {side_limit} px PhotoCraft opens an SVG at; use a smaller size")));
+    }
+    let limit = photocraft_io::svg::MAX_RASTER_PIXELS;
+    if u64::from(width) * u64::from(height) > limit {
+        return Err(other(format!("{rel}: {width}x{height} px is over the {limit} pixels PhotoCraft opens in an SVG image; use a smaller size")));
+    }
+    Ok(())
+}
+
+/// Wraps a PNG image in a standalone SVG of `width` x `height` px with one `<image>` element.
+/// Characters forbidden by XML 1.0 are omitted from the image ID.
+fn svg_from_png(id: &str, width: u32, height: u32, png: &[u8]) -> Vec<u8> {
+    let mut escaped = String::with_capacity(id.len());
+    for c in id.chars().filter(|&c| craft_xml::is_xml_char(c)) {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(c),
+        }
+    }
+    let data = photocraft_paint::tile::b64_encode(png);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n  <image id=\"{escaped}\" width=\"{width}\" height=\"{height}\" href=\"data:image/png;base64,{data}\"/>\n</svg>\n"
+    )
+    .into_bytes()
 }
 
 /// Whether any pixel of `doc` is not fully transparent.

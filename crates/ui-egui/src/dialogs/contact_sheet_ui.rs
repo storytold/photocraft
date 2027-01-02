@@ -7,17 +7,20 @@
 //! Load…, Save… and Reset… in the footer read and write the values as a settings file and restore the defaults
 //! (#13698).
 
+use craft::ui::contract::Show as _;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::display::{Shade, Text};
 use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::TypeRole;
 use photocraft_engine::prefs::Unit;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
-pub(crate) const COMMAND: &str = "file.automate.contactSheetII";
+pub(crate) const COMMAND: &str = photocraft_engine::automate_cmds::CONTACT_SHEET;
 
 /// The reference application's alert for OK while no image folder is chosen (#13692).
 pub(crate) const NO_FOLDER_ALERT: &str = "Select an Image Folder";
@@ -39,7 +42,11 @@ const KEPT_TEXT: [&str; 2] = ["input", "font"];
 /// The rows of the dialog. They open with the values of the last OK (#13695); a fresh dialog has no folder chosen
 /// (#13692): not the working folder, nor that of the document in front.
 pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
-    let rows = build(&app.session.prefs().dialogs.get(COMMAND).cloned().unwrap_or_default());
+    let mut rows = build(&app.session.prefs().dialogs.get(COMMAND).cloned().unwrap_or_default());
+    // Esc stops nothing while a script sees each sheet.
+    if !photocraft_engine::automate_cmds::contact_sheet_stoppable(&app.session) {
+        rows.retain(|row| row.key != "stopNote");
+    }
     // The caption size row is the dialog's own, which the form's memory leaves out: it opens with the last OK's.
     let Some(size) = app.ctx().data(|data| data.get_temp::<f64>(last_font_size_id())) else { return rows };
     rows.into_iter().map(|row| if row.key == "fontSize" { row.opens_with(FieldValue::Number(size)) } else { row }).collect()
@@ -86,6 +93,7 @@ fn build(saved: &Value) -> Vec<Param> {
             .opens_with(FieldValue::Number(DEFAULT_FONT_PT))
             .on_set(set_font_size)
             .enabled_when("caption", true),
+        Param::custom("stopNote", Label::Empty, stop_note).full_width(),
     ]
 }
 
@@ -101,31 +109,75 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     Err(Label::from(message))
 }
 
-/// The `ParamFamily::run` of the dialog: runs the command and, when it succeeded, keeps [`KEPT_TEXT`] for the next
-/// open and the next launch. Cancel never reaches here, and a failed run keeps the values from before.
+/// What the dialog opens with next once its run has succeeded: [`KEPT_TEXT`], the caption size, and the values its form
+/// remembers itself.
+pub(crate) struct Kept {
+    text: Map<String, Value>,
+    size: Option<f64>,
+    form: Option<DialogFields>,
+}
+
+/// Keeps `kept` for the next open and the next launch.
+pub(crate) fn keep(app: &mut PhotocraftApp, ctx: &egui::Context, kept: Kept) {
+    if let Some(size) = kept.size {
+        ctx.data_mut(|data| data.insert_temp(last_font_size_id(), size));
+    }
+    crate::filter_dialog::remember_form(ctx, COMMAND, kept.form);
+    app.session.prefs.edit(|p| {
+        p.dialogs.insert(COMMAND.into(), Value::Object(kept.text));
+    });
+}
+
+/// The `ParamFamily::run` of the dialog: runs the command and, when it succeeded, [`keep`]s its values. A run that goes on as
+/// a job leaves them with it until it ends. Cancel never reaches here, and a failed or stopped run keeps the values from before.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
-    let kept: Map<String, Value> = KEPT_TEXT.iter().filter_map(|key| result.fields.text(key).map(|v| ((*key).to_owned(), json!(v)))).collect();
+    let text: Map<String, Value> = KEPT_TEXT.iter().filter_map(|key| result.fields.text(key).map(|v| ((*key).to_owned(), json!(v)))).collect();
     let size = font_size(&result.fields);
+    let before = crate::filter_dialog::remembered_form(ctx, COMMAND);
     match crate::filter_dialog::run_command(app, ctx, COMMAND, result) {
         Ok(reply) => {
-            if reply.get("captionWarnings").and_then(Value::as_array).is_some_and(|warnings| !warnings.is_empty()) {
-                crate::notices::post(
-                    app,
-                    "Some Contact Sheet captions did not fit",
-                    vec!["Use a smaller caption size or fewer rows.".into()],
-                    crate::notices::Tone::Neutral,
-                    None,
-                );
+            landed(app, &reply);
+            let kept = Kept { text, size, form: crate::filter_dialog::remembered_form(ctx, COMMAND) };
+            match crate::jobs_ui::pending_job(&reply) {
+                Some(job) => {
+                    crate::filter_dialog::remember_form(ctx, COMMAND, before);
+                    app.jobs.contact_sheets.push((job, kept));
+                }
+                None => keep(app, ctx, kept),
             }
-            if let Some(size) = size {
-                ctx.data_mut(|data| data.insert_temp(last_font_size_id(), size));
-            }
-            app.session.prefs.edit(|p| {
-                p.dialogs.insert(COMMAND.into(), Value::Object(kept));
-            })
         }
         Err(error) => crate::notices::error(app, error),
     }
+}
+
+/// Tells what the run with this `reply` left out: captions that did not fit and, once it was cancelled (#30910), how many
+/// images it placed and which files it could not read. The reply of a run that goes on as a job says nothing yet.
+pub(crate) fn landed(app: &mut PhotocraftApp, reply: &Value) {
+    if reply.get("captionWarnings").and_then(Value::as_array).is_some_and(|warnings| !warnings.is_empty()) {
+        crate::notices::post(
+            app,
+            "Some Contact Sheet captions did not fit",
+            vec!["Use a smaller caption size or fewer rows.".into()],
+            crate::notices::Tone::Neutral,
+            None,
+        );
+    }
+    if reply.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        let placed = reply.get("images").and_then(Value::as_u64).unwrap_or(0);
+        let mut lines =
+            vec![crate::i18n::trn(crate::i18n::current(), placed, "{n} image was placed before the stop.", "{n} images were placed before the stop.")];
+        let failed = reply.get("errors").and_then(Value::as_array).into_iter().flatten();
+        lines.extend(failed.map(|failure| {
+            let text = |key: &str| failure.get(key).and_then(Value::as_str).unwrap_or_default();
+            format!("{}: {}", text("file"), text("error"))
+        }));
+        crate::notices::post(app, "Contact Sheet canceled", lines, crate::notices::Tone::Neutral, None);
+    }
+}
+
+/// The last row: how to stop the run.
+fn stop_note(ui: &mut egui::Ui, _: &mut DialogFields, _: &mut CustomContext) -> egui::Response {
+    Text::new(tl!("Press Esc to stop while the sheets are being made.")).role(TypeRole::Caption).shade(Shade::Muted).show(ui)
 }
 
 /// The resolution's range in pixels/inch (#13691), the command's.
@@ -330,7 +382,16 @@ pub(crate) fn take_font_size_alert(ctx: &egui::Context) -> Option<String> {
 
 /// "A value between {low} and {high} is required. Closest value inserted." for `range`, its ends plain numbers.
 pub(crate) fn value_message(env: &craft::ui::runtime::env::Env, range: &std::ops::RangeInclusive<f64>) -> String {
-    let end = |n: f64| env.units().number_ungrouped(n, 0..=3);
+    value_message_with_decimals(env, range, 0..=3)
+}
+
+/// The same translated sentence with the requested precision at both ends.
+pub(crate) fn value_message_with_decimals(
+    env: &craft::ui::runtime::env::Env,
+    range: &std::ops::RangeInclusive<f64>,
+    decimals: std::ops::RangeInclusive<usize>,
+) -> String {
+    let end = |n: f64| env.units().number_ungrouped(n, decimals.clone());
     let (low, high) = (end(*range.start()), end(*range.end()));
     env.words::<craft::ui::text::TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string()
 }
@@ -633,3 +694,7 @@ mod contact_sheet_ranges_tests;
 #[cfg(test)]
 #[path = "contact_sheet_font_tests.rs"]
 mod contact_sheet_font_tests;
+
+#[cfg(test)]
+#[path = "contact_sheet_stop_tests.rs"]
+mod contact_sheet_stop_tests;

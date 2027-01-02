@@ -226,7 +226,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
                 return;
             }
             match selected {
-                Some(id) => ("history.deleteSnapshot", json!({"snapshot": id})),
+                // The snapshot above it becomes current (#30344).
+                Some(id) => ("history.deleteSnapshot", delete_snapshot_params(app, id, true)),
                 // While a Type Mask is typed the current state is the mask's: the trash waits for its commit or cancel.
                 None if past > 0 && held == 0 => ("history.deleteState", json!({})),
                 None => return,
@@ -237,7 +238,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
                 return;
             }
             match key {
-                HistoryKey::Snapshot(id) => ("history.deleteSnapshot", json!({"snapshot": id})),
+                HistoryKey::Snapshot(id) => ("history.deleteSnapshot", delete_snapshot_params(app, id, selected == Some(id))),
                 HistoryKey::State(id) => {
                     let Some(row) = st.history.row_of(id) else { return };
                     ("history.deleteState", json!({"state": row}))
@@ -258,25 +259,19 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             ("history.newSnapshot", json!({}))
         }
         HistoryEvent::NewDocument => {
-            // Held before its picker opens, not only when the picked state runs.
             if waits || crate::retouch_ui::wait::blocks(app, "history.newDocument") {
                 return;
             }
-            // Keep the existing recordable command while Actions is recording. A picker
-            // choice refers to this document's retained history and requires local confirmation.
-            if app.session.recording.target.is_none() {
-                if let Err(reason) = crate::dialogs::history_copy::open(app) {
-                    app.ui.status = reason.as_str().to_owned();
-                    app.ui.status_error = true;
-                }
-                return;
+            if let Err(reason) = crate::dialogs::history_copy::open(app) {
+                app.ui.status = reason.as_str().to_owned();
+                app.ui.status_error = true;
             }
-            ("history.newDocument", json!({}))
+            return;
         }
         _ => return,
     };
     // Waiting Remove strokes hold what would change the image under them; the status bar keeps their hint (#33029).
-    if crate::retouch_ui::wait::blocks(app, cmd) {
+    if crate::retouch_ui::wait::blocks(app, waits_as(app, cmd, &params)) {
         return;
     }
     match app.run(cmd, params) {
@@ -285,11 +280,48 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             app.ui.status_error = true;
         }
         // The snapshot stays selected while the document is the state the click made.
-        Ok(_) => {
+        Ok(out) => {
             if let Some(id) = snapshot_picked {
                 select_snapshot(app, id);
             }
+            if cmd == "history.deleteSnapshot" {
+                after_delete_snapshot(app, &out);
+            }
         }
+    }
+}
+
+/// The params of `history.deleteSnapshot` for snapshot `id`. `selected` goes in only when the delete returns the
+/// document to the snapshot above (`id` is the selected one and `history_cmds::delete_returns_to` names one). A delete
+/// that only takes the snapshot off the list keeps the old form, so a step recorded from it still runs on an engine
+/// without the key.
+pub(crate) fn delete_snapshot_params(app: &PhotocraftApp, id: u64, selected: bool) -> serde_json::Value {
+    if selected && delete_returns(app, id) { json!({"snapshot": id, "selected": true}) } else { json!({"snapshot": id}) }
+}
+
+/// Whether deleting snapshot `id` as the selected one returns the document to the snapshot above it.
+fn delete_returns(app: &PhotocraftApp, id: u64) -> bool {
+    app.session.active().is_some_and(|st| photocraft_engine::history_cmds::delete_returns_to(st, id).is_some())
+}
+
+/// The command whose waits `cmd` with `params` gets. Deleting the selected snapshot returns the document to the
+/// snapshot above it (#30344), so it waits as a click on that snapshot does: for a drawn crop frame
+/// (`crop_ui::holds_history`) and for waiting Remove strokes (`retouch_ui::wait`). Deleting another snapshot, or one the
+/// engine returns from to none (`history_cmds::delete_returns_to`, such as the topmost one), moves nothing and keeps
+/// its own id.
+pub(crate) fn waits_as<'a>(app: &PhotocraftApp, cmd: &'a str, params: &serde_json::Value) -> &'a str {
+    if cmd != "history.deleteSnapshot" || params.get("selected").and_then(serde_json::Value::as_bool) != Some(true) {
+        return cmd;
+    }
+    let returns = params.get("snapshot").and_then(serde_json::Value::as_u64).is_some_and(|id| delete_returns(app, id));
+    if returns { "history.selectSnapshot" } else { cmd }
+}
+
+/// After `history.deleteSnapshot` with `selected`: the snapshot above the deleted one is the selected row,
+/// at the state its return made (#30344). Deleting the topmost snapshot selects none.
+pub(crate) fn after_delete_snapshot(app: &mut PhotocraftApp, out: &serde_json::Value) {
+    if let Some(id) = out.get("selected").and_then(serde_json::Value::as_u64) {
+        select_snapshot(app, id);
     }
 }
 
@@ -356,3 +388,7 @@ fn forget_stale_selection(app: &mut PhotocraftApp) {
 #[cfg(test)]
 #[path = "layers_opacity_history_name_tests.rs"]
 mod layers_opacity_history_name_tests;
+
+#[cfg(test)]
+#[path = "history_new_document_tests.rs"]
+mod history_new_document_tests;

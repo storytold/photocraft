@@ -495,3 +495,7 @@ fn paragraph_styles_keep_their_form_and_a_step_per_edit() {
 }
 
 mod name_alert;
+
+// The first page's own tests (#28052), in a file beside this one.
+#[path = "character_style_options_basic_tests.rs"]
+mod character_style_options_basic_tests;

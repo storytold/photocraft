@@ -380,6 +380,12 @@ fn export_with_artboard_budget(
         warnings.push("free-form text metadata is not supported by PDF; it will be dropped".into());
     }
     let mut bytes = print_pdf_pages(&pages, &vectors, &selection_font, xmp.as_deref(), ctl)?;
+    // Mark a flat single-page raster PDF as PhotoCraft's own so reopening it recovers its pixel
+    // size, colour mode and resolution from the stored image and its geometry (#30991). Artboards,
+    // spot plates and live vectors/text keep the page-rendering path.
+    if artboards.is_empty() && device.is_some() && plates.is_empty() && vectors.iter().all(|v| v.operations.is_empty()) {
+        bytes = with_creator(bytes);
+    }
     // The notes go on the document's one page (#11796). Artboard pages were not measured, so they
     // keep writing none, and say so.
     if !doc.notes.is_empty() {
@@ -411,6 +417,7 @@ const NOTE_ICON_PT: f64 = 20.0;
 fn with_notes(mut pdf: Vec<u8>, notes: &[photocraft_doc::Note], scale: f64, page_height: f64) -> Result<Vec<u8>, IoError> {
     let broken = || IoError::Unsupported("the PDF writer's output has no page to put the notes on".into());
     let (prev, size, root) = trailer_of(&pdf).ok_or_else(broken)?;
+    let info = trailer_info(&pdf).unwrap_or_default();
     let (page, page_dict) = first_page(&pdf).ok_or_else(broken)?;
     let num = |v: f64| {
         let t = format!("{v:.3}");
@@ -488,8 +495,38 @@ fn with_notes(mut pdf: Vec<u8>, notes: &[photocraft_doc::Note], scale: f64, page
     for (_, at) in &offsets[1..] {
         pdf.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
     }
-    pdf.extend_from_slice(format!("trailer\n<< /Size {next} /Root {root} /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+    pdf.extend_from_slice(format!("trailer\n<< /Size {next} /Root {root}{info} /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
     Ok(pdf)
+}
+
+/// Appends a `/Info` dictionary with `/Creator (PhotoCraft)` to the shared writer's single-xref
+/// PDF output, keeping one classic cross-reference table and leaving existing object numbers and
+/// offsets untouched. Returns `pdf` unchanged if its tail does not match the writer's layout.
+fn with_creator(mut pdf: Vec<u8>) -> Vec<u8> {
+    let Some((xref_offset, size, root)) = trailer_of(&pdf) else {
+        return pdf;
+    };
+    let Some(next) = size.checked_add(1) else {
+        return pdf;
+    };
+    let Some(tail) = pdf.get(xref_offset..).and_then(|s| std::str::from_utf8(s).ok()) else {
+        return pdf;
+    };
+    let header = format!("xref\n0 {size}\n");
+    let Some(after_header) = tail.strip_prefix(&header) else {
+        return pdf;
+    };
+    let Some((entries, _)) = after_header.split_once("trailer\n") else {
+        return pdf;
+    };
+    let entries = entries.to_owned();
+    pdf.truncate(xref_offset);
+    let info_offset = pdf.len();
+    pdf.extend_from_slice(format!("{size} 0 obj\n<< /Creator (PhotoCraft) >>\nendobj\n").as_bytes());
+    let new_xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {next}\n{entries}{info_offset:010} 00000 n \n").as_bytes());
+    pdf.extend_from_slice(format!("trailer\n<< /Size {next} /Root {root} /Info {size} 0 R >>\nstartxref\n{new_xref}\n%%EOF\n").as_bytes());
+    pdf
 }
 
 /// A PDF text string: UTF-16BE with its byte-order mark, as a hex string, so any text needs no
@@ -515,6 +552,15 @@ fn trailer_of(pdf: &[u8]) -> Option<(usize, u32, String)> {
     let root: Vec<&str> = after("/Root")?.split_whitespace().take(3).collect();
     let prev = after("startxref")?.lines().next()?.trim().parse().ok()?;
     (root.len() == 3 && root[2].starts_with('R')).then(|| (prev, size, format!("{} {} R", root[0], root[1])))
+}
+
+/// The trailer's `/Info` reference (as ` /Info N G R`), when present.
+fn trailer_info(pdf: &[u8]) -> Option<String> {
+    let at = pdf.windows(b"trailer".len()).rposition(|w| w == b"trailer")?;
+    let trailer = std::str::from_utf8(&pdf[at..]).ok()?;
+    let after = trailer.find("/Info").map(|i| trailer[i + "/Info".len()..].trim_start())?;
+    let info: Vec<&str> = after.split_whitespace().take(3).collect();
+    (info.len() == 3 && info[2].starts_with('R')).then(|| format!(" /Info {} {} R", info[0], info[1]))
 }
 
 /// The first page object's number and its dictionary text, as the shared writer prints it.

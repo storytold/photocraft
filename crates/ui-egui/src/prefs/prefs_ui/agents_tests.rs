@@ -109,6 +109,22 @@ fn preferences_start_and_stop_the_agent_link_and_the_policy_follows() {
     assert!(app.control.is_none() && port(&app).is_none() && app.services.automation_command.is_none());
 }
 
+/// A window whose launch had no agent link (a server that only variables asked for couldn't start,
+/// #35237) starts no server on the first upkeep pass, however the saved settings read: a saved Let
+/// Agents Connect, with or without the AI-MCP flag's launcher switch on.
+#[test]
+fn without_an_agent_link_the_first_pass_starts_no_server_for_saved_agent_settings() {
+    for switch in [AgentSwitch::fixed(false, false), AgentSwitch::fixed(true, true)] {
+        let (mut app, _) = app_with_store();
+        app.services.agent_switch = Some(switch);
+        app.run("prefs.set", json!({"values": {"integrations.connectAgents": true}})).unwrap();
+        let ctx = egui::Context::default();
+        tick(&mut app, &ctx);
+        tick(&mut app, &ctx);
+        assert!(app.services.agent_link.is_none() && app.control.is_none() && app.services.automation_command.is_none());
+    }
+}
+
 /// With the AI-MCP flag the ArtCraft Launcher's switch is the one consent: it starts the link,
 /// turning it off there stops it again, and a Control Port saved before doesn't keep it on.
 #[test]
