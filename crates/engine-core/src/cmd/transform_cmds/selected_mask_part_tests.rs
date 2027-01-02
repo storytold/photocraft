@@ -32,6 +32,14 @@ fn patched(content: &str) -> (Session, LayerId) {
     (s, id)
 }
 
+fn link(s: &mut Session, id: LayerId, linked: bool) {
+    s.edit("link", |doc, _| {
+        doc.layer_mut(id).unwrap().mask.as_mut().unwrap().linked = linked;
+        Ok(())
+    })
+    .unwrap();
+}
+
 fn lock(s: &mut Session, id: LayerId, locks: Value) {
     s.execute("layer.setProps", json!({"layer": id.0, "locks": locks})).unwrap();
 }
@@ -50,11 +58,7 @@ fn the_part_leaves_the_background_colour() {
     for content in ["adjustment", "pixels"] {
         for linked in [true, false] {
             let (mut s, id) = patched(content);
-            s.edit("link", |doc, _| {
-                doc.layer_mut(id).unwrap().mask.as_mut().unwrap().linked = linked;
-                Ok(())
-            })
-            .unwrap();
+            link(&mut s, id, linked);
             move_right(&mut s, &json!("mask")).unwrap();
             let at = |x| level(&s, id, x, 12);
             assert_eq!((at(12), at(36), at(4), at(24)), (128.0, 0.0, 255.0, 255.0), "{content}, linked: {linked}");
@@ -105,16 +109,17 @@ fn a_whole_mask_an_alpha_channel_and_the_layers_own_move_keep_the_default() {
 
 #[test]
 fn lock_position_lets_the_part_move_and_lock_all_does_not() {
-    for content in ["adjustment", "pixels"] {
+    for (content, linked) in [("adjustment", true), ("adjustment", false), ("pixels", true), ("pixels", false)] {
         for (locks, moves) in [(json!({"position": true}), true), (json!({"all": true}), false)] {
-            let (mut s, id) = patched(content);
-            lock(&mut s, id, locks.clone());
-            assert_eq!(move_right(&mut s, &json!("mask")).is_ok(), moves, "transform, {content}, {locks}");
-
-            let (mut s, id) = patched(content);
-            lock(&mut s, id, locks.clone());
-            let dragged = s.execute("select.float", json!({"dx": 24, "dy": 0, "target": "mask"}));
-            assert_eq!(dragged.is_ok(), moves, "drag, {content}, {locks}");
+            let locked = || {
+                let (mut s, id) = patched(content);
+                link(&mut s, id, linked);
+                lock(&mut s, id, locks.clone());
+                s
+            };
+            assert_eq!(move_right(&mut locked(), &json!("mask")).is_ok(), moves, "transform, {content}, linked: {linked}, {locks}");
+            let dragged = locked().execute("select.float", json!({"dx": 24, "dy": 0, "target": "mask"}));
+            assert_eq!(dragged.is_ok(), moves, "drag, {content}, linked: {linked}, {locks}");
         }
     }
 }

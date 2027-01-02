@@ -75,11 +75,11 @@ fn again_is_greyed_by_the_lock_that_refuses_it() {
     assert!(!enabled(&app, "edit.transform.again"), "a smart object locked in place greys it");
 }
 
-/// A selected part of a targeted mask moves by itself, and only Lock all keeps it, on a linked mask (#27482): the items
-/// are greyed exactly when the transform of that target is refused.
+/// A selected part of a targeted mask moves by itself, and only Lock all keeps it, linked or not (#27482): the items are
+/// greyed exactly when the transform of that target is refused.
 #[test]
 fn a_targeted_mask_greys_the_items_only_when_its_transform_is_refused() {
-    for (linked, lock) in [(true, "position"), (true, "pixels"), (true, "all"), (false, "position"), (false, "pixels")] {
+    for (linked, lock) in [(true, "position"), (true, "pixels"), (true, "all"), (false, "position"), (false, "pixels"), (false, "all")] {
         let mut app = app_with(true, json!({"pixels": false}));
         app.run("layer.layerMask.revealAll", json!({})).unwrap();
         app.run("layer.layerMask.linked", json!({"linked": linked})).unwrap();

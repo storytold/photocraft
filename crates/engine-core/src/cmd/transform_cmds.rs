@@ -120,8 +120,9 @@ pub(crate) fn admit_greyed_transform(s: &Session, id: &str, p: &Value) -> Result
     if !matches!(layer.content, LayerContent::Smart(_)) {
         return Ok(());
     }
-    // An unlinked layer mask or a vector mask turns without moving the layer; the layer's pixels, a linked mask (a
-    // selected part of it only by Lock all) and a filter mask are kept by a lock in place. A target the layer lacks fails as the command does.
+    // An unlinked layer mask or a vector mask turns without moving the layer; the layer's pixels, a linked mask and a
+    // filter mask are kept by a lock in place, and a selected part of any layer mask by Lock all alone. A target the layer
+    // lacks fails as the command does.
     let alone = p.get("target").and_then(Value::as_str) == Some("vectorMask") || lone_target(&st.doc, Some(layer.id), &p).map_or(true, |t| t.is_some());
     if (!alone && locked_for_transform(&st.doc, layer.id)) || linked_mask_locked(&st.doc, Some(layer.id), &p) {
         return Err(EngineError::Disabled(id.to_string(), format!("layer \"{}\" is locked", layer.name)));
@@ -534,18 +535,17 @@ pub fn selection_lone_target<'a>(st: &'a crate::DocState, named: Option<LayerId>
     lone_target(&st.doc, layer, p)
 }
 
-/// Is `layer`'s targeted *linked* mask a lone target of Free Transform (see [`lone_target`]) that a lock of the layer
-/// or of a group around it keeps in place? A whole mask moves in the layer's place, so Lock position and Lock all
-/// refuse it. A selected part of it keeps the layer in place, so only Lock all does ([`mask_part_locked`]). An
-/// unlinked mask moves by itself whatever the layer's locks.
+/// Is `layer`'s targeted mask a lone target of Free Transform (see [`lone_target`]) that a lock of the layer or of a
+/// group around it keeps in place? A whole linked mask moves in the layer's place, so Lock position and Lock all refuse
+/// it; a whole unlinked one doesn't move with its layer and isn't asked about here. A selected part keeps the layer in
+/// place, linked or not, so only Lock all refuses it, as for a drag of the part ([`mask_part_locked`]).
 pub fn linked_mask_locked(doc: &Document, layer: Option<LayerId>, p: &Value) -> bool {
     use crate::channel_cmds::Target;
     let Some(id) = layer else { return false };
-    let linked = doc.layer(id).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.linked);
+    let linked = || doc.layer(id).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.linked);
     matches!(crate::channel_cmds::target_of(p), Target::Mask)
-        && linked
         && lone_target(doc, layer, p).is_ok_and(|t| t.is_some())
-        && if doc.selection.is_some() { mask_part_locked(doc, id) } else { locked_moving(doc, id, false) }
+        && if doc.selection.is_some() { mask_part_locked(doc, id) } else { linked() && locked_moving(doc, id, false) }
 }
 
 /// Does a lock of the layer `id`, or of a group around it, stop a selected part of its mask moving? Lock all does,
