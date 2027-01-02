@@ -281,6 +281,9 @@ pub(crate) struct PhotoLayers {
     missing_fonts: HashSet<LayerId>,
     /// Preferences › Interface › Show Simplified Right Click And Flyout Menus.
     simplified_menus: bool,
+    /// The document is a transparent Indexed one with an Index layer (`DocQueries::transparent_index`, read once per
+    /// document revision: for an opaque Background it is a pixel scan).
+    index_layer: bool,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
@@ -378,6 +381,7 @@ impl PhotoLayers {
             psd_library,
             missing_fonts,
             simplified_menus: app.session.prefs().interface.simplified_layer_menus,
+            index_layer: app.doc_queries.transparent_index(&app.session, st),
             foreign_drag,
             picked,
             no_thumbnails: no_thumbnails(app),
@@ -394,6 +398,11 @@ impl PhotoLayers {
     /// The document the rows list: the active one, or its preview with a new Pattern Fill layer (#25825).
     pub(crate) fn doc(&self) -> &Document {
         &self.doc
+    }
+
+    /// Whether `id` counts as a Background for the menus ([`crate::layer_menu_ui::menu_background`]).
+    pub(crate) fn menu_background(&self, id: LayerId) -> bool {
+        crate::layer_menu_ui::menu_background(&self.doc, id, self.index_layer)
     }
 
     fn layer(&self, id: &LayerId) -> Option<&Layer> {
@@ -908,7 +917,7 @@ impl LayerTree for PhotoLayers {
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
         match menu_kind(self, target) {
             MenuKind::Layer(id) => {
-                let background = crate::layer_menu_ui::menu_background(self.doc(), id);
+                let background = self.menu_background(id);
                 // A Background's name menu has no colour rows (#18482); its thumbnail and selection menus keep them.
                 !crate::layer_menu_ui::short_background_menu(
                     self.doc().mode,
@@ -995,7 +1004,11 @@ fn selection_has_group(tree: &PhotoLayers) -> bool {
 
 /// The short menu of a right-click on the name of the single layer `id` ([`crate::layer_menu_ui::simplified_entries`]).
 fn simplified_row(tree: &PhotoLayers, target: &MenuTarget<LayerId>, id: LayerId) -> Option<Vec<crate::layer_menu_ui::Entry>> {
-    if target.part.is_some() || target.on_selection { None } else { crate::layer_menu_ui::simplified_entries(tree.simplified_menus, tree.doc(), id) }
+    if target.part.is_some() || target.on_selection {
+        None
+    } else {
+        crate::layer_menu_ui::simplified_entries(tree.simplified_menus, tree.doc(), id, tree.index_layer)
+    }
 }
 
 /// Which menu a right-click at a target opens.
@@ -1171,12 +1184,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
     let has_selection = tree.doc().selection.is_some();
     let short_menu = |id: LayerId| {
         let doc = tree.doc();
-        crate::layer_menu_ui::short_background_menu(
-            doc.mode,
-            crate::layer_menu_ui::menu_background(doc, id),
-            target.on_selection,
-            doc.layer(id).is_some_and(Layer::is_group),
-        )
+        crate::layer_menu_ui::short_background_menu(doc.mode, tree.menu_background(id), target.on_selection, doc.layer(id).is_some_and(Layer::is_group))
     };
     let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id) if short_menu(id));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
@@ -1344,7 +1352,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
         }
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
-            let background = crate::layer_menu_ui::menu_background(tree.doc(), id);
+            let background = tree.menu_background(id);
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
             let with_group = selection_has_group(tree);
             let mode = tree.doc().mode;
@@ -1468,7 +1476,7 @@ fn adjustment_key_icon(key: &str) -> Option<IconId> {
 /// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, the app's own for Clarity and Dehaze (#22746),
 /// Grain (#1748) and RAW Develop (#1755), which the Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment
 /// kept as imported.
-fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
+pub(super) fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
         Adjustment::Light { .. } => Some(IconId::new(LIGHT_ICON)),
         Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
@@ -1662,6 +1670,12 @@ impl<'a> PhotoThumbs<'a> {
         Self { app, doc, display: LayerThumbDisplay::new(app, doc), paper: ThumbPaper::of(app) }
     }
 
+    /// The thumbnails for a picture that is not a Layers row's: the transparency grid keeps the theme's cell size at the
+    /// size the picture is asked for, whatever the Layers panel's thumbnail size is.
+    pub(crate) fn without_fit_box(app: &'a PhotocraftApp, doc: &'a Document) -> Self {
+        Self { paper: ThumbPaper { fit: 0.0, ..ThumbPaper::of(app) }, ..Self::new(app, doc) }
+    }
+
     fn display_for(&self, surface: &Surface) -> Option<&LayerThumbDisplay> {
         self.display.as_ref().filter(|_| surface.format().mode == self.doc.mode)
     }
@@ -1746,7 +1760,7 @@ fn reduced(frame: Rect, side: u32, stretch: f32, mut read: impl FnMut(i32, i32) 
 }
 
 /// [`reduced`] as a picture.
-fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
+pub(super) fn reduced_image(frame: Rect, side: u32, stretch: f32, read: impl FnMut(i32, i32) -> [f32; 4]) -> egui::ColorImage {
     let (w, h, px) = reduced(frame, side, stretch, read);
     let pixels = px.into_iter().map(|c| {
         let [r, g, b, a] = rgba8(c);

@@ -129,6 +129,7 @@ fn a_font_chosen_during_a_text_edit_changes_only_the_panel_until_the_edit_ends()
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     h.run_steps(4);
     pick(&mut h, "Font", other);

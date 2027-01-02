@@ -29,6 +29,7 @@ fn panel(edit: Option<(usize, usize)>) -> (H, LayerId) {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     let mut h = Harness::builder().with_size(egui::vec2(440.0, 600.0)).build_app(|ui, app| super::character_panel(app, ui, true), app);
     h.run_steps(4);

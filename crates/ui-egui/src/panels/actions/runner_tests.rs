@@ -1874,6 +1874,96 @@ fn deny_wide_blur(id: &str, params: &Value) -> photocraft_engine::Result<()> {
     }
 }
 
+/// #30820: OK in a playing action's Median dialog counts before the action's next step, also when the run is a background job:
+/// a Last Filter after it repeats those values and not the ones confirmed earlier.
+#[test]
+fn last_filter_after_a_step_dialog_repeats_what_the_dialog_confirmed() {
+    const MEDIAN: &str = "filter.noise.median";
+    // Two-pixel stripes: a small radius keeps them, a large one does not.
+    let striped = |background: bool| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 24, "height": 24, "background": "#ffffff"})).unwrap();
+        for x in (0..24).step_by(6) {
+            app.run("select.rect", json!({"x": x, "y": 0, "width": 2, "height": 24})).unwrap();
+            app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        }
+        app.run("select.deselect", json!({})).unwrap();
+        app.background_jobs = background;
+        app
+    };
+    let pixels = |app: &PhotocraftApp| photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px();
+    let run_twice = |second: u32| {
+        let mut app = striped(false);
+        app.run(MEDIAN, json!({"radius": 1})).unwrap();
+        app.run(MEDIAN, json!({"radius": second})).unwrap();
+        pixels(&app)
+    };
+    let (repeated, earlier) = (run_twice(1), run_twice(8));
+    assert_ne!(repeated, earlier);
+    for background in [false, true] {
+        let mut app = striped(background);
+        app.session.begin_dialog_run(MEDIAN);
+        app.session.execute(MEDIAN, json!({"radius": 8})).unwrap();
+        app.session.end_dialog_run();
+        app.session.execute("edit.undo", json!({})).unwrap();
+        let mut action = new_action("Median", vec![(MEDIAN.into(), json!({"radius": 4})), ("filter.lastFilter".into(), json!({}))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+        let paused = play(&mut app, &json!({"action": "Median"})).unwrap();
+        let id = paused["paused"]["dialog"].as_u64().unwrap();
+        set_field(&mut app, id, "radius", json!(1)).unwrap();
+        answer_ok(&mut app, id).unwrap();
+        assert!(pixels(&app) == repeated, "background job {background}");
+    }
+}
+
+/// #30820: OK in Record Again's editor counts like OK in the dialog, so Last Filter repeats the values it confirmed, not those the
+/// dialog confirmed before; a cancelled edit counts for nothing.
+#[test]
+fn last_filter_after_record_again_repeats_what_its_editor_confirmed() {
+    const MEDIAN: &str = "filter.noise.median";
+    // Two-pixel stripes: a small radius keeps them, a large one does not.
+    let striped = || {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 24, "height": 24, "background": "#ffffff"})).unwrap();
+        for x in (0..24).step_by(6) {
+            app.run("select.rect", json!({"x": x, "y": 0, "width": 2, "height": 24})).unwrap();
+            app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        }
+        app.run("select.deselect", json!({})).unwrap();
+        app
+    };
+    let pixels = |app: &PhotocraftApp| photocraft_compose::flatten(&app.session.active().unwrap().doc).into_px();
+    // Median with 1, then 8, undone: the picture Last Filter runs on, with the radius it repeats.
+    let scripted = |last: u32| {
+        let mut app = striped();
+        app.run(MEDIAN, json!({"radius": 1})).unwrap();
+        app.run(MEDIAN, json!({"radius": 8})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        app.run(MEDIAN, json!({"radius": last})).unwrap();
+        pixels(&app)
+    };
+    let (repeated, earlier) = (scripted(8), scripted(1));
+    assert_ne!(repeated, earlier);
+
+    let mut app = striped();
+    add_action(&mut app, new_action("Median", vec![(MEDIAN.into(), json!({"radius": 4}))]));
+    let dialog = crate::filter_dialog::open(&mut app, MEDIAN).unwrap().value();
+    set_field(&mut app, dialog, "radius", json!(1)).unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    let edited = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, edited, "radius", json!(8)).unwrap();
+    answer_ok(&mut app, edited).unwrap();
+    app.session.execute("edit.undo", json!({})).unwrap();
+    let cancelled = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, cancelled, "radius", json!(2)).unwrap();
+    answer_cancel(&mut app, cancelled).unwrap();
+    app.session.execute("filter.lastFilter", json!({})).unwrap();
+    assert!(pixels(&app) == repeated);
+}
+
 /// Build a two-tone raster whose blur changes pixels, with a real action step configured to open its dialog.
 fn gated_blur_fixture(single: bool, background: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -2958,6 +3048,53 @@ fn a_paused_action_keeps_its_own_missing_shape_report() {
     // The helper returns a warning in the status bar as an error.
     let shown = answer_ok(&mut app, preset).unwrap_err();
     assert!(shown.contains("Gone"), "{shown}");
+}
+
+/// A Reduce Noise step's own Reduce Color Noise amount survives its editor on a Grayscale document, where the row is
+/// disabled and blank: Record Again and a paused playback answer with the amount the step runs on, also after Reset, not
+/// with the last confirmed one. A negative amount runs as zero.
+#[test]
+fn a_grayscale_reduce_noise_editor_keeps_the_steps_colour_amount() {
+    const COMMAND: &str = "filter.noise.reduceNoise";
+    let reset = |app: &mut PhotocraftApp, value: u64| {
+        let dialog = open_id(app, value).unwrap();
+        let ctx = app.ctx().clone();
+        assert!(app.framework.dialogs.reset_by_id(&ctx, dialog), "Reset changes the edited or recorded values");
+    };
+    for (recorded, kept) in
+        [(json!({"strength": 4, "reduceColorNoise": 73}), 73.0), (json!({"strength": 4, "reduceColorNoise": -20}), 0.0), (json!({"strength": 4}), 45.0)]
+    {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        // The amount a colour document last confirmed must not stand in for the step's own.
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        let colour = crate::filter_dialog::open(&mut app, COMMAND).unwrap().value();
+        set_field(&mut app, colour, "reduceColorNoise", json!(20)).unwrap();
+        answer_ok(&mut app, colour).unwrap();
+        app.run("file.new", json!({"width": 16, "height": 16, "mode": "gray"})).unwrap();
+        add_action(&mut app, new_action("Noise", vec![(COMMAND.into(), recorded.clone())]));
+
+        let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        set_field(&mut app, id, "strength", json!(2)).unwrap();
+        reset(&mut app, id);
+        set_field(&mut app, id, "strength", json!(8)).unwrap();
+        assert!(set_field(&mut app, id, "reduceColorNoise", json!(10)).is_err(), "the disabled row takes no outside edit");
+        answer_ok(&mut app, id).unwrap();
+        let stored = app.session.actions().list.actions()[0].steps[0].params.clone();
+        assert_eq!(stored["strength"].as_f64(), Some(8.0), "the edit of Strength is stored");
+        assert_eq!(stored["reduceColorNoise"].as_f64(), Some(kept), "Record Again keeps the amount of {recorded}");
+
+        let mut action = new_action("Played", vec![(COMMAND.into(), recorded.clone())]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+        let paused = play(&mut app, &json!({"action": "Played"})).unwrap()["paused"]["dialog"].as_u64().unwrap();
+        reset(&mut app, paused);
+        // Record Again already ran Reduce Noise above, so only what the paused confirmation adds counts.
+        let journaled = app.session.journal.len();
+        answer_ok(&mut app, paused).unwrap();
+        let (_, run) =
+            app.session.journal.iter().skip(journaled).rfind(|(command, _)| command == COMMAND).cloned().expect("the paused confirmation ran Reduce Noise");
+        assert_eq!(run["reduceColorNoise"].as_f64(), Some(kept), "a paused playback runs the amount of {recorded}");
+    }
 }
 
 /// An action step that deletes the selected snapshot returns the document to the snapshot above, so it waits
