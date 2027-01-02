@@ -266,6 +266,27 @@ fn turn_tip_widget(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     h.run_steps(2);
 }
 
+/// Drags the popup's top roundness dot (at angle 0 the dots sit on the vertical axis, 85 % of the widget's radius from
+/// its centre) to `along` of that radius from the centre: the roundness then is about `along`.
+fn drag_roundness_dot(h: &mut Harness<'static, Box<PhotocraftApp>>, along: f32) {
+    let widget = h.get_by_label(TIP_WIDGET).rect();
+    let c = widget.center();
+    let radius = widget.height() * 0.5 * 0.85;
+    let (from, to) = (c - vec2(0.0, radius), c - vec2(0.0, radius * along));
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for event in [
+        Event::PointerMoved(from),
+        button(from, true),
+        Event::PointerMoved(c - vec2(0.0, radius * (1.0 + along) * 0.5)),
+        Event::PointerMoved(to),
+        button(to, false),
+    ] {
+        h.event(event);
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
 /// #29149: one tip widget, after Spacing and before Angle. The popups that were not measured and the full picker keep
 /// it in the head, beside Size and Hardness.
 #[test]
@@ -294,6 +315,31 @@ fn dragging_the_tip_widget_turns_the_brush_in_one_command() {
         assert_eq!(number(&h, "Angle"), 135.0, "{how:?}: the field follows");
         let commands: Vec<_> = h.state().session.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(commands, ["tools.setBrush"], "{how:?}: one command for the drag");
+    }
+}
+
+/// A drag on a roundness dot of the moved widget sets the brush's roundness and the Roundness field, leaves the angle,
+/// is one command, and Escape takes the roundness back to the value the popup opened with.
+#[test]
+fn dragging_a_roundness_dot_of_the_tip_widget_sets_the_roundness_and_escape_takes_it_back() {
+    for how in [Opened::Canvas, Opened::Field] {
+        let mut h = opened(Tool::ColorReplacement, how);
+        let journal = h.state().session.journal.len();
+        drag_roundness_dot(&mut h, 0.4);
+        let brush = &h.state().session.tools.brush;
+        assert!((brush.roundness - 0.4).abs() < 0.08, "{how:?}: the roundness follows the dot: {}", brush.roundness);
+        assert_eq!(brush.angle, 0.0, "{how:?}: the angle stays");
+        assert!((number(&h, "Roundness") - f64::from(brush.roundness) * 100.0).abs() < 1.0, "{how:?}: the field follows");
+        let commands: Vec<_> = h.state().session.journal[journal..].iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(commands, ["tools.setBrush"], "{how:?}: one command for the drag");
+
+        let journal = h.state().session.journal.len();
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label(TIP_WIDGET).is_none(), "{how:?}: Escape closes the popup");
+        let brush = &h.state().session.tools.brush;
+        assert_eq!((brush.angle, brush.roundness), (0.0, 1.0), "{how:?}: as it opened");
+        assert_eq!(h.state().session.journal.len(), journal + 1, "{how:?}: one command");
     }
 }
 
