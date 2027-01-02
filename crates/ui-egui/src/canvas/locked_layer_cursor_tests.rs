@@ -1,25 +1,27 @@
-//! #16815, #28277: show the system cursor for painting tools on the blocked layer targets measured in the issues.
+//! #16815, #28277: the painting tools are refused on the locked and type layers measured in the issues, so the canvas
+//! shows the not-allowed cursor there. Which targets are refused is asked without drawing; the cursor over the canvas,
+//! the Gradient's own rule and the refused presses go through real input.
 
 use craft::behavior::{Cursor, CursorIcon};
-use egui::{Modifiers, PointerButton};
-use egui_kittest::Harness;
+use egui::Modifiers;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 use crate::dialogs::{alerts, rasterize_prompt::Rasterize};
-use crate::guide_cursor_tests::{harness, hover, screen};
+use crate::guide_cursor_tests::{harness, hover};
 use crate::state::Tool;
 
-const IN_IMAGE: f32 = 100.0;
-const ON_PASTEBOARD: f32 = -40.0;
+const IN_IMAGE: [f64; 2] = [30.0, 20.0];
+const ON_PASTEBOARD: [f64; 2] = [-10.0, 20.0];
 const TOOLS: [Tool; 3] = [Tool::Brush, Tool::Eraser, Tool::PaintBucket];
-/// Every tool measured on a Lock All layer (#28277), and Burn, which Alt makes of Dodge.
-const PAINTING: [Tool; 22] = [
+/// Every tool measured on a Lock All layer (#28277) and Burn, which Alt makes of Dodge; the Gradient has a rule of its
+/// own.
+const PAINTING: [Tool; 21] = [
     Tool::Brush,
     Tool::Pencil,
     Tool::Eraser,
     Tool::PaintBucket,
-    Tool::Gradient,
     Tool::CloneStamp,
     Tool::PatternStamp,
     Tool::Healing,
@@ -42,83 +44,109 @@ const PAINTING: [Tool; 22] = [
 const PIXEL_LOCKED: [Tool; 5] = [Tool::Brush, Tool::Pencil, Tool::PaintBucket, Tool::Dodge, Tool::CloneStamp];
 const BLOCKED: Option<Cursor> = Some(Cursor::System(CursorIcon::NotAllowed));
 
-fn pixel_layer() -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = harness(Tool::Brush);
-    h.state_mut().run("layer.new.layer", json!({})).unwrap();
-    // Light like the white background, so hiding the layer leaves the brush ring's black-or-white look (#19613) as it was.
-    h.state_mut().run("edit.fill", json!({"color": "#ffff00"})).unwrap();
-    h
+/// The app without a window, a filled pixel layer active in a small document.
+fn pixel_layer() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 60, "height": 40})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#ffff00"})).unwrap();
+    app
 }
 
-fn cursor_at(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool, x: f32, mods: Modifiers) -> Option<Cursor> {
-    h.state_mut().ui.tool = tool;
-    hover(h, x, 150.0, mods);
-    h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone())
+fn lock(app: &mut PhotocraftApp, locks: serde_json::Value) {
+    app.run("layer.lockLayers", locks).unwrap();
 }
 
-fn image_cursor(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool) -> Option<Cursor> {
-    cursor_at(h, tool, IN_IMAGE, Modifiers::NONE)
+fn target_mask(app: &mut PhotocraftApp, mask: bool) {
+    app.run("channel.target", json!({"channel": if mask { "mask" } else { "composite" }})).unwrap();
+    app.ui.mask_target = mask;
+    app.sync_mask_targets();
 }
 
-fn click_image(h: &mut Harness<'static, Box<PhotocraftApp>>) {
-    let pos = screen(h, IN_IMAGE, 150.0);
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-        h.run_steps(2);
+/// Whether the rule the painting tools' cursor asks refuses `tool` on the current target.
+fn blocked(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    app.ui.tool = tool;
+    app.sync_views();
+    app.sync_mask_targets();
+    super::paint_cursor_blocked(app)
+}
+
+fn assert_blocked(app: &mut PhotocraftApp, tools: &[Tool], expected: bool, what: &str) {
+    for tool in tools {
+        assert_eq!(blocked(app, *tool), expected, "{tool:?}: {what}");
     }
+}
+
+/// The cursor the canvas shows with the pointer at the document point `at`.
+fn cursor(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2], mods: Modifiers) -> Option<Cursor> {
+    app.ui.tool = tool;
+    testing::move_to(app, at, mods);
+    app.canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone())
 }
 
 #[test]
-fn lock_all_shows_the_blocked_cursor_on_the_image_and_pasteboard() {
-    let mut h = pixel_layer();
-    let normal = TOOLS.map(|tool| image_cursor(&mut h, tool));
-    for (tool, cursor) in TOOLS.into_iter().zip(&normal) {
-        assert!(cursor.is_some() && *cursor != BLOCKED, "{tool:?} has a normal cursor before locking");
-    }
-    let shift_bucket = cursor_at(&mut h, Tool::PaintBucket, ON_PASTEBOARD, Modifiers::SHIFT);
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    for tool in TOOLS {
-        for x in [IN_IMAGE, ON_PASTEBOARD] {
-            assert_eq!(cursor_at(&mut h, tool, x, Modifiers::NONE), BLOCKED, "{tool:?} at x={x}");
-            assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::NotAllowed);
+fn the_window_shows_the_not_allowed_pointer_on_a_locked_layer() {
+    let mut h = harness(Tool::Brush);
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    assert_ne!(hover(&mut h, 100.0, 150.0, Modifiers::NONE), egui::CursorIcon::NotAllowed, "unlocked");
+    lock(h.state_mut(), json!({"all": true}));
+    assert_eq!(hover(&mut h, 100.0, 150.0, Modifiers::NONE), egui::CursorIcon::NotAllowed);
+}
+
+#[test]
+fn a_locked_layer_blocks_image_and_pasteboard_but_no_stand_in_and_no_other_tool() {
+    let mut app = pixel_layer();
+    let others = [Tool::RectMarquee, Tool::Move];
+    let expected = others.map(|tool| cursor(&mut app, tool, IN_IMAGE, Modifiers::NONE));
+    let eyedropper = cursor(&mut app, Tool::Eyedropper, IN_IMAGE, Modifiers::NONE);
+    let brush = cursor(&mut app, Tool::Brush, IN_IMAGE, Modifiers::NONE);
+    let shift_bucket = cursor(&mut app, Tool::PaintBucket, ON_PASTEBOARD, Modifiers::SHIFT);
+    assert!([&brush, &shift_bucket].into_iter().all(|shown| shown.is_some() && *shown != BLOCKED), "unlocked: {brush:?}, {shift_bucket:?}");
+
+    lock(&mut app, json!({"all": true}));
+    for tool in [Tool::Brush, Tool::PaintBucket] {
+        for at in [IN_IMAGE, ON_PASTEBOARD] {
+            assert_eq!(cursor(&mut app, tool, at, Modifiers::NONE), BLOCKED, "{tool:?} at {at:?}");
         }
     }
-    assert_eq!(cursor_at(&mut h, Tool::PaintBucket, ON_PASTEBOARD, Modifiers::SHIFT), shift_bucket, "Shift changes the pasteboard colour");
-    h.state_mut().run("layer.lockLayers", json!({"all": false})).unwrap();
-    assert_eq!(TOOLS.map(|tool| image_cursor(&mut h, tool)), normal);
+    assert_eq!(cursor(&mut app, Tool::PaintBucket, ON_PASTEBOARD, Modifiers::SHIFT), shift_bucket, "Shift changes the pasteboard colour");
+    assert_eq!(others.map(|tool| cursor(&mut app, tool, IN_IMAGE, Modifiers::NONE)), expected);
+    assert_eq!(cursor(&mut app, Tool::Brush, IN_IMAGE, Modifiers::ALT), eyedropper);
+    assert_eq!(cursor(&mut app, Tool::Brush, IN_IMAGE, Modifiers::COMMAND), expected[1]);
+
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert_eq!(cursor(&mut app, Tool::Brush, IN_IMAGE, Modifiers::NONE), brush, "Quick Mask");
 }
 
 #[test]
 fn a_type_layer_blocks_brush_and_bucket_and_their_clicks_still_ask_to_rasterize() {
+    let mut app = pixel_layer();
+    app.run("type.create", json!({"x": 5, "y": 30, "text": "Type"})).unwrap();
+    let before = app.session.active().unwrap().history.past_len();
     for tool in [Tool::Brush, Tool::PaintBucket] {
-        let mut h = pixel_layer();
-        h.state_mut().run("type.create", json!({"x": 40, "y": 60, "text": "Type"})).unwrap();
-        let cursor = image_cursor(&mut h, tool);
-        let before = h.state().session.active().unwrap().history.past_len();
-        click_image(&mut h);
-        assert!(alerts::prompt_tagged::<Rasterize>(h.state()).is_some(), "{tool:?}: Rasterize prompt");
-        assert_eq!(h.state().session.active().unwrap().history.past_len(), before, "{tool:?}");
-        assert_eq!(cursor, BLOCKED, "{tool:?}");
+        assert!(blocked(&mut app, tool), "{tool:?}");
+        testing::click(&mut app, IN_IMAGE, Modifiers::NONE);
+        let prompt = alerts::prompt_tagged::<Rasterize>(&app).unwrap_or_else(|| panic!("{tool:?}: Rasterize prompt"));
+        assert_eq!(app.session.active().unwrap().history.past_len(), before, "{tool:?}");
+        // The prompt is modal: the next tool's press reaches the canvas once it is answered.
+        let ctx = testing::ctx(&app);
+        crate::dialogs::cancel(&mut app, &ctx, prompt).unwrap();
+        testing::frame(&mut app);
+        assert!(alerts::prompt_tagged::<Rasterize>(&app).is_none(), "{tool:?}: answered");
     }
 }
 
 #[test]
 fn locked_pixel_clicks_keep_their_refusal_and_history() {
     for tool in TOOLS {
-        let mut h = pixel_layer();
-        h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-        image_cursor(&mut h, tool);
-        let before = h.state().session.active().unwrap().history.past_len();
-        click_image(&mut h);
-        let app = h.state();
-        let dialogs = app.framework.dialogs.open_dialogs();
-        let alert = dialogs.iter().any(|dialog| {
-            dialog
-                .fields
-                .as_ref()
-                .and_then(|fields| fields.get("message"))
-                .and_then(|message| message.as_str())
-                .is_some_and(|message| message.contains("layer is locked"))
+        let mut app = pixel_layer();
+        lock(&mut app, json!({"all": true}));
+        app.ui.tool = tool;
+        let before = app.session.active().unwrap().history.past_len();
+        testing::click(&mut app, IN_IMAGE, Modifiers::NONE);
+        let alert = app.framework.dialogs.open_dialogs().iter().any(|dialog| {
+            let message = dialog.fields.as_ref().and_then(|fields| fields.get("message")).and_then(|message| message.as_str());
+            message.is_some_and(|message| message.contains("layer is locked"))
         });
         assert!(alert || (app.ui.status_error && app.ui.status.contains("locked")), "{tool:?}: {}", app.ui.status);
         assert_eq!(app.session.active().unwrap().history.past_len(), before, "{tool:?}");
@@ -127,124 +155,89 @@ fn locked_pixel_clicks_keep_their_refusal_and_history() {
 
 #[test]
 fn lock_all_blocks_every_painting_tool_shown_or_hidden_until_undo() {
-    let mut h = pixel_layer();
-    let normal = PAINTING.map(|tool| image_cursor(&mut h, tool));
-    assert!(normal.iter().all(|cursor| cursor.is_some() && *cursor != BLOCKED), "unlocked: {normal:?}");
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    for tool in PAINTING {
-        assert_eq!(image_cursor(&mut h, tool), BLOCKED, "{tool:?}");
-    }
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(PAINTING.map(|tool| image_cursor(&mut h, tool)), normal, "the lock undone");
+    let mut app = pixel_layer();
+    assert_blocked(&mut app, &PAINTING, false, "unlocked");
+    lock(&mut app, json!({"all": true}));
+    assert_blocked(&mut app, &PAINTING, true, "Lock All");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_blocked(&mut app, &PAINTING, false, "the lock undone");
 
-    h.state_mut().run("layer.setProps", json!({"visible": false})).unwrap();
-    assert!(PAINTING.iter().all(|tool| image_cursor(&mut h, *tool) != BLOCKED), "hidden without a lock");
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    for tool in PAINTING {
-        assert_eq!(image_cursor(&mut h, tool), BLOCKED, "{tool:?} on a hidden layer");
-    }
+    app.run("layer.setProps", json!({"visible": false})).unwrap();
+    assert_blocked(&mut app, &PAINTING, false, "hidden without a lock");
+    lock(&mut app, json!({"all": true}));
+    assert_blocked(&mut app, &PAINTING, true, "Lock All on a hidden layer");
 }
 
 #[test]
-fn lock_all_blocks_in_a_16_bit_document_and_inside_a_locked_group() {
-    let mut h = pixel_layer();
-    h.state_mut().run("image.mode.bits16", json!({})).unwrap();
-    let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
-    h.state_mut().run("layer.new.groupFromLayers", json!({"layer": layer})).unwrap();
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    h.state_mut().run("layer.select", json!({"layer": layer})).unwrap();
-    for tool in [Tool::Brush, Tool::Pencil, Tool::PaintBucket, Tool::CloneStamp] {
-        assert_eq!(image_cursor(&mut h, tool), BLOCKED, "{tool:?}");
-    }
+fn lock_all_on_a_group_blocks_the_group_and_a_16_bit_layer_inside() {
+    let mut app = pixel_layer();
+    app.run("image.mode.bits16", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("layer.new.groupFromLayers", json!({"layer": layer})).unwrap();
+    lock(&mut app, json!({"all": true}));
+    assert_blocked(&mut app, &TOOLS, true, "the locked group itself");
+    app.run("layer.select", json!({"layer": layer})).unwrap();
+    assert_blocked(&mut app, &[Tool::Brush, Tool::Pencil, Tool::PaintBucket, Tool::CloneStamp], true, "inside the group");
 }
 
 #[test]
 fn a_locked_layers_mask_keeps_the_normal_cursor() {
-    let mut h = pixel_layer();
-    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    for (channel, mask) in [("mask", true), ("composite", false)] {
-        h.state_mut().run("channel.target", json!({ "channel": channel })).unwrap();
-        h.state_mut().ui.mask_target = mask;
-        h.state_mut().sync_mask_targets();
-        for tool in [Tool::Pencil, Tool::CloneStamp, Tool::Dodge, Tool::Gradient] {
-            assert_eq!(image_cursor(&mut h, tool) == BLOCKED, !mask, "{tool:?}, {channel} targeted");
-        }
+    let mut app = pixel_layer();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    lock(&mut app, json!({"all": true}));
+    for mask in [true, false] {
+        target_mask(&mut app, mask);
+        assert_blocked(&mut app, &[Tool::Pencil, Tool::CloneStamp, Tool::Dodge], !mask, if mask { "mask" } else { "composite" });
     }
 }
 
 #[test]
 fn partial_locks_block_only_the_tools_that_paint_the_locked_pixels() {
-    let mut h = pixel_layer();
-    let normal = PAINTING.map(|tool| image_cursor(&mut h, tool));
-    for lock in ["transparency", "position"] {
-        h.state_mut().run("layer.lockLayers", json!({ (lock): true })).unwrap();
-        assert_eq!(PAINTING.map(|tool| image_cursor(&mut h, tool)), normal, "{lock}");
-        h.state_mut().run("layer.lockLayers", json!({ (lock): false })).unwrap();
+    let mut app = pixel_layer();
+    for name in ["transparency", "position"] {
+        lock(&mut app, json!({ (name): true }));
+        assert_blocked(&mut app, &PAINTING, false, name);
+        lock(&mut app, json!({ (name): false }));
     }
-    let gradient = image_cursor(&mut h, Tool::Gradient);
-    h.state_mut().run("layer.lockLayers", json!({"pixels": true})).unwrap();
-    for tool in PIXEL_LOCKED {
-        assert_eq!(image_cursor(&mut h, tool), BLOCKED, "{tool:?}");
+    lock(&mut app, json!({"pixels": true}));
+    assert_blocked(&mut app, &PIXEL_LOCKED, true, "Lock Image Pixels");
+    lock(&mut app, json!({"pixels": false}));
+    assert_blocked(&mut app, &PAINTING, false, "unlocked again");
+}
+
+/// The Gradient adds a layer of its own, so only Lock All refuses it, live or classic, on a layer or a group (#28277).
+#[test]
+fn the_gradient_is_blocked_by_lock_all_only() {
+    for classic in [false, true] {
+        let mut app = pixel_layer();
+        app.ui.tool_options.gradient_classic = classic;
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        target_mask(&mut app, false);
+        let shows = |app: &mut PhotocraftApp, expected: bool, what: &str| {
+            let shown = cursor(app, Tool::Gradient, IN_IMAGE, Modifiers::NONE);
+            assert!(shown.is_some() && (shown == BLOCKED) == expected, "{what}, classic={classic}: {shown:?}");
+        };
+        shows(&mut app, false, "an unlocked layer");
+        for name in ["transparency", "position", "pixels"] {
+            lock(&mut app, json!({ (name): true }));
+            shows(&mut app, false, name);
+            lock(&mut app, json!({ (name): false }));
+        }
+        lock(&mut app, json!({"all": true}));
+        shows(&mut app, true, "Lock All");
+        app.run("layer.setProps", json!({"visible": false})).unwrap();
+        shows(&mut app, true, "Lock All on a hidden layer");
+        app.run("layer.setProps", json!({"visible": true})).unwrap();
+        target_mask(&mut app, true);
+        shows(&mut app, false, "the locked layer's mask");
+        target_mask(&mut app, false);
+        lock(&mut app, json!({"all": false}));
+
+        app.run("layer.groupLayers", json!({})).unwrap();
+        shows(&mut app, false, "an unlocked group");
+        lock(&mut app, json!({"pixels": true}));
+        shows(&mut app, false, "Lock Image Pixels on a group");
+        lock(&mut app, json!({"pixels": false, "all": true}));
+        shows(&mut app, true, "Lock All on a group");
     }
-    assert_eq!(image_cursor(&mut h, Tool::Gradient), gradient, "the Gradient makes its own layer");
-    h.state_mut().run("layer.lockLayers", json!({"pixels": false})).unwrap();
-    assert_eq!(PAINTING.map(|tool| image_cursor(&mut h, tool)), normal, "unlocked again");
-}
-
-#[test]
-fn a_live_gradient_is_blocked_on_a_lock_all_group_only() {
-    let mut h = pixel_layer();
-    h.state_mut().ui.tool_options.gradient_classic = false;
-    h.state_mut().run("layer.groupLayers", json!({})).unwrap();
-    let normal = image_cursor(&mut h, Tool::Gradient);
-    assert_ne!(normal, BLOCKED, "a drag on a group adds a gradient layer");
-    h.state_mut().run("layer.lockLayers", json!({"pixels": true})).unwrap();
-    assert_eq!(image_cursor(&mut h, Tool::Gradient), normal, "Lock Image Pixels");
-    h.state_mut().run("layer.lockLayers", json!({"pixels": false, "all": true})).unwrap();
-    assert_eq!(image_cursor(&mut h, Tool::Gradient), BLOCKED, "Lock All");
-}
-
-#[test]
-fn a_classic_gradient_is_blocked_on_a_lock_all_layer() {
-    let mut h = pixel_layer();
-    h.state_mut().ui.tool_options.gradient_classic = true;
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    assert_eq!(image_cursor(&mut h, Tool::Gradient), BLOCKED);
-}
-
-#[test]
-fn a_classic_gradient_is_blocked_on_a_lock_all_group() {
-    let mut h = pixel_layer();
-    h.state_mut().ui.tool_options.gradient_classic = true;
-    h.state_mut().run("layer.groupLayers", json!({})).unwrap();
-    let normal = image_cursor(&mut h, Tool::Gradient);
-    assert_ne!(normal, BLOCKED, "an unlocked group");
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    assert_eq!(image_cursor(&mut h, Tool::Gradient), BLOCKED, "Lock All");
-}
-
-#[test]
-fn a_locked_group_blocks() {
-    let mut h = pixel_layer();
-    h.state_mut().run("layer.new.group", json!({})).unwrap();
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    assert_eq!(TOOLS.map(|tool| image_cursor(&mut h, tool)), [BLOCKED; 3], "locked group itself");
-}
-
-#[test]
-fn locked_layers_keep_nonpainting_cursors_and_the_stand_ins() {
-    let mut h = pixel_layer();
-    let tools = [Tool::RectMarquee, Tool::Move];
-    let expected = tools.map(|tool| image_cursor(&mut h, tool));
-    let eyedropper = image_cursor(&mut h, Tool::Eyedropper);
-    let quick_mask = image_cursor(&mut h, Tool::Brush);
-    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
-    assert_eq!(tools.map(|tool| image_cursor(&mut h, tool)), expected);
-    assert_eq!(image_cursor(&mut h, Tool::MixerBrush), BLOCKED);
-    assert_eq!(cursor_at(&mut h, Tool::Brush, IN_IMAGE, Modifiers::ALT), eyedropper);
-    assert_eq!(cursor_at(&mut h, Tool::Brush, IN_IMAGE, Modifiers::COMMAND), expected[1]);
-
-    h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    assert_eq!(image_cursor(&mut h, Tool::Brush), quick_mask);
 }
