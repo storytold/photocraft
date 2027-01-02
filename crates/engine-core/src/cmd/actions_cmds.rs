@@ -1129,6 +1129,9 @@ pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
     if id == "file.scripts.imageProcessor" && value.get("pending") == Some(&Value::Bool(true)) && value.get("rawSettingsRequired").is_some() {
         return Some("Image Processor requires explicit RAW settings during action playback".into());
     }
+    if id == crate::automate_cmds::CONTACT_SHEET && value.get("cancelled") == Some(&Value::Bool(true)) {
+        return Some("Contact Sheet II was cancelled".into());
+    }
     if id == "file.scripts.browse" && value.get("ok") == Some(&Value::Bool(false)) {
         let error = value
             .get("results")
