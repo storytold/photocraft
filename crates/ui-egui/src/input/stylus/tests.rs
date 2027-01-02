@@ -1,5 +1,33 @@
 use super::*;
 
+/// The tablet reader appends its own events after seeing the window's mouse events.
+/// A mouse move reaching it during contact resets the pen's pressure (#11445).
+#[test]
+fn wayland_pen_stroke_keeps_mouse_motion_out_until_release() {
+    use egui::{Event, Modifiers, PointerButton, RawInput, pos2};
+    let pen = pos2(32.0, 48.0);
+    let mouse = pos2(200.0, 170.0);
+    let tip = |pressed| Event::PointerButton { pos: pen, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let mut reports =
+        [vec![Event::PointerMoved(pen), tip(true)], vec![], vec![Event::PointerMoved(pen), tip(false)], vec![], vec![tip(true)], vec![]].into_iter();
+    let mut poll = wayland_tablet_poll(Box::new(move |_, raw| {
+        raw.events.extend(reports.next().unwrap());
+    }));
+    let ctx = egui::Context::default();
+    let mut frame = |events| {
+        let mut raw = RawInput { events, focused: true, ..Default::default() };
+        poll(&ctx, &mut raw);
+        raw.events
+    };
+    assert_eq!(frame(vec![]), [Event::PointerMoved(pen), tip(true)]);
+    let key = Event::Text("x".into());
+    assert_eq!(frame(vec![Event::PointerMoved(mouse), key.clone(), Event::PointerGone]), [key]);
+    assert_eq!(frame(vec![Event::PointerMoved(mouse)]), [Event::PointerMoved(pen), tip(false)]);
+    assert_eq!(frame(vec![Event::PointerMoved(mouse)]), [Event::PointerMoved(mouse)]);
+    assert_eq!(frame(vec![]), [tip(true)]);
+    assert_eq!(frame(vec![Event::WindowFocused(false), Event::PointerMoved(mouse)]), [Event::WindowFocused(false), Event::PointerMoved(mouse)]);
+}
+
 /// Hold a touch contact still for 1.2 s over a click-sensing area, with the press-and-hold
 /// handling the app does in `raw_input_hook`. Did the area see a secondary click?
 fn held_contact_right_clicks(hover_first: bool, force: Option<f32>) -> bool {

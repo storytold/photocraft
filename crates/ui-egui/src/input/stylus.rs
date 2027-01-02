@@ -542,6 +542,35 @@ impl PenContacts {
     }
 }
 
+/// Keep a held pen stroke on the pen when the mouse moves on native Wayland (#11445).
+/// Only there does the tablet reader append the pen's events itself. A mouse move
+/// in the window input would clear its pressure and drag the stroke to the mouse.
+pub fn wayland_tablet_poll(mut poll: crate::TabletPollFn) -> crate::TabletPollFn {
+    use egui::Event;
+    let mut held = false;
+    Box::new(move |ctx, raw| {
+        if raw.viewport_id != egui::ViewportId::ROOT {
+            return poll(ctx, raw);
+        }
+        // Let an explicit mouse button, touch or focus change take over as usual.
+        if !raw.focused || raw.events.iter().any(|e| matches!(e, Event::WindowFocused(false) | Event::PointerButton { .. } | Event::Touch { .. })) {
+            held = false;
+        }
+        if held {
+            raw.events.retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone | Event::MouseMoved(_)));
+        }
+        let before = raw.events.len();
+        poll(ctx, raw);
+        for event in raw.events.iter().skip(before) {
+            match event {
+                Event::PointerButton { button: egui::PointerButton::Primary, pressed, .. } => held = *pressed,
+                Event::PointerGone => held = false,
+                _ => {}
+            }
+        }
+    })
+}
+
 /// Turn egui's touch press-and-hold off while a pen contact is down (and through the frame it
 /// lifts in, so the release is the click a quick tap would be), back on otherwise for fingers.
 pub(crate) fn pen_hold_is_no_right_click(ctx: &egui::Context, pen_down: bool) {
