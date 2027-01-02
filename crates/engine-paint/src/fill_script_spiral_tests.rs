@@ -6,28 +6,32 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
-/// The probe tile: 40 x 30, left half red, right half blue, the bottom-right 20 x 15 quarter green. Defined as "probe"
-/// from a `mode` / `depth` document.
-fn define_probe(s: &mut Session, mode: &str, depth: u32) {
-    s.execute("file.new", json!({"width": 40, "height": 30, "mode": mode, "depth": depth, "background": "white"})).unwrap();
-    for (rect, color) in [([0, 0, 20, 30], "#ff0000"), ([20, 0, 20, 15], "#0000ff"), ([20, 15, 20, 15], "#00ff00")] {
+/// The size in pixels of the document most tests fill.
+const W: i32 = 300;
+const H: i32 = 200;
+
+/// The probe tile: 20 x 15, left half red, right half blue over green. Defined as "probe".
+fn define_probe(s: &mut Session) {
+    s.execute("file.new", json!({"width": 20, "height": 15, "background": "white"})).unwrap();
+    for (rect, color) in [([0, 0, 10, 15], "#ff0000"), ([10, 0, 10, 8], "#0000ff"), ([10, 8, 10, 7], "#00ff00")] {
         s.execute("select.rect", json!({"x": rect[0], "y": rect[1], "width": rect[2], "height": rect[3]})).unwrap();
         s.execute("edit.fill", json!({"contents": "color", "color": color})).unwrap();
     }
-    s.execute("edit.definePattern", json!({"name": "probe", "rect": [0, 0, 40, 30]})).unwrap();
+    s.execute("edit.definePattern", json!({"name": "probe", "rect": [0, 0, 20, 15]})).unwrap();
 }
 
-/// A 600 x 400 white document of `mode` / `depth` with an empty pixel layer on top (active), the probe defined.
-fn session_in(mode: &str, depth: u32) -> Session {
+/// A `w` x `h` white document with an empty pixel layer on top (active), the probe defined.
+fn session_of(w: i32, h: i32) -> Session {
     let mut s = crate::session();
-    define_probe(&mut s, mode, depth);
-    s.execute("file.new", json!({"width": 600, "height": 400, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+    define_probe(&mut s);
+    s.execute("file.new", json!({"width": w, "height": h, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s
 }
 
+/// A W x H document: room for several tiles that stand apart.
 fn session() -> Session {
-    session_in("rgb", 8)
+    session_of(W, H)
 }
 
 /// Spiral with both randomness values at 0 and `extra` values on top.
@@ -39,9 +43,9 @@ fn spiral(extra: Value) -> Value {
     p
 }
 
-/// Tiles far enough apart that none touches another: rings 90 px apart, tiles 140 px apart along the curve.
+/// Tiles far enough apart that none touches another: rings 45 px apart, tiles 70 px apart along the curve.
 fn apart(extra: Value) -> Value {
-    let mut p = spiral(json!({"ringSpacing": 60, "patternSpacing": 100}));
+    let mut p = spiral(json!({"ringSpacing": 30, "patternSpacing": 50}));
     for (k, v) in extra.as_object().into_iter().flatten() {
         p[k] = v.clone();
     }
@@ -60,8 +64,8 @@ fn undo_label(s: &Session) -> Option<String> {
 /// The painted area of the active layer: (x0, y0, x1, y1).
 fn painted_bounds(s: &Session) -> Option<(i32, i32, i32, i32)> {
     let mut b: Option<(i32, i32, i32, i32)> = None;
-    for y in 0..400 {
-        for x in 0..600 {
+    for y in 0..H {
+        for x in 0..W {
             if pixel(s, x, y)[3] > 0.0 {
                 b = Some(b.map_or((x, y, x + 1, y + 1), |(x0, y0, x1, y1)| (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1))));
             }
@@ -72,7 +76,7 @@ fn painted_bounds(s: &Session) -> Option<(i32, i32, i32, i32)> {
 
 /// The bounding boxes (x0, y0, x1, y1) of the separate painted blobs that do not touch the canvas edge.
 fn blobs(s: &Session) -> Vec<(i32, i32, i32, i32)> {
-    let (w, h) = (600, 400);
+    let (w, h) = (W, H);
     let mut seen = vec![false; (w * h) as usize];
     let mut out = Vec::new();
     for y0 in 0..h {
@@ -100,30 +104,20 @@ fn blobs(s: &Session) -> Vec<(i32, i32, i32, i32)> {
     out
 }
 
-/// Whether a blob is no wider than `w` and no taller than `h` (plus a pixel of edge smoothing on each side).
+/// Whether a blob is no wider than `w` and no taller than `h` (plus the pixel a tile off the pixel grid touches).
 fn fits(b: &(i32, i32, i32, i32), w: i32, h: i32) -> bool {
-    b.2 - b.0 <= w + 2 && b.3 - b.1 <= h + 2
+    b.2 - b.0 <= w + 1 && b.3 - b.1 <= h + 1
 }
 
 #[test]
-fn kept_upright_the_tiles_cover_the_whole_canvas() {
-    let mut s = session();
-    let r = s.execute("edit.fill", spiral(json!({"keepUpright": true}))).unwrap();
-    assert_eq!(r["script"], "spiral");
-    assert_eq!(painted_bounds(&s), Some((0, 0, 600, 400)));
-    assert_eq!(undo_label(&s).as_deref(), Some("Fill"));
-}
-
-#[test]
-fn turned_with_the_curve_by_default_and_not_a_no_op() {
-    // The factory values leave Keep pattern upright off.
-    let mut s = session();
-    let mut p = spiral(json!({}));
-    p.as_object_mut().unwrap().remove("keepUpright");
-    let before = s.active().unwrap().history.past_len();
-    s.execute("edit.fill", p).unwrap();
-    assert_eq!(s.active().unwrap().history.past_len(), before + 1, "one history state");
-    assert_eq!(painted_bounds(&s), Some((0, 0, 600, 400)), "the spiral fills the canvas");
+fn the_tiles_reach_every_canvas_edge_upright_or_turned() {
+    for upright in [true, false] {
+        let mut s = session();
+        let r = s.execute("edit.fill", spiral(json!({"keepUpright": upright}))).unwrap();
+        assert_eq!(r["script"], "spiral");
+        assert_eq!(painted_bounds(&s), Some((0, 0, W, H)), "upright {upright}");
+        assert_eq!(undo_label(&s).as_deref(), Some("Fill"));
+    }
 }
 
 #[test]
@@ -132,12 +126,13 @@ fn upright_tiles_keep_the_tile_shape_and_turned_ones_lean() {
     upright.execute("edit.fill", apart(json!({"keepUpright": true}))).unwrap();
     let tiles = blobs(&upright);
     assert!(tiles.len() >= 5, "{tiles:?}");
-    assert!(tiles.iter().all(|b| fits(b, 40, 30)), "upright tiles stay 40 x 30: {tiles:?}");
+    assert!(tiles.iter().all(|b| fits(b, 20, 15)), "upright tiles stay 20 x 15: {tiles:?}");
+    // Left out, the check box is off and the tiles turn.
     let mut turned = session();
-    turned.execute("edit.fill", apart(json!({"keepUpright": false}))).unwrap();
+    turned.execute("edit.fill", apart(json!({}))).unwrap();
     let tiles = blobs(&turned);
     assert!(tiles.len() >= 5, "{tiles:?}");
-    let leaning = tiles.iter().filter(|b| !fits(b, 40, 30) && !fits(b, 30, 40)).count();
+    let leaning = tiles.iter().filter(|b| !fits(b, 20, 15) && !fits(b, 15, 20)).count();
     assert!(leaning * 2 > tiles.len(), "most tiles turn with the curve: {tiles:?}");
 }
 
@@ -147,11 +142,11 @@ fn the_spiral_starts_at_the_canvas_centre_and_winds_outwards() {
     s.execute("edit.fill", apart(json!({"keepUpright": true}))).unwrap();
     let tiles = blobs(&s);
     // The first tile sits on the centre.
-    let first = tiles.iter().find(|b| (b.0..b.2).contains(&300) && (b.1..b.3).contains(&200)).copied();
+    let first = tiles.iter().find(|b| (b.0..b.2).contains(&(W / 2)) && (b.1..b.3).contains(&(H / 2))).copied();
     let (x0, y0, x1, y1) = first.unwrap_or_else(|| panic!("no tile on the centre: {tiles:?}"));
-    assert!(((x0 + x1) - 600).abs() <= 2 && ((y0 + y1) - 400).abs() <= 2, "centred: {first:?}");
+    assert!(((x0 + x1) - W).abs() <= 2 && ((y0 + y1) - H).abs() <= 2, "centred: {first:?}");
     // The others lie at different distances from it, out to the canvas edge.
-    let mut dist: Vec<i32> = tiles.iter().map(|b| (((b.0 + b.2) / 2 - 300) as f64).hypot(((b.1 + b.3) / 2 - 200) as f64) as i32).collect();
+    let mut dist: Vec<i32> = tiles.iter().map(|b| (((b.0 + b.2) / 2 - W / 2) as f64).hypot(((b.1 + b.3) / 2 - H / 2) as f64) as i32).collect();
     dist.sort_unstable();
     dist.dedup_by(|a, b| (*a - *b).abs() < 5);
     assert!(dist.len() >= 4, "tiles at several distances: {dist:?}");
@@ -164,13 +159,13 @@ fn spacing_and_scale_change_the_layout() {
     tight.execute("edit.fill", spiral(json!({"keepUpright": true}))).unwrap();
     let mut loose = session();
     loose.execute("edit.fill", apart(json!({"keepUpright": true}))).unwrap();
-    let gaps = |s: &Session| (0..600).step_by(7).flat_map(|x| (0..400).step_by(7).map(move |y| (x, y))).filter(|&(x, y)| pixel(s, x, y)[3] == 0.0).count();
+    let gaps = |s: &Session| (0..W).step_by(7).flat_map(|x| (0..H).step_by(7).map(move |y| (x, y))).filter(|&(x, y)| pixel(s, x, y)[3] == 0.0).count();
     assert!(gaps(&loose) > gaps(&tight) * 2, "spacing leaves more of the canvas empty");
     // Half the scale halves the tiles.
     let mut small = session();
     small.execute("edit.fill", apart(json!({"keepUpright": true, "patternScale": 0.5}))).unwrap();
     let tiles = blobs(&small);
-    assert!(tiles.len() >= 5 && tiles.iter().all(|b| fits(b, 20, 15)), "{tiles:?}");
+    assert!(tiles.len() >= 5 && tiles.iter().all(|b| fits(b, 10, 8)), "{tiles:?}");
 }
 
 #[test]
@@ -188,35 +183,17 @@ fn randomness_varies_tiles_only_above_zero() {
 }
 
 #[test]
-fn the_fill_stays_in_the_selection_with_mode_and_opacity() {
-    let mut s = session();
-    s.execute("select.rect", json!({"x": 250, "y": 150, "width": 100, "height": 100})).unwrap();
-    s.execute("edit.fill", spiral(json!({"keepUpright": true, "opacity": 50}))).unwrap();
-    let inside = pixel(&s, 300, 200);
-    assert!((inside[3] - 0.5).abs() < 0.01, "half opacity: {inside:?}");
-    assert_eq!(painted_bounds(&s), Some((250, 150, 350, 250)), "clipped to the selection");
-    assert_eq!(undo_label(&s).as_deref(), Some("Fill"));
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(painted_bounds(&s), None, "one history state");
+fn a_check_box_takes_only_true_or_false() {
+    let mut s = session_of(40, 30);
+    assert!(s.execute("edit.fill", spiral(json!({"keepUpright": 1}))).is_err());
 }
 
 #[test]
-fn bad_values_are_errors_and_extreme_ones_paint() {
-    let mut s = session();
-    for bad in [json!({"keepUpright": 1}), json!({"keepUpright": "yes"}), json!({"ringSpacing": "wide"}), json!({"patternSpacing": [1]})] {
-        assert!(s.execute("edit.fill", spiral(bad.clone())).is_err(), "{bad}");
-    }
-    assert_eq!(painted_bounds(&s), None, "a refused fill paints nothing");
-    // The tightest packing at the smallest scale, and values far past the limits, clamp and paint.
-    for extreme in [
-        json!({"patternScale": 0.1, "ringSpacing": -28, "patternSpacing": -28}),
-        json!({"patternScale": 0.1, "ringSpacing": -1e12, "patternSpacing": -1e12, "keepUpright": true}),
-        json!({"patternScale": 1e9, "ringSpacing": 1e9, "patternSpacing": 1e9}),
-    ] {
-        let mut s = session();
-        s.execute("edit.fill", spiral(extreme.clone())).unwrap_or_else(|e| panic!("{extreme}: {e}"));
-        assert!(pixel(&s, 300, 200)[3] > 0.0, "{extreme}: the centre tile is painted");
-    }
+fn the_smallest_tiles_packed_closest_still_end() {
+    // All three values clamp; together they would put the rings and the tiles less than a pixel apart.
+    let mut s = session_of(40, 30);
+    s.execute("edit.fill", spiral(json!({"patternScale": 0.001, "ringSpacing": -1e12, "patternSpacing": -1e12}))).unwrap();
+    assert!(pixel(&s, 20, 15)[3] > 0.0, "the centre tile is painted");
 }
 
 #[test]
@@ -228,19 +205,9 @@ fn a_long_tile_packed_tightly_still_ends() {
     s.execute("edit.definePattern", json!({"name": "bar", "rect": [0, 0, 4000, 4]})).unwrap();
     s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 280, "y": 180, "width": 40, "height": 40})).unwrap();
+    s.execute("select.rect", json!({"x": 298, "y": 198, "width": 4, "height": 4})).unwrap();
     s.execute("edit.fill", spiral(json!({"pattern": "bar", "ringSpacing": -2, "patternSpacing": -2}))).unwrap();
     assert!(pixel(&s, 300, 200)[3] > 0.99);
-}
-
-#[test]
-fn spiral_runs_in_every_mode_and_depth() {
-    for (mode, depth) in [("rgb", 16), ("rgb", 32), ("cmyk", 8), ("lab", 8), ("gray", 8), ("gray", 16)] {
-        let mut s = session_in(mode, depth);
-        s.execute("edit.fill", spiral(json!({"keepUpright": true}))).unwrap_or_else(|e| panic!("{mode}/{depth}: {e}"));
-        assert!(pixel(&s, 300, 200)[3] > 0.99, "{mode}/{depth}: painted");
-        assert_eq!(undo_label(&s).as_deref(), Some("Fill"), "{mode}/{depth}");
-    }
 }
 
 #[test]

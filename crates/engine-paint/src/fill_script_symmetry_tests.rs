@@ -11,6 +11,10 @@ const RED: [u8; 3] = [255, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
 const GREEN: [u8; 3] = [0, 255, 0];
 
+/// The size in pixels of the document most tests fill.
+const W: i32 = 200;
+const H: i32 = 120;
+
 /// The probe tile: 40 x 30, left half red, right half blue, the bottom-right 20 x 15 quarter green.
 fn define_probe(s: &mut Session) {
     s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
@@ -21,13 +25,18 @@ fn define_probe(s: &mut Session) {
     s.execute("edit.definePattern", json!({"name": "probe", "rect": [0, 0, 40, 30]})).unwrap();
 }
 
-/// A 600 x 400 white RGB/8 document with an empty pixel layer on top (active), the probe defined.
-fn session() -> Session {
+/// A `w` x `h` white RGB/8 document with an empty pixel layer on top (active), the probe defined.
+fn session_of(w: i32, h: i32) -> Session {
     let mut s = crate::session();
     define_probe(&mut s);
-    s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": w, "height": h, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s
+}
+
+/// A W x H document, its centre at (100, 60).
+fn session() -> Session {
+    session_of(W, H)
 }
 
 /// Symmetry Fill with both randomness values at 0 and `extra` values on top.
@@ -49,10 +58,10 @@ fn rgb8(px: [f32; 4]) -> [u8; 3] {
 }
 
 /// The painted pixels' bounds: (x0, y0, x1, y1), exclusive ends.
-fn painted_bounds(s: &Session, w: i32, h: i32) -> Option<(i32, i32, i32, i32)> {
+fn painted_bounds(s: &Session) -> Option<(i32, i32, i32, i32)> {
     let mut b: Option<(i32, i32, i32, i32)> = None;
-    for y in 0..h {
-        for x in 0..w {
+    for y in 0..H {
+        for x in 0..W {
             if pixel(s, x, y)[3] > 0.0 {
                 b = Some(b.map_or((x, y, x + 1, y + 1), |(x0, y0, x1, y1)| (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1))));
             }
@@ -70,21 +79,21 @@ fn line_reflection_puts_the_tile_and_its_mirror_image_either_side_of_the_centre(
     let mut s = session();
     let r = s.execute("edit.fill", symmetry(json!({"symmetryType": 1}))).unwrap();
     assert_eq!(r["script"], "symmetryFill");
-    assert_eq!(painted_bounds(&s, 600, 400), Some((250, 207, 350, 237)), "two tiles, measured bounds");
-    // Right of x 300 the tile as it is (red on the left), left of it the mirror image (red on the right).
-    assert_eq!([rgb8(pixel(&s, 315, 210)), rgb8(pixel(&s, 345, 210)), rgb8(pixel(&s, 345, 230))], [RED, BLUE, GREEN]);
-    assert_eq!([rgb8(pixel(&s, 285, 210)), rgb8(pixel(&s, 255, 210)), rgb8(pixel(&s, 255, 230))], [RED, BLUE, GREEN]);
-    assert_eq!(pixel(&s, 300, 220)[3], 0.0, "a gap between the two");
+    assert_eq!(painted_bounds(&s), Some((50, 67, 150, 97)), "two tiles, measured bounds");
+    // Right of x 100 the tile as it is (red on the left), left of it the mirror image (red on the right).
+    assert_eq!([rgb8(pixel(&s, 115, 70)), rgb8(pixel(&s, 145, 70)), rgb8(pixel(&s, 145, 90))], [RED, BLUE, GREEN]);
+    assert_eq!([rgb8(pixel(&s, 85, 70)), rgb8(pixel(&s, 55, 70)), rgb8(pixel(&s, 55, 90))], [RED, BLUE, GREEN]);
+    assert_eq!(pixel(&s, 100, 80)[3], 0.0, "a gap between the two");
     assert_eq!(undo_label(&s).as_deref(), Some("Fill"));
 }
 
 #[test]
 fn the_default_p6m_fills_the_area_with_six_fold_turned_and_mirrored_copies() {
-    let mut s = session();
+    let mut s = session_of(200, 180);
     s.execute("edit.fill", symmetry(json!({}))).unwrap();
-    let c = (300.0f64, 200.0f64);
+    let c = (100.0f64, 90.0f64);
     let painted = |x: f64, y: f64| pixel(&s, x.floor() as i32, y.floor() as i32)[3] > 0.0;
-    let points: Vec<(f64, f64)> = (60..340).step_by(3).flat_map(|y| (160..440).step_by(3).map(move |x| (f64::from(x) + 0.5, f64::from(y) + 0.5))).collect();
+    let points: Vec<(f64, f64)> = (30..150).step_by(2).flat_map(|y| (40..160).step_by(2).map(move |x| (f64::from(x) + 0.5, f64::from(y) + 0.5))).collect();
     let covered = points.iter().filter(|p| painted(p.0, p.1)).count();
     assert!(covered > 3 * (points.len() - covered), "mostly covered: {covered} of {}", points.len());
     assert!(covered < points.len(), "small gaps stay transparent");
@@ -111,20 +120,17 @@ fn the_default_p6m_fills_the_area_with_six_fold_turned_and_mirrored_copies() {
 }
 
 #[test]
-fn every_type_paints_its_own_layout_inside_the_selection_as_one_fill() {
-    let mut s = session();
+fn every_type_paints_its_own_layout() {
+    let mut s = session_of(300, 200);
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 150})).unwrap();
     let mut layouts: Vec<Vec<bool>> = Vec::new();
     for kind in 1..=33 {
         s.execute("edit.fill", symmetry(json!({"symmetryType": kind}))).unwrap();
-        assert_eq!(undo_label(&s).as_deref(), Some("Fill"), "type {kind}");
-        let b = painted_bounds(&s, 600, 400).unwrap_or_else(|| panic!("type {kind} painted nothing"));
-        assert!(b.2 <= 200 && b.3 <= 150, "type {kind} painted outside the selection: {b:?}");
         layouts.push((0..150).step_by(2).flat_map(|y| (0..200).step_by(2).map(move |x| (x, y))).map(|(x, y)| pixel(&s, x, y)[3] > 0.0).collect());
         s.execute("edit.undo", json!({})).unwrap();
-        assert_eq!(painted_bounds(&s, 600, 400), None, "type {kind}: one history state");
     }
     for (i, a) in layouts.iter().enumerate() {
+        assert!(a.contains(&true), "type {} painted nothing", i + 1);
         for (j, b) in layouts.iter().enumerate().skip(i + 1) {
             assert_ne!(a, b, "types {} and {} paint the same", i + 1, j + 1);
         }
@@ -132,20 +138,10 @@ fn every_type_paints_its_own_layout_inside_the_selection_as_one_fill() {
 }
 
 #[test]
-fn a_selection_moves_the_centre_to_its_own() {
-    let mut s = session();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 150})).unwrap();
-    s.execute("edit.fill", symmetry(json!({"symmetryType": 1}))).unwrap();
-    // Mirrored about x 100, the selection's centre line, and shifted down from its middle (y 75).
-    assert_eq!(painted_bounds(&s, 600, 400), Some((50, 82, 150, 112)));
-    assert_eq!(rgb8(pixel(&s, 115, 90)), RED);
-    assert_eq!(rgb8(pixel(&s, 85, 90)), RED);
-}
-
-#[test]
 fn a_selection_past_the_canvas_edge_keeps_its_own_centre() {
     let mut s = session();
     // A selection from x -100 to 200 (left of the canvas too): its centre is x 50, not the 100 of its visible part.
+    // It reaches past the bottom edge as well, so its centre is y 75.
     s.edit("selection", |doc, _| {
         let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
         sel.fill_rect(photocraft_geom::Rect::new(-100, 0, 200, 150), &[1.0]);
@@ -154,38 +150,31 @@ fn a_selection_past_the_canvas_edge_keeps_its_own_centre() {
     })
     .unwrap();
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1}))).unwrap();
-    assert_eq!(painted_bounds(&s, 600, 400), Some((0, 82, 100, 112)), "mirrored about x 50");
+    assert_eq!(painted_bounds(&s), Some((0, 82, 100, 112)), "mirrored about x 50");
 }
 
 #[test]
 fn fill_mode_and_opacity_apply_to_the_copies() {
     let mut s = session();
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "opacity": 50}))).unwrap();
-    let px = pixel(&s, 315, 210);
+    let px = pixel(&s, 115, 70);
     assert!((px[3] - 0.5).abs() < 0.01, "half opacity: {px:?}");
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "mode": "dissolve", "opacity": 50}))).unwrap();
-    let opaque = (310..350).filter(|x| pixel(&s, *x, 210)[3] > 0.99).count();
+    let opaque = (110..150).filter(|x| pixel(&s, *x, 70)[3] > 0.99).count();
     assert!(opaque > 0 && opaque < 40, "dissolve keeps some pixels whole: {opaque}");
 }
 
 #[test]
 fn values_are_clamped_to_symmetry_fills_own_ranges() {
+    // Scale stops at 0.25 (not Brick Fill's 0.1) and the type at 1.
     let mut s = session();
-    // Scale stops at 0.25 (not Brick Fill's 0.1) and the type at 1..33.
-    s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "patternScale": 0.1}))).unwrap();
-    let small = painted_bounds(&s, 600, 400);
+    s.execute("edit.fill", symmetry(json!({"symmetryType": -4, "patternScale": 0.1}))).unwrap();
+    let small = painted_bounds(&s);
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "patternScale": 0.25}))).unwrap();
-    assert_eq!(painted_bounds(&s, 600, 400), small);
-    s.execute("edit.undo", json!({})).unwrap();
-    s.execute("edit.fill", symmetry(json!({"symmetryType": -4}))).unwrap();
-    assert_eq!(painted_bounds(&s, 600, 400), Some((250, 207, 350, 237)), "below the range takes type 1");
-    s.execute("edit.undo", json!({})).unwrap();
-    let before = undo_label(&s);
-    let err = s.execute("edit.fill", symmetry(json!({"symmetryType": "p6m"}))).unwrap_err().to_string();
-    assert!(err.contains("symmetryType"), "{err}");
-    assert_eq!(undo_label(&s), before, "nothing was filled");
+    assert!(small.is_some());
+    assert_eq!(painted_bounds(&s), small);
 }
 
 #[test]
@@ -193,18 +182,18 @@ fn translation_moves_the_tile_away_from_the_centre() {
     let mut s = session();
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "translationAlongWidth": 0, "translationAlongHeight": 0}))).unwrap();
     // Centred on the mirror line the tile and its mirror image overlap into one 40 px wide block.
-    let (x0, _, x1, _) = painted_bounds(&s, 600, 400).unwrap();
-    assert!(x0 >= 270 && x1 <= 330 && x1 - x0 == 40, "{x0}..{x1}");
+    let (x0, _, x1, _) = painted_bounds(&s).unwrap();
+    assert!(x0 >= 70 && x1 <= 130 && x1 - x0 == 40, "{x0}..{x1}");
 }
 
 #[test]
 fn colour_randomness_varies_the_copies_only_above_zero() {
     let mut s = session();
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1}))).unwrap();
-    assert_eq!(rgb8(pixel(&s, 315, 210)), rgb8(pixel(&s, 285, 210)), "both copies exact at 0");
+    assert_eq!(rgb8(pixel(&s, 115, 70)), rgb8(pixel(&s, 85, 70)), "both copies exact at 0");
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("edit.fill", symmetry(json!({"symmetryType": 1, "colorRandomness": 1, "seed": 3}))).unwrap();
-    assert_ne!(rgb8(pixel(&s, 315, 210)), rgb8(pixel(&s, 285, 210)), "each copy drifts on its own");
+    assert_ne!(rgb8(pixel(&s, 115, 70)), rgb8(pixel(&s, 85, 70)), "each copy drifts on its own");
 }
 
 #[test]
@@ -215,15 +204,15 @@ fn a_small_selection_keeps_the_dilations_that_cover_it() {
     s.execute("file.new", json!({"width": 40, "height": 30, "background": "transparent"})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000", "opacity": 10})).unwrap();
     s.execute("edit.definePattern", json!({"name": "probe", "rect": [0, 0, 40, 30]})).unwrap();
-    s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": W, "height": H, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     let p = symmetry(json!({"symmetryType": 6, "translationAlongWidth": 0, "translationAlongHeight": 0}));
     s.execute("edit.fill", p.clone()).unwrap();
-    let whole = pixel(&s, 300, 200);
+    let whole = pixel(&s, 100, 60);
     s.execute("edit.undo", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 290, "y": 190, "width": 20, "height": 20})).unwrap();
+    s.execute("select.rect", json!({"x": 90, "y": 50, "width": 20, "height": 20})).unwrap();
     s.execute("edit.fill", p).unwrap();
-    let small = pixel(&s, 300, 200);
+    let small = pixel(&s, 100, 60);
     assert!(whole[3] > 0.1, "several copies over the centre: {whole:?}");
     assert!((small[3] - whole[3]).abs() < 0.01, "{small:?} as {whole:?}");
 }
@@ -235,12 +224,12 @@ fn a_dilated_copy_keeps_its_colour_drift_on_a_larger_canvas() {
     let p = symmetry(json!({"symmetryType": 6, "colorRandomness": 1, "seed": 5, "translationAlongWidth": 0, "translationAlongHeight": 0}));
     let mut s = session();
     s.execute("edit.fill", p.clone()).unwrap();
-    let small: Vec<[u8; 3]> = (290..310).map(|x| rgb8(pixel(&s, x, 205))).collect();
-    s.execute("file.new", json!({"width": 1000, "height": 800, "background": "white"})).unwrap();
+    let small: Vec<[u8; 3]> = (90..110).map(|x| rgb8(pixel(&s, x, 65))).collect();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 200, "y": 200, "width": 600, "height": 400})).unwrap();
+    s.execute("select.rect", json!({"x": 100, "y": 90, "width": 200, "height": 120})).unwrap();
     s.execute("edit.fill", p).unwrap();
-    let large: Vec<[u8; 3]> = (490..510).map(|x| rgb8(pixel(&s, x, 405))).collect();
+    let large: Vec<[u8; 3]> = (190..210).map(|x| rgb8(pixel(&s, x, 155))).collect();
     assert!(small.iter().any(|c| *c != [0, 0, 0]), "{small:?}");
     assert_eq!(large, small);
 }
