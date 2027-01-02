@@ -2466,7 +2466,9 @@ pub fn merge_tool_colors(base: &Value, ours: &Value, theirs: &Value) -> Value {
 /// only the values this tab changed since `base` (the stored document it last loaded or saved)
 /// are written, on top of `theirs`; keys of `theirs` this build does not know are kept. `theirs`
 /// is migrated to the current format and `repairs` from the load replace their invalid stored
-/// values only while those are unchanged (#33633 review).
+/// values (or drop the entries the load dropped) only while those are unchanged, a tool key
+/// stored with Shift is compared as the load keeps it, and a grid unit and spacing the merge
+/// combined out of range keep the spacing within the unit's range (#33633 review).
 pub fn merge_browser_preferences(base: &Value, ours: &Value, theirs: &Value, repairs: &[InvalidPref]) -> Value {
     browser_merge::merge_changes_repairing(base, ours, theirs, repairs)
 }

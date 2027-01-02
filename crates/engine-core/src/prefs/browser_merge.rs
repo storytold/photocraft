@@ -26,14 +26,76 @@ pub fn merge_changes_repairing(base: &Value, ours: &Value, theirs: &Value, repai
         if get(&theirs, &repair.keys) != Some(&repair.value) {
             continue;
         }
-        let Some(repaired) = get(base, &repair.keys).cloned() else { continue };
-        if let Some(slot) = get_mut(&mut theirs, &repair.keys) {
-            *slot = repaired;
+        match get(base, &repair.keys).cloned() {
+            Some(repaired) => {
+                if let Some(slot) = get_mut(&mut theirs, &repair.keys) {
+                    *slot = repaired;
+                }
+            }
+            // The load dropped the entry (an unreadable map value): drop it from storage too.
+            None => remove(&mut theirs, &repair.keys),
         }
     }
     super::saved::migrate_prefs_json(&mut theirs);
+    settle_tool_keys(&mut theirs);
+    let grid_before = grid_fields(&theirs);
     merge_into(base, ours, &mut theirs);
+    if grid_fields(&theirs) != grid_before {
+        keep_grid_spacing_in_range(&mut theirs);
+    }
     theirs
+}
+
+/// Brings the tool keys stored under `shortcuts` to the form the load keeps (Shift with a
+/// letter is the letter alone), so they compare equal to the base when this tab deletes one.
+fn settle_tool_keys(theirs: &mut Value) {
+    let Some(shortcuts) = theirs.get_mut("shortcuts").and_then(Value::as_object_mut) else { return };
+    for (id, key) in shortcuts.iter_mut() {
+        if !super::shortcuts::is_tool_key(id) {
+            continue;
+        }
+        let Some(stored) = key.as_str().and_then(super::shortcuts::tool_key_stored) else { continue };
+        *key = Value::String(stored);
+    }
+}
+
+fn remove(value: &mut Value, keys: &[String]) {
+    let Some((last, parents)) = keys.split_last() else { return };
+    let parent = if parents.is_empty() { Some(value) } else { get_mut(value, parents) };
+    if let Some(map) = parent.and_then(Value::as_object_mut) {
+        map.remove(last);
+    }
+}
+
+fn grid_fields(v: &Value) -> (Option<Value>, Option<Value>) {
+    let grid = v.get("guidesGridAndSlices");
+    (grid.and_then(|g| g.get("gridUnit")).cloned(), grid.and_then(|g| g.get("gridlineEvery")).cloned())
+}
+
+/// Two tabs can each write a valid half of the grid pair (the unit in one, the spacing in the
+/// other) that is out of range together. When the merge changed either, the spacing is clamped
+/// to the range of the merged unit, as resetting one of the two fields does.
+fn keep_grid_spacing_in_range(merged: &mut Value) {
+    let Some(grid) = merged.get_mut("guidesGridAndSlices").and_then(Value::as_object_mut) else { return };
+    let default = super::GuidesGridAndSlices::default();
+    let unit = match grid.get("gridUnit") {
+        Some(unit) => match serde_json::from_value::<super::Unit>(unit.clone()) {
+            Ok(unit) => unit,
+            Err(_) => return,
+        },
+        None => default.grid_unit,
+    };
+    let spacing = match grid.get("gridlineEvery") {
+        Some(spacing) => match spacing.as_f64() {
+            Some(spacing) => spacing,
+            None => return,
+        },
+        None => default.gridline_every,
+    };
+    let (lo, hi) = super::validate::gridline_range(unit);
+    if !(lo..=hi).contains(&spacing) {
+        grid.insert("gridlineEvery".into(), Value::from(spacing.clamp(lo, hi)));
+    }
 }
 
 fn get<'a>(mut value: &'a Value, keys: &[String]) -> Option<&'a Value> {
@@ -184,6 +246,59 @@ mod tests {
         let newer = json!({"version": 3, "fileHandling": {"recentFileCount": 42}});
         let merged = merge_browser_preferences(&base, &base, &newer, &invalid);
         assert_eq!(merged["fileHandling"]["recentFileCount"], json!(42), "another tab's later edit wins");
+    }
+
+    #[test]
+    fn a_dropped_invalid_entry_is_removed_from_storage_unless_another_tab_changed_it() {
+        let stored = json!({"version": 3, "shortcuts": {"tools.select.move": "1"}});
+        let mut session = crate::session();
+        let invalid = session.load_prefs_json(&stored.to_string()).unwrap();
+        assert_eq!(invalid.len(), 1, "{invalid:?}");
+        let base = session.prefs_value();
+        assert!(base["shortcuts"].get("tools.select.move").is_none(), "the load dropped the entry");
+        let merged = merge_browser_preferences(&base, &base, &stored, &invalid);
+        assert!(merged["shortcuts"].get("tools.select.move").is_none(), "the invalid entry is removed from storage");
+        let newer = json!({"version": 3, "shortcuts": {"tools.select.move": "K"}});
+        let merged = merge_browser_preferences(&base, &base, &newer, &invalid);
+        assert_eq!(merged["shortcuts"]["tools.select.move"], json!("K"), "another tab's later choice stays");
+    }
+
+    #[test]
+    fn resetting_a_tool_key_stored_with_shift_removes_it_but_keeps_another_tabs_choice() {
+        let stored = json!({"version": 3, "shortcuts": {"tools.select.move": "Shift+Q"}});
+        let mut session = crate::session();
+        session.load_prefs_json(&stored.to_string()).unwrap();
+        let base = session.prefs_value();
+        assert_eq!(base["shortcuts"]["tools.select.move"], json!("Q"), "the load stores Shift with a letter as the letter");
+        let mut ours = base.clone();
+        ours["shortcuts"].as_object_mut().unwrap().remove("tools.select.move");
+        let merged = merge_browser_preferences(&base, &ours, &stored, &[]);
+        assert!(merged["shortcuts"].get("tools.select.move").is_none(), "the reset removes the stored override");
+        let newer = json!({"version": 3, "shortcuts": {"tools.select.move": "Shift+K"}});
+        let merged = merge_browser_preferences(&base, &ours, &newer, &[]);
+        assert_eq!(merged["shortcuts"]["tools.select.move"], json!("K"), "another tab's choice is kept");
+    }
+
+    #[test]
+    fn merged_grid_unit_and_spacing_stay_in_range_together() {
+        let base = json!({"version": 3, "guidesGridAndSlices": {"gridUnit": "cm", "gridlineEvery": 2.0}});
+        // This tab switched to pixels; another tab set a spacing only a centimetre grid takes.
+        let mut ours = base.clone();
+        ours["guidesGridAndSlices"]["gridUnit"] = json!("pixels");
+        let mut theirs = base.clone();
+        theirs["guidesGridAndSlices"]["gridlineEvery"] = json!(2000.0);
+        let merged = merge_browser_preferences(&base, &ours, &theirs, &[]);
+        assert_eq!(merged["guidesGridAndSlices"]["gridUnit"], json!("pixels"));
+        assert_eq!(merged["guidesGridAndSlices"]["gridlineEvery"], json!(1000.0));
+        // The other way round.
+        let merged = merge_browser_preferences(&base, &theirs, &ours, &[]);
+        assert_eq!(merged["guidesGridAndSlices"]["gridUnit"], json!("pixels"));
+        assert_eq!(merged["guidesGridAndSlices"]["gridlineEvery"], json!(1000.0));
+        // A valid pair is left as it is.
+        let mut valid = base.clone();
+        valid["guidesGridAndSlices"]["gridlineEvery"] = json!(500.0);
+        let merged = merge_browser_preferences(&base, &ours, &valid, &[]);
+        assert_eq!(merged["guidesGridAndSlices"]["gridlineEvery"], json!(500.0));
     }
 
     #[test]
