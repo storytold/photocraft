@@ -27,7 +27,14 @@ fn straight() -> Vec<CurvePoint> {
 }
 
 fn curves(master: Vec<CurvePoint>, cyan: Vec<CurvePoint>) -> Layer {
-    let adj = Adjustment::Curves { master, per_channel: [cyan, straight(), straight()], space: ToneSpace::Cmyk, black: Vec::new(), pencil: false };
+    let adj = Adjustment::Curves {
+        master,
+        per_channel: [cyan, straight(), straight()],
+        space: ToneSpace::Cmyk,
+        black: Vec::new(),
+        pencil: false,
+        gray_pick_midpoints: None,
+    };
     Layer::new("Curves", LayerContent::Adjustment(adj))
 }
 

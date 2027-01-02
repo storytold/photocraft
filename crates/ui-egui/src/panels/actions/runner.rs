@@ -274,8 +274,10 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     }
     let mut values = params.clone();
     if let Some(object) = values.as_object_mut() {
-        // Private keys belong to the dialog, not the recorded Action step.
-        object.retain(|key, _| !key.starts_with("__"));
+        // Keep the recorded Curves picker state with the curve points when opening its editor.
+        object.retain(|key, _| {
+            !key.starts_with("__") || (id == "image.adjustments.curves" && key == photocraft_engine::adjust_params::CURVES_GRAY_PICK_MIDPOINTS)
+        });
     }
     match crate::adjust_dialog::open_with_params_checked(app, id, &values) {
         // Adjustment dialogs normalized their effective target already. Raw parameters here
