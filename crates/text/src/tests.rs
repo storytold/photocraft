@@ -6215,12 +6215,96 @@ fn whole_pixel_spacing_keeps_kerned_justified_lines_inside_their_box() {
                 if two_words(&lay(4000.0, kern, true)) <= width {
                     checked += 1;
                     assert!(start > -0.05 && end <= width + 1.0, "{word_len} letters at {size_pt}, kern {kern}: ink {start}..{end} in {width}");
-                    assert!(space(&l) >= natural - 1.0, "{word_len} letters at {size_pt}, kern {kern}: a {natural} px space shrank to {}", space(&l));
+                    assert!(space(&l) >= natural - 0.05, "{word_len} letters at {size_pt}, kern {kern}: a {natural} px space shrank to {}", space(&l));
                 }
             }
         }
     }
     assert!(checked > 100, "{checked} lines checked");
+}
+
+/// #29949: a word space unlike the others on its line (a no-break space) is stretched like them, so the kerning that
+/// is taken back from the word spaces is taken from it too and no space narrows below its natural width.
+#[test]
+fn justified_lines_take_kerning_from_a_no_break_space_too() {
+    let mut engine = TextEngine::new();
+    let mut checked = 0;
+    for nbsp_at in 1..3 {
+        let words: Vec<String> = (0..60).map(|i| "a".repeat(3 + i % 3)).collect();
+        let text = words.iter().enumerate().fold(String::new(), |t, (i, w)| {
+            t + if i == 0 {
+                ""
+            } else if i == nbsp_at {
+                "\u{a0}"
+            } else {
+                " "
+            } + w
+        });
+        for (stretch, kern) in [(4.0, 10.0), (8.0, 20.0), (12.0, 40.0)] {
+            let mut lay = |width: f32, kern: f32, align| {
+                let style = CharStyle { font_family: "Inter".into(), size_pt: 16.0, kern, ..Default::default() };
+                let layer = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width, height: 1000.0 }, ..styled(&text, style) };
+                engine.layout(&with_para(layer, ParagraphStyle { align, ..Default::default() }), 72.0)
+            };
+            let plain = lay(120.0, 0.0, TextAlign::Left);
+            let (_, natural) = letters_of(&plain, &text, 0);
+            let width = natural + stretch;
+            let kerned = lay(width, kern, TextAlign::Left);
+            let filled = lay(width, kern, TextAlign::JustifyLeft);
+            if filled.lines[0].range != kerned.lines[0].range {
+                continue;
+            }
+            let (_, end) = letters_of(&filled, &text, 0);
+            if letters_of(&kerned, &text, 0).1 <= width {
+                checked += 1;
+                assert!(end <= width + 0.05, "no-break space at word {nbsp_at}, kern {kern}: ends at {end} in {width}");
+            }
+            let spaces = |l: &crate::TextLayout| {
+                let mut v: Vec<_> = l
+                    .clusters
+                    .iter()
+                    .filter(|c| c.line == 0 && text.get(c.range.clone()).is_some_and(|s| s == " " || s == "\u{a0}"))
+                    .map(|c| (c.range.start, c.advance))
+                    .collect();
+                v.sort_by_key(|s| s.0);
+                v
+            };
+            let (was, now) = (spaces(&kerned), spaces(&filled));
+            for ((at, was), (_, now)) in was.iter().zip(&now).take(was.len().saturating_sub(1)) {
+                assert!(*now >= *was - 0.05, "no-break space at word {nbsp_at}, kern {kern}: the space at {at} shrank from {was} to {now}");
+            }
+        }
+    }
+    assert!(checked > 2, "{checked} lines checked");
+}
+
+/// #29949: with fractional widths off, rounding the letters takes some of a word space's stretch back, and the kerning
+/// that justification didn't count must not take the rest below the space's natural width: that line rounds its pen
+/// positions instead.
+#[test]
+fn whole_pixel_spacing_keeps_a_kerned_word_space_at_its_natural_width() {
+    let mut e = TextEngine::new();
+    let text = "aaaaaa aaaaaa aaaaaa";
+    let mut lay = |width: f32, kern: f32, align| {
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 10.46, kern, ..Default::default() };
+        let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width, height: 1000.0 }, fractional_widths: false, ..styled(text, style) };
+        e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0)
+    };
+    let space = |l: &crate::TextLayout| l.clusters.iter().find(|c| c.range.start == 6 && c.line == 0).map_or(0.0, |c| c.advance);
+    let plain = lay(4000.0, 0.0, TextAlign::Left);
+    let natural = space(&plain);
+    let two_words = plain.clusters.iter().filter(|c| c.range.end <= 13).map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    let mut checked = 0;
+    for stretch in [0.5, 1.0, 2.0, 3.0, 5.0, 8.0] {
+        let width = two_words + stretch;
+        let l = lay(width, 60.0, TextAlign::JustifyLeft);
+        if l.lines[0].range.end <= 7 || letters_of(&lay(width, 60.0, TextAlign::Left), text, 0).1 > width {
+            continue;
+        }
+        checked += 1;
+        assert!(space(&l) >= natural - 0.05, "{stretch} px of stretch: a {natural} px space shrank to {}", space(&l));
+    }
+    assert!(checked > 0);
 }
 
 /// #27106: justified right-to-left lines with scaled and kerned letters all end at the right edge.

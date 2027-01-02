@@ -1,6 +1,7 @@
 //! Placing one broken line of a paragraph: kerning and tab stops, glyph and cluster positions,
 //! decorations, and the line's vertical-type and justification adjustments.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use parley::{PositionedLayoutItem, Run};
@@ -10,7 +11,7 @@ use skrifa::instance::NormalizedCoord;
 use super::area::{LineMetrics, line_metrics};
 use super::limits::{Char, split, zero_width};
 use super::shaping::Para;
-use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
+use super::style::{effective_horizontal_scale, first_ascent, letter_spacing, squeeze_punctuation, synthetic_bold};
 use super::vertical::{VGlyph, VMetrics};
 use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RLM, RunBrush, Slot, TextLayout, VClass};
 
@@ -39,6 +40,8 @@ struct KernSlot {
     font: parley::FontData,
     coords: Vec<i16>,
     size: f32,
+    /// The letter spacing of the cluster's style (px), tracking included.
+    spacing: f32,
     rtl: bool,
     blank: bool,
     /// A space or no-break space that justification may widen (not a tab).
@@ -221,6 +224,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 font: run.font().clone(),
                 coords: run.normalized_coords().to_vec(),
                 size: run.font_size(),
+                spacing: env.styles.get(c.first_style().brush.0 as usize).map_or(0.0, |st| letter_spacing(st, run.font_size(), env.vertical)),
                 rtl: c.is_rtl(),
                 blank,
                 // Point text already counts a visible ligature's continuation as drawn.
@@ -930,8 +934,10 @@ impl Para<'_> {
     /// the line in reading order and leaves the rest at their natural width: the last one, which
     /// wraps the line, and in right-to-left text, where the order runs against the slots, the ones
     /// at the left. Count the hanging space in the total advance. A space is taken as stretched by
-    /// how much it exceeds the narrowest space of the same character, size and scale; when they are
-    /// all alike the line has no natural one to compare with, and all of them took an equal share.
+    /// how much it exceeds the narrowest space of the same character, size, scale and letter
+    /// spacing. A space with no other of its kind on the line has nothing to compare with: it gets
+    /// an equal share of what Parley added, which is no more than a widened space received. When
+    /// all spaces are alike, all of them took that share.
     fn stretched_spaces(&self, line: &Line<'_>, slots: &[KernSlot]) -> Vec<f32> {
         let mut stretch = vec![0.0; slots.len()];
         let spaces: Vec<usize> = (0..slots.len()).filter(|&j| slots[j].space).collect();
@@ -939,14 +945,22 @@ impl Para<'_> {
         if spaces.is_empty() || !added.is_finite() || added <= 0.0 {
             return stretch;
         }
-        let kind = |s: &KernSlot| (self.text_of(s.text_range.clone()), s.size.to_bits(), s.scale.to_bits());
-        let narrowest = |s: &KernSlot| spaces.iter().map(|&j| &slots[j]).filter(|o| kind(o) == kind(s)).map(|o| o.advance).fold(f32::MAX, f32::min);
+        let share = added / spaces.len() as f32;
+        let kind = |s: &KernSlot| (self.text_of(s.text_range.clone()), s.size.to_bits(), s.scale.to_bits(), s.spacing.to_bits());
+        // The narrowest advance of each kind of space and how many there are.
+        let mut kinds: HashMap<_, (f32, usize)> = HashMap::new();
         for &j in &spaces {
-            stretch[j] = (slots[j].advance - narrowest(&slots[j])).max(0.0);
+            let (narrowest, count) = kinds.entry(kind(&slots[j])).or_insert((f32::MAX, 0));
+            *narrowest = narrowest.min(slots[j].advance);
+            *count += 1;
+        }
+        for &j in &spaces {
+            let (narrowest, count) = kinds[&kind(&slots[j])];
+            stretch[j] = if count == 1 { share * slots[j].scale } else { (slots[j].advance - narrowest).max(0.0) };
         }
         if stretch.iter().sum::<f32>() <= 1e-3 {
             for &j in &spaces {
-                stretch[j] = added / spaces.len() as f32 * slots[j].scale;
+                stretch[j] = share * slots[j].scale;
             }
         }
         stretch
