@@ -50,6 +50,41 @@ fn shows(h: &mut Harness<'static, Box<PhotocraftApp>>, name: &str, tip: &str) {
     let texts = texts_outside(h, rect);
     assert!(texts.iter().any(|t| t == tip), "hovering the button draws the tooltip \"{tip}\"; drawn: {texts:?}");
     assert!(texts.iter().any(|t| t == HINT), "and its double click line; drawn: {texts:?}");
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        leaf_shapes(&clipped.shape, &mut shapes);
+    }
+    let tip_rect = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) if !rect.contains_rect(text.visual_bounding_rect()) && (text.galley.text() == tip || text.galley.text() == HINT) => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .fold(egui::Rect::NOTHING, egui::Rect::union);
+    let has_fill = shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(card) => {
+            card.rect.contains_rect(tip_rect)
+                && card.rect.width() > tip_rect.width()
+                && card.rect.height() > tip_rect.height()
+                && card.fill.a() > 0
+                && card.stroke == egui::Stroke::NONE
+        }
+        _ => false,
+    });
+    let has_border = shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(card) => {
+            card.rect.contains_rect(tip_rect)
+                && card.rect.width() > tip_rect.width()
+                && card.rect.height() > tip_rect.height()
+                && card.fill == egui::Color32::TRANSPARENT
+                && card.stroke.width > 0.0
+                && card.stroke.color.a() > 0
+        }
+        _ => false,
+    });
+    assert!(has_fill && has_border, "Quick Mask tooltip must paint a popup background and border around its text");
     h.event(egui::Event::PointerGone);
     h.run_steps(3);
 }
