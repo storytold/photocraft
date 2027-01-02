@@ -595,15 +595,28 @@ fn screen_picker_in_window_release_sample_is_dropped_when_document_changes() {
         vec![Event::PointerMoved(button), Event::PointerButton { pos: button, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
     );
     let out = step(h.state_mut(), vec![Event::PointerMoved(drag_a)]);
+    let mut completed = false;
     if let Some(vp) = out.viewport_output.get(&ViewportId::ROOT) {
         for cmd in &vp.commands {
             if let ViewportCommand::Screenshot(cb) = cmd {
                 cb.clone().complete(std::sync::Arc::new(ColorImage::filled([1800, 700], Color32::from_rgb(20, 180, 90))));
+                completed = true;
             }
         }
     }
+    assert!(completed, "Held drag inside the window issues a viewport screenshot");
     let fill_default_before = h.state().ui.tool_options.shape_fill_color;
     let _ = step(h.state_mut(), vec![Event::PointerButton { pos: drag_a, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+
+    // This sequence's release must have queued the green sample for the Fill owner (peeked, not taken).
+    let owner = craft::color_ui::ui::ScreenPick::key(("pen-bar", craft::draw::ui::shape::ShapePaint::Fill));
+    let (queued_owner, _, queued) = h.state().screen_pick_sample.expect("in-window release queued a sample");
+    assert_eq!(queued_owner, owner, "the queued sample belongs to the Fill popover");
+    let [r, g, b, _] = queued.to_array();
+    assert!(
+        (r - 20.0 / 255.0).abs() < 0.01 && (g - 180.0 / 255.0).abs() < 0.01 && (b - 90.0 / 255.0).abs() < 0.01,
+        "queued sample is the sampled green, got {r} {g} {b}"
+    );
 
     // Switch to document B before the next pass consumes the queued sample.
     assert!(h.state_mut().session.set_active(1));
