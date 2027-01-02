@@ -624,6 +624,9 @@ pub struct PhotocraftApp {
     /// Files dropped on the canvas still to place, one Free Transform at a time, each with the
     /// document it was dropped on.
     pub(crate) drop_places: std::collections::VecDeque<(DocId, file_open::DropPlace)>,
+    /// The document the file taken last from `drop_places` goes in, while it is placed and transformed, when giving it
+    /// up asks about the files still waiting (#30961).
+    pub(crate) drop_placing: Option<DocId>,
     /// The document each of `ui.views` belongs to, as of the last [`Self::sync_views`].
     view_docs: Vec<DocId>,
     /// The document `ui.selected_path` belongs to, as of the last [`Self::sync_views`]: a Paths

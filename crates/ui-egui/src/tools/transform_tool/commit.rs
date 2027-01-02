@@ -1076,7 +1076,9 @@ pub fn cancel(app: &mut PhotocraftApp) {
     app.ui.frame_tool.auto_transform = false;
     // Esc while the commit runs cancels the job; the session ends when it does.
     if let Some(job) = committing(app) {
-        crate::jobs_ui::cancel(app, job);
+        if crate::jobs_ui::cancel(app, job) && app.ui.transform.as_ref().is_some_and(|t| t.made == Some(MadeLayer::Place)) {
+            app.ask_place_remaining(None);
+        }
         return;
     }
     app.properties_transform_holds_enter = false;
@@ -1089,6 +1091,10 @@ pub fn cancel(app: &mut PhotocraftApp) {
         && t.made.is_some()
     {
         take_back_made(app, pv.doc.id, LayerId(t.layer));
+        // One of several files dropped together: ask before the next one starts (#30961).
+        if t.made == Some(MadeLayer::Place) {
+            app.ask_place_remaining(None);
+        }
     }
 }
 

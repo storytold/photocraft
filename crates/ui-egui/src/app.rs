@@ -144,6 +144,7 @@ impl PhotocraftApp {
             ctx,
             frame_preview: None,
             drop_places: Default::default(),
+            drop_placing: None,
             view_docs: Vec::new(),
             path_document: None,
             fps: 0.0,

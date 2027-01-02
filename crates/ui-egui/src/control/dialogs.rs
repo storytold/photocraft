@@ -421,6 +421,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // OK on the question after a cancelled file drop is judged as the place of the next file (#30961).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::file_open::place_remaining_command(app, id)
+    {
+        return Some(command);
+    }
     // So is Discard on Restore All Frames' question (#30677).
     if !answers_cancel(app, id)
         && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
@@ -452,6 +458,12 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     // Enter are judged by the question's own answer).
     if !answers_cancel(app, id)
         && let Some(command) = crate::dialogs::purge_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
+    // OK on the question after a cancelled file drop is judged as the place of the next file (#30961).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::file_open::place_remaining_command(app, id)
     {
         return Some(command);
     }
