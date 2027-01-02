@@ -217,7 +217,13 @@ fn inner_bevel_preserves_dissolve_on_translucent_edges() {
 
 #[test]
 fn inner_bevel_of_clipped_source_keeps_its_own_edge_coverage() {
-    let mut s = make_session_with_edge(0.5, 8);
+    assert_translucent_bevel_matches(clipped_source_session(8), "Screen", "Multiply", 0, 75);
+}
+
+/// A session whose source layer (alpha 0.5 on its two-pixel rim) is clipped to a half-transparent
+/// base.
+fn clipped_source_session(depth: u32) -> Session {
+    let mut s = make_session_with_edge(0.5, depth);
     s.edit("paint clipping base", |doc, active| {
         let bounds = doc.bounds();
         doc.layers[0].surface_mut().unwrap().fill_rect(bounds, &[0.25, 0.55, 0.85, 0.5]);
@@ -225,7 +231,57 @@ fn inner_bevel_of_clipped_source_keeps_its_own_edge_coverage() {
         Ok(())
     })
     .unwrap();
-    assert_translucent_bevel_matches(s, "Screen", "Multiply", 0, 75);
+    s
+}
+
+/// A Dissolve pass of an already-clipped source stores coverage within the source shape: opaque
+/// interior pixels stay within 2 levels of the live render and the rim picks the same pixels. A
+/// selected rim pixel shows the full bevel colour, not the live mix by the source's alpha, so
+/// only whether it changed is compared there.
+fn assert_clipped_dissolve_matches(depth: u32, highlight_blend: &str, shadow_blend: &str, highlight_opacity: u32, shadow_opacity: u32) {
+    let mut s = clipped_source_session(depth);
+    let plain = photocraft_compose::flatten(&s.active().unwrap().doc);
+    s.execute(
+        "layer.layerStyle.bevelEmboss",
+        json!({
+            "style": "inner", "size": 6, "depth": 200,
+            "highlightBlend": highlight_blend, "shadowBlend": shadow_blend,
+            "highlightOpacity": highlight_opacity, "shadowOpacity": shadow_opacity,
+        }),
+    )
+    .unwrap();
+    let before = photocraft_compose::flatten(&s.active().unwrap().doc);
+    assert_eq!(s.execute("layer.layerStyle.createLayer", json!({})).unwrap()["layers"], json!(2));
+    let doc = &s.active().unwrap().doc;
+    let after = photocraft_compose::flatten(doc);
+    assert_eq!(before.rect, after.rect);
+
+    let premultiplied = |b: &photocraft_compose::Buffer, q: usize, c: usize| b.px[q][c] * b.px[q][3];
+    let changed = |b: &photocraft_compose::Buffer, q: usize| (0..3).any(|c| (premultiplied(b, q, c) - premultiplied(&plain, q, c)).abs() > 0.05);
+    let width = before.rect.width() as usize;
+    let (mut interior_changed, mut rim_changed) = (0, 0);
+    for q in 0..before.px.len() {
+        let x = before.rect.x0 + (q % width) as i32;
+        let y = before.rect.y0 + (q / width) as i32;
+        if (12..36).contains(&x) && (10..26).contains(&y) {
+            let worst =
+                (0..3).map(|c| (premultiplied(&before, q, c) - premultiplied(&after, q, c)).abs()).fold((before.px[q][3] - after.px[q][3]).abs(), f32::max);
+            assert!(worst <= 2.0 / 255.0, "{depth}-bit interior pixel ({x}, {y}) changed by {:.2} levels", worst * 255.0);
+            interior_changed += usize::from(changed(&before, q));
+        } else if (10..38).contains(&x) && (8..28).contains(&y) {
+            assert_eq!(changed(&before, q), changed(&after, q), "{depth}-bit rim pixel ({x}, {y}) picks a different Dissolve pixel");
+            rim_changed += usize::from(changed(&before, q));
+        }
+    }
+    assert!(interior_changed > 0 && rim_changed > 0, "the Dissolve pass must paint interior ({interior_changed}) and rim ({rim_changed}) pixels");
+}
+
+#[test]
+fn inner_bevel_dissolve_of_clipped_source_selects_the_live_pixels() {
+    for depth in [8, 16, 32] {
+        assert_clipped_dissolve_matches(depth, "Dissolve", "Multiply", 75, 0);
+        assert_clipped_dissolve_matches(depth, "Screen", "Dissolve", 0, 75);
+    }
 }
 
 #[test]

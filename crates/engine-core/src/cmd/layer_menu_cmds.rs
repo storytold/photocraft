@@ -1210,7 +1210,10 @@ fn effect_layer_specs(e: &Effect) -> Vec<EffectLayerSpec> {
 /// and overlays go above it, clipped to it. An Inner Bevel splits into two clipped layers above
 /// the source: Shadows over Highlights, carrying each pass's blend mode and opacity. When the
 /// source is the clipping base, each pass stores coverage within its shape so clipping supplies
-/// the shape alpha. The source keeps its pixels and loses its effects.
+/// the shape alpha. An already-clipped source keeps its own edge coverage under the shared base,
+/// except for a Dissolve pass: that stores coverage within the shape too, to select the live
+/// pixels, so its translucent source-edge pixels show the full bevel colour instead of mixing
+/// by the source's alpha. The source keeps its pixels and loses its effects.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
@@ -1232,14 +1235,19 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let mut above = Vec::new();
         for e in effects {
             for spec in effect_layer_specs(&e) {
-                // An already clipped source shares a different base with the new layers.
-                let relative_coverage = spec.inner_bevel && !l.clipped;
+                // An already clipped source shares a different base with the new layers, so its
+                // Normal-based passes keep the source's own edge coverage. A Dissolve pass picks
+                // its pixels from the bevel coverage alone, so it always stores the coverage
+                // relative to the source shape; a translucent source edge pixel it selects then
+                // shows the full bevel colour rather than mixing by the source's alpha.
+                let dissolve = spec.blend == BlendMode::Dissolve;
+                let relative_coverage = spec.inner_bevel && (!l.clipped || dissolve);
                 let mut alone = l.clone();
                 alone.visible = true;
                 alone.opacity = 1.0;
                 alone.blend = BlendMode::Normal;
                 alone.clipped = false;
-                if !relative_coverage {
+                if !relative_coverage || l.clipped {
                     alone.mask = None;
                 }
                 // Fill opacity 0 hides the layer's own pixels; effects still draw.
@@ -1252,7 +1260,7 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 tmp.layers = vec![alone].into();
                 tmp.mark_from_artboard(doc, [id]);
                 let buf = if relative_coverage {
-                    let dissolve_opacity = (spec.blend == BlendMode::Dissolve).then_some(spec.opacity);
+                    let dissolve_opacity = dissolve.then_some(spec.opacity);
                     photocraft_compose::render_inner_bevel_layer(&tmp, id, area, dissolve_opacity)
                 } else {
                     photocraft_compose::render(&tmp, area)
