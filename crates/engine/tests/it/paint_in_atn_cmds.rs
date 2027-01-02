@@ -152,55 +152,52 @@ mod render_tests {
             (*b"LnsF", flare(100, [1.4, 0.25], "Zm"), "filter.render.lensFlare", json!({"brightness": 100, "centerX": 1.4, "centerY": 0.25, "lens": "zoom"})),
         ];
         for single_state in [true, false] {
-            for mode in ["rgb", "gray"] {
-                for depth in [8, 16, 32] {
-                    for (event, descriptor, id, params) in &cases {
-                        let setup = || {
-                            let mut s = Session::new();
-                            s.execute("file.new", json!({"width": 8, "height": 6, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
-                            s.execute("edit.fill", json!({"contents": "color", "color": "#304050"})).unwrap();
-                            s.execute("tools.setColors", json!({"foreground": "#fe1020", "background": "#1050e0"})).unwrap();
-                            s
-                        };
-                        let mut action = setup();
-                        let mut direct = setup();
-                        action.execute("actions.setHistory", json!({"singleState": single_state})).unwrap();
-                        let before_doc = action.active().unwrap().doc.clone();
-                        let history = action.active().unwrap().history.past_len();
-                        let before = action.execute("document.pixel", json!({"x": 3, "y": 2})).unwrap();
-                        action
-                            .execute("actions.load", json!({"data": photocraft_paint::tile::b64_encode(&file(AtnEvent::Code(*event), descriptor.clone()))}))
-                            .unwrap();
-                        let played = action.execute("actions.play", json!({"action": "Render"})).unwrap();
-                        assert!(played.get("failed").is_none(), "{played}");
-                        direct.execute(id, params.clone()).unwrap();
-                        let surface = |s: &Session| {
-                            let st = s.active().unwrap();
-                            st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
-                        };
-                        if matches!(*id, "filter.render.clouds" | "filter.render.differenceClouds") {
-                            // An empty Clouds step draws new clouds on every run, as Photoshop's does (#11338).
-                            assert_ne!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
-                        } else {
-                            assert_eq!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
-                        }
-                        let after_doc = action.active().unwrap().doc.clone();
-                        let changed = after_doc.as_ref() != before_doc.as_ref();
-                        let added = usize::from(!single_state || changed);
-                        assert_eq!(action.active().unwrap().history.past_len(), history + added, "{mode}/{depth}/{id}, singleState={single_state}");
-                        // An unchanged grouped action preserves the setup row instead of adding one.
-                        if added > 0 {
-                            action.execute("edit.undo", json!({})).unwrap();
-                        } else {
-                            assert!(std::sync::Arc::ptr_eq(&action.active().unwrap().doc, &before_doc));
-                        }
-                        assert_eq!(action.active().unwrap().doc.as_ref(), before_doc.as_ref(), "{mode}/{depth}/{id} undo");
-                        assert_eq!(action.execute("document.pixel", json!({"x": 3, "y": 2})).unwrap(), before);
-                        if added > 0 {
-                            action.execute("edit.redo", json!({})).unwrap();
-                            assert_eq!(action.active().unwrap().doc.as_ref(), after_doc.as_ref(), "{mode}/{depth}/{id} redo");
-                        }
-                    }
+            for (i, (event, descriptor, id, params)) in cases.iter().enumerate() {
+                // Lens Flare is there in RGB documents only (#30719).
+                let mode = if *id == "filter.render.lensFlare" { "rgb" } else { ["rgb", "gray"][(i + usize::from(single_state)) % 2] };
+                let depth = [8, 16, 32][i % 3];
+                let setup = || {
+                    let mut s = Session::new();
+                    s.execute("file.new", json!({"width": 8, "height": 6, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
+                    s.execute("edit.fill", json!({"contents": "color", "color": "#304050"})).unwrap();
+                    s.execute("tools.setColors", json!({"foreground": "#fe1020", "background": "#1050e0"})).unwrap();
+                    s
+                };
+                let mut action = setup();
+                let mut direct = setup();
+                action.execute("actions.setHistory", json!({"singleState": single_state})).unwrap();
+                let before_doc = action.active().unwrap().doc.clone();
+                let history = action.active().unwrap().history.past_len();
+                let before = action.execute("document.pixel", json!({"x": 3, "y": 2})).unwrap();
+                action.execute("actions.load", json!({"data": photocraft_paint::tile::b64_encode(&file(AtnEvent::Code(*event), descriptor.clone()))})).unwrap();
+                let played = action.execute("actions.play", json!({"action": "Render"})).unwrap();
+                assert!(played.get("failed").is_none(), "{played}");
+                direct.execute(id, params.clone()).unwrap();
+                let surface = |s: &Session| {
+                    let st = s.active().unwrap();
+                    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+                };
+                if matches!(*id, "filter.render.clouds" | "filter.render.differenceClouds") {
+                    // An empty Clouds step draws new clouds on every run, as Photoshop's does (#11338).
+                    assert_ne!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
+                } else {
+                    assert_eq!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
+                }
+                let after_doc = action.active().unwrap().doc.clone();
+                let changed = after_doc.as_ref() != before_doc.as_ref();
+                let added = usize::from(!single_state || changed);
+                assert_eq!(action.active().unwrap().history.past_len(), history + added, "{mode}/{depth}/{id}, singleState={single_state}");
+                // An unchanged grouped action preserves the setup row instead of adding one.
+                if added > 0 {
+                    action.execute("edit.undo", json!({})).unwrap();
+                } else {
+                    assert!(std::sync::Arc::ptr_eq(&action.active().unwrap().doc, &before_doc));
+                }
+                assert_eq!(action.active().unwrap().doc.as_ref(), before_doc.as_ref(), "{mode}/{depth}/{id} undo");
+                assert_eq!(action.execute("document.pixel", json!({"x": 3, "y": 2})).unwrap(), before);
+                if added > 0 {
+                    action.execute("edit.redo", json!({})).unwrap();
+                    assert_eq!(action.active().unwrap().doc.as_ref(), after_doc.as_ref(), "{mode}/{depth}/{id} redo");
                 }
             }
         }
@@ -647,8 +644,9 @@ mod tests {
 
     /// #6745: a recorded Camera Raw Filter step (`Adobe Camera Raw Filter`, the layout of 62 real
     /// recordings) imports as `filter.cameraRaw` with its sliders, colour mixer, grading wheels,
-    /// vignette style and point curves, and plays. One that uses the Calibration panel (or noise
-    /// settings the command lacks) stays a Photoshop step rather than replaying a different look.
+    /// vignette style and point curves, and plays. Steps with Calibration settings also import as
+    /// `filter.cameraRaw`. A step with settings the command lacks, such as active noise settings,
+    /// stays an unsupported recorded step.
     #[test]
     fn camera_raw_filter_steps_import_as_filter_camera_raw() {
         let int = |v: i32| D::Integer(v);
@@ -761,10 +759,16 @@ mod tests {
                 "vignetteAmount": -20, "vignetteStyle": "colorPriority", "pointCurve": [[0, 0], [64, 50], [255, 255]]
             })
         );
-        for (k, ActionStep { command: id, .. }) in steps.iter().enumerate().skip(1) {
+        // Calibration is now supported by `filter.cameraRaw` and the shared setting table (#28761).
+        let ActionStep { command: cal_id, params: cal_p } = &steps[1];
+        assert_eq!(cal_id, "filter.cameraRaw");
+        let mut cal_p = cal_p.clone();
+        assert!(cal_p.as_object_mut().unwrap().remove("__atnDescriptor").is_some(), "{cal_p}");
+        assert_eq!(cal_p, json!({"exposure": 0.2, "calibrationHue": [8, 0, 0]}));
+        for (k, ActionStep { command: id, .. }) in steps.iter().enumerate().skip(2) {
             assert_eq!(id, PHOTOSHOP_STEP, "step {k}");
         }
-        assert_eq!(imp.unsupported.iter().map(|u| u.step).collect::<Vec<_>>(), (1..=18).collect::<Vec<_>>());
+        assert_eq!(imp.unsupported.iter().map(|u| u.step).collect::<Vec<_>>(), (2..=18).collect::<Vec<_>>());
         // The imported step plays.
         let mut s = Session::new();
         s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();

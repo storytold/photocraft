@@ -77,6 +77,9 @@ pub struct DngSpec {
     pub forward_matrix2: Option<[f64; 9]>,
     pub as_shot_neutral: Option<[f64; 3]>,
     pub baseline_exposure: Option<f64>,
+    /// ProfileToneCurve as `in, out` pairs. A straight line unless a test sets it, so levels and colours come out as
+    /// stored; `None` writes no curve, and the file develops with the default one.
+    pub tone_curve: Option<Vec<f64>>,
     /// Raw OpcodeList2 bytes (see [`gain_map_opcode_list`]).
     pub opcode_list2: Option<Vec<u8>>,
     /// Encoded segments for [`DngStorage::JxlStrips`] / [`DngStorage::JxlTiles`].
@@ -123,6 +126,7 @@ impl DngSpec {
             forward_matrix2: None,
             as_shot_neutral: None,
             baseline_exposure: None,
+            tone_curve: Some(vec![0.0, 0.0, 1.0, 1.0]),
             orientation: 1,
             opcode_list2: None,
             jxl_segments: Vec::new(),
@@ -469,6 +473,9 @@ impl DngSpec {
         }
         if let Some(b) = self.baseline_exposure {
             ifd0.push((50730, Val::SRational(vec![srat(b)])));
+        }
+        if let Some(curve) = &self.tone_curve {
+            ifd0.push((50940, Val::Double(curve.clone())));
         }
         if let Some(m) = &self.profile_gain_table_map {
             ifd0.push((52525, Val::Undefined(m.clone())));

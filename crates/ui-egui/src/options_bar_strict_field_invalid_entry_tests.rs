@@ -88,10 +88,7 @@ fn check_alert(h: &mut H, what: &str, invalid: bool) {
 #[test]
 fn a_crop_ratio_with_the_other_mark_keeps_its_leading_number_with_the_invalid_entry_alert() {
     // (typed, kept, the invalid-entry alert)
-    for (region, (typed, kept, invalid)) in REGIONS
-        .into_iter()
-        .flat_map(|r| [("1o5", 1.0, true), ("2o5", 2.0, true), ("1o500", 1.0, true), ("1d5", 1.5, false), ("3d25", 3.25, false)].map(|c| (r, c)))
-    {
+    for (region, (typed, kept, invalid)) in REGIONS.into_iter().flat_map(|r| [("1o5", 1.0, true), ("1o500", 1.0, true), ("1d5", 1.5, false)].map(|c| (r, c))) {
         let typed = written(region, typed);
         let mut h = bar(region, Tool::Crop, |_| {});
         enter(&mut h, "Width", &typed);

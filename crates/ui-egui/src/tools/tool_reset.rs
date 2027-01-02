@@ -10,15 +10,17 @@
 //! `{"confirmed": true}` skips it, for agents that already asked.
 //!
 //! What a tool's options are: [`ToolOptions`] is one struct, not one per tool, and a few fields
-//! are shared by the tools that show them (Tolerance, Anti-alias and Contiguous by the Magic Wand,
-//! Paint Bucket and Magic Eraser; Feather by the marquees and lassos; Strength by Blur, Sharpen and
-//! Smudge). Resetting one of those tools resets the shared field too. Sample All Layers is kept per
-//! tool, as in Photoshop, so resetting a tool resets only its own.
+//! are shared by the tools that show them (Strength by Blur, Sharpen and Smudge). Resetting one of
+//! those tools resets the shared field too. Sample All Layers is kept per tool, and so are the
+//! Tolerance, Anti-alias and Contiguous of the Magic Wand, Paint Bucket and Magic Eraser (#27099) and
+//! the marquees' and lassos' Feather and Anti-alias, and the marquees' Style (#33536): resetting a tool resets only
+//! its own.
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
-//! others), keeping the colours. Tools without options (Ruler, Note, …) have
-//! nothing to reset.
+//! others), keeping the colours. The one exception: on an adjustment layer's mask the Adjustment Brush's
+//! mode is the colours, so resetting it there, as the current tool, sets Add's. Tools without options
+//! (Ruler, Note, …) have nothing to reset.
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
@@ -78,6 +80,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
     if option_keys(tool).contains(&"type_size") {
         app.ui.type_size_default_choice = None;
+        app.ui.chosen_type_preset = None;
     }
     if tool == Tool::Type
         && let Some(document) = app.session.active_tracked()
@@ -95,6 +98,9 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         app.ui.artboard_tool = Default::default();
     }
     reset_options(&mut app.ui.tool_options, tool);
+    if tool == Tool::AdjustmentBrush {
+        crate::adjustment_brush::apply_stored_mode(app);
+    }
     // Resize Windows to Fit is Preferences › Zoom Resizes Windows, not a ToolOptions field; Reset
     // Tool on Zoom turns it off as in the reference (#18192). Other tools leave it alone.
     if tool == Tool::Zoom {
@@ -115,14 +121,29 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         // The session brush is the options bar's tool's: make sure it is `tool`'s before resetting.
         crate::paint_mouse::sync_tool_brush(app);
         app.ui.tool_brushes.retain(|(t, _)| *t != tool);
-        // Reset the tip but keep Pressure for Size and Pressure for Opacity for the Eraser
-        // (#17700), Pencil (#17768), Art History Brush (#18335) and History Brush (#17825).
+        // Reset the tip but keep Pressure for Size and Pressure for Opacity for the Brush (#25429),
+        // Eraser (#17700), Pencil (#17768), Art History Brush (#18335) and History Brush (#17825).
         // Background Eraser keeps only Size (#18058).
         let brush = &app.session.tools.brush;
-        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil | Tool::HistoryBrush);
+        let keep_opacity = matches!(tool, Tool::Brush | Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil | Tool::HistoryBrush);
         let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
         let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
+        // The Brush's texture starts with the first pattern of the library (#27447); an empty library leaves the
+        // generated one.
+        // The reset is noted, so a first library pattern picked later on a never-reset Brush is not taken for it.
+        if tool == Tool::Brush {
+            app.ui.brush_reset_pattern = None;
+            if let Some(first) = app.session.patterns.items.first() {
+                let tile = photocraft_engine::pattern_cmds::library_brush_tile(&app.session, first);
+                let id = first.id.clone();
+                let texture = &mut app.session.tools.brush.texture;
+                texture.pattern = photocraft_engine::paint::Pattern::Tile(tile);
+                texture.pattern_id = Some(id.clone());
+                app.ui.brush_reset_pattern = Some(id);
+                app.session.tools.brush_changed();
+            }
+        }
         if size.is_some() || opacity.is_some() {
             let brush = &mut app.session.tools.brush;
             brush.pressure_size = size.unwrap_or(brush.pressure_size);
@@ -136,11 +157,17 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
 fn reset_all(app: &mut PhotocraftApp) {
     app.ui.type_size_overrides.clear();
     app.ui.type_size_default_choice = None;
+    app.ui.chosen_type_preset = None;
     crate::transform_tool::set_reference_point(app, false);
     crate::frame_tool::clear(app);
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
+    // Under another tool the colours are that tool's, and stay.
+    if app.ui.tool == Tool::AdjustmentBrush {
+        crate::adjustment_brush::apply_stored_mode(app);
+    }
+    app.ui.tool_options.sync_shape_stroke(app.ui.tool);
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
@@ -152,6 +179,8 @@ fn reset_all(app: &mut PhotocraftApp) {
         app.session.prefs.remember(|p| p.group_tools = json!([]));
     }
     reset_session_brush(app);
+    // Reset All Tools keeps the generated pattern, so no library pattern is the one a reset gave.
+    app.ui.brush_reset_pattern = None;
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
     let (live, current) = (app.ui.brush_tool, (*app.session.tools.brush).clone());
@@ -184,7 +213,8 @@ fn reset_session_brush(app: &mut PhotocraftApp) {
 
 /// The fields of [`option_keys`] that Reset Tool leaves as they are, as the reference app does
 /// (Zoom Out, #12066; Patch Structure and Color, #12127; Content-Aware Move Mode, #12183).
-/// They stay in [`option_keys`], so a tool preset still stores them; Reset All Tools keeps
+/// They stay in [`option_keys`], so a tool preset still stores them (unless tool presets leave them out, as
+/// Content-Aware Scale's remembered options under Move); Reset All Tools keeps
 /// `zoom_in` (#18191) and still resets the rest (not measured for Reset All Tools).
 fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
     match tool {
@@ -201,29 +231,50 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::AdjustmentBrush => &["adjustment_brush_choose_object"],
         // Select: stays as the user left it, as measured (#13272).
         Tool::PathSelection => &["path_select_all_layers"],
+        // Content-Aware Scale's remembered Amount, Protect and Protect Skin Tones (#30921) are listed under Move only so
+        // that every option belongs to a tool. Reset Tool is not measured for them: they keep what they hold.
+        Tool::Move => &["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"],
         // The units the Shape bar shows its stroke width and Radius in (#16812) are not measured for Reset Tool: they
         // keep what they hold, as they did before they were listed.
-        Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
-            &["shape_stroke_width_unit", "shape_radius_unit"]
-        }
+        Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::CustomShape => &["shape_stroke_width_unit", "shape_radius_unit"],
+        // The Path Options in its gear are the Pen's too (#13233): resetting the Ellipse leaves them.
+        Tool::EllipseShape => &["shape_stroke_width_unit", "shape_radius_unit", "path_options"],
         _ => &[],
     }
 }
 
 /// Put `tool`'s fields of `o` back to their defaults, except those Reset Tool keeps.
 pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
+    reset_options_except(o, tool, kept_by_reset_tool(tool));
+}
+
+/// Put `tool`'s fields of `o` back to their defaults, except `kept`.
+pub(crate) fn reset_options_except(o: &mut ToolOptions, tool: Tool, kept: &[&str]) {
     if ToolOptions::has_selection_mode(tool) {
         o.set_selection_mode(tool, 0);
     }
+    if ToolOptions::has_feather(tool) {
+        o.set_feather(tool, 0.0);
+    }
+    if ToolOptions::has_selection_anti_alias(tool) {
+        o.set_selection_anti_alias(tool, true);
+    }
     let keys = option_keys(tool);
-    let kept = kept_by_reset_tool(tool);
     if keys.is_empty() {
         return;
     }
-    // A tool whose every option Reset Tool keeps (Path Selection's Select:, #13272) rebuilds nothing: the round
+    if keys.contains(&"stroke_width") {
+        o.prepare_shape_stroke_reset(tool);
+    }
+    // A tool whose every option Reset Tool keeps rebuilds nothing: the round
     // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
     if keys.iter().all(|k| kept.contains(k)) {
         reset_sample_all(o, tool);
+        return;
+    }
+    // Direct Selection's one flag goes back without the round trip below (#13214).
+    if tool == Tool::DirectSelection {
+        o.path_constrain_dragging = false;
         return;
     }
     let (Ok(Value::Object(mut cur)), Ok(Value::Object(d))) = (serde_json::to_value(&*o), serde_json::to_value(ToolOptions::default())) else {
@@ -233,6 +284,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     // size unit, which Reset Tool never touched: relative position and interpolation go back
     // here, and reset_tool handles the shared visibility preference.
     let transform_before = (tool == Tool::Move).then(|| o.transform.clone());
+    // The round trip clears what serde skips. Path Selection keeps the Adjustment Brush's followed
+    // adjustment, as it did while Reset Tool rebuilt none of its options (#13272).
+    let followed = o.adjustment_brush_followed;
     for k in keys.iter().filter(|k| !kept.contains(k)) {
         if let Some(v) = d.get(*k) {
             cur.insert((*k).to_string(), v.clone());
@@ -240,6 +294,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     }
     if let Ok(n) = serde_json::from_value(Value::Object(cur)) {
         *o = n;
+    }
+    if tool == Tool::PathSelection {
+        o.adjustment_brush_followed = followed;
     }
     if let Some(before) = transform_before {
         o.transform.legacy = before.legacy;
@@ -268,6 +325,20 @@ pub fn sample_all_key(tool: Tool) -> Option<String> {
     m.into_iter().find(|(k, v)| b.get(k) != Some(v)).map(|(k, _)| k)
 }
 
+/// The fields that hold one entry per tool: a preset stores and applies its own tool's alone.
+pub(crate) const PER_TOOL_FIELDS: [&str; 3] = ["sample_all", "selection_feather", "selection_anti_aliases"];
+
+/// The name of `tool`'s own entry in `field`, one of [`PER_TOOL_FIELDS`], and its value now; `None`
+/// for a tool without that option.
+pub(crate) fn own_entry(o: &ToolOptions, tool: Tool, field: &str) -> Option<(String, Value)> {
+    match field {
+        "sample_all" => Some((sample_all_key(tool)?, json!(o.sample_all.get(tool)))),
+        "selection_feather" => ToolOptions::has_feather(tool).then(|| (tool.id().to_owned(), json!(o.feather(tool)))),
+        "selection_anti_aliases" => ToolOptions::has_selection_anti_alias(tool).then(|| (tool.id().to_owned(), json!(o.selection_anti_alias(tool)))),
+        _ => None,
+    }
+}
+
 /// The [`ToolOptions`] fields `tool` shows, by their serialized names: what Reset Tool resets
 /// (less [`kept_by_reset_tool`]) and what a tool preset made with + stores (#7356).
 pub fn option_keys(tool: Tool) -> &'static [&'static str] {
@@ -276,6 +347,14 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         // The one Align Edges checkbox goes by the reference application's script name.
         (align_edges) => {
             "useAlignedRendering"
+        };
+        // Its stored name; [`ToolOptions::anti_alias`] says why.
+        (anti_alias) => {
+            "shared_anti_alias"
+        };
+        // Blur's, by its stored name; [`ToolOptions::strength`] says why.
+        (strength) => {
+            "blur_strength"
         };
         ($f:ident) => {
             stringify!($f)
@@ -292,20 +371,22 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             move_auto_select,
             move_target,
             move_show_transform,
+            move_align_to_canvas,
             move_show_hover_bounds,
             move_expand_group_on_click,
             move_show_layers_hover_bounds,
             transform,
+            content_aware_amount,
+            content_aware_protect,
+            content_aware_skin_tones,
             warp_guides
         ),
-        Tool::RectMarquee | Tool::EllipseMarquee => {
-            reset!(feather, anti_alias, marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
-        }
-        // The single-pixel marquees are never anti-aliased: Feather is their only option.
-        Tool::SingleRowMarquee | Tool::SingleColumnMarquee => reset!(feather),
-        Tool::Lasso | Tool::PolygonLasso => reset!(feather, anti_alias),
-        Tool::MagneticLasso => reset!(feather, anti_alias, magnetic),
-        Tool::MagicWand => reset!(tolerance, anti_alias, contiguous, magic_wand_sample_size),
+        Tool::RectMarquee => reset!(rect_marquee),
+        Tool::EllipseMarquee => reset!(ellipse_marquee),
+        // Feather and Anti-alias are the tool's own entries (`PER_TOOL_FIELDS`); these have no other option.
+        Tool::SingleRowMarquee | Tool::SingleColumnMarquee | Tool::Lasso | Tool::PolygonLasso => &[],
+        Tool::MagneticLasso => reset!(magnetic),
+        Tool::MagicWand => reset!(magic_wand_tolerance, magic_wand_anti_alias, magic_wand_contiguous, magic_wand_sample_size),
         Tool::QuickSelection => reset!(enhance_edge, quick_selection_mode),
         // Reset Tool restoring the Overlay Options Opacity is measured (0 back to 32 %); whether it
         // restores Color, Outline, the Show Overlay radios and Show all objects is not (#12860), so
@@ -336,7 +417,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),
         Tool::BackgroundEraser => reset!(bg_sampling, bg_limits, bg_tolerance, bg_protect_fg, bg_tolerance_control),
         Tool::ColorReplacement => reset!(cr_mode, cr_sampling, cr_limits, cr_tolerance, cr_anti_alias, cr_tolerance_control),
-        Tool::MagicEraser => reset!(tolerance, anti_alias, contiguous, magic_eraser_opacity),
+        Tool::MagicEraser => reset!(magic_eraser_tolerance, magic_eraser_anti_alias, magic_eraser_contiguous, magic_eraser_opacity),
         Tool::Gradient => reset!(
             gradient_style,
             gradient_reverse,
@@ -348,7 +429,9 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             gradient_transparency,
             fill_opacity
         ),
-        Tool::PaintBucket => reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, tolerance, anti_alias, contiguous),
+        Tool::PaintBucket => {
+            reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, bucket_tolerance, bucket_anti_alias, bucket_contiguous)
+        }
         Tool::OutlineFill => reset!(
             outline_fill_blend_mode,
             outline_fill_clear,
@@ -365,7 +448,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             anti_alias
         ),
         Tool::Type | Tool::VerticalType | Tool::HorizontalTypeMask | Tool::VerticalTypeMask => {
-            reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults)
+            reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults, type_color)
         }
         Tool::Zoom => reset!(zoom_scrubby, zoom_in, zoom_all_windows),
         Tool::Hand => reset!(hand_scroll_all),
@@ -378,14 +461,15 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
         Tool::ArtHistoryBrush => reset!(art_history_style, art_history_area, art_history_tolerance),
         Tool::PatternStamp => reset!(pattern_stamp_aligned, pattern_stamp_impressionist, pattern_stamp_scale, pattern_stamp_angle, pattern_stamp_pattern),
-        Tool::Blur => reset!(strength, protect_detail, blur_mode),
-        Tool::Sharpen => reset!(strength, protect_detail, sharpen_mode),
-        Tool::Smudge => reset!(strength, finger_painting, smudge_mode),
-        Tool::Dodge | Tool::Burn => reset!(tone_range, exposure, protect_tones),
+        Tool::Blur => reset!(strength, blur_mode),
+        Tool::Sharpen => reset!(sharpen_strength, protect_detail, sharpen_mode),
+        Tool::Smudge => reset!(smudge_strength, finger_painting, smudge_mode),
+        Tool::Dodge => reset!(dodge),
+        Tool::Burn => reset!(burn),
         Tool::Sponge => reset!(sponge_mode, sponge_flow, vibrance),
         Tool::Slice => reset!(slice_style, slice_width, slice_height),
         Tool::Pen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, pen_auto_add_delete, path_options),
-        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op),
+        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, path_options),
         Tool::FreeformPen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, curve_fit),
         Tool::Line => reset!(
             shape_mode,
@@ -459,7 +543,31 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             triangle_corner_radius,
             line_weight
         ),
-        Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
+        // The Ellipse's gear settings are its own (#13233).
+        Tool::EllipseShape => reset!(
+            shape_mode,
+            shape_path_op,
+            shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
+            stroke_width,
+            shape_stroke_width_unit,
+            shape_radius_unit,
+            shape_stroke_color,
+            shape_stroke_cmyk,
+            shape_stroke,
+            shape_fill_gradient,
+            shape_stroke_gradient,
+            corner_radius,
+            align_edges,
+            polygon_sides,
+            star_points,
+            polygon_corner_radius,
+            line_weight,
+            ellipse_gear,
+            path_options,
+        ),
+        Tool::Polygon | Tool::Star | Tool::CustomShape => {
             reset!(
                 shape_mode,
                 shape_path_op,
@@ -483,13 +591,13 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             )
         }
         Tool::MixerBrush => reset!(mixer_combination),
-        Tool::PathSelection => reset!(path_select_all_layers),
+        Tool::PathSelection => reset!(path_select_all_layers, path_constrain_dragging),
+        Tool::DirectSelection => reset!(path_constrain_dragging),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
         | Tool::Count
         | Tool::HistoryBrush
-        | Tool::DirectSelection
         | Tool::SliceSelect
         | Tool::AddAnchorPoint
         | Tool::DeleteAnchorPoint
@@ -522,11 +630,16 @@ mod tests {
                 option_keys(tool)
                     .iter()
                     .copied()
-                    .chain(sample_all_key(tool).map(|_| "sample_all"))
+                    .chain(PER_TOOL_FIELDS.into_iter().filter(move |field| own_entry(&ToolOptions::default(), tool, field).is_some()))
                     .chain(ToolOptions::has_selection_mode(tool).then_some("selection_modes"))
             })
             .collect();
+        assert!(!listed.contains("shape_stroke_memory"), "internal group memory is not a preset option");
         for k in all.keys() {
+            // Group bookkeeping is restored with preferences, never owned or copied by a tool preset.
+            if k == "shape_stroke_memory" {
+                continue;
+            }
             assert!(listed.contains(k.as_str()), "{k} is no tool's option");
         }
         for k in listed {
@@ -551,18 +664,18 @@ mod tests {
         let mut app = app();
         let ctx = app.ctx().clone();
         app.ui.tool_options.move_auto_select = false;
-        app.ui.tool_options.feather = 12.0;
+        app.ui.tool_options.set_feather(Tool::RectMarquee, 12.0);
         app.ui.tool = Tool::Move;
         crate::menus::invoke(&mut app, &ctx, RESET, json!({})).unwrap();
         assert!(app.ui.tool_options.move_auto_select, "Move › Auto-Select is back to its default");
-        assert_eq!(app.ui.tool_options.feather, 12.0, "the marquee's Feather is not the Move tool's");
+        assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0, "the marquee's Feather is not the Move tool's");
 
         app.ui.tool_options.move_auto_select = false;
         let r = crate::menus::invoke(&mut app, &ctx, RESET_ALL, json!({})).unwrap();
         let dialog = r["dialog"].as_str().expect("the id is a decimal string").to_string();
-        assert_eq!(app.ui.tool_options.feather, 12.0, "nothing changes before OK");
+        assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0, "nothing changes before OK");
         assert_eq!(answer_dialog(&mut app, &ctx, "ui.dialog.cancel", &dialog)["ok"], true);
-        assert_eq!(app.ui.tool_options.feather, 12.0, "Cancel keeps the options");
+        assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 12.0, "Cancel keeps the options");
         assert!(!app.dialog_open());
 
         let dialog = crate::menus::invoke(&mut app, &ctx, RESET_ALL, json!({})).unwrap()["dialog"].as_str().unwrap().to_string();
@@ -696,12 +809,20 @@ mod patch_sample_all_default_tests;
 mod eraser_reset_keeps_pressure_tests;
 
 #[cfg(test)]
+#[path = "tool_reset_brush_pressure_tests.rs"]
+mod tool_reset_brush_pressure_tests;
+
+#[cfg(test)]
 #[path = "art_history_reset_keeps_pressure_tests.rs"]
 mod art_history_reset_keeps_pressure_tests;
 
 #[cfg(test)]
 #[path = "pencil_reset_keeps_pressure_tests.rs"]
 mod pencil_reset_keeps_pressure_tests;
+
+#[cfg(test)]
+#[path = "../panels/brush_settings_section_defaults_tests.rs"]
+mod brush_settings_section_defaults_tests;
 
 #[cfg(test)]
 #[path = "bg_eraser_reset_pressure_tests.rs"]

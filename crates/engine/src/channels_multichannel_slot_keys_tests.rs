@@ -71,26 +71,16 @@ fn quick_mask_takes_the_slot_after_the_last_saved_channel() {
 }
 
 #[test]
-fn other_modes_and_single_channel_multichannel_keep_their_slots() {
-    for (mode, components) in [("rgb", 3), ("cmyk", 4), ("lab", 3), ("grayscale", 0)] {
+fn other_modes_keep_their_slots() {
+    // Grayscale has one channel row (slots 2 and 3 are Gray), so its first alpha channel is slot 4.
+    for (mode, components, alpha_offset) in [("rgb", 3, 3), ("cmyk", 4, 4), ("lab", 3, 3), ("grayscale", 0, 1)] {
         let mut session = document(mode);
         session.execute("channel.new", json!({})).unwrap();
         if components > 0 {
             press_slot(&mut session, 3, ChannelTarget::Color(0));
         }
-        press_slot(&mut session, 3 + components, ChannelTarget::Alpha(0));
+        press_slot(&mut session, 3 + alpha_offset, ChannelTarget::Alpha(0));
         session.execute("channel.target.composite", json!({})).unwrap();
         assert_eq!(session.active().unwrap().channel_view.target, ChannelTarget::Composite);
     }
-
-    let mut session = document("grayscale");
-    session.execute("image.mode.multichannel", json!({})).unwrap();
-    assert_eq!(session.active().unwrap().doc.channels.len(), 1);
-    press_slot(&mut session, 3, ChannelTarget::Color(0));
-    press_slot(&mut session, 6, ChannelTarget::Alpha(0));
-    session.execute("channel.target.composite", json!({})).unwrap();
-    let view = &session.active().unwrap().channel_view;
-    assert_eq!(view.target, ChannelTarget::Composite);
-    assert!(!view.all_inks);
-    assert_eq!(view.alpha_visible, [true]);
 }

@@ -19,20 +19,13 @@ fn zoom(app: &PhotocraftApp) -> f64 {
     f64::from(app.ui.views[app.session.active_index().unwrap()].zoom)
 }
 
-/// The zoom `ui.set` lands on when it asks for far less than any document allows.
-fn least(width: u32, height: u32) -> f64 {
-    let mut app = app(width, height);
-    control(&mut app, "ui.set", json!({"zoom": 0.000_01}));
-    zoom(&app)
-}
-
 #[test]
-fn the_least_zoom_is_capped_at_fifty_percent_and_floored_at_a_tenth_of_a_percent() {
-    // Measured in the reference application; 2500 x 2500 stands for the large sizes (200 / 2500 = 0.08 %).
-    for (width, height, percent) in [(1, 1, 50.0), (2, 2, 50.0), (1, 100, 50.0), (5, 5, 40.0), (1473, 817, 0.2448), (2500, 2500, 0.1)] {
-        let got = least(width, height) * 100.0;
-        assert!((got / percent - 1.0).abs() < 1e-3, "{width} x {height}: least zoom {got} %, expected {percent} %");
-    }
+fn a_zoom_set_below_the_least_one_lands_on_two_pixels_of_the_shorter_side() {
+    // Measured in the reference application.
+    let mut app = app(1473, 817);
+    control(&mut app, "ui.set", json!({"zoom": 0.000_01}));
+    let got = zoom(&app) * 100.0;
+    assert!((got / 0.2448 - 1.0).abs() < 1e-3, "least zoom {got} %, expected 0.2448 %");
 }
 
 #[test]

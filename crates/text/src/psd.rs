@@ -24,13 +24,19 @@ use crate::fonts::guess_from_postscript;
 mod build;
 mod edit;
 mod import;
+mod line_sets;
+pub use line_sets::{has_unreadable_set_name, kinsoku_name_reads_back, mojikumi_name_reads_back};
+mod spacing;
 
 #[cfg(test)]
 mod dynamic_text_keys_tests;
 
 #[cfg(test)]
 pub(crate) use build::font_entry;
-pub use build::{MAX_TEXT_INDEX, Txt2Error, build_engine_data, build_txt2, build_txt2_at, build_tysh, needs_txt2};
+pub use build::{
+    MAX_TEXT_INDEX, Txt2Counts, Txt2Error, build_engine_data, build_txt2, build_txt2_at, build_txt2_counting, build_txt2_full, build_tysh, keep_txt2,
+    keep_txt2_counting, keep_txt2_full, needs_txt2, rebuild_tysh,
+};
 pub(crate) use build::{font_set, paragraph_properties, style_sheet_data};
 pub use edit::{set_text_index, text_index, txt2_object_count};
 #[cfg(test)]
@@ -39,7 +45,8 @@ pub use import::{
     OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, apply_txt2, apply_txt2_frame, apply_txt2_path, parse_txt2, refine_legacy_point_origin,
     restore_dynamic_text, text_layer_from_tysh,
 };
-pub(crate) use import::{arr_f, char_style, para_style, postscript_for, utf16_to_byte_lengths};
+pub(crate) use import::{arr_f, char_style, para_style, postscript_for, round_stored_pt, utf16_to_byte_lengths};
+pub(crate) use line_sets::LineSets;
 
 /// Parsed `TySh` contents.
 #[derive(Clone, Debug, PartialEq)]
@@ -212,9 +219,26 @@ mod nonfinite_tests {
         // A finite f64 too big for f32 is dropped as well.
         let d = parse(b"<< /FontSize 1e300 /StartIndent inf >> ").unwrap();
         assert_eq!(char_style(&[], &d, &[], 1.0).size_pt, dflt.size_pt);
-        assert_eq!(para_style(&[], &d, 1.0).start_indent_pt, 0.0);
+        assert_eq!(para_style(&[], &d, &LineSets::default(), 1.0).start_indent_pt, 0.0);
         let d = parse(b"<< /FontSize 24.0 >>").unwrap();
         assert_eq!(char_style(&[], &d, &[], 1.0).size_pt, 24.0);
+    }
+
+    #[test]
+    fn only_scaled_stored_values_are_rounded() {
+        let d = parse(b"<< /FontSize 45.83333 /HorizontalScale 0.33333 /VerticalScale 1.23456 /AutoLeading 1.23456 /SpaceAfter 27.08333 >>").unwrap();
+        let s = char_style(&[], &d, &[], 0.24);
+        assert_eq!(s.size_pt, 11.0);
+        assert_eq!(s.horizontal_scale, 0.33333_f32);
+        assert_eq!(s.vertical_scale, 1.23456_f32);
+        let p = para_style(&[], &d, &LineSets::default(), 0.24);
+        assert_eq!(p.space_after_pt, 6.5);
+        assert_eq!(p.auto_leading, 1.23456_f32);
+        // At 72 ppi (k = 1) four-decimal values are not rounded at all.
+        let d = parse(b"<< /FontSize 512.0004 /HorizontalScale 512.0004 >>").unwrap();
+        let s = char_style(&[], &d, &[], 1.0);
+        assert_eq!(s.size_pt, 512.0004_f32);
+        assert_eq!(s.horizontal_scale, 512.0004_f32);
     }
 
     /// #9470: `BaselineDirection` sets vertical type's roman text upright (1, what Photoshop's
@@ -233,6 +257,20 @@ mod nonfinite_tests {
             let data = style_sheet_data(&s, 0, 1.0);
             assert_eq!(data.get("BaselineDirection").and_then(E::as_i64), Some(if rotate { 2 } else { 1 }));
             assert_eq!(char_style(&[Some(&sheet)], &data, &[], 1.0).rotate_roman, rotate);
+        }
+    }
+
+    /// #32330: tsume is saved, a run's own 0 wins over its sheet's value, and a value outside 0 to 1 is brought inside.
+    #[test]
+    fn tsume_round_trips() {
+        let sheet = parse(b"<< /Tsume .5 >>").unwrap();
+        for tsume in [0.0, 0.6] {
+            let data = style_sheet_data(&CharStyle { tsume, ..Default::default() }, 0, 1.0);
+            assert_eq!(char_style(&[Some(&sheet)], &data, &[], 1.0).tsume, tsume);
+        }
+        for (hostile, read) in [("7", 1.0), ("-3", 0.0), ("nan", 0.0)] {
+            let d = parse(format!("<< /Tsume {hostile} >>").as_bytes()).unwrap();
+            assert_eq!(char_style(&[], &d, &[], 1.0).tsume, read, "{hostile}");
         }
     }
 

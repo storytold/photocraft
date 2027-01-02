@@ -50,6 +50,8 @@ fn new_pattern_fill_opens_the_dialog_previews_and_ok_is_one_step() {
     let before = app.session.active().unwrap().doc.clone();
     let count = steps(&app);
     crate::menus::invoke(&mut app, &ctx, cmds::CREATE, json!({})).unwrap();
+    let first = app.framework.dialogs.open_dialogs()[0].id;
+    confirm(&mut app, first);
     let open = app.framework.dialogs.open_dialogs();
     assert_eq!(open[0].key.as_deref(), Some("patternFill"));
     let dialog = open[0].id;
@@ -113,10 +115,12 @@ fn content_options_edit_the_layer_and_cancel_restores() {
     let o = current(&app);
     assert_eq!((o.pattern, o.scale, o.angle), (pattern_id(&app, "Checkerboard"), 150.0, 10.0));
     assert_eq!(app.pattern_fill.session.as_ref().and_then(|s| s.layer()), Some(LayerId(id)));
-    // Unchanged: no preview and OK is no History step.
+    // Unchanged: no preview, but OK records the confirmation.
     assert!(display_doc(&mut app, 0).is_none());
     confirm(&mut app, dialog);
-    assert_eq!(steps(&app), count);
+    assert_eq!(steps(&app), count + 1);
+    assert_eq!(*app.session.active().unwrap().doc, *before);
+    let before = app.session.active().unwrap().doc.clone();
     // Changed then cancelled: previewed, but the layer keeps its fill.
     let dialog = open(&mut app).unwrap();
     let dots = pattern_id(&app, "Dots");
@@ -156,9 +160,9 @@ fn an_imported_out_of_range_fill_keeps_its_fields_when_the_phase_changes() {
     let count = steps(&app);
     let dialog = open(&mut app).unwrap();
     assert_eq!((current(&app).scale, current(&app).angle), (2000.0, 300.0));
-    // Unchanged OK is no History step and rewrites nothing.
+    // Unchanged OK adds one History step and rewrites nothing.
     confirm(&mut app, dialog);
-    assert_eq!(steps(&app), count);
+    assert_eq!(steps(&app), count + 1);
     assert_eq!(*app.session.active().unwrap().doc, *before);
     // Editing the phase sends only the phase: the imported values survive, and undo restores them.
     let dialog = open(&mut app).unwrap();
@@ -342,6 +346,8 @@ fn the_open_dialog_keeps_its_swatch_textures_when_the_texture_cache_lets_go() {
     let patterns = app.session.patterns.items.len();
     assert!(patterns > 0, "the library has patterns");
     crate::menus::invoke(&mut app, &ctx, cmds::CREATE, json!({})).unwrap();
+    let first = app.framework.dialogs.open_dialogs()[0].id;
+    confirm(&mut app, first);
     let dialog = app.framework.dialogs.open_dialogs()[0].id;
     TextureCache::clear(&ctx);
     assert!(allocated(&ctx) >= before + patterns, "the {patterns} swatches outlive the cache");
