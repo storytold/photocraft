@@ -1137,7 +1137,7 @@ impl Default for MaskOverlay {
 /// A raw PSD global tagged block: (signature, key, data).
 pub type PsdGlobalBlock = ([u8; 4], [u8; 4], Arc<Vec<u8>>);
 
-#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+#[derive(Clone, Debug, Default, craft_ui_macros::PlainData)]
 pub struct Metadata {
     /// Historical conversion information; never consulted by native rendering or editing.
     /// Shared so document/history clones do not duplicate report entries, strings or retained payloads.
@@ -1161,6 +1161,21 @@ pub struct Metadata {
     /// The merged image of the layered PSD/PSB the document was opened from, which a PSD save
     /// writes back while the document is unchanged (#4089). Not kept in `.pcraft`.
     pub psd_merged: Option<Arc<PsdMergedImage>>,
+}
+
+/// Without the kept merged image: it is a copy for a save, not content, and an edit of pixels lets it go
+/// ([`PsdMergedImage::release_after_edit`]), so a document edited back to what it was still equals it.
+impl PartialEq for Metadata {
+    fn eq(&self, other: &Self) -> bool {
+        let Metadata { import_conversion, xmp, exif, text, psd_resources, psd_global_blocks, linked_stamps, psd_merged: _ } = self;
+        *import_conversion == other.import_conversion
+            && *xmp == other.xmp
+            && *exif == other.exif
+            && *text == other.text
+            && *psd_resources == other.psd_resources
+            && *psd_global_blocks == other.psd_global_blocks
+            && *linked_stamps == other.linked_stamps
+    }
 }
 
 /// See [`Document::gray_before_linear`].

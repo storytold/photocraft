@@ -801,6 +801,8 @@ impl Session {
         if !prepared {
             Self::prepare_edit_document(&before, &mut doc, restrict, filter_mask_layer, &ctx)?;
         }
+        // Compares replaced pixels, which can read them from the scratch disk: before the check for failed reads.
+        photocraft_doc::PsdMergedImage::release_after_edit(&mut doc);
         if let Err(error) = photocraft_raster::spill::check_since(scratch_generation).and_then(|()| before.scratch_health()).and_then(|()| doc.scratch_health())
         {
             st.set_active_layer(previous_active_layer);
