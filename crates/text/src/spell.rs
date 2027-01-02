@@ -24,7 +24,8 @@ pub enum Language {
 }
 
 impl Language {
-    /// Untagged text uses American English; unsupported or malformed tags are not checked.
+    /// Untagged text uses American English (a check leaves out its words without a Latin letter);
+    /// unsupported or malformed tags are not checked.
     pub fn from_tag(tag: Option<&str>) -> Option<Self> {
         let Some(tag) = tag else { return Some(Self::English) };
         if tag.len() > 255 || !tag.is_ascii() {
@@ -179,8 +180,9 @@ pub fn unchecked_languages_within(layer: &photocraft_doc::TextLayer, skip: Skip,
 }
 
 /// The words of `layer` (byte ranges) with the language tag of the run their first character is in,
-/// less the words a check examines nowhere: those `skip` leaves out and those every dictionary
-/// accepts (digits, no letters).
+/// less the words a check examines nowhere: those `skip` leaves out, those every dictionary
+/// accepts (digits, no letters), and words of text with no language set that have no Latin letter
+/// (Hangul, Kana, Han, …), which can't be the English such text is checked as.
 fn examined_words(layer: &photocraft_doc::TextLayer, skip: Skip) -> Vec<(usize, usize, Option<String>)> {
     let links = if skip.urls { link_spans(&layer.text) } else { Vec::new() };
     // Words and link spans are both in text order, so one cursor over the links serves every word.
@@ -192,12 +194,17 @@ fn examined_words(layer: &photocraft_doc::TextLayer, skip: Skip) -> Vec<(usize, 
             link += 1;
         }
         let in_link = links.get(link).is_some_and(|&(s, e)| s <= a && b <= e);
-        if in_link || (skip.all_caps && all_caps(word)) || is_exempt(stem(&normalize(word))) {
+        if in_link || (skip.all_caps && all_caps(word)) || is_exempt(stem(&normalize(word))) || (tag.is_none() && !word.chars().any(is_latin)) {
             continue;
         }
         out.push((a, b, tag));
     }
     out
+}
+
+/// Whether `c` is a letter of the Latin script, full-width forms included.
+fn is_latin(c: char) -> bool {
+    c.is_ascii_alphabetic() || (c.is_alphabetic() && crate::opentype_features::unicode_script(c) == Some(skrifa::Tag::new(b"Latn")))
 }
 
 /// The words of `layer` (byte ranges) with the language tag of the run their first character is in.
