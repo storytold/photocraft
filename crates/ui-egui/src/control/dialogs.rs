@@ -294,11 +294,13 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::convert_smart_filters_info::ConvertInfo, &[("ok", "proceed")]),
     prompt!(crate::dialogs::flatten_hidden_alert::FlattenHidden, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::purge_prompt::PurgeAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::restore_all_frames_prompt::RestoreAllAsk, &[("discard", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::MenuDelete, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_text_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::panels::libraries_panel::DeleteAsk, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::type_styles_clash_prompt::StylesClash, &[("replace", "proceed"), ("skip", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
@@ -419,6 +421,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // So is Discard on Restore All Frames' question (#30677).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
     // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
     // change its OK runs.
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
@@ -447,6 +455,12 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     {
         return Some(command);
     }
+    // So is Discard on Restore All Frames' question (#30677).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
     // The question of Load Character Styles and Load Paragraph Styles reads the picked file at the answer; Cancel reads nothing.
     if !answers_cancel(app, id)
         && let Some(command) = crate::type_panels_ui::character_styles_load::held_command(app, id)
@@ -466,6 +480,12 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         let paths = fields.get(sources::FILES).cloned().unwrap_or_else(|| json!([]));
         let align = fields.get(sources::ALIGN).cloned().unwrap_or(Value::Bool(true));
         return Some((sources::COMMAND.to_owned(), json!({"paths": paths, "useOpenDocuments": false, "align": align})));
+    }
+    // Save As's ICC Profile question is no command, but its OK writes the file it holds back (#26063): it is judged as
+    // that Save As, with the picked path and the box's answer.
+    if key == crate::save_as_icc_ui::KIND {
+        let embed = fields_of(app, id).get(crate::save_as_icc_ui::EMBED).and_then(Value::as_bool).unwrap_or(true);
+        return Some(crate::save_as_icc_ui::held_command(app, embed));
     }
     // New Channel opened by Alt on Save selection as channel runs `select.saveSelection`, so it is judged as that.
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some()
@@ -636,10 +656,8 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
     {
         return err(e);
     }
-    for (field, value) in map_request(app, id, field, value) {
-        if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
-            return err(e);
-        }
+    if let Err(e) = apply_field(app, ctx, id, field, value) {
+        return err(e);
     }
     crate::dialogs::take_results(app, ctx);
     ok(Value::Null)
@@ -819,7 +837,9 @@ fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Reply {
     // Cancel on either workspace question answers No, which opens the dialog that asked it again.
     let declines_delete = is_prompt::<crate::workspace_ui::DeleteAsk>(app, id);
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id);
-    let cancelled = crate::dialogs::cancel(app, ctx, id);
+    // A refusal an earlier Escape left is not this reply's.
+    crate::variables_ui::take_control_refusal(app);
+    let cancelled = crate::dialogs::cancel(app, ctx, id).and_then(|()| crate::variables_ui::take_control_refusal(app).map_or(Ok(()), Err));
     let opened = if declines_delete {
         delete_workspace_dialog(app)
     } else if declines_replace {
@@ -875,9 +895,9 @@ fn wait_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::dialogs::take_results(app, ctx);
 }
 
-fn apply_field(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field: &str, value: &Value) -> Result<(), String> {
-    for (field, value) in map_request(app, id, field, value.clone()) {
-        app.framework.dialogs.set_json_field(ctx, id, &field, value)?;
+fn apply_field(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, field: &str, value: Value) -> Result<(), String> {
+    for (field, value) in map_request(app, id, field, value) {
+        crate::gallery_ui::keeping_patterns(app, id, &field, |app| app.framework.dialogs.set_json_field(ctx, id, &field, value))?;
     }
     Ok(())
 }
@@ -912,14 +932,14 @@ pub(crate) fn workspace_ui(app: &mut PhotocraftApp, ctx: &egui::Context, key: &s
             }
             "set" if value.is_object() => {
                 for (field, value) in value.as_object().into_iter().flatten() {
-                    if let Err(e) = apply_field(app, ctx, id, field, value) {
+                    if let Err(e) = apply_field(app, ctx, id, field, value.clone()) {
                         refusals.push(format!("`{field}`: {e}"));
                     }
                 }
                 Ok(())
             }
             "commit" | "cancel" => Ok(()),
-            field => apply_field(app, ctx, id, field, value),
+            field => apply_field(app, ctx, id, field, value.clone()),
         };
         if let Err(e) = step {
             refusals.push(format!("`{name}`: {e}"));

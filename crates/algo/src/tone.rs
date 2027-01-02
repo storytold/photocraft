@@ -29,11 +29,11 @@ pub struct ShadowsHighlights {
     pub highlight_amount: f32,
     pub highlight_tone: f32,
     pub highlight_radius: f32,
-    /// Colour (saturation) correction in -100..=100, applied where tones were changed.
+    /// Colour correction for changed tones. The dialog range is -100..=100. The script range is -300..=300.
     pub color: f32,
     /// Midtone contrast in -100..=100.
     pub midtone: f32,
-    /// Percent of the RGB channel values of pixels with positive alpha clipped to black / white (0..=50).
+    /// Black and white clip percentages of all RGB samples with positive alpha. The dialog limit is 50. Scripts can supply up to 100.
     pub black_clip: f32,
     pub white_clip: f32,
 }
@@ -515,6 +515,36 @@ pub struct HdrToning {
 
 pub mod auto_levels;
 pub mod checked_hdr;
+
+/// Exponent of the shadow toe in [`levels_gamma`] (fitted; see there).
+const LEVELS_TOE_POWER: f32 = 2.2;
+
+/// Levels' midtone gamma `g` on `u` in 0..1: `u^(1/g)`, except that above 1, where that power
+/// curve is infinitely steep at black, Photoshop starts along a toe `a·u − b·u^q` of slope
+/// `a = 2^g` that joins the curve with the same value and slope. `q` = [`LEVELS_TOE_POWER`] is
+/// fitted on whole-level oracles at gamma 1.16, 1.22, 1.3, 1.78 and 2.0 (psd-tools levels_rgb
+/// and levels_grayscale, the photoshop corpus's rgb8 and gray8 levels.psd, a measured 0..255
+/// ramp): all but 2 of their 1118 levels exact, the others within one. Below 1 the power curve is
+/// exact (gamma 0.67 and 0.7: every level).
+pub fn levels_gamma(u: f32, g: f32) -> f32 {
+    let c = 1.0 / g;
+    if g <= 1.0 {
+        return u.powf(c);
+    }
+    let (a, q) = (2f32.powf(g), LEVELS_TOE_POWER);
+    // Where the toe meets the curve: a·u1 − b·u1^q = u1^c and a − q·b·u1^(q−1) = c·u1^(c−1).
+    let u1 = ((1.0 - c / q) / (a * (1.0 - 1.0 / q))).powf(1.0 / (1.0 - c));
+    if u >= u1 || u1 <= 0.0 {
+        return u.powf(c);
+    }
+    let b = (a * u1 - u1.powf(c)) / u1.powf(q);
+    // Just above gamma 1 the toe shrinks to nothing: u1^q underflows to 0 while u1 doesn't, and
+    // the power curve is the toe's limit there (otherwise b = inf and black turns NaN).
+    if !b.is_finite() {
+        return u.powf(c);
+    }
+    a * u - b * u.powf(q)
+}
 
 impl Default for HdrToning {
     fn default() -> Self {
