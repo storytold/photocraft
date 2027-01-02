@@ -147,7 +147,9 @@ fn only_a_confirmed_dont_show_again_suppresses_the_notice_until_a_reset() {
 #[test]
 fn cancelling_before_the_first_dialog_pass_still_uses_up_the_reset_tick() {
     let mut app = app(ScreenMode::FullScreenWithMenuBar);
-    alerts::remember_skip(&mut app, PREF);
+    app.session.edit_prefs(|p| {
+        p.dialogs.insert(PREF.into(), json!({"skip":true}));
+    });
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(1000.0, 700.0))
@@ -157,6 +159,7 @@ fn cancelling_before_the_first_dialog_pass_still_uses_up_the_reset_tick() {
     let id = ask(h.state_mut()).expect("the notice opens");
     assert_eq!(control(&mut h, "ui.dialog.cancel", json!({"dialog":id}))["ok"], true);
     assert!(!alerts::restored(h.state(), PREF), "Cancel uses up the remembered tick");
+    assert!(!alerts::dismissed(h.state(), PREF), "and the notice stays on");
     h.run_steps(4);
     let id = ask(h.state_mut()).expect("the notice opens again");
     h.run_steps(4);
@@ -243,6 +246,7 @@ fn waited_menu_command_replies_once_after_the_separate_dialog_answer() {
         let completed = reply.try_recv().expect("the original waited request resolves exactly once");
         assert_eq!(completed["ok"], expected_ok);
         assert_eq!(app.ui.view.screen_mode, expected_mode);
+        app.drain_control(&ctx);
         assert!(reply.try_recv().is_err(), "the original request is not answered twice");
     }
     let (requests, rx) = std::sync::mpsc::channel();
@@ -276,6 +280,7 @@ fn waited_menu_command_replies_once_after_the_separate_dialog_answer() {
     let ctx = app.ctx().clone();
     app.drain_control(&ctx);
     assert_eq!(answer_reply.try_recv().unwrap()["ok"], true);
+    app.drain_control(&ctx);
     assert!(reply.try_recv().is_err(), "the answered wait:false request is not answered again");
 }
 

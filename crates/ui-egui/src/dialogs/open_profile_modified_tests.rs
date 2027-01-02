@@ -31,6 +31,7 @@ fn settle(app: &mut PhotocraftApp) {
     loop {
         crate::jobs_ui::tick(app, &ctx);
         if app.jobs.opens.is_empty() && app.session.jobs().is_empty() {
+            crate::jobs_ui::tick(app, &ctx);
             return;
         }
         assert!(started.elapsed() < Duration::from_secs(30), "the jobs did not finish");
@@ -233,7 +234,9 @@ fn a_converted_file_is_autosaved() {
         opened(&mut app, true, Some(answer));
         app.autosave.autosave_now();
         let ctx = app.ctx().clone();
-        crate::prefs_ui::tick(&mut app, &ctx, Instant::now());
+        for _ in 0..3 {
+            crate::prefs_ui::tick(&mut app, &ctx, Instant::now());
+        }
         let saved = saved.lock().unwrap();
         assert_eq!(saved.len(), expected, "{answer}");
         assert!(saved.iter().all(|icc| *icc == app.session.active().unwrap().doc.icc_profile), "{answer}");

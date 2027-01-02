@@ -140,6 +140,7 @@ fn the_layer_mask_prompt_is_unchanged_by_the_vector_mask_choice() {
     let mut h = dialogs_only(masked());
     drop_on_trash(&mut h, MaskKind::Vector);
     let id = prompt(&h).expect("the prompt");
+    assert!(h.query_by_label(SKIP).is_some(), "the vector mask prompt draws its box");
     answer(&mut h, id, true, true);
     drop_on_trash(&mut h, MaskKind::Pixel);
     assert!(prompt(&h).is_some(), "the layer mask still asks");

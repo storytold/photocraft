@@ -36,6 +36,7 @@ fn harness() -> AppHarness {
         .with_size(egui::vec2(1440.0, 900.0))
         .with_step_dt(1.0 / 60.0)
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(2);
     h
 }
@@ -494,7 +495,8 @@ fn the_controls_line_up_at_one_edge() {
 
 #[test]
 fn tab_reaches_every_row_and_button_in_order() {
-    let mut h = harness();
+    // The whole app: Tab must not leave the dialog for the window behind it.
+    let mut h = app_harness(app(true));
     open(&mut h);
     for preset in ["Save Preset...", "Delete Preset..."] {
         assert!(h.get_by_role_and_label(Role::Button, preset).accesskit_node().is_disabled(), "{preset} is not available here");
