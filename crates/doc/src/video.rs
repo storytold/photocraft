@@ -17,6 +17,33 @@ pub enum VideoSource {
     File { path: String },
 }
 
+/// Which field of interlaced footage Interpret Footage keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum DeinterlaceField {
+    /// Keep lines 1, 3, 5… counted from the footage's top line.
+    #[default]
+    Upper,
+    /// Keep lines 2, 4, 6… counted from the footage's top line.
+    Lower,
+}
+
+/// How Interpret Footage fills the removed field's lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum DeinterlaceMethod {
+    Duplication,
+    #[default]
+    Interpolation,
+}
+
+/// Interpret Footage's De-Interlace setting for a video layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct VideoDeinterlace {
+    pub field: DeinterlaceField,
+    pub method: DeinterlaceMethod,
+}
+
 /// A video layer's frame stack (Layer › Video Layers). The layer's displayed content surface is a
 /// cache of its frame at the playhead ([`VideoData::frame_at`]), which the engine keeps in sync as the playhead moves.
 ///
@@ -34,11 +61,13 @@ pub struct VideoData {
     pub show_altered: bool,
     /// Timeline frame the clip starts at; the layer shows nothing before it.
     pub start: usize,
+    /// Interpret Footage De-Interlace setting (`None` when off).
+    pub deinterlace: Option<VideoDeinterlace>,
 }
 
 impl VideoData {
     pub fn new(frames: Vec<Surface>, fps: f32) -> Self {
-        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0 }
+        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0, deinterlace: None }
     }
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -63,6 +92,7 @@ impl PartialEq for VideoData {
             && self.fps == o.fps
             && self.show_altered == o.show_altered
             && self.start == o.start
+            && self.deinterlace == o.deinterlace
     }
 }
 
