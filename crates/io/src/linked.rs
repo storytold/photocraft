@@ -58,6 +58,76 @@ pub fn linked_file_name(meta: &Metadata, uuid: &str) -> Option<String> {
         .next()
 }
 
+/// The file name of a PSD linked-layer item that is not embedded: an external (`liFE`) or alias
+/// (`liFA`) item with `uuid`, which PSD import keeps as `Linked { path: <uuid> }`. `None` when no such
+/// item exists (the path is then a path on disk, or the uuid of an embedded file); an empty name
+/// when the item records none.
+pub fn external_item_name(meta: &Metadata, uuid: &str) -> Option<String> {
+    if uuid.is_empty() {
+        return None;
+    }
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| craft_psd::smart::is_linked_layer_key(k))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter(|record| record.uuid == Some(uuid.as_bytes()))
+        .find_map(|record| external_item_header_name(record.item()?))
+}
+
+/// The path of the file an external (`liFE`) item with `uuid` links to, as its linked-file
+/// descriptor records it (`fullPath`, a path or `file:` URL, to be followed only through
+/// [`crate::doc_path::resolve`]). `None` when there is no such item, it is a library link or its
+/// descriptor holds no path.
+pub fn external_item_path(meta: &Metadata, uuid: &str) -> Option<String> {
+    external_item_link_text(meta, uuid, "fullPath")
+}
+
+/// The location relative to the document that an external (`liFE`) item with `uuid` records for its
+/// file (`relPath` of its linked-file descriptor), to be resolved against the document's folder
+/// through [`crate::doc_path::resolve`]. `None` under the same conditions as [`external_item_path`].
+pub fn external_item_relative_path(meta: &Metadata, uuid: &str) -> Option<String> {
+    external_item_link_text(meta, uuid, "relPath")
+}
+
+/// The non-empty text `key` of the linked-file descriptor of the external file item `uuid`: `None`
+/// for a missing or empty uuid, an item that is not an external file link (a library link included)
+/// or a descriptor without that text.
+fn external_item_link_text(meta: &Metadata, uuid: &str, key: &str) -> Option<String> {
+    if uuid.is_empty() {
+        return None;
+    }
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| craft_psd::smart::is_linked_layer_key(k))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter(|record| record.uuid == Some(uuid.as_bytes()))
+        .find_map(|record| {
+            let link = external_link_descriptor(record.item()?)?;
+            // A library link (as `library_link_in_item` tells it) names no file, whatever else its descriptor holds.
+            if link.get_text("elementReference").is_some_and(|reference| !reference.is_empty()) {
+                return None;
+            }
+            link.get_text(key)
+        })
+        .map(|path| path.trim_end_matches('\0').to_owned())
+        .filter(|path| !path.is_empty())
+}
+
+/// The file name in the header of a non-embedded (`liFE` or `liFA`) item: kind, version, Pascal id,
+/// then the Unicode name (a `u32` count of UTF-16 units, trailing NULs dropped). `None` for any
+/// other kind or a header cut short.
+fn external_item_header_name(item: &[u8]) -> Option<String> {
+    if !matches!(item.get(..4)?, b"liFE" | b"liFA") {
+        return None;
+    }
+    let at = 9usize.checked_add(usize::from(*item.get(8)?))?;
+    let units = usize::try_from(be_u32(item, at)?).ok()?;
+    let start = at.checked_add(4)?;
+    let raw = item.get(start..start.checked_add(units.checked_mul(2)?)?)?;
+    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
+    Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned())
+}
+
 /// Whether a smart object's file is kept inside the document: embedded bytes, or the uuid of an
 /// embedded (`liFD`) file in the PSD's linked-layer blocks, which PSD import keeps as
 /// `Linked { path: <uuid> }`. A path on disk, or the uuid of an external (`liFE`) or alias item, is
@@ -103,12 +173,12 @@ fn be_u32(data: &[u8], at: usize) -> Option<u32> {
     data.get(at..)?.first_chunk::<4>().map(|b| u32::from_be_bytes(*b))
 }
 
-/// The library link of one linked-layer item (the record without its length field): `None` for an
-/// embedded or alias item, an external item linked to a file (no `elementReference`), or an item
-/// cut before its linked-file descriptor ends. Layout as `craft_psd::smart` reads an external item:
-/// kind, version, Pascal id, Unicode file name, type, creator, `u64` data length, open-descriptor
-/// flag (+ `u32` version and descriptor), then the `u32` version and the linked-file descriptor.
-fn library_link_in_item(item: &[u8]) -> Option<LibraryLink> {
+/// The linked-file descriptor of one external (`liFE`) item (the record without its length field):
+/// `None` for any other kind or an item cut before the descriptor ends. Layout as
+/// `craft_psd::smart` reads an external item: kind, version, Pascal id, Unicode file name, type,
+/// creator, `u64` data length, open-descriptor flag (+ `u32` version and descriptor), then the `u32`
+/// version and the linked-file descriptor.
+fn external_link_descriptor(item: &[u8]) -> Option<craft_psd::descriptor::Descriptor> {
     use craft_psd::descriptor::Descriptor;
     if item.get(..4)? != b"liFE" {
         return None;
@@ -125,7 +195,14 @@ fn library_link_in_item(item: &[u8]) -> Option<LibraryLink> {
         let (_, used) = Descriptor::parse_prefix(item.get(at.checked_add(4)?..)?).ok()?;
         at = at.checked_add(4)?.checked_add(used)?;
     }
-    let (link, _) = Descriptor::parse_prefix(item.get(at.checked_add(4)?..)?).ok()?;
+    Descriptor::parse_prefix(item.get(at.checked_add(4)?..)?).ok().map(|(link, _)| link)
+}
+
+/// The library link of one linked-layer item (the record without its length field): `None` for an
+/// embedded or alias item, an external item linked to a file (no `elementReference`), or an item
+/// cut before its linked-file descriptor ends ([`external_link_descriptor`]).
+fn library_link_in_item(item: &[u8]) -> Option<LibraryLink> {
+    let link = external_link_descriptor(item)?;
     let element_reference = link.get_text("elementReference").filter(|r| !r.is_empty())?;
     Some(LibraryLink {
         element_reference,
@@ -197,6 +274,32 @@ pub fn encode_library_linked_file(uuid: &str, file_name: &str, link: &LibraryLin
         descriptor = descriptor.with("dateModified", Value::Double(ms));
     }
     descriptor = descriptor.with("fileReference", text(file_name));
+    encode_external_item(uuid, file_name, &descriptor)
+}
+
+/// One external (`liFE`, version 7) linked-layer record that links `uuid` to the file `full_path`,
+/// with its length field and padding. Test data like [`encode_library_linked_file`], whose
+/// descriptor holds the file's path (`fullPath`) rather than a library address.
+#[cfg(any(test, feature = "testgen"))]
+pub fn encode_file_linked_file(uuid: &str, file_name: &str, full_path: &str) -> Vec<u8> {
+    encode_file_linked_file_with_relative(uuid, file_name, full_path, "")
+}
+
+/// [`encode_file_linked_file`] whose descriptor also records `rel_path` (`relPath`), unless it is empty.
+#[cfg(any(test, feature = "testgen"))]
+pub fn encode_file_linked_file_with_relative(uuid: &str, file_name: &str, full_path: &str, rel_path: &str) -> Vec<u8> {
+    use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
+    let mut descriptor =
+        Descriptor::new("ExternalFileLink").with("descVersion", Value::Integer(2)).with("fullPath", Value::Text(UnicodeString::new_nul(full_path)));
+    if !rel_path.is_empty() {
+        descriptor = descriptor.with("relPath", Value::Text(UnicodeString::new_nul(rel_path)));
+    }
+    encode_external_item(uuid, file_name, &descriptor)
+}
+
+/// An external (`liFE`, version 7) record with the linked-file `descriptor` and no cached file data.
+#[cfg(any(test, feature = "testgen"))]
+fn encode_external_item(uuid: &str, file_name: &str, descriptor: &craft_psd::descriptor::Descriptor) -> Vec<u8> {
     let mut item = b"liFE".to_vec();
     item.extend(7u32.to_be_bytes());
     let id = uuid.as_bytes().get(..uuid.len().min(255)).unwrap_or_default();
@@ -498,6 +601,64 @@ mod tests {
             [&[0xFF, 0xD8][..], &[0xFF; 64]].concat(),
         ] {
             assert_eq!(jpeg_size(&bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn external_items_are_named_by_their_header() {
+        let mut data = encode_linked_file(&LinkedFile { uuid: "emb".into(), file_name: "in.png".into(), bytes: vec![1; 3] });
+        for (uuid, kind) in [("ext", b"liFE"), ("ali", b"liFA")] {
+            let mut item = encode_linked_file(&LinkedFile { uuid: uuid.into(), file_name: format!("{uuid}.psb"), bytes: Vec::new() });
+            item[8..12].copy_from_slice(kind);
+            data.extend(item);
+        }
+        let mut meta = Metadata::default();
+        meta.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(data)));
+        assert_eq!(external_item_name(&meta, "ext").as_deref(), Some("ext.psb"));
+        assert_eq!(external_item_name(&meta, "ali").as_deref(), Some("ali.psb"));
+        assert_eq!(external_item_name(&meta, "emb"), None, "an embedded item is not external");
+        assert_eq!(external_item_name(&meta, "missing"), None);
+        assert_eq!(external_item_name(&meta, ""), None);
+    }
+
+    #[test]
+    fn external_items_record_the_path_they_link_to() {
+        let mut data = encode_file_linked_file("ext", "logo.png", "/art/logo.png");
+        data.extend(encode_file_linked_file("bare", "bare.png", ""));
+        data.extend(encode_library_linked_file(
+            "lib",
+            "lib.png",
+            &LibraryLink { element_reference: "cloud-asset://x".into(), name: "n".into(), library_name: "l".into(), date_modified: None },
+        ));
+        data.extend(encode_linked_file(&LinkedFile { uuid: "emb".into(), file_name: "in.png".into(), bytes: vec![1; 3] }));
+        {
+            // A library link that also records a path is still a library link.
+            use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
+            let text = |s: &str| Value::Text(UnicodeString::new_nul(s));
+            let both = Descriptor::new("ExternalFileLink").with("elementReference", text("cloud-asset://x")).with("fullPath", text("/art/lib.png"));
+            data.extend(encode_external_item("both", "lib.png", &both));
+        }
+        let mut meta = Metadata::default();
+        meta.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(data)));
+        assert_eq!(external_item_path(&meta, "ext").as_deref(), Some("/art/logo.png"));
+        for uuid in ["bare", "lib", "both", "emb", "missing", ""] {
+            assert_eq!(external_item_path(&meta, uuid), None, "{uuid:?}");
+        }
+        assert_eq!(external_item_name(&meta, "bare").as_deref(), Some("bare.png"));
+    }
+
+    #[test]
+    fn external_items_record_the_relative_location_of_their_file() {
+        let mut data = encode_file_linked_file_with_relative("ext", "logo.png", "/art/logo.png", "assets/logo.png");
+        data.extend(encode_file_linked_file("abs", "abs.png", "/art/abs.png"));
+        data.extend(encode_file_linked_file_with_relative("only", "only.png", "", "assets/only.png"));
+        let mut meta = Metadata::default();
+        meta.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(data)));
+        assert_eq!(external_item_relative_path(&meta, "ext").as_deref(), Some("assets/logo.png"));
+        assert_eq!(external_item_path(&meta, "ext").as_deref(), Some("/art/logo.png"));
+        assert_eq!(external_item_relative_path(&meta, "only").as_deref(), Some("assets/only.png"));
+        for uuid in ["abs", "missing", ""] {
+            assert_eq!(external_item_relative_path(&meta, uuid), None, "{uuid:?}");
         }
     }
 
