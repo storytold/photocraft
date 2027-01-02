@@ -61,12 +61,16 @@ impl Page {
                 StyleAttribute::Font,
                 StyleAttribute::Size,
                 StyleAttribute::Leading,
+                StyleAttribute::Kerning,
                 StyleAttribute::Tracking,
+                StyleAttribute::Case,
+                StyleAttribute::Position,
                 StyleAttribute::Color,
                 StyleAttribute::FauxBold,
                 StyleAttribute::FauxItalic,
                 StyleAttribute::Underline,
                 StyleAttribute::Strikethrough,
+                StyleAttribute::UprightRoman,
             ],
             Page::Advanced => &[StyleAttribute::BaselineShift],
             Page::OpenType => &[],
@@ -248,7 +252,7 @@ impl StackDialog for CharacterStyleOptions {
             .shaped(|dialog| {
                 dialog.id(dialog_id(KEY)).resizable(true).overlay(|overlay| {
                     // design: allow[literal-size/vec2](Character Style Options' opening and minimum sizes in points: every page fits)
-                    overlay.size(egui::vec2(760.0, 480.0)).min_size(egui::vec2(640.0, 480.0))
+                    overlay.size(egui::vec2(760.0, 580.0)).min_size(egui::vec2(640.0, 580.0))
                 })
             })
             .show(ui, |ui, _, pending| {
