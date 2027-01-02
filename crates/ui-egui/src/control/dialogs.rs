@@ -493,6 +493,11 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     {
         return Some(command);
     }
+    // Go to Frame is no command: it is judged as the playhead move its OK runs.
+    if crate::panels::timeline_go_to_frame::owns(&key) {
+        let (command, params) = crate::panels::timeline_go_to_frame::command(fields_of(app, id).get("frame").and_then(Value::as_f64)?);
+        return Some((command.to_owned(), params));
+    }
     // Custom Grid Size is judged as the grid change its OK runs, with the columns and rows it gives.
     if crate::transform_tool::owns_custom_grid(&key) {
         return crate::transform_tool::custom_grid_command(fields_of(app, id));
@@ -762,7 +767,9 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     let asks_styles = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app) == Some(id);
     // Justification's OK runs `type.setStyle` after the dialog closed: an error of the engine that the dialog's checks
     // could not foresee (a value it rejects) is the reply's error, as for the styles question.
-    let reports = asks_styles || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key));
+    // So is one of the playhead move Go to Frame's OK runs.
+    let reports =
+        asks_styles || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key) || crate::panels::timeline_go_to_frame::owns(&key));
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
     // Yes on the replace or the delete question was judged above (`command_of`), so its answer is not judged again as
     // synthetic input.

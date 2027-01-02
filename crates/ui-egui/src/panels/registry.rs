@@ -309,7 +309,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     },
     // The Timeline docks below the canvas; it lays out its own tracks.
     PanelEntry {
-        rows: |_| vec![PanelRow::Command(CommandRef::from(TimelineCommand::EnableShortcutKeys))],
+        rows: |_| {
+            vec![
+                PanelRow::Command(CommandRef::from(TimelineCommand::GoToFrame)),
+                PanelRow::Separator,
+                PanelRow::Command(CommandRef::from(TimelineCommand::EnableShortcutKeys)),
+            ]
+        },
         states: timeline_source_states,
         run: timeline_run,
         ..panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body)
@@ -330,21 +336,39 @@ pub(crate) static PANELS: &[PanelEntry] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "timelinePanel")]
 enum TimelineCommand {
+    #[command(label = "Go to Frame…")]
+    GoToFrame,
     #[command(label = "Enable Timeline Shortcut Keys")]
     EnableShortcutKeys,
 }
 
+#[derive(craft::ui::contract::MemoProps)]
+struct TimelineMenuFacts {
+    go_to_frame: bool,
+    shortcut_keys: bool,
+}
+
 fn timeline_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    let on = super::timeline_ui::shortcut_keys(app);
-    derived_states(app, name, &on, || vec![(CommandRef::from(TimelineCommand::EnableShortcutKeys), CommandState::new().enabled(true).checked(on))])
+    let facts = TimelineMenuFacts { go_to_frame: super::timeline_go_to_frame::available(app), shortcut_keys: super::timeline_ui::shortcut_keys(app) };
+    derived_states(app, name, &facts, || {
+        vec![
+            (CommandRef::from(TimelineCommand::GoToFrame), CommandState::new().enabled(facts.go_to_frame)),
+            (CommandRef::from(TimelineCommand::EnableShortcutKeys), CommandState::new().enabled(true).checked(facts.shortcut_keys)),
+        ]
+    })
 }
 
 fn timeline_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    if TimelineCommand::from_ref(command) != Some(TimelineCommand::EnableShortcutKeys) {
-        return false;
+    match TimelineCommand::from_ref(command) {
+        Some(TimelineCommand::GoToFrame) => {
+            super::timeline_go_to_frame::open(app);
+        }
+        Some(TimelineCommand::EnableShortcutKeys) => {
+            let next = !super::timeline_ui::shortcut_keys(app);
+            super::timeline_ui::set_shortcut_keys(app, ctx, next);
+        }
+        None => return false,
     }
-    let next = !super::timeline_ui::shortcut_keys(app);
-    super::timeline_ui::set_shortcut_keys(app, ctx, next);
     ctx.request_repaint();
     true
 }

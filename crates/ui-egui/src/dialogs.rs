@@ -253,6 +253,11 @@ pub(crate) mod params {
         },
         ParamFamily::new(crate::layers_panel_ui::owns, crate::layers_panel_ui::run),
         ParamFamily {
+            check: Some(crate::panels::timeline_go_to_frame::check),
+            document: Some(crate::panels::timeline_go_to_frame::document),
+            ..ParamFamily::new(crate::panels::timeline_go_to_frame::owns, crate::panels::timeline_go_to_frame::run)
+        },
+        ParamFamily {
             check: Some(image_processor_ui::check),
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == image_processor_ui::COMMAND, filter_dialog::run)
