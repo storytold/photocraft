@@ -337,15 +337,26 @@ pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
     g
 }
 
+/// Resolve a saved bare name. Only the additional built-ins yield to a
+/// defined shape. Its index is in the trailing group of [`all_groups`].
+pub fn resolve_shape_name(library: &[Group<ShapePreset>], name: &str, defined_index: Option<usize>) -> Option<(usize, usize)> {
+    let found = find(library, name, None);
+    let Some(index) = defined_index else { return found };
+    match found {
+        Some((gi, ii)) if !library::is_extra_preset(&library[gi].items[ii]) => found,
+        _ => Some((library.len(), index)),
+    }
+}
+
 /// Resolve against the same logical groups as `all_groups` without copying their paths.
 /// Explicitly naming Custom Shapes gives defined shapes priority over a library of that name.
 fn by_name(s: &Session, name: &str, group: Option<&str>) -> Option<(usize, usize)> {
     let library = &s.presets().shapes;
-    let defined = || s.edit_state.custom_shapes.iter().position(|item| item.name == name).map(|i| (library.len(), i));
+    let defined = || s.edit_state.custom_shapes.iter().position(|item| item.name == name);
     match group {
-        Some(CUSTOM_GROUP) => defined().or_else(|| find(library, name, group)),
+        Some(CUSTOM_GROUP) => defined().map(|i| (library.len(), i)).or_else(|| find(library, name, group)),
         Some(_) => find(library, name, group),
-        None => find(library, name, None).or_else(defined),
+        None => resolve_shape_name(library, name, defined()),
     }
 }
 
@@ -452,7 +463,7 @@ pub fn shape_position(groups: &[Group<ShapePreset>], gi: usize, ii: usize, has_c
 }
 
 /// The shape `p` names, as (group index, index in the group) of [`all_groups`]: `position` in `group` when given (two
-/// custom shapes can share a name, #14291), else the first shape named `preset` (in `group` when given). With both,
+/// custom shapes can share a name, #14291), else the first match in `group` or [`resolve_shape_name`] for a bare name. With both,
 /// `preset` must be the name at `position`, so a position that went stale is refused rather than another shape used.
 /// `None` without `position` or `preset`.
 fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
@@ -681,8 +692,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let at = match action.as_str() {
         "rename" | "delete" if p.get("position").is_some() => locate(s, p, CMD)?,
-        // Without a position, the first shape of the name in `group` (in every group without one; a preset of that
-        // name comes first), and only a custom one is renamed or deleted here; an unknown name gets the presets' error.
+        // Without a position, use the same name resolution as placement. An unknown name gets the presets' error.
         // A padded `group` a library group has exactly (` Set ` next to `Set`) is handled here too: the presets'
         // edit would trim it and reach the other group.
         "rename" | "delete" => {

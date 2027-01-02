@@ -1267,7 +1267,7 @@ pub(crate) fn shape_ref(key: &str, with_position: bool) -> Value {
 
 /// Where the shape of the panel `key` ([`shape_keys`]) is in `groups`: (group index, index in the group). A key with a
 /// group and position is that shape while it still has the key's name, and otherwise (the library changed since) the
-/// first shape of the name, as [`finish_custom_shape`] falls back to. `has_custom` as for [`shape_keys`].
+/// same bare-name match as [`finish_custom_shape`]. `has_custom` as for [`shape_keys`].
 pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool, key: &str) -> Option<(usize, usize)> {
     shape_at_as(groups, has_custom, key, None)
 }
@@ -1290,10 +1290,19 @@ pub(crate) fn shape_at_as(
         let (gi, ii) = photocraft_engine::presets::shapes::shape_at_position(groups, r["group"].as_str()?, position, has_custom)?;
         groups.get(gi)?.items.get(ii).filter(|s| s.name == name && same(s)).map(|_| (gi, ii))
     };
-    let named = |wanted: &dyn Fn(&ShapePreset) -> bool| {
-        groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|s| s.name == name && wanted(s)).map(|ii| (gi, ii)))
+    let matching_outline = || {
+        path?;
+        groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|s| s.name == name && same(s)).map(|ii| (gi, ii)))
     };
-    exact().or_else(|| named(&same)).or_else(|| named(&|_| true))
+    exact().or_else(matching_outline).or_else(|| {
+        let (library, defined) = if has_custom {
+            let (custom, library) = groups.split_last()?;
+            (library, custom.items.iter().position(|s| s.name == name))
+        } else {
+            (groups, None)
+        };
+        photocraft_engine::presets::shapes::resolve_shape_name(library, name, defined)
+    })
 }
 
 /// The outline of the shape the row `key` names, kept with a chosen key ([`shape_at_as`]).
