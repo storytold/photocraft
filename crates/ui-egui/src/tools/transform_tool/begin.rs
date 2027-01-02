@@ -232,6 +232,27 @@ pub(crate) fn refuse_locked(app: &mut PhotocraftApp, message: &'static str) -> S
     message.into()
 }
 
+/// The target for Free Transform and its guards. In Multichannel mode with several inks targeted
+/// (`all_inks` with more than one ink plate), the first ink only stands for the composite, so keep
+/// the ordinary composite/layer target (matching `targeted_channel` in `channel_cmds::targeting`).
+fn transform_target(app: &PhotocraftApp) -> serde_json::Value {
+    if all_inks_targeted(app) {
+        return json!("pixels");
+    }
+    crate::canvas::paint_target(app)
+}
+
+/// Every ink of a multi-ink Multichannel document is targeted: the picture is held in the ink
+/// plates, and the Background layer the box would open on is empty. A one-ink document (such as
+/// Grayscale converted to Multichannel) is a single target and keeps opening on that ink.
+fn all_inks_targeted(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Multichannel && st.channel_view.several_inks(&st.doc))
+}
+
+/// Why Free Transform refuses while every ink is targeted: it moves one plate, so the plates would no
+/// longer line up, and the empty Background would be reported as "the layer is empty".
+const ALL_INKS_UNSUPPORTED: &str = "Free Transform of all inks is not supported yet; target a single ink";
+
 /// The alert that refuses `entry` because of a layer linked to the selected ones (#28317). A mask or channel that opens
 /// a box of its own, and the entries and locks not measured in the reference, give `None`.
 fn linked_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
@@ -243,7 +264,7 @@ fn linked_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
         Entry::Scaling => tc::linked_background(&st.doc, &targets).map(|_| TRANSFORM_LINKED_LOCKED),
         _ => None,
     }?;
-    let target = json!({ "target": crate::canvas::paint_target(app) });
+    let target = json!({ "target": transform_target(app) });
     matches!(lone_surface(st, &target), Ok(None)).then_some(message)
 }
 
@@ -253,7 +274,7 @@ fn linked_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
 fn lock_refusal(app: &PhotocraftApp, entry: Entry) -> Option<&'static str> {
     use photocraft_engine::transform_cmds as tc;
     let st = app.session.active()?;
-    let target = json!({ "target": crate::canvas::paint_target(app) });
+    let target = json!({ "target": transform_target(app) });
     if lone_surface(st, &target).ok()?.is_some() {
         return tc::linked_mask_locked(&st.doc, st.active_layer, &target).then_some(LOCKED);
     }
@@ -311,6 +332,9 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
     if crate::canvas::multiple_color_target(app) {
         return Err("Move and transforms on several colour channels are not implemented yet".into());
     }
+    if all_inks_targeted(app) {
+        return Err(ALL_INKS_UNSUPPORTED.into());
+    }
     // Refused before the box opens rather than when it is committed (#2585), and before a floating selection drops,
     // which would add a History step.
     if let Some(message) = lock_refusal(app, entry) {
@@ -319,7 +343,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
     if app.session.active().is_some_and(|st| photocraft_engine::float_cmds::floating(st).is_some()) {
         app.run("select.drop", json!({}))?;
     }
-    let target = crate::canvas::paint_target(app);
+    let target = transform_target(app);
     let st = app.session.active().ok_or("no document")?;
     let (mut doc, document_path) = (st.doc.clone(), st.link_path().map(str::to_string));
     let target_params = json!({ "target": target });
@@ -599,14 +623,14 @@ pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64,
 
 /// The lone video layer a transform box would open on; the caller checks whether a path takes the box instead.
 fn video_layer(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
-    if app.ui.transform.is_some() || app.transform_preparing.is_some() {
+    if app.ui.transform.is_some() || app.transform_preparing.is_some() || all_inks_targeted(app) {
         return None;
     }
     let state = app.session.active()?;
     let layer = state.active_layer?;
     if state.doc.layer(layer)?.video.is_none()
         || photocraft_engine::transform_cmds::locked_for_transform(&state.doc, layer)
-        || crate::canvas::paint_target(app).as_str() != Some("pixels")
+        || transform_target(app).as_str() != Some("pixels")
     {
         return None;
     }
@@ -811,7 +835,7 @@ pub(super) fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
 fn opening_warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let st = app.session.active()?;
     let id = st.active_layer?;
-    let target = crate::canvas::paint_target(app);
+    let target = transform_target(app);
     if lone_surface(st, &json!({ "target": target })).ok()?.is_some() {
         return None;
     }
@@ -825,11 +849,15 @@ fn opening_warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
 /// Free Transform on a copy (⌥⌘T, no menu item): duplicates the active layer (with a selection,
 /// its selected pixels, as Layer via Copy) and transforms the copy (#352).
 pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    // Refused before the copy is made, so no History step is added and taken back.
+    if all_inks_targeted(app) {
+        return Err(ALL_INKS_UNSUPPORTED.into());
+    }
     let selection = app.session.active().is_some_and(|d| d.doc.selection.is_some());
     // A linked layer without a selection: the reference application makes no copy and frames the
     // whole link group, as Free Transform does (measured, #11217). Unlinked layers get the copy,
     // and so does a targeted mask (a lone target).
-    let target = crate::canvas::paint_target(app);
+    let target = transform_target(app);
     let linked = !selection
         && app.session.active().is_some_and(|st| {
             let lone = lone_surface(st, &json!({ "target": target }));

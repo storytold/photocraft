@@ -568,3 +568,50 @@ fn a_mask_moving_beneath_a_blur_layer_redraws_the_blurs_reach() {
     begin(&mut app, &gpu_ctx()).unwrap();
     redraws_all_that_changes(&mut app, (6.0, 0.0), (2.0, 0.0), (28, 16));
 }
+
+/// #36303: in Multichannel mode with several inks targeted (`all_inks`), Free Transform must not
+/// treat the placeholder first-ink target as a lone Cyan plate or convert a video layer before
+/// refusing; a one-ink document (Grayscale -> Multichannel) still opens on that lone ink.
+#[test]
+fn multichannel_all_inks_does_not_open_first_ink_box() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(st.channel_view.all_inks);
+    assert!(st.channel_view.several_inks(&st.doc));
+    assert_eq!(st.doc.channels.len(), 3);
+    let refused = begin(&mut app, &gpu_ctx()).expect_err("all-ink Multichannel composite must not open a lone Cyan transform box");
+    assert!(refused.contains("all inks") && refused.contains("single ink"), "{refused}");
+    assert!(app.ui.transform.is_none());
+    let history = app.session.active().unwrap().history.entries().len();
+    let copy = begin_copy(&mut app, &gpu_ctx()).expect_err("the copy entry refuses too");
+    assert_eq!(copy, refused);
+    assert_eq!(app.session.active().unwrap().history.entries().len(), history, "no layer is duplicated and taken back");
+
+    let layer_id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("video", |doc, _| {
+            let layer = doc.layer_mut(layer_id).unwrap();
+            let frame = layer.surface().cloned().unwrap_or_else(|| photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8));
+            layer.video = Some(photocraft_doc::VideoData::new(vec![frame], 24.0));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(video_layer_to_convert(&app), None, "video conversion prompt must not run before refusal");
+
+    app.run("channel.target", json!({"channel": 1})).unwrap();
+    assert!(!app.session.active().unwrap().channel_view.all_inks);
+    begin(&mut app, &gpu_ctx()).unwrap();
+    assert_eq!(app.ui.transform.as_ref().unwrap().target, Some(json!({"channel": 1})));
+
+    let mut gray = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    gray.run("image.mode.grayscale", json!({})).unwrap();
+    gray.run("image.mode.multichannel", json!({})).unwrap();
+    let st = gray.session.active().unwrap();
+    assert!(st.channel_view.all_inks);
+    assert!(!st.channel_view.several_inks(&st.doc));
+    assert_eq!(st.doc.channels.len(), 1);
+    begin(&mut gray, &gpu_ctx()).unwrap();
+    assert_eq!(gray.ui.transform.as_ref().unwrap().target, Some(json!({"channel": 0})));
+}
