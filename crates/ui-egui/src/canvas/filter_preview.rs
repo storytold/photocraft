@@ -35,7 +35,8 @@ mod tests;
 ///
 /// Crystallize divides its cell size evenly by the factor (#27718). On the web build a size with no
 /// divisor above 1 (293) keeps the document's factor instead of dropping to full size: that preview rounds
-/// its cells, and OK does not.
+/// its cells, and OK does not. Offset does the same for shifts with no common divisor above 1 (5 px): the
+/// preview rounds the shift, and OK does not (#34682).
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
     // Only the smart filters rendered by this preview constrain the factor.
     // The view's cap comes first: a filter that wants a divisor of its cell size (Mosaic, Crystallize) must

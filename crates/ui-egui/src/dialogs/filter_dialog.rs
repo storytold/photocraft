@@ -390,7 +390,8 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
 
 /// [`preview_factor`], where `exact_cells` is false on a path that cannot afford a full-size preview: Crystallize
 /// (and Color Halftone, for its radius) then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
-/// they scale, instead of falling back to the full-size copy (#27718).
+/// they scale, instead of falling back to the full-size copy (#27718). Offset does the same when its shifts have no
+/// common divisor above 1 (#34682).
 fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
     // the document's other filter layers in document pixels: full resolution.
@@ -435,6 +436,15 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
         let Some(r) = params.get("maxRadius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };
         let radius = r.round().clamp(4.0, 127.0) as u32;
         let exact = if r.fract().abs() == 0.5 { 1 } else { (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1) };
+        return if exact > 1 || exact_cells { exact } else { k };
+    }
+    // Offset shifts by whole pixels: 5 px at k = 2 became 3 proxy px = 6 px. Take the largest factor that divides both
+    // shifts evenly, as for Mosaic's cells (#34682). Where full size is too slow (`exact_cells` false), shifts with no
+    // divisor above 1 keep the factor given: the preview rounds the shift as it scales, instead of freezing the page.
+    if command == "filter.other.offset" {
+        let shift = |key: &str| params.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()).map_or(0, |v| v.round().abs() as u32);
+        let (horizontal, vertical) = (shift("horizontal"), shift("vertical"));
+        let exact = (1..=k).rev().find(|d| horizontal.is_multiple_of(*d) && vertical.is_multiple_of(*d)).unwrap_or(1);
         return if exact > 1 || exact_cells { exact } else { k };
     }
     // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
