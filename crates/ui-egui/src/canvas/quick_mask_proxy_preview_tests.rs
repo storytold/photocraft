@@ -106,11 +106,17 @@ fn quick_mask_levels_proxy_preview_covers_full_document() {
         "Quick Mask overlay origin must stay aligned with the document ({before_rect:?}), got {after_rect:?}"
     );
     // The CPU composite mesh underneath must also cover the full document, not 1/k.
-    for (id, r) in &after_meshes {
+    let composites: Vec<&(TextureId, Rect)> = after_meshes.iter().filter(|(id, _)| *id != after_tex).collect();
+    assert!(!composites.is_empty(), "expected a CPU composite mesh besides the Quick Mask overlay during proxy Levels preview, got {after_meshes:?}");
+    for (id, r) in composites {
         assert!(
             (r.width() - before_rect.width()).abs() < 2.0 && (r.height() - before_rect.height()).abs() < 2.0,
             "canvas texture {id:?} during proxy Levels preview (k={}) must cover the full document ({before_rect:?}), got {r:?}",
             preview.key.k
+        );
+        assert!(
+            (r.min.x - before_rect.min.x).abs() < 2.0 && (r.min.y - before_rect.min.y).abs() < 2.0,
+            "canvas texture {id:?} origin during proxy Levels preview must stay aligned with the document ({before_rect:?}), got {r:?}"
         );
     }
 }
