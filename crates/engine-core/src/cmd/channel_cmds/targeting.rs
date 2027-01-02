@@ -868,9 +868,7 @@ pub fn is_ink_filter(id: &str) -> bool {
 fn targets_all_inks(s: &Session, id: &str) -> bool {
     is_ink_filter(id)
         && s.active().is_some_and(|st| {
-            (st.channel_view.all_inks || is_lone_halftone_ink(st, id))
-                && st.doc.is_multichannel_inks_only()
-                && (st.doc.depth == photocraft_color::SampleType::U8 || !ink_tone_filter(id))
+            st.channel_view.all_inks && st.doc.is_multichannel_inks_only() && (st.doc.depth == photocraft_color::SampleType::U8 || !ink_tone_filter(id))
         })
 }
 
@@ -909,12 +907,11 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
         && params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64) == Some(first as u64)
 }
 
-/// Color Halftone over a Multichannel document whose only channel is an ink (#27381). That ink is screened as ink
-/// whatever the view says: a target set again (the filter preview's, the Channels panel's composite row) or a History
-/// jump clears `all_inks` for a single ink, which is then a target like any other channel (#28413), and the canvas must
-/// not change from what the preview and the first run showed.
-fn is_lone_halftone_ink(st: &DocState, id: &str) -> bool {
-    id == crate::filters::COLOR_HALFTONE && is_lone_channel(&st.doc) && st.doc.channels[0].spot.is_some()
+/// Whether a Multichannel document holds exactly one ink (besides any alpha channel). Its ink cannot be told from
+/// "every ink": `channel.target`, the filter preview's session and a History jump (#28413) clear the view's every-ink
+/// flag for it, and a target naming it is the same ink, so Color Halftone screens it as ink on every path (#27381).
+pub(crate) fn has_one_ink(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.iter().filter(|c| c.spot.is_some()).count() == 1
 }
 
 /// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
@@ -924,7 +921,7 @@ fn is_lone_halftone_ink(st: &DocState, id: &str) -> bool {
 /// [`fans_out_over_inks`]).
 pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
     let st = s.active()?;
-    if !(st.channel_view.all_inks || is_lone_halftone_ink(st, id)) || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(s, id, params) {
+    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(s, id, params) {
         return None;
     }
     if params.get("list").and_then(Value::as_bool) == Some(true) {

@@ -278,6 +278,7 @@ pub use spot::{merge_misfit, mergeable};
 pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
+pub(crate) use targeting::has_one_ink;
 pub use targeting::inject_target;
 pub use targeting::is_channel_target;
 pub use targeting::remove_fills_pixels;

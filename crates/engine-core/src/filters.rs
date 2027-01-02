@@ -890,9 +890,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         label = name.to_string();
     }
-    // Color Halftone on each ink of a Multichannel document in turn screens the ink as ink (#27381).
-    let screens_ink =
-        id == COLOR_HALFTONE && s.slot_or_default::<ScreeningInks>().0 && s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, p));
+    // Color Halftone on each ink of a Multichannel document in turn screens the ink as ink, and so does a call on the one
+    // ink of a document, however its target was reached (#27381).
+    let screens_ink = id == COLOR_HALFTONE
+        && s.active().is_some_and(|st| {
+            crate::channel_cmds::is_multichannel_ink(&st.doc, p) && (s.slot_or_default::<ScreeningInks>().0 || crate::channel_cmds::has_one_ink(&st.doc))
+        });
     if id == "filter.blur.motionBlur" {
         motion_blur_refusal(s, p)?;
     }

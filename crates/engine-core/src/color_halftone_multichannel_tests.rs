@@ -315,24 +315,38 @@ fn one_ink_alone_is_screened_as_ink() {
     }
 }
 
-/// The one ink is screened as ink whether or not the view still says "every ink": the filter preview targets the
-/// composite again, and a History jump clears the flag for a single ink. The result is the same as right after the
-/// conversion.
+/// The one ink of a document is screened as ink on every path to it: right after the conversion (every ink is the
+/// target), after the view lost "every ink" (the filter preview targets the composite again, and a History jump clears
+/// the flag for a single ink), with its row targeted in the Channels panel, and named by the call. Beside an alpha
+/// channel too.
 #[test]
-fn one_ink_is_screened_as_ink_when_the_view_lost_every_ink() {
-    let one = || {
-        let mut s = crate::session();
-        picture(&mut s, 8, "grayscale");
-        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
-        s.execute("image.mode.multichannel", json!({})).unwrap();
-        s
-    };
-    let mut fresh = one();
-    let before = channels(&fresh)[0].clone();
-    fresh.execute(COMMAND, entered()).unwrap();
-    let mut lost = one();
-    lost.active_mut().unwrap().channel_view.all_inks = false;
-    lost.execute(COMMAND, entered()).unwrap();
-    assert_ne!(channels(&fresh)[0], before, "the ink is screened");
-    assert_eq!(channels(&lost)[0], channels(&fresh)[0], "screened as ink, as right after the conversion");
+fn one_ink_is_screened_as_ink_however_it_is_targeted() {
+    for alpha in [false, true] {
+        let one = || {
+            let mut s = crate::session();
+            picture(&mut s, 8, "grayscale");
+            if alpha {
+                s.execute("channel.new", json!({"name": "Alpha", "fill": "black"})).unwrap();
+            }
+            s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+            s.execute("image.mode.multichannel", json!({})).unwrap();
+            s
+        };
+        let mut fresh = one();
+        let before = channels(&fresh)[0].clone();
+        fresh.execute(COMMAND, entered()).unwrap();
+        assert_ne!(channels(&fresh)[0], before, "alpha {alpha}: the ink is screened");
+        for path in ["the view lost every ink", "the composite targeted again", "its row targeted", "named by the call"] {
+            let mut s = one();
+            let mut params = entered();
+            match path {
+                "the view lost every ink" => s.active_mut().unwrap().channel_view.all_inks = false,
+                "the composite targeted again" => drop(s.execute("channel.target", json!({"channel": "composite"})).unwrap()),
+                "its row targeted" => drop(s.execute("channel.target", json!({"channel": 0})).unwrap()),
+                _ => params["target"] = json!({"channel": 0}),
+            }
+            s.execute(COMMAND, params).unwrap();
+            assert_eq!(channels(&s)[0], channels(&fresh)[0], "alpha {alpha}: {path}: screened as ink, as right after the conversion");
+        }
+    }
 }
