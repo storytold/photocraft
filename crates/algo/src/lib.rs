@@ -78,6 +78,8 @@ mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_glass_textures_tests;
 #[cfg(test)]
+mod filter_gallery_grain_speckle_tests;
+#[cfg(test)]
 mod filter_gallery_mosaic_tiles_tests;
 #[cfg(test)]
 mod filter_gallery_note_paper_tests;

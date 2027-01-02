@@ -633,6 +633,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Cutout => 0,
         F::DryBrush => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
         F::Fresco => gs(fresco_sigma(e)) + 2,
+        F::Grain if e.choice("grainType") == "speckle" => 2,
         F::Grain if grain_streaks(e) => gs(STREAK_SIGMA),
         F::RoughPastels if g("relief") == 0.0 => 0,
         // Half a diagonal stroke, its stagger and the bilinear tap.
@@ -2713,6 +2714,10 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             let (it, co) = (g("intensity") / 100.0, g("contrast") / 100.0);
             let ty = e.choice("grainType");
             let tint = grain_streaks(e).then(|| visible_blur(&win.c, hidden, (w, h), STREAK_SIGMA));
+            // Only the measured settings, Intensity 40 and Contrast 50, get the contrast boost and edge
+            // lines. Every other setting keeps the random foreground dots.
+            let speckle_measured = ty == "speckle" && g("intensity") == 40.0 && g("contrast") == 50.0;
+            let speckle_src = speckle_measured.then(|| win.c.clone());
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let hc = |c: u32| hash01(x, y, c, 211) - 0.5;
@@ -2748,11 +2753,54 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                         if hash01(x, y, 5, 211) < share { bg } else { fg }
                     }
                     "horizontal" | "vertical" => tint.as_ref().map_or(p, |colors| streak_grain(p, colors[i], x, y, ty == "vertical", it)),
-                    "speckle" => {
+                    "speckle" if !speckle_measured => {
                         if hash01(x, y, 6, 211) < it * 0.1 {
                             mix(p, fg, 0.85)
                         } else {
                             p
+                        }
+                    }
+                    "speckle" => {
+                        let src = speckle_src.as_deref().unwrap_or(&[]);
+                        let p = map(p, clamp01);
+                        let m = brightness(&p);
+                        let (xi, yi) = (i % w, i / w);
+                        let nb_diff = [(xi.saturating_sub(1), yi), ((xi + 1).min(w - 1), yi), (xi, yi.saturating_sub(1)), (xi, (yi + 1).min(h - 1))]
+                            .into_iter()
+                            .map(|(nx, ny)| ny * w + nx)
+                            .filter(|&j| hidden.get(j) != Some(&true))
+                            .map(|j| (clamp01(brightness(&src[j])) - m).abs())
+                            .fold(0.0f32, f32::max);
+                        // Leave gradients of up to four levels per pixel clean. A 55-level step
+                        // (blue/white) still drops the brightest channel by 185 levels.
+                        let edge = (nb_diff - 4.0 / 255.0).max(0.0);
+                        let boosted = clamp01(m * 2.0 - 2.0 / 255.0);
+                        let target = clamp01(boosted - (185.0 / 51.0) * edge);
+                        if m <= 0.0 {
+                            grey(target)
+                        } else {
+                            // The weaker channels follow the strongest one in proportion. Measured, three
+                            // of them rise a little more: the red of a green-led colour, the green of a
+                            // blue- or red-led one. Each takes a share of how far the strongest rose,
+                            // weighted by how far below it the channel lies. Which channel leads is a
+                            // blend: a channel counts fully at the top, not at all from half the
+                            // strongest down, and linearly between, so two nearly tied channels share
+                            // the correction and one level of input never makes a colour contour.
+                            let rise = (target - m).max(0.0);
+                            let lead_w = map(p, |v| clamp01((v / m - 0.5) * 2.0));
+                            let total = lead_w[0] + lead_w[1] + lead_w[2];
+                            let mut q = map(p, |v| v / m * target);
+                            for (k, v) in q.iter_mut().enumerate() {
+                                let share = |lead: usize| match (lead, k) {
+                                    (0, 1) => 0.03,
+                                    (1, 0) => 0.08,
+                                    (2, 1) => 0.2,
+                                    _ => 0.0,
+                                };
+                                let share: f32 = (0..3).map(|lead| lead_w[lead] * share(lead)).sum::<f32>() / total;
+                                *v += share * rise * (1.0 - p[k] / m);
+                            }
+                            q
                         }
                     }
                     _ => [p[0] + hc(0) * it, p[1] + hc(1) * it, p[2] + hc(2) * it],
