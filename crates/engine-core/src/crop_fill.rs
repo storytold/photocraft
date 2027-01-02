@@ -619,8 +619,8 @@ mod tests {
 
     /// The active layer takes the fill from the Background only as a visible, unlocked pixel layer
     /// with visible, unlocked ancestors: each unmeasured state keeps the Background. Every state
-    /// here is a pure function of the layer tree; `crop_content_aware_layers.rs` runs a few of them
-    /// through `image.crop`.
+    /// here is a pure function of the layer tree; `background_colour_tests` and `delete_off_tests`
+    /// run a few of them through `image.crop`.
     #[test]
     fn only_a_visible_unlocked_active_raster_takes_the_fill() {
         use photocraft_doc::{Layer, LayerContent, TextLayer};

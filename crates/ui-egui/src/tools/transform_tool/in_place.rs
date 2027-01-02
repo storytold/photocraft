@@ -21,7 +21,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::kurbo::Point;
-use craft::draw::ui::transform::Interpolation;
 use craft::imaging::ui::transform_preview::{PreviewMap, PreviewMesh, PreviewTextures, StylePlan, StyledContent, StyledPreview, StyledSource, resample};
 use craft::ui::canvas::PixelRect;
 use egui::ColorImage;
@@ -32,6 +31,7 @@ use photocraft_geom::{Affine, Rect};
 use photocraft_raster::Surface;
 
 use super::begin::rect_to_quad_affine;
+use super::draw::Nearest;
 use super::preview::{SourcePixels, composite_at, has_rendered_smart_filters, hide_ids, over_under, par_rows, plain};
 use crate::PhotocraftApp;
 use crate::state::FreeTransform;
@@ -144,7 +144,8 @@ enum Change<'a> {
     Moved {
         textures: &'a PreviewTextures,
         place: Place,
-        nearest: bool,
+        /// Evaluated at the sampling resolution of each pass in [`moved_pixels`].
+        nearest: Nearest,
         /// Whether the texels have all of the layer's masks in them, not only the linked ones.
         masked: bool,
         /// The document columns the commit keeps ([`super::committed_columns`]).
@@ -191,8 +192,8 @@ pub(super) struct InPlaceSource<'a> {
 }
 
 impl<'a> InPlaceSource<'a> {
-    /// The source of the open box, when its content has to be composited in place.
-    pub(super) fn new(app: &'a PhotocraftApp) -> Option<Self> {
+    /// The source of the open box, when its content has to be composited in place at `zoom`.
+    pub(super) fn new(app: &'a PhotocraftApp, zoom: f32) -> Option<Self> {
         use std::hash::{Hash, Hasher};
         let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
         if !pv.ready() || t.selection || t.target.is_some() || t.path.is_some() || !t.layers.is_empty() {
@@ -236,7 +237,7 @@ impl<'a> InPlaceSource<'a> {
                 return None;
             }
             unfiltered = &[];
-            let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+            let nearest = super::draw::preview_nearest(app, t, zoom);
             let mesh = |w: &SessionWarp, frame| Place::Mesh(PreviewMap::mesh(&w.mesh, frame).build(1.0, [1.0, 1.0]));
             // As the box draws the texels on their own (`draw::show_preview`).
             let (place, textures, warped) = if let Some(w) = t.session.warp() {
@@ -262,8 +263,6 @@ impl<'a> InPlaceSource<'a> {
             let masked = warped && !matches!(layer.content, LayerContent::Raster(_));
             (Change::Moved { textures, place, nearest, masked, columns }, false)
         } else {
-            let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
-            nearest.hash(&mut hasher);
             let mut key = hasher.clone();
             quad.map(|p| p.map(f64::to_bits)).hash(&mut key);
             // What the commit refuses stays where it is.
@@ -278,6 +277,11 @@ impl<'a> InPlaceSource<'a> {
                 // A frame in the group can't take perspective: then the group stays too.
                 (x0, y0, x1, y1) = (x0.min(rect[0]), y0.min(rect[1]), x1.max(rect[2]), y1.max(rect[3]));
             }
+            // A reduced document reduces the group and where it goes alike, so the box's own scale decides.
+            let size = [rect[2] - rect[0], rect[3] - rect[1]].map(|v| v.round() as usize);
+            let source_scale = PreviewMap::quad(quad.map(|[x, y]| Point::new(x, y))).source_scale(size);
+            let nearest = super::draw::preview_nearest(app, t, zoom).at(1.0, source_scale);
+            nearest.hash(&mut hasher);
             // Smart objects without their filters can reach past the box, where they are and where it puts them,
             // those shown since it opened too. So can a paragraph's letters past its text box.
             let sources = super::preview::unfiltered_bounds(layer, unfiltered).union(&pv.texture_rect.unwrap_or(Rect::EMPTY));
@@ -746,7 +750,7 @@ pub(super) fn mark_reach(surface: &mut Surface, whole: Rect, shown: Rect, sample
 
 /// The moving texels where `place` (document pixels) puts them, in pixels `k` times larger, as far as `within`; and,
 /// when the layer's effects `span` its frame, the markers of how far the rest reach ([`mark_reach`]).
-fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: bool, columns: Option<(f64, f64)>, k: f64, within: Rect, span: bool) -> Surface {
+fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: Nearest, columns: Option<(f64, f64)>, k: f64, within: Rect, span: bool) -> Surface {
     let mut surface = Surface::new(photocraft_color::PixelFormat::RGBA8);
     let source_scale = match place {
         Place::Quad(quad) => PreviewMap::quad(*quad).source_scale(textures.size()),
@@ -756,7 +760,10 @@ fn moved_pixels(textures: &PreviewTextures, place: &Place, nearest: bool, column
     // The moved pixels over `r`, in pixels `step` times larger than the surface's.
     let sample = |r: Rect, step: i32| -> Option<Vec<[f32; 4]>> {
         let k = k * f64::from(step);
-        let level = PreviewTextures::choose((1.0 / k) as f32, source_scale, nearest).level;
+        let scale = 1.0 / k;
+        // Coarse reach scans need to pick up thin features, even at scales that still use level 0.
+        let nearest = nearest.at(scale, source_scale) && (step == 1 || nearest == Nearest::Always);
+        let level = PreviewTextures::choose(scale as f32, source_scale, nearest).level;
         let (image, uv) = textures.level_image(level).filter(|_| !r.is_empty())?;
         let at = points(k);
         let mut texels = match (place, at.as_slice()) {
@@ -917,5 +924,44 @@ fn write_scaled(surface: &mut Surface, textures: &PreviewTextures, to: Rect, k: 
         });
         surface.write_region(band, &out);
         top = band.y1;
+    }
+}
+
+#[test]
+fn quarter_size_smart_object_keeps_one_pixel_stripes_in_the_composite() {
+    use craft::imaging::ui::transform_preview::PreviewPixels;
+    use egui::Color32;
+
+    let mut image = ColorImage::filled([200, 200], Color32::WHITE);
+    for texel in image.pixels.iter_mut().step_by(4) {
+        *texel = Color32::BLACK;
+    }
+    let textures = PreviewTextures::new(&mut Default::default(), "striped smart object", PreviewPixels::new(image, [1.0, 1.0]));
+    let place = Place::Quad(corners([0.0, 0.0, 50.0, 50.0]).map(|[x, y]| Point::new(x, y)));
+    let moved = moved_pixels(&textures, &place, Nearest::ZoomedIn, None, 1.0, Rect::new(0, 0, 50, 50), false);
+    for x in 10..40 {
+        let [red, _, _, alpha] = moved.rgba(x, 25);
+        assert!(red > 0.0 && red < 1.0 && alpha == 1.0, "black stripes should contribute to the white field at x={x}");
+    }
+}
+
+#[test]
+fn coarse_smart_object_reach_keeps_a_thin_edge_outside_the_visible_area() {
+    use craft::imaging::ui::transform_preview::PreviewPixels;
+    use egui::Color32;
+
+    let within = Rect::new(32, 32, 64, 64);
+    for height in [1024, 2048] {
+        let mut image = ColorImage::filled([2048, height], Color32::TRANSPARENT);
+        for row in image.pixels.as_chunks_mut::<2048>().0 {
+            row[0] = Color32::WHITE;
+            row[32..].fill(Color32::WHITE);
+        }
+        let textures = PreviewTextures::new(&mut Default::default(), "thin edge", PreviewPixels::new(image, [1.0, 1.0]));
+        let place = Place::Quad(corners([0.0, 0.0, 2048.0, height as f64]).map(|[x, y]| Point::new(x, y)));
+        let moved = moved_pixels(&textures, &place, Nearest::ZoomedIn, None, 1.0, within, true);
+        let bounds = moved.content_bounds();
+        assert!(!bounds.is_empty(), "the reach scan produced no pixels for a 2048 × {height} source");
+        assert!(bounds.x0 < within.x0, "the reach scan missed the thin edge of a 2048 × {height} source");
     }
 }

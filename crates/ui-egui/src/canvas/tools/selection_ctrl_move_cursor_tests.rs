@@ -1,7 +1,8 @@
 //! ⌘ (Ctrl on Windows) with a selection tool outside the selection, or with none, hands the press to the temporary
 //! Move tool, so the pointer is the Move tool's cursor; ⌘+Alt the move-duplicate cursor the selection shows inside
-//! (#19882; the Polygonal Lasso #20372). Inside the selection ⌘ keeps the scissors (the Magnetic Lasso its own cursor: it has no selection cursors
-//! inside yet), and releasing ⌘ brings the tool's cursor back.
+//! (#19882; the Polygonal Lasso #20372). Inside the selection ⌘ shows Move when the adjustment layer itself
+//! is targeted (#29255). On a pixel layer, ⌘ keeps the selection tool's cursor, and releasing ⌘ brings the
+//! tool's unmodified cursor back.
 //! Driven through real egui input on the real canvas; the assertions read the cursor the tool asked the tool host for.
 
 use craft::behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
@@ -30,10 +31,22 @@ fn move_tools_cursor() -> Option<Cursor> {
 const TOOLS: [Tool; 5] = [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::RectMarquee, Tool::EllipseMarquee];
 
 /// The selection over 50..150 × 50..150; (100, 100) is inside it, (300, 220) outside.
-fn selected(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = harness(tool);
+fn select_rectangle(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     h.state_mut().run("select.rect", json!({"x": 50, "y": 50, "width": 100, "height": 100})).unwrap();
     h.run_steps(2);
+}
+
+fn selected(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = harness(tool);
+    select_rectangle(&mut h);
+    h
+}
+
+fn selected_adjustment(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = harness(tool);
+    h.state_mut().session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    // Creating the layer from a selection would consume the selection to make its mask.
+    select_rectangle(&mut h);
     h
 }
 
@@ -88,6 +101,43 @@ fn command_outside_the_selection_shows_the_move_tools_cursor_and_inside_the_tool
     }
 }
 
+#[test]
+fn plain_command_inside_an_adjustment_selection_shows_move_for_each_selection_tool() {
+    let mover = move_tools_cursor();
+    let mut h = selected_adjustment(Tool::RectMarquee);
+    for tool in TOOLS.into_iter().chain([Tool::SingleRowMarquee, Tool::SingleColumnMarquee, Tool::MagicWand]) {
+        h.state_mut().ui.tool = tool;
+        let [own, cmd, shift, alt, released] = cursors(&mut h, 100.0, 100.0);
+        assert_eq!(cmd, mover, "{tool:?}, ⌘ inside moves the whole adjustment");
+        assert_ne!(shift, mover, "{tool:?}, ⌘+Shift keeps the selection cursor");
+        assert_ne!(alt, mover, "{tool:?}, ⌘+Alt keeps the selection cursor");
+        assert_ne!(own, mover, "{tool:?}: without ⌘ the tool keeps its cursor");
+        assert_eq!(released, own, "{tool:?}: releasing ⌘ brings the tool's cursor back");
+    }
+}
+
+#[test]
+fn command_inside_an_adjustment_selection_keeps_the_mask_channel_and_floating_cursors() {
+    let mut h = selected_adjustment(Tool::RectMarquee);
+    let scissors = Some(Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors)));
+    let app = h.state_mut();
+    app.ui.mask_target = true;
+    app.sync_mask_targets();
+    assert_eq!(cursor_at(&mut h, 100.0, 100.0, Modifiers::COMMAND), scissors, "targeted layer mask");
+
+    let app = h.state_mut();
+    app.run("channel.new", json!({"name": "Alpha", "fill": "white"})).unwrap();
+    app.run("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+    assert_eq!(cursor_at(&mut h, 100.0, 100.0, Modifiers::COMMAND), scissors, "targeted alpha channel");
+
+    let app = h.state_mut();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.run("select.float", json!({"target": "mask"})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_mask_targets();
+    assert_eq!(cursor_at(&mut h, 100.0, 100.0, Modifiers::COMMAND), Some(Cursor::System(CursorIcon::Default)), "floating piece");
+}
+
 /// A click at document point (`x`, `y`): the Polygonal Lasso's first point, which opens its outline.
 fn click(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) {
     let pos = screen(h, x, y);
@@ -115,4 +165,27 @@ fn command_with_a_polygon_outline_open_shows_the_lassos_close_cursor() {
     let close = Some(Cursor::from(PaintedCursor::pointer_tool_badged(pointer, icon, Some(CursorBadge::Close))));
     assert_ne!(cmd, mover, "⌘ with an outline open: not the Move tool's cursor");
     assert_eq!(cmd, close, "⌘ with an outline open: the Polygonal Lasso's close cursor");
+}
+
+#[test]
+fn command_click_inside_an_adjustment_selection_closes_the_polygon_outline() {
+    let mut h = selected_adjustment(Tool::PolygonLasso);
+    click(&mut h, 250.0, 200.0);
+    click(&mut h, 250.0, 100.0);
+
+    let own = cursor_at(&mut h, 300.0, 220.0, Modifiers::NONE);
+    let Some(Cursor::Painted(PaintedCursor::PointerTool { pointer, icon, .. })) = own else {
+        panic!("the Polygonal Lasso's own cursor is its pointer with its icon, got {own:?}");
+    };
+    let close = Some(Cursor::from(PaintedCursor::pointer_tool_badged(pointer, icon, Some(CursorBadge::Close))));
+    assert_eq!(cursor_at(&mut h, 100.0, 100.0, Modifiers::COMMAND), close, "⌘ inside the selection offers to close the polygon");
+
+    let pos = screen(&h, 100.0, 100.0);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND });
+        h.run_steps(1);
+    }
+    assert!(!h.state().canvas_tools.selection.outline_open(), "⌘-click closes the outline on its canvas");
+    let selection = h.state().session.active().unwrap().doc.selection.as_ref().unwrap();
+    assert!(selection.sample_channel(220, 130, 0) > 0.0, "the polygon was selected beyond the original rectangle");
 }

@@ -248,24 +248,64 @@ fn classic_ink_ramp(f: &Fill, native: impl Fn(photocraft_doc::Color) -> [f32; 5]
 /// Native CMYK solid/gradient pixels at document depth; patterns return `None`.
 /// Use the same samples for rendering and PSD caches to avoid a lossy RGB separation.
 pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_color::SampleType) -> Option<photocraft_raster::Surface> {
-    let native = |c: photocraft_doc::Color| {
-        let c = c.in_mode(photocraft_color::ColorMode::Cmyk);
-        [c.c[0], c.c[1], c.c[2], c.c[3], c.alpha]
-    };
     let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Cmyk, depth, true));
     match f {
-        Fill::Solid(c) => surface.fill_rect(rect, &native(*c)),
+        Fill::Solid(c) => surface.fill_rect(rect, &native_cmyk(*c)),
         Fill::Gradient { .. } => {
-            // 32 bit and the built-in conversion were not measured: they keep the ramp of the render stops.
-            let own_profile = depth != photocraft_color::SampleType::F32 && photocraft_color::convert::active_cmyk_space().is_some();
-            let inks = if own_profile { classic_ink_ramp(f, native) } else { None };
-            let px = render_ramp(f, rect, frame, inks.or_else(|| Ramp::with_colors(f, native)), None);
+            let px = render_ramp(f, rect, frame, cmyk_ramp(f, depth), None);
             surface.write_region(rect, px.as_flattened());
         }
         Fill::Pattern { .. } => return None,
     }
     surface.prune();
     Some(surface)
+}
+
+/// The ink ramp [`render_cmyk_fill`] draws gradient `f` with at `depth`.
+fn cmyk_ramp(f: &Fill, depth: photocraft_color::SampleType) -> Option<Ramp<5>> {
+    // 32 bit and the built-in conversion were not measured: they keep the ramp of the render stops.
+    let own_profile = depth != photocraft_color::SampleType::F32 && photocraft_color::convert::active_cmyk_space().is_some();
+    let inks = if own_profile { classic_ink_ramp(f, native_cmyk) } else { None };
+    inks.or_else(|| Ramp::with_colors(f, native_cmyk))
+}
+
+/// The native CMYK samples (C, M, Y, K, alpha per pixel, row-major) of gradient `f` over `rect`,
+/// as [`render_cmyk_fill`] writes them; `Ok(None)` for a solid colour or a pattern. For callers
+/// that write the samples into their own surface with a fallible write; fails rather than aborts
+/// when the samples cannot be allocated.
+pub fn try_render_cmyk_gradient(
+    f: &Fill,
+    rect: Rect,
+    frame: Rect,
+    depth: photocraft_color::SampleType,
+) -> Result<Option<Vec<[f32; 5]>>, photocraft_raster::AllocationError> {
+    let Fill::Gradient { .. } = f else { return Ok(None) };
+    let mut px = try_pixels::<5>(rect)?;
+    render_ramp_into(f, rect, frame, cmyk_ramp(f, depth).as_ref(), None, &mut px);
+    Ok(Some(px))
+}
+
+/// [`render_quantized`] that fails rather than aborts when the pixels cannot be allocated.
+pub fn try_render_quantized(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>) -> Result<Vec<[f32; 4]>, photocraft_raster::AllocationError> {
+    let mut px = try_pixels::<4>(rect)?;
+    render_quantized_into(f, rect, frame, quantum, &mut px);
+    Ok(px)
+}
+
+/// Zeroed pixels of `N` samples over `rect`, allocated fallibly.
+fn try_pixels<const N: usize>(rect: Rect) -> Result<Vec<[f32; N]>, photocraft_raster::AllocationError> {
+    use photocraft_raster::AllocationError::{NotEnoughMemory, SizeOverflow};
+    let len = usize::try_from(rect.width()).ok().and_then(|w| usize::try_from(rect.height()).ok().and_then(|h| w.checked_mul(h))).ok_or(SizeOverflow)?;
+    let bytes = len.checked_mul(std::mem::size_of::<[f32; N]>()).ok_or(SizeOverflow)?;
+    let mut px = Vec::new();
+    px.try_reserve_exact(len).map_err(|_| NotEnoughMemory { bytes })?;
+    px.resize(len, [0.0f32; N]);
+    Ok(px)
+}
+
+fn native_cmyk(c: photocraft_doc::Color) -> [f32; 5] {
+    let c = c.in_mode(photocraft_color::ColorMode::Cmyk);
+    [c.c[0], c.c[1], c.c[2], c.c[3], c.alpha]
 }
 
 fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>) -> Vec<[f32; N]> {
