@@ -135,6 +135,27 @@ fn selected_pixels_move_under_a_blended_layer() {
     }
 }
 
+/// #28946: a selected pixel can cross either edge of a fixed path. The path clips the moved
+/// pixels in their new position, whether the box covers one layer or several.
+#[test]
+fn selected_pixels_preview_inside_the_stationary_vector_mask() {
+    for several in [false, true] {
+        let mut layer = moving();
+        let path = photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(52.0, 10.0), (96.0, 10.0), (96.0, 120.0), (52.0, 120.0)])]);
+        layer.vector_mask = Some(photocraft_doc::VectorMask::new(path));
+        let (mut app, id) = stacked(layer, vec![]);
+        if several {
+            let other = add(&mut app, pixels("second", Rect::new(8, 24, 16, 44), [1.0, 0.0, 0.0, 1.0]));
+            app.session.execute("layer.select", json!({"layer":id.0})).unwrap();
+            app.session.execute("layer.select", json!({"layer":other.0,"mode":"add"})).unwrap();
+        }
+        app.session.execute("select.rect", json!({"x":0,"y":20,"width":80,"height":32})).unwrap();
+        open_box(&mut app);
+        move_box(&mut app, 40.0, 0.0);
+        compare(&mut app, 1.0);
+    }
+}
+
 /// A box over several layers, whole or by their selected pixels, under the band.
 #[test]
 fn several_layers_move_under_a_blended_layer() {

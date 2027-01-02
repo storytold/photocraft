@@ -876,7 +876,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         reread_texels(&mut app.texture_serials, pv, t.session.warp().is_some(), st, authorize, LayerId(t.layer), frame);
     }
     // The same for the pixels a selection lifted out of a pixel layer: read them again from the document, as the box
-    // read them when it opened (`prepare_layer`), with the adjustments the view draws now.
+    // read them when it opened (`prepare_layer`), with the adjustments the view draws now; bare (`pv.bare`) while a
+    // composite lays the adjustments on them.
     if view_changed
         && pv.clip.is_none()
         && pv.several.is_none()
@@ -889,7 +890,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         && let Ok((part, _)) = photocraft_engine::transform_cmds::split_selected(surf, sel)
     {
         let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[layer.id]);
-        let how = super::preview::Texels { view, ..super::preview::Texels::flat(super::preview::Flat::box_phase(false)) };
+        let how = super::preview::Texels { view, ..super::preview::Texels::flat(super::preview::Flat::box_phase(pv.bare)) };
         let ((image, uv), _) = super::preview::moving_preview_image(&st.doc, layer.id, Some(&part), b, max_side, how, &[]);
         let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
         pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
@@ -901,7 +902,9 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         let shown = super::preview::covers_of(st, &st.doc);
         let now =
             photocraft_engine::smart_cmds::with_source_context(st.link_path(), authorize, || Several::shown(&shown, &sv.ids, &sv.lifted, &mut sv.unfiltered));
-        let blended = sv.stack.is_none() && ids.last().is_some_and(|top| super::has_uncovered_over(&st.doc, *top));
+        // As `prepare_several` asks: a layer over them that blends, or a vector mask that stays while pixels move.
+        let fixed_mask = sv.lifted.iter().any(|(id, _)| super::in_place::fixed_vector_mask(&st.doc, *id));
+        let blended = sv.stack.is_none() && (fixed_mask || ids.last().is_some_and(|top| super::has_uncovered_over(&st.doc, *top)));
         if blended {
             sv.stack = Some(Vec::new());
             let session = pv.session;

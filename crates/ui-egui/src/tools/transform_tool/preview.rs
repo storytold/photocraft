@@ -470,7 +470,8 @@ pub(super) fn prepare_several(
     // one by one too, and the stack is composited with them where the box puts them. Not with a
     // selection (part of a layer moves, part stays): not measured, so the box keeps its one texture.
     // A layer over them that blends with them needs the stack in any case (#27067).
-    let stack = (has_uncovered_over(doc, top) || (lifted.is_empty() && stays_between(doc, &ids))).then(Vec::new);
+    let fixed_mask = lifted.iter().any(|(id, _)| super::in_place::fixed_vector_mask(doc, *id));
+    let stack = (fixed_mask || has_uncovered_over(doc, top) || (lifted.is_empty() && stays_between(doc, &ids))).then(Vec::new);
     let styled = stack.is_some();
     // Opacity, fill, masks and styles are in the composite already.
     let mut unfiltered = Unfiltered::new();
@@ -1126,7 +1127,7 @@ pub(super) fn moving_preview_image(
     // of a raster layer, so its moving texels carry them (#205). Unlinked masks are left to the
     // composite (`transform_fx::PlacedMask`).
     let raw = lifted.is_some() || layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
-    let pixels = match layer.filter(|_| raw).and_then(|l| preview_mask(l, b, max_side)) {
+    let pixels = match layer.filter(|_| raw).and_then(|l| preview_mask(l, b, max_side, lifted.is_some())) {
         Some(mask) => pixels.masked(&mask),
         None => pixels,
     };
@@ -1416,12 +1417,14 @@ fn pass_through(layers: &[photocraft_doc::Layer], i: usize, mode: photocraft_col
 /// The layer's masks as the moving texels carry them: its enabled linked masks (the vector mask and
 /// feathering folded in as the compositor applies them). The unlinked ones stay in place and clip
 /// the moved pixels in the composite (`transform_fx::PlacedMask`). `None` when no enabled mask
-/// moves with the pixels.
-fn preview_mask(l: &photocraft_doc::Layer, b: photocraft_geom::Rect, max_side: usize) -> Option<PreviewMask> {
+/// moves with the pixels. A lifted selection leaves its vector mask on the layer (#28946).
+fn preview_mask(l: &photocraft_doc::Layer, b: photocraft_geom::Rect, max_side: usize, lifted: bool) -> Option<PreviewMask> {
     let mut linked = photocraft_doc::Layer::new(l.name.clone(), LayerContent::Raster(photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8)));
     linked.id = l.id;
     linked.mask = l.mask.clone().filter(|m| m.enabled && m.linked);
-    linked.vector_mask = l.vector_mask.clone().filter(|v| v.enabled && v.linked);
+    if !lifted {
+        linked.vector_mask = l.vector_mask.clone().filter(|v| v.enabled && v.linked);
+    }
     if let Some(surface) = photocraft_compose::masks::combined_mask(&linked, b) {
         return Some(read_mask(&surface, b, max_side, 1.0));
     }
@@ -1450,7 +1453,7 @@ pub(super) fn stays_between(doc: &Document, ids: &[LayerId]) -> bool {
 /// opacity and fill, but not its blend mode (the stack blends it), nor the masks, opacity or
 /// style of the groups around it, which stay in the stack and apply there. Of a layer that is `lifted` (only its
 /// selected pixels move) the stack also applies its look, once to those pixels and what stays: here
-/// they have only its linked masks, which move with them.
+/// they have only its linked pixel mask, which moves with them.
 pub(super) fn alone(moving: &Document, id: LayerId, lifted: bool) -> Document {
     let mut d = moving.clone();
     solo_layer(&mut d.layers, id);
@@ -1461,7 +1464,7 @@ pub(super) fn alone(moving: &Document, id: LayerId, lifted: bool) -> Document {
             (l.opacity, l.fill_opacity) = (1.0, 1.0);
             l.effects.enabled = false;
             l.mask.take_if(|m| !m.linked);
-            l.vector_mask.take_if(|v| !v.linked);
+            l.vector_mask = None;
             l.blend_if = Default::default();
             l.advanced = Default::default();
         }

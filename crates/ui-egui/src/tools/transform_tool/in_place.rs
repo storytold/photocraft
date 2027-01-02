@@ -130,6 +130,8 @@ struct StackKind {
     moved: Option<bool>,
     /// The colours shown so far where a part of the Background was: `under` holds the last one.
     vacated: u64,
+    /// The layer View › Show Active Layer Only shows, while it is on: the documents are made as the view draws them.
+    view: Option<LayerId>,
 }
 
 /// How the box changes its content.
@@ -186,6 +188,8 @@ pub(super) struct InPlaceSource<'a> {
     doc_revision: u64,
     /// [`StackKind::vacated`].
     vacated: u64,
+    /// [`StackKind::view`].
+    view: Option<LayerId>,
     revision: u64,
 }
 
@@ -210,7 +214,8 @@ impl<'a> InPlaceSource<'a> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         // The budget (Memory Usage) decides what the commit refuses, and can change while the box is open.
         let vacated = pv.vacated.as_ref().map_or(0, |v| v.changes);
-        (st.revision, pv.session, vacated, photocraft_engine::transform_cmds::budget()).hash(&mut hasher);
+        let view = super::preview::view_of(st);
+        (st.revision, pv.session, vacated, photocraft_engine::transform_cmds::budget(), view).hash(&mut hasher);
         let mut unfiltered = pv.unfiltered.as_slice();
         let in_place = needed(&st.doc, id);
         // A held warp and the selected part of a layer are not moved by the box's map alone, and a Smart Object's box
@@ -317,6 +322,7 @@ impl<'a> InPlaceSource<'a> {
             area,
             doc_revision: st.revision,
             vacated,
+            view,
             revision: hasher.finish(),
         })
     }
@@ -330,7 +336,7 @@ impl<'a> InPlaceSource<'a> {
 
     fn stack_kind(&self) -> StackKind {
         let moved = if let Change::Moved { masked, .. } = self.change { Some(masked) } else { None };
-        StackKind { unfiltered: !self.unfiltered.is_empty(), moved, vacated: self.vacated }
+        StackKind { unfiltered: !self.unfiltered.is_empty(), moved, vacated: self.vacated, view: self.view }
     }
 
     /// The documents to composite at `scale` work pixels per document pixel.
@@ -342,16 +348,21 @@ impl<'a> InPlaceSource<'a> {
         if let Some(s) = stacks.iter().find(|s| s.kind == kind && (s.k == k || !s.reducible)) {
             return Arc::clone(s);
         }
+        // The documents as the canvas draws them: under the view, the layers it hides stay out of the composite.
+        let viewed = |doc: &Document| {
+            let shown = self.view.and_then(|layer| photocraft_engine::select_extra_cmds::active_layer_only(doc, self.doc, layer));
+            shown.unwrap_or_else(|| doc.clone())
+        };
         let mut doc = match &self.change {
             // The preview document holds the layer without the area the box scales.
-            Change::Scaled { .. } => self.under.clone(),
+            Change::Scaled { .. } => viewed(self.under),
             Change::Group { .. } => {
-                let mut doc = self.doc.clone();
+                let mut doc = viewed(self.doc);
                 hide_ids(self.covering, &mut doc.layers);
                 doc
             }
             Change::Moved { masked, .. } => {
-                let mut doc = self.doc.clone();
+                let mut doc = viewed(self.doc);
                 hide_ids(self.covering, &mut doc.layers);
                 // The document under the box shows what a selection leaves of the layer, else hides it.
                 let rest = self.under.layer(self.layer).filter(|l| l.visible).and_then(Layer::surface);
@@ -369,7 +380,7 @@ impl<'a> InPlaceSource<'a> {
             as_pixels(group, reduced);
         }
         // A moved layer's stay as they are, with the layers clipped to it, which show only on it.
-        let mut under = if matches!(self.change, Change::Moved { .. }) { self.under.clone() } else { doc.clone() };
+        let mut under = if matches!(self.change, Change::Moved { .. }) { viewed(self.under) } else { doc.clone() };
         if let (Change::Group { .. }, Some(group)) = (&self.change, under.layer_mut(self.layer)) {
             group.visible = false;
         }
@@ -466,10 +477,17 @@ fn box_map(t: &FreeTransform) -> Option<([f64; 4], [[f64; 2]; 4])> {
     Some((rect, corners(rect).map(|[x, y]| map.apply(Point::new(x, y))).map(|p| [p.x, p.y])))
 }
 
-/// Whether the moving pixels of layer `id` have to be composited in the layer's place: under a layer that
-/// blends with them (#27067), or in a clipping group that blends (#27073).
+/// A vector path clips the result of moving a selection, including pixels that used to be outside the path.
+pub(super) fn fixed_vector_mask(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(|l| {
+        l.vector_mask.as_ref().is_some_and(|v| v.enabled) && photocraft_engine::transform_cmds::transforms_selected_pixels(l, doc.selection.is_some())
+    })
+}
+
+/// Composite in the layer's place when a layer above blends with it, a clipping group blends,
+/// or its stationary vector mask must clip both the moved pixels and the remainder.
 pub(super) fn needed(doc: &Document, id: LayerId) -> bool {
-    super::has_uncovered_over(doc, id) || super::clip::blends(doc, id)
+    fixed_vector_mask(doc, id) || super::has_uncovered_over(doc, id) || super::clip::blends(doc, id)
 }
 
 /// The whole step a document can be reduced by for a composite of `scale` work pixels per document pixel.
@@ -613,10 +631,10 @@ fn as_pixels(layer: &mut Layer, shapes: bool) {
 
 /// Empties the moving layer `l` for its moved pixels, which carry its linked masks (and the others when
 /// `masked`); the rest of its look stays on it. `rest`, what a selection leaves of it, becomes its one
-/// child, with the linked masks.
+/// child, with the linked pixel mask. The vector mask stays on the group to clip both parts.
 pub(super) fn clear_for_moved(l: &mut Layer, rest: Option<&Surface>, masked: bool) {
     let empty = || LayerContent::Raster(Surface::new(photocraft_color::PixelFormat::RGBA8));
-    let linked = (l.mask.take_if(|m| masked || m.linked), l.vector_mask.take_if(|v| masked || v.linked));
+    let linked = (l.mask.take_if(|m| masked || m.linked), l.vector_mask.take_if(|v| rest.is_none() && (masked || v.linked)));
     l.content = match rest {
         Some(surface) => {
             let mut rest = Layer::new(l.name.clone(), LayerContent::Raster(surface.clone()));
