@@ -248,6 +248,61 @@ pub(crate) fn end_preview(app: &mut PhotocraftApp) {
     revert(app);
 }
 
+/// The document whose Preview is currently live (matching its current revision).
+pub(crate) fn preview_doc(app: &PhotocraftApp) -> Option<DocId> {
+    let p = app.data_set_preview.shown.as_ref()?;
+    let st = app.session.documents().iter().find(|st| st.doc.id == p.doc)?;
+    (st.revision == p.revision).then_some(p.doc)
+}
+
+/// A live Preview taken out of its document for a while (see [`suspend_preview`]): the document
+/// it showed, and the revision the document had once it was put back.
+pub(crate) struct Suspended {
+    doc: DocId,
+    index: usize,
+    previewed: Arc<Document>,
+    revision: u64,
+}
+
+/// Puts the previewed document's own document back, like [`end_preview`], but keeps the previewed
+/// document for [`resume_preview`]. `None` when no Preview is live.
+pub(crate) fn suspend_preview(app: &mut PhotocraftApp) -> Option<Suspended> {
+    let p = app.data_set_preview.shown.take()?;
+    let st = app.session.document_mut(p.doc)?;
+    if st.revision != p.revision {
+        return None;
+    }
+    let previewed = std::mem::replace(st.doc_mut(), p.original);
+    shown(st, p.was_clean);
+    Some(Suspended { doc: p.doc, index: p.index, previewed, revision: st.revision })
+}
+
+/// Shows the Preview taken out by [`suspend_preview`] again. A document that is still as it was
+/// put back gets the same previewed document, without reading the replacement files again, so
+/// a file that cannot be read now does not end a Preview the arrival had nothing to do with. One
+/// that changed meanwhile (a type layer redrawn) gets the dialog's set built afresh from it.
+pub(crate) fn resume_preview(app: &mut PhotocraftApp, suspended: Suspended) {
+    let Suspended { doc, index, previewed, revision } = suspended;
+    if app.data_set_preview.shown.is_none()
+        && let Some(st) = app.session.document_mut(doc)
+        && st.revision == revision
+    {
+        let was_clean = st.at_saved_revision();
+        let original = std::mem::replace(st.doc_mut(), previewed);
+        shown(st, was_clean);
+        app.data_set_preview.shown = Some(Preview { doc, index, original, revision: st.revision, was_clean });
+    } else {
+        sync_preview(app);
+    }
+}
+
+/// Shows the open dialog's selected set in Preview again if its Preview box is ticked.
+fn sync_preview(app: &mut PhotocraftApp) {
+    if let Some(wanted) = app.framework.dialogs.get::<ApplyDataSetDialog>().and_then(ApplyDataSetDialog::previewed) {
+        sync(app, Some(wanted));
+    }
+}
+
 /// Whether Preview is showing a set (autosave waits for it to end).
 pub(crate) fn previewing(app: &PhotocraftApp) -> bool {
     app.data_set_preview.shown.is_some()

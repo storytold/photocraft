@@ -55,24 +55,20 @@ fn follow_catalog(app: &mut PhotocraftApp) {
     // Layers `type.resolveMissingFonts` could not redraw while their document was busy.
     layers.append(&mut app.session.stale_type_layers);
     let generation = photocraft_text::fonts::installed_catalog().generation();
-    if generation != CHECKED.load(Ordering::Relaxed)
-        && let Some(engine) = photocraft_text::try_shared()
-    {
+    let engine = (generation != CHECKED.load(Ordering::Relaxed)).then(photocraft_text::try_shared).flatten();
+    let update = engine.and_then(|eng| {
         CHECKED.store(generation, Ordering::Relaxed);
-        let update = engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.installed_update();
-        if let Some(update) = update {
-            // Picked before the fonts are in: whether a layer shows our own layout compares its
-            // pixels with what the engine draws without them, and that takes the engine's lock.
-            if !update.families.is_empty() {
-                super::served_fonts::pick(&app.session, &update.families, &mut layers);
-            }
+        eng.lock().unwrap_or_else(PoisonError::into_inner).fonts.installed_update()
+    });
+    if layers.is_empty() && update.is_none() {
+        return;
+    }
+    let families: Vec<String> = update.as_ref().map(|u| u.families.clone()).unwrap_or_default();
+    super::served_fonts::refresh_with_fonts(app, &PENDING, layers, &families, || {
+        if let (Some(engine), Some(update)) = (engine, update) {
             engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.apply_installed(update);
         }
-    }
-    if !layers.is_empty() {
-        let busy = app.session.refresh_type_layers(&layers);
-        PENDING.lock().unwrap_or_else(PoisonError::into_inner).extend(busy);
-    }
+    });
 }
 
 #[cfg(test)]
