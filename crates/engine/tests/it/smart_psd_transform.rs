@@ -9,8 +9,8 @@ use photocraft_geom::Rect;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
-/// A document opened from a PSD whose placed layer stores `k` times its contents' pixel size. Each test writes
-/// and reads a file once.
+/// A document opened from a PSD whose placed layer stores `k` times its contents' pixel size. Each test thread
+/// exports and imports one file (in memory) per stored size `k`; later calls get a clone of it.
 fn opened(k: f64) -> (Session, u64) {
     thread_local!(static OPENED: RefCell<Vec<(f64, Document)>> = const { RefCell::new(Vec::new()) });
     let doc = OPENED.with_borrow_mut(|files| {

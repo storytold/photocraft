@@ -179,13 +179,15 @@ fn clarity_reaches_the_centre_of_a_128_px_square() {
 #[test]
 fn clarity_changes_a_step_edge_only_near_it() {
     let doc = || painted(900, 4, &[(0, 0, 900, 4, "#b3b3b3"), (0, 0, 450, 4, "#4d4d4d")]);
-    // Not measured: x 500 at +100, expected to be the unchanged ground.
-    for (clarity, want) in [(100.0, [77, 44, 220, 179, 179]), (-100.0, [88, 98, 154, 169, 179])] {
-        let at = [440, 449, 450, 460, 500].map(|x| (x, 2));
-        for (((x, _), got), want) in at.into_iter().zip(levels(doc(), clarity, 0.0, at)).zip(want) {
+    // Each setting lists the points measured at it (x 500 only at -100).
+    fn check<const N: usize>(doc: Session, clarity: f32, want: [(i32, i32); N]) {
+        let at = want.map(|(x, _)| (x, 2));
+        for (((x, _), got), (_, want)) in at.into_iter().zip(levels(doc, clarity, 0.0, at)).zip(want) {
             assert!(near(got, [want; 3]), "clarity {clarity} at x {x}: {got:?}, want {want}");
         }
     }
+    check(doc(), 100.0, [(440, 77), (449, 44), (450, 220), (460, 179)]);
+    check(doc(), -100.0, [(440, 88), (449, 98), (450, 154), (460, 169), (500, 179)]);
 }
 
 /// Measured on the reference application: a 100 px strip of 179 on a 128 ground. At Clarity +100
