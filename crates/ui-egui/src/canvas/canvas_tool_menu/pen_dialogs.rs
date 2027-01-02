@@ -28,7 +28,7 @@ const COMMANDS: [&str; 8] =
 
 /// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
 /// whose brush it paints with.
-const STROKE_TOOLS: [(&str, &str, Tool); 18] = [
+const STROKE_TOOLS: [(&str, &str, Tool); 19] = [
     ("pencil", "Pencil", Tool::Pencil),
     ("brush", "Brush", Tool::Brush),
     ("eraser", "Eraser", Tool::Eraser),
