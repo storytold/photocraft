@@ -502,6 +502,14 @@ fn reset_transform_enabled(app: &PhotocraftApp, layer: &Layer) -> Option<bool> {
     matches!(layer.content, LayerContent::Smart(_)).then(|| crate::menus::is_enabled(app, RESET_TRANSFORM))
 }
 
+/// The active layer's Reset Transform button state, for the Properties panel's version: waiting Remove strokes and the
+/// compare mode grey the command without a command run or a document edit, so the panel would replay its old look
+/// (#31366).
+pub(crate) fn reset_transform_key(app: &PhotocraftApp) -> Option<bool> {
+    let st = app.session.active()?;
+    reset_transform_enabled(app, st.doc.layer(st.active_layer?)?)
+}
+
 /// The Transform section's props: its key and what it reads, which the key stands for.
 #[derive(MemoProps)]
 struct TransformBody<'a> {

@@ -335,8 +335,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.ui.transform.as_ref().filter(|t| !t.layers.is_empty()).and_then(|_| crate::transform_tool::bar_key(app)),
                 // The Transform fields show a changed Free Transform box's bounds: a type layer's, greyed (#20037), and
                 // a pixel layer's or smart object's as it is dragged (#17888). The flip buttons read pixel and mask
-                // bounds, which can change on a scratch read failure or recovery without a document revision.
-                (crate::layer_props_ui::changed_box_key(app), crate::scratch_reads::generation()),
+                // bounds, which can change on a scratch read failure or recovery without a document revision. A smart
+                // object's Reset Transform button greys with its command, also while Remove strokes wait or the compare
+                // mode is on (#31366).
+                (crate::layer_props_ui::changed_box_key(app), crate::scratch_reads::generation(), crate::layer_props_ui::reset_transform_key(app)),
                 // A unit picked from a Transform field's menu runs no command (#25388).
                 app.ui.properties_field_units,
                 // The Character size of several type layers follows their changed box (#25390, #26497), and the header
@@ -1109,6 +1111,27 @@ mod tests {
         crate::retouch_ui::remove_pending_cancel(&mut app);
         assert_ne!(panel(&app, "adjustments"), waiting.0, "the Adjustments version moves back when nothing waits");
         assert_ne!(panel(&app, "plugins"), waiting.1, "and the Plugins version");
+    }
+
+    /// Waiting Remove strokes grey a smart object's Reset Transform button in Properties without a command, so the
+    /// version moves when a stroke starts waiting and when the answer clears it (#31366).
+    #[test]
+    fn a_waiting_remove_stroke_moves_the_properties_version_of_a_smart_object() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.execute("file.new", serde_json::json!({"width": 100, "height": 100})).unwrap();
+        app.session.execute("paint.stroke", serde_json::json!({"points": [[20, 20]], "size": 8})).unwrap();
+        app.session.execute("layer.smartObjects.convertToSmartObject", serde_json::json!({})).unwrap();
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = false;
+        assert_eq!(crate::layer_props_ui::reset_transform_key(&app), Some(true), "the button is enabled");
+        let free = panel(&app, "properties");
+        crate::retouch_ui::remove_pending_add(&mut app, &[[30.0, 30.0, 1.0], [60.0, 60.0, 1.0]]);
+        assert!(!app.remove_pending.is_empty(), "the stroke waits");
+        assert_eq!(crate::layer_props_ui::reset_transform_key(&app), Some(false), "the button is greyed");
+        let waiting = panel(&app, "properties");
+        assert_ne!(waiting, free, "a stroke waiting moves the Properties version");
+        crate::retouch_ui::remove_pending_cancel(&mut app);
+        assert_ne!(panel(&app, "properties"), waiting, "the Properties version moves back when nothing waits");
     }
 
     /// The tool, a targeted layer mask or a selected path (panels and the canvas set them without a command) move the
