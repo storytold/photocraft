@@ -192,6 +192,7 @@ impl PhotocraftApp {
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
+            mean_pivot: None,
             adjust_cpu_job: None,
             live_adjust_preview: None,
             levels_clipping: None,

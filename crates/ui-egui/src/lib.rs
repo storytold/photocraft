@@ -723,6 +723,9 @@ pub struct PhotocraftApp {
     pub(crate) color_range: Option<color_range_ui::Preview>,
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
+    /// Legacy Brightness/Contrast's mean-luma pivot measured on the full-size document, and what it
+    /// was measured for (`adjust_preview::mean_pivot_at_full_size`, #14346).
+    pub(crate) mean_pivot: Option<(adjust_preview::MeanPivotKey, Option<f32>)>,
     /// The background job, and the dialog, an adjustment dialog's OK holds its CPU proxy preview (`filter_preview`) for,
     /// until the job ends.
     pub(crate) adjust_cpu_job: Option<(photocraft_engine::jobs::JobId, craft::ui::dialog::DialogId)>,

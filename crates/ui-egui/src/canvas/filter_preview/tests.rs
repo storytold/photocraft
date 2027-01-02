@@ -156,7 +156,7 @@ fn every_filter_previews_off_the_ui_thread_and_a_newer_value_cancels_the_old() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             let _ = told.send(job.cancelled());
-            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false, pivot: None }
         })
         .unwrap();
     // The slider moves on and stops: once the value settles, the stale preview is cancelled
@@ -228,7 +228,7 @@ fn gated_blur_preview(app: &mut PhotocraftApp, ctx: &egui::Context) -> (std::syn
                 let buffer = photocraft_compose::flatten(&d);
                 (std::sync::Arc::new(d), buffer)
             });
-            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false, pivot: None }
         })
         .expect("the worker starts");
     (release, radius)
@@ -375,7 +375,7 @@ fn cross_scale_indexed_matte_preview_rejects_old_tool_colors_from_cached_and_wor
     app.filter_preview_worker
         .start(new.clone(), ctx.clone(), false, move |_| {
             wait_new.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
-            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false, pivot: None }
         })
         .expect("the worker starts");
     assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the cached old-color frame is not painted while the new worker runs");
@@ -413,7 +413,7 @@ fn cross_scale_indexed_matte_preview_rejects_old_tool_colors_from_cached_and_wor
                 let buffer = photocraft_compose::flatten(&doc);
                 (std::sync::Arc::new(doc), buffer)
             });
-            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result, ms: 0.0, fast: false, pivot: None }
         })
         .expect("the worker starts");
     assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the old cached request is not current");
@@ -469,7 +469,7 @@ fn match_color_preview_rejects_cached_and_late_frames_from_an_old_source_layer_o
                 .start(old.clone(), ctx.clone(), false, move |_| {
                     wait.recv_timeout(std::time::Duration::from_secs(60)).expect("the test releases the job");
                     let buffer = photocraft_compose::flatten(&doc);
-                    Computed { result: Some((doc, buffer)), ms: 0.0, fast: false }
+                    Computed { result: Some((doc, buffer)), ms: 0.0, fast: false, pivot: None }
                 })
                 .unwrap()
         );
@@ -619,7 +619,7 @@ fn a_mid_drag_empty_result_leaves_the_preview_alone() {
     app.filter_preview_worker
         .start(key, ctx.clone(), false, move |_| {
             wait.recv_timeout(std::time::Duration::from_secs(60)).expect("released");
-            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false }
+            crate::dialogs::filter_preview_worker::Computed { result: None, ms: 0.0, fast: false, pivot: None }
         })
         .expect("the worker starts");
     set_field(&mut app, &ctx, "radius", json!(moved + 4.0));
@@ -689,6 +689,129 @@ fn an_addressed_layer_or_mask_is_its_own_preview_session() {
         let mut other = key.clone();
         other.params[name] = value;
         assert!(!same_target(&app, &other), "another {name} is another session");
+    }
+}
+
+/// #14346: legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts, so its
+/// preview, the worker's too, takes a pivot measured once at full size and draws on the proxy, but
+/// only when the command edits the layer's pixels. An alpha channel (or the Quick Mask) keeps the
+/// fixed pivot and needs no measurement; a vector-mask target, which the engine routes to the
+/// pixels, gets the measured pivot.
+#[test]
+fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_mean() {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let case = |legacy: bool, target: Option<ChannelTarget>, more: &[usize], mean_pivot: bool| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 2400, "height": 2200})).unwrap();
+        if let Some(target) = target {
+            if matches!(target, ChannelTarget::Alpha(_)) {
+                app.session.execute("select.all", json!({})).unwrap();
+                app.session.execute("select.saveSelection", json!({})).unwrap();
+            }
+            let view = &mut app.session.active_mut().expect("a document").channel_view;
+            view.target = target;
+            view.selected_colors = more.to_vec();
+        }
+        let id = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
+        let mut params = crate::adjust_dialog::open_params(&app).unwrap();
+        params.as_object_mut().unwrap().extend(json!({"legacy": legacy, "contrast": 40}).as_object().unwrap().clone());
+        assert!(crate::adjust_dialog::apply_params(&mut app, id, &params));
+        app.ui.views.get_mut(0).expect("the new document's view").zoom = 0.25;
+        let ctx = app.ctx().clone();
+        let st = app.session.active().unwrap();
+        let direct = direct_filter_preview_factor(&app, &st.doc, "image.adjustments.brightnessContrast", &params);
+        let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("a preview");
+        assert_eq!(k, direct, "inline previews retain the document's proxy");
+        assert_eq!(app.mean_pivot.is_some(), mean_pivot, "only eligible targets need a full-size measurement: {target:?}, {more:?}");
+        assert!(direct > 1, "big enough for a proxy");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.filter_preview = None;
+            app.background_jobs = true;
+            drive_until(&mut app, &ctx, "the worker preview", |a| a.filter_preview.is_some());
+            let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("a worker preview");
+            assert_eq!(k, direct, "the worker keeps the proxy too: {target:?}, {more:?}, legacy={legacy}");
+        }
+    };
+    case(true, None, &[], true);
+    case(true, Some(ChannelTarget::VectorMask), &[], true);
+    case(true, Some(ChannelTarget::Alpha(0)), &[], false);
+    for more in [&[][..], &[1][..]] {
+        case(true, Some(ChannelTarget::Color(0)), more, false);
+    }
+    case(false, None, &[], false);
+}
+
+#[test]
+fn legacy_mean_preview_uses_the_recorded_layer_when_another_layer_is_active() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 2400, "height": 2200, "background": "white"})).unwrap();
+    let raster = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.duplicate", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let active = st.active_layer.unwrap();
+    assert_ne!(active, raster);
+    assert!(matches!(&st.doc.layer(active).unwrap().content, LayerContent::Smart(smart) if smart.cache.is_some()));
+    let command = "image.adjustments.brightnessContrast";
+    let params = json!({"layer": raster.0, "legacy": true, "contrast": 40});
+    crate::adjust_dialog::open_with_params(&mut app, command, &params).expect("the recorded raster layer can be adjusted");
+    app.ui.views.get_mut(0).unwrap().zoom = 0.25;
+    let ctx = app.ctx().clone();
+    assert!(direct_filter_preview_factor(&app, &app.session.active().unwrap().doc, command, &params) > 1);
+    let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("the named raster gets a preview");
+    assert!(k > 1, "the inline preview uses the proxy");
+    assert!(app.mean_pivot.as_ref().is_some_and(|(_, pivot)| pivot.is_some()), "the named raster supplies its exact mean");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.filter_preview = None;
+        app.background_jobs = true;
+        drive_until(&mut app, &ctx, "the named raster preview", |a| a.filter_preview.is_some());
+        let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("the named raster gets a worker preview");
+        assert!(k > 1, "the worker previews the named raster on the proxy with the cached pivot");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn switching_to_the_layer_preview_releases_obsolete_worker_output() {
+    use crate::dialogs::filter_preview_worker::Computed;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let command = "image.adjustments.brightnessContrast";
+    let params = json!({"legacy": true, "contrast": 40});
+    let id = crate::adjust_dialog::open_with_params(&mut app, command, &params).unwrap();
+    let ctx = app.ctx().clone();
+    ensure_filter_preview(&mut app, 0, &ctx).expect("legacy uses the proxy preview");
+    let key = app.filter_preview.as_ref().unwrap().key.clone();
+    let (started, job) = mpsc::channel();
+    let (release, wait) = mpsc::channel::<()>();
+    assert!(
+        app.filter_preview_worker
+            .start(key, ctx.clone(), false, move |control| {
+                started.send(control.clone()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
+            })
+            .unwrap()
+    );
+    let job = job.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    assert!(crate::adjust_dialog::apply_params(&mut app, id, &json!({"legacy": false, "contrast": 40})));
+    assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the layer preview takes over");
+    assert!(job.cancelled());
+    release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.filter_preview_worker.busy() {
+        assert!(Instant::now() < deadline, "the obsolete result was not released");
+        ensure_filter_preview(&mut app, 0, &ctx);
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -763,5 +886,186 @@ fn round_corners_preview_rounds_the_paths_when_a_live_shape_is_active() {
         )
         .unwrap_or_else(|| panic!("layers {layers}: the selected path shape previews rounded"));
         assert!(corners(&rounded) > corners(&doc), "layers {layers}: the path shape is rounded");
+    }
+}
+
+/// A 200 x 100 layer, gray `left` (in levels) on its left half and `right` on the right, active in a
+/// new document: the app and the layer. Legacy Brightness/Contrast pivots at the mean luma of the
+/// halves, (left + right) / 2 without a selection.
+fn legacy_halves(left: f32, right: f32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.session
+        .edit("halves", |doc, active| {
+            let surf = doc.layer_mut(active.expect("a layer")).expect("the layer").surface_mut().expect("pixels");
+            for (x0, x1, v) in [(0, 100, left), (100, 200, right)] {
+                let v = v / 255.0;
+                surf.fill_rect(photocraft_geom::Rect::new(x0, 0, x1, 100), &[v, v, v, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    (app, layer)
+}
+
+fn legacy_bc(brightness: i32, contrast: i32) -> Value {
+    json!({"brightness": brightness, "contrast": contrast, "legacy": true})
+}
+
+/// #14346: the web build previews legacy Brightness/Contrast on the proxy with the pivot measured on
+/// the full-size pixels. That measurement depends on the pixels, layer and selection, not on the
+/// values: it is reused while only Brightness and Contrast change, and taken again after a
+/// selection, pixel, layer or document change.
+#[test]
+fn the_full_size_legacy_pivot_is_reused_until_its_source_changes() {
+    use crate::dialogs::adjust_preview::mean_pivot_at_full_size;
+    let level = |pivot: Option<f32>| pivot.map(|p| (p * 255.0).round());
+    let (mut app, layer) = legacy_halves(40.0, 200.0);
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(0, 40))), Some(120.0));
+    // A stand-in for the cached measurement shows whether the next call reused it.
+    let stand_in = Some(7.0 / 255.0);
+    let mark = |app: &mut PhotocraftApp| app.mean_pivot.as_mut().expect("a cached measurement").1 = stand_in;
+    mark(&mut app);
+    for (brightness, contrast) in [(30, -50), (-20, 100), (0, -100)] {
+        assert_eq!(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(brightness, contrast)), stand_in, "{brightness}/{contrast} reuses it");
+    }
+
+    app.run("select.rect", json!({"x": 100, "y": 0, "width": 100, "height": 100})).unwrap();
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(0, 40))), Some(200.0), "a new selection is measured again");
+
+    mark(&mut app);
+    app.session
+        .edit("darker", |doc, _| {
+            let v = 100.0 / 255.0;
+            doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(100, 0, 200, 100), &[v, v, v, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(0, 40))), Some(100.0), "edited pixels are measured again");
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    let empty = app.session.active().unwrap().active_layer.unwrap();
+    assert_eq!(mean_pivot_at_full_size(&mut app, 0, empty, &legacy_bc(0, 40)), None, "an empty layer has no mean");
+    mark(&mut app);
+    app.session.select_layer(layer).unwrap();
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(0, 40))), Some(100.0), "another layer is measured again");
+
+    mark(&mut app);
+    app.run("file.new", json!({"width": 20, "height": 10, "background": "white"})).unwrap();
+    let white = app.session.active().unwrap().active_layer.unwrap();
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 1, white, &legacy_bc(0, 40))), Some(255.0), "another document is measured again");
+}
+
+#[test]
+fn a_reopened_copy_with_the_same_ids_and_revision_gets_its_own_legacy_pivot() {
+    use crate::dialogs::adjust_preview::mean_pivot_at_full_size;
+    let (mut app, layer) = legacy_halves(40.0, 200.0);
+    let mut copy = (*app.session.active().unwrap().doc).clone();
+    // Admit both copies as newly opened documents so neither carries the fixture edit's revision.
+    drop(app.session.close(0));
+    app.session.add_document(copy.clone(), None);
+    let revision = app.session.active().unwrap().revision;
+    let params = legacy_bc(0, 40);
+    let level = |app: &mut PhotocraftApp| mean_pivot_at_full_size(app, 0, layer, &params).map(|p| (p * 255.0).round());
+    assert_eq!(level(&mut app), Some(120.0));
+
+    drop(app.session.close(0));
+    copy.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 100, 100), &[0.0, 0.0, 0.0, 1.0]);
+    let id = copy.id;
+    app.session.add_document(copy, None);
+    let reopened = app.session.active().unwrap();
+    assert_eq!((reopened.doc.id, reopened.active_layer, reopened.revision), (id, Some(layer), revision));
+    assert_eq!(level(&mut app), Some(100.0), "the black and gray halves replace the previous pair");
+}
+
+/// The desktop worker takes the full-size pivot itself, so the scan of a large layer stays off the UI
+/// thread: the canvas that starts the preview holds no measurement, and the worker's output fills
+/// the cache the next values reuse. The web build has no worker: it measures inline, with the pivot
+/// in the request.
+#[test]
+fn the_worker_measures_the_legacy_pivot_and_the_canvas_only_caches_it() {
+    let worker = cfg!(not(target_arch = "wasm32"));
+    let command = "image.adjustments.brightnessContrast";
+    let (mut app, _) = legacy_halves(40.0, 200.0);
+    crate::adjust_dialog::open_with_params(&mut app, command, &legacy_bc(0, 40)).unwrap();
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    ensure_filter_preview(&mut app, 0, &ctx);
+    assert_eq!(app.mean_pivot.is_none(), worker, "starting the worker reads no pixel on the UI thread");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !(app.mean_pivot.is_some() && app.filter_preview.as_ref().is_some_and(|p| p.result.is_some())) {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for the preview and pivot");
+        ensure_filter_preview(&mut app, 0, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let pivot = app.mean_pivot.as_ref().and_then(|(_, pivot)| *pivot);
+    assert_eq!(pivot.map(|p| (p * 255.0).round()), Some(120.0), "the mean of the halves");
+    let key = &app.filter_preview.as_ref().unwrap().key;
+    assert_eq!(
+        key.params.get(crate::filter_dialog::LEGACY_PIVOT_PARAM).is_none(),
+        worker,
+        "the worker adds the pivot itself: it is not part of the request the canvas keys previews by"
+    );
+}
+
+/// A cancelled measurement of the full-size pivot caches nothing, and a cached one is not measured again.
+#[test]
+fn a_cancelled_pivot_measurement_has_no_result_to_cache() {
+    use crate::dialogs::adjust_preview::mean_pivot_plan;
+    let (mut app, layer) = legacy_halves(40.0, 200.0);
+    let plan = mean_pivot_plan(&app, 0, layer, &legacy_bc(0, 40)).expect("a plan");
+    assert_eq!(plan.cached(), None, "nothing is cached yet");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(plan.measure(&doc, &|| true).is_none(), "a cancelled scan gives nothing to cache");
+    let (key, pivot) = plan.measure(&doc, &|| false).expect("measured");
+    assert_eq!(pivot.map(|p| (p * 255.0).round()), Some(120.0));
+    app.mean_pivot = Some((key, pivot));
+    assert_eq!(mean_pivot_plan(&app, 0, layer, &legacy_bc(30, -50)).expect("a plan").cached(), Some(pivot), "other brightness and contrast reuse it");
+}
+
+/// #14346: legacy Brightness/Contrast previewed on a reduced proxy with the pivot measured at full size
+/// gives OK's levels, brightness meeting negative and positive contrast in the same order.
+#[test]
+fn a_legacy_preview_on_the_proxy_with_the_full_size_pivot_matches_ok() {
+    use crate::dialogs::adjust_preview::mean_pivot_at_full_size;
+    let command = "image.adjustments.brightnessContrast";
+    let (mut app, layer) = legacy_halves(40.0, 200.0);
+    let doc = app.session.active().unwrap().doc.clone();
+    let k = 4;
+    let preview = |params: &Value| {
+        crate::filter_dialog::preview_document_for_target(
+            &doc,
+            Some(layer),
+            command,
+            params,
+            k,
+            None,
+            photocraft_engine::channel_cmds::ChannelTarget::Composite,
+            &[],
+            &Default::default(),
+            None,
+        )
+        .expect("a preview")
+    };
+    let level = |d: &Document, x: i32, y: i32| (d.layer(layer).unwrap().surface().unwrap().rgba(x, y)[0] * 255.0).round();
+    for (brightness, contrast) in [(0, -100), (30, -50), (-20, 40), (10, 100)] {
+        let params = legacy_bc(brightness, contrast);
+        let pivot = mean_pivot_at_full_size(&mut app, 0, layer, &params);
+        let shown = preview(&with_legacy_pivot(params.clone(), pivot));
+        let mut ok = photocraft_engine::Session::new();
+        ok.add_document((*doc).clone(), None);
+        ok.select_layer(layer).unwrap();
+        ok.execute(command, params).unwrap();
+        for x in [50, 150] {
+            let (shown, applied) = (level(&shown, x / k as i32, 50 / k as i32), level(&ok.active().unwrap().doc, x, 50));
+            assert!((shown - applied).abs() <= 1.0, "{brightness}/{contrast} at x {x}: preview {shown}, OK {applied}");
+        }
+    }
+    // The proxy pivots where it is told, not at its own measurement of the reduced pixels.
+    let told = preview(&with_legacy_pivot(legacy_bc(0, -100), Some(60.0 / 255.0)));
+    for x in [50, 150] {
+        assert_eq!(level(&told, x / k as i32, 50 / k as i32), 60.0);
     }
 }

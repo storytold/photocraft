@@ -3882,6 +3882,10 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
     })
 }
 
+/// The preview parameter that carries legacy Brightness/Contrast's pivot measured on the full-size
+/// document into [`preview_document_for_target`] (`filter_preview::with_legacy_pivot`).
+pub(crate) const LEGACY_PIVOT_PARAM: &str = "legacyPivot";
+
 /// Whether the area Picture Frame draws in is too small for it on a copy of `doc` reduced by `k`. The selection is
 /// reduced the way [`crate::proxy::proxy_document`] reduces it (nearest neighbour keeps fewer pixels than its bounds
 /// divided by `k`), so the check and the run on the copy see one area.
@@ -3959,6 +3963,10 @@ pub(crate) fn preview_document_for_target(
     } else {
         None
     };
+    // Legacy Brightness/Contrast's preview on a proxy carries the pivot measured on the full-size
+    // document (set by the canvas preview, `filter_preview::with_legacy_pivot`): the proxy's
+    // box-averaged pixels would move the mean OK pivots at (#14346).
+    let legacy_pivot = p.as_object_mut().and_then(|o| o.remove(LEGACY_PIVOT_PARAM)).map(|v| v.as_f64().map(|pivot| pivot as f32));
     if is_smart_edit(command) {
         let layer = match params.get("layer") {
             Some(id) => photocraft_doc::LayerId(id.as_u64()?),
@@ -4006,6 +4014,7 @@ pub(crate) fn preview_document_for_target(
     };
     take_colors(&mut s.tools);
     s.set_inline_job_ctx(cancel.cloned());
+    s.set_preview_legacy_contrast_pivot(legacy_pivot);
     let doc_id = proxy.id;
     // A locked position was asked about when the dialog opened, and OK asks again. This copy doesn't know which text is
     // being edited, which passes the lock, so it shows the warp without asking (#32434).

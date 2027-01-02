@@ -15,6 +15,9 @@ pub(crate) struct Computed {
     pub result: Option<(std::sync::Arc<photocraft_doc::Document>, photocraft_compose::Buffer)>,
     pub ms: f64,
     pub fast: bool,
+    /// The legacy Brightness/Contrast pivot the job measured at full size, with the key to cache it
+    /// under (`adjust_preview::mean_pivot_at_full_size` holds the same cache for inline previews).
+    pub pivot: Option<(crate::dialogs::adjust_preview::MeanPivotKey, Option<f32>)>,
 }
 
 /// How long the dialog's values must stay unchanged before a stale preview (other than a
@@ -160,25 +163,34 @@ impl Worker {
         }
         Some((running.key, result))
     }
+
+    /// Cancel an obsolete preview and discard its result once it is ready.
+    pub(crate) fn cancel_and_poll(&mut self) {
+        if let Some(running) = &self.running {
+            running.job.cancel();
+        }
+        let _ = self.poll();
+    }
 }
 
 /// Stop and release previews of closed dialogs even when their canvas is no longer being drawn.
 pub(crate) fn discard_closed(app: &mut crate::PhotocraftApp) {
     use craft::ui::dialog::StackDialog as _;
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
-    // An open parameter dialog with its Preview box on keeps the preview alive; a smart filter edit also needs
+    if !app.filter_preview_worker.busy() {
+        return;
+    }
+    // Both dialog families can request the worker. A parameter dialog editing a Smart Filter must still have
     // its target, read from the value the open captured.
-    let visible = app.framework.dialogs.stack().ids().any(|id| {
-        let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
-        let Some(key) = dialog.key() else { return false };
-        let captured = crate::dialogs::params::captured(app, key);
-        dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
-    });
+    let visible = crate::canvas::filter_preview::adjust_request(app).is_some()
+        || app.framework.dialogs.stack().ids().any(|id| {
+            let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
+            let Some(key) = dialog.key() else { return false };
+            let captured = crate::dialogs::params::captured(app, key);
+            dialog.is_previewing() && (!crate::smart_filter_dialog::is_target(&captured) || crate::smart_filter_dialog::validate_target(app, &captured).is_ok())
+        });
     if !visible {
-        if let Some(r) = &app.filter_preview_worker.running {
-            r.job.cancel();
-        }
-        let _ = app.filter_preview_worker.poll();
+        app.filter_preview_worker.cancel_and_poll();
     }
 }
 
@@ -203,7 +215,7 @@ mod tests {
         ctx.run_ui(Default::default(), |ui| {
             assert!(!worker.published_in(ui.ctx()));
             assert!(!worker.waits_to_refine(ui.ctx(), true));
-            assert!(worker.start(key(1, 0, 8), ui.ctx().clone(), true, |_| Computed { result: None, ms: 0.0, fast: false }).unwrap());
+            assert!(worker.start(key(1, 0, 8), ui.ctx().clone(), true, |_| Computed { result: None, ms: 0.0, fast: false, pivot: None }).unwrap());
             assert!(worker.busy(), "the refinement is running");
         })
         .textures_delta
@@ -221,7 +233,7 @@ mod tests {
         worker
             .start(old.clone(), ctx, true, move |_| {
                 let _ = held.recv();
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap();
         let control = worker.running.as_ref().unwrap().job.clone();
@@ -255,6 +267,16 @@ mod tests {
         }
     }
 
+    fn finish_cancelled(worker: &mut Worker) {
+        // The canvas never shows a cancelled preview: it is discarded.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.busy() {
+            assert!(worker.poll().is_none(), "the cancelled preview is discarded");
+            assert!(std::time::Instant::now() < deadline, "the cancelled preview did not stop");
+            std::thread::yield_now();
+        }
+    }
+
     fn finish(worker: &mut Worker) -> (FilterPreviewKey, Result<Computed, String>) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -275,7 +297,7 @@ mod tests {
             worker
                 .start(key(1, 0, 8), ctx.clone(), false, move |_| {
                     wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-                    Computed { result: None, ms: 0.0, fast: false }
+                    Computed { result: None, ms: 0.0, fast: false, pivot: None }
                 })
                 .unwrap()
         );
@@ -293,8 +315,41 @@ mod tests {
         assert!(result.is_ok());
         let latest = key(1, 0, 256);
         assert_ne!(old, latest); // The canvas paints this as the drag's frame; the newest one is computed next.
-        assert!(worker.start(latest.clone(), ctx, false, |_| Computed { result: None, ms: 1.0, fast: false }).unwrap());
+        assert!(worker.start(latest.clone(), ctx, false, |_| Computed { result: None, ms: 1.0, fast: false, pivot: None }).unwrap());
         assert_eq!(finish(&mut worker).0, latest);
+    }
+
+    #[test]
+    fn an_open_adjustment_keeps_its_worker_until_preview_is_disabled() {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+        let id = crate::adjust_dialog::open_with_params(&mut app, "image.adjustments.brightnessContrast", &json!({"legacy": true, "contrast": 40})).unwrap();
+        let ctx = app.ctx().clone();
+        let mut request = key(1, 0, 8);
+        request.dialog = id;
+        let (send_job, job) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        app.filter_preview_worker
+            .start(request.clone(), ctx.clone(), false, move |control| {
+                send_job.send(control.clone()).unwrap();
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
+            })
+            .unwrap();
+        let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        discard_closed(&mut app);
+        assert!(!job.cancelled(), "the open adjustment owns the worker");
+
+        app.framework.dialogs.set_json_field(&ctx, id, "preview", json!(false)).unwrap();
+        discard_closed(&mut app);
+        assert!(job.cancelled(), "turning off Preview releases the worker");
+        release.send(()).unwrap();
+        let worker = &mut app.filter_preview_worker;
+        finish_cancelled(worker);
+
+        // Turning Preview back on can reuse the same request without a stale result.
+        assert!(worker.start(request.clone(), ctx, false, |_| Computed { result: None, ms: 1.0, fast: false, pivot: None }).unwrap());
+        assert_eq!(finish(worker).0, request);
     }
 
     #[test]
@@ -314,7 +369,7 @@ mod tests {
         worker.start(key(1, 0, 64), Default::default(), false, |_| panic!("synthetic preview failure")).unwrap();
         assert!(finish(&mut worker).1.is_err());
         assert!(!worker.busy());
-        worker.start(key(1, 0, 128), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false }).unwrap();
+        worker.start(key(1, 0, 128), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false, pivot: None }).unwrap();
         assert!(finish(&mut worker).1.is_ok());
     }
 
@@ -328,7 +383,7 @@ mod tests {
             .start(key(1, 0, 8), Default::default(), false, move |ctx| {
                 send_job.send(ctx.clone()).unwrap();
                 let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -344,19 +399,13 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 1048.0 + SETTLE_MS);
         assert!(job.cancelled());
         release.send(()).unwrap();
-        // The canvas never shows a cancelled preview: it is discarded.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while worker.busy() {
-            assert!(worker.poll().is_none(), "the cancelled stale preview is discarded");
-            assert!(std::time::Instant::now() < deadline, "the stale preview did not stop");
-            std::thread::yield_now();
-        }
+        finish_cancelled(&mut worker);
         // A running preview for the settled request itself is never cancelled.
         let (send_job, job) = std::sync::mpsc::channel();
         worker
             .start(key(1, 0, 128), Default::default(), false, move |ctx| {
                 send_job.send(ctx.clone()).unwrap();
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -378,7 +427,7 @@ mod tests {
                 send_job.send(ctx.clone()).unwrap();
                 let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
                 // As the canvas's job does: a cancelled run reports no result.
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -391,7 +440,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the cancelled preview did not stop");
             std::thread::yield_now();
         }
-        assert!(worker.start(key(1, 0, 8), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false }).unwrap());
+        assert!(worker.start(key(1, 0, 8), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false, pivot: None }).unwrap());
         assert_eq!(finish(&mut worker).0, key(1, 0, 8), "the same request computes again");
     }
 }
