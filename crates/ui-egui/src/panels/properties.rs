@@ -158,9 +158,9 @@ enum Body {
 }
 
 /// The two pages of an adjustment layer whose Properties have Adjustment and Mask tabs ([`tabbed_title`]).
-struct InvertPages;
+struct AdjustmentPages;
 
-impl DisplayOrder<usize> for InvertPages {
+impl DisplayOrder<usize> for AdjustmentPages {
     fn len(&self) -> usize {
         2
     }
@@ -171,11 +171,11 @@ impl DisplayOrder<usize> for InvertPages {
         (*key < 2).then_some(*key)
     }
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        Some(Cow::Borrowed(invert_tab_face(at).0))
+        Some(Cow::Borrowed(adjustment_tab_face(at).0))
     }
 }
 
-impl ItemSource<usize> for InvertPages {}
+impl ItemSource<usize> for AdjustmentPages {}
 
 /// The Properties title of an adjustment layer shown with Adjustment and Mask tabs, as in the reference application:
 /// the kind's name, never the layer's (Invert #25677, Posterize #25888). `None` for every other layer.
@@ -183,6 +183,15 @@ fn tabbed_title(content: &LayerContent) -> Option<&'static str> {
     match content {
         LayerContent::Adjustment(photocraft_doc::Adjustment::Invert) => Some(tl!("Invert")),
         LayerContent::Adjustment(photocraft_doc::Adjustment::Posterize { .. }) => Some(tl!("Posterize")),
+        _ => None,
+    }
+}
+
+/// The accessible name of the header's Adjustment/Mask tab strip for a tabbed adjustment layer.
+fn tabbed_strip_label(content: &LayerContent) -> Option<&'static str> {
+    match content {
+        LayerContent::Adjustment(photocraft_doc::Adjustment::Invert) => Some(tl!("Invert properties")),
+        LayerContent::Adjustment(photocraft_doc::Adjustment::Posterize { .. }) => Some(tl!("Posterize properties")),
         _ => None,
     }
 }
@@ -318,11 +327,14 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
-    // An Invert layer's two pages: their tabs stand in the header row, beside the title (#25754). The page is kept
-    // by the inspector's target, as the body's own state is: another target of the same layer opens on Adjustment.
-    let page_id = egui::Id::unique(("invert-properties-tabs", target));
-    if shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))) {
-        inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, page_id));
+    // A tabbed adjustment layer's two pages (Invert #25754, Posterize #27651): their icon tabs stand in the header
+    // row, beside the title. The page is kept by the inspector's target, as the body's own state is: another target
+    // of the same layer opens on Adjustment.
+    let page_id = egui::Id::unique(("adjustment-properties-tabs", target));
+    if shown == Body::Layer
+        && let Some(strip_label) = layer.and_then(|l| tabbed_strip_label(&l.content))
+    {
+        inspector = inspector.title_room(adjustment_tabs_room(ui)).title_control(move |ui, _, room| adjustment_tabs(ui, room, page_id, strip_label));
     }
     inspector.show(ui, |ui, _| {
         if combine && matches!(shown, Body::Document | Body::Layer) {
@@ -447,13 +459,11 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
 
 /// The controls of the active layer by kind. A frame comes before the kind sections. `components`: the Transform
 /// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
-/// `invert_page`: where the header's tabs keep an Invert layer's page.
-fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>, invert_page: egui::Id) {
+/// `tab_page`: where the header's tabs keep a tabbed adjustment layer's page.
+fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>, tab_page: egui::Id) {
     if let LayerContent::Adjustment(adj) = &layer.content {
-        if matches!(adj, photocraft_doc::Adjustment::Invert) {
-            invert_properties(app, ui, layer, adj, invert_page);
-        } else if tabbed_title(&layer.content).is_some() {
-            tabbed_adjustment_properties(app, ui, layer, adj);
+        if tabbed_title(&layer.content).is_some() {
+            tabbed_adjustment_properties(app, ui, layer, adj, tab_page);
         } else {
             adjustment_controls(app, ui, layer.id, adj);
         }
@@ -467,33 +477,34 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, compone
     }
 }
 
-/// The page of an Invert layer's Properties: 0, its adjustment page, until the Mask tab is picked.
-fn invert_page(ctx: &egui::Context, id: egui::Id) -> usize {
+/// The page of a tabbed adjustment layer's Properties: 0, its adjustment page, until the Mask tab is picked.
+fn adjustment_page(ctx: &egui::Context, id: egui::Id) -> usize {
     ctx.data(|data| data.get_temp::<usize>(id)).unwrap_or(0).min(1)
 }
 
-/// The width the header's title row keeps for an Invert layer's two icon tabs: a tool button's face, the control
-/// height the interface font may have grown, and the tight gap each, the most an icon tab's pitch takes.
-fn invert_tabs_room(ui: &egui::Ui) -> f32 {
+/// The width the header's title row keeps for a tabbed adjustment layer's two icon tabs: a tool button's face, the
+/// control height the interface font may have grown, and the tight gap each, the most an icon tab's pitch takes.
+fn adjustment_tabs_room(ui: &egui::Ui) -> f32 {
     StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| 2.0 * (cx.control().height + cx.tokens.space.gap.tight))
 }
 
-/// The name and the icon of an Invert layer's tab for `page`: its adjustment page, or its mask page.
-fn invert_tab_face(page: usize) -> (&'static str, IconId) {
+/// The name and the icon of a tabbed adjustment layer's tab for `page`: its adjustment page, or its mask page.
+fn adjustment_tab_face(page: usize) -> (&'static str, IconId) {
     if page == 0 { (tl!("Adjustment"), IconId::new("adjustments")) } else { (tl!("Mask"), IconId::new("layer_mask")) }
 }
 
-/// An Invert layer's Adjustment and Mask tabs, as icon tabs in `room`, the room the header's title row keeps beside
-/// the title (#25754), centred in the row's height. The tabs keep their names for assistive technology and as tooltips.
-fn invert_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id) {
-    let mut page = invert_page(ui.ctx(), page_id);
+/// A tabbed adjustment layer's Adjustment and Mask tabs, as icon tabs in `room`, the room the header's title row keeps
+/// beside the title (Invert #25754, Posterize #27651), centred in the row's height. The tabs keep their translated
+/// names for assistive technology and as tooltips.
+fn adjustment_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id, strip_label: &'static str) {
+    let mut page = adjustment_page(ui.ctx(), page_id);
     // A strip starts at the top of its room and is one control high: a rect of that height, centred in the row.
     let height = StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| cx.control().height);
     let rect = egui::Rect::from_center_size(room.center(), egui::vec2(room.width(), height));
     // A child of the row: the strip takes no room in the header's flow.
     let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt(page_id).max_rect(rect));
-    let strip = TabStrip::new(Label::from(tl!("Invert properties"))).kind(TabKind::Icon).shown(page).show_items(&mut strip_ui, &InvertPages, &mut |key, _| {
-        let (label, icon) = invert_tab_face(*key);
+    let strip = TabStrip::new(Label::from(strip_label)).kind(TabKind::Icon).shown(page).show_items(&mut strip_ui, &AdjustmentPages, &mut |key, _| {
+        let (label, icon) = adjustment_tab_face(*key);
         Tab::new(Label::from(label)).icon(icon)
     });
     for event in strip.response.events {
@@ -506,40 +517,11 @@ fn invert_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id) {
     ui.ctx().data_mut(|data| data.insert_temp(page_id, page));
 }
 
-/// Invert's adjustment page has no controls, while its mask page reuses the regular mask editor. The header's tabs
-/// ([`invert_tabs`]) pick the page, kept at `page_id`.
-fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment, page_id: egui::Id) {
-    let page = invert_page(ui.ctx(), page_id);
-    // These layers' editors are no Vibrance editor: a selection made while one shows is not Auto-Select Parameter's.
-    adjustments::answer_selection(app, ui.ctx());
-    if page == 0 {
-        crate::adjust_editors::layer_editor(app, ui, layer.id, adj);
-    } else if layer.mask.is_none() && layer.vector_mask.is_some() {
-        crate::mask_props_ui::vector_properties(app, ui, layer);
-    } else {
-        crate::mask_props_ui::properties(app, ui, layer);
-    }
-    ui.add_space(6.0);
-    super::adjustment_bottom_row::row(app, ui, layer.id, adj);
-}
-
-/// The Adjustment and Mask tabs of a Posterize layer: the Adjustment page is the kind's editor, the Mask page the regular
-/// mask editor.
-fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
-    let tab_id = ui.scope_id().with(("posterize-properties-tabs", layer.id.0));
-    let mut page = ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1);
-    let strip = TabStrip::new(Label::from(tl!("Posterize properties")))
-        .kind(TabKind::Text)
-        .shown(page)
-        .show_items(ui, &InvertPages, &mut |key, _| Tab::new(Label::from(if *key == 0 { tl!("Adjustment") } else { tl!("Mask") })));
-    for event in strip.response.events {
-        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-            && let Some(key) = keys.into_iter().last()
-        {
-            page = key.min(1);
-        }
-    }
-    ui.ctx().data_mut(|data| data.insert_temp(tab_id, page));
+/// A tabbed adjustment layer's body (Invert #25754, Posterize #27651): the Adjustment page is the kind's editor, the
+/// Mask page reuses the regular mask editor. The header's icon tabs ([`adjustment_tabs`]) pick the page, kept at
+/// `page_id`.
+fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment, page_id: egui::Id) {
+    let page = adjustment_page(ui.ctx(), page_id);
     // These layers' editors are no Vibrance editor: a selection made while one shows is not Auto-Select Parameter's.
     adjustments::answer_selection(app, ui.ctx());
     if page == 0 {
@@ -572,11 +554,11 @@ mod tests {
 
     use super::*;
 
-    /// #25754: each Invert tab shows an icon the app has, and the two pages do not share one.
+    /// #25754, #27651: each header tab shows an icon the app has, and the two pages do not share one.
     #[test]
     fn the_invert_tabs_show_two_different_registered_icons() {
         crate::icons::register();
-        let ((adjustment, adjustment_icon), (mask, mask_icon)) = (invert_tab_face(0), invert_tab_face(1));
+        let ((adjustment, adjustment_icon), (mask, mask_icon)) = (adjustment_tab_face(0), adjustment_tab_face(1));
         for (name, icon) in [(adjustment, &adjustment_icon), (mask, &mask_icon)] {
             assert!(craft::ui::primitives::has_icon(icon), "the {name} tab's icon {icon:?} is registered");
         }
