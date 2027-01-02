@@ -9,8 +9,6 @@
 //! Replace Background (`document.replaceBackground`) is the Fill control of Properties › Document: it fills a
 //! Background nobody painted on with one colour, or replaces it with an empty layer.
 
-use std::sync::{Mutex, PoisonError};
-
 use photocraft_doc::{BlendMode, Color, ColorMode, Document, Effect, Fill, Knockout, Layer, LayerContent, LayerId, SampleType};
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::Surface;
@@ -267,7 +265,7 @@ fn background_scan(doc: &Document) -> Option<Kept> {
     Some(kept)
 }
 
-/// How many times this thread's [`background_scan`] read the pixels, for the test that the kept answer is reused.
+// How many times this thread's `background_scan` read the pixels, for the test that the kept answer is reused.
 #[cfg(test)]
 thread_local! {
     static SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
