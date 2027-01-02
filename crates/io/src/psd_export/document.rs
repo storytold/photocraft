@@ -232,7 +232,7 @@ fn export_supported_document(
     photocraft_color::convert::with_cmyk_space(space.as_ref(), || ex.emit(&doc.layers, &mut tick));
     ctl.progress(layers_share);
 
-    let merged = prepare_merged_planes(doc, &mut ex, opts, ctl, fmt, duotone_inks.is_some(), layers_share);
+    let merged = prepare_merged_planes(doc, &mut ex, opts, ctl, fmt, duotone_inks.is_some(), layers_share)?;
     let MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged } = merged;
 
     // Resources.
@@ -474,7 +474,7 @@ fn prepare_merged_planes<'a>(
     fmt: PixelFormat,
     duotone: bool,
     layers_share: f32,
-) -> MergedExport<'a> {
+) -> Result<MergedExport<'a>, crate::IoError> {
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
     let real_merged = opts.maximize_compatibility || ex.records.is_empty() || duotone;
@@ -483,9 +483,9 @@ fn prepare_merged_planes<'a>(
         && let Some(kept) = kept_merged_image(doc, ex, fmt)
     {
         ctl.progress(1.0);
-        return kept;
+        return Ok(kept);
     }
-    let (mut planes, has_alpha) = merged_image(doc, opts, ctl, &fmt, real_merged, layers_share);
+    let (mut planes, has_alpha) = merged_image(doc, opts, ctl, &fmt, real_merged, layers_share)?;
     if !has_alpha {
         planes.truncate(cc * doc.size.area() as usize * sample.bytes());
     }
@@ -504,7 +504,7 @@ fn prepare_merged_planes<'a>(
         None => image_data,
     };
     ctl.progress(1.0);
-    MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged }
+    Ok(MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged })
 }
 
 /// The merged image of the file the document was opened from, written back as it was stored
@@ -583,20 +583,27 @@ fn append_extra_channels<'a>(
     (extra, quick_mask_id)
 }
 
-fn merged_image(doc: &Document, opts: &PsdExportOptions, ctl: &Interrupt, fmt: &PixelFormat, real_merged: bool, layers_share: f32) -> (Vec<u8>, bool) {
+fn merged_image(
+    doc: &Document,
+    opts: &PsdExportOptions,
+    ctl: &Interrupt,
+    fmt: &PixelFormat,
+    real_merged: bool,
+    layers_share: f32,
+) -> Result<(Vec<u8>, bool), crate::IoError> {
     if !real_merged {
-        return (placeholder_planes(doc, fmt), false);
+        return Ok((placeholder_planes(doc, fmt), false));
     }
     // Merged composite, rendered and encoded in bands (no full-size float composite). Matting
     // against white only changes pixels with alpha < 1; if some are slightly translucent but
     // all round to opaque (so no alpha channel is written), encode once more without the matte.
     let merged_end = layers_share + (1.0 - layers_share) * MERGED_RENDERED;
     let (mut planes, has_alpha, translucent) =
-        crate::with_span(ctl, layers_share, merged_end, |ctl| merged_planes(doc, fmt, cmyk_of(fmt), opts.merged_matte, ctl));
+        crate::with_span(ctl, layers_share, merged_end, |ctl| merged_planes(doc, fmt, cmyk_of(fmt), opts.merged_matte, ctl))?;
     if !has_alpha && translucent && opts.merged_matte {
-        planes = merged_planes(doc, fmt, cmyk_of(fmt), false, &Interrupt::cancel_only(&|| ctl.cancelled())).0;
+        planes = merged_planes(doc, fmt, cmyk_of(fmt), false, &Interrupt::cancel_only(&|| ctl.cancelled()))?.0;
     }
-    (planes, has_alpha)
+    Ok((planes, has_alpha))
 }
 
 fn index_layer_ids_and_text(doc: &Document, ex: &mut Ex<'_>) {

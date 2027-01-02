@@ -78,5 +78,7 @@ pixels redraws the whole canvas, since a filter spreads a change beneath it.
   above one another's content) the deepest filters read only the stack's starting backdrop beyond
   a tile, and pixels within their reach of a tile edge can differ from a whole-canvas render.
 - A filter layer's filter runs to the end once started: cancelling a render or export waits for
-  it. A filter that fails leaves the backdrop unchanged without a message.
+  it. A filter that fails makes a flat or Indexed Color export, a `.pcraft` full-composite save and
+  the merged image of a PSD save (Maximize Compatibility on) fail with an error; other renders
+  (the canvas, thumbnails) leave the backdrop unchanged without a message.
 - Thumbnails and proxies of a document with a filter layer are rendered at full size, then reduced.

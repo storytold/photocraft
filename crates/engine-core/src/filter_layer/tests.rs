@@ -575,6 +575,12 @@ fn a_failing_filter_surfaces_error_instead_of_unfiltered_pixels() {
         "export_flat must surface filter error instead of exporting unfiltered pixels: {exported:?}"
     );
 
+    let saved = photocraft_io::document_to_psd_with(&d, &photocraft_io::PsdExportOptions::default());
+    assert!(
+        matches!(saved, Err(photocraft_io::IoError::Render(photocraft_io::RenderError::Execution(ref msg))) if msg.contains("denied filter.blur.gaussianBlur")),
+        "a PSD save with Maximize Compatibility must surface the filter error instead of writing an unfiltered merged image: {saved:?}"
+    );
+
     // An unoffered filter is a non-error skip (`Ok(None)`), leaving the backdrop unchanged.
     let unoffered = FilterLayer { command: "filter.distort.twirl".into(), params: json!({}) };
     assert_eq!(super::ENGINE_FILTERS.apply(&unoffered, &input, d.bounds()), Ok(None));

@@ -1,4 +1,6 @@
 use super::{ColorMode, Document, Interrupt, PixelFormat, SampleType, encode_be, q255};
+use crate::IoError;
+use crate::renderer::render_bands_error_to_io;
 
 pub(super) fn cmyk_of(fmt: &PixelFormat) -> bool {
     fmt.mode == ColorMode::Cmyk
@@ -7,10 +9,12 @@ pub(super) fn cmyk_of(fmt: &PixelFormat) -> bool {
 /// The merged image's planes (colour channels, then alpha), big-endian, matted against white
 /// when `matte`; with whether any pixel needs the alpha channel and whether any is below 1.
 /// `ctl` gets the fraction of rows done after each band; once it is cancelled the rest of the
-/// image is left blank (the caller discards it).
-pub(super) fn merged_planes(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: bool, ctl: &Interrupt) -> (Vec<u8>, bool, bool) {
+/// image is left blank (the caller discards it). A filter layer whose filter fails, or a
+/// compositor buffer that cannot be allocated, fails with [`IoError::Render`] instead of leaving
+/// the composite without the layer's effect.
+pub(super) fn merged_planes(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: bool, ctl: &Interrupt) -> Result<(Vec<u8>, bool, bool), IoError> {
     if cmyk && let Some(planes) = merged_ink_planes(doc, fmt.sample, matte, ctl) {
-        return planes;
+        return Ok(planes);
     }
     merged_planes_in_bands(doc, fmt, cmyk, matte, MERGED_BAND_PIXELS, ctl)
 }
@@ -22,7 +26,14 @@ pub(super) fn merged_planes(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte
 const MERGED_BAND_PIXELS: u64 = photocraft_compose::BAND_PIXELS / 8;
 
 /// [`merged_planes`] (its composite path) rendered in bands of about `band_pixels`.
-fn merged_planes_in_bands(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: bool, band_pixels: u64, ctl: &Interrupt) -> (Vec<u8>, bool, bool) {
+fn merged_planes_in_bands(
+    doc: &Document,
+    fmt: &PixelFormat,
+    cmyk: bool,
+    matte: bool,
+    band_pixels: u64,
+    ctl: &Interrupt,
+) -> Result<(Vec<u8>, bool, bool), IoError> {
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
     let bps = sample.bytes();
@@ -37,9 +48,9 @@ fn merged_planes_in_bands(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: 
     let lab16 = fmt.mode == ColorMode::Lab && sample == SampleType::U16;
     let rows = canvas.height().max(1) as f32;
     let band_rows = i32::try_from((band_pixels / u64::from(canvas.width().max(1))).max(1)).unwrap_or(i32::MAX);
-    let _ = photocraft_compose::render_bands(doc, canvas, band_rows, |band| -> Result<(), ()> {
+    let rendered = photocraft_compose::try_render_bands(doc, canvas, band_rows, |band| -> Result<(), IoError> {
         if ctl.cancelled() {
-            return Err(());
+            return Err(IoError::Cancelled);
         }
         let start = (band.rect.y0 - canvas.y0) as usize * w;
         let ranges = crate::pixels::bands(band.px.len());
@@ -97,7 +108,12 @@ fn merged_planes_in_bands(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: 
         ctl.progress((band.rect.y1 - canvas.y0) as f32 / rows);
         Ok(())
     });
-    (planes, has_alpha, translucent)
+    match rendered.map_err(render_bands_error_to_io) {
+        // A cancelled export leaves the rest blank (the caller discards it), so the result stands either way.
+        Ok(()) | Err(IoError::Cancelled) => Ok((planes, has_alpha, translucent)),
+        // A failing filter or allocation must not leave a composite without its effect in a saved file.
+        Err(error) => Err(error),
+    }
 }
 
 struct Encode<'a> {
@@ -274,7 +290,7 @@ mod tests {
                     }
                     doc.layers.push(Layer::new("pixels", LayerContent::Raster(s)));
                     for matte in [false, true] {
-                        let got = merged_planes(&doc, &fmt, cmyk_of(&fmt), matte, &Interrupt::NONE);
+                        let got = merged_planes(&doc, &fmt, cmyk_of(&fmt), matte, &Interrupt::NONE).unwrap();
                         let want = previous_merged_planes(&doc, &fmt, cmyk_of(&fmt), matte);
                         assert_eq!(got, want, "{mode:?} {sample:?} alpha >= {alpha_floor} matte {matte}");
                     }
@@ -303,10 +319,10 @@ mod tests {
             doc.layers.push(l);
         }
         let dfmt = doc.pixel_format();
-        let tall = merged_planes_in_bands(&doc, &dfmt, false, true, photocraft_compose::BAND_PIXELS, &Interrupt::NONE);
+        let tall = merged_planes_in_bands(&doc, &dfmt, false, true, photocraft_compose::BAND_PIXELS, &Interrupt::NONE).unwrap();
         assert!(photocraft_compose::band_rows_for(300, (photocraft_compose::BAND_PIXELS / 300) as i32) >= 1100, "one band");
         for band_pixels in [1, 300 * 256, 300 * 512, MERGED_BAND_PIXELS] {
-            let banded = merged_planes_in_bands(&doc, &dfmt, false, true, band_pixels, &Interrupt::NONE);
+            let banded = merged_planes_in_bands(&doc, &dfmt, false, true, band_pixels, &Interrupt::NONE).unwrap();
             assert!(banded == tall, "{band_pixels} px bands changed the merged image");
         }
         assert!(tall.1 && tall.2, "the test image has translucent pixels");
