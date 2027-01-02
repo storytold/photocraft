@@ -380,7 +380,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // by the inspector's target, as the body's own state is: another target of the same layer opens on Adjustment.
     let page_id = layer.map_or(egui::Id::NULL, |l| tab_page_id(app, l.id));
     // A live shape layer's two pages: Shape Properties and Masks (#31403), present even without a layer mask.
-    let shape_page_id = egui::Id::unique(("shape-properties-tabs", target));
+    // Kept by the document and the shown layer, not the whole target: a page action on a shape shown beside another active
+    // layer makes the shape active, and its open page stays.
+    let shape_page_id = egui::Id::unique(("shape-properties-tabs", doc.id, layer.map(|l| l.id)));
     if shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))) {
         inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, page_id));
     } else if shown == Body::Layer && layer.is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.live.is_some())) {

@@ -261,6 +261,31 @@ fn load_selection_from_a_shown_shape_beside_an_active_layer_selects_the_shapes_p
     let sel = st.doc.selection.as_ref().expect("selection created from shape path");
     assert!(sel.sample_channel(24, 26, 0) > 0.99, "inside the shape is selected");
     assert_eq!(sel.sample_channel(11, 26, 0), 0.0, "outside the shape is unselected");
+    assert_eq!(h.get_by_role_and_label(Role::Tab, "Masks").accesskit_node().is_selected(), Some(true), "the Masks tab stays open");
+    assert!(h.query_by_role_and_label(Role::Button, "Load Selection from Mask").is_some(), "the Masks page stays shown");
+}
+
+#[test]
+fn target_shape_path_beside_an_active_layer_keeps_the_masks_tab_open() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let pixel = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
+    let shape = s.execute("shape.create", json!({"kind": "rect", "rect": [12, 16, 24, 20], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap();
+    let mut h = harness(s);
+    h.state_mut().run("layer.select", json!({"layer": shape, "mode": "replace"})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": pixel, "mode": "add"})).unwrap();
+    frames(&mut h, 4);
+    h.get_by_role_and_label(Role::Tab, "Masks").click();
+    frames(&mut h, 3);
+
+    h.get_by_role_and_label(Role::Button, "Target Shape Path").click();
+    frames(&mut h, 4);
+
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.active_layer.map(|id| id.0), Some(shape), "the shown shape is active");
+    assert_eq!(st.selected_layers().len(), 2, "the layer selection is kept");
+    assert_eq!(h.get_by_role_and_label(Role::Tab, "Masks").accesskit_node().is_selected(), Some(true), "the Masks tab stays open");
+    assert_eq!(h.get_by_role_and_label(Role::Button, "Target Shape Path").accesskit_node().toggled(), Some(Toggled::True), "the button is pressed");
 }
 
 #[test]
