@@ -208,6 +208,22 @@ fn enlarged_fractional_blend_stays_finite_for_infinite_pixels() {
 }
 
 #[test]
+fn enlarged_nan_pixel_does_not_spread_to_neighbors() {
+    // A NaN channel in an opaque F32 flat must not reach the four adjacent pixels, at full and fractional weight.
+    let small = Rect::new(0, 0, 16, 16);
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    s.fill_rect(small, &[0.5, 0.5, 0.5, 1.0]);
+    s.fill_rect(Rect::new(8, 8, 9, 9), &[f32::NAN, 0.5, f32::NAN, 1.0]);
+    for intensity in [40.0, 10.0] {
+        let out = render(&s, grain_effect("enlarged", intensity), small, 16);
+        for (x, y) in [(8usize, 8usize), (7, 8), (9, 8), (8, 7), (8, 9)] {
+            let idx = (y * 16 + x) * 4;
+            assert!(out[idx..idx + 3].iter().all(|v| v.is_finite()), "Enlarged spread NaN to ({x}, {y}) at Intensity {intensity}: {:?}", &out[idx..idx + 3]);
+        }
+    }
+}
+
+#[test]
 fn enlarged_full_detail_keeps_pixel_next_to_huge_neighbors() {
     // A 1.0 pixel among 1e16 neighbors stands out fully and must come out like white, not black.
     let small = Rect::new(0, 0, 16, 16);

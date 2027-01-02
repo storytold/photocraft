@@ -2677,6 +2677,18 @@ fn grain_enlarged_tone(v: f32) -> f32 {
     }
 }
 
+/// A channel safe for Enlarged's arithmetic: NaN (which `clamp` would pass through) becomes 0,
+/// infinities are clamped to 0..=1 and finite values are kept, including those above white.
+fn grain_enlarged_finite(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else if v.is_finite() {
+        v
+    } else {
+        clamp01(v)
+    }
+}
+
 /// Uses the 4 axial neighbors (second-smallest blended with mean) so flat areas stay unchanged,
 /// checkerboard side edges soften slightly (~233/255), and corners where two dark sides meet turn black.
 /// One-pixel details keep their own value: a pixel that differs from both neighbors across a straight
@@ -2684,11 +2696,11 @@ fn grain_enlarged_tone(v: f32) -> f32 {
 /// whose two bright neighbors are adjacent rather than opposite, is not.
 /// Fully transparent neighbors (`hidden`) are replaced by the center pixel so hidden RGB never leaks.
 /// The arithmetic runs in f64 and keeps values above white, so finite F32 samples cannot overflow the
-/// mean and channel ratios survive; non-finite samples are clamped to 0..=1.
+/// mean and channel ratios survive; infinite samples are clamped to 0..=1 and NaN becomes 0.
 fn grain_enlarged_sample(src: &[Px], hidden: &[bool], w: usize, h: usize, i: usize) -> Px {
     let (xi, yi) = (i % w, i / w);
     let coords = [(xi.saturating_sub(1), yi), ((xi + 1).min(w - 1), yi), (xi, yi.saturating_sub(1)), (xi, (yi + 1).min(h - 1))];
-    let finite = |v: f32| f64::from(if v.is_finite() { v } else { clamp01(v) });
+    let finite = |v: f32| f64::from(grain_enlarged_finite(v));
     std::array::from_fn(|c| {
         let v = finite(src[i][c]);
         let [l, r, u, d] = coords.map(|(nx, ny)| {
@@ -2841,8 +2853,8 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                             if weight >= 1.0 {
                                 toned
                             } else {
-                                // Infinite channels would turn the blend into NaN; clamp them like the sampler does.
-                                let centre = map(p, |v| if v.is_finite() { v } else { clamp01(v) });
+                                // Infinite or NaN channels would turn the blend into NaN; treat them like the sampler does.
+                                let centre = map(p, grain_enlarged_finite);
                                 mix(centre, toned, weight)
                             }
                         }
