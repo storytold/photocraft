@@ -169,8 +169,13 @@ fn maximum_squareness_drag_near_04_px_stays_under_1_px() {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(2);
-    let id =
-        crate::filter_dialog::open_with_recorded(h.state_mut(), MAXIMUM, Some(&json!({"radius": 0.4, "preserve": "squareness"}))).expect("the dialog opens");
+    let saved = DialogFields::from_pairs([("radius", FieldValue::Number(0.4)), ("preserve", FieldValue::Text("squareness".into()))]);
+    craft::ui::runtime::memory::set_saved_value::<Option<DialogFields>>(
+        &h.ctx,
+        &craft::ui::runtime::memory::SaveKey::named(crate::dialogs::params::memory_scope(MAXIMUM)),
+        Some(saved),
+    );
+    let id = crate::filter_dialog::open(h.state_mut(), MAXIMUM).expect("the dialog opens");
     h.run_steps(4);
 
     let radius = |h: &Harness<'static, Box<PhotocraftApp>>| {
@@ -179,12 +184,16 @@ fn maximum_squareness_drag_near_04_px_stays_under_1_px() {
     };
     let track = h.get_by_role(Role::Slider).rect();
     let pos_04 = egui::pos2(track.left() + track.width() * 0.000625, track.center().y);
+    let drag_left = egui::pos2(pos_04.x - 12.0, pos_04.y);
+    let before = radius(&h);
+    assert!((before - 0.4).abs() < 1e-6, "dialog opened at {before}, want 0.4 px");
     h.event(egui::Event::PointerMoved(pos_04));
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: pos_04, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        h.run_steps(1);
-    }
+    h.event(egui::Event::PointerButton { pos: pos_04, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(drag_left));
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: drag_left, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run_steps(2);
     let after = radius(&h);
-    assert!(after < 1.0, "squareness drag near 0.4 px gave {after}, want < 1.0 px");
+    assert!((after - before).abs() > 1e-6 && after < 1.0, "squareness drag near 0.4 px gave {after}, want changed from {before} px and < 1.0 px");
 }
