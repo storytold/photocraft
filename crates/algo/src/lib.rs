@@ -42,6 +42,8 @@ mod clouds_tiling_tests;
 mod color_halftone_grid_origin_tests;
 #[cfg(test)]
 mod color_halftone_lab_tests;
+#[cfg(test)]
+mod color_halftone_transparent_edge_tests;
 pub mod color_to_alpha;
 pub mod content_aware;
 pub mod convolution;
@@ -294,6 +296,10 @@ pub enum PolarMode {
     #[default]
     RectangularToPolar,
     PolarToRectangular,
+}
+
+const fn default_strobe_flashes() -> u32 {
+    4
 }
 
 /// A filter and its parameters, in Photoshop's dialog units (pixels,
@@ -646,6 +652,12 @@ pub enum FilterParams {
     },
     PathBlur {
         paths: Vec<BlurPath>,
+        /// 0–100 %: mix between the smooth streak (0) and separate strobe copies (100).
+        #[serde(default)]
+        strobe_strength: u32,
+        /// 1–100: how many copies the strobe spreads from one end of the streak to the other.
+        #[serde(default = "default_strobe_flashes")]
+        strobe_flashes: u32,
     },
 
     // ---- Other ----
@@ -977,7 +989,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::TiltShift { blur, .. } => r(gallery::reach(*blur)),
         FilterParams::IrisBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
         FilterParams::FieldBlur { pins } => r(gallery::disc_reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
-        FilterParams::PathBlur { paths } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
+        FilterParams::PathBlur { paths, .. } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
         FilterParams::Custom { .. } => r(2.0),
         // The farthest row Interpolation reads is three away; `r` adds one.
         FilterParams::DeInterlace { .. } => r(2.0),
@@ -1073,7 +1085,8 @@ pub fn with_alpha_kept<R>(f: impl FnOnce() -> R) -> R {
 /// the halo, or the bounds for global filters). Returns interleaved samples.
 /// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
 /// `apply` functions correct except inside [`with_one_channel`]. Emboss likewise assumes 32-bit float
-/// (centre `0.5`); the tile code passes the real depth.
+/// (centre `0.5`); the tile code passes the real depth. Color Halftone
+/// takes all of `src.rect` as layer pixels for its samples and nearest-visible-pixel search.
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
         FilterParams::Average => average::kernel(src, out, ctx),
@@ -1119,7 +1132,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         ),
         FilterParams::Ripple { amount, size } => distort::ripple(src, out, ctx, *amount, *size),
         FilterParams::PolarCoordinates { mode } => distort::polar(src, out, ctx, *mode),
-        FilterParams::ColorHalftone { max_radius, angles } => pixelate::color_halftone(src, out, ctx, *max_radius, *angles),
+        FilterParams::ColorHalftone { max_radius, angles } => pixelate::color_halftone(src, out, ctx, src.rect, *max_radius, *angles),
         FilterParams::Crystallize { cell_size, seed } => pixelate::crystallize(src, out, ctx, *cell_size, *seed),
         FilterParams::Facet => pixelate::facet(src, out, ctx),
         FilterParams::Fragment => pixelate::fragment(src, out, ctx),
@@ -1219,7 +1232,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::IrisBlur { pins } => gallery::iris(src, out, ctx, pins),
         FilterParams::FieldBlur { pins } => gallery::field(src, out, ctx, pins),
         FilterParams::SpinBlur { pins } => gallery::spin(src, out, ctx, pins),
-        FilterParams::PathBlur { paths } => gallery::path(src, out, ctx, paths),
+        FilterParams::PathBlur { paths, strobe_strength, strobe_flashes } => gallery::path(src, out, ctx, paths, *strobe_strength, *strobe_flashes),
         FilterParams::Blur { transparency_locked } => other2::blur_kernel(src, out, ctx, *transparency_locked),
         FilterParams::BlurMore { transparency_locked } => other2::blur_more_kernel(src, out, ctx, *transparency_locked),
         FilterParams::Custom { kernel, scale, offset } => other2::custom(src, out, ctx, kernel, *scale, *offset),
@@ -1336,6 +1349,9 @@ pub fn apply(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect,
 /// (the canvas plus any off-canvas pixels the layer has) instead of reading transparency beyond
 /// it, and the output is clipped to `extent`, as Photoshop does at the canvas edge. Field Blur repeats no pixel: it averages
 /// the part of its disc that lies in `extent` (#29871).
+/// Color Halftone, on a layer with alpha, reads only pixels within `extent` to size its dots, and
+/// clamps its samples to the bounds of the layer's visible pixels, so invisible pixels that widen
+/// `extent` never change the result.
 pub fn apply_in(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>, extent: Rect) -> Surface {
     apply_tiled(surface, params, area.intersect(&extent), bounds, selection, surface_auto_tile(surface, params, bounds), Some(extent))
 }
@@ -1827,6 +1843,8 @@ fn apply_tiled_with_impl(
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
+    // Color Halftone's view of the layer, found once so every tile clamps to the same rectangle.
+    let halftone_extent = pixelate::halftone_extent_for(params, surface, extent);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
     // Blur More's alpha weighting was measured on transparent pixels of 8-bit layers in RGB
@@ -2024,6 +2042,9 @@ fn apply_tiled_with_impl(
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::Emboss { angle, height, amount } => Some(stylize::emboss(src, *t, &ctx, angle, height, amount, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::ColorHalftone { max_radius, angles } => {
+                    Some(pixelate::color_halftone(src, *t, &ctx, halftone_extent.unwrap_or(src.rect), max_radius, angles))
+                }
                 FilterParams::Minimum { radius, preserve } => Some(min_max_ink(src, *t, &ctx, radius, false, preserve, Some(fmt.sample))),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
