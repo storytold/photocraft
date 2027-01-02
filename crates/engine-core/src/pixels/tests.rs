@@ -443,6 +443,43 @@ fn invert_posterize_and_threshold_change_lab_and_cmyk_channels_as_stored() {
     assert_levels(&adjusted_pixel(lab16, &f([127.0, 30.0, 220.0, 255.0]), &level, None), &[0.0, 128.0, 128.0, 255.0], "Lab threshold dark");
 }
 
+/// #13572: a single-channel edit must leave the other stored channels, even those
+/// outside the display gamut, intact. Include both a soft edge and a protected pixel.
+#[test]
+fn curves_and_levels_preserve_the_other_lab_and_cmyk_channels() {
+    let mut mask = Surface::new(PixelFormat::GRAY8);
+    let r = Rect::new(0, 0, 3, 1);
+    mask.write_region(r, &[1.0, 0.5, 0.0]);
+    for (mode, channel, name, sample) in [
+        (ColorMode::Lab, 1, "a", vec![0.34, 0.5, 0.96, 0.6]),
+        (ColorMode::Cmyk, 0, "cyan", vec![0.22, 0.5, 0.88, 0.34, 0.6]),
+        (ColorMode::Cmyk, 3, "black", vec![0.22, 0.5, 0.88, 0.34, 0.6]),
+    ] {
+        for (kind, record) in [("curves", json!([[0, 0], [255, 0]])), ("levels", json!({"outWhite": 0}))] {
+            let adj = crate::adjust_params::from_params(kind, &json!({(name): record}), None, mode).unwrap();
+            for depth in [SampleType::U8, SampleType::U16] {
+                let mut s = Surface::new(PixelFormat::new(mode, depth, true));
+                s.fill_rect(r, &sample);
+                let before = s.pixel(0, 0);
+                adjust_surface(&mut s, &adj, Some(&mask), mode).unwrap();
+                // A zero output is the lowest a value in Lab and maximum ink in CMYK.
+                let end = if mode == ColorMode::Lab { 0.0 } else { 1.0 };
+                for x in 0..3 {
+                    let px = s.pixel(x, 0);
+                    let k = mask.pixel(x, 0)[0];
+                    let expected = before[channel] * (1.0 - k) + end * k;
+                    assert!((px[channel] - expected).abs() <= 1.0 / 255.0, "{name} {kind} {depth:?} at {x}: {px:?}");
+                    for i in 0..before.len() {
+                        if i != channel || x == 2 {
+                            assert_eq!(px[i], before[i], "{name} {kind} changed component {i} at {x}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Image › Adjustments › Brightness/Contrast on a CMYK layer curves each stored ink value
 /// (1 - ink) exactly, modern and legacy, and a selection mixes the stored inks.
 #[test]
