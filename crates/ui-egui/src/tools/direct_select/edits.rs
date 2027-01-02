@@ -973,7 +973,8 @@ pub(crate) fn lent_select_all(app: &mut PhotocraftApp) -> bool {
 /// Path" step for a run of them. `direction` is the arrow's direction in document space (its screen vector taken
 /// through that canvas's view, so a rotated, flipped or stretched view is followed), of any length: it is normalized
 /// and not rounded. `now` is the egui time of the press. `false` with no anchor selected on an editable path, with a
-/// zero or non-finite `direction`, with ⇧ or ⌥ held (they were not lent) or during a transform or text edit.
+/// zero or non-finite `direction`, with ⇧ or ⌥ held (they were not lent) or during a transform or text edit. On a shape
+/// with only its position lock set it moves nothing and is `true` with the reason in the status bar ([`refused`]).
 pub(crate) fn lent_nudge(app: &mut PhotocraftApp, direction: [f64; 2], mods: Mods, now: f64) -> bool {
     if app.ui.tool != Tool::DirectSelection || app.ui.transform.is_some() || app.ui.text_edit.is_some() || !mods.cmd || mods.shift || mods.alt || mods.ctrl {
         return false;
@@ -987,6 +988,10 @@ pub(crate) fn lent_nudge(app: &mut PhotocraftApp, direction: [f64; 2], mods: Mod
         return false;
     }
     let Some((r, _, _)) = crate::path_components::selected(app) else { return false };
+    // The overlay's own nudge refuses a position-locked shape (#33485): the key is taken, and the status says why.
+    if refused(app, r) {
+        return true;
+    }
     app.nudge_bundle.now = now;
     let anchors = app.ui.direct_selection.anchors.clone();
     nudge(app, r, Tool::DirectSelection, &anchors, json!({"anchors": anchors, "move": by}));

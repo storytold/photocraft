@@ -310,6 +310,14 @@ fn a_position_locked_shape_is_not_edited() {
         assert!(!app.ui.status_error, "and says nothing");
         testing::key(app, egui::Key::ArrowRight, Modifiers::NONE);
     });
+    // ⌘ held over the anchor lends Path Selection's pass, whose arrow nudge must refuse as the overlay's does.
+    refused("⌘ arrow on the anchor", &|app| {
+        testing::click(app, CORNER, Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection.anchors.len(), 1, "a click still selects");
+        testing::modifiers(app, Modifiers::COMMAND);
+        testing::key(app, egui::Key::ArrowRight, Modifiers::COMMAND);
+        testing::modifiers(app, Modifiers::NONE);
+    });
     for key in [egui::Key::ArrowRight, egui::Key::Insert, egui::Key::Delete] {
         refused("key on the anchor", &|app| {
             testing::click(app, CORNER, Modifiers::NONE);
