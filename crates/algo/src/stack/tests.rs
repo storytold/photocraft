@@ -412,7 +412,7 @@ fn entropy_combine_matches_reference_with_changing_contributor_counts() {
                     .collect()
             })
             .collect();
-        let expected = bits(&combine_with(&layers, |v, _| entropy_reference(v)));
+        let expected = bits(&combine_with(&layers, |v, _| entropy_reference(v)).unwrap());
         assert_eq!(bits(&combine(&layers, Stat::Entropy, Depth::Float)), expected);
         #[cfg(not(target_arch = "wasm32"))]
         for threads in [1, 3] {
