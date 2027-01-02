@@ -103,6 +103,9 @@ fn the_removal_is_one_step_and_one_undo_takes_the_fill_and_the_layer_back() {
         assert_eq!(past(&s), steps + 1, "newLayer {new_layer}: one history state");
         assert_eq!(last_step(&s).as_deref(), Some("Remove Tool"), "newLayer {new_layer}");
         assert_eq!(order(&s), [below.clone(), vec![id]].concat(), "newLayer {new_layer}: one new layer on top");
+        assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "Remove tool edits", "newLayer {new_layer}");
+        assert_eq!(s.active().unwrap().active_layer, Some(id), "newLayer {new_layer}: the new layer is active");
+        assert!(!pixels(&s, id).content_bounds().is_empty(), "newLayer {new_layer}: the new layer has the fill");
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(past(&s), steps, "newLayer {new_layer}: one undo takes the step back");
         assert!(s.active().unwrap().doc.layer(id).is_none(), "newLayer {new_layer}: the fill left with its layer");
