@@ -316,6 +316,9 @@ fn deleting_the_tools_group_clears_the_tools_choice() {
         .selected
         .insert(SHAPES.id.into(), shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[gi][ii].clone());
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Group(group.clone()))]);
+    let id = crate::dialogs::alerts::prompt_tagged::<super::PendingShapesDelete>(&app).expect("group delete confirmation opens");
+    assert!(all_groups(&app.session).iter().any(|g| g.name == group), "group stays until confirmed");
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     assert!(all_groups(&app.session).iter().all(|g| g.name != group), "the group is gone");
     assert!(app.ui.presets_ui.custom_shape.is_empty(), "cleared, not {:?}", app.ui.presets_ui.custom_shape);
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), None, "the selection in the deleted group is cleared");
@@ -324,6 +327,8 @@ fn deleting_the_tools_group_clears_the_tools_choice() {
     app.ui.presets_ui.custom_shape = "B".into();
     app.ui.presets_ui.selected.insert(SHAPES.id.into(), "B".into());
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Group(group))]);
+    let id = crate::dialogs::alerts::prompt_tagged::<super::PendingShapesDelete>(&app).expect("group delete confirmation opens");
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     assert_eq!(app.ui.presets_ui.custom_shape, "B");
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("B"), "a selection in another group stays");
 }

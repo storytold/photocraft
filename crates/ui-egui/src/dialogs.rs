@@ -849,6 +849,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     layer_style::pattern_field::answer_delete,
     crate::panels::preset_browser::answer_tool_preset_delete,
     crate::panels::preset_browser::answer_append_default_gradients,
+    crate::panels::preset_browser::answer_shapes_delete,
     crate::panels::preset_panels::new_tool_preset::answer,
     crate::panels::preset_panels::tool_preset_sets::answer,
     crate::prefs_ui::shortcuts::answer,
