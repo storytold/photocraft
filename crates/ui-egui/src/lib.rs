@@ -543,6 +543,9 @@ pub struct PhotocraftApp {
     /// Its pen tilt is `Stylus::stroke_end_tilt`. After an Undo the Brush and the History Brush start from
     /// `History::stroke_ends` instead.
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    /// The extension of the last file a save wrote as a document's own file (not a copy), which an untitled flat
+    /// document's Save As suggests (#20314). Kept for the session.
+    last_save_format: Option<String>,
     /// An id taken when `last_stroke_end` was recorded: ids only grow, so a layer with a higher one was added since (#32202).
     layers_since_stroke: Option<photocraft_doc::LayerId>,
     /// The layer the last Brush press added with Create new layer when brushing, and the layer that was active at that

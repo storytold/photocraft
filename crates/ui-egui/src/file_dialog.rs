@@ -32,6 +32,7 @@ use crate::file_open::{display_name, path_text};
 
 mod filters;
 pub(crate) use filters::format_name;
+pub(crate) use filters::save_type;
 use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
@@ -1274,6 +1275,10 @@ pub(crate) fn save_as_refusal(doc: &photocraft_doc::Document, path: &str) -> Opt
 #[cfg(test)]
 #[path = "file_dialog/save_formats_custom_list_tests.rs"]
 mod save_formats_custom_list_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/save_as_last_format_tests.rs"]
+mod save_as_last_format_tests;
 
 #[cfg(test)]
 #[path = "save_as_format_list_tests.rs"]
