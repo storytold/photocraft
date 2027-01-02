@@ -23,7 +23,7 @@ use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::layout_components::Row;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind, set_param_field};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
@@ -35,7 +35,7 @@ use crate::PhotocraftApp;
 
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
-const INDEXED_COLOR: &str = "image.mode.indexedColor";
+pub(crate) const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const COLOR_TABLE: &str = "image.mode.colorTable";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
@@ -52,6 +52,8 @@ const TRACE_CONTOUR: &str = "filter.stylize.traceContour";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
+/// The Indexed Color choice and the request key when its menu opens the picker.
+pub(crate) const MATTE: &str = "matte";
 /// Where Indexed Color's custom matte colour is kept; `matte` is `custom` while it applies.
 pub(crate) const MATTE_COLOR: &str = "matteColor";
 /// The Replace Color dropper armed: `sample`, `add`, `subtract`, or empty when none is.
@@ -71,7 +73,7 @@ const LUT_PICKED: &str = "lutPicked";
 pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut Vec<Param>) {
     match command {
         POLAR_COORDINATES => polar_coordinates(params),
-        INDEXED_COLOR => indexed_color(app, params),
+        INDEXED_COLOR => indexed_color(params),
         COLOR_TABLE => color_table(params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
@@ -314,7 +316,7 @@ fn matte_options() -> Vec<(String, Label)> {
     ])
 }
 
-fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
+fn indexed_color(params: &mut Vec<Param>) {
     retype(params, "colors", |old| {
         let default = match old {
             ParamKind::Range { default, .. } => default.round().clamp(2.0, 256.0) as i64,
@@ -347,12 +349,15 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         ("noise", Label::from(tl!("Noise"))),
     ]);
     relist(params, "dither", dither, &[1]);
-    let Some(at) = params.iter().position(|p| p.key == "matte") else { return };
-    relist(params, "matte", matte_options(), &[1, 7]);
-    // The picker opens on the document-encoded foreground, as the named matte it replaces would.
-    let seed = indexed_matte_seed(&indexed_matte_defaults(app), "foreground").unwrap_or([1.0; 3]);
-    let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some(seed))).visible_when("matte", "custom");
-    params.insert(at + 1, matte_color);
+    let Some(at) = params.iter().position(|p| p.key == MATTE) else { return };
+    relist(params, MATTE, matte_options(), &[]);
+    // The choice schema supplies defaults and remembers the selection. The drawn row handles the picker transaction.
+    let label = params[at].label.clone();
+    params[at].shown = false;
+    params.insert(at, matte_menu(label));
+    // Hidden until [`follow_pending_matte`] shows it: while Custom… is the Matte, or its picker is open on it.
+    let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some([1.0; 3]))).shown(false);
+    params.insert(at + 2, matte_color);
 }
 
 /// Color Table's menu: Custom, then the built-in tables. It leaves out `web`, which the command takes as well (#14363).
@@ -378,30 +383,65 @@ pub(crate) fn offer_web_table(command: &str, params: &mut [Param], recorded: Opt
     }
 }
 
-/// The tool colours as the active document encodes them; `None` where the document cannot hold the colour.
-pub(crate) struct MatteColors {
-    foreground: Option<[f32; 3]>,
-    background: Option<[f32; 3]>,
+/// Whether the Matte list shows Custom… for a picker that is open and not confirmed yet. It lives beside the dialog,
+/// not in its values, so the dialog's history never records it and a Cancel leaves nothing behind.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct PendingMatte {
+    pending: bool,
+    row: bool,
 }
 
-/// The foreground and background in the active document's encoding.
-pub(crate) fn indexed_matte_defaults(app: &PhotocraftApp) -> MatteColors {
-    let Some(doc) = app.session.active().map(|state| state.doc.as_ref()) else { return MatteColors { foreground: None, background: None } };
-    let convert = |color| photocraft_engine::mode_cmds::indexed_matte_from_working_rgb(&app.session, doc, color).ok();
-    MatteColors { foreground: convert(app.session.tools.foreground), background: convert(app.session.tools.background) }
+fn pending_matte_id() -> egui::Id {
+    egui::Id::unique("indexed-color-pending-matte")
 }
 
-/// The colour a matte choice or `#rrggbb` stands for, in the document's encoding.
-pub(crate) fn indexed_matte_seed(colors: &MatteColors, value: &str) -> Option<[f32; 3]> {
-    match value {
-        "foreground" => colors.foreground,
-        "background" => colors.background,
-        "black" => Some([0.0; 3]),
-        "gray" => Some([128.0 / 255.0; 3]),
-        "netscapeGray" => Some([192.0 / 255.0; 3]),
-        "none" | "white" => Some([1.0; 3]),
-        _ => Srgba::from_hex(value).map(Srgba::to_rgb_array),
+/// Shows Custom… in the Matte list and the Matte Color row (with the picker's live colour) while the Matte Color picker
+/// of Indexed Color dialog `id` is open, as well as while Custom… is the Matte. Run once per pass.
+pub(crate) fn follow_pending_matte(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
+    let pending = crate::color_picker_ui::matte_pending(app, id);
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    let row = pending || dialog.fields().text(MATTE) == Some("custom");
+    dialog.set_param_shown(MATTE_COLOR, row);
+    let now = PendingMatte { pending, row };
+    let before = ctx.data_mut(|data| data.get_temp::<PendingMatte>(pending_matte_id()).unwrap_or_default());
+    if before != now {
+        ctx.data_mut(|data| data.insert_temp(pending_matte_id(), now));
+        ctx.request_repaint();
     }
+}
+
+/// Custom… opens the picker at the last chosen colour (white the first time, #29053). The list shows Custom… and the
+/// Matte Color row shows the picker's colour while the picker is open ([`follow_pending_matte`]). The picker commits the
+/// selection and colour together on OK, so Cancel leaves the Matte and the dialog's history alone.
+fn matte_menu(label: Label) -> Param {
+    let mut entries = Vec::new();
+    for (at, (id, name)) in matte_options().into_iter().enumerate() {
+        if matches!(at, 1 | 7) {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(id.clone(), name).key(id));
+    }
+    Param::custom("matteMenu", label.clone(), move |ui, fields, cx| {
+        let pending = ui.ctx().data(|data| data.get_temp::<PendingMatte>(pending_matte_id())).is_some_and(|state| state.pending);
+        let current = if pending { "custom" } else { fields.text(MATTE).unwrap_or("none") }.to_owned();
+        let mut select = Select::new(label.clone(), Bind::given(current), &entries);
+        if let Some(key) = cx.part_key(MATTE) {
+            select = select.automation_key(key);
+        }
+        let shown = select.show(ui);
+        match shown.events.committed().map(String::as_str) {
+            Some("custom") => cx.pick_color(MATTE, Srgba::from_rgb_array(fields.color(MATTE_COLOR).unwrap_or([1.0; 3]))),
+            Some(matte) => fields.set(MATTE, matte),
+            None => {}
+        }
+        shown.response().clone()
+    })
+    .companions([MATTE, MATTE_COLOR])
+    .on_set(|fields, key, value| {
+        // Automation uses the same choice validation and can set the colour regardless of the visible swatch.
+        let choice = Param::new(MATTE, Label::Empty, ParamKind::choice(matte_options(), None)).option_picks_color("custom", MATTE_COLOR, Label::Empty);
+        set_param_field(&[choice], fields, key, value)
+    })
 }
 
 // --- Shape Blur ------------------------------------------------------------------------------------------------
@@ -608,14 +648,76 @@ pub(super) fn separate_installed(cmd: &str, p: Param) -> Param {
     p.separated_at(built_in)
 }
 
+// --- Proof Setup's profile menu ----------------------------------------------------------------------------------
+
+/// The ids of the entries Proof Setup's profile menu starts with, in order: each stands for a
+/// profile that Color Settings or the active document gives (#27936).
+pub(crate) const PROOF_LEADING: [&str; 3] = ["working-cmyk", "working-gray", "document"];
+
+/// The built-in profiles of `space` that Proof Setup lists, in the order it lists them: the Gray ones
+/// from Dot Gain 10% to Gray Gamma 2.2 and sGray, the others in the built-ins' own order.
+fn proof_builtins(space: ColorSpace) -> Vec<craft::cms::Builtin> {
+    use craft::cms::Builtin;
+    if space == ColorSpace::Gray {
+        return Builtin::GRAY_WORKING_SPACES.to_vec();
+    }
+    Builtin::ALL.into_iter().filter(|b| b.profile().color_space == space).collect()
+}
+
+/// Proof Setup's profile row `p` with its menu in groups (#27936): `leading` (the Working CMYK,
+/// Working Gray and Document Profile entries), the built-in RGB, CMYK and Gray profiles, then the
+/// installed RGB, CMYK and Gray ones, each group by description, with a separator before each.
+/// `kept`, the setup's own profile when no group lists it, comes last, so OK keeps it.
+pub(crate) fn proof_profile_row(p: Param, leading: Vec<(String, Label)>, kept: Option<(String, Label)>, installed: &[InstalledProfile]) -> Param {
+    let ParamKind::Choice { default, .. } = &p.kind else { return p };
+    let default = default.clone();
+    let spaces = [ColorSpace::Rgb, ColorSpace::Cmyk, ColorSpace::Gray];
+    let mut groups = vec![leading];
+    groups.extend(spaces.map(|space| proof_builtins(space).into_iter().map(|b| (b.id().to_owned(), Label::from(b.description()))).collect()));
+    groups.extend(spaces.map(|space| {
+        let mut group: Vec<_> = installed.iter().filter(|i| i.is_destination() && i.color_space == space).collect();
+        group.sort_by_cached_key(|i| i.description.to_lowercase());
+        group.into_iter().map(|i| (i.path.clone(), Label::from(i.description.clone()))).collect()
+    }));
+    groups.extend(kept.map(|entry| vec![entry]));
+    let (mut options, mut starts) = (Vec::new(), Vec::new());
+    for group in groups.into_iter().filter(|g| !g.is_empty()) {
+        starts.push(options.len());
+        options.extend(group);
+    }
+    let row = Param::new(p.key, p.label, ParamKind::choice(options, default)).not_remembered();
+    starts.into_iter().fold(row, Param::separated_at)
+}
+
+/// The entry for `id`, the profile of a stored proof setup, named `label`, when [`proof_profile_row`]'s groups
+/// don't list it (Lab D50, a working RGB space, or a file that is no longer installed).
+pub(crate) fn proof_kept_entry(id: &str, label: &Label, installed: &[InstalledProfile]) -> Option<(String, Label)> {
+    let listed = PROOF_LEADING.contains(&id)
+        || [ColorSpace::Rgb, ColorSpace::Cmyk, ColorSpace::Gray].into_iter().flat_map(proof_builtins).any(|b| b.id() == id)
+        || installed.iter().any(|i| i.is_destination() && i.path == id);
+    (!listed).then(|| (id.to_owned(), label.clone()))
+}
+
 /// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
 /// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
-pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
+/// `kept` is the profile of the setup Proof Setup opened on, with its label; it stays listed while no group lists it.
+pub(crate) fn refresh_installed(command: &str, params: &mut [Param], kept: Option<(&str, &Label)>) {
     if !params.iter().any(|p| installed_filter(command, &p.key).is_some()) {
         return;
     }
     let installed = photocraft_engine::installed_profiles::installed();
     for p in params.iter_mut() {
+        // Proof Setup keeps its leading entries and the setup's own profile, and regroups the rest.
+        if command == "view.proofSetup"
+            && p.key == "profile"
+            && let ParamKind::Choice { options, .. } = &p.kind
+        {
+            let leading = options.iter().filter(|(id, _)| PROOF_LEADING.contains(&id.as_str())).cloned().collect();
+            // A path stays listed when its file is gone.
+            let kept = kept.and_then(|(id, label)| proof_kept_entry(id, label, &installed));
+            *p = proof_profile_row(p.clone(), leading, kept, &installed);
+            continue;
+        }
         let choices = installed_choices(command, &p.key, &installed);
         if let ParamKind::Choice { options, .. } = &mut p.kind {
             options.retain(|(id, _)| !is_installed_id(id));
