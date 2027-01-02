@@ -348,15 +348,17 @@ pub struct InkProof {
 const INK_PIXEL: usize = 5;
 
 /// The plate preview `doc` shows on `display` from its own inks. `None` without one, for a document in another profile than
-/// the preview's, which wasn't measured, and for layers that only blend in RGB: [`display_lut_with`] separates the picture.
-pub fn ink_proof(c: &ColorState, doc: &Document, display: Option<u32>) -> Option<InkProof> {
+/// the preview's, which wasn't measured, for layers that only blend in RGB, and while the 32-bit preview changes the picture,
+/// which has no meaning for inks: [`display_lut_with`] separates the picture. The canvas takes the 32-bit preview from
+/// `current`, the active document, also for the opened image it compares that with.
+pub fn ink_proof(c: &ColorState, doc: &Document, current: &Document, display: Option<u32>) -> Option<InkProof> {
     let setup = &c.proof_ref(doc.id).filter(|proof| proof.enabled)?.setup;
     let plate = match setup.kind {
         ProofKind::Plate(p) => Some(p.min(3)),
         ProofKind::CmyPlate => None,
         _ => return None,
     };
-    if doc.mode != photocraft_doc::ColorMode::Cmyk || !in_profile(doc, &setup.profile) || !blends_inks(doc) {
+    if doc.mode != photocraft_doc::ColorMode::Cmyk || hdr_active(c, current) || !in_profile(doc, &setup.profile) || !blends_inks(doc) {
         return None;
     }
     let source = if plate.is_some() { Builtin::Srgb.profile() } else { &setup.profile };

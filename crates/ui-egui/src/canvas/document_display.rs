@@ -28,7 +28,7 @@ use egui::{Color32, Pos2, Rect};
 
 use super::display::BakedChecker;
 use super::gpu_picture::{GpuPicture, GpuRequest, gpu_picture};
-use super::raster_source::{CompositePrep, OverlayPrep};
+use super::raster_source::{ChannelOverlay, CompositePrep, OverlayPrep};
 use super::{Document, PhotocraftApp, View, tools};
 use crate::gpu_canvas::CheckerUnder;
 use photocraft_doc::LayerId;
@@ -937,7 +937,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
         let mapping = (bounds != doc.bounds() || composite.as_ref().is_some_and(|c| c.is_part())).then(|| placement(bounds));
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
-        let (overlay, whole) = if overlay.as_ref().is_some_and(|overlay| overlay.replaces_composite()) { (None, overlay) } else { (overlay, None) };
+        let (overlay, whole) = ChannelOverlay::over_or_instead(overlay);
         if let Some(whole) = &whole {
             let started = crate::gpu_canvas::now_ms();
             let display = RasterDisplay::new(label.clone(), whole as &dyn RasterSource).id_salt("pc-channel-view");

@@ -486,6 +486,11 @@ impl OverlayPrep {
 }
 
 impl ChannelOverlay<'_> {
+    /// `overlay` as the view drawn over the composite, or as the one drawn in place of it.
+    pub(crate) fn over_or_instead(overlay: Option<Self>) -> (Option<Self>, Option<Self>) {
+        if overlay.as_ref().is_some_and(Self::replaces_composite) { (None, overlay) } else { (overlay, None) }
+    }
+
     /// Whether the canvas draws this in place of the composite ([`Overlay::replaces_composite`]).
     pub(crate) fn replaces_composite(&self) -> bool {
         self.overlay.as_ref().is_some_and(Overlay::replaces_composite)

@@ -46,7 +46,7 @@ fn doc(s: &Session) -> &Document {
 
 /// The preview's RGBA pixels, one per `factor` document pixels, of the first row; `None` where the picture is separated.
 fn preview(s: &Session, factor: u32) -> Option<Vec<[u8; 4]>> {
-    let proof = super::ink_proof(s.color(), doc(s), None)?;
+    let proof = super::ink_proof(s.color(), doc(s), doc(s), None)?;
     let image = proof.picture(doc(s), doc(s).bounds(), factor, false);
     Some(image.pixels.as_chunks::<4>().0[..image.width as usize].to_vec())
 }
@@ -57,7 +57,7 @@ fn set(s: &mut Session, setup: &str) {
 
 #[test]
 fn a_plate_shows_its_own_ink_only() {
-    for depth in [8, 16] {
+    for depth in [8, 16, 32] {
         let mut s = patches(depth);
         for (setup, plate) in [("workingCyanPlate", 0), ("workingMagentaPlate", 1), ("workingYellowPlate", 2), ("workingBlackPlate", 3)] {
             set(&mut s, setup);
@@ -108,7 +108,7 @@ fn transparent_pixels_stay_transparent_and_weigh_nothing() {
 fn a_part_of_the_document_is_the_same_as_in_the_whole() {
     let mut s = patches(8);
     set(&mut s, "workingCyanPlate");
-    let proof = super::ink_proof(s.color(), doc(&s), None).unwrap();
+    let proof = super::ink_proof(s.color(), doc(&s), doc(&s), None).unwrap();
     let whole = proof.picture(doc(&s), doc(&s).bounds(), 1, false);
     let part = proof.picture(doc(&s), Rect::new(3, 1, 8, 2), 1, false);
     let from = (WIDTH as usize + 3) * 4;
@@ -123,9 +123,9 @@ fn only_a_cmyk_document_in_the_previews_profile_shows_its_inks() {
     let mut s = patches(8);
     assert!(preview(&s, 1).is_none(), "Proof Colors off");
     set(&mut s, "workingBlackPlate");
-    let black = super::ink_proof(s.color(), doc(&s), None).unwrap().key;
+    let black = super::ink_proof(s.color(), doc(&s), doc(&s), None).unwrap().key;
     set(&mut s, "workingCyanPlate");
-    assert_ne!(super::ink_proof(s.color(), doc(&s), None).unwrap().key, black);
+    assert_ne!(super::ink_proof(s.color(), doc(&s), doc(&s), None).unwrap().key, black);
     s.execute("view.proofColors", json!({})).unwrap();
     assert!(preview(&s, 1).is_none(), "turned off again");
     set(&mut s, "colorBlindnessProtanopia");
@@ -145,5 +145,31 @@ fn only_a_cmyk_document_in_the_previews_profile_shows_its_inks() {
         set(&mut s, "workingBlackPlate");
         assert!(preview(&s, 1).is_none(), "{mode}");
         assert!(super::display_lut(s.color(), doc(&s), 9).unwrap().is_some(), "{mode}");
+    }
+}
+
+/// Exposure and gamma change the picture, not the inks: the plate is separated from the changed picture, as for other modes.
+#[test]
+fn a_32_bit_preview_that_changes_the_picture_separates_it() {
+    let mut s = patches(32);
+    set(&mut s, "workingCyanPlate");
+    let plain = super::display_lut(s.color(), doc(&s), 9).unwrap().unwrap().to_rgba8();
+    for options in
+        [json!({"exposure": 1, "gamma": 1}), json!({"exposure": -2, "gamma": 1}), json!({"exposure": 0, "gamma": 2}), json!({"exposure": 1, "gamma": 0.5})]
+    {
+        s.execute("view.thirtyTwoBitPreviewOptions", options.clone()).unwrap();
+        assert!(preview(&s, 1).is_none(), "{options}");
+        assert_ne!(super::display_lut(s.color(), doc(&s), 9).unwrap().unwrap().to_rgba8(), plain, "{options} changes the plate");
+    }
+    // Highlight Compression passes the picture through, and so do the defaults.
+    for options in [json!({"method": "highlightCompression"}), json!({"method": "exposureGamma", "exposure": 0, "gamma": 1})] {
+        s.execute("view.thirtyTwoBitPreviewOptions", options.clone()).unwrap();
+        assert!(preview(&s, 1).is_some(), "{options}");
+    }
+    // The options stay with a document that leaves 32 bits, without an effect.
+    s.execute("view.thirtyTwoBitPreviewOptions", json!({"exposure": 1})).unwrap();
+    for mode in ["image.mode.bits16", "image.mode.bits8"] {
+        s.execute(mode, json!({})).unwrap();
+        assert!(preview(&s, 1).is_some(), "{mode}");
     }
 }

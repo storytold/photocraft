@@ -149,3 +149,23 @@ fn the_transparency_grid_mixes_with_the_plate_in_linear_light() {
     app.run("layer.new.backgroundFromLayer", json!({})).unwrap();
     assert_eq!(first(&mut app).1, plate(&mut app).unwrap().1, "other cells draw nothing again under a Background");
 }
+
+/// Exposure and gamma show in the plate, which the composite's separation applies them to, on both sides of a comparison.
+#[test]
+fn the_32_bit_preview_shows_in_the_plate_and_in_the_opened_image_beside_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 40, "height": 30, "mode": "cmyk", "depth": 32})).unwrap();
+    app.run("view.proofSetup.workingCyanPlate", json!({})).unwrap();
+    let opened_shows_inks = |app: &PhotocraftApp| {
+        let opened = app.session.before_image().unwrap();
+        super::channel_view::Overlay::of(app, 0, &opened, None).is_some_and(|overlay| overlay.replaces_composite())
+    };
+    assert!(plate(&mut app).is_some() && opened_shows_inks(&app));
+    for options in [json!({"exposure": 1, "gamma": 1}), json!({"exposure": 0, "gamma": 2})] {
+        app.run("view.thirtyTwoBitPreviewOptions", options.clone()).unwrap();
+        assert!(plate(&mut app).is_none() && !opened_shows_inks(&app), "{options}");
+    }
+    // The opened image is a 32-bit one still, and shown as the current one is.
+    app.run("image.mode.bits16", json!({})).unwrap();
+    assert!(plate(&mut app).is_some() && opened_shows_inks(&app), "at 16 bits");
+}

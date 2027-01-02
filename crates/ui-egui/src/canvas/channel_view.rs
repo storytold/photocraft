@@ -786,7 +786,7 @@ impl Overlay {
     pub(crate) fn of(app: &PhotocraftApp, idx: usize, doc: &Document, display: Option<u32>) -> Option<Overlay> {
         let st = app.session.documents().get(idx)?;
         let view = st.channel_view.clone();
-        let plate = Plate::of(app, doc, &view, display);
+        let plate = Plate::of(app, doc, &st.doc, &view, display);
         if plate.is_none() && shows_composite(&st.doc, &view) {
             return None;
         }
@@ -849,9 +849,9 @@ struct Plate {
 }
 
 impl Plate {
-    fn of(app: &PhotocraftApp, doc: &Document, view: &ChannelView, display: Option<u32>) -> Option<Self> {
+    fn of(app: &PhotocraftApp, doc: &Document, current: &Document, view: &ChannelView, display: Option<u32>) -> Option<Self> {
         let color = app.session.color();
-        let proof = ink_proof(color, doc, display.or(color.main_display))?;
+        let proof = ink_proof(color, doc, current, display.or(color.main_display))?;
         let colors = color_count(doc);
         (view.visible_colors(colors) == colors).then_some(Plate { proof, sampled: app.ui.view.pixel_art_preview })
     }
