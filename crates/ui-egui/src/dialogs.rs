@@ -1044,6 +1044,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     crate::type_panels_ui::options_dialog::check(app, ui.ctx());
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
+    crate::dds_import_ui::show(app, ui.ctx());
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
     adjust_dialog::feed_levels_depth(app);
@@ -1411,6 +1412,7 @@ mod custom_filter_range_alert_tests;
 
 #[cfg(test)]
 mod custom_smart_filter_edit_tests;
+pub mod dds_import_ui;
 pub mod dds_options_ui;
 mod define_brush_dialog;
 #[cfg(test)]

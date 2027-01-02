@@ -105,7 +105,7 @@ fn measure(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, changed:
                 Ok(())
             }
             // The usual open reports why the file can't be read.
-            Err(_) => app.open_path_placed(path, None, slot).map(|_| ()),
+            Err(_) => app.open_path_placed(path, None, slot, None).map(|_| ()),
         };
     }
     let p = path.to_string();
@@ -127,7 +127,7 @@ pub fn ask(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>) -> Resul
 
 #[cfg(target_arch = "wasm32")]
 fn measure(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, _changed: bool) -> Result<(), String> {
-    app.open_path_placed(path, None, slot).map(|_| ())
+    app.open_path_placed(path, None, slot, None).map(|_| ())
 }
 
 /// A finished [`MEASURE_JOB`]: opens the dialog, or (when the file can't be read as an SVG) the
@@ -152,7 +152,7 @@ fn finish_measure(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, c
     match read {
         Some((w, h, source)) => open_dialog(app, path, slot, (w, h), source, changed),
         None => {
-            if let Err(e) = app.open_path_placed(path, None, slot) {
+            if let Err(e) = app.open_path_placed(path, None, slot, None) {
                 app.open_failed_in_batch(path, &e, slot);
             }
         }

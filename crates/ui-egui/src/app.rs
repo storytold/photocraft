@@ -303,6 +303,7 @@ impl PhotocraftApp {
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
+            dds_imports: Default::default(),
             other_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             doc_watch: Default::default(),

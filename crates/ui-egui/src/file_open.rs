@@ -421,16 +421,19 @@ impl PhotocraftApp {
     pub fn open_file(&mut self, path: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
         #[cfg(not(target_arch = "wasm32"))]
         self.doc_watch.forget_reading(path);
-        self.open_file_placed(path, bytes, None, None)
+        self.open_file_placed(path, bytes, None, None, None)
     }
 
-    /// [`Self::open_file`] for a file dropped on a tab slot or opened as one of a set.
+    /// [`Self::open_file`] for a file dropped on a tab slot or opened as one of a set; `dds`
+    /// carries the DDS import answers (`None` parks a texture with choices behind the prompt,
+    /// #8632).
     pub(crate) fn open_file_placed(
         &mut self,
         path: &str,
         bytes: &[u8],
         slot: Option<usize>,
         order: Option<crate::jobs_ui::OpenOrder>,
+        dds: Option<photocraft_io::DdsImport>,
     ) -> Result<Vec<String>, String> {
         // Brushes/gradients go to the preset libraries (no document, no Open Recent entry).
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
@@ -439,11 +442,18 @@ impl PhotocraftApp {
         // Read before the bytes are decoded, so the type in them lays out in its own fonts.
         let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
         if self.background_jobs {
+            if dds.is_none() {
+                match crate::dds_import_ui::park_bytes(self, display_name(path), Some(path.to_string()), bytes, slot, order) {
+                    Ok(true) => return Ok(Vec::new()),
+                    Err(e) => return Err(e),
+                    Ok(false) => {}
+                }
+            }
             // The path and Open Recent are recorded when the background open finishes.
-            crate::jobs_ui::start_open(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order)?;
+            crate::jobs_ui::start_open_opts(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order, dds)?;
             return Ok(fonts.warnings);
         }
-        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), slot, order, fonts.warnings)
+        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), crate::jobs_ui::OpenPlacement { slot, order }, dds, fonts.warnings)
     }
 
     /// Record that the active document was just opened from `path`: File › Save writes back to it
@@ -487,7 +497,7 @@ impl PhotocraftApp {
             return Err(format!("{scale} is not a size an SVG can open at"));
         }
         self.session.svg_open_scale = Some(scale);
-        let r = self.open_path_placed(path, None, slot);
+        let r = self.open_path_placed(path, None, slot, None);
         self.session.svg_open_scale = None;
         r
     }
@@ -495,13 +505,27 @@ impl PhotocraftApp {
     /// Read and open the file at `path` (see [`open_file`](Self::open_file)).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&mut self, path: &str) -> Result<Vec<String>, String> {
-        self.open_path_placed(path, None, None)
+        self.open_path_placed(path, None, None, None)
+    }
+
+    /// [`Self::open_path`] with the DDS import answers; `None` asks the DDS Import prompt first
+    /// when the texture has a mip chain or an alpha channel.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_path_opts(&mut self, path: &str, dds: Option<photocraft_io::DdsImport>) -> Result<Vec<String>, String> {
+        self.open_path_placed(path, None, None, dds)
     }
 
     /// [`Self::open_path`] for a file dropped on a tab slot or opened as one of a set: the slot
-    /// and order survive an inline memory/profile prompt and the document's final placement.
+    /// and order survive an inline memory/profile prompt, a parked DDS Import prompt and the
+    /// document's final placement.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn open_path_placed(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
+    pub(crate) fn open_path_placed(
+        &mut self,
+        path: &str,
+        slot: Option<usize>,
+        order: Option<crate::jobs_ui::OpenOrder>,
+        dds: Option<photocraft_io::DdsImport>,
+    ) -> Result<Vec<String>, String> {
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
@@ -517,13 +541,16 @@ impl PhotocraftApp {
             return result.map(|()| Vec::new());
         }
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
-            crate::jobs_ui::start_open(
+            // The DDS Import prompt's probe runs on the worker too: an ordinary file pays no
+            // synchronous read here (#8632); a DDS with choices parks when its job reports them.
+            crate::jobs_ui::start_open_opts(
                 self,
                 &display_name(path),
                 Some(path.to_string()),
                 photocraft_engine::jobs::OpenSource::Path(path.to_string()),
                 slot,
                 order,
+                dds,
             )?;
             return Ok(Vec::new());
         }
@@ -535,7 +562,7 @@ impl PhotocraftApp {
         {
             return Err(photocraft_engine::EngineError::SourceChanged { name: display_name(path) }.to_string());
         }
-        self.open_file_placed(path, &bytes, slot, order)
+        self.open_file_placed(path, &bytes, slot, order, dds)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -543,9 +570,21 @@ impl PhotocraftApp {
         Err(format!("cannot open paths on the web: {path}"))
     }
 
+    /// [`Self::open_path_opts`]'s stub: the web build can't read paths.
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_path_opts(&mut self, path: &str, _dds: Option<photocraft_io::DdsImport>) -> Result<Vec<String>, String> {
+        self.open_path(path)
+    }
+
     /// The web has no filesystem paths: a drop read by the shell arrives as bytes.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn open_path_placed(&mut self, path: &str, _slot: Option<usize>, _order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
+    pub(crate) fn open_path_placed(
+        &mut self,
+        path: &str,
+        _slot: Option<usize>,
+        _order: Option<crate::jobs_ui::OpenOrder>,
+        _dds: Option<photocraft_io::DdsImport>,
+    ) -> Result<Vec<String>, String> {
         Err(format!("cannot open paths on the web: {path}"))
     }
 
@@ -567,6 +606,11 @@ impl PhotocraftApp {
     /// [`Self::open_paths`] without the name sort: the files open in the order given and the last
     /// one is the active document. File › Open uses it, so files picked together open as picked.
     pub fn open_paths_in_order(&mut self, paths: &[String]) -> usize {
+        self.open_paths_opts(paths, None)
+    }
+
+    /// [`Self::open_paths_in_order`] with the DDS import answers `file.open` was scripted.
+    pub(crate) fn open_paths_opts(&mut self, paths: &[String], dds: Option<photocraft_io::DdsImport>) -> usize {
         // The command line's files open before the first frame, which otherwise applies the
         // interface language: their status lines and notices would come out in English.
         crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.session.prefs().interface.language));
@@ -579,14 +623,15 @@ impl PhotocraftApp {
                 continue;
             }
             let order = crate::jobs_ui::OpenOrder { batch, seq };
-            // The order travels with the open: a background tab, an inline document, or a memory
-            // prompt that is answered later all place the file at its place in the set.
-            match self.open_path_placed(abs, None, Some(order)) {
+            // The order travels with the open: a background tab, an inline document, a parked DDS
+            // Import prompt, or a memory prompt that is answered later all place the file at its
+            // place in the set.
+            match self.open_path_placed(abs, None, Some(order), dds) {
                 Ok(_) => opened += 1,
                 // At the background job limit the file waits its turn instead of failing: queued
                 // batch opens start as running jobs end (#23908).
                 Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
-                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order) });
+                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order), dds });
                 }
                 Err(e) => self.open_failed_in_batch(abs, &e, Some(order)),
             }
@@ -617,7 +662,8 @@ impl PhotocraftApp {
             crate::open_prompt::advance_memory(self);
             self.ui.chrome.home = None;
             return true;
-        } else {
+        // Parked behind the DDS Import prompt: its modal shows once earlier parked opens are answered.
+        } else if !self.dds_imports.iter().any(|p| p.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             return false;
         }
         // The document count didn't change, so the Home screen wouldn't give way by itself.
@@ -728,8 +774,8 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn drain_pending_opens(&mut self) {
         while let Some(next) = self.jobs.pending_opens.front() {
-            let (path, order) = (next.path.clone(), next.order);
-            match self.open_path_placed(&path, None, order) {
+            let (path, order, dds) = (next.path.clone(), next.order, next.dds);
+            match self.open_path_placed(&path, None, order, dds) {
                 Ok(_) => {
                     self.jobs.pending_opens.pop_front();
                     // An open that finished without a job leaves no later event to end the batch.
@@ -992,10 +1038,12 @@ impl PhotocraftApp {
     /// took the slot.
     fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<DropSlot>) -> Result<bool, String> {
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
+        let parked = self.dds_imports.len();
         let held = self.held_opens.len() + self.held_memory_prompts.len();
         let _drop_scope = PresetDropScope::enter(true);
-        // The slot travels with the open through the inline document, a background tab and a
-        // memory/profile prompt, so no separate move here can land on another document.
+        // The slot travels with the open through the inline document, a background tab, a parked
+        // DDS Import prompt and a memory/profile prompt, so no separate move here can land on
+        // another document.
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
             let path = path_text(path, false)?;
             // A dropped SVG asks for its size first (#8910), carrying its order to the open.
@@ -1003,16 +1051,19 @@ impl PhotocraftApp {
                 crate::svg_open_ui::ask(self, &path, order)?;
                 return Ok(false);
             }
-            self.open_path_placed(&path, slot, order)?;
+            self.open_path_placed(&path, slot, order, None)?;
         } else if let Some(bytes) = &f.bytes {
-            self.open_bytes_placed(name, bytes, None, slot, order)?;
+            self.open_bytes_placed(name, bytes, None, slot, order, None)?;
         } else {
             return Err(tl!("couldn't read the file").to_string());
         }
         if slot.is_none() {
             return Ok(false);
         }
-        let took = self.jobs.opens.len() > opens || self.session.documents().len() > docs || self.held_opens.len() + self.held_memory_prompts.len() > held;
+        let took = self.jobs.opens.len() > opens
+            || self.session.documents().len() > docs
+            || self.dds_imports.len() > parked
+            || self.held_opens.len() + self.held_memory_prompts.len() > held;
         Ok(took)
     }
 

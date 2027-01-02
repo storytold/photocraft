@@ -636,6 +636,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         }
         "file.new" if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::dialogs::legacy_new_dialog::open_new(app))),
         "file.open" => {
+            let dds = crate::dds_import_ui::params(params)?;
             if let Some(path) = params.get("path").and_then(Value::as_str) {
                 match params.get("svgScale") {
                     // An SVG at a size of the caller's own, as the Open SVG dialog opens it (#8910).
@@ -645,10 +646,10 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         Some(k) => app.open_svg_scaled(path, k, None).map(|w| json!({"warnings": w})),
                         None => Err("`svgScale` must be a positive number the import can scale by (about 1e-38 to 3e38)".into()),
                     },
-                    None => open_path(app, path),
+                    None => open_path_opts(app, path, dds),
                 }
             } else {
-                app.open_dialog_file()
+                app.open_dialog_file_opts(dds)
             }
         }
         "file.import.videoFramesToLayers" if params.get("path").and_then(Value::as_str).is_none() => {
@@ -1335,8 +1336,13 @@ pub(super) fn data_sets_text(bytes: &[u8], params: &Value) -> Result<String, Str
     photocraft_engine::decode_data_sets(bytes, params).map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open_path(app: &mut PhotocraftApp, path: &str) -> Result<Value, String> {
-    app.open_path(path).map(|w| json!({"warnings": w}))
+    open_path_opts(app, path, None)
+}
+
+fn open_path_opts(app: &mut PhotocraftApp, path: &str, dds: Option<photocraft_io::DdsImport>) -> Result<Value, String> {
+    app.open_path_opts(path, dds).map(|w| json!({"warnings": w}))
 }
 
 fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Result<Option<Result<Value, String>>, String> {

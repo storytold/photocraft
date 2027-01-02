@@ -215,6 +215,7 @@ pub use dialogs::color_range_ui;
 pub use dialogs::color_table_ui;
 pub use dialogs::count_group_name_ui;
 pub use dialogs::credits;
+pub use dialogs::dds_import_ui;
 pub use dialogs::dds_options_ui;
 pub use dialogs::delete_group_alert;
 pub use dialogs::delete_layer_prompt;
@@ -1015,6 +1016,8 @@ pub struct PhotocraftApp {
     /// Each document's own file as it was when the document was opened from it or saved to it
     /// (see [`FileStamp`]).
     pub(crate) disk_stamps: HashMap<photocraft_doc::DocId, (String, FileStamp)>,
+    /// DDS opens parked behind the DDS Import prompt, in order (see `dds_import_ui`).
+    pub(crate) dds_imports: std::collections::VecDeque<dds_import_ui::Prompt>,
     /// The open documents a save has still to hear about: are they bound to the file it wrote?
     pub(crate) other_files: app::other_files::OtherFiles,
     /// Open documents whose own file another app changes ([`doc_watch`]).

@@ -64,8 +64,8 @@ use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
 pub(crate) use open::is_open_as_format;
 pub use open::{
-    PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
-    raw_defaults, raw_layout_param, revert_with, selection_centre,
+    PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, dds_import_param, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label,
+    place_refusal, raw_defaults, raw_layout_param, revert_with, selection_centre,
 };
 pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
@@ -555,7 +555,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Open As…",
             &["File"],
             Some("Cmd+Alt+Shift+O"),
-            r##"{"path":str,"as":"psd|png|jpg|tiff|raw|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"width":n?,"height":n?,"channels":n=1,"depth":8|16|32=8,"byteOrder":"mac|ibm"="mac","interleaved":bool=true,"header":n=0} (with "as":"raw", any of width…header reads the file as Photoshop Raw pixel bytes; width and height are then required)"##,
+            r##"{"path":str,"as":"psd|png|jpg|tiff|raw|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"width":n?,"height":n?,"channels":n=1,"depth":8|16|32=8,"byteOrder":"mac|ibm"="mac","interleaved":bool=true,"header":n=0 (with "as":"raw", any of width…header reads the file as Photoshop Raw pixel bytes; width and height are then required),"ddsAlphaChannel":bool=false (DDS: the texture's alpha opens as an "Alpha 1" channel, not the layer's transparency),"ddsMipmaps":bool=false (DDS: each mip level a layer),"ddsFlip":bool=false (DDS: open the rows bottom-up)}"##,
             native,
             open_as
         ),

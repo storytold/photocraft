@@ -67,6 +67,14 @@ pub struct OpenOrder {
     pub seq: usize,
 }
 
+/// Where an open lands: the tab slot a drop on the tabs asked for, or its place in a set
+/// opened together (see [`OpenOrder`]). They travel together on every open path.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OpenPlacement {
+    pub(crate) slot: Option<usize>,
+    pub(crate) order: Option<OpenOrder>,
+}
+
 /// A member of a set whose document is in place.
 #[derive(Clone, Debug)]
 struct OpenMember {
@@ -139,6 +147,9 @@ struct DropAnchor {
 pub(crate) struct PendingOpen {
     pub(crate) path: String,
     pub(crate) order: Option<OpenOrder>,
+    /// The DDS import answers the queued open was given (`file.open`'s params); `None` asks the
+    /// prompt when the file has choices, as an open started without a queue does (#8632).
+    pub(crate) dds: Option<photocraft_io::DdsImport>,
 }
 
 /// The engine's refusal when every background job slot is taken (`engine-core` jobs): the marker
@@ -533,6 +544,20 @@ pub fn start_open(
     slot: Option<usize>,
     order: Option<OpenOrder>,
 ) -> Result<(), String> {
+    start_open_opts(app, name, path, source, slot, order, None)
+}
+
+/// [`start_open`] with the DDS Import prompt's answers (`ddsAlphaChannel`/`ddsMipmaps`/
+/// `ddsFlip`); `None` is the plain open.
+pub(crate) fn start_open_opts(
+    app: &mut PhotocraftApp,
+    name: &str,
+    path: Option<String>,
+    source: OpenSource,
+    slot: Option<usize>,
+    order: Option<OpenOrder>,
+    dds: Option<photocraft_io::DdsImport>,
+) -> Result<(), String> {
     let source_name = name;
     let name = &app.open_name(source_name);
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
@@ -544,7 +569,11 @@ pub fn start_open(
         OpenSource::Bytes(b) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
         _ => None,
     };
-    match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
+    let mut opts = photocraft_engine::jobs::import_options(app.session.prefs());
+    if let Some(d) = dds {
+        opts.dds = d;
+    }
+    match app.session.start_open_with_options(name, source, opts, app.background_jobs, dds.is_none()).map_err(|e| e.to_string())? {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
         Started::Done(v) => finish_open_bytes(app, name, path.as_deref(), error_source.as_deref(), slot, order, OpenCompletion { value: &v, bytes: kept }),
@@ -636,10 +665,16 @@ pub(crate) fn opened_in_order(app: &mut PhotocraftApp, order: OpenOrder, documen
     }
 }
 
-/// The sets that still have a member opening, waiting on its prompt (memory, profile or damage), waiting for a
-/// prompt to clear, or queued behind the background job limit.
+/// The sets that still have a member opening, parked behind the DDS Import prompt, waiting on
+/// its prompt (memory, profile or damage), waiting for a prompt to clear, or queued behind the
+/// background job limit.
 fn waiting_batches(app: &PhotocraftApp) -> Vec<u64> {
-    let held = app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch)));
+    let held = app
+        .held_memory_prompts
+        .iter()
+        .filter_map(|m| m.order.map(|o| o.batch))
+        .chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch)))
+        .chain(app.dds_imports.iter().filter_map(|p| p.order.map(|o| o.batch)));
     let queued = app.jobs.pending_opens.iter().filter_map(|p| p.order.map(|o| o.batch));
     let opening = app.jobs.opens.iter().filter_map(|o| o.order.map(|o| o.batch));
     // An SVG's size being read, or its dialog open, keeps its set too (#8910).
@@ -1583,6 +1618,20 @@ fn finish_open_bytes(
     order: Option<OpenOrder>,
     OpenCompletion { value: v, bytes }: OpenCompletion<'_>,
 ) -> Result<(), String> {
+    // The worker found a DDS with import choices: park the open behind the prompt instead of
+    // a document. The file stays its path; confirmation reads it with the answers given.
+    if let Some(dds) = v.get("ddsPrompt") {
+        let path = path.ok_or("the DDS import prompt's source path is missing")?;
+        let info = photocraft_io::DdsInfo {
+            width: dds.get("width").and_then(Value::as_u64).unwrap_or(0) as u32,
+            height: dds.get("height").and_then(Value::as_u64).unwrap_or(0) as u32,
+            levels: dds.get("levels").and_then(Value::as_u64).unwrap_or(0) as u32,
+            alpha: dds.get("alpha").and_then(Value::as_bool).unwrap_or(false),
+            compression: dds.get("compression").and_then(Value::as_str).and_then(photocraft_io::DdsCompression::from_name),
+        };
+        crate::dds_import_ui::park(app, name.to_string(), Some(path.to_string()), OpenSource::Path(path.to_string()), info, slot, order)?;
+        return Ok(());
+    }
     if let Some(preflight_id) = v.get("pendingPreflight").and_then(Value::as_u64) {
         let estimated = v.get("estimated").and_then(Value::as_u64).unwrap_or(0);
         let available = v.get("availableRam").and_then(Value::as_u64);

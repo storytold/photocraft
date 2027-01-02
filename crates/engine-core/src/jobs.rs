@@ -900,6 +900,23 @@ fn import_path(
     Err(photocraft_io::IoError::Read(format!("cannot open paths on the web: {path}")))
 }
 
+/// What the DDS Import prompt would ask about the file at `path`, from its header alone: only
+/// the first bytes are read, and `None` when the header won't read or has no choices — the
+/// import that follows reports any real read error.
+#[cfg(not(target_arch = "wasm32"))]
+fn dds_path_choices(path: &str) -> Option<photocraft_io::DdsInfo> {
+    use std::io::Read;
+    let mut head = [0u8; 256];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    photocraft_io::dds_import_choices(&head[..n])
+}
+
+/// The web opens no filesystem paths, so a path source never reaches the probe.
+#[cfg(target_arch = "wasm32")]
+fn dds_path_choices(_: &str) -> Option<photocraft_io::DdsInfo> {
+    None
+}
+
 /// Jobs whose worker stops after the item it is on when cancelled and reports what it finished: Batch and RAW
 /// Develop's Save Images. Their cancel waits for that report, which ends the job as `Done` marked `cancelled`.
 pub(crate) fn reports_partial(command: &str) -> bool {
@@ -1490,7 +1507,7 @@ impl Session {
         expected_fingerprint: Option<SourceFingerprint>,
         background: bool,
     ) -> Result<Started> {
-        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background)
+        self.start_open_inner(name, source, confirm_damage, true, approved_estimate, expected_fingerprint, background, None, false)
     }
 
     /// Open a file in the background: read (for a path) and decode on a worker, with progress
@@ -1503,7 +1520,7 @@ impl Session {
     /// result is `{held, name, warnings, color}` (`color` the question): take it with
     /// [`Session::take_held_open`] once answered.
     pub fn start_open(&mut self, name: &str, source: OpenSource) -> Result<Started> {
-        self.start_open_inner(name, source, false, false, None, None, true)
+        self.start_open_inner(name, source, false, false, None, None, true, None, false)
     }
 
     /// Interactive opening: hold a damaged PSD until the user answers a damage
@@ -1516,7 +1533,24 @@ impl Session {
     /// Interactive open with an explicit background/inline choice: damaged PSD content and
     /// high-memory preflights wait for the user instead of opening non-interactively.
     pub fn start_open_for_user_with_background(&mut self, name: &str, source: OpenSource, background: bool) -> Result<Started> {
-        self.start_open_inner(name, source, true, false, None, None, background)
+        self.start_open_inner(name, source, true, false, None, None, background, None, false)
+    }
+
+    /// [`Self::start_open_for_user_with_background`] with `opts` as the import options: File ›
+    /// Open's DDS prompt answers go through here, replacing the preferences' DDS defaults.
+    /// `prompt_dds` probes a path source's header for the DDS Import prompt's choices before
+    /// decoding: the worker returns the prompt facts instead of the document when it has
+    /// choices to ask, so the shell parks the open without reading the file itself (#8632).
+    /// Scripted or confirmed answers in `opts.dds` skip it.
+    pub fn start_open_with_options(
+        &mut self,
+        name: &str,
+        source: OpenSource,
+        opts: photocraft_io::ImportOptions,
+        background: bool,
+        prompt_dds: bool,
+    ) -> Result<Started> {
+        self.start_open_inner(name, source, true, false, None, None, background, Some(opts.dds), prompt_dds)
     }
 
     /// Place a file's bytes in the background, like `file.placeEmbedded` (`linked`: `file.placeLinked`
@@ -1550,6 +1584,8 @@ impl Session {
         approved_estimate: Option<u64>,
         expected_fingerprint: Option<SourceFingerprint>,
         background: bool,
+        dds: Option<photocraft_io::DdsImport>,
+        prompt_dds: bool,
     ) -> Result<Started> {
         let label = format!("Opening {name}");
         let name_w = name.to_string();
@@ -1559,6 +1595,9 @@ impl Session {
         opts.keep_raw = confirm_damage && self.prefs().raw_defaults.open_in_camera_raw;
         opts.psd_high_memory_approved = approve_high_memory;
         opts.psd_approved_estimate = approved_estimate;
+        if let Some(dds) = dds {
+            opts.dds = dds;
+        }
         opts.svg_scale = self.svg_open_scale.unwrap_or(1.0);
         let expected_fingerprint = expected_fingerprint.or_else(|| self.svg_open_source.take());
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
@@ -1569,6 +1608,9 @@ impl Session {
             // changed while it was read).
             Decoded(Box<(photocraft_io::ImportResult, bool)>, Option<Vec<u8>>, crate::document_fonts::Activation, Option<photocraft_io::FileIdentity>),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
+            // A DDS with import choices the shell asks about, probed from its header: the apply
+            // passes the prompt's facts to the result; the source stays its path.
+            DdsPrompt { info: photocraft_io::DdsInfo, path: String },
         }
         self.start_job_with_spawn(
             OPEN_JOB,
@@ -1616,6 +1658,15 @@ impl Session {
                         }
                     }
                     OpenSource::Path(p) => {
+                        // The DDS Import prompt's probe runs on the worker: the shell reads
+                        // nothing for a path open (#8632), and the file is read twice only when
+                        // it actually wants an answer. A failed probe falls through to the
+                        // import, whose read error is the one the open reports.
+                        if prompt_dds
+                            && let Some(info) = dds_path_choices(&p)
+                        {
+                            return Ok(WorkResult::DdsPrompt { info, path: p });
+                        }
                         // Before decoding, so type laid out while importing already finds them.
                         // It reads the whole folder, so it reports its progress and stops when cancelled.
                         let fonts = crate::document_fonts::activate_with(std::path::Path::new(&p), |done, total| {
@@ -1648,7 +1699,7 @@ impl Session {
                 };
 
                 match &outcome {
-                    WorkResult::PreflightNeeded { .. } => Ok(outcome),
+                    WorkResult::DdsPrompt { .. } | WorkResult::PreflightNeeded { .. } => Ok(outcome),
                     WorkResult::Decoded(imported, ..) => {
                         ctx.progress(0.95, "Preparing layers");
                         warm_layer_bounds(&imported.0.document, || ctx.check())?;
@@ -1662,6 +1713,17 @@ impl Session {
                 }
             },
             move |s, outcome| match outcome {
+                WorkResult::DdsPrompt { info, path } => Ok(json!({
+                    "ddsPrompt": {
+                        "width": info.width,
+                        "height": info.height,
+                        "levels": info.levels,
+                        "alpha": info.alpha,
+                        "compression": info.compression.map(|c| c.name()),
+                    },
+                    "name": name_a,
+                    "path": path,
+                })),
                 WorkResult::PreflightNeeded { required, soft_limit, hard_limit, available_ram, source, fingerprint } => {
                     // The warning follows the capacity measured for this estimate: an unknown
                     // capacity carries no fabricated number, and above the threshold it also
