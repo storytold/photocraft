@@ -16,6 +16,7 @@ use craft::imaging::layer_style::{ChoiceOption, EffectField, EffectId, EffectKin
 use craft::imaging::ui::layer_style::HostedLayerStyle;
 use craft::theme::Srgba;
 use craft::ui::dialog::DialogId;
+use photocraft_doc::Effect;
 use photocraft_doc::effects::{FxPaint, Glow};
 use serde_json::{Value, json};
 
@@ -156,6 +157,14 @@ fn gradient_chosen(params: &StyleParams) -> bool {
     matches!(params.get(KEY), Some(StyleValue::Text(fill)) if fill.as_str() == GRADIENT)
 }
 
+/// Whether the glow loaded into the page (its `fx` snapshot) records a transparency midpoint off the middle: the page's
+/// gradient shows colour midpoints only, so such a fade looks untouched there while the command keeps it a gradient.
+fn opacity_midpoint_moved(params: &StyleParams) -> bool {
+    let Some(StyleValue::Other(fx)) = params.get("fx") else { return false };
+    let Ok(Effect::OuterGlow(glow) | Effect::InnerGlow(glow)) = serde_json::from_str::<Effect>(fx) else { return false };
+    glow.interpolation.is_some_and(|source| source.opacity_midpoints.iter().any(|m| (m - 0.5).abs() > 1e-4))
+}
+
 /// The value [`METHOD_SHOWN`] should hold for the page values `params`.
 fn method_shown(params: &StyleParams) -> bool {
     let fade = match params.get("color") {
@@ -166,7 +175,7 @@ fn method_shown(params: &StyleParams) -> bool {
         (Some(StyleValue::Gradient(stops)), Some(fade)) => gradient_field::same(stops, fade) && gradient_field::same_midpoints(stops, fade),
         _ => false,
     };
-    gradient_chosen(params) && !untouched
+    gradient_chosen(params) && !(untouched && !opacity_midpoint_moved(params))
 }
 
 /// The gradient a Color glow's page values `params` stand for, whatever their gradient row holds between two passes:

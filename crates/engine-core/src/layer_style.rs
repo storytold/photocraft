@@ -941,7 +941,10 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     // `method`, `smoothness` and `midpoints` are a Gradient Overlay's: a recorded method keeps the editable stops apart
     // from the baked ones (`Glow::interpolation`). Without stops they do nothing on a colour glow.
     const GRADIENT_KEYS: [&str; 5] = ["stops", "opacityStops", "midpoints", "method", "smoothness"];
-    let gradient_given = GRADIENT_KEYS.iter().any(|k| p.get(k).is_some());
+    // `method`, `smoothness` and `midpoints` alone edit the gradient; with a `color` too they are no gradient edit, and the
+    // colour puts the colour glow back as it did before these keys existed.
+    let gradient_given =
+        p.get("stops").is_some() || p.get("opacityStops").is_some() || (GRADIENT_KEYS.iter().any(|k| p.get(k).is_some()) && color_of(p, "color").is_none());
     if p.get("stops").is_some() && !matches!(g.paint, FxPaint::Gradient(_)) {
         // The stops below replace this one's.
         g.paint = FxPaint::Gradient(gradient(&Value::Null));
@@ -951,7 +954,16 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
         FxPaint::Gradient(existing) if gradient_given => {
             // Only the gradient's own keys: a glow has no angle, scale or style to take from the params.
             let own: serde_json::Map<String, Value> = GRADIENT_KEYS.iter().filter_map(|k| p.get(k).map(|v| ((*k).to_string(), v.clone()))).collect();
+            let recorded_opacity = g.interpolation.as_ref().map(|source| source.opacity_stops.clone()).filter(|opacity| !opacity.is_empty());
             gradient_overlay::overlay(existing, &mut g.interpolation, &Value::Object(own));
+            // `custom` drops the record and puts its colour stops back; the transparency stops it recorded come back
+            // with them, as the command takes them without one.
+            if g.interpolation.is_none()
+                && p.get("opacityStops").is_none()
+                && let Some(opacity) = recorded_opacity
+            {
+                existing.opacity_stops = opacity;
+            }
             // A recorded method bakes the transparency too, as the same gradient read from a PSD has it: the record
             // takes the stops given, so a save keeps the method (a record without them stands for an opaque gradient).
             if let Some(source) = &mut g.interpolation
@@ -965,9 +977,17 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
             }
             // One colour fading from opaque to transparent is the colour glow (Photoshop stores "Color to
             // Transparent" as the colour).
-            // Midpoints given off the middle keep the gradient, so the command can refuse the ones it cannot bake.
-            let moved_midpoints = midpoints_param(p, "layer.layerStyle").ok().flatten().is_some_and(|m| !m.is_empty());
-            if !moved_midpoints && let Some(c) = color_to_transparent(existing, g.interpolation.as_ref()) {
+            // Midpoints off the middle, given or recorded, keep the gradient; so does a list the gradient cannot take
+            // (malformed, or not one per segment), so the command refuses it as it does on any other gradient.
+            let given = midpoints_param(p, "layer.layerStyle");
+            let segments = g.interpolation.as_ref().map_or(existing.stops.len(), |source| source.stops.len()).saturating_sub(1);
+            let unusable = p.get("midpoints").is_some_and(|list| given.is_err() || list.as_array().is_none_or(|list| list.len() != segments));
+            let moved_midpoints =
+                given.ok().flatten().is_some_and(|m| !m.is_empty()) || g.interpolation.as_ref().is_some_and(|source| !source.midpoints.is_empty());
+            if !moved_midpoints
+                && !unusable
+                && let Some(c) = color_to_transparent(existing, g.interpolation.as_ref())
+            {
                 g.paint = FxPaint::Color(c);
                 g.interpolation = None;
             }

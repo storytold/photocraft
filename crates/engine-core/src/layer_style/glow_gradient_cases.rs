@@ -149,6 +149,55 @@ pub(super) fn a_method_without_stops_on_a_colour_glow_is_ignored(kind: &str) {
     assert!(matches!(g.paint, FxPaint::Color(_)) && g.interpolation.is_none(), "{kind}: still the colour after the dialog's OK");
 }
 
+/// A `color` next to `method`, `smoothness` or `midpoints` is no gradient edit: the colour puts the colour glow back, as
+/// before these keys existed.
+pub(super) fn a_colour_next_to_interpolation_keys_puts_the_colour_back(kind: &str) {
+    let mut s = session();
+    s.execute(&cmd(kind), json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "method": "smooth"})).unwrap();
+    replace(&mut s, kind, json!({"color": "#123456", "method": "smooth", "smoothness": 30})).unwrap();
+    let g = glow_of(&s, kind);
+    assert!(g.interpolation.is_none(), "{kind}: a colour glow has no record");
+    let FxPaint::Color(c) = g.paint else { panic!("{kind}: the colour glow is back, got {:?}", g.paint) };
+    assert_eq!(&c.to_rgba8()[..3], &[0x12, 0x34, 0x56], "{kind}");
+}
+
+/// Custom brings the transparency stops the record held back with its colour stops, unless the command gives new ones.
+pub(super) fn custom_brings_the_recorded_transparency_back(kind: &str) {
+    let linear = || {
+        let mut s = session();
+        s.execute(&cmd(kind), json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "opacityStops": [[0, 100], [1, 40]], "method": "linear"})).unwrap();
+        s
+    };
+    let mut s = linear();
+    let recorded = record(&glow_of(&s, kind)).opacity_stops.clone();
+    assert_eq!(recorded.len(), 2, "{kind}: the record holds the editable transparency");
+    replace(&mut s, kind, json!({"method": "custom"})).unwrap();
+    let g = glow_of(&s, kind);
+    let FxPaint::Gradient(gr) = &g.paint else { panic!("{kind}: still a gradient glow") };
+    assert!(g.interpolation.is_none(), "{kind}: custom has no record");
+    assert_eq!(gr.opacity_stops, recorded, "{kind}: the editable transparency is back");
+    // New transparency stops given with Custom win.
+    let mut s = linear();
+    replace(&mut s, kind, json!({"method": "custom", "opacityStops": [[0, 100], [1, 70]]})).unwrap();
+    let FxPaint::Gradient(gr) = glow_of(&s, kind).paint else { panic!("{kind}: still a gradient glow") };
+    assert!((gr.opacity_stops[1].1 - 0.7).abs() < 1e-4, "{kind}: {:?}", gr.opacity_stops);
+}
+
+/// A recorded midpoint off the middle keeps a one-colour fade a gradient when the method is chosen again.
+pub(super) fn a_recorded_midpoint_keeps_a_fade_a_gradient(kind: &str) {
+    let mut s = session();
+    let fade = json!({"stops": [[0, "#ff0000"], [1, "#ff0000"]], "opacityStops": [[0, 100], [1, 0]], "method": "smooth", "midpoints": [0.3]});
+    s.execute(&cmd(kind), fade).unwrap();
+    assert!(
+        matches!(glow_of(&s, kind).paint, FxPaint::Gradient(_)) && !record(&glow_of(&s, kind)).midpoints.is_empty(),
+        "{kind}: a moved midpoint keeps the gradient"
+    );
+    replace(&mut s, kind, json!({"method": "smooth"})).unwrap();
+    let g = glow_of(&s, kind);
+    assert!(matches!(g.paint, FxPaint::Gradient(_)), "{kind}: still a gradient");
+    assert!(!record(&g).midpoints.is_empty(), "{kind}: with its midpoint");
+}
+
 /// Rule 9: malformed gradient params are an error and leave the glow as it was.
 pub(super) fn bad_method_or_midpoints_are_refused_and_change_nothing(kind: &str) {
     let mut s = session();
@@ -171,6 +220,13 @@ pub(super) fn bad_method_or_midpoints_are_refused_and_change_nothing(kind: &str)
     let fade = json!({"stops": [[0, "#ff0000"], [1, "#ff0000"]], "opacityStops": [[0, 100], [1, 0]], "midpoints": [0.3]});
     assert!(s.execute(&cmd(kind), fade).is_err(), "{kind}: midpoints without a method on a fade");
     assert_eq!(glow_of(&s, kind), before, "{kind}: the refused fade changed nothing");
+    // A list that is not one per segment is refused on a one-colour fade too, not dropped when the fade becomes the colour.
+    for midpoints in [json!([0.5, 0.5]), json!([0.3, 0.3])] {
+        let fade = json!({"stops": [[0, "#ff0000"], [1, "#ff0000"]], "opacityStops": [[0, 100], [1, 0]], "method": "smooth", "midpoints": midpoints});
+        assert!(s.execute(&cmd(kind), fade.clone()).is_err(), "{kind}: {fade} is refused");
+        assert!(replace(&mut s, kind, fade.clone()).is_err(), "{kind}: {fade} is refused by the dialog's OK");
+        assert_eq!(glow_of(&s, kind), before, "{kind}: {fade} changed nothing");
+    }
     // A method that is not a string or not a known name is no method, as for a Gradient Overlay: no panic, no record
     // change on an edit.
     for method in [json!(3), json!(null), json!(["smooth"]), json!("zigzag"), json!("")] {

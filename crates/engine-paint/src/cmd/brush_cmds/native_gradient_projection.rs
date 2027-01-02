@@ -11,7 +11,7 @@ use photocraft_compose::{
 };
 use photocraft_doc::{
     Bevel, Contour, Effect, Effects, Fill, FxPaint, Glow, Gradient, Layer, LayerContent, Satin, Shadow, ShapeStroke, StrokeFill, StrokeFx,
-    effects::{BevelContour, BevelTexture},
+    effects::{BevelContour, BevelTexture, GradientInterpolation},
 };
 
 const PURPOSE: &str = "preparing native Gray brush styles";
@@ -128,8 +128,26 @@ fn project_shadow(s: &Shadow, conversion: &Conversion, used: &mut usize, max_byt
     Ok(Shadow { common: s.common.clone(), color, contour: copy_contour(&s.contour, used, max_bytes)?, ..*s })
 }
 
+/// A gradient paint's projection: the recorded method's editable stops are converted and baked again, as Image › Mode
+/// does for a Gradient Overlay and a stroke; without a record, the render stops are converted one by one.
+fn project_gradient_paint(
+    gradient: &Gradient,
+    interpolation: Option<&GradientInterpolation>,
+    conversion: &Conversion,
+    used: &mut usize,
+    max_bytes: usize,
+) -> Result<FxPaint> {
+    let opacity_stops = copy_slice(&gradient.opacity_stops, used, max_bytes)?;
+    let proj = try_project_stops(&gradient.stops, &gradient.opacity_stops, interpolation, conversion, max_bytes.saturating_sub(*used))?;
+    charge(used, proj.preparation_bytes, max_bytes)?;
+    Ok(FxPaint::Gradient(Gradient { stops: proj.stops, opacity_stops, ..*gradient }))
+}
+
 fn project_glow(g: &Glow, conversion: &Conversion, used: &mut usize, max_bytes: usize) -> Result<Glow> {
-    let paint = project_fx_paint(&g.paint, conversion, used, max_bytes)?;
+    let paint = match &g.paint {
+        FxPaint::Gradient(gradient) => project_gradient_paint(gradient, g.interpolation.as_ref(), conversion, used, max_bytes)?,
+        paint => project_fx_paint(paint, conversion, used, max_bytes)?,
+    };
     // The projection carries render stops only, as a stroke's does: no editable record.
     Ok(Glow { common: g.common.clone(), paint, contour: copy_contour(&g.contour, used, max_bytes)?, interpolation: None, ..*g })
 }
@@ -142,12 +160,7 @@ fn project_effect(effect: &Effect, conversion: &Conversion, used: &mut usize, ma
         Effect::InnerGlow(g) => Effect::InnerGlow(project_glow(g, conversion, used, max_bytes)?),
         Effect::Stroke(s) => {
             let paint = match &s.paint {
-                FxPaint::Gradient(g) => {
-                    let opacity_stops = copy_slice(&g.opacity_stops, used, max_bytes)?;
-                    let proj = try_project_stops(&g.stops, &g.opacity_stops, s.fill.interpolation.as_ref(), conversion, max_bytes.saturating_sub(*used))?;
-                    charge(used, proj.preparation_bytes, max_bytes)?;
-                    FxPaint::Gradient(Gradient { stops: proj.stops, opacity_stops, ..*g })
-                }
+                FxPaint::Gradient(g) => project_gradient_paint(g, s.fill.interpolation.as_ref(), conversion, used, max_bytes)?,
                 paint => project_fx_paint(paint, conversion, used, max_bytes)?,
             };
             Effect::Stroke(StrokeFx {

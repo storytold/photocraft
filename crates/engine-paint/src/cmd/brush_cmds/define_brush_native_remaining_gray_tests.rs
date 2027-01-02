@@ -60,7 +60,8 @@ fn remaining_native_sources_match_mode_grayscale() {
 
 #[test]
 fn native_layer_effects_and_selection_crossing_shadows_match_mode_grayscale() {
-    let kinds = ["native-color-overlay", "drop-shadow-across-selection", "gradient-overlay", "stroke-gradient", "pattern-overlay", "bevel-satin-glow"];
+    let kinds =
+        ["native-color-overlay", "drop-shadow-across-selection", "gradient-overlay", "stroke-gradient", "pattern-overlay", "bevel-satin-glow", "glow-method"];
     for (m, mode) in ["cmyk", "lab"].into_iter().enumerate() {
         for (k, kind) in kinds.into_iter().enumerate() {
             let depth = [8, 16][(k + m) % 2];
@@ -185,6 +186,27 @@ fn native_layer_effects_and_selection_crossing_shadows_match_mode_grayscale() {
                             shadow_color: native_b,
                             contour: None,
                             texture: None,
+                        }));
+                    }
+                    "glow-method" => {
+                        // A glow with a recorded method: the projection converts its editable stops and bakes them
+                        // again, as Image › Mode does.
+                        let interp = GradientInterpolation::new("perceptual", 50.0, vec![(0.0, native_a), (1.0, native_b)]);
+                        let stops = photocraft_io::gradient_bake::bake_interpolation(&interp);
+                        assert!(photocraft_io::gradient_bake::interpolation_matches(&interp, &stops, &[]));
+                        layer.effects.items.push(Effect::OuterGlow(Glow {
+                            common: FxCommon::new(BlendMode::Normal, 0.7),
+                            paint: FxPaint::Gradient(Gradient { stops, ..Gradient::default() }),
+                            technique: photocraft_doc::GlowTechnique::Softer,
+                            spread: 0.0,
+                            size: 2.0,
+                            contour: photocraft_doc::Contour::Linear,
+                            anti_alias: false,
+                            range: 0.5,
+                            jitter: 0.0,
+                            noise: 0.0,
+                            source: photocraft_doc::GlowSource::Edge,
+                            interpolation: Some(interp),
                         }));
                     }
                     _ => panic!("unknown effect fixture kind {kind}"),

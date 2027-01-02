@@ -49,3 +49,18 @@ fn an_old_pcraft_glow_without_the_field_loads() {
 fn a_method_glow_is_drawn_at_every_depth() {
     cases::a_method_glow_is_drawn_at_every_depth(KIND);
 }
+
+#[test]
+fn a_colour_next_to_interpolation_keys_puts_the_colour_back() {
+    cases::a_colour_next_to_interpolation_keys_puts_the_colour_back(KIND);
+}
+
+#[test]
+fn custom_brings_the_recorded_transparency_back() {
+    cases::custom_brings_the_recorded_transparency_back(KIND);
+}
+
+#[test]
+fn a_recorded_midpoint_keeps_a_fade_a_gradient() {
+    cases::a_recorded_midpoint_keeps_a_fade_a_gradient(KIND);
+}

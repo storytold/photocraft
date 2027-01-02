@@ -348,6 +348,47 @@ fn reset_to_default_selects_color_to_transparent_and_ok_stores_the_colour() {
 
 /// An OK without edits keeps a glow exactly: a colour, a gradient with a recorded method, and a gradient without one
 /// (a baked curve, as an older file leaves it), whose stops are used as they are.
+/// A one-colour fade whose recorded transparency midpoint is off the middle (a PSD can hold one) stays a gradient in the
+/// command, so the page offers its Method although the gradient row looks like the untouched "Color to Transparent".
+#[test]
+fn a_fade_with_a_moved_transparency_midpoint_keeps_the_method_row() {
+    for kind in KINDS {
+        let mut app = app_with_layer(32);
+        let fade = json!({"stops": [[0, "#ff0000"], [1, "#ff0000"]], "opacityStops": [[0, 100], [1, 0]], "method": "smooth", "midpoints": [0.3]});
+        app.run(&format!("layer.layerStyle.{}", kind.key()), fade).unwrap();
+        let moved = |app: &mut PhotocraftApp, midpoint: f32| {
+            app.session
+                .edit("Transparency midpoint", |doc, active| {
+                    let layer = doc.layer_mut(active.unwrap()).unwrap();
+                    for fx in &mut layer.effects.items {
+                        if let Effect::OuterGlow(g) | Effect::InnerGlow(g) = fx
+                            && let Some(source) = &mut g.interpolation
+                        {
+                            source.midpoints.clear();
+                            source.opacity_midpoints = vec![midpoint];
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        };
+        // Halfway is no reason to offer Method: the fade is untouched.
+        moved(&mut app, 0.5);
+        let id = open(&mut app, Some(kind.key())).unwrap();
+        pass(&mut app);
+        pass(&mut app);
+        let glow_id = first_of(&app, id, kind);
+        assert!(!method_shown(&app, id, glow_id), "{kind:?}: the untouched fade offers no Method");
+        cancel(&mut app, id);
+        moved(&mut app, 0.25);
+        let id = open(&mut app, Some(kind.key())).unwrap();
+        pass(&mut app);
+        pass(&mut app);
+        let glow_id = first_of(&app, id, kind);
+        assert!(method_shown(&app, id, glow_id), "{kind:?}: a moved transparency midpoint keeps the gradient, so Method is offered");
+    }
+}
+
 #[test]
 fn an_unchanged_ok_keeps_every_glow_exactly() {
     let glows: [Value; 4] = [
