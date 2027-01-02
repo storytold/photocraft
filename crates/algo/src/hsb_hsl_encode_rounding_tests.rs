@@ -51,8 +51,9 @@ fn hsl_lightness_rounds_down_below_the_middle_and_up_above_it() {
         let (sum, d) = (c[0] + c[2], c[0] - c[2]);
         let allowed = match sum {
             ..=254 => [sum / 2; 2],
-            255 | 257 => [sum / 2, sum / 2 + 1],
-            256 => [128; 2],
+            255 => [sum / 2, sum / 2 + 1],
+            257 if d > 1 => [129; 2],
+            256 | 257 => [128; 2],
             _ => [(sum + 1) / 2; 2],
         };
         assert!(allowed.contains(&l), "{c:?}: lightness {l}, not {allowed:?}");
