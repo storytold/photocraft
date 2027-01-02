@@ -633,13 +633,7 @@ fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients:
                 gradient: picked_gradient(paint, &gradients[1]),
             })
         }
-        fw::ShapeChange::StrokeWidth(w) => {
-            // A step that clamps at 0 on a shape with no stroke is no change.
-            if sh.stroke.is_none() && *w <= 0.0 {
-                return None;
-            }
-            plain("stroke-w", json!({"stroke": {"width": w}}))
-        }
+        fw::ShapeChange::StrokeWidth(w) => plain("stroke-w", json!({"stroke": {"width": w}})),
         fw::ShapeChange::StrokeStyle { style, width, .. } => {
             let mut stroke = crate::shape_stroke_ui::StrokeOptions::from_style(style).params();
             if let Some(w) = width {
@@ -765,6 +759,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let mut remembered: Vec<photocraft_doc::Fill> = Vec::new();
     let prefix = |field: &str| format!("shape-{doc:?}-{}-{field}", id.0);
     for event in &events {
+        crate::shape_options::take_back_gesture(app, event);
         let Some(change) = event.value() else { continue };
         let Some(edit) =
             edit_of(change, &sh, &paint_gradients, if matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }) { [None; 2] } else { inks })
@@ -776,8 +771,14 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         if let Some(key) = history_keys::coalesce(&prefix(edit.field), event) {
             patch["coalesce"] = json!(key);
         }
-        match app.run("shape.edit", patch) {
-            Ok(_) => {
+        let result = if matches!(edit.field, "fill" | "stroke" | "stroke-w" | "style") {
+            let new_stroke = crate::shape_options::several_selected(app).then(|| crate::shape_options::next_stroke_paint(app));
+            crate::shape_options::edit_selected_shapes(app, id, &patch, new_stroke.as_ref())
+        } else {
+            app.run("shape.edit", patch).map(|_| ())
+        };
+        match result {
+            Ok(()) => {
                 applied = true;
                 recent = edit.recent.or(recent);
                 if !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }) {
@@ -847,3 +848,31 @@ mod triangle_path_make_tests;
 #[cfg(test)]
 #[path = "pen_hint_bar_height_tests.rs"]
 mod pen_hint_bar_height_tests;
+
+#[cfg(test)]
+mod selected_stroke_width_tests {
+    use super::*;
+    use photocraft_doc::{LayerId, ShapeLayer};
+
+    #[test]
+    fn properties_zero_width_reaches_a_stroked_shape_when_the_active_shape_has_none() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
+        let stroked = app.run("shape.create", json!({"kind": "rect", "rect": [4, 4, 20, 20], "stroke": {"width": 7, "color": "#000000"}})).unwrap()["layer"]
+            .as_u64()
+            .unwrap();
+        let active = app.run("shape.create", json!({"kind": "rect", "rect": [40, 4, 20, 20]})).unwrap()["layer"].as_u64().unwrap();
+        app.run("layer.select", json!({"layer": stroked, "mode": "add"})).unwrap();
+        app.run("layer.select", json!({"layer": active, "mode": "add"})).unwrap();
+
+        let fill = super::solid_paint([0.0, 0.0, 0.0, 1.0]);
+        let edit = edit_of(&fw::ShapeChange::StrokeWidth(0.0), &ShapeLayer::default(), &[fill.clone(), fill], [None; 2]).unwrap();
+        crate::shape_options::edit_selected_shapes(&mut app, LayerId(active), &edit.patch, None).unwrap();
+
+        let doc = &app.session.active().unwrap().doc;
+        let LayerContent::Shape(selected) = &doc.layer(LayerId(stroked)).unwrap().content else { panic!("a shape layer") };
+        let LayerContent::Shape(no_stroke) = &doc.layer(LayerId(active)).unwrap().content else { panic!("a shape layer") };
+        assert_eq!(selected.stroke.as_ref().map(|stroke| stroke.width), Some(0.0));
+        assert!(no_stroke.stroke.is_none());
+    }
+}

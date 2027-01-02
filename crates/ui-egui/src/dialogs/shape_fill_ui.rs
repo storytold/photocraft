@@ -222,7 +222,7 @@ fn target(app: &PhotocraftApp, t: &ShapeTarget, idx: Option<usize>) -> Result<Op
     Ok(Some(layer))
 }
 
-/// OK: one `shape.edit` with the new paint, then the next shape's colour when the picker came from
+/// OK: apply the new paint, then update the next shape's colour when the picker came from
 /// the options bar. A refused edit (a locked layer, a job running on the document) changes neither.
 pub(crate) fn confirm(app: &mut PhotocraftApp, t: &ShapeTarget, picker: &PickedColor) -> Result<Value, String> {
     let layer = target(app, t, app.session.active_index())?;
@@ -261,7 +261,8 @@ fn edit_paint(app: &mut PhotocraftApp, t: &ShapeTarget, layer: LayerId, color: C
             t.domain.same_rgb(Srgba::from_rgb_array(original.to_rgb()), Srgba::from_rgb_array(color.to_rgb()))
         }
     });
-    if t.solid && same {
+    let multiple = !t.thumbnail && crate::shape_options::several_selected(app) && app.session.active().and_then(|st| st.active_layer) == Some(layer);
+    if t.solid && same && !multiple {
         return Ok(json!({"layer": layer.0, "unchanged": true}));
     }
     let color = if color.mode == ColorMode::Cmyk { json!(color) } else { json!([color.c[0], color.c[1], color.c[2], color.alpha]) };
@@ -282,6 +283,10 @@ fn edit_paint(app: &mut PhotocraftApp, t: &ShapeTarget, layer: LayerId, color: C
     };
     let mut p = json!({"layer": layer.0});
     p[which.key()] = paint;
+    if multiple {
+        crate::shape_options::edit_selected_shapes(app, layer, &p, None)?;
+        return app.run("shape.info", json!({"layer": layer.0}));
+    }
     // Layer Content Options names a fill change as a Solid Color fill layer's; the other pickers keep "Edit Shape" (#27157).
     if t.thumbnail && which == Paint::Fill {
         p["stepName"] = json!(photocraft_engine::vector_cmds::MODIFY_COLOR_FILL);
