@@ -345,18 +345,21 @@ fn shown(h: &H) -> Vec<Option<String>> {
 #[test]
 fn a_nudge_after_an_unaligned_stroke_moves_the_listed_offset_by_one() {
     let mut h = paired();
-    // An unaligned stroke elsewhere moves the reported reference; Aligned back on, the panel lists that pairing, and a
-    // nudge edits it as the panel's offset fields do: the list moves one pixel, the source point stays.
+    // An unaligned stroke elsewhere moves only `lastAnchor`; Aligned back on, the panel lists the aligned pairing (the
+    // `anchor`), and a nudge edits that one as the panel's offset fields do: the listed X/Y moves one pixel, the source
+    // point stays.
     h.state_mut().ui.tool_options.clone_aligned = false;
     h.run_steps(1);
     stamp(&mut h, [70.0, 60.0]);
     h.state_mut().ui.tool_options.clone_aligned = true;
     h.run_steps(1);
-    let (before, listed) = (slot(&h), offset(&h).unwrap());
+    let readout = |h: &H| crate::panels::preset_panels::clone_offsets::clone_offset_readout(h.state());
+    let (before, listed) = (slot(&h), readout(&h).unwrap());
+    assert_ne!(before.anchor, before.last_anchor, "the unaligned stroke left the two anchors apart");
     key(&mut h, Key::ArrowRight, ALT_SHIFT);
     let after = slot(&h);
     assert_eq!(after.source, before.source, "the source point stays");
-    assert_eq!(offset(&h), Some([listed[0] - 1.0, listed[1]]), "the listed offset moves one pixel");
+    assert_eq!(readout(&h), Some([listed[0] - 1.0, listed[1]]), "the listed offset moves one pixel");
 }
 
 #[test]
@@ -417,9 +420,7 @@ fn a_key_rotate_view_right_was_moved_to_stays_its_own() {
 #[test]
 fn a_nudge_is_announced_to_a_screen_reader() {
     let mut h = paired();
-    let said = |h: &H| {
-        h.query_all_by_role(egui::accesskit::Role::Status).filter_map(|n| n.accesskit_node().label()).collect::<Vec<_>>().join(" ")
-    };
+    let said = |h: &H| h.query_all_by_role(egui::accesskit::Role::Status).filter_map(|n| n.accesskit_node().label()).collect::<Vec<_>>().join(" ");
     let mut heard = String::new();
     h.event(egui::Event::ModifiersChanged(ALT_SHIFT));
     h.event(egui::Event::Key { key: Key::ArrowRight, physical_key: Some(Key::ArrowRight), pressed: true, repeat: false, modifiers: ALT_SHIFT });
@@ -440,6 +441,24 @@ fn a_nudge_sent_while_earlier_input_is_queued_is_refused() {
     let reply = control_key(&mut h, json!({"key": "Period", "alt": true, "shift": true}));
     assert!(matches!(&reply, crate::control::Reply::Done(v) if v["ok"] == false), "refused while B waits");
     assert_eq!(slot(&h), before);
+}
+
+#[test]
+fn a_key_the_clone_stamp_does_not_take_is_queued_behind_earlier_input() {
+    // With another tool the Alt+Shift keys are ordinary input: queued in order, never refused for earlier input.
+    for tool in [Tool::Move, Tool::Brush] {
+        let mut h = paired();
+        h.state_mut().ui.tool = tool;
+        h.run_steps(1);
+        let ctx = h.ctx.clone();
+        let (req, _rx) = crate::control::ControlRequest::new("ui.key", json!({"key": "B"}));
+        crate::control::handle(h.state_mut(), &ctx, &req);
+        for key in ["ArrowRight", "Period"] {
+            let (req, _rx) = crate::control::ControlRequest::new("ui.key", json!({"key": key, "alt": true, "shift": true}));
+            let reply = crate::control::handle(h.state_mut(), &ctx, &req);
+            assert!(matches!(reply, crate::control::Reply::AfterInput), "{tool:?} {key} is queued behind the earlier key");
+        }
+    }
 }
 
 #[test]

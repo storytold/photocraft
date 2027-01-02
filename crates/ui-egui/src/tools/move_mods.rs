@@ -334,7 +334,8 @@ fn clone_key_is_anothers(ctx: &egui::Context, key: egui::Key, mods: Mods) -> boo
     let platform = craft::keymap::Platform::current();
     let chord = craft::keymap::Key::from_egui(key).map(|k| craft::keymap::Chord::new(mods, k).effective(platform));
     // Rotate View Right is a command of the canvas's scope too: on its own default key it gives way, and only then.
-    let rotates = chord.is_some_and(|chord| rotate_view_right_default().iter().any(|(_, d)| d.effective(platform) == chord)) && rotate_view_right_on_default_key(ctx);
+    let rotates =
+        chord.is_some_and(|chord| rotate_view_right_default().iter().any(|(_, d)| d.effective(platform) == chord)) && rotate_view_right_on_default_key(ctx);
     let taken_by_scope = !rotates && chord.is_some_and(|chord| craft::ui::runtime::commands::binds_scoped(ctx, &chord));
     taken_by_scope || crate::panels::canvas_shortcut_except(ctx, key, mods, &rotate_view_right_default())
 }
@@ -347,15 +348,10 @@ pub(crate) fn rotate_view_right_on_default_key(ctx: &egui::Context) -> bool {
     let default = rotate_view_right_default();
     keymap.catalog().iter().any(|def| {
         default.iter().any(|(id, chord)| {
-            def.command.id == *id && keymap.bindings(&def.command).iter().any(|b| b.trigger.single_chord().is_some_and(|c| c.effective(platform) == chord.effective(platform)))
+            def.command.id == *id
+                && keymap.bindings(&def.command).iter().any(|b| b.trigger.single_chord().is_some_and(|c| c.effective(platform) == chord.effective(platform)))
         })
     })
-}
-
-/// Whether `key` with `mods` is one of the Clone Stamp's ⌥⇧ keys, whichever tool is active.
-pub(crate) fn is_clone_source_chord(key: egui::Key, mods: Mods) -> bool {
-    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, IntlBackslash, Period};
-    mods.alt && mods.shift && !mods.cmd && !mods.ctrl && matches!(key, ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Period | IntlBackslash)
 }
 
 /// Whether [`clone_source_injected_key`] would take `key` now, without running it.
@@ -453,10 +449,11 @@ fn clone_nudge_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) 
     if clone_key_is_anothers(&ctx, arrow, mods) {
         return None;
     }
-    // The pairing the panel lists (`offset()`): like an edit of the panel's offset fields, the nudge makes it the pairing
-    // of the next aligned stroke too (`cloneSource.set` gives `anchor` and `lastAnchor` the same point).
+    // The pairing the panel lists with Aligned on, which `resolve` takes from `anchor` (and the next aligned stroke with
+    // it): like an edit of the panel's offset fields, the nudge makes it the pairing of `lastAnchor` too (`cloneSource.set`
+    // gives `anchor` and `lastAnchor` the same point). After an unaligned stroke only `lastAnchor` moved, so it is not the one.
     let slot = app.session.presets().clone.active();
-    let (Some(source), Some(anchor)) = (slot.source, slot.last_anchor.or(slot.anchor)) else { return None };
+    let (Some(source), Some(anchor)) = (slot.source, slot.anchor.or(slot.last_anchor)) else { return None };
     let step = |v: f32| {
         if v > 0.0 {
             1.0
