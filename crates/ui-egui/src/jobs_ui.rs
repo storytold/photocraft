@@ -954,6 +954,13 @@ fn start_save_typed(
             // Preferences › File Handling › Save in Background, read when the save starts.
             let foreground = !app.session.prefs().file_handling.save_in_background;
             let written = file_written(&path, location.as_deref(), automation);
+            // The History Log keeps the step line of a Save or Save As that writes a copy. It is told now, while the
+            // step the caller journals right after is the journal's next: the line keeps its place among the steps
+            // that follow while the file is written, and no journal place is kept that a later journal edit (Undo
+            // Typing takes an entry out) could move. An automation save journals no step.
+            if copy && !automation {
+                crate::prefs_ui::history_log_copied(app);
+            }
             app.jobs.saves.push(SaveJob {
                 job,
                 doc,
@@ -1007,7 +1014,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
                 // as an inline save does (#4962).
                 let previous = app.session.documents().iter().find(|st| st.doc.id == save.doc).map_or(save.revision, |st| st.saved_revision);
                 let revision = crate::services::saved_revision_after_write(!app.services.write_unconfirmed, save.revision, previous);
-                app.saved(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
+                app.saved_in_background(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
             }
             #[cfg(not(target_arch = "wasm32"))]
             app.doc_watch.wrote(None);
@@ -1614,6 +1621,7 @@ fn finish_open_bytes(
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
         name: name.to_string(),
         path: path.map(str::to_string),
+        source: error_source.map(str::to_string),
         warnings: warnings.clone(),
         bytes: bytes.clone(),
         slot,
@@ -1653,19 +1661,19 @@ fn finish_open_bytes(
     if let Some(slot) = tab_slot(app, document, slot, order) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_ref(), file)?;
+    after_open(app, document, (name, error_source), path, &warnings, bytes.as_ref(), file)?;
     keep_last_active(app, order);
     Ok(())
 }
 
 /// What every open does for its admitted document: remember where it came from, say
 /// so, show the import warnings (a raw opens in Camera Raw first, developed from `path` or
-/// `bytes`) and fire the "Open Document" script events. `file` is the file at `path` as the import read it, when it
-/// did (`None`: it read bytes, or the file changed while it was read).
+/// `bytes`) and fire the "Open Document" script events. A template opened from bytes can have a source name different from its display name.
+/// `file` identifies the file that the import read. It is absent for byte input or if the file changed during the read.
 pub(crate) fn after_open(
     app: &mut PhotocraftApp,
     document: DocId,
-    name: &str,
+    (name, source): (&str, Option<&str>),
     path: Option<&str>,
     warnings: &[String],
     bytes: Option<&Arc<Vec<u8>>>,
@@ -1690,6 +1698,8 @@ pub(crate) fn after_open(
     if let Some(p) = path {
         app.opened_from(p);
     }
+    // The History Log's "File <name> opened" line (#25932).
+    crate::prefs_ui::history_log_opened(app, document, path.or(source).unwrap_or(name));
     app.sync_views();
     let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
     let bytes = native_raw.as_ref().or(bytes);

@@ -174,7 +174,7 @@ fn native_background_open_develops_the_original_handle_and_then_runs_the_open_sc
     let document = app.session.active().unwrap().doc.id;
     let warnings: Vec<String> = serde_json::from_value(opened["warnings"].clone()).unwrap();
     std::fs::write(path, b"replaced after admission").unwrap();
-    crate::jobs_ui::after_open(&mut app, document, "native.dng", Some(path), &warnings, None, None).unwrap();
+    crate::jobs_ui::after_open(&mut app, document, ("native.dng", None), Some(path), &warnings, None, None).unwrap();
     let ctx = app.ctx().clone();
     let start = std::time::Instant::now();
     while !app.raw_redevelop.is_empty() && start.elapsed() < std::time::Duration::from_secs(30) {

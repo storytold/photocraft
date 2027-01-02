@@ -115,6 +115,8 @@ impl PhotocraftApp {
         let adjustment_notice = self.adjustment_warning_label(id, &params);
         let selected = crate::layer_filter_ui::settle::before_command(self, id, &params);
         let result = self.run_command_typed_with_target(id, params, target);
+        // The History Log's closed line goes where the command closed the document (#25932).
+        crate::prefs_ui::history_log_closes(self);
         crate::layer_filter_ui::settle::after_command(self, selected, result.is_ok());
         crate::type_tool::follow_foreground(self);
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).

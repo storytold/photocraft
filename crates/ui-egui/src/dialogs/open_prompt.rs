@@ -37,6 +37,9 @@ pub struct Held {
     pub damage_pending: bool,
     pub name: String,
     pub path: Option<String>,
+    /// The file it was read from when that is neither `path` nor `name`: a template that came as bytes opens as
+    /// "Untitled-N", and the History Log names its file (#25932).
+    pub source: Option<String>,
     pub warnings: Vec<String>,
     /// The file's bytes, for Camera Raw to develop from when there is no path.
     pub bytes: Option<Arc<Vec<u8>>>,
@@ -405,7 +408,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     }
     app.sync_document_snap();
     app.sync_document_show();
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, file, slot, order, question, policy_applied, smart_object, smart_origins } =
+    let Held { mut doc, read_only, damage_pending: _, name, path, source, warnings, bytes, file, slot, order, question, policy_applied, smart_object, smart_origins } =
         held;
     let modified = action.is_some_and(|action| marks_modified(question.as_ref(), action));
     let index = if question.is_some() || policy_applied {
@@ -447,7 +450,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
         None => index,
     };
     app.session.set_active(index);
-    crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref(), file)?;
+    crate::jobs_ui::after_open(app, document, (&name, source.as_deref()), path.as_deref(), &warnings, bytes.as_ref(), file)?;
     crate::jobs_ui::keep_last_active(app, order);
     Ok(json!({"document": index, "action": action}))
 }

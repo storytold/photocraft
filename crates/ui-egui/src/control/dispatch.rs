@@ -2002,9 +2002,9 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         Some(read) => read(path),
         None => Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "automation read authority is not configured".into() }),
     };
-    match opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
-        let name = app.open_name(&name);
-        let (warnings, profile) = app.open_automation_bytes_typed(&name, &bytes, approved)?;
+    match opened.and_then(|crate::AutomationReadResult { name: source, bytes, save_path }| {
+        let name = app.open_name(&source);
+        let (warnings, profile) = app.open_automation_bytes_typed(&name, &source, &bytes, approved)?;
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
@@ -2071,7 +2071,11 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
         Ok(Some((name, mut doc))) => {
             let mut warnings = Vec::new();
             let profile = app.automation_open_policy(&mut doc, &mut warnings);
-            app.session.add_document(doc, None);
+            let index = app.session.add_document(doc, None);
+            // The History Log's "File <name> opened" line (#25932): the document keeps no path.
+            if let Some(document) = app.session.documents().get(index).map(|st| st.doc.id) {
+                crate::prefs_ui::history_log_opened(app, document, &name);
+            }
             // Recent files, but no save-back target: the capability writer
             // replaces files, never directories.
             if let Some(recent) = automation_location(app, path) {

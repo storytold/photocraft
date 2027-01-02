@@ -187,6 +187,8 @@ impl PhotocraftApp {
         };
         // Decode under the source name; only a successfully opened template becomes untitled.
         let opened_name = self.open_name(name);
+        // With no path, the History Log names the template's file, not the untitled document (#25932).
+        let source = (path.is_none() && opened_name != name).then(|| name.to_string());
         if opened_name != name {
             doc.name = opened_name.clone();
         }
@@ -209,6 +211,7 @@ impl PhotocraftApp {
                 damage_pending: damaged,
                 name: name.to_string(),
                 path: path.map(str::to_string),
+                source,
                 warnings: warnings.clone(),
                 // Even an inline open can wait behind a prompt while the file or opening preferences change.
                 bytes: developed.then(|| std::sync::Arc::new(bytes.to_vec())),
@@ -235,18 +238,24 @@ impl PhotocraftApp {
 
     /// [`Self::open_automation_bytes`] with the caller's high-memory approval for the imported bytes.
     pub fn open_automation_bytes_with_approval(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
-        self.open_automation_bytes_typed(name, bytes, approved).map(|(warnings, _)| warnings).map_err(|error| error.to_string())
+        self.open_automation_bytes_typed(name, name, bytes, approved).map(|(warnings, _)| warnings).map_err(|error| error.to_string())
     }
 
     /// The import's warnings, and what was done with a document's color profile ([`Self::automation_open_policy`]).
-    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Option<Value>)> {
+    pub(crate) fn open_automation_bytes_typed(
+        &mut self,
+        name: &str,
+        source: &str,
+        bytes: &[u8],
+        approved: bool,
+    ) -> photocraft_engine::Result<(Vec<String>, Option<Value>)> {
         let events_enabled = self.session.prefs().script_events.enabled;
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
         let result = match preset_files_ui::open(self, name, bytes) {
             Some(r) => r.map(|()| (Vec::new(), None)).map_err(photocraft_engine::EngineError::Other),
-            None => self.import_automation_document(name, bytes, approved).map(|(warnings, profile)| (warnings, Some(profile))),
+            None => self.import_automation_document(name, source, bytes, approved).map(|(warnings, profile)| (warnings, Some(profile))),
         };
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
@@ -256,7 +265,7 @@ impl PhotocraftApp {
 
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script events, and the Color
     /// Settings policy without a question ([`Self::automation_open_policy`]).
-    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Value)> {
+    fn import_automation_document(&mut self, name: &str, source: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<(Vec<String>, Value)> {
         use photocraft_engine::EngineError;
 
         self.sync_document_snap();
@@ -273,9 +282,13 @@ impl PhotocraftApp {
         photocraft_engine::file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut doc, &mut warnings)?;
         let profile = self.automation_open_policy(&mut doc, &mut warnings);
         // The caller records the path it read from.
-        self.session.add_document(doc, None);
+        let index = self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {
             st.source_read_only = photocraft_io::affinity::is_affinity(bytes) || photocraft_io::is_tx_texture(name, bytes);
+        }
+        // The History Log's "File <name> opened" line (#25932).
+        if let Some(document) = self.session.documents().get(index).map(|st| st.doc.id) {
+            crate::prefs_ui::history_log_opened(self, document, source);
         }
         self.sync_views();
         self.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
@@ -1069,6 +1082,20 @@ impl PhotocraftApp {
     /// state (unless a copy), the status, script events and the warnings.
     pub(crate) fn saved(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
         self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
+        self.log_copy(copy);
+    }
+
+    /// [`Self::saved`] for a save that finished in the background. The History Log was told of a copy when the save
+    /// started ([`crate::jobs_ui::start_save`]), where its step is in the journal.
+    pub(crate) fn saved_in_background(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
+        self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
+    }
+
+    /// The History Log keeps the step's line of a save that wrote a copy: a copy has no saved line (#25932).
+    fn log_copy(&mut self, copy: bool) {
+        if copy {
+            crate::prefs_ui::history_log_copied(self);
+        }
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
@@ -1099,6 +1126,7 @@ impl PhotocraftApp {
             self.sync_views();
             return;
         };
+        // An automation save journals no step, so a copy has no line to keep in the History Log.
         self.saved_inner(doc, revision, file, warnings, copy, SaveKind::Automation);
     }
 
@@ -1155,6 +1183,9 @@ impl PhotocraftApp {
                         st.saved_revision = revision;
                     }
                     app.remember_stamp(doc, path);
+                    // The History Log's "File <path> saved" line (#25932).
+                    let local_file = cfg!(not(target_arch = "wasm32")) && matches!(kind, SaveKind::User) && !app.services.write_unconfirmed;
+                    crate::prefs_ui::history_log_saved(app, doc, path, local_file);
                     #[cfg(not(target_arch = "wasm32"))]
                     app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).

@@ -371,6 +371,8 @@ impl PhotocraftApp {
 
 impl eframe::App for PhotocraftApp {
     fn on_exit(&mut self) {
+        // The History Log's pending lines and its quit line (#25932).
+        prefs_ui::history_log_quit(self);
         #[cfg(not(target_arch = "wasm32"))]
         crate::perf_report::cancel(self);
         if let Err(err) = tool_memory::save_on_exit(self) {

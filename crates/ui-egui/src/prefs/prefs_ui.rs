@@ -26,6 +26,14 @@ pub struct Runtime {
     /// Files to open once Scratch Disk Preferences closes, a list per request (see `scratch_launch`).
     pub(crate) held_launch_files: Vec<Vec<String>>,
     log_len: usize,
+    /// The open documents as the History Log last saw them, for its open and close lines (#25932).
+    log_docs: Vec<save::LogDoc>,
+    /// Document generation and pending report count at the last close check.
+    log_close_state: Option<(u64, usize)>,
+    /// The opens, saves and closes reported since the History Log's last pass, for its session lines.
+    log_reports: Vec<save::LogReport>,
+    /// Whether the History Log has had its launch pass (written or not).
+    log_launched: bool,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
     #[cfg(target_arch = "wasm32")]
@@ -100,6 +108,7 @@ pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 #[cfg(test)]
 pub(crate) use save::SAVE_FAILED_TITLE;
 pub use save::{autosave_now, tick};
+pub(crate) use save::{history_log_closes, history_log_copied, history_log_opened, history_log_quit, history_log_saved};
 pub(crate) use save::{save_preferences, write_preferences};
 pub(crate) use scratch_launch::{command_of as scratch_launch_command, take as take_scratch_launch, waiting as scratch_launch_waiting};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};
