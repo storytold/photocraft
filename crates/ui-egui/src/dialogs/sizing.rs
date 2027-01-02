@@ -24,6 +24,10 @@ const CANVAS_COMMAND: &str = "image.canvasSize";
 const KEEP_PRINT_SIZE: &str = "photocraft.image.imageSize.keepPrintSize";
 /// Whether the open Image Size reopened a step with both sides: OK keeps them, also on an image already that size (#25981).
 const FIXED_SIZE: &str = "photocraft.image.imageSize.fixedSize";
+/// The pixel change of each side a relative Canvas Size step opened with, if it did: OK keeps a side's change while the
+/// size the dialog answers is what that change makes here (the dialog limits it to 1 px and up), so that an unchanged
+/// Record Again does not shrink a change larger than this canvas.
+const SEEDED_CHANGE: &str = "photocraft.image.canvasSize.seededChange";
 
 /// The dialog unit of the Units & Rulers preference.
 pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
@@ -295,6 +299,12 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
             .dialogs
             .open(HostedCanvasSize::new(values, move |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values).bytes_per_pixel(bytes_per_pixel)))
     };
+    if command == CANVAS_COMMAND {
+        let relative = params.get("relative").and_then(Value::as_bool) == Some(true);
+        let change = |key: &str| params.get(key).and_then(Value::as_f64);
+        let seeded = relative.then(|| (change("width"), change("height")));
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(SEEDED_CHANGE), seeded));
+    }
     seed(app, id, command == IMAGE_COMMAND, params);
     Some(id)
 }
@@ -501,14 +511,21 @@ fn follows_resolution(size: photocraft_doc::Size, dpi: f64, r: &ImageSizeResult)
 
 /// The `image.canvasSize` parameters of a result. A relative result records the change against
 /// the canvas it was opened on (`relative: true`, sides as pixel deltas), so a recorded step
-/// grows or shrinks whatever canvas it plays on (#33843); an absolute result records the size.
+/// grows or shrinks whatever canvas it plays on (#33843), except that a side of a reopened relative step keeps the
+/// change it opened with while the dialog's size is what that change makes here; an absolute result records the size.
 fn canvas_params(app: &PhotocraftApp, r: &CanvasSizeResult) -> Value {
     if r.relative
         && let Some(st) = app.session.active()
     {
         // The command has not run yet, so the document still has the size the dialog opened on.
-        let dx = f64::from(r.size.width) - f64::from(st.doc.size.width);
-        let dy = f64::from(r.size.height) - f64::from(st.doc.size.height);
+        let seeded = app.ctx().data(|data| data.get_temp::<Option<(Option<f64>, Option<f64>)>>(egui::Id::unique(SEEDED_CHANGE))).flatten();
+        // A side keeps the change it opened with while the dialog's size is what that change makes on this canvas.
+        let change = |new: u32, old: u32, opened: Option<f64>| match opened {
+            Some(opened) if (f64::from(old) + opened).round().clamp(1.0, 300_000.0) == f64::from(new) => opened,
+            _ => f64::from(new) - f64::from(old),
+        };
+        let dx = change(r.size.width, st.doc.size.width, seeded.and_then(|s| s.0));
+        let dy = change(r.size.height, st.doc.size.height, seeded.and_then(|s| s.1));
         return json!({
             "width": dx,
             "height": dy,
