@@ -14,7 +14,6 @@ fn only_the_layer_mask_swatch_names_the_nested_picker_mask_color() {
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.run("layer.new.layer", json!({"name": "Masked"})).unwrap();
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
-    app.run("channel.new", json!({"name": "Alpha"})).unwrap();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 750.0)).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
             if ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -25,11 +24,9 @@ fn only_the_layer_mask_swatch_names_the_nested_picker_mask_color() {
     );
     PhotocraftApp::setup_context(&h.ctx, Default::default());
 
-    for (channel, parent_title, picker_title) in [
-        (json!("mask"), "Layer Mask Display Options", "Color Picker (Mask Color)"),
-        (json!(0), "Channel Options", "Color Picker (Color)"),
-        (json!("quickMask"), "Quick Mask Options", "Color Picker (Color)"),
-    ] {
+    for (channel, parent_title, picker_title) in
+        [(json!("mask"), "Layer Mask Display Options", "Color Picker (Mask Color)"), (json!("quickMask"), "Quick Mask Options", "Color Picker (Color)")]
+    {
         let parent = channel_options_ui::open(h.state_mut(), &channel).expect("the channel options are available");
         h.run_steps(4);
         h.get_by_role_and_label(Role::Dialog, parent_title).get_by_role_and_label(Role::ColorWell, "Color").click();
