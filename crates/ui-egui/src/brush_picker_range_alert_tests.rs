@@ -60,7 +60,12 @@ fn size_and_hardness(h: &Harness<'static, Box<PhotocraftApp>>) -> (f32, f32) {
 fn size_and_hardness_typed_out_of_range_alert_and_the_picker_stays_open() {
     let mut h = harness();
     // Hardness first, so Size is still the harness's 20 and a Hardness commit that touched Size would show.
-    for (n, typed, want) in [(1, "150", (20.0, 1.0)), (0, "9999", (5000.0, 1.0)), (0, "0", (1.0, 1.0))] {
+    for (n, typed, want) in [(1, "150", (20.0, 1.0)), (0, "9999", (5000.0, 0.5)), (0, "0", (1.0, 0.5))] {
+        if typed == "9999" {
+            // Back to a Hardness the Size cases can tell from the clamped 1.0, so a Size commit that reset it would show.
+            h.state_mut().run("tools.setBrush", json!({"brush": {"hardness": 0.5}})).unwrap();
+            h.run_steps(3);
+        }
         type_into(&mut h, n, typed);
         assert_eq!(size_and_hardness(&h), want, "{typed}: the closest value");
         assert_eq!(alerts(&h), 1, "{typed}: one range alert");
