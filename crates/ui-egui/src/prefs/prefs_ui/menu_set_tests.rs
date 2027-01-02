@@ -277,6 +277,28 @@ fn cancel_drops_a_set_the_row_deleted() {
     assert_eq!(p.menu_set, "Painting", "and the set in use stayed");
 }
 
+/// The Delete box outlives the dialog it was asked on, like the switch box: a Yes that arrives after
+/// the dialog was cancelled and opened again belongs to the old draft, so it deletes nothing from
+/// the new one and OK keeps the set.
+#[test]
+fn a_delete_answer_that_arrives_after_a_reopen_changes_nothing() {
+    let mut h = harness(Arc::new(ScriptedFiles::new()));
+    with_saved_sets(h.state_mut());
+    open_menus(&mut h);
+    button(&h, DELETE).click();
+    h.run_steps(2);
+    let id = question::<SetDelete>(h.state()).expect("the delete question");
+    crate::prefs_ui::shortcuts::cancel(h.state_mut());
+    open_menus(&mut h);
+    assert!(question::<SetDelete>(h.state()).is_some(), "the box stands on after its dialog was cancelled");
+    answer_by_choice(&mut h, id, "proceed");
+    assert_eq!(row_value(&h), "Painting", "the answer deleted nothing in the session that never saw the box");
+    ok(&mut h);
+    let p = h.state().session.prefs();
+    assert_eq!(p.menu_sets.keys().collect::<Vec<_>>(), ["Painting", "Web"], "both sets are still saved");
+    assert_eq!(p.menu_set, "Painting", "and the set in use stayed");
+}
+
 /// A hand-edited settings file can name a set the engine itself refuses to write (the built-in
 /// name). The row still lists it and can delete it, but Save is greyed: it could not store under
 /// that name. Picking away and pressing OK must not lose the session: the OK payload carries only

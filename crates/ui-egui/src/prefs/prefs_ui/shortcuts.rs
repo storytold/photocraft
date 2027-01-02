@@ -479,9 +479,12 @@ pub(crate) struct SetSwitch {
 }
 
 /// The Menus tab's Delete question (#14450): "Are you sure you want to send <name> to the recycle
-/// bin?". Its tag names the set whose Delete was clicked, so an answer only deletes that set.
+/// bin?". Its tag names the set whose Delete was clicked and the session it was asked on, so an
+/// answer only deletes that set, and only in the draft that asked.
 pub(crate) struct SetDelete {
     name: String,
+    /// The [`ShortcutsSession::id`] of the dialog this box was opened for.
+    session: u64,
 }
 
 /// The switch question's "Don't show again", kept under `Preferences::dialogs` with the other
@@ -1032,7 +1035,7 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
         menus.ask_delete = false;
         // Delete is greyed for the built-in set, so there is a saved set to ask about.
         if !menus.set.is_empty() {
-            ask_delete_set(app, &menus.set);
+            ask_delete_set(app, &menus.set, session_id);
         }
     }
     if menus.cap_refused {
@@ -1498,13 +1501,13 @@ fn ask_switch_set(app: &mut PhotocraftApp, target: &str, session: u64) {
 /// The Delete question for the set `name` (#14450): the measured text naming the set, [Yes] [No].
 /// Yes removes the set, No (and Escape, and the close action) keeps it. The reference shows no
 /// "Don't show again" box here, so this question has none.
-fn ask_delete_set(app: &mut PhotocraftApp, name: &str) {
+fn ask_delete_set(app: &mut PhotocraftApp, name: &str, session: u64) {
     let message = crate::i18n::fmt(tl!(DELETE_ASK), &[("name", name)]);
     let prompt = StandardPrompt::custom(message)
         .title(tl!(BOX_TITLE).to_owned())
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
-        .tag(SetDelete { name: name.to_owned() });
+        .tag(SetDelete { name: name.to_owned(), session });
     let _ = alerts::open_prompt(app, prompt);
 }
 
@@ -1534,9 +1537,11 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         }
         return true;
     }
-    if let Some(SetDelete { name }) = answer.take_tag::<SetDelete>() {
+    if let Some(SetDelete { name, session: asked }) = answer.take_tag::<SetDelete>() {
+        // The box outlives a cancelled dialog, and a reopened one is another session with a fresh
+        // draft: the answer only deletes in the session it was asked on.
         if answer.choice == PromptChoice::Proceed
-            && let Some(session) = app.prefs_rt.shortcuts.as_mut()
+            && let Some(session) = app.prefs_rt.shortcuts.as_mut().filter(|current| current.id == asked)
         {
             session.menus.delete_named(&name);
         }
