@@ -272,8 +272,12 @@ impl Facts {
             return Some(crate::i18n::fmt(template, &[("standard", standard.name())]));
         }
         let names = work.names.answer();
-        if names.registry.is_some() && names.identifier.is_none() {
-            return Some(tl!("The registry name belongs to an identifier. Enter the output condition identifier, or clear the registry name.").to_string());
+        if names.registry.is_some() && !names.can_be_registered() {
+            return Some(if names.identifier.is_none() {
+                tl!("The registry name belongs to an identifier. Enter the output condition identifier, or clear the registry name.").to_string()
+            } else {
+                tl!("No registry lists the identifier Custom. Enter the printer's output condition identifier, or clear the registry name.").to_string()
+            });
         }
         // As the file writes it: the trim box is rounded there.
         if pdf_x_trim_box(self.page_pt, millimetres_to_points(work.bleed_mm)).is_none() {

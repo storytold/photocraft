@@ -279,6 +279,8 @@ fn the_output_conditions_names_are_typed_written_and_remembered() {
     type_into("Output Condition", " Sheetfed, matt ");
     capture(&mut h, "04-condition");
     assert!(fields(&h)["problem"].as_str().is_some_and(|p| p.contains("identifier")), "{}", fields(&h));
+    set(&mut h, "pdfOutputConditionIdentifier", json!("Custom"));
+    assert!(fields(&h)["problem"].as_str().is_some_and(|p| p.contains("Custom")), "no registry lists it: {}", fields(&h));
     set(&mut h, "pdfOutputConditionIdentifier", json!("FOGRA39"));
     assert_eq!(fields(&h)["problem"], Value::Null);
     assert!(try_set(&mut h, "pdfOutputCondition", json!("two\nlines")).is_err());

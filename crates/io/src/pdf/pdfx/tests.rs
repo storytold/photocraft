@@ -364,8 +364,10 @@ fn the_output_intent_takes_the_names_given_for_the_condition() {
     assert!(has(&pdf, "/DestOutputProfile 6 0 R"), "the profile stays embedded");
     let id = |pdf: &[u8]| between(pdf, "/ID [<", ">");
     assert_ne!(id(&pdf), id(&written(PdfXCondition { identifier: Some("FOGRA51".into()), ..named.clone() })), "another condition is another file");
-    let unlisted = written(PdfXCondition { identifier: None, ..named });
-    assert!(has(&unlisted, "/OutputConditionIdentifier (Custom)") && !has(&unlisted, "/RegistryName"));
+    for identifier in [None, Some("Custom".to_owned())] {
+        let unlisted = written(PdfXCondition { identifier, ..named.clone() });
+        assert!(has(&unlisted, "/OutputConditionIdentifier (Custom)") && !has(&unlisted, "/RegistryName"));
+    }
 }
 
 #[test]

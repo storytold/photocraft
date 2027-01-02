@@ -5844,6 +5844,7 @@ fn save_a_copy_names_the_output_condition() {
     let names = json!({"pdfOutputCondition": "Sheetfed, matt", "pdfOutputConditionIdentifier": "FOGRA39", "pdfRegistryName": "http://www.color.org"});
     for bad in [
         json!({"pdfRegistryName": "http://www.color.org"}),
+        json!({"pdfRegistryName": "http://www.color.org", "pdfOutputConditionIdentifier": "custom"}),
         json!({"pdfOutputCondition": "  "}),
         json!({"pdfOutputCondition": "two\nlines"}),
         json!({"pdfOutputConditionIdentifier": 39}),

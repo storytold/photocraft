@@ -102,7 +102,8 @@ impl PdfXStandard {
     /// The Info dictionary's `GTS_PDFXVersion` (and the XMP `pdfxid:GTS_PDFXVersion`).
     fn version_key(self) -> &'static str {
         match self {
-            // The 2001 edition names PDF/X-1a in `GTS_PDFXConformance`; the 2003 one here.
+            // The 2001 edition names PDF/X-1a in `GTS_PDFXConformance`. The 2003 one names it here and has no such key
+            // (CGATS Application Notes for PDF/X Standards, version 4, 2.3; CGATS registry of GTS_ names).
             PdfXStandard::X1a2001 => "PDF/X-1:2001",
             PdfXStandard::X1a2003 => "PDF/X-1a:2003",
             PdfXStandard::X3_2002 => "PDF/X-3:2002",
@@ -447,6 +448,11 @@ pub struct PdfXCondition {
 impl PdfXCondition {
     /// The condition named by nothing but its profile.
     pub const UNNAMED: PdfXCondition = PdfXCondition { text: None, identifier: None, registry: None };
+
+    /// Whether a registry can list [`Self::identifier`]: one is given, and it isn't [`CUSTOM_CONDITION`].
+    pub fn can_be_registered(&self) -> bool {
+        self.identifier.as_deref().is_some_and(|identifier| !identifier.eq_ignore_ascii_case(CUSTOM_CONDITION))
+    }
 }
 
 /// A PDF/X file for one output condition, described by an embedded CMYK output profile, with the
@@ -618,7 +624,7 @@ fn export_x(doc: &Document, x: &PdfX, secs: u64, ctl: &photocraft_raster::Interr
     let profile_hash = file_id(&x.profile, &[], 0);
     let condition = x.condition.text.as_deref().unwrap_or(&dst.description);
     let identifier = x.condition.identifier.as_deref().unwrap_or(CUSTOM_CONDITION);
-    let registry = x.condition.identifier.as_ref().and(x.condition.registry.as_deref());
+    let registry = x.condition.registry.as_deref().filter(|_| x.condition.can_be_registered());
     let id = file_id(&data, &[title, x.standard.id(), condition, identifier, registry.unwrap_or(""), &bleed, &profile_hash], secs);
     let image = PrintImage { width: doc.size.width, height: doc.size.height, channels, data, icc };
     let created = i64::try_from(secs).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).unwrap_or_default();

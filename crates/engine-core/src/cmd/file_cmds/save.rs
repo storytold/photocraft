@@ -419,9 +419,10 @@ pub fn pdf_params(p: &Value, cmd: &str) -> Result<Option<PdfParams>> {
             "`pdfOutputProfile`, `pdfBleedMm`, `pdfConvert`, `pdfOutputCondition`, `pdfOutputConditionIdentifier` and `pdfRegistryName` need a PDF/X `pdfStandard` ({})",
             pdf_x_ids()
         ))),
-        Some(_) if condition.registry.is_some() && condition.identifier.is_none() => {
-            Err(bad("`pdfRegistryName` names the registry that lists `pdfOutputConditionIdentifier`; pass that too".into()))
-        }
+        Some(_) if condition.registry.is_some() && !condition.can_be_registered() => Err(bad(
+            "`pdfRegistryName` names the registry that lists `pdfOutputConditionIdentifier`; pass that too, other than `Custom`, which no registry lists"
+                .into(),
+        )),
         Some(s) if convert == Some(false) && !s.keeps_icc_colour() => {
             Err(bad(format!("{} converts all colour to the output profile; `\"pdfConvert\": false` needs PDF/X-3 or PDF/X-4", s.name())))
         }
