@@ -637,7 +637,7 @@ fn is_saved(app: &PhotocraftApp, doc: DocId) -> bool {
 
 /// Cancel in the Save As dialog cancels a Close of this one document (#29996). Close All, Close Others and Exit ask about
 /// it again.
-fn save_as_cancelled(app: &mut PhotocraftApp, doc: DocId) {
+pub(super) fn save_as_cancelled(app: &mut PhotocraftApp, doc: DocId) {
     if app.discard.as_ref().is_some_and(|p| p.id == "file.close" && p.docs.first() == Some(&doc)) {
         app.discard = None;
     }
