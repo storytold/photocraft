@@ -1,8 +1,9 @@
 //! #29246: the Fill Path dialog's Opacity is a whole-number field from 1 to 100 whose range alert
 //! is titled "Fill Path", names 1 and 100 and leaves the closest whole value; a typed `12,5` (on a
 //! decimal-comma region) rounds with that alert. Feather Radius reads a number followed by `mm`
-//! and keeps the number. Letters alone keep the previous value without an alert. The command
-//! `path.fill` still takes opacity 0..100.
+//! and keeps the number. Letters alone and malformed numbers keep the previous value without an
+//! alert. Supported locale digits read as numbers. The command `path.fill` still takes opacity
+//! 0..100.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -16,37 +17,56 @@ use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// A 400 x 300 document with a closed work path square, the Pen tool active.
-fn app() -> Box<PhotocraftApp> {
+/// Explicit number regions the dialog tests configure for themselves: tag and decimal symbol.
+const REGIONS: [(&str, char); 2] = [("en-US", '.'), ("de-DE", ',')];
+
+/// The decimal symbol the app's number host writes for `0.5`.
+fn selected_decimal(app: &PhotocraftApp) -> char {
+    let i18n = app.framework.host().i18n_shared().expect("the number host has a catalog");
+    i18n.format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).expect("a decimal symbol")
+}
+
+/// A 400 x 300 document with a closed work path square, the Pen tool active, in the isolated
+/// number region `locale` whose decimal symbol is `decimal`.
+fn app_in(locale: &str, decimal: char) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.framework.use_number_region(locale);
+    assert_eq!(selected_decimal(&app), decimal, "{locale} selects {decimal} as the decimal symbol");
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[100, 80], [300, 80], [300, 220], [100, 220]]}]}})).unwrap();
     app.ui.tool = Tool::Pen;
     app
 }
 
-/// The Fill Path dialog open over a work path, hosted with its alerts.
-fn dialog() -> H {
-    let app = app();
+/// The Fill Path dialog open over a work path in the explicit number region `locale`, hosted with
+/// its alerts; the selected decimal symbol is asserted before the dialog opens.
+fn dialog_in(locale: &str, decimal: char) -> H {
+    let app = app_in(locale, decimal);
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(vec2(1200.0, 900.0))
         .with_step_dt(1.0 / 60.0)
+        .allow_missing_glyphs()
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     h.run_steps(2);
+    assert_eq!(selected_decimal(h.state()), decimal, "{locale}: before opening Fill Path");
     choose_open(h.state_mut(), "path.fill");
     assert!(dialog_open(h.state()), "Fill Path opened its dialog");
     h.run_steps(4);
+    assert_eq!(selected_decimal(h.state()), decimal, "{locale}: while Fill Path is open");
     h
 }
 
-/// The decimal symbol the app's fields read (the region's), and the other of `,` and `.`.
-fn symbols() -> (char, char) {
-    let format = crate::i18n::framework_i18n().format();
-    let decimal = format.number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or('.');
-    (decimal, if decimal == ',' { '.' } else { ',' })
+/// The Fill Path dialog in the explicit `en-US` point region.
+fn dialog() -> H {
+    dialog_in("en-US", '.')
+}
+
+/// The document in the explicit `en-US` point region without a dialog.
+fn app() -> Box<PhotocraftApp> {
+    app_in("en-US", '.')
 }
 
 /// The field labelled `label` (the label drops the colon the row adds).
@@ -118,61 +138,70 @@ fn opacity_zero_and_negative_show_the_alert_and_rest_to_one() {
 }
 
 #[test]
-fn opacity_double_minus_is_held_to_one_with_the_alert() {
-    let mut h = dialog();
-    type_over(&mut h, "Opacity", "--5");
-    let message = alert(&h).expect("a range alert is shown");
-    assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.");
-    assert_eq!(value(&h, "Opacity"), Some(1.0), "the negative value is held to 1");
+fn malformed_opacity_input_keeps_the_previous_value_without_an_alert() {
+    for (locale, decimal) in REGIONS {
+        let mut h = dialog_in(locale, decimal);
+        type_over(&mut h, "Opacity", "60");
+        assert_eq!(value(&h, "Opacity"), Some(60.0), "{locale}: the starting value");
+        for typed in ["--5".to_string(), format!("12{decimal}7{decimal}3")] {
+            type_over(&mut h, "Opacity", &typed);
+            assert!(alert(&h).is_none(), "{locale}: {typed} shows no alert");
+            assert_eq!(value(&h, "Opacity"), Some(60.0), "{locale}: {typed} keeps the previous value");
+        }
+    }
 }
 
 #[test]
-fn opacity_a_second_decimal_mark_ends_the_number() {
-    let (decimal, _other) = symbols();
-    let typed = format!("12{decimal}7{decimal}3");
-    let mut h = dialog();
-    type_over(&mut h, "Opacity", &typed);
-    let message = alert(&h).expect("a range alert is shown");
-    assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.");
-    assert_eq!(value(&h, "Opacity"), Some(12.0), "the second decimal mark ends the number");
+fn opacity_reads_supported_locale_digits() {
+    for (typed, read) in [("١٢", 12.0), ("１２", 12.0)] {
+        let mut h = dialog();
+        type_over(&mut h, "Opacity", typed);
+        assert!(alert(&h).is_none(), "{typed}: no alert");
+        assert_eq!(value(&h, "Opacity"), Some(read), "{typed}: reads as {read}");
+    }
 }
 
 #[test]
-fn opacity_reads_either_decimal_mark_explicitly() {
+fn opacity_reader_reads_locale_digits_and_rejects_malformed_text() {
     use super::pen_dialogs::opacity_typed_signed;
-    assert_eq!(opacity_typed_signed("12,5", ','), Some(12.5));
-    assert_eq!(opacity_typed_signed("12.5", '.'), Some(12.5));
-    assert_eq!(opacity_typed_signed("12.7.3", '.'), Some(12.25));
-    assert_eq!(opacity_typed_signed("12,7,3", ','), Some(12.25));
-    assert_eq!(opacity_typed_signed("--5", ','), Some(-5.0));
-    assert_eq!(opacity_typed_signed("-5", '.'), Some(-5.0));
-    assert_eq!(opacity_typed_signed("abc", '.'), None);
-    assert_eq!(opacity_typed_signed("\u{661}\u{662}", '.'), Some(12.0), "Arabic-Indic digits");
-    assert_eq!(opacity_typed_signed("\u{ff11}\u{ff12}", '.'), Some(12.0), "full-width digits");
-    assert_eq!(opacity_typed_signed("-\u{665}", '.'), Some(-5.0), "a minus before a non-ASCII digit");
+    for (text, decimal, want) in [
+        ("12,5", ',', Some(12.5)),
+        ("12.5", '.', Some(12.5)),
+        ("-5", '.', Some(-5.0)),
+        ("-\u{665}", '.', Some(-5.0)),
+        ("\u{661}\u{662}", '.', Some(12.0)),
+        ("\u{ff11}\u{ff12}", '.', Some(12.0)),
+        ("--5", '.', None),
+        ("12.7.3", '.', None),
+        ("12,7,3", ',', None),
+        ("abc", '.', None),
+    ] {
+        assert_eq!(opacity_typed_signed(text, decimal), want, "{text:?} with decimal {decimal:?}");
+    }
 }
 
 #[test]
 fn a_typed_fraction_rounds_with_the_alert_and_the_fill_uses_it() {
-    let (decimal, _other) = symbols();
-    let typed = format!("12{decimal}5");
-    let mut h = dialog();
-    type_over(&mut h, "Opacity", &typed);
-    let message = alert(&h).unwrap_or_else(|| panic!("{typed}: a range alert is shown"));
-    assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.", "{typed}: {message}");
-    let windows = titles(&h);
-    assert!(
-        windows.len() == 2 && windows.iter().all(|t| t.as_deref() == Some("Fill Path")),
-        "{typed}: the dialog and its alert are titled Fill Path: {windows:?}"
-    );
-    assert_eq!(value(&h, "Opacity"), Some(13.0), "{typed}: the field holds 13 afterwards");
-    dismiss(&mut h);
-    // OK runs path.fill with 13 %, checked from the journal.
-    h.get_by_label("OK").click();
-    h.run_steps(4);
-    let (id, params) = h.state().session.journal.last().cloned().expect("the fill ran");
-    assert_eq!(id, "path.fill");
-    assert_eq!(params["opacity"], json!(13.0), "the fill uses 13 %");
+    for (locale, decimal) in REGIONS {
+        let typed = format!("12{decimal}5");
+        let mut h = dialog_in(locale, decimal);
+        type_over(&mut h, "Opacity", &typed);
+        let message = alert(&h).unwrap_or_else(|| panic!("{locale}: {typed}: a range alert is shown"));
+        assert_eq!(message, "An integer between 1 and 100 is required. Closest value inserted.", "{locale}: {typed}: {message}");
+        let windows = titles(&h);
+        assert!(
+            windows.len() == 2 && windows.iter().all(|t| t.as_deref() == Some("Fill Path")),
+            "{locale}: {typed}: the dialog and its alert are titled Fill Path: {windows:?}"
+        );
+        assert_eq!(value(&h, "Opacity"), Some(13.0), "{locale}: {typed}: the field holds 13 afterwards");
+        dismiss(&mut h);
+        // OK runs path.fill with 13 %, checked from the journal.
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+        let (id, params) = h.state().session.journal.last().cloned().expect("the fill ran");
+        assert_eq!(id, "path.fill");
+        assert_eq!(params["opacity"], json!(13.0), "{locale}: the fill uses 13 %");
+    }
 }
 
 #[test]
@@ -238,11 +267,12 @@ fn feather_radius_out_of_range_shows_the_alert_and_clamps() {
 
 #[test]
 fn a_one_decimal_feather_is_used_as_typed() {
-    let (decimal, _other) = symbols();
-    let mut h = dialog();
-    type_over(&mut h, "Feather Radius (pixels)", &format!("2{decimal}5"));
-    assert!(alert(&h).is_none(), "no alert");
-    assert_eq!(value(&h, "Feather Radius (pixels)"), Some(2.5), "the fraction stays");
+    for (locale, decimal) in REGIONS {
+        let mut h = dialog_in(locale, decimal);
+        type_over(&mut h, "Feather Radius (pixels)", &format!("2{decimal}5"));
+        assert!(alert(&h).is_none(), "{locale}: no alert");
+        assert_eq!(value(&h, "Feather Radius (pixels)"), Some(2.5), "{locale}: the fraction stays");
+    }
 }
 
 #[test]

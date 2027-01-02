@@ -95,40 +95,39 @@ fn feather_units_typed(text: &str, reader: craft::behavior::Reader) -> Option<f6
     }
 }
 
-/// The Fill Path dialog's Opacity text reader: digits of any script the field's typing filter takes,
-/// a leading minus sign and the region's decimal mark (#29246). Unlike Edit › Fill's `opacity_typed`
-/// it keeps the minus sign, so a typed -5 is held to the row's 1 with the alert instead of reading as 5; a typed fraction reads as is
-/// and the row's whole-number rule rounds it with the alert.
+/// The Fill Path dialog's Opacity reader: supported locale digits, one leading minus sign and the
+/// region's decimal mark (#29246). Malformed text (`--5`, a second decimal mark) is rejected so
+/// the previous value stays; a typed -5 is held to 1 with the range alert, and a fraction is
+/// rounded by the row's whole-number rule with the alert.
 pub(super) fn opacity_typed_signed(text: &str, decimal: char) -> Option<f64> {
-    const CUT_SHORT: f64 = 0.25;
-    let negative = text.trim_start().starts_with('-');
-    let kept: String = text.chars().filter_map(|c| if c == decimal { Some(c) } else { craft_i18n::decimal_digit(c).map(|d| d.ascii()) }).collect();
+    let mut kept = String::new();
+    for c in text.chars() {
+        if c == '-' {
+            kept.push('-');
+        } else if c == decimal {
+            kept.push('.');
+        } else if let Some(digit) = craft_i18n::decimal_digit(c) {
+            kept.push(digit.ascii());
+        }
+    }
     if !kept.chars().any(|c| c.is_ascii_digit()) {
         return None;
     }
-    let mut parts = kept.split(decimal);
-    let whole = parts.next().filter(|w| !w.is_empty()).unwrap_or("0");
-    let fraction = parts.next().unwrap_or("");
-    let n = if parts.next().is_some() {
-        whole.parse::<f64>().ok().filter(|w| w.is_finite()).map(|w| w + CUT_SHORT)?
-    } else {
-        format!("{whole}.{fraction}").parse::<f64>().ok().filter(|v| v.is_finite())?
-    };
-    Some(if negative { -n } else { n })
+    kept.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 fn fill_params(app: &PhotocraftApp) -> Vec<Param> {
     let fg = app.session.tools.foreground;
     // Opacity is a whole-number field from 1 to 100 with the range alert, as Edit › Fill's is
-    // (#14649, #17483, #29246). Its own text reader keeps the minus sign, so -5 gives 1 (not 5),
-    // a typed fraction rounds with the alert, and the alert names the bounds without the unit.
+    // (#14649, #17483, #29246). The reader takes the app's decimal mark, so -5 gives 1 and a typed
+    // fraction rounds with the alert, which names the bounds without the unit.
     let reader = craft::ui::runtime::env::Env::of_root(app.ctx()).units().reader(None);
-    let decimal =
-        crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
+    let format = app.framework.host().i18n_shared().map(|i18n| i18n.format()).unwrap_or_else(|| crate::i18n::framework_i18n().format());
+    let decimal = format.number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
     let opacity_codec = craft::behavior::NumberCodec::new(reader.clone().decimal(decimal), 0).parse_with(move |text| opacity_typed_signed(text, decimal));
     let feather_codec = {
-        let r = reader.clone();
-        craft::behavior::NumberCodec::new(reader, 1).or_parse(move |text| feather_units_typed(text, r.clone()))
+        let r = reader.decimal(decimal);
+        craft::behavior::NumberCodec::new(r.clone(), 1).or_parse(move |text| feather_units_typed(text, r.clone()))
     };
     vec![
         plain("color", "Color:", ParamKind::color(Some([fg[0], fg[1], fg[2]]))),
