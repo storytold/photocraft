@@ -13,7 +13,7 @@ use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, Wor
 use craft::keymap::{CommandRef, Mods};
 use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
 use craft::ui::contract::{Bind, CommandSet as _, EnterConfirms, Entry};
-use craft::ui::dialog::{Alert, ButtonPlace, DialogId, DialogResult, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
+use craft::ui::dialog::{Alert, ButtonPlace, DialogId, DialogResult, HoldsOk as _, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
@@ -250,8 +250,13 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     })
 }
 
-fn refused(error: WorkspaceError) -> String {
-    format!("{error:?}")
+/// Why the workspace set refused. The refusals of a new workspace's `name` are in the interface language.
+fn refused(error: WorkspaceError, name: &str) -> String {
+    match error {
+        WorkspaceError::EmptyName => tl!("Enter a name for the workspace.").to_owned(),
+        WorkspaceError::NameTaken => crate::i18n::fmt(tl!("The name \"{name}\" belongs to a built-in workspace. Choose another name."), &[("name", name)]),
+        error => format!("{error:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -735,7 +740,7 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     let locked = app.workspaces.set.locked;
     let left = app.workspaces.set.current.clone();
     let before = app.ui.docking.clone();
-    app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
+    app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(|error| refused(error, id))?;
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
@@ -767,10 +772,18 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
     save_keeping(app, name, WorkspaceKeeps::new(false, false, false))
 }
 
+/// Reserves the names no new workspace may take although no list shows them (#29131): the Select and Mask task
+/// workspace's, in English and in the interface language. Set before each name check, since the language can change; a
+/// workspace an earlier version saved under the name still loads.
+fn reserve_names(app: &mut PhotocraftApp) {
+    app.workspaces.set.reserved = vec!["Select and Mask".to_owned(), tl!("Select and Mask").to_owned()];
+}
+
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
+    reserve_names(app);
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     let left = app.workspaces.set.current.clone();
-    let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
+    let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(|error| refused(error, name))?;
     keep_options_shown(app, left.clone());
     let mut extras = captured(app.session.prefs(), keeps);
     // The new workspace takes the live options bar, its place and whether it shows, with the live layout.
@@ -809,12 +822,12 @@ pub fn delete(app: &mut PhotocraftApp, name: &str) -> Result<(), String> {
 fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     if app.workspaces.listed_builtin().any(|w| w.id == id) {
         if app.workspaces.set.current == id {
-            return Err(refused(WorkspaceError::CurrentCannotBeDeleted));
+            return Err(refused(WorkspaceError::CurrentCannotBeDeleted, id));
         }
         // `store` drops its changed layout.
         app.workspaces.deleted_builtin.push(id.to_owned());
     } else {
-        app.workspaces.set.delete(id).map_err(refused)?;
+        app.workspaces.set.delete(id).map_err(|error| refused(error, id))?;
     }
     app.session.prefs.edit(|p| {
         p.workspace_extras.remove(id);
@@ -900,7 +913,9 @@ pub(crate) struct ReplaceAsk(NewWorkspace);
 
 /// Opens New Workspace… with `value` filled in.
 fn open_new(app: &mut PhotocraftApp, value: NewWorkspace) -> DialogId {
-    let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true)).value(value);
+    // The dialog copies the set, so the reserved names must be in it first: its hint then matches `judge_new_name`.
+    reserve_names(app);
+    let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true)).value(value).held_ok();
     app.framework.dialogs.open(dialog)
 }
 
@@ -1128,14 +1143,31 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
     true
 }
 
+/// Judges the name New Workspace's OK filed. A refused one shows an alert over the dialog, which keeps the name and
+/// selects it once the alert closes (#29131).
+fn judge_new_name(app: &mut PhotocraftApp) {
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedNewWorkspace<String>>() else { return };
+    let parent = dialog.id();
+    let Some(NewWorkspace { name, .. }) = dialog.take_ok() else { return };
+    reserve_names(app);
+    let answer = app.workspaces.set.check_name(&name).map(|_| ()).map_err(|error| refused(error, &name));
+    if let Err(message) = &answer {
+        crate::dialogs::alerts::show_under(app, Alert::new(tl!("New Workspace"), message.clone()), Some(parent));
+    }
+    if let Some(dialog) = app.framework.dialogs.get_mut::<HostedNewWorkspace<String>>() {
+        dialog.answer_ok(answer.map_err(Label::from));
+    }
+}
+
 /// A `TAKERS` row: the answers of the hosted New and Delete Workspace dialogs.
 pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    judge_new_name(app);
     while let Some(result) = app.framework.dialogs.take::<HostedNewWorkspace<String>>() {
         let DialogResult::Ok(workspace) = result else { continue };
         if replaces_saved(app, &workspace.name) {
             ask_replace(app, workspace);
         } else {
-            // `confirm` refused what `check_name` refuses, so a refusal here has nothing to reopen.
+            // `judge_new_name` refused what `check_name` refuses, so a refusal here has nothing to reopen.
             let _ = save_keeping(app, &workspace.name, workspace.keeps);
         }
     }
@@ -1291,8 +1323,10 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
     let name = tl!("Untitled").to_string();
     let fields = DialogFields::from_pairs([("name", FieldValue::Text(name)), ("ratio", FieldValue::Number(1.0))]);
+    // No factor holds OK back: one past the range is its nearest end, and text that is no number is the lowest.
     let factor = ParamKind::number(Some(0.1), Some(10.0), 1.0, 0.1, 3);
-    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), Param::new("ratio", tl!("Factor:"), factor)];
+    let factor = Param::new("ratio", tl!("Factor:"), factor).refuse_letters().clamp_quietly().unreadable_as(0.1);
+    let params = vec![Param::new("name", tl!("Name:"), ParamKind::text("")).select_on_focus(), factor];
     let build = form_builder(CUSTOM_PAR, "Save Pixel Aspect Ratio", params);
     // Unsaved, so every open starts from the defaults, with the name selected to be typed over.
     let id = crate::dialogs::params::open_param_unsaved(app, CUSTOM_PAR, fields, Value::Null, move |fields| build(fields).opens_on_field(true));
@@ -1466,9 +1500,13 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
         let entry = named(app, n)?;
         return Ok(select_par(app, entry));
     }
-    let c = parse_custom_par(p)?;
+    let mut c = parse_custom_par(p)?;
+    let entered_ratio = c.ratio;
+    if let Some(ratio) = p.get("ratio").and_then(Value::as_f64) {
+        c.ratio = ((ratio * 1000.0).round() / 1000.0) as f32;
+    }
     let name = c.name.clone();
-    let view_id = save_par(&mut app.ui.shell, c);
+    let view_id = save_par(&mut app.ui.shell, c, entered_ratio);
     store_pars(app);
     let ratio = crate::view_cmds::pixel_aspect_ratio(&view_id);
     crate::view_cmds::choose_pixel_aspect(app, view_id);
@@ -1485,8 +1523,9 @@ fn select_par(app: &mut PhotocraftApp, entry: ParEntry) -> Value {
 /// Puts `c` on the list, which is keyed by factor, and returns the `ViewOptions::pixel_aspect` that selects it. A factor
 /// already listed gives that entry, factory ones included, the new name in its place; a new one goes at the end. Square
 /// keeps its name and the check: its factor adds an entry of its own (#27908).
-fn save_par(shell: &mut ShellUi, mut c: CustomPar) -> String {
-    let same = |ratio: f32| (ratio - c.ratio).abs() < SAME_RATIO;
+fn save_par(shell: &mut ShellUi, mut c: CustomPar, entered_ratio: f32) -> String {
+    // Match existing entries at their saved precision and reuse an exact match for the rounded value.
+    let same = |ratio: f32| (ratio - entered_ratio).abs() < SAME_RATIO || ratio == c.ratio;
     let square = same(1.0);
     // A list of an earlier version can hold a factor twice: the entry that has the name already is the one meant,
     // else the first one listed.
@@ -1958,6 +1997,10 @@ fn extras_options() -> [(&'static str, &'static str); 13] {
 mod workspace_reset_captured_toolbar_tests;
 
 #[cfg(test)]
+#[path = "workspace_refused_name_tests.rs"]
+mod workspace_refused_name_tests;
+
+#[cfg(test)]
 #[path = "workspace_automation_params_tests.rs"]
 mod workspace_automation_params_tests;
 
@@ -1992,6 +2035,10 @@ mod delete_workspace_confirm_tests;
 #[cfg(test)]
 #[path = "restore_default_workspaces_tests.rs"]
 mod restore_default_workspaces_tests;
+
+#[cfg(test)]
+#[path = "workspace_command_replies_tests.rs"]
+mod workspace_command_replies_tests;
 
 #[cfg(test)]
 mod tests {

@@ -30,6 +30,8 @@ const FILTERS: &[&str] = &[
     "filter.sharpen.sharpenEdges",
     "filter.sharpen.sharpenMore",
     "filter.sharpen.unsharpMask",
+    "filter.stylize.findEdges",
+    "filter.stylize.solarize",
     "filter.stylize.tiles",
     "filter.stylize.wind",
     "filter.stylize.extrude",

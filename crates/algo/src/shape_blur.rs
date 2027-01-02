@@ -26,14 +26,114 @@ pub(crate) fn max_spans(size: usize) -> usize {
     size.saturating_mul(64).max(1 << 16)
 }
 
+/// Samples per pixel and direction on the outline of a built-in shape.
+const SAMPLES: usize = 8;
+
+/// The largest side of a built-in shape whose pixels are all sampled in detail: the parts of a small one, such as the
+/// ring's, are too thin for the pixel corners to show them.
+const SMALL: usize = 33;
+
+/// How much of each pixel `inside(u, v)` (u, v in −1…1, v down) covers, drawn into the (2 ceil(radius) + 1) square of a
+/// custom kernel. In a large shape only pixels near the outline are sampled in detail. `None` without the memory for it.
+pub(crate) fn coverage(r: f32, inside: impl Fn(f32, f32) -> bool) -> Option<Image> {
+    let side = 2 * r.ceil() as i32 + 1;
+    let size = side as usize;
+    let at = |p: f32| p * 2.0 / side as f32 - 1.0;
+    let mut corners: Vec<bool> = Vec::new();
+    corners.try_reserve_exact((size + 1).checked_mul(size + 1)?).ok()?;
+    corners.extend((0..=size).flat_map(|y| (0..=size).map(move |x| (x, y))).map(|(x, y)| inside(at(x as f32), at(y as f32))));
+    let steps: [f32; SAMPLES] = std::array::from_fn(|i| (i as f32 + 0.5) / SAMPLES as f32);
+    // From the scratch pool, as an `Image` gives its samples back to it; it also frees pooled memory before it gives up.
+    let mut data = photocraft_raster::scratch::try_take_exact(size.checked_mul(size)?, 0.0f32)?;
+    for (i, cover) in data.iter_mut().enumerate() {
+        let (x, y) = (i % size, i / size);
+        // The pixel's corners and those of its neighbours: where they agree there is no outline.
+        let near = x.saturating_sub(1)..=(x + 2).min(size);
+        let mut rows = (y.saturating_sub(1)..=(y + 2).min(size)).filter_map(|cy| corners.get(cy * (size + 1) + near.start()..=cy * (size + 1) + near.end()));
+        let hit = corners.get(y * (size + 1) + x).copied().unwrap_or(false);
+        // The heart's cleft ends between the corners of the middle column.
+        let middle = x.abs_diff(size / 2) <= 1;
+        if size > SMALL && !middle && rows.all(|row| row.iter().all(|corner| *corner == hit)) {
+            *cover = f32::from(hit);
+            continue;
+        }
+        let hits = steps.iter().flat_map(|sy| steps.iter().map(move |sx| (sx, sy))).filter(|(sx, sy)| inside(at(x as f32 + **sx), at(y as f32 + **sy))).count();
+        *cover = hits as f32 / (SAMPLES * SAMPLES) as f32;
+    }
+    Some(Image { rect: Rect::new(0, 0, side, side), ch: 1, data })
+}
+
+/// A kernel row as the prefix sums it reads: `(dx, factor)` pairs from `terms`, and its `dy`.
+struct Steps {
+    rows: Vec<(i32, std::ops::Range<usize>)>,
+    terms: Vec<(i32, f64)>,
+}
+
+/// Prefix sums one pass over an output row reads. A soft edge takes a few, close together in memory, so reading them in
+/// one pass keeps a soft shape about as fast as a hard one.
+const PASS: usize = 6;
+
+/// The largest sample, and the smallest alpha but 0, that a source is summed by its kernel's [`Steps`] for. They subtract
+/// sums only after weighing them, so what the kernel does not reach cancels out up to rounding: next to a large HDR sample,
+/// or divided by a tiny alpha, that would show. Run by run it cancels exactly. The alpha is less than a 16-bit document's.
+const STEADY: (f32, f32) = (16.0, 1.0 / 70_000.0);
+
+/// Whether the rounding of [`Steps`] stays below what a sample of `src` can show (see [`STEADY`]).
+fn steady(src: &Image, alpha: bool) -> bool {
+    src.data.iter().all(|v| v.abs() <= STEADY.0) && (!alpha || src.data.iter().skip(src.ch - 1).step_by(src.ch).all(|a| *a == 0.0 || *a >= STEADY.1))
+}
+
+impl Steps {
+    /// The runs of `spans`, those of one row together: a run of weight `w` over `a..=b` is `w` times the sum up to its
+    /// end less `w` times the sum before its start, and runs that touch share the sum between them.
+    /// `None` without the memory for them.
+    fn new(spans: &Spans, weights: &[f64]) -> Option<Self> {
+        let mut steps = Steps { rows: Vec::new(), terms: Vec::new() };
+        // Every run adds two sums at most, and every row has a run.
+        steps.rows.try_reserve_exact(spans.rows.chunk_by(|a, b| a.0 == b.0).count()).ok()?;
+        steps.terms.try_reserve(spans.rows.len() + spans.rows.len() / 2).ok()?;
+        let mut row: Vec<(i32, f64)> = Vec::new();
+        let mut runs = spans.rows.iter().zip(weights).peekable();
+        while let Some((&(dy, a, b), &weight)) = runs.next() {
+            row.try_reserve(2).ok()?;
+            row.extend([(a, -weight), (b + 1, weight)]);
+            if runs.peek().is_some_and(|((next, ..), _)| *next == dy) {
+                continue;
+            }
+            row.sort_unstable_by_key(|(dx, _)| *dx);
+            let start = steps.terms.len();
+            steps.terms.try_reserve(row.len()).ok()?;
+            for (dx, factor) in row.drain(..) {
+                match steps.terms.get_mut(start..).and_then(<[(i32, f64)]>::last_mut) {
+                    Some((last, sum)) if *last == dx => *sum += factor,
+                    _ => steps.terms.push((dx, factor)),
+                }
+            }
+            steps.rows.push((dy, start..steps.terms.len()));
+        }
+        Some(steps)
+    }
+}
+
 pub(crate) struct Prepared {
     spans: Spans,
     weights: Option<Vec<f64>>,
+    /// How a built-in shape is summed instead of run by run. A custom shape keeps its runs, and so its results.
+    steps: Option<Steps>,
 }
 
 impl Prepared {
+    /// A built-in shape, drawn and turned as a library shape is: soft on its outline, its top at the top (#31911).
+    /// Below half a pixel nothing is blurred. A square covers whole pixels only, so it is the hard one it was, as is any shape
+    /// without the memory to draw it.
     pub(crate) fn new(r: f32, shape: BlurShape) -> Self {
-        Self { spans: Spans::new(radius(r), shape_inside(shape)), weights: None }
+        let r = radius(r);
+        let inside = shape_inside(shape);
+        let soft = r >= 0.5 && shape != BlurShape::Square;
+        let drawn = soft.then(|| coverage(r, &inside)).flatten().and_then(|mask| Self::custom(r, &mask, &Interrupt::NONE));
+        let mut prepared = drawn.unwrap_or_else(|| Self { spans: Spans::new(r, |u, v| inside(-u, -v)), weights: None, steps: None });
+        prepared.steps = prepared.weights.as_ref().and_then(|weights| Steps::new(&prepared.spans, weights));
+        prepared
     }
 
     /// Coverage of a custom shape, centred in a (2 ceil(radius) + 1) square. `None` for a
@@ -79,7 +179,7 @@ impl Prepared {
         if rows.len() > limit {
             return None;
         }
-        (count > 0.0).then_some(Self { spans: Spans { rows, count }, weights: Some(weights) })
+        (count > 0.0).then_some(Self { spans: Spans { rows, count }, weights: Some(weights), steps: None })
     }
 
     pub(crate) fn run(&self, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
@@ -124,6 +224,7 @@ impl Prepared {
         let mut next = clip_y(i64::from(out.y0) + low);
         let mut result = Vec::new();
         result.try_reserve_exact(output_len).ok()?;
+        let steps = self.steps.as_ref().filter(|_| steady(src, ctx.alpha));
         let mut acc = Vec::new();
         acc.try_reserve_exact(row_len).ok()?;
         acc.resize(row_len, 0.0f64);
@@ -139,7 +240,7 @@ impl Prepared {
                 prefix.fill_row(src, sy, ctx.alpha)?;
             }
             next = end;
-            self.accumulate_row(&prefix, src, out, y, &mut acc)?;
+            self.accumulate_row(steps, &prefix, src, out, y, &mut acc)?;
             for px in acc.chunks_exact(n) {
                 let mut sample = [0.0f32; crate::fxutil::MAXC];
                 let sample = sample.get_mut(..n)?;
@@ -153,10 +254,33 @@ impl Prepared {
         Some(result)
     }
 
-    /// Sum every kernel row's window for output row `y` into `acc`.
-    fn accumulate_row(&self, prefix: &Prefix, src: &Image, out: Rect, y: i32, acc: &mut [f64]) -> Option<()> {
+    /// What the runs, their weights and their steps take, in bytes.
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        let steps = self.steps.as_ref().map_or(0, |steps| size_of_val(&steps.rows[..]) + size_of_val(&steps.terms[..]));
+        size_of_val(&self.spans.rows[..]) + self.weights.as_ref().map_or(0, |weights| size_of_val(&weights[..])) + steps
+    }
+
+    /// The kernel's runs and the weight of each; `count` is what they add up to.
+    #[cfg(test)]
+    pub(crate) fn runs(&self) -> (&Spans, Vec<f64>) {
+        (&self.spans, self.weights.clone().unwrap_or_else(|| vec![1.0; self.spans.rows.len()]))
+    }
+
+    /// Sum every kernel row's window for output row `y` into `acc`, by `steps` or run by run.
+    fn accumulate_row(&self, steps: Option<&Steps>, prefix: &Prefix, src: &Image, out: Rect, y: i32, acc: &mut [f64]) -> Option<()> {
         let x = i64::from(out.x0) - i64::from(src.rect.x0);
         acc.fill(0.0);
+        if let Some(steps) = steps {
+            for (dy, terms) in &steps.rows {
+                let yy = i64::from(y) - i64::from(src.rect.y0) + i64::from(*dy);
+                if let Some(yy) = usize::try_from(yy).ok().filter(|yy| *yy < prefix.h) {
+                    let terms = steps.terms.get(terms.clone())?;
+                    terms.chunks(PASS).try_for_each(|terms| prefix.add_terms(prefix.row(yy)?, acc, x, terms))?;
+                }
+            }
+            return Some(());
+        }
         for (index, &(dy, a, b)) in self.spans.rows.iter().enumerate() {
             let yy = i64::from(y) - i64::from(src.rect.y0) + i64::from(dy);
             let Ok(yy) = usize::try_from(yy) else {
@@ -211,6 +335,48 @@ impl Prefix {
 
     fn row(&self, y: usize) -> Option<&[f64]> {
         self.data.get(self.slot(y))
+    }
+
+    /// Add up to [`PASS`] prefix sums of `row`, each at its offset from `x` and times its factor.
+    fn add_terms(&self, row: &[f64], acc: &mut [f64], x: i64, terms: &[(i32, f64)]) -> Option<()> {
+        match terms.len() {
+            1 | 2 => self.add_sums::<2>(row, acc, x, terms),
+            3 | 4 => self.add_sums::<4>(row, acc, x, terms),
+            _ => self.add_sums::<PASS>(row, acc, x, terms),
+        }
+    }
+
+    fn add_sums<const N: usize>(&self, row: &[f64], acc: &mut [f64], x: i64, terms: &[(i32, f64)]) -> Option<()> {
+        let (n, w) = (self.n, self.w as i64);
+        // A pass with fewer sums reads the first one again, times zero.
+        let first = terms.first()?.0;
+        let terms: [(i64, f64); N] = std::array::from_fn(|i| terms.get(i).map_or((x + i64::from(first), 0.0), |(dx, factor)| (x + i64::from(*dx), *factor)));
+        let pixels = (acc.len() / n) as i64;
+        if terms.iter().all(|(at, _)| *at >= 0 && at + pixels - 1 <= w) {
+            let len = acc.len();
+            let mut sums = [row.get(..0)?; N];
+            for (sum, (at, _)) in sums.iter_mut().zip(&terms) {
+                *sum = row.get(usize::try_from(*at).ok()?.checked_mul(n)?..)?.get(..len)?;
+            }
+            for (i, acc) in acc.iter_mut().enumerate() {
+                let mut add = 0.0;
+                for (sum, (_, factor)) in sums.iter().zip(&terms) {
+                    add += sum.get(i)? * factor;
+                }
+                *acc += add;
+            }
+        } else {
+            // Zero beyond `src`, as in `add_window`.
+            for (i, px) in acc.chunks_exact_mut(n).enumerate() {
+                for (at, factor) in &terms {
+                    let at = (at + i as i64).clamp(0, w) as usize * n;
+                    for (acc, sum) in px.iter_mut().zip(row.get(at..at + n)?) {
+                        *acc += sum * factor;
+                    }
+                }
+            }
+        }
+        Some(())
     }
 
     /// Add the `[lo, hi)` window difference of `row` for `acc.len() / n` output pixels.

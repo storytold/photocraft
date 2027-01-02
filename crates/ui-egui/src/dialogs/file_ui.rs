@@ -137,7 +137,7 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
 /// Checked state of toggle items owned here.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
-        "view.lockSlices" => Some(app.session.file_menu.slices_locked),
+        "view.lockSlices" => Some(app.session.slices_locked()),
         "file.generate.imageAssets" => Some(app.session.active().is_some_and(|d| app.session.file_menu.image_assets.contains(&d.doc.id))),
         _ => None,
     }
