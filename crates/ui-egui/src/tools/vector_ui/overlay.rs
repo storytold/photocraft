@@ -229,7 +229,10 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
                 // The overlay must declare the handles on hover, before the press
                 // that targets one, and keep them through the drag and release.
                 picked.anchors.push(endpoint);
-                if let Some(press) = pointer.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin)) {
+                if let Some(press) = pointer
+                    .press
+                    .filter(|p| p.button == PointerButton::Primary && crate::canvas::document_display::above_status(ui, view.rect).contains(p.origin))
+                {
                     let reach = craft::ui::runtime::env::Env::root_hit_reach(ui.ctx());
                     let hit = BezierOverlay::hit_test(&paths, &picked, HandlesShown::default(), view, press.origin, reach);
                     on_handle = matches!(hit, Some(BezierHit::Handle { .. }));

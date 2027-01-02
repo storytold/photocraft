@@ -19,6 +19,8 @@ use craft::ui::runtime::requests::ColorRequest;
 use photocraft_doc::{DocId, Document, LayerId, SampleType};
 use photocraft_engine::RoleModel;
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::preset_store::{Asset, PresetStoreExt as _};
+use photocraft_engine::presets::swatches::{SwatchColor, SwatchConv};
 use serde_json::{Value, json};
 use std::hash::Hash;
 
@@ -146,6 +148,11 @@ pub(crate) enum PickTarget {
     NoteColor,
     /// The pasteboard's custom colour.
     Pasteboard,
+    /// The colour `item` of `library` in the Libraries panel (#31325): OK changes it there and makes it the foreground colour.
+    LibraryColor {
+        library: String,
+        item: String,
+    },
     /// The Remove tool's overlay colour (#12549).
     RemoveOverlayColor,
     /// The Path Options gear's colour (the Pen's, Path Selection's, Direct Selection's and Ellipse's): the line the path overlay draws (#25230).
@@ -195,6 +202,7 @@ impl PickTarget {
             PickTarget::FrameStroke { .. } => "frameStroke".into(),
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
+            PickTarget::LibraryColor { .. } => "libraryColor".into(),
             PickTarget::RemoveOverlayColor => "removeOverlayColor".into(),
             PickTarget::PathOptionsColor => "pathOptionsColor".into(),
             PickTarget::Inapplicable => "inapplicable".into(),
@@ -210,6 +218,7 @@ enum Identity<'a> {
     Request(DialogId, &'a str),
     Window(PickWindow, &'a str),
     Command(&'a str, Option<u64>),
+    LibraryColor(&'a str, &'a str),
     Shape(bool, Option<u64>),
     ShapeGradientStop(u64, u64, bool, usize),
     SolidFill(u64, u64),
@@ -228,6 +237,7 @@ impl PickTarget {
             PickTarget::FrameToolStroke => Identity::Plain("frameToolStroke"),
             PickTarget::NoteColor => Identity::Plain("noteColor"),
             PickTarget::Pasteboard => Identity::Plain("pasteboard"),
+            PickTarget::LibraryColor { library, item } => Identity::LibraryColor(library, item),
             PickTarget::RemoveOverlayColor => Identity::Plain("removeOverlayColor"),
             PickTarget::PathOptionsColor => Identity::Plain("pathOptionsColor"),
             PickTarget::Inapplicable => Identity::Plain("inapplicable"),
@@ -501,6 +511,18 @@ pub(crate) fn open_foreground_at(app: &mut PhotocraftApp, rgb: [f32; 3]) -> Dial
     let dialog = ColorPickerDialog::foreground(Srgba::from_rgb_array(rgb)).remember_placement(TOOL_COLOR_PLACEMENT);
     let domain = app.session.active().map_or(PickerDomain::Legacy, |st| PickerDomain::for_document(&st.doc));
     launch(app, domain.configure(dialog), None, PickTarget::Foreground)
+}
+
+/// Opens the foreground colour's picker on the colour `item` of `library`, without making it the foreground yet.
+pub(crate) fn open_library_color(app: &mut PhotocraftApp, library: String, item: String, color: &SwatchColor) -> DialogId {
+    let rgb = SwatchConv::new(&app.session).rgb(color);
+    let mut dialog = ColorPickerDialog::foreground(Srgba::from_rgb_array(rgb)).remember_placement(TOOL_COLOR_PLACEMENT);
+    match color {
+        SwatchColor::Cmyk(inks) => dialog = dialog.kept(inks_model(*inks)),
+        SwatchColor::Lab(lab) => dialog = dialog.kept(ModelValues::new("lab", lab)),
+        _ => {}
+    }
+    launch(app, dialog, None, PickTarget::LibraryColor { library, item })
 }
 
 /// Opens the picker on `rgb` titled `label` for `target`, with `kept` inks as the model values it shows.
@@ -782,6 +804,15 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
 }
 
 fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, profile: Option<CmykConverter>) -> Result<Value, String> {
+    let r = store_tool_color(app, which, picked, profile)?;
+    if which == "foreground" {
+        crate::apply_color::foreground_changed(app, None);
+    }
+    Ok(r)
+}
+
+/// Makes `picked` the foreground or background colour and recolours nothing with it.
+fn store_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, profile: Option<CmykConverter>) -> Result<Value, String> {
     let mut params = json!({ which: picked.color.to_rgb_array() });
     if app.session.active().is_some_and(|state| PickerDomain::for_document(&state.doc) == PickerDomain::Float32) {
         params["exactRgb"] = Value::Bool(true);
@@ -803,9 +834,6 @@ fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor, pr
     let r = app.run("tools.setColors", params)?;
     if let Some(entered_through) = profile.filter(|_| inks_of(picked).is_some()) {
         remember_ink_converter(app, &target, entered_through);
-    }
-    if which == "foreground" {
-        crate::apply_color::foreground_changed(app, None);
     }
     Ok(r)
 }
@@ -843,6 +871,21 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             if let Some((doc, key)) = shown {
                 crate::canvas::shown_as_document(app, doc, |k| k == key);
             }
+            Ok(r)
+        }
+        PickTarget::LibraryColor { library, item } => {
+            let rgb = picked.color.to_rgb_array();
+            let typed = crate::swatches_ui::typed_model(picked);
+            // A colour that was not changed stays in the model it has, which can be one the picker keeps no values of.
+            let stored = app.session.libraries().ok().and_then(|libraries| libraries.asset(library, item).ok());
+            let unchanged = |asset: Asset| matches!(asset, Asset::Color { color } if hex(SwatchConv::new(&app.session).rgb(&color)) == rgb_hex(picked.color));
+            if typed.is_some() || !stored.is_some_and(unchanged) {
+                let color = typed.unwrap_or_else(|| json!({ "model": "rgb", "values": rgb.map(|v| v * 255.0) }));
+                // First, as this can fail: the foreground is not another colour than the library's then.
+                app.run("library.setColor", json!({ "library": library, "item": item, "color": color }))?;
+            }
+            let r = store_tool_color(app, "foreground", picked, profile)?;
+            crate::type_tool::forget_new_type_color(app);
             Ok(r)
         }
         PickTarget::Shape(t) => crate::shape_fill_ui::confirm(app, t, picked),

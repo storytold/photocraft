@@ -266,7 +266,8 @@ impl crate::DocState {
     }
 
     /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] and
-    /// [`Self::note_merged_image`] change outside history.
+    /// [`Self::note_merged_image`] change outside history, plus the non-history artboard canvas
+    /// options (#30865).
     pub(crate) fn keep_file_identity(&self, restored: &mut Arc<Document>) {
         if restored.name != self.doc.name {
             Arc::make_mut(restored).name.clone_from(&self.doc.name);
@@ -278,6 +279,12 @@ impl crate::DocState {
         let merged = self.doc.file_encoding.psd_merged_image;
         if restored.file_encoding.psd_merged_image != merged {
             Arc::make_mut(restored).file_encoding.psd_merged_image = merged;
+        }
+        if restored.artboard_auto_size_canvas != self.doc.artboard_auto_size_canvas {
+            Arc::make_mut(restored).artboard_auto_size_canvas = self.doc.artboard_auto_size_canvas;
+        }
+        if restored.artboard_shrinkwrap_on_save != self.doc.artboard_shrinkwrap_on_save {
+            Arc::make_mut(restored).artboard_shrinkwrap_on_save = self.doc.artboard_shrinkwrap_on_save;
         }
     }
 }

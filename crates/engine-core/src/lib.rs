@@ -100,6 +100,7 @@ pub use cmd::actions_edit_cmds;
 pub use cmd::adjust_cmds;
 pub use cmd::analysis_cmds;
 pub use cmd::artboard_cmds;
+pub use cmd::asset_library_cmds;
 pub use cmd::atn_cmds;
 pub use cmd::automate_cmds;
 pub use cmd::background_cmds;
@@ -655,6 +656,8 @@ mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod blur_gallery_history_name_tests;
+#[cfg(test)]
 mod color_halftone_last_values_tests;
 #[cfg(test)]
 mod color_halftone_script_radius_tests;
@@ -702,10 +705,16 @@ mod vector_mask_load_empty_tests;
 mod median_lock_transparency_tests;
 
 #[cfg(test)]
+mod blur_more_transparency_tests;
+
+#[cfg(test)]
 mod wind_modes_tests;
 
 #[cfg(test)]
 mod hide_all_effects_new_effect_tests;
+
+#[cfg(test)]
+mod raw_filter_selection_area_tests;
 
 #[cfg(test)]
 mod smart_sharpen_zero_tests;

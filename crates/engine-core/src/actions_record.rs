@@ -466,11 +466,22 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
     )
 }
 
+/// Video Frames to Layers' params without `askOverLimit`, for every journal entry of the command (#26747).
+pub(crate) fn without_ask_over_limit(id: &str, mut p: Value) -> Value {
+    if id == "file.import.videoFramesToLayers"
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("askOverLimit");
+    }
+    p
+}
+
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
 /// A Make Selection step keeps the feather it ran with.
 /// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
 /// three as the document has them now, after the command (#27409). The Variables dialog's `coalesce`
-/// key is left out: it names one open dialog ([`crate::variables_cmds::DIALOG_KEY`]).
+/// key is left out: it names one open dialog ([`crate::variables_cmds::DIALOG_KEY`]). Video Frames to Layers keeps
+/// no `askOverLimit`: a played step has no one to answer, so it imports up to the frame limit (#26747).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
     // Playback reads a step without a feather as 0, so one that used the remembered feather names it (#29272).
     if s.recording.target.is_some() && id == "path.toSelection" && p.get("remember") != Some(&Value::Bool(false)) {
@@ -481,6 +492,7 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
         let Some(object) = p.as_object_mut() else { return p };
         object.entry("feather").or_insert_with(|| json!(crate::vector_cmds::make_selection_values(s).0));
     }
+    p = without_ask_over_limit(id, p);
     if p.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::variables_cmds::DIALOG_KEY))
         && let Some(object) = p.as_object_mut()
     {
@@ -495,6 +507,23 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
             "exposure": h.exposure,
             "gamma": h.gamma,
         });
+    }
+    // Eyedropper clicks are places on this image. The step keeps the colours they picked, as a Lab box, so that it selects by
+    // them on another one (#26964). A localized selection needs the places.
+    if s.recording.target.is_some()
+        && id == "select.colorRange"
+        && ["points", "subtractPoints"].iter().any(|key| p.get(*key).and_then(Value::as_array).is_some_and(|points| !points.is_empty()))
+        && p.get("select").is_none_or(|select| select == "sampledColors")
+        && p.get("localized").is_none_or(|localized| *localized == Value::Bool(false))
+        && let Ok(samples) = crate::selection_cmds::ColorRangeSamples::new(s, &p)
+        && let Some(object) = p.as_object_mut()
+    {
+        for key in ["color", "colors", "points", "subtractPoints", "order"] {
+            object.remove(key);
+        }
+        let [lo, hi] = samples.recorded_box();
+        object.insert("labMinimum".into(), json!(lo));
+        object.insert("labMaximum".into(), json!(hi));
     }
     // A vector paste's view centre belongs to the canvas where it was confirmed. Replay uses the
     // destination's selection or canvas centre, as when the action is saved and loaded again.
