@@ -398,10 +398,17 @@ fn edit_open(app: &PhotocraftApp) -> bool {
         || ui.text_edit.is_some()
         || ui.pen.is_some()
         || ui.cam_transform.is_some()
-        // Puppet Warp and Perspective Warp.
-        || app.distort.active()
-        // A Lasso outline, the selection tools' or Outline Fill's.
+        // A selection tool's Lasso outline.
         || app.canvas_tools.selection.outline_open()
+        || tool_work_open(app)
+}
+
+/// Whether a tool holds work that is not in the document yet and that ends when another document becomes active. Not
+/// here: what [`edit_open`] and [`work_open`] each see in their own way (a transform, a path, text, a selection).
+fn tool_work_open(app: &PhotocraftApp) -> bool {
+    // Puppet Warp and Perspective Warp.
+    app.distort.active()
+        // Outline Fill's Lasso outline.
         || app.canvas_tools.outline_fill.outline_open()
         // Remove strokes waiting for an answer: they are bound to their document and dropped when another one is shown.
         || crate::retouch_ui::bar::strokes_wait(app)
@@ -770,12 +777,56 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         // Apply to All is offered while several documents are left or the command closes several, and never for a
         // revert: the dialog decides from these and the scope.
         let closes_several = app.discard.as_ref().is_some_and(closes_several);
-        let question = UnsavedChangesDialog::new(scope, name).remaining(remaining).closes_several(closes_several);
+        let mut question = UnsavedChangesDialog::new(scope, name).remaining(remaining).closes_several(closes_several);
+        if let Some(message) = export_message(app, doc, scope) {
+            question = question.message(message);
+        }
         app.framework.dialogs.open(HostedUnsavedChangesDialog::new(question));
         if let Some(p) = app.discard.as_mut() {
             p.asked = Some(doc);
         }
     }
+}
+
+/// What the question says of a document exported since its last save: the file, and whether the document has changed
+/// since. An export is no save, as it can leave out layers and settings, so the question still comes. `None` keeps the
+/// dialog's own text.
+fn export_message(app: &PhotocraftApp, doc: DocId, scope: CloseScope) -> Option<String> {
+    let (path, unchanged) = last_export(app, doc)?;
+    let template = match (scope, unchanged) {
+        (CloseScope::Quit, true) => {
+            tl!("“{name}” was exported to “{file}” and has not changed since. Do you want to save the document too before quitting?")
+        }
+        (CloseScope::Quit, false) => tl!("“{name}” has changed since it was exported to “{file}”. Do you want to save the changes before quitting?"),
+        (_, true) => tl!("“{name}” was exported to “{file}” and has not changed since. Do you want to save the document too before closing?"),
+        (_, false) => tl!("“{name}” has changed since it was exported to “{file}”. Do you want to save the changes before closing?"),
+    };
+    let name = &app.session.tracked(doc)?.doc.name;
+    let mut file = crate::file_open::display_name(path);
+    // Quick Export writes `photo.jpg` as `photo-assets/photo.jpg`: the name alone would read as the document's own file.
+    if file == **name
+        && let Some(folder) = std::path::Path::new(path).parent().and_then(std::path::Path::file_name)
+    {
+        file = std::path::Path::new(folder).join(file).to_string_lossy().into_owned();
+    }
+    Some(crate::i18n::fmt(template, &[("name", name), ("file", &file)]))
+}
+
+/// The file `doc` was last exported to and whether it is still as exported, for the open question; `None` for a revert,
+/// which no export bears on. Work that is still open on the document and that it doesn't hold yet, such as a moved Free
+/// Transform, is a change: the file lacks it and closing drops it.
+fn last_export(app: &PhotocraftApp, doc: DocId) -> Option<(&str, bool)> {
+    let asked = app.discard.as_ref().filter(|p| p.id != "file.revert")?;
+    let (path, unchanged) = app.session.tracked(doc)?.last_export()?;
+    // The question can show another document than the one the tool was used on.
+    let open = Some(doc) == crate::transform_tool::unsaved_transform(app) || (asked.origin.active == Some(doc) && work_open(app));
+    Some((path, unchanged && !open))
+}
+
+/// Whether a tool or a full-window workspace holds work that is not in the document yet, a Free Transform aside. A warp
+/// or a workspace counts from when it opens. Text goes into the document as it is typed.
+fn work_open(app: &PhotocraftApp) -> bool {
+    crate::vector_ui::draft_unsaved(app) || crate::distort_ui::modal_workspace(app).is_some() || crate::cam_transform::active(app) || tool_work_open(app)
 }
 
 /// Whether the prompt's command is Close All or Close Others over several documents, unchanged ones included: each of
@@ -882,15 +933,16 @@ pub(crate) fn host_id(app: &PhotocraftApp) -> Option<craft::ui::dialog::DialogId
 }
 
 /// Lists the open question in `dialogs` (the host's `ui.inspect` entries) under [`CONTROL_ID`], its fields adding the
-/// command it holds back, the document it asks about, how many are left to answer, the choices `ui.dialog.confirm`
-/// takes and the default one.
+/// command it holds back, the document it asks about, the file that was exported to since its last save, how many are
+/// left to answer, the choices `ui.dialog.confirm` takes and the default one.
 pub(crate) fn describe(app: &PhotocraftApp, dialogs: &mut Value) {
     let Some(key) = host_id(app).map(|id| id.value().to_string()) else { return };
     let Some(entry) = dialogs.as_array_mut().and_then(|list| list.iter_mut().find(|d| d["id"] == key.as_str())) else { return };
     entry["id"] = json!(CONTROL_ID);
     let Some(p) = app.discard.as_ref() else { return };
-    let name = p.docs.first().and_then(|&doc| index_of(app, doc)).and_then(|i| app.session.documents().get(i)).map(|d| d.doc.name.clone());
+    let name = p.docs.first().and_then(|&doc| app.session.tracked(doc)).map(|d| d.doc.name.clone());
     let reverts = p.id == "file.revert";
+    let exported = p.docs.first().and_then(|&doc| last_export(app, doc)).map(|(path, unchanged)| json!({"path": path, "unchanged": unchanged}));
     let choices: &[&str] = match (reverts, answered_together(p) > 1 || closes_several(p)) {
         (true, _) => &["dontSave", "cancel"],
         (false, false) => &["save", "dontSave", "cancel"],
@@ -899,6 +951,7 @@ pub(crate) fn describe(app: &PhotocraftApp, dialogs: &mut Value) {
     let described = json!({
         "command": p.id,
         "document": name,
+        "exported": exported,
         "remaining": p.docs.len(),
         "choices": choices,
         "default": if reverts { "dontSave" } else { "save" },

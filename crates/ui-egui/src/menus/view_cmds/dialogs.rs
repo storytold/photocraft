@@ -3249,7 +3249,7 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(doc, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
-    write(path, &bytes)?;
+    write(path, &bytes).inspect_err(|_| app.session.file_replaced(path))?;
     // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
     let merged = PhotocraftApp::written_merged_image(settings, doc);
     app.note_merged_image(doc.id, path, None, merged, true, false);

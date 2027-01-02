@@ -233,7 +233,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             if doc.canvas_state.0 != canvas_state.0 {
                 Arc::make_mut(&mut doc).canvas_state = canvas_state;
             }
-            *st.doc_mut() = doc;
+            st.without_edit(|played| *played = doc);
             // A channel the action made again is the earlier one now, at the same place.
             st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
             st.coalesce = before.coalesce.clone();

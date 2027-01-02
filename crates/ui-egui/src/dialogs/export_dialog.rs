@@ -624,7 +624,9 @@ fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Document], paths: impl Into
         } else {
             app.services.write.as_mut().ok_or("no writer configured")?
         };
-        write(&path, &bytes)?;
+        let written = write(&path, &bytes);
+        app.session.file_replaced(&path);
+        written?;
         crate::notices::io_warnings(app, &format!("Exported {}", crate::file_open::display_name(&path)), &warnings);
         exported.push(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}));
     }
@@ -1664,13 +1666,33 @@ fn asset_file_stems<'a>(names: impl Iterator<Item = &'a str>, reserve: usize) ->
 /// `f`. A whole-document export is kept by an action being recorded, with its destination and
 /// settings (#7207); a layer's isn't, since its layer is this document's.
 fn export_to(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str) -> Result<Value, String> {
-    let doc = source_document(app, f)?;
+    let whole = app.session.active().ok_or("no document")?.doc.clone();
+    let doc = source_document_from(whole.clone(), f)?;
     let source_profile = effective_source_profile(app, &doc);
     let r = write_export(app, &doc, f, path, &source_profile)?;
+    note_whole_export(app, &whole, f, path);
     if !f.contains_key("__layer") {
         record_step(app, f, path, None, false);
     }
     Ok(r)
+}
+
+/// Notes that `whole`, the open document as it was exported with the settings `f`, went to `path`, for the question
+/// about unsaved changes. A part of the picture isn't noted: a layer, the artboards' area of a larger canvas, or a
+/// Canvas Size of the compact dialog that cuts the picture. Neither is a browser download, which can be cancelled and
+/// reports nothing back.
+fn note_whole_export(app: &mut PhotocraftApp, whole: &Arc<Document>, f: &Map<String, Value>, path: &str) {
+    let part = f.contains_key("__layer") || f.contains_key("__area") || canvas_cuts(whole, f);
+    if !part && !app.services.write_unconfirmed {
+        app.session.exported_to(whole, path);
+    }
+}
+
+/// Whether the compact dialog's canvas is smaller than the picture at its exported size.
+fn canvas_cuts(doc: &Document, f: &Map<String, Value>) -> bool {
+    let picture = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), f, None);
+    let canvas = legacy_canvas(f).ok().flatten();
+    canvas.zip(picture.ok()).is_some_and(|((width, height), (w, h))| width < w || height < h)
 }
 
 /// Hands an Export As of the whole document, or of an artboard (#18695), to an action being recorded and to the
@@ -1741,7 +1763,8 @@ fn batch_file_names(stem: &str, ext: &str, rows: &[ScaleRow]) -> Result<Vec<Stri
 /// any entry at a target path (a file, or a link the writer would follow) stops the whole batch before
 /// the first write.
 fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRow], dir: &str) -> Result<Value, String> {
-    let doc = source_document(app, f)?;
+    let whole = app.session.active().ok_or("no document")?.doc.clone();
+    let doc = source_document_from(whole.clone(), f)?;
     let source_profile = effective_source_profile(app, &doc);
     let stem = stem_of(&doc.name);
     let stem = export_name(&if f.contains_key("__layer") { layer_export_name(&stem) } else { stem });
@@ -1772,6 +1795,9 @@ fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRo
             &source_profile,
             if cfg!(target_arch = "wasm32") { Publish::Replace } else { Publish::NewOnly },
         )?);
+    }
+    if let Some(name) = names.first() {
+        note_whole_export(app, &whole, f, &std::path::Path::new(dir).join(name).to_string_lossy());
     }
     let template = "Exported {n} files";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("n", &exported.len().to_string())]);
@@ -1819,7 +1845,9 @@ fn write_export_file(
         }
         (Publish::Replace, _) => services.write.as_mut().ok_or("no writer configured")?,
     };
-    write(path, &bytes)?;
+    let written = write(path, &bytes);
+    app.session.file_replaced(path);
+    written?;
     // The size the way Image Size and Canvas Size write one: the locale's decimal mark and unit names (#19302).
     let size = craft::ui::runtime::env::Env::of_root(app.ctx()).units().file_size(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
     let template = "Exported {path} ({size})";
@@ -1844,7 +1872,7 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
     if let Some((key, v)) = f.iter().find(|(k, v)| !valid_setting(k, v)) {
         return Err(format!("Export As: `{key}` can't be {v}"));
     }
-    let doc = app.session.active().ok_or("no document")?.doc.clone();
+    let whole = app.session.active().ok_or("no document")?.doc.clone();
     // A step recorded for one ticked artboard (#18695) names the board: the top-level board of that
     // name on the document played on with `artboardIndex` (0 when absent) boards of that name above
     // it, cut at its part of the canvas. A step of a file generated into a chosen folder says so
@@ -1860,13 +1888,13 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
                 None => 0,
                 Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("Export As: `artboardIndex` must be a whole number")?,
             };
-            Some(named_board_area(&doc, name, occurrence).ok_or_else(|| format!("Export As: no artboard named {name:?} on the canvas"))?)
+            Some(named_board_area(&whole, name, occurrence).ok_or_else(|| format!("Export As: no artboard named {name:?} on the canvas"))?)
         }
-        None => artboard_area(&doc),
+        None => artboard_area(&whole),
     };
     let doc = match area {
-        Some(area) => Arc::new(crop_to(&doc, area)?),
-        None => doc,
+        Some(area) => Arc::new(crop_to(&whole, area)?),
+        None => whole.clone(),
     };
     let folder_entry = match params.get("folderEntry") {
         None => false,
@@ -1874,7 +1902,11 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
     };
     let publish = if folder_entry { Publish::Entry } else { Publish::Replace };
     let source_profile = effective_source_profile(app, &doc);
-    write_export_file(app, &doc, &f, path, &source_profile, publish)
+    let r = write_export_file(app, &doc, &f, path, &source_profile, publish)?;
+    if area.is_none() {
+        note_whole_export(app, &whole, &f, path);
+    }
+    Ok(r)
 }
 
 /// Several layers, each exported with the dialog's settings `f`. `ids` are the rows in Layers
@@ -1936,7 +1968,9 @@ fn write_layer_file(
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
-    write(path, &bytes)?;
+    let written = write(path, &bytes);
+    app.session.file_replaced(path);
+    written?;
     let template = "Exported {path}";
     let what = crate::i18n::fmt(tl!(template), &[("path", &crate::file_open::display_name(path))]);
     crate::notices::io_warnings(app, &what, &warnings);

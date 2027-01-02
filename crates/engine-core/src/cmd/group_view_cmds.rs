@@ -106,7 +106,7 @@ fn set_expanded(s: &mut Session, p: &Value) -> Result<Value> {
         let id = layer.ok_or_else(|| bad("no layer"))?;
         let expanded = want.unwrap_or_else(|| other_closed(&st.doc.layers, id));
         let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-        let changed = set_others(&mut Arc::make_mut(st.doc_mut()).layers, id, expanded);
+        let changed = st.without_edit(|doc| set_others(&mut Arc::make_mut(doc).layers, id, expanded));
         return Ok(json!({"expanded": expanded, "groups": changed}));
     }
     let expanded = want.unwrap_or(!current);
@@ -120,19 +120,20 @@ fn set_expanded(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     // Copy-on-write: history snapshots keep their own state (layers share tiles, so this is cheap).
-    let doc = Arc::make_mut(st.doc_mut());
-    let changed = if all {
-        set_all(&mut doc.layers, expanded)
-    } else {
+    let changed = st.without_edit(|doc| {
+        let doc = Arc::make_mut(doc);
+        if all {
+            return Ok(set_all(&mut doc.layers, expanded));
+        }
         let id = layer.ok_or_else(|| bad("no layer"))?;
         match doc.layer_mut(id).map(|l| &mut l.content) {
             Some(LayerContent::Group(g)) => {
                 g.expanded = expanded;
-                1
+                Ok(1)
             }
-            _ => return Err(EngineError::NoLayer(id)),
+            _ => Err(EngineError::NoLayer(id)),
         }
-    };
+    })?;
     if current
         && !expanded
         && !all

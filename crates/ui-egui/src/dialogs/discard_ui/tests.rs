@@ -298,6 +298,90 @@ fn unsaved_changes_buttons_name_the_actions() {
     }
 }
 
+/// A document kept as an exported file is asked about with that file's name, and with whether it has changed since.
+#[test]
+fn the_question_names_the_file_the_document_was_exported_to() {
+    use egui_kittest::kittest::Queryable;
+
+    let exported = |edit_after: bool, unconfirmed: bool| {
+        let mut app = app_with_docs(1);
+        app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+        app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+        app.services.write_unconfirmed = unconfirmed;
+        make_dirty(&mut app, 0);
+        crate::export_dialog::replay(&mut app, &json!({"path": "/pics/mushroom.jpg", "format": "jpg"})).unwrap();
+        if edit_after {
+            make_dirty(&mut app, 0);
+        }
+        app
+    };
+    let fields = |h: &mut Prompted| control(h, "ui.inspect", json!({}))["result"]["dialogs"][0]["fields"].clone();
+    for (command, ending) in [("file.close", "before closing?"), (EXIT, "before quitting?")] {
+        for edit_after in [false, true] {
+            let mut h = prompt_for(exported(edit_after, false), command, craft::host::target::Os::Linux);
+            let told =
+                if edit_after { "has changed since it was exported to “mushroom.jpg”" } else { "exported to “mushroom.jpg” and has not changed since" };
+            assert!(h.query_by(|node| node.label().is_some_and(|text| text.contains(told) && text.ends_with(ending))).is_some(), "{command}: {told}");
+            assert_eq!(fields(&mut h)["exported"], json!({"path": "/pics/mushroom.jpg", "unchanged": !edit_after}), "{command}");
+        }
+    }
+    let mut h = prompt_for(exported(false, true), "file.close", craft::host::target::Os::Linux);
+    assert!(h.query_by_label_contains("mushroom.jpg").is_none(), "a browser download may have been cancelled");
+    assert!(fields(&mut h)["exported"].is_null());
+
+    let mut app = exported(false, false);
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "mushroom.jpg"})).unwrap();
+    let written = app.session.active().unwrap().doc.clone();
+    app.session.exported_to(&written, "/pics/mushroom.jpg");
+    make_dirty(&mut app, 1);
+    let h = prompt_for(app, "file.close", craft::host::target::Os::Linux);
+    let shown = std::path::Path::new("pics").join("mushroom.jpg");
+    assert!(h.query_by_label_contains(&format!("to “{}”", shown.display())).is_some(), "the file is not the document's own of that name");
+}
+
+/// Four corners placed with Perspective Crop, not applied yet.
+fn place_perspective_quad(app: &mut PhotocraftApp) {
+    let quad = [(1.0, 1.0), (6.0, 2.0), (6.0, 6.0), (1.0, 7.0)].map(craft::behavior::kurbo::Point::from);
+    app.canvas_tools.perspective.tool.set(Some(quad));
+}
+
+fn open_fill_outline(app: &mut PhotocraftApp) {
+    app.ui.tool = crate::state::Tool::OutlineFill;
+    let alt = egui::Modifiers::ALT;
+    crate::canvas::testing::modifiers(app, alt);
+    for at in [[1.0, 1.0], [6.0, 2.0], [6.0, 6.0]] {
+        crate::canvas::testing::press(app, at, alt);
+        crate::canvas::testing::release(app, at, alt);
+    }
+    assert!(app.canvas_tools.outline_fill.outline_open());
+}
+
+/// Closing drops an edit that is still open, so the question must not call the document unchanged since an export that
+/// lacks it. A box nobody moved is no edit.
+#[test]
+fn an_open_edit_is_a_change_since_the_export() {
+    let exported = |begin: fn(&mut PhotocraftApp), docs: usize, command: &str| {
+        let mut app = app_with_docs(docs);
+        for i in (0..docs).rev() {
+            make_dirty(&mut app, i);
+        }
+        begin(&mut app);
+        for i in 0..docs {
+            let written = app.session.documents()[i].doc.clone();
+            app.session.exported_to(&written, &format!("/pics/{i}.jpg"));
+        }
+        let mut h = prompt_for(app, command, craft::host::target::Os::Linux);
+        control(&mut h, "ui.inspect", json!({}))["result"]["dialogs"][0]["fields"].as_object().unwrap()["exported"].clone()
+    };
+    assert_eq!(exported(open_untouched_transform, 1, "file.close"), json!({"path": "/pics/0.jpg", "unchanged": true}));
+    assert_eq!(exported(open_transform, 1, "file.close"), json!({"path": "/pics/0.jpg", "unchanged": false}));
+    assert_eq!(exported(open_fill_outline, 1, "file.close"), json!({"path": "/pics/0.jpg", "unchanged": false}));
+    assert_eq!(exported(open_transform, 1, "file.revert"), Value::Null, "no export bears on a revert");
+    assert_eq!(exported(place_perspective_quad, 1, EXIT), json!({"path": "/pics/0.jpg", "unchanged": false}));
+    let other = json!({"path": "/pics/1.jpg", "unchanged": true});
+    assert_eq!(exported(place_perspective_quad, 2, EXIT), other, "the document asked about first is not the cropped one");
+}
+
 /// "Apply to All" (a checkbox, as in Photoshop) gives the answer to every document still to ask about.
 #[test]
 fn apply_to_all_discards_the_rest_without_asking_again() {

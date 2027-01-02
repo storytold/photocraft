@@ -123,6 +123,35 @@ fn each_ticked_board_is_its_own_file_at_its_own_size() {
     );
 }
 
+/// Artboards and a smaller canvas can leave parts of the picture out, so they are not what the unsaved-changes question
+/// calls an export of the document.
+#[test]
+fn only_the_whole_picture_counts_as_an_export_of_the_document() {
+    let (app, _, _) = two_boards();
+    let mut h = harness(app);
+    let dir = out_dir();
+    let id = open_and_settle(&mut h);
+    export_to_path(&mut h, id, &folder(&dir));
+    assert_eq!(h.state().session.active().unwrap().last_export(), None);
+
+    h.state_mut().run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let id = open_and_settle(&mut h);
+    let path = path_in(&dir, "photo.png");
+    export_to_path(&mut h, id, &path);
+    assert_eq!(h.state().session.active().unwrap().last_export(), Some((path.as_str(), true)));
+
+    let app = h.state_mut();
+    let on_canvas = |name: &str, width: u32| json!({"path": path_in(&dir, name), "format": "png", "canvasWidth": width, "canvasHeight": 30});
+    let framed = path_in(&dir, "framed.png");
+    replay(app, &on_canvas("framed.png", 60)).unwrap();
+    assert_eq!(app.session.active().unwrap().last_export(), Some((framed.as_str(), true)));
+    replay(app, &on_canvas("cut.png", 20)).unwrap();
+    assert_eq!(app.session.active().unwrap().last_export(), Some((framed.as_str(), true)), "a cut picture doesn't take its place");
+    add_board(app, [0, 0, 20, 30], "Half");
+    replay(app, &json!({"path": framed, "format": "png"})).unwrap();
+    assert_eq!(app.session.active().unwrap().last_export(), None, "the file now holds only the board");
+}
+
 #[test]
 fn an_unticked_board_is_not_written() {
     let (app, sent, [_poster, banner]) = two_boards();

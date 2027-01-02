@@ -293,7 +293,8 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     // anything; it is dropped here, for direct platform calls too.
     crate::float_cmds::before_command(s, cmd)?;
     crate::float_cmds::drop_floating(s)?;
-    let mut doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let exported = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let mut doc = exported.clone();
     if let Some(profile) = working_profile {
         // Tag the post-move copy, never the open document.
         std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile.to_bytes());
@@ -341,21 +342,31 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
             json!({"format": o.ext, "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "colorTable": o.color_table.iter().map(|c| rgb_hex(*c)).collect::<Vec<_>>(), "transparentIndex": o.transparent_index, "warnings": warnings}),
         );
     }
+    // A platform writer hands over a browser download, which can be cancelled and reports nothing back.
+    let note_whole_export = |s: &mut Session, path: &str| {
+        if native_paths {
+            s.exported_to(&exported, path);
+        }
+    };
     if let Some(folder) = folder {
         let o = optimize(&buf.px, bw, wdoc.bounds(), &st, icc, exif, xmp.as_deref(), dpi, false)?;
         let name = format!("{}.{}", portable_generated_stem(slices::base_name(&doc)), o.ext);
-        write(&web_derived_path(folder, &name, native_paths)?, &o.bytes)?;
+        let target = web_derived_path(folder, &name, native_paths)?;
+        write(&target, &o.bytes).inspect_err(|_| s.file_replaced(&target))?;
         remember_web_settings(s, cmd, &last_web);
         s.file_menu.last_web = Some(last_web);
+        note_whole_export(s, &target);
         crate::automate_cmds::fire_event(s, "export");
-        let path = join(folder, &name);
-        return Ok(json!({"files": [path], "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "warnings": warnings}));
+        return Ok(
+            json!({"files": [join(folder, &name)], "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "warnings": warnings}),
+        );
     }
     if let Some(path) = single.filter(|_| dir.is_none() && (all.len() == 1 || p.get("slices").is_none())) {
         let o = optimize(&buf.px, bw, wdoc.bounds(), &st, icc, exif, xmp.as_deref(), dpi, false)?;
-        write(path, &o.bytes)?;
+        write(path, &o.bytes).inspect_err(|_| s.file_replaced(path))?;
         remember_web_settings(s, cmd, &last_web);
         s.file_menu.last_web = Some(last_web);
+        note_whole_export(s, path);
         crate::automate_cmds::fire_event(s, "export");
         return Ok(json!({"files": [path], "bytes": o.bytes.len(), "width": o.width, "height": o.height, "colors": o.colors, "warnings": warnings}));
     }

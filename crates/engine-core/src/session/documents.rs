@@ -90,6 +90,7 @@ impl Session {
     /// the saved one. File identity is not a history step; callers finish the write first and don't call this for a
     /// copy or export.
     pub fn saved_to(&mut self, path: String) {
+        self.file_replaced(&path);
         let renamed = self.active_mut().is_some_and(|st| st.saved_to(path));
         if renamed {
             self.documents_generation = self.documents_generation.wrapping_add(1);
@@ -500,7 +501,7 @@ impl Session {
             let st = &mut self.docs[i];
             let o = st.mask_overlay;
             if st.mask_overlay_own && st.doc.mask_overlay != Some(o) {
-                std::sync::Arc::make_mut(st.doc_mut()).mask_overlay = Some(o);
+                st.without_edit(|doc| std::sync::Arc::make_mut(doc).mask_overlay = Some(o));
             }
         }
     }

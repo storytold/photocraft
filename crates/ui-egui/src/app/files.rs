@@ -973,7 +973,7 @@ impl PhotocraftApp {
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, &bytes)?;
+        write(&path, &bytes).inspect_err(|_| self.session.file_replaced(&path))?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
         self.note_merged_image(doc, &path, None, merged, copy, false);
         self.saved(doc, revision, &path, &warnings, copy);
@@ -989,6 +989,7 @@ impl PhotocraftApp {
     /// A file that is slow to answer is not waited for (#32920): its document is held, unsaved and with no
     /// file to write back to ([`photocraft_engine::DocState::file_in_question`]), until [`Self::poll_other_files`] hears.
     pub(crate) fn detach_others_from_file(&mut self, path: &str, saver: DocId) {
+        self.session.file_replaced(path);
         self.drop_rebound_other_files();
         let bound: Vec<(DocId, String)> =
             self.session.documents().iter().filter(|st| st.doc.id != saver).filter_map(|st| Some((st.doc.id, st.path.clone()?))).collect();
@@ -1460,7 +1461,11 @@ impl PhotocraftApp {
             code: AutomationErrorCode::PathNotAuthorized,
             message: "automation write authority is not configured".into(),
         })?;
-        write(&target, &bytes)?;
+        write(&target, &bytes).inspect_err(|_| {
+            if let Some(file) = &location {
+                self.session.file_replaced(file);
+            }
+        })?;
         self.note_merged_image(doc, &target, location.as_deref(), merged, copy, true);
         self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
@@ -1843,6 +1848,48 @@ mod tests {
             crate::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
             assert_eq!(*user.lock().unwrap(), ["/write-root/t.psd"], "background={background}: File › Save writes the file below the write root");
             assert!(!app.session.active().unwrap().is_dirty(), "background={background}");
+        }
+    }
+
+    /// A failed automation save may have replaced its file below the write root, so the question about unsaved changes
+    /// must not name that file any more. A file of the request's name in the working directory is another one.
+    #[test]
+    fn a_failed_automation_save_forgets_only_the_export_it_may_have_replaced() {
+        for background in [false, true] {
+            let failed = || photocraft_engine::EngineError::Other("the folder was not flushed".into());
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                automation_write: Some(Box::new(move |_: &str, _: &[u8]| Err(failed()))),
+                automation_save: Some(std::sync::Arc::new(
+                    move |_: &photocraft_doc::Document, _: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| Err(failed()),
+                )),
+                automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            let new_document = |app: &mut PhotocraftApp| {
+                app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+                app.session.active().unwrap().doc.clone()
+            };
+            let exported = ["/write-root/t.psd", "t.psd"].map(|path| {
+                let doc = new_document(&mut app);
+                app.session.exported_to(&doc, path);
+                doc.id
+            });
+            new_document(&mut app);
+            assert_eq!(app.save_automation(Some("t.psd".into())).is_err(), !background);
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "background={background}: the save ended");
+            let kept = exported.map(|doc| app.session.tracked(doc).unwrap().last_export().is_some());
+            assert_eq!(kept, [false, true], "background={background}");
         }
     }
 

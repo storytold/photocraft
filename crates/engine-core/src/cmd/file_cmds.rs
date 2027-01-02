@@ -229,6 +229,8 @@ impl crate::DocState {
         self.saved_channels = crate::doc_state::channels_by_name(&self.doc);
         self.own_file_writes += 1;
         self.file_in_question = false;
+        // The saved file now holds what the export did, and more.
+        self.exported = None;
         self.before.saved = self.doc.canvas_state;
         renamed
     }
@@ -245,7 +247,7 @@ impl crate::DocState {
             _ => return,
         };
         if self.doc.file_encoding.psd_merged_image != own {
-            Arc::make_mut(self.doc_mut()).file_encoding.psd_merged_image = own;
+            self.without_edit(|doc| Arc::make_mut(doc).file_encoding.psd_merged_image = own);
         }
     }
 

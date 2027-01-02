@@ -65,6 +65,8 @@ pub struct DocState {
     /// Whether another document's save may have written over this one's file, which is not known yet. Until it is, the
     /// document reads as unsaved and [`Self::file_to_save`] is `None`; `path` and `saved_revision` stay as they are.
     pub file_in_question: bool,
+    /// The latest export since the last save ([`Self::last_export`]). Session bookkeeping, not history.
+    pub(crate) exported: Option<crate::exported::Exported>,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
     /// How much of `revision` came from changes that leave the document as it is: a change of the layer selection, a
@@ -392,6 +394,7 @@ impl DocState {
             saved_channels,
             own_file_writes: 0,
             file_in_question: false,
+            exported: None,
             view_revision: 0,
             quiet_revision: 0,
             last_damage: None,
@@ -511,7 +514,9 @@ impl DocState {
     /// it changed nothing but the selection (#6865). Making, changing or dropping a selection
     /// (marquee, lasso, Magic Wand, Quick / Object Selection, Select › …) is a history step but
     /// not an edit, so it neither marks the file modified nor makes closing ask to save.
-    pub(crate) fn keeps_clean(&self, before: &Document) -> bool {
+    /// An export stays current over such a step too ([`Self::follow_export`]).
+    pub(crate) fn keeps_clean(&mut self, before: &Document) -> bool {
+        self.follow_export();
         self.at_saved_revision() && crate::damage::selection_only_change(before, &self.doc)
     }
     /// Damage since `revision`, or `None` when a revision is missing or has unknown damage.

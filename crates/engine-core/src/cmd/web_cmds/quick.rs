@@ -164,7 +164,8 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         // light; the web/sRGB pipeline would instead clamp HDR and negative values.
         let opts = photocraft_io::ExportOptions { xmp: photocraft_io::XmpEmbed::None, ..Default::default() };
         let out = photocraft_io::export(&doc, "exr", &opts).map_err(other)?;
-        write_file(&path, &out.bytes)?;
+        write_file(&path, &out.bytes).inspect_err(|_| s.file_replaced(&path))?;
+        s.exported_to(&doc, &path);
         crate::automate_cmds::fire_event(s, "export");
         return Ok(json!({"path": path, "format": fmt, "bytes": out.bytes.len(), "warnings": out.warnings}));
     }
@@ -203,7 +204,8 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
             wdoc.metadata.xmp = quick_export_xmp(&doc, contact).map(std::sync::Arc::from);
             wdoc.metadata.exif = web_exif(&doc, st.metadata).map(|e| std::sync::Arc::new(e.to_vec()));
             let quality = if prefs.webp_lossless { None } else { Some((f64::from(prefs.webp_quality.clamp(1, 100)) - 1.0) * 12.0 / 99.0) };
-            let warnings = crate::file_cmds::save_doc(&wdoc, &path, quality)?;
+            let warnings = crate::file_cmds::save_doc(&wdoc, &path, quality).inspect_err(|_| s.file_replaced(&path))?;
+            s.exported_to(&doc, &path);
             crate::automate_cmds::fire_event(s, "export");
             return Ok(json!({"path": path, "format": fmt, "warnings": warnings}));
         }
@@ -263,7 +265,8 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         (crate::web_cmds::WebFormat::Png8, Some(packet)) => png_with_xmp(opt.bytes, packet),
         _ => opt.bytes,
     };
-    write_file(&path, &bytes)?;
+    write_file(&path, &bytes).inspect_err(|_| s.file_replaced(&path))?;
+    s.exported_to(&doc, &path);
     crate::automate_cmds::fire_event(s, "export");
     Ok(json!({"path": path, "format": fmt, "bytes": bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
 }

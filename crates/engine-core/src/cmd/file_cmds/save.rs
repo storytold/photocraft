@@ -728,7 +728,9 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
     }
     let merged = opts.psd_maximize_compatibility || photocraft_io::psd_always_has_merged_image(&doc);
-    let warnings = save_doc(&doc, &path, opts)?;
+    let saved = save_doc(&doc, &path, opts);
+    s.file_replaced(&path);
+    let warnings = saved?;
     let written = doc.canvas_state;
     if let Some(st) = s.active_mut() {
         st.copied_to(&path, written);

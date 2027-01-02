@@ -169,9 +169,11 @@ fn doc(s: &Session) -> Result<Arc<Document>> {
 /// with the document). A clean document stays clean.
 fn set_quiet(s: &mut Session, f: impl FnOnce(&mut Document)) -> Result<()> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    let mut d = (*st.doc).clone();
-    f(&mut d);
-    *st.doc_mut() = Arc::new(d);
+    st.without_edit(|doc| {
+        let mut d = (**doc).clone();
+        f(&mut d);
+        *doc = Arc::new(d);
+    });
     let clean = st.saved_revision == st.revision;
     st.revision += 1;
     st.record_unknown_damage();
