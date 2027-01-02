@@ -557,6 +557,9 @@ fn availability(rules: &mut BTreeMap<String, SettingRule>, path: &str) {
     if prefs::LINUX_ONLY.contains(&path) {
         tweak(rules, path, |r| r.linux_only());
     }
+    if !cfg!(target_os = "macos") && prefs::MAC_ONLY.contains(&path) {
+        tweak(rules, path, |r| r.hidden());
+    }
     if !cfg!(target_os = "windows") && prefs::WINDOWS_ONLY.contains(&path) {
         tweak(rules, path, |r| r.hidden());
     }
@@ -684,6 +687,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The browser presents frames itself: Low-Latency Drawing does nothing there.
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
+    }
+    // ⌘H Hides PhotoCraft is drawn with its note, which says where the other item's ⌘H went.
+    if cfg!(target_os = "macos") {
+        tweak(&mut rules, "interface.cmdHHidesApp", |r| r.custom_rows());
     }
     tweak(&mut rules, "performance.multithreadedCompositing", |r| {
         r.label("Multithreaded compositing")
@@ -1330,6 +1337,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        "cmdHHidesApp" => "⌘H Hides PhotoCraft",
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
