@@ -455,18 +455,17 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "channel.options";
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
-    let r = match p.get("channel").filter(|v| !v.is_null()) {
+    let r = match p.get("channel") {
+        None | Some(Value::Null) => match st.channel_view.target {
+            ChannelTarget::Alpha(i) if !st.channel_view.several_inks(doc) && i < doc.channels.len() => ChanRef::Alpha(i),
+            _ => return Err(bad(cmd, "no single alpha or spot channel is targeted; target one or pass `channel`")),
+        },
         Some(v) => parse_ref(v, doc).ok_or_else(|| bad(cmd, "missing or unknown `channel`"))?,
-        None => {
-            if st.channel_view.several_inks(doc) {
-                st.channel_view.refuse_all_inks(cmd)?;
-            }
-            match st.channel_view.target {
-                ChannelTarget::Alpha(i) if i < doc.channels.len() => ChanRef::Alpha(i),
-                _ => return Err(bad(cmd, "missing or unknown `channel`")),
-            }
-        }
     };
+    if p.get("spotOnly").and_then(Value::as_bool).unwrap_or(false) && !matches!(r, ChanRef::Alpha(i) if doc.channels.get(i).is_some_and(|ch| ch.spot.is_some()))
+    {
+        return Err(bad(cmd, "targeted channel is not a spot channel"));
+    }
     let alpha = matches!(r, ChanRef::Alpha(i) if doc.channels.get(i).is_some_and(|ch| ch.spot.is_none()));
     let name = match p.get("name").and_then(Value::as_str) {
         Some("") if alpha => Some(next_alpha_name(doc, "Alpha")),

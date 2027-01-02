@@ -440,6 +440,8 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
 /// and resolution, the disclosure, the link and the language. A command that changes none of them (a layer's opacity, its blend
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
+/// The key also holds whether the type fields are disabled by a position lock, a full lock, hiding the layer,
+/// or editing that layer in the active document.
 ///
 /// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
 /// the fields take no caret and no edit; a click in them keeps Enter in the panel while Escape stays the transform's
@@ -459,11 +461,19 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
+    let type_disabled = matches!(layer.content, LayerContent::Text(_))
+        && (layer.locks.position
+            || layer.locks.all
+            || !layer.visible
+            || (app.ui.text_edit.as_ref().is_some_and(|edit| edit.layer == layer.id.0) && !crate::type_tool::edit_is_elsewhere(app)));
+    key.feed_hash(&type_disabled);
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
+    let flips = pixel_flips(app, layer);
+    key.feed_hash(&flips);
     let open = ui.ctx().data(|data| data.get_temp(egui::Id::unique("properties.transform.open"))).unwrap_or(true);
-    let body = TransformBody { key: key.finish(), open, app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
+    let body = TransformBody { key: key.finish(), open, app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, type_disabled, flips };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -502,12 +512,16 @@ struct TransformBody<'a> {
     tol: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
     type_box: bool,
+    #[memo_props(covered_by = "key", reason = "the key holds whether the type layer's fields are disabled")]
+    type_disabled: bool,
+    #[memo_props(covered_by = "key", reason = "the key holds whether the pixel layer has the flip buttons and which work")]
+    flips: Option<[bool; 2]>,
 }
 
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, open, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, open, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, type_disabled, flips, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
@@ -523,6 +537,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         }
     };
     let is_line = line.is_some();
+    let flips = *flips;
     let mut unlinked = false;
     let boxed = app.ui.transform.is_some();
     let entries = field_unit_entries(boxed);
@@ -537,7 +552,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         let (fields, flip) = craft::ui::runtime::env::with_env(
             ui,
             |set| {
-                if greyed {
+                if greyed || *type_disabled {
                     set.enabled = Some(false);
                 } else if boxed {
                     set.read_only = Some(true);
@@ -560,7 +575,11 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
                 if is_line {
                     angle_field(ui, row, rect);
                 }
-                let flip = if is_line { flip_buttons(ui) } else { None };
+                let flip = match flips {
+                    _ if is_line => flip_buttons(ui, ["swap_horizontal", "swap_vertical"], [true; 2]),
+                    Some(works) => flip_buttons(ui, ["flip_horizontal", "flip_vertical"], works),
+                    None => None,
+                };
                 (out, flip)
             },
         );
@@ -595,12 +614,11 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
             apply_transform(app, layer, linked, *tol, &out.events);
         }
     }
-    // The flip acts on the line shown here (#24703): without `layer` it would take every selected
-    // layer and mirror them about their combined box. A named layer takes the layers linked to it
-    // along, about the line's box, as Free Transform does (#11217). `pixels` keeps a targeted mask,
-    // alpha channel or Quick Mask from taking the flip instead of the line.
+    // Naming the layer makes the flip use the displayed layer's box (#24703). For a live line,
+    // linked layers other than the Background can move with it (#11217). `pixels` directs the
+    // flip to the layer even if a mask, alpha channel or Quick Mask is targeted.
     if let Some(id) = flip {
-        run(app, id, json!({"layer": layer.id.0, "target": "pixels"}));
+        run(app, id, flip_params(layer));
     }
     body
 }
@@ -620,17 +638,61 @@ fn angle_field(ui: &mut egui::Ui, row: TransformRow, rect: Rect) {
     );
 }
 
-/// A live line's Flip Horizontal and Flip Vertical buttons (#13265); the command id of the one
-/// clicked. The framework has no flip icon: the swap arrows stand in for it.
-fn flip_buttons(ui: &mut egui::Ui) -> Option<&'static str> {
+/// Whether each of Flip Horizontal and Flip Vertical works on this pixel layer (#31696). The Background, layers
+/// with a link partner (including the Background), and selections of several layers have no flip buttons (`None`).
+fn pixel_flips(app: &mut PhotocraftApp, layer: &Layer) -> Option<[bool; 2]> {
+    use photocraft_engine::layer_multi_cmds::move_targets;
+    use photocraft_engine::transform_cmds::{locked_for_transform, moves_whole};
+    let st = app.session.active()?;
+    let LayerContent::Raster(pixels) = &layer.content else { return None };
+    let lone = !st.doc.is_background(layer.id) && st.selected_layers().len() <= 1 && move_targets(&st.doc, &[layer.id]) == [layer.id];
+    if !lone {
+        return None;
+    }
+    // The buttons target the layer, and the engine's transform still refuses several targeted colour channels.
+    let allowed = app.ui.transform.is_none() && layer.visible && !locked_for_transform(&st.doc, layer.id) && !crate::canvas::multiple_color_target(app);
+    // Like `whole_layer_bounds`, use the painted pixels, or the mask's content for an empty layer, before clipping
+    // to the selection. Only the availability check needs the mask bounds. The fields still describe the layer.
+    let (doc, selection) = (st.doc.id.0, st.doc.selection.clone().filter(|_| !moves_whole(layer)));
+    let mut flipped = app.layer_frame_bounds(layer, pixels);
+    if flipped.is_empty()
+        && let Some(mask) = &layer.mask
+    {
+        // The raw layer key caches byte-wise bounds. Raster painted bounds use a separate key.
+        flipped = app.cached_bounds(layer.id.0, &mask.surface);
+    }
+    if let Some(selection) = selection {
+        flipped = flipped.intersect(&app.cached_bounds(crate::tools::selection_task_bar::bounds_key(doc), &selection));
+    }
+    let free = allowed && !flipped.is_empty();
+    Some(FLIPS.map(|id| free && !editing_stopped(app, id) && app.session.is_enabled_with(id, &flip_params(layer))))
+}
+
+/// Whether something stops the editing command `id` whatever the layer: a comparison with the opened image, or a pending
+/// crop or retouch.
+fn editing_stopped(app: &PhotocraftApp, id: &str) -> bool {
+    crate::canvas::compare_split::blocks(app, id)
+        || crate::crop_ui::blocks(app, id)
+        || crate::perspective_crop_ui::blocks_menu(app, id)
+        || crate::retouch_ui::wait::blocks(app, id)
+}
+
+/// What [`pixel_flips`]' buttons and a live line's send: the layer shown and its pixels.
+fn flip_params(layer: &Layer) -> serde_json::Value {
+    json!({"layer": layer.id.0, "target": "pixels"})
+}
+
+/// The commands of [`flip_buttons`].
+const FLIPS: [&str; 2] = ["edit.transform.flipHorizontal", "edit.transform.flipVertical"];
+
+/// The Flip Horizontal and Flip Vertical buttons of a live line (#13265) or a pixel layer (#31696), with these `icons`, greyed
+/// where the command does not work; the command id of the one clicked. A line's still show the swap arrows (#16804).
+fn flip_buttons(ui: &mut egui::Ui, icons: [&'static str; 2], works: [bool; 2]) -> Option<&'static str> {
     Row::new()
         .show(ui, |ui, _| {
             let mut clicked = None;
-            for (icon, label, id) in [
-                ("swap_horizontal", tl!("Flip Horizontal"), "edit.transform.flipHorizontal"),
-                ("swap_vertical", tl!("Flip Vertical"), "edit.transform.flipVertical"),
-            ] {
-                if IconButton::new(IconId::new(icon)).label(label).tooltip(label).show(ui).clicked() {
+            for (((icon, works), label), id) in icons.into_iter().zip(works).zip([tl!("Flip Horizontal"), tl!("Flip Vertical")]).zip(FLIPS) {
+                if IconButton::new(IconId::new(icon)).label(label).tooltip(label).enabled(works).show(ui).clicked() {
                     clicked = Some(id);
                 }
             }
@@ -1345,6 +1407,10 @@ mod tests {
 mod line_properties_transform_tests;
 
 #[cfg(test)]
+#[path = "pixel_layer_flip_tests.rs"]
+mod pixel_layer_flip_tests;
+
+#[cfg(test)]
 #[path = "path_components_properties_tests.rs"]
 mod path_components_properties_tests;
 #[cfg(test)]
@@ -1361,3 +1427,7 @@ mod properties_transform_units_menu_tests;
 #[cfg(test)]
 #[path = "properties_type_transform_greyed_tests.rs"]
 mod properties_type_transform_greyed_tests;
+
+#[cfg(test)]
+#[path = "type_transform_disabled_tests.rs"]
+mod type_transform_disabled_tests;

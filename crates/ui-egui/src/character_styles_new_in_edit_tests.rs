@@ -13,7 +13,7 @@ use crate::{PhotocraftApp, Services};
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// New on the Character Styles panel and on the Paragraph Styles panel.
-const NEW: [&str; 2] = ["Create a character style", "Create new style (from the selected type)"];
+const NEW: [&str; 2] = ["Create a character style", "Create a paragraph style"];
 
 /// The app with the selected type layer "Hello World" (50 pt, blue, faux bold) and `panel` in a
 /// window of its own.

@@ -666,6 +666,9 @@ pub(super) fn make_from(d: &Descriptor) -> Mapped {
     if let Some(mapped) = super::steps_channels::channel_new_from(d) {
         return mapped;
     }
+    if let Some(mapped) = super::steps_channels::spot_make_from(d) {
+        return mapped;
+    }
     if let Some(mapped) = new_document_from_descriptor(d) {
         return mapped;
     }
@@ -899,6 +902,10 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             d
         }
         "layer.newFillLayer.solidColor" => {
+            // The descriptor cannot store the layer properties. An explicit false also affects placement.
+            if ["name", "labelColor", "mode", "opacity", "clipped"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null())) {
+                return None;
+            }
             let mut t = desc("solidColorLayer");
             // The descriptor's colour is opaque RGB: a colour with alpha, or one it can't parse,
             // would replay as the default black (#7507).
@@ -986,6 +993,7 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             n = n.with("Fl  ", enm("Fl  ", fill)).with("Dpth", long(jnum(p, "depth").unwrap_or(8.0)));
             desc("null").with("Nw  ", D::Descriptor(n))
         }
+        "channel.newSpot" => return super::steps_channels::spot_make_to(p),
         _ => return adjustment_layer_to(id, p),
     })
 }
@@ -1307,7 +1315,7 @@ fn is_fsel(r: &[ReferenceItem]) -> bool {
 
 /// A channel or channel name text that saves back unchanged: valid UTF-16 with at most the one
 /// terminating NUL, and none inside. A name read lossily could stand for a different channel.
-fn strict_name(t: &UnicodeString) -> Option<String> {
+pub(super) fn strict_name(t: &UnicodeString) -> Option<String> {
     let content = t.0.strip_suffix(&[0]).unwrap_or(&t.0);
     if content.contains(&0) {
         return None;
@@ -1459,8 +1467,8 @@ pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descript
 fn channel_set_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
     match target(r) {
         Target::Property(p) if p == "fsel" => selection_from(d),
+        Target::Ordinal(o) if o == "Trgt" => super::steps_channels::options_from(d, r),
         Target::Name(_) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
-        Target::Ordinal(o) if o == "Trgt" => super::steps_channels::channel_options_from(d),
         _ => Mapped::Unsupported { harmless: false },
     }
 }
@@ -1582,7 +1590,7 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
     let sel = |t: D| desc("null").with("null", fsel.clone()).with("T   ", t);
     Some(match id {
         "path.set" => return super::steps_path::to(p),
-        "channel.options" => return super::steps_channels::channel_options_to(p),
+        "channel.options" => return super::steps_channels::options_to(p),
         super::steps_measurement::SET_SCALE => return super::steps_measurement::to(p),
         super::steps_layer_style::REPLACE => return super::steps_layer_style::effects_set_to(p),
         "select.all" => sel(enm("Ordn", "Al  ")),

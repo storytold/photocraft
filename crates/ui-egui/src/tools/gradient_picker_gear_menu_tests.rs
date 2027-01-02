@@ -121,7 +121,7 @@ fn select_preset(h: &mut H) {
     open_picker(h);
     let at = h.get_by_label(PRESET).rect().center();
     activate_picker_row(h, at);
-    assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some(PRESET), "the click selected the gradient");
+    assert_eq!(h.state().ui.presets_ui.selected.get("gradients").map(String::as_str), Some("Basics\u{1f}Black, White"), "the click selected the gradient");
 }
 
 /// The rect of `PRESET`'s tile or row in the open picker.
