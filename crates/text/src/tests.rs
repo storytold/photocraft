@@ -6003,18 +6003,18 @@ fn whole_pixel_spacing_rounds_scaled_type_to_document_pixels() {
     }
 }
 
-/// A left-aligned right-to-left line that fits its box stays at the left edge when some characters
-/// are scaled down, though parley, which sees it exactly fill the box, takes it for overflowing.
+/// A left-aligned right-to-left line (its direction taken from the text) that fits its box stays at
+/// the left edge when some characters are scaled down, though parley, which sees it exactly fill the box, takes it for overflowing.
 #[test]
 fn fitting_rtl_left_line_beside_narrowed_text_stays_at_the_left_edge() {
     let mut e = TextEngine::new();
     let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
-    // Ten full-width characters of 20 px fill the 200 px box exactly.
-    let text = "あいうえおかきくけこ";
-    let half = "あいうえお".len();
+    // Ten full-width characters of 20 px fill the 200 px box exactly; the mark sets the direction.
+    let text = "\u{200F}あいうえおかきくけこ";
+    let half = "\u{200F}あいうえお".len();
     let runs = vec![TextRun { len: half, style: base.clone() }, TextRun { len: text.len() - half, style: CharStyle { horizontal_scale: 0.6, ..base } }];
     let t = TextLayer { text: text.into(), runs, shape: TextShape::Box { x: 0.0, y: 0.0, width: 200.0, height: 100.0 }, ..Default::default() };
-    let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::Left, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
+    let l = e.layout(&with_para(t, ParagraphStyle { align: TextAlign::Left, ..Default::default() }), 72.0);
     assert_eq!(l.lines.len(), 1);
     let (mut x0, mut x1) = (f32::MAX, f32::MIN);
     for c in l.clusters.iter().filter(|c| c.advance > 0.0) {
@@ -6192,8 +6192,9 @@ fn kerned_hanging_space_keeps_a_right_to_left_line_in_place() {
     let base = CharStyle { font_family: "Inter".into(), size_pt: 20.0, ..Default::default() };
     let runs = vec![TextRun { len: text.len() - 1, style: base.clone() }, TextRun { len: 1, style: CharStyle { kern: 400.0, ..base } }];
     let boxed = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 100.0 };
-    for (shape, width) in [(TextShape::Point, 0.0), (boxed, 300.0)] {
-        for (align, factor) in [(TextAlign::Left, 0.0), (TextAlign::Center, 0.5), (TextAlign::Right, 1.0), (TextAlign::JustifyCenter, 0.5)] {
+    // Left is the left edge for point text and the right edge of a box (#31461).
+    for (shape, width, left) in [(TextShape::Point, 0.0, 0.0), (boxed, 300.0, 1.0)] {
+        for (align, factor) in [(TextAlign::Left, left), (TextAlign::Center, 0.5), (TextAlign::Right, 1.0), (TextAlign::JustifyCenter, 0.5)] {
             let t = TextLayer { text: text.into(), runs: runs.clone(), shape: shape.clone(), ..Default::default() };
             let l = e.layout(&with_para(t, ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
             let word = l.clusters.iter().filter(|c| c.advance > 0.0 && text.get(c.range.clone()) != Some(" "));
@@ -6221,7 +6222,8 @@ fn right_to_left_line_wrapping_after_a_latin_word_keeps_its_alignment() {
     let mut e = TextEngine::new();
     let text = "שלום abc def ghi";
     for horizontal_scale in [1.0, 1.5] {
-        for (align, factor) in [(TextAlign::Right, 1.0), (TextAlign::Center, 0.5), (TextAlign::Left, 0.0)] {
+        // Left is the right edge of a box set right-to-left (#31461).
+        for (align, factor) in [(TextAlign::Right, 1.0), (TextAlign::Center, 0.5), (TextAlign::Left, 1.0)] {
             let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale, ..Default::default() };
             let width = 150.0 * horizontal_scale;
             let l = e.layout(&right_to_left_box(text, style, align, width), 72.0);
@@ -6318,7 +6320,9 @@ fn right_to_left_trailing_spaces_in_the_words_run_hang() {
         for (align, factor) in [(TextAlign::Left, 0.0), (TextAlign::Center, 0.5), (TextAlign::Right, 1.0)] {
             let boxed = right_to_left_box(&text, style.clone(), align, 300.0);
             let point = TextLayer { shape: TextShape::Point, ..boxed.clone() };
-            for (t, width) in [(boxed, 300.0), (point, 0.0)] {
+            // Left is the left edge for point text and the right edge of a box (#31461).
+            let box_factor = if align == TextAlign::Left { 1.0 } else { factor };
+            for (t, width, factor) in [(boxed, 300.0, box_factor), (point, 0.0, factor)] {
                 let (x0, x1) = letters_of(&e.layout(&t, 72.0), &text, 0);
                 assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.05, "{align:?} spaces={spaces} width={width}: ink {x0}..{x1}");
             }
