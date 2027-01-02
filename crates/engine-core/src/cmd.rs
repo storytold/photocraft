@@ -34,6 +34,7 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+pub mod asset_library_cmds;
 #[cfg(test)]
 mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
@@ -204,6 +205,8 @@ pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
 #[cfg(test)]
+mod rasterize_fill_content_shape_tests;
+#[cfg(test)]
 mod remove_background_locked_layer_tests;
 #[cfg(test)]
 mod remove_background_mask_target_tests;
@@ -367,6 +370,9 @@ mod parse_hex_tests {
 
 #[cfg(test)]
 mod color_balance_identity_tests;
+
+#[cfg(test)]
+mod fill_path_mask_tests;
 
 #[cfg(test)]
 mod fill_path_locked_transparency_tests;

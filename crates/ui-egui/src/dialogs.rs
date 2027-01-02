@@ -166,6 +166,12 @@ pub(crate) mod params {
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
         ParamFamily {
+            check: Some(super::save_as_icc_ui::check),
+            cancel: Some(super::save_as_icc_ui::cancel),
+            document: Some(super::save_as_icc_ui::document),
+            ..ParamFamily::new(super::save_as_icc_ui::owns, super::save_as_icc_ui::run)
+        },
+        ParamFamily {
             check: Some(rename_layers_ui::check),
             document: Some(rename_layers_ui::document),
             ..ParamFamily::new(rename_layers_ui::owns, rename_layers_ui::run)
@@ -356,8 +362,9 @@ pub(crate) mod params {
         save: Option<SaveKey>,
         build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
     ) -> DialogId {
-        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert") {
-            // These forms describe the opening document; switching tabs must not redirect OK.
+        let captured = if matches!(key, "layer.new.frameFromLayers" | "layer.frame.convert" | "view.proofSetup") {
+            // These forms describe the opening document; switching tabs must not redirect OK. Proof Setup's
+            // values and its kept profile are that document's setup (#27936).
             let mut captured = captured.as_object().cloned().unwrap_or_default();
             captured.insert("frameDocument".into(), serde_json::json!(app.session.active().map(|st| st.doc.id.0)));
             Value::Object(captured)
@@ -476,9 +483,10 @@ pub(crate) mod params {
             if key == image_processor_ui::COMMAND {
                 app.forget_image_processor_source_folder(id);
             }
-            // An OK that went on with an Action can have opened the next step's dialog under the same key: that one keeps
-            // the state it was opened with.
-            if !app.framework.dialogs.stack().contains(id) {
+            // A dialog opened again under the same key replaced this one and holds its own capture (#27936). An OK that went
+            // on with an Action can have opened the next step's dialog under the same key: that one keeps the state it
+            // was opened with.
+            if !app.framework.dialogs.stack().contains(id) && !hosted(app).into_iter().any(|open| key_of(app, open).as_deref() == Some(key.as_str())) {
                 app.framework.captured.remove(&key);
             }
         }
@@ -853,6 +861,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_layer_prompt::answer_menu,
     delete_layer_comp_prompt::answer,
     delete_text_styles_prompt::answer,
+    crate::panels::libraries_panel::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -866,9 +875,11 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     full_screen_notice::answer,
     video_transform_prompt::answer,
     warp_grid_prompt::answer,
+    liquify_ui::answer_transparency_warning,
     warp_text_faux_bold_prompt::answer,
     crate::tools::type_tool::missing_font_alert::answer,
     crate::menus::invoke::answer_point_overflow,
+    crate::menus::invoke::answer_frame_limit,
     move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
@@ -1352,6 +1363,8 @@ mod new_brush_remember_tests;
 #[cfg(test)]
 mod new_brush_tip_thumbnail_tests;
 #[cfg(test)]
+mod proof_setup_device_list_tests;
+#[cfg(test)]
 mod shear_scripted_values_tests;
 
 #[cfg(test)]
@@ -1556,6 +1569,7 @@ pub(crate) mod replace_vector_mask_prompt;
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;
 pub mod save_all;
+pub(crate) mod save_as_icc_ui;
 #[path = "save_formats_customize.rs"]
 pub(crate) mod save_formats_customize;
 #[cfg(test)]

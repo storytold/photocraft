@@ -1484,6 +1484,8 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layerComp.apply", json!({"comp": {"index": 2}})),
         ("layerComp.apply", json!({"comp": {"id": 7}})),
         ("layerComp.apply", json!({"comp": {"ordinal": "Nxt"}})),
+        ("channel.newSpot", json!({"name": "Spot 1", "color": "#ff0000", "solidity": 50})),
+        ("channel.options", json!({"solidity": 55, "spotOnly": true})),
     ];
     for (id, params) in &cases {
         let item = export_item(id, params, "S").unwrap_or_else(|| panic!("{id} does not export"));
@@ -1955,7 +1957,7 @@ fn retouching_set_events_map_to_their_commands() {
         ),
         ("image.adjustments.selectiveColor", json!({"method": "relative", "yellows": [-30, 0, -40, 0], "whites": [0, 0, 0, -10]})),
         ("select.colorRange", json!({"select": "skinTones", "fuzziness": 40})),
-        (PHOTOSHOP_STEP, Value::Null),
+        ("select.colorRange", json!({"labMinimum": [80, 0, 0], "labMaximum": [95, 0, 0], "fuzziness": 40})),
         (PHOTOSHOP_STEP, Value::Null),
         ("layer.layerMask.revealSelection", json!({})),
         ("tools.setColors", json!({"foreground": "#0000ff"})),
@@ -1972,10 +1974,10 @@ fn retouching_set_events_map_to_their_commands() {
             assert_eq!(params, want, "{id}");
         }
     }
-    // Sampled Colors (Lab range), an unknown Color Range key, a Lab colour and an unknown
+    // An unknown Color Range key, a Lab colour and an unknown
     // event stay unsupported rather than play with other values.
     let unsupported: Vec<(&str, usize)> = imp.unsupported.iter().map(|u| (u.event.as_str(), u.step)).collect();
-    assert_eq!(unsupported, [("colorRange", 4), ("colorRange", 5), ("set", 8), ("someFutureEvent", 12)]);
+    assert_eq!(unsupported, [("colorRange", 5), ("set", 8), ("someFutureEvent", 12)]);
     // A legacy PhotoCraft export's `Yllw` yellows still read.
     let legacy = desc("null").with("ClrC", D::List(vec![D::Descriptor(desc("ClrC").with("Clrs", enm("Clrs", "Yllw")).with("Cyn ", pct(5.0)))]));
     assert_eq!(selective_from(&legacy), Some(json!({"yellows": [5.0, 0.0, 0.0, 0.0]})));
@@ -2986,6 +2988,8 @@ fn options_the_descriptors_cannot_carry_refuse_strict_export() {
     let refused = [
         ("layer.newFillLayer.solidColor", json!({"color": "#c0603080"})),
         ("layer.newFillLayer.solidColor", json!({"color": "teal"})),
+        ("layer.newFillLayer.solidColor", json!({"mode": "Multiply", "opacity": 0.5})),
+        ("layer.newFillLayer.solidColor", json!({"clipped": false})),
         ("file.new", json!({"width": 24, "height": 18, "background": "black"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "#ab2233"})),
         ("file.new", json!({"width": 24, "height": 18, "background": "backgroundColor", "backgroundColor": [0.2, 0.4, 0.6]})),

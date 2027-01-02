@@ -106,7 +106,7 @@ fn the_gradients_panel_renders_square_cells_and_keeps_named_selection() {
     let bounds = row.rect();
     row.click();
     h.run_steps(4);
-    assert_eq!(h.state().ui.presets_ui.selected.get(GRADIENTS.id).map(String::as_str), Some(name));
+    assert_eq!(h.state().ui.presets_ui.selected.get(GRADIENTS.id), Some(&gradient_item_key("Test", name)), "a top-level preset is keyed by its group");
     let mesh = h.output().shapes.iter().find_map(|shape| colored_mesh(&shape.shape, bounds)).expect("the visible preset paints its gradient");
     let painted = mesh.calc_bounds();
     assert!((painted.width() - painted.height()).abs() < 0.1, "panel thumbnails are square: {painted:?}");
