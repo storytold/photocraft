@@ -64,7 +64,8 @@ fn replace_adding_first_effect_while_hidden_and_undo_of_hide_all_effects() {
     assert_eq!(rgb_at(&s, 43, 25), [255, 0, 0]);
     assert!(!s.active().unwrap().doc.effects_hidden);
 
-    // Re-hide and add first effects via replace (one enabled, one disabled).
+    // Re-hide and add first effects via replace, as the Layer Style dialog does (no `effectsVisible`): the
+    // layer's own switch stays as it was, so the style shows.
     s.execute("layer.layerStyle.hideAllEffects", json!({})).unwrap();
     s.execute(
         "layer.layerStyle.replace",
@@ -77,9 +78,9 @@ fn replace_adding_first_effect_while_hidden_and_undo_of_hide_all_effects() {
         }),
     )
     .unwrap();
-    assert_eq!(rgb_at(&s, 18, 30), [255, 255, 255]);
+    assert_eq!(rgb_at(&s, 18, 30), [0, 0, 255]);
 
-    // Show All Effects draws the enabled stroke while keeping each effect's own switch intact.
+    // Show All Effects keeps each effect's own switch intact.
     s.execute("layer.layerStyle.showAllEffects", json!({})).unwrap();
     assert_eq!(rgb_at(&s, 18, 30), [0, 0, 255]);
     let items = &s.active().unwrap().doc.layer(layer).unwrap().effects.items;
@@ -88,8 +89,29 @@ fn replace_adding_first_effect_while_hidden_and_undo_of_hide_all_effects() {
 
     // Clearing effects while hidden and later adding a first effect after Show All Effects renders it.
     s.execute("layer.layerStyle.hideAllEffects", json!({})).unwrap();
-    s.execute("layer.layerStyle.replace", json!({"layer": layer.0, "effects": []})).unwrap();
+    s.execute("layer.layerStyle.replace", json!({"layer": other.0, "effects": []})).unwrap();
     s.execute("layer.layerStyle.showAllEffects", json!({})).unwrap();
-    s.execute("layer.layerStyle.stroke", json!({"layer": layer.0, "size": 4, "position": "outside", "color": "#0000ff"})).unwrap();
-    assert_eq!(rgb_at(&s, 18, 30), [0, 0, 255]);
+    assert!(s.active().unwrap().doc.layer(other).unwrap().effects.enabled);
+    s.execute("layer.layerStyle.stroke", json!({"layer": other.0, "size": 4, "position": "outside", "color": "#ff0000"})).unwrap();
+    assert_eq!(rgb_at(&s, 43, 25), [255, 0, 0]);
+}
+
+#[test]
+fn first_effect_keeps_a_switch_the_user_turned_off_while_effects_are_not_hidden() {
+    let (mut s, layer) = session_with_square();
+    let stroke = json!({"layer": layer.0, "size": 4, "position": "outside", "color": "#0000ff"});
+    s.execute("layer.layerStyle.stroke", stroke.clone()).unwrap();
+    s.execute("layer.setEffectsVisible", json!({"layer": layer.0, "visible": false})).unwrap();
+    s.execute("layer.layerStyle.clear", json!({"layer": layer.0, "effect": 0})).unwrap();
+    assert!(!s.active().unwrap().doc.effects_hidden);
+    assert!(!s.active().unwrap().doc.layer(layer).unwrap().effects.enabled);
+
+    // A first effect added by command or by replace leaves the user's switch off.
+    s.execute("layer.layerStyle.stroke", stroke.clone()).unwrap();
+    assert!(!s.active().unwrap().doc.layer(layer).unwrap().effects.enabled);
+    s.execute("layer.layerStyle.replace", json!({"layer": layer.0, "effects": []})).unwrap();
+    assert!(!s.active().unwrap().doc.layer(layer).unwrap().effects.enabled);
+    s.execute("layer.layerStyle.replace", json!({"layer": layer.0, "effects": [{"kind": "stroke", "params": stroke}]})).unwrap();
+    assert!(!s.active().unwrap().doc.layer(layer).unwrap().effects.enabled);
+    assert_eq!(rgb_at(&s, 18, 30), [255, 255, 255]);
 }

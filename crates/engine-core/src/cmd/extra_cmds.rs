@@ -1030,7 +1030,10 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
     s.edit(if enabled { "Show All Effects" } else { "Hide All Effects" }, |doc, _| {
         fn rec(ls: &mut [Layer], on: bool) {
             for l in ls {
-                if !l.effects.items.is_empty() {
+                // Hide All Effects leaves an empty list's switch alone (a first effect added while it is
+                // active is switched off by `layer_style`, #30525); Show All Effects turns every list on,
+                // so an effect added to a list emptied while hidden shows.
+                if on || !l.effects.items.is_empty() {
                     l.effects.enabled = on;
                 }
                 if let Some(ch) = l.children_mut() {
