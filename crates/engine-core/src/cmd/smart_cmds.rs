@@ -227,6 +227,84 @@ fn is_linked_outside(meta: &Metadata, l: &Layer) -> bool {
     matches!(&l.content, LayerContent::Smart(sm)
         if matches!(&sm.source, SmartSource::Linked { path } if photocraft_io::linked::embedded_file_name(meta, path).is_none()))
 }
+/// Whether `l` is an embedded smart object (including a PSD placed layer whose file is embedded in
+/// the PSD).
+fn is_embedded_smart(meta: &Metadata, l: &Layer) -> bool {
+    is_smart(l) && !is_linked_outside(meta, l)
+}
+/// Why `layer.smartObjects.convertToLinked` refused the current target (#26924).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvertToLinkedRefusal {
+    /// A single non-group layer (linked smart object, pixel layer, Background, etc.) is not an embedded smart object.
+    NotEmbedded,
+    /// A group or multi-layer selection contains no embedded smart objects.
+    NoneEmbedded,
+}
+impl ConvertToLinkedRefusal {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NotEmbedded => "Cannot convert to linked: the selected layer is not an embedded smart object.",
+            Self::NoneEmbedded => "Cannot convert to linked: none of the selected layers are embedded smart objects.",
+        }
+    }
+}
+/// Resolves the embedded smart object `layer.smartObjects.convertToLinked` acts on from the active
+/// document's selection (#26924): the active layer if it is an embedded smart object, else the
+/// top-most selected embedded smart object. Returns `None` when no document is open.
+pub fn convert_to_linked_selection(s: &Session) -> Option<std::result::Result<LayerId, ConvertToLinkedRefusal>> {
+    let d = s.active()?;
+    if let Some(id) = d.active_layer
+        && d.doc.layer(id).is_some_and(|l| is_embedded_smart(&d.doc.metadata, l))
+    {
+        return Some(Ok(id));
+    }
+    if let Ok(Some(layers)) = selected_layers(s)
+        && let Some(target) = layers.iter().rev().find(|l| is_embedded_smart(&d.doc.metadata, l))
+    {
+        return Some(Ok(target.id));
+    }
+    let active_is_group = d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(Layer::is_group);
+    let refusal = if d.selected_layers().len() != 1 || active_is_group { ConvertToLinkedRefusal::NoneEmbedded } else { ConvertToLinkedRefusal::NotEmbedded };
+    Some(Err(refusal))
+}
+/// Convert to Linked… is enabled in a document with a smart object for the cases measured in the
+/// reference application (#26924): an embedded smart object among the selection, and a single
+/// selected linked smart object, pixel layer (Background included) or group without a smart object,
+/// which the command refuses with a reason. A type or other layer, a group holding a smart object and
+/// several layers none of them an embedded smart object were not measured and keep today's rule: the
+/// active layer must be a smart object.
+fn can_convert_to_linked(s: &Session) -> std::result::Result<(), String> {
+    has_any_smart(s)?;
+    if mixed_selection(s) || matches!(convert_to_linked_selection(s), Some(Ok(_))) {
+        return Ok(());
+    }
+    if let Some([l]) = selected_layers(s)?.as_deref()
+        && (is_smart(l) || l.is_group() || matches!(l.content, LayerContent::Raster(_)))
+    {
+        return Ok(());
+    }
+    has_smart(s)
+}
+/// Resolves the embedded smart object `layer.smartObjects.convertToLinked` acts on for `p`: the
+/// layer a non-null `layer` param names (refused with a reason when it is not an embedded smart
+/// object), else the one the selection gives (`convert_to_linked_selection`). The outer `Err` is an
+/// unknown layer or no open document.
+pub fn convert_to_linked_resolve(s: &Session, p: &Value) -> Result<std::result::Result<LayerId, ConvertToLinkedRefusal>> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if p.get("layer").is_some_and(|v| !v.is_null()) {
+        let id = layer_param(s, p)?;
+        let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        if is_embedded_smart(&d.doc.metadata, layer) {
+            return Ok(Ok(id));
+        }
+        let refusal = if layer.is_group() { ConvertToLinkedRefusal::NoneEmbedded } else { ConvertToLinkedRefusal::NotEmbedded };
+        return Ok(Err(refusal));
+    }
+    convert_to_linked_selection(s).ok_or(EngineError::NoDocument)
+}
+fn convert_to_linked_target(s: &Session, p: &Value) -> Result<LayerId> {
+    convert_to_linked_resolve(s, p)?.map_err(|r| other(r.message()))
+}
 /// New Smart Object via Copy: exactly one embedded smart object selected (a PSD placed layer whose
 /// file is embedded in the PSD counts as embedded).
 fn one_embedded_smart(s: &Session) -> std::result::Result<(), String> {
@@ -902,13 +980,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLinked",
             "Convert to Linked…",
             SO,
-            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is a smart object, else the top-most selected one)"##,
-            |s| if mixed_selection(s) { Ok(()) } else { has_smart(s) },
+            r##"{"layer":id?,"path":str} (writes the contents there and links that layer alone: copies that shared its contents stay as they are; default: the active layer when it is an embedded smart object, else the top-most selected embedded smart object)"##,
+            can_convert_to_linked,
             |s, p| {
+                let target = convert_to_linked_target(s, p)?;
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
-                let p = &selected_target(s, p, is_smart);
+                let p = json!({"layer": target.0});
                 // The reference names the History state "Convert Smart Object to Linked" (#26923).
-                set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
+                set_source(s, &p, "Convert Smart Object to Linked", false, true, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })
@@ -1085,3 +1164,5 @@ mod add_filter_mask_tests;
 
 #[cfg(test)]
 mod convert_to_linked_history_tests;
+#[cfg(test)]
+mod convert_to_linked_refused_tests;
