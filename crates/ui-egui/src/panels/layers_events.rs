@@ -957,6 +957,18 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<L
         return;
     }
     let Some(id) = layer else { return };
+    // The smart object's own row clears its whole stack, even if one filter was picked (#4751).
+    // Never follow a changed selection onto another object or keep the deleted row's index.
+    if command == "layer.smartFilter.clearSmartFilters" {
+        if let Some(st) = app.session.active()
+            && st.selected_layers() == [id]
+            && st.doc.layer(id).is_some_and(|l| !l.locks.all && crate::smart_ui::has_filters(l))
+        {
+            crate::smart_ui::deselect(&mut app.smart_filter_picks, st.doc.id);
+            actions.push(crate::smart_ui::trash_action((id.0, None)));
+        }
+        return;
+    }
     // The effects menu's Blending Options… and effect entries open Layer Style on the clicked layer, selecting it first
     // when another layer is active, as a double-click on its effect row does.
     if matches!(target.row, Some(LayerRowKey::Effects(..))) || target.on_effects_badge {
