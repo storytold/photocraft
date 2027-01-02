@@ -95,6 +95,28 @@ fn holding_the_picture_compares_with_the_original_in_both_modes() {
 }
 
 #[test]
+fn a_drag_past_the_click_distance_stays_a_pan_until_release_even_when_it_returns() {
+    let (mut h, _) = open("filter.blur.boxBlur");
+    assert!(canvas(&mut h));
+    let (filtered, pos) = picture(&h);
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.event(button(true));
+    h.run_steps(2);
+    assert_ne!(picture(&h).0, filtered, "a press compares with the original");
+    h.event(Event::PointerMoved(pos + egui::vec2(40.0, 0.0)));
+    h.run_steps(2);
+    assert_eq!(picture(&h).0, filtered, "a drag pans the filtered picture");
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(2);
+    assert_eq!(picture(&h).0, filtered, "coming back to the press point does not compare again");
+    h.event(button(false));
+    h.run_steps(2);
+    assert_eq!(picture(&h).0, filtered);
+}
+
+#[test]
 fn no_work_without_a_pane_or_with_an_unpredictable_result() {
     for command in ["image.rotation.arbitrary", "filter.render.clouds"] {
         let (mut h, _) = open(command);

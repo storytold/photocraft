@@ -1,7 +1,7 @@
 //! The picture the filter dialogs' preview pane shows (#3769).
 //!
 //! The pane keeps showing the filtered proxy when the Preview box hides it on the canvas (#27237). The
-//! framework's `ParamDialog` handles zoom and pan. Holding the picture shows the original for comparison.
+//! framework's `ParamDialog` handles zoom and pan. Holding the picture shows the original for comparison, until the press moves past the click distance.
 //! While such a dialog is on top, the image under it is the preview's locator:
 //! the pointer is a small square there, and a press centres the pane on that document point ([`centre_on`], #9648).
 
@@ -105,13 +105,22 @@ fn picture_id(id: DialogId) -> egui::Id {
 }
 
 /// The form reports a hold on the checkbox. Also compare while holding the picture itself, until a pan starts.
+/// A press that moved past the click distance stays a pan until release, even if the pointer comes back.
 fn holding_picture(ctx: &egui::Context, id: DialogId) -> bool {
+    let panned_id = picture_id(id).with("panned");
     let Some((origin, delta)) = ctx.input(|i| i.pointer.press_origin().zip(i.pointer.total_drag_delta()).filter(|_| i.pointer.primary_down())) else {
+        ctx.data_mut(|data| data.remove::<egui::Pos2>(panned_id));
         return false;
     };
+    if delta.length() > ctx.options(|options| options.input_options.max_click_dist) {
+        ctx.data_mut(|data| data.insert_temp(panned_id, origin));
+    }
+    // Keyed by the press, so a later press elsewhere does not inherit it.
+    if ctx.data(|data| data.get_temp::<egui::Pos2>(panned_id)) == Some(origin) {
+        return false;
+    }
     let area = ctx.data(|data| data.get_temp::<(egui::LayerId, egui::Rect)>(picture_id(id)));
     area.is_some_and(|(layer, rect)| rect.contains(origin) && ctx.layer_id_at(origin) == Some(layer))
-        && delta.length() <= ctx.options(|options| options.input_options.max_click_dist)
 }
 
 /// The picture of dialog `id`: `None` when the dialog has no preview pane, `Some(None)` when it has one and there
