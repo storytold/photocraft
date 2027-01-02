@@ -901,7 +901,10 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         let shown = super::preview::covers_of(st, &st.doc);
         let now =
             photocraft_engine::smart_cmds::with_source_context(st.link_path(), authorize, || Several::shown(&shown, &sv.ids, &sv.lifted, &mut sv.unfiltered));
-        let blended = sv.stack.is_none() && ids.last().is_some_and(|top| super::has_uncovered_over(&st.doc, *top));
+        // A lifted layer that gets an opacity, fill or style while the box is open needs the stack too, as the box
+        // over one layer follows the same edit (#29365).
+        let looks = sv.lifted.iter().any(|(id, _)| super::in_place::lifts_with_look(&st.doc, *id));
+        let blended = sv.stack.is_none() && (ids.last().is_some_and(|top| super::has_uncovered_over(&st.doc, *top)) || looks);
         if blended {
             sv.stack = Some(Vec::new());
             let session = pv.session;
