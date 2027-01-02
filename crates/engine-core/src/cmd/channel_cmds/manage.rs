@@ -72,7 +72,7 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let color = color_value("channel.new", p, "color")?;
     let opacity = opacity_param(p);
     let before = view_before_step(s);
-    let i = s.edit("New Channel", |doc, _| {
+    let (i, id) = s.edit("New Channel", |doc, _| {
         let area = doc.bounds();
         let fmt = channel_format(doc);
         let surface = match fill.as_str() {
@@ -95,12 +95,13 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(o) = opacity {
             ch.opacity = o;
         }
+        let id = ch.id.clone();
         doc.channels.push(ch);
-        Ok(doc.channels.len() - 1)
+        Ok((doc.channels.len() - 1, id))
     })?;
     // The reference application targets and shows a new channel on its own; undo targets what was before,
     // redo the new channel again.
-    keep_view_for_undo_and_redo(s, before, RedoView::TargetAlpha(i));
+    keep_view_for_undo_and_redo(s, before, RedoView::TargetAlpha(id));
     target(s, ChannelTarget::Alpha(i));
     Ok(json!({ "channel": i }))
 }
@@ -110,15 +111,41 @@ pub(super) fn new_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let solidity = p.get("solidity").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 100.0) as f32 / 100.0;
     let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
     let from_sel = p.get("fromSelection").and_then(Value::as_bool).unwrap_or(true);
-    let i = s.edit("New Spot Channel", |doc, _| {
+    let before = view_before_step(s);
+    let (i, id) = s.edit("New Spot Channel", |doc, _| {
         let surface = if from_sel { channel_from_selection(doc) } else { Surface::new(channel_format(doc)) };
+        if from_sel {
+            // The ink takes the place of the selection (#32125).
+            doc.selection = None;
+        }
         let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Spot Color"));
-        doc.channels.push(AlphaChannel { spot: Some((color, solidity)), ..AlphaChannel::new(name, surface) });
-        Ok(doc.channels.len() - 1)
+        // After the spot channels at the top of the list, before every alpha channel (#27562).
+        let i = doc.channels.iter().position(|c| c.spot.is_none()).unwrap_or(doc.channels.len());
+        let channel = AlphaChannel { spot: Some((color, solidity)), ..AlphaChannel::new(name, surface) };
+        let id = channel.id.clone();
+        doc.channels.insert(i, channel);
+        Ok((i, id))
     })?;
+    keep_view_for_undo_and_redo(s, before, RedoView::Show(id));
+    let mut activates = false;
     if let Some(st) = s.active_mut() {
-        st.channel_view.set_alpha_visible(i, true);
-        touch(st);
+        // In Quick Mask the target stays as it is: that case was not measured.
+        activates = st.doc.quick_mask.is_none();
+        let v = &mut st.channel_view;
+        v.set_alpha_visible(i, true);
+        if activates {
+            // Unlike `target`, which shows a channel alone: the colour channels show and no other eye changes.
+            (v.target, v.all_inks, v.adjustment_icon) = (ChannelTarget::Alpha(i), false, None);
+            v.color_hidden.clear();
+            // A layer mask shown alone would hide them; one shown as a tint over the picture stays.
+            if v.layer_mask.is_some_and(|shown| shown.mode == crate::mask_view_cmds::MaskViewMode::Gray) {
+                v.layer_mask = None;
+            }
+        }
+        fix_view_now(st);
+    }
+    if activates {
+        s.set_tools_mask_target(false);
     }
     Ok(json!({ "channel": i }))
 }
@@ -166,6 +193,7 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
         (_, Some(numbered)) => numbered,
         (None, None) => format!("{base} copy"),
     };
+    ch.id = Default::default();
     if p.get("invert").and_then(Value::as_bool).unwrap_or(false) {
         let v: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| 1.0 - v).collect();
         ch.surface = plane_surface(&v, area, ch.surface.format());
@@ -289,9 +317,10 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if is_last_channel(doc) {
         return Err(bad(cmd, LAST_CHANNEL));
     }
-    // `edit` validates the view against the shorter channel list before we can remap it.
-    // Keep the original indices and eyes so a surviving final channel is not discarded.
+    // `edit` fits the view to the shorter channel list before the deletion's own changes to it are made.
+    // Keep the view as it was, with the channels its indices count, so a surviving final channel is not discarded.
     let mut view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
+    let deleted = doc.channels[i].id.clone();
     let before = view_before_step(s);
     s.edit("Delete Channel", |doc, _| {
         doc.channels.remove(i);
@@ -304,7 +333,7 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
         st.channel_view.show_lone_ink(&doc, false);
         fix_view_now(st);
     }
-    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
+    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(deleted));
     Ok(Value::Null)
 }
 
@@ -334,10 +363,6 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if to == i {
         return Ok(json!({ "channel": i }));
     }
-    // `edit` validates the view against the reordered channels before we can remap it, which would
-    // drop a joint alpha target that sits on a channel that is no longer at its old index.
-    // Keep the original indices, remap them, then validate.
-    let view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
     let before = view_before_step(s);
     s.edit("Rearrange Channels", |doc, _| {
         let c = doc.channels.remove(i);
@@ -345,11 +370,9 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
-        st.channel_view = view;
-        st.channel_view.move_alpha(i, to, n);
-        fix_view_now(st);
+        touch(st);
     }
-    keep_view_for_undo_and_redo(s, before, RedoView::MoveAlpha { from: i, to, n });
+    keep_view_for_undo(s, before);
     Ok(json!({ "channel": to }))
 }
 
@@ -430,8 +453,19 @@ pub(super) fn toggle_colors(s: &mut Session, _: &Value) -> Result<Value> {
 
 pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "channel.options";
-    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let r = p.get("channel").and_then(|v| parse_ref(v, doc)).ok_or_else(|| bad(cmd, "missing or unknown `channel`"))?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let doc = &st.doc;
+    let r = match p.get("channel") {
+        None | Some(Value::Null) => match st.channel_view.target {
+            ChannelTarget::Alpha(i) if !st.channel_view.several_inks(doc) && i < doc.channels.len() => ChanRef::Alpha(i),
+            _ => return Err(bad(cmd, "no single alpha or spot channel is targeted; target one or pass `channel`")),
+        },
+        Some(v) => parse_ref(v, doc).ok_or_else(|| bad(cmd, "missing or unknown `channel`"))?,
+    };
+    if p.get("spotOnly").and_then(Value::as_bool).unwrap_or(false) && !matches!(r, ChanRef::Alpha(i) if doc.channels.get(i).is_some_and(|ch| ch.spot.is_some()))
+    {
+        return Err(bad(cmd, "targeted channel is not a spot channel"));
+    }
     let alpha = matches!(r, ChanRef::Alpha(i) if doc.channels.get(i).is_some_and(|ch| ch.spot.is_none()));
     let name = match p.get("name").and_then(Value::as_str) {
         Some("") if alpha => Some(next_alpha_name(doc, "Alpha")),

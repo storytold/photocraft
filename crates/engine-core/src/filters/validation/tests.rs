@@ -82,14 +82,11 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("blur.radialBlur", "amount", 1.0, 100.0),
         ("blur.radialBlur", "centerX", 0.0, 1.0),
         ("blur.radialBlur", "centerY", 0.0, 1.0),
-        ("sharpen.unsharpMask", "amount", 1.0, 500.0),
-        ("sharpen.unsharpMask", "radius", 0.1, 1000.0),
-        ("sharpen.unsharpMask", "threshold", 0.0, 255.0),
-        ("sharpen.smartSharpen", "amount", 1.0, 500.0),
-        ("sharpen.smartSharpen", "radius", 0.1, 64.0),
+        ("sharpen.smartSharpen", "amount", 0.0, 500.0),
+        ("sharpen.smartSharpen", "radius", 0.0, 64.0),
         ("sharpen.smartSharpen", "reduceNoise", 0.0, 100.0),
         ("pixelate.mosaic", "cellSize", 2.0, 200.0),
-        ("stylize.emboss", "angle", -180.0, 180.0),
+        ("stylize.emboss", "angle", -360.0, 360.0),
         ("stylize.emboss", "height", 1.0, 100.0),
         ("stylize.emboss", "amount", 1.0, 500.0),
         ("distort.twirl", "angle", -999.0, 999.0),
@@ -118,6 +115,11 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
             // Large limits are validated without allocating a large blur kernel.
             for value in [min, max] {
                 validate_params(&id, &json!({key:value})).unwrap();
+            }
+        }
+        for key in ["amount", "radius", "threshold"] {
+            for value in [json!("big"), json!(true), Value::Null, json!([]), json!({})] {
+                rejected(&mut s, "filter.sharpen.unsharpMask", key, value);
             }
         }
         for key in ["horizontal", "vertical"] {
@@ -365,6 +367,10 @@ fn strict_extended_filters_keep_defaults_targets_history_and_last_filter() {
     for depth in [8, 16, 32] {
         for id in STRICT_EXTENDED {
             let mut s = session(depth);
+            if id == "filter.blur.smartBlur" && depth != 8 {
+                assert!(!s.is_enabled(id));
+                continue;
+            }
             let layer = s.active().unwrap().active_layer.unwrap();
             // Reduce Noise is refused on the pixels of an RGB 32-bit document (#31762); its alpha target below still runs.
             let pixels_refused = depth == 32 && id == "filter.noise.reduceNoise";

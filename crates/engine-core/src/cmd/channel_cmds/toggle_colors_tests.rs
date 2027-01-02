@@ -50,7 +50,7 @@ fn colour_channels_with_nothing_else_shown_never_go_dark() {
 fn a_shown_spot_channel_is_part_of_the_picture_unless_it_is_the_target() {
     let mut s = session();
     s.execute("channel.newSpot", json!({"name": "Ink"})).unwrap();
-    assert!(s.active().unwrap().channel_view.alpha_shown(1), "New Spot Channel shows it");
+    assert!(s.active().unwrap().channel_view.alpha_shown(0), "New Spot Channel shows it");
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     s.execute("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
     let rev = s.active_tracked().unwrap().revision();
@@ -64,7 +64,7 @@ fn a_shown_spot_channel_is_part_of_the_picture_unless_it_is_the_target() {
     // Targeting it hides the colours: the first press shows them, the second hides them again.
     assert_eq!(toggle(&mut s), [true; 3]);
     assert_eq!(toggle(&mut s), [false; 3]);
-    assert!(s.active().unwrap().channel_view.alpha_shown(1), "the ink stays");
+    assert!(s.active().unwrap().channel_view.alpha_shown(0), "the ink stays");
 }
 
 #[test]

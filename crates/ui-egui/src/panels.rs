@@ -21,6 +21,8 @@ pub(crate) mod adjustment_bottom_row;
 #[cfg(test)]
 mod adjustment_bottom_row_tests;
 #[cfg(test)]
+mod adjustments_panel_alt_click_tests;
+#[cfg(test)]
 mod adjustments_panel_disabled_tests;
 pub mod apply_color;
 pub mod apply_data_set_ui;
@@ -65,6 +67,8 @@ mod layers;
 #[cfg(test)]
 mod stale_panel_keys_tests;
 pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
+#[cfg(test)]
+mod inactive_tab_menu_tests;
 pub(crate) mod layers_events;
 #[cfg(test)]
 mod layers_eye_menu_tests;
@@ -90,6 +94,13 @@ mod layers_pixels_after_mask_tests;
 #[cfg(test)]
 mod layers_row_click_channel_tests;
 pub(crate) mod layers_tree;
+#[cfg(test)]
+mod libraries_add_menu_tests;
+#[cfg(test)]
+mod libraries_apply_tests;
+pub(crate) mod libraries_panel;
+#[cfg(test)]
+mod libraries_panel_tests;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
 #[cfg(test)]
@@ -108,7 +119,13 @@ pub(crate) mod registry;
 pub mod smart_ui;
 pub(crate) mod status_bar;
 #[cfg(test)]
+mod status_bar_item_per_document_tests;
+#[cfg(test)]
 mod status_bar_profile_lab_bitmap_tests;
+#[cfg(test)]
+mod styles_panel_none_thumbnail_tests;
+#[cfg(test)]
+mod swatches_menu_shortcut_tests;
 pub mod swatches_ui;
 pub(super) mod timeline_ui;
 pub(crate) mod title_bar;
@@ -124,6 +141,7 @@ pub(crate) use info::{SamplerReadouts, sampler_readouts};
 pub(crate) use layers::blend_options;
 pub(crate) use layers_tree::listed_filter;
 pub use options_bar::options_bar;
+pub(crate) use properties::{frame_end as properties_frame_end, frame_start as properties_frame_start, shown as properties_shown};
 pub(crate) use status_bar::document_window_status;
 pub use status_bar::status_bar;
 pub use title_bar::{title_bar, window_title};
@@ -260,6 +278,10 @@ mod adjustment_row_glyph_tests;
 mod layers_footer_new_layer_tests;
 #[cfg(test)]
 mod layers_footer_refused_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_ellipsis_tests;
+#[cfg(test)]
+mod layers_new_adjustment_button_order_tests;
 
 #[cfg(test)]
 mod blend_group_glyph_tests;
@@ -312,6 +334,8 @@ mod clipping_indicator_tests;
 mod curves_points_mode_tests;
 
 #[cfg(test)]
+mod mask_entry_alert_tests;
+#[cfg(test)]
 mod mask_field_tooltip_tests;
 #[cfg(test)]
 mod mask_properties_tests;
@@ -335,6 +359,8 @@ mod history_buttons_disabled_tests;
 
 #[cfg(test)]
 mod histogram_compact_source_tests;
+#[cfg(test)]
+mod histogram_float_levels_tests;
 #[cfg(test)]
 mod histogram_readout_clear_tests;
 #[cfg(test)]

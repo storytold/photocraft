@@ -18,13 +18,13 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::color_cmds::swatch_in_doc;
-use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
+use crate::commands::{cmyk_param, color_param, layer_param};
 use crate::content_sampling::{content_aware, content_aware_options};
-pub use crate::pixel_fill::greyed_modes;
 use crate::pixel_fill::{
-    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, blend_into_float_quick_mask, check_mode_available, keep_in_color_table, lab8_source,
-    snap_black_white, table_color,
+    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, blend_into_float_quick_mask, check_mode_available, fill_opacity, keep_in_color_table, lab8_source,
+    parse_fill_mode, snap_black_white, table_color,
 };
+pub use crate::pixel_fill::{greyed_modes, normal_is_threshold};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -63,11 +63,6 @@ pub fn greyed_contents(mode: ColorMode) -> &'static [&'static str] {
     }
 }
 
-/// Whether a document of `mode` lists Normal as Threshold: its pixels are snapped to its colours, not blended (#17476).
-pub fn normal_is_threshold(mode: ColorMode) -> bool {
-    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
-}
-
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
@@ -83,21 +78,6 @@ fn contents(p: &Value) -> Result<&str> {
     }
 }
 
-/// The `mode` param: a blend mode, or one of the two painting modes that are not layer modes (as on the Brush,
-/// #3439). `threshold` names Normal in a document whose list shows it so ([`normal_is_threshold`]).
-fn mode(p: &Value, doc: Option<ColorMode>) -> Result<(BlendMode, Option<AlphaPaint>)> {
-    match p.get("mode") {
-        None | Some(Value::Null) => Ok((BlendMode::Normal, None)),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => Ok((BlendMode::Normal, Some(AlphaPaint::Behind))),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => Ok((BlendMode::Normal, Some(AlphaPaint::Clear))),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("threshold") && doc.is_some_and(normal_is_threshold) => Ok((BlendMode::Normal, None)),
-        Some(Value::String(m)) => {
-            parse_blend(m).filter(|m| *m != BlendMode::PassThrough).map(|m| (m, None)).ok_or_else(|| bad(format!("unknown blend mode `{m}`")))
-        }
-        Some(v) => Err(bad(format!("`mode` must be a blend mode name, not {v}"))),
-    }
-}
-
 /// Opacity in percent (0–100) → 0..1. Dissolve takes it as a whole percent, as the reference application does: a
 /// scripted 50.4 % paints exactly the 50 % pattern and 50.6 % the 51 % one (#17480). Other modes keep the fraction.
 fn opacity(p: &Value, mode: BlendMode) -> Result<f32> {
@@ -105,8 +85,7 @@ fn opacity(p: &Value, mode: BlendMode) -> Result<f32> {
         None | Some(Value::Null) => Ok(1.0),
         Some(v) => {
             let o = v.as_f64().filter(|o| o.is_finite()).ok_or_else(|| bad(format!("`opacity` must be a number 0..100, not {v}")))?;
-            let o = if mode == BlendMode::Dissolve { o.round() } else { o };
-            Ok((o.clamp(0.0, 100.0) / 100.0) as f32)
+            Ok(fill_opacity(mode, o))
         }
     }
 }
@@ -141,7 +120,7 @@ pub fn enabled(s: &Session) -> std::result::Result<(), String> {
 /// Edit › Fill.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
-    let (mode, alpha_paint) = mode(p, s.active().map(|st| st.doc.mode))?;
+    let (mode, alpha_paint) = parse_fill_mode(CMD, p, s.active().map(|st| st.doc.mode))?;
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
@@ -305,10 +284,16 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                     "Fill with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
                 ));
             }
-            match crate::channel_cmds::read_target_surface(history_doc.as_ref(), id, p) {
+            match crate::history_source::read_source_target(&st.doc, history_doc.as_ref(), id, p) {
                 // A spot channel stores ink and any other channel the grey it shows, so Channel Options turns the samples
                 // over when it switches one into the other: a source of the other kind would fill the opposite level.
-                Ok(_) if crate::channel_cmds::is_spot_target(&st.doc, p) != crate::channel_cmds::is_spot_target(history_doc.as_ref(), p) => {
+                Ok(_)
+                    if crate::channel_cmds::is_spot_target(&st.doc, p)
+                        != crate::channel_cmds::is_spot_target(
+                            history_doc.as_ref(),
+                            &crate::history_source::source_params(&st.doc, history_doc.as_ref(), p),
+                        ) =>
+                {
                     return Err(EngineError::Other(
                         "Fill with History needs a source in which the channel was the same kind (spot or not): a spot channel stores its ink the other way round; set a matching source in the History panel"
                             .into(),
@@ -368,15 +353,22 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
     // The reference writes a colour's one grey into every ink channel; it is not split into inks. One ink
-    // or spot channel takes one grey too (#28466).
-    let ink_grey = |c| if inks { Some(crate::channel_cmds::multichannel_grey(s, c)) } else { crate::brush_cmds::ink_grey(s, p, c) };
+    // or spot channel takes one grey too (#28466), of the colour as picked, not of a Grayscale document's swatch
+    // grey (#28467).
+    let picked = match contents {
+        "foreground" => Some(s.tools.foreground),
+        "background" => Some(s.tools.background),
+        "color" => Some(color_param(CMD, p, "color", s.tools.foreground)?),
+        _ => None,
+    };
+    let ink_grey = picked.and_then(|c| if inks { Some(crate::channel_cmds::multichannel_grey(s, c)) } else { crate::channel_cmds::ink_grey(s, p, c) });
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
     // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11
     // (#17485), on the 0..=255 grid at 8 bit and the 0..=32768 grid at 16 bit (#28220).
     let source = match source {
         Source::Color(c) | Source::Cmyk { rgba: c, .. } | Source::Lab { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => {
-            ink_grey(c).or_else(|| quick_mask_gray(s, p, c)).map_or(source, Source::Color)
+            ink_grey.or_else(|| quick_mask_gray(s, p, c)).map_or(source, Source::Color)
         }
         source => source,
     };
@@ -448,8 +440,16 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             let float_quick_mask = target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             if spot {
-                let blend =
-                    Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false, mask_target, opacity_steps };
+                // The channel stores density, not tone, so the mask's half-down rule does not apply (as on every ink).
+                let blend = Blend {
+                    mode: how.mode,
+                    opacity: how.opacity,
+                    keep_alpha: false,
+                    restore: how.restore,
+                    threshold: false,
+                    mask_target: false,
+                    opacity_steps,
+                };
                 return ink_fill(surf, area, source, sel.as_ref(), blend);
             }
             let pre = how.table.as_ref().map(|_| surf.clone());
@@ -650,7 +650,6 @@ fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
 /// Preserve Transparency, and on the Quick Mask with History contents too; the target stays as it was (#17489, #27910).
 fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
     use crate::channel_cmds::Target;
-    use BlendMode::*;
     let place = match target {
         Target::Pixels => return Ok(()),
         Target::Mask => "a layer mask",
@@ -658,9 +657,7 @@ fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: 
         Target::Alpha(_) => "a channel",
         Target::QuickMask => "the Quick Mask",
     };
-    if matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor) {
-        return Err(bad(format!("{} is not available on {place}", mode.label())));
-    }
+    crate::pixel_fill::check_gray_target_mode(CMD, place, mode)?;
     if preserve {
         return Err(bad(format!("Preserve Transparency is not available on {place}")));
     }

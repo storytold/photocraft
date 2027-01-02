@@ -191,6 +191,21 @@ fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
     }
 }
 
+fn name_smart_filter_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)));
+    let Some(photocraft_doc::LayerContent::Smart(smart)) = layer.map(|l| &l.content) else { return };
+    if !smart.filters_enabled
+        && let Some(item) = find(rows, "layer.smartFilter.disableSmartFilters")
+    {
+        item.label = tl_en!("Enable Smart Filters").into();
+    }
+    if smart.filter_mask.as_ref().is_some_and(|mask| !mask.enabled)
+        && let Some(item) = find(rows, "layer.smartFilter.disableFilterMask")
+    {
+        item.label = tl_en!("Enable Filter Mask").into();
+    }
+}
+
 /// Layer › Video Layers › Hide Altered Video reads Show Altered Video while the active video layer hides its altered
 /// frames (#30676).
 fn name_altered_video_row(app: &PhotocraftApp, rows: &mut [Row]) {
@@ -278,6 +293,29 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         item.label = label;
         // The row's own state already asked every rule, a running job's included.
         item.enabled = item.enabled && enabled;
+    }
+}
+
+/// Window › Workspace: saved workspaces form a block above the presets, by name, checked while current. Built-in
+/// workspaces the user deleted are not listed.
+fn workspace_rows(app: &PhotocraftApp, rows: &mut Vec<Row>, perspective_crop: bool) {
+    let set = &app.workspaces.set;
+    if !set.saved.is_empty()
+        && let Some(first) = rows.iter().position(|i| i.path == ["Window", "Workspace"])
+    {
+        let wp = ["Window", "Workspace"];
+        let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
+            let id = format!("window.workspace.{}", w.id);
+            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
+        });
+        // The separator parts them from the built-in ones, while any of those is left.
+        let separator = app.workspaces.listed_builtin().next().map(|_| Row::separator(&wp));
+        for (k, it) in entries.chain(separator).enumerate() {
+            rows.insert(first + k, it);
+        }
+    }
+    if !app.workspaces.deleted_builtin.is_empty() {
+        rows.retain(|row| !row.command.id.strip_prefix("window.workspace.").is_some_and(|id| app.workspaces.is_hidden(id)));
     }
 }
 
@@ -373,6 +411,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     crate::plugin_ui::rows(app, &mut rows);
     name_layer_mask_rows(app, &mut rows);
     name_vector_mask_rows(app, &mut rows);
+    name_smart_filter_rows(app, &mut rows);
     name_altered_video_row(app, &mut rows);
     // Layer › Merge Layers reads Merge Group with just a group selected, as in Photoshop (#3832).
     if let Some(st) = app.session.active()
@@ -443,20 +482,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
-    // Window › Workspace: saved workspaces form a block above the presets, by name, checked while current.
-    let set = &app.workspaces.set;
-    if !set.saved.is_empty()
-        && let Some(first) = rows.iter().position(|i| i.path == ["Window", "Workspace"])
-    {
-        let wp = ["Window", "Workspace"];
-        let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
-            let id = format!("window.workspace.{}", w.id);
-            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
-        });
-        for (k, it) in entries.chain(std::iter::once(Row::separator(&wp))).enumerate() {
-            rows.insert(first + k, it);
-        }
-    }
+    workspace_rows(app, &mut rows, perspective_crop);
     pixel_aspect_rows(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
@@ -645,6 +671,18 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
         Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
     };
     menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
+    // Layer › Layer Style › Hide All Effects reads Show All Effects, and runs it, after it ran (#30523): the
+    // document says so, so undo, redo and another document each have their own. After Edit › Menus: a hidden
+    // Hide All Effects stays hidden.
+    if app.session.active().is_some_and(|st| st.doc.effects_hidden)
+        && let Some(item) = find(&mut rows, "layer.layerStyle.hideAllEffects")
+    {
+        item.command = CommandRef::new("layer.layerStyle.showAllEffects");
+        item.label = "Show All Effects".into();
+        item.enabled = is_enabled(app, "layer.layerStyle.showAllEffects");
+        // Hide All Effects' key still runs Hide All Effects, so the row shows Show All Effects' own key, if any.
+        item.shortcut = shortcut_of(app, "layer.layerStyle.showAllEffects", None);
+    }
     // With anchors selected in Direct Selection, Add or Delete Anchor Point, ⌘T transforms only them: Edit › Free Transform reads
     // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902); with a path
     // selected both name the path (#29673).
@@ -820,6 +858,21 @@ fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
     }
 }
 
+/// While type is being edited in the active document every Image row but Canvas Size is greyed (#30411). The native menu reads only each
+/// submenu's own state, so grey each Image submenu (Mode, Adjustments, Image Rotation, Analysis, ...) that has no row
+/// available, as the in-window bar does by itself.
+fn image_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
+    if !super::enable_rules::editing_here(app) {
+        return;
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Image") else { return };
+    for node in &mut menu.children {
+        if matches!(node, Node::Submenu { .. }) {
+            settle(node);
+        }
+    }
+}
+
 /// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
 /// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
 /// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
@@ -870,10 +923,15 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
         // Replacing a workspace can change the case of its name and keeps its id.
         workspace.name.hash(&mut hasher);
     }
+    app.workspaces.deleted_builtin.hash(&mut hasher);
+    // A deleted workspace stays listed while it is current.
+    app.workspaces.set.current.hash(&mut hasher);
     photocraft_plugins::registry::revision().hash(&mut hasher);
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    // Layer › Layer Style › Hide / Show All Effects.
+    app.session.active().is_some_and(|st| st.doc.effects_hidden).hash(&mut hasher);
     // Layer › Smart Filter's filter mask entry.
     adds_filter_mask(app).hash(&mut hasher);
     // Window › Agent.
@@ -927,6 +985,7 @@ fn build(app: &PhotocraftApp) -> Built {
     opentype_submenu_availability(&mut bar);
     generator_submenu_availability(&mut bar);
     layer_submenu_availability(app, &mut bar);
+    image_submenu_availability(app, &mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")
@@ -952,7 +1011,7 @@ fn build(app: &PhotocraftApp) -> Built {
     {
         for child in &mut view.children {
             if let Node::Submenu { label, enabled, .. } = child
-                && label == "Snap To"
+                && matches!(label.as_str(), "Snap To" | "Guides")
             {
                 *enabled = false;
             }
@@ -1025,3 +1084,6 @@ pub(crate) fn quick_export_format_name(browser: bool, format: photocraft_engine:
 #[cfg(test)]
 #[path = "filter_mask_entry_tests.rs"]
 mod filter_mask_entry_tests;
+#[cfg(test)]
+#[path = "smart_filter_labels_tests.rs"]
+mod smart_filter_labels_tests;

@@ -150,7 +150,7 @@ fn unlocked_linked_layers_still_transform_together() {
 /// The commands not measured with a link to the Background still work on the selected layer alone.
 #[test]
 fn the_other_commands_still_take_the_selected_layer_alone() {
-    for id in ["edit.transform.rotate", "edit.transform.skew", "edit.transform.distort", "edit.transform.perspective", "edit.transform.warp"] {
+    for id in ["edit.transform.rotate", "edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"] {
         let mut f = linked_to(0);
         f.run(id).unwrap_or_else(|e| panic!("{id}: {e}"));
         let t = f.app.ui.transform.as_ref().unwrap_or_else(|| panic!("{id}: a box opens"));

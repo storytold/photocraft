@@ -3,16 +3,21 @@
 //! dropdown (#28253) puts "before" above a level line instead, or shows it alone ([`CompareView`]); that choice and the
 //! one between Hand and Zoom are kept in the preferences for the next use ([`Remembered`]), the line's place is not.
 //!
+//! A document whose colour mode or bit depth changed since it was opened, and one in Indexed Color or Bitmap, shows the
+//! opened image alone ([`SingleOnly`], #28254). The kept view stays as it was for the next document.
+//!
 //! The mode only shows: it stands on the Hand and Zoom tools, holds every command that edits back ([`blocks`]) and
-//! adds no history state. It ends by the menu entry, the options bar's button, Enter, Esc, another tool, another
-//! document or a press in the Layers panel, and gives the tool in use before it back unless another one was picked. A
-//! save, a closed document or an opened one ends it first when Script Events has a script for that event, as the script
-//! runs past [`blocks`] ([`end_before_scripts`]). A print that ends runs its script from the job, so the mode does not
-//! start while one runs ([`available`]).
+//! adds no history state. The current side shows the committed document, no preview of an edit still being chosen. It
+//! ends by the menu entry, the options bar's button, Enter, Esc, another tool, another document or a press in the
+//! Layers panel, and gives the tool in use before it back unless another one was picked. A save, a closed document or an
+//! opened one ends it first when Script Events has a script for that event, as the script runs past [`blocks`]
+//! ([`end_before_scripts`]). A print that ends runs its script from the job, so the mode does not start while one runs
+//! ([`available`]).
 //!
 //! "Before" is [`DocState::before_image`](photocraft_engine::DocState::before_image), drawn by a second
 //! [`RasterDisplay`] over the canvas picture and clipped at the line. The display reads the canvas's own view, so
-//! rotation, View › Flip Horizontal and every zoom keep the two images aligned.
+//! rotation, View › Flip Horizontal and every zoom keep the two images aligned. View › Show › Pixel Grid is drawn on
+//! each side from the picture it lies over ([`pixel_grid`]).
 
 use std::sync::Arc;
 
@@ -21,6 +26,7 @@ use craft::behavior::nav::{StepResult, ValueAxes, ValueSteps, step_value};
 use craft::behavior::{CancelReason, CanvasView, CursorIcon, HitLevel, HitPriority, HitShape, IconId, Metrics, NavMove, PartKey, PixelSize, PressPhase, Sense};
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas::{PixelRect, RasterDisplay, RasterSource};
+use craft::ui::canvas_controls::PixelGrid;
 use craft::ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, MeasureCx, Name, Numeric, PaintUi, PartsCx, Pointer as _,
     Props as _, Role, Show as _,
@@ -35,6 +41,7 @@ use craft::ui::runtime::keys::{Intent, with_canvas_window_intents};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::accesskit::Action;
 use egui::{Color32, ColorImage, Pos2, Rect, UiBuilder, Vec2};
+use photocraft_color::ColorMode;
 use photocraft_engine::display_color::CanvasDisplay;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,6 +92,43 @@ impl CompareView {
     }
 }
 
+/// The "Don't show again" key of the message about a converted document.
+pub(crate) const CONVERTED_PREF: &str = "compareWithOriginal.converted";
+
+/// Why a document has no split view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SingleOnly {
+    /// Its colour mode is not the one it was opened with.
+    ColorModeChanged,
+    /// Its bit depth is not the one it was opened with.
+    BitDepthChanged,
+    /// Indexed Color and Bitmap have none, also without a conversion.
+    ColorMode,
+}
+
+impl SingleOnly {
+    /// What holds for the active document; `None`: it has all three views.
+    fn of(app: &PhotocraftApp) -> Option<Self> {
+        let state = app.session.active()?;
+        // Once the history released the opened document, there is nothing to compare the document's own with.
+        let opened = state.opened_document().unwrap_or(&state.doc);
+        let (mode, depth) = (opened.mode, opened.depth);
+        if state.doc.mode != mode {
+            Some(SingleOnly::ColorModeChanged)
+        } else if state.doc.depth != depth {
+            Some(SingleOnly::BitDepthChanged)
+        } else {
+            matches!(mode, ColorMode::Indexed | ColorMode::Bitmap).then_some(SingleOnly::ColorMode)
+        }
+    }
+}
+
+/// The view the active document gets: the kept one, unless it can only show the single view.
+fn view_now(app: &PhotocraftApp) -> CompareView {
+    if SingleOnly::of(app).is_some() { CompareView::Single } else { Remembered::of(app).view }
+}
+
 /// What the mode keeps for its next use, as `Preferences::compare_view` holds it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Remembered {
@@ -118,7 +162,7 @@ pub struct CompareSplit {
     document: DocInstance,
     /// The tool the mode gives back.
     tool_before: Tool,
-    /// The view `position` belongs to. The view shown is the remembered one, which a preference write also changes.
+    /// The view `position` belongs to. The view shown is [`view_now`], which a preference write also changes.
     view: CompareView,
     /// Where the line is, as a share of the canvas's width from its left edge, or of its height from its top for a
     /// level line; `None` until a canvas has shown the document, which puts it at the image's centre.
@@ -139,7 +183,7 @@ pub(crate) fn on(app: &PhotocraftApp) -> bool {
 
 /// The view the mode shows, while it is on.
 pub(crate) fn view(app: &PhotocraftApp) -> Option<CompareView> {
-    on(app).then(|| Remembered::of(app).view)
+    on(app).then(|| view_now(app))
 }
 
 /// Where the opened document is in memory, 0 once the history released it: the canvas then draws again, which ends the
@@ -148,16 +192,17 @@ fn opened_address(state: &photocraft_engine::DocState) -> usize {
     state.opened_document().map_or(0, |opened| Arc::as_ptr(opened) as usize)
 }
 
-/// The part of the canvas's version the mode holds: whether it shows, how, where its line is, and the opened document,
-/// which a late font draws again without a change of the current one.
-pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>, usize)> {
+/// The part of the canvas's version the mode holds: whether it shows, how, where its line is, the opened document,
+/// which a late font draws again without a change of the current one, and the scratch read errors, after which the
+/// opened image is drawn again or the mode ends ([`crate::scratch_reads`]).
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>, usize, u64)> {
     let opened = opened_address(app.session.active()?);
-    shown(app).map(|compare| (Remembered::of(app).view, compare.position.map(f64::to_bits), opened))
+    shown(app).map(|compare| (view_now(app), compare.position.map(f64::to_bits), opened, crate::scratch_reads::generation()))
 }
 
-/// Drops the place of a line of another view than the remembered one, so that the new view's line starts at the centre.
+/// Drops the place of a line of another view than the one shown, so that the new view's line starts at the centre.
 fn follow_view(app: &mut PhotocraftApp) {
-    let view = Remembered::of(app).view;
+    let view = view_now(app);
     if let Some(compare) = app.ui.compare_split.as_mut().filter(|compare| compare.view != view) {
         compare.view = view;
         compare.position = None;
@@ -205,7 +250,8 @@ fn share(rect: Rect, at: Pos2, level: bool) -> f64 {
 
 /// Runs [`COMMAND`]: `on` starts or ends the mode (without it the command toggles), `view` picks how it shows the
 /// opened image and `position` moves the line, a share of the canvas's width from 0 (its left edge) to 1, or of its
-/// height from its top. Either of the two starts the mode when it is off. Answers with all three.
+/// height from its top. Either of the two starts the mode when it is off. Answers with all three. A split view is
+/// refused for a document that has none.
 pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let given = |key: &str| params.get(key).filter(|value| !value.is_null());
     let position =
@@ -215,11 +261,14 @@ pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, 
         Some(value) => value.as_bool().ok_or("on must be a boolean")?,
         None => position.is_some() || view.is_some() || !on(app),
     };
-    if position.is_some() && view.unwrap_or(Remembered::of(app).view) == CompareView::Single {
+    if view.is_some_and(|view| view != CompareView::Single) && SingleOnly::of(app).is_some() {
+        return Err("the split views need a document in the color mode and bit depth it was opened with, other than Indexed Color and Bitmap".into());
+    }
+    if position.is_some() && view.unwrap_or(view_now(app)) == CompareView::Single {
         return Err("the view \"single\" has no line to put at a position".into());
     }
     if want && !on(app) {
-        start(app)?;
+        start(app, view)?;
     } else if !want {
         end(app);
     }
@@ -234,15 +283,28 @@ pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, 
 }
 
 /// Whether the mode is on, where its line is, and the view it shows or starts with next, as the command answers and
-/// `ui.inspect` lists it.
+/// `ui.inspect` lists it. `singleOnly` says why the active document has no split view, when it has none.
 pub(crate) fn report(app: &PhotocraftApp) -> Value {
-    let view = Remembered::of(app).view;
+    let view = view_now(app);
     let position = shown(app).filter(|compare| view != CompareView::Single && compare.view == view).and_then(|compare| compare.position);
-    json!({"on": on(app), "position": position, "view": view})
+    let mut report = json!({"on": on(app), "position": position, "view": view});
+    if let (Some(why), Some(report)) = (SingleOnly::of(app), report.as_object_mut()) {
+        report.insert("singleOnly".into(), json!(why));
+    }
+    report
 }
 
-/// Shows and remembers `view`. Another view's line starts at the image's centre.
-fn show_as(app: &mut PhotocraftApp, view: CompareView) {
+/// Whether the active document has a split view to pick.
+pub(crate) fn splits(app: &PhotocraftApp) -> bool {
+    SingleOnly::of(app).is_none()
+}
+
+/// Shows and remembers `view`. Another view's line starts at the image's centre. A document that has only the single
+/// view shows it without a choice, so nothing is remembered.
+pub(crate) fn show_as(app: &mut PhotocraftApp, view: CompareView) {
+    if SingleOnly::of(app).is_some() {
+        return;
+    }
     let now = Remembered::of(app);
     if now.view == view {
         return;
@@ -271,7 +333,8 @@ fn remember_tool(app: &mut PhotocraftApp) {
     }
 }
 
-fn start(app: &mut PhotocraftApp) -> Result<(), String> {
+/// Starts the mode, for a command that asked for the view `asked`, if it did.
+fn start(app: &mut PhotocraftApp, asked: Option<CompareView>) -> Result<(), String> {
     let document = app.session.active().and_then(|st| crate::view_cmds::doc_instance(app, st.doc.id));
     let Some(document) = document else { return Err("no document open".into()) };
     if !available(app) {
@@ -282,13 +345,30 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     // A left-over of a mode another tool or document ended goes first.
     settle(app);
     let tool_before = crate::tool_memory::selected(app);
-    let Remembered { view, zoom } = Remembered::of(app);
+    let kept = Remembered::of(app);
+    let view = view_now(app);
     let position = centre_share(app, view);
+    // An adjustment still being chosen: the mode holds its edit back, so its preview goes too.
+    app.live_adjust = None;
     // Before the switch, which would else take the Hand for a new choice and drop the tool preset's highlight.
     app.ui.compare_split = Some(CompareSplit { document, tool_before, view, position });
-    crate::tool_memory::select(app, if zoom { Tool::Zoom } else { Tool::Hand });
+    crate::tool_memory::select(app, if kept.zoom { Tool::Zoom } else { Tool::Hand });
     changed(app, tl!("Comparing with the original image."));
+    if asked.unwrap_or(kept.view) != CompareView::Single {
+        tell_converted(app);
+    }
     Ok(())
+}
+
+/// Says once per session why a converted document shows without the split view that was chosen, unless the user
+/// switched the message off.
+fn tell_converted(app: &mut PhotocraftApp) {
+    if app.ui.compare_converted_told || !matches!(SingleOnly::of(app), Some(SingleOnly::ColorModeChanged | SingleOnly::BitDepthChanged)) {
+        return;
+    }
+    let message =
+        tl!("The split views are unavailable because this document's color mode or bit depth has changed since it was opened. Only the original is shown.");
+    app.ui.compare_converted_told = crate::dialogs::alerts::info_once(app, message, CONVERTED_PREF).is_some();
 }
 
 /// Ends the mode and gives the earlier tool back, unless another tool than the mode's two was picked.
@@ -410,7 +490,8 @@ fn runs_while_on(id: &str) -> bool {
             let (group, name) = (id.split('.').next().unwrap_or(id), id.rsplit('.').next().unwrap_or(id));
             if photocraft_engine::commands::find(id).is_some() {
                 // The engine does not say which commands only read, so one it adds waits until it is listed here.
-                (matches!(group, "tools" | "swatches" | "prefs" | "document" | "session" | "command" | "jobs") && id != "document.openBefore")
+                (matches!(group, "tools" | "swatches" | "library" | "prefs" | "document" | "session" | "command" | "jobs")
+                    && !matches!(id, "document.openBefore" | "library.applyItem"))
                     || matches!(name, "list" | "info" | "get" | "inspect" | "fonts" | "hitTest" | "profileInfo" | "installedProfiles" | "revealInFinder")
                     || matches!(id, "view.moveGuide" | "view.editGuide" | "view.deleteGuide")
             } else {
@@ -470,26 +551,40 @@ pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The View dropdown, whether it had the keyboard when the last pass ended, and the window it is in.
-#[derive(Clone, Copy)]
-struct ViewFocus(egui::Id, bool, egui::ViewportId);
+/// The View dropdowns a window has shown so far (the options bar's and the contextual task bar's), each with whether it
+/// had the keyboard when the window's last pass ended.
+#[derive(Clone, Default)]
+struct ViewFocus(Vec<(egui::Id, bool)>);
 
-fn view_focus_key() -> egui::Id {
-    egui::Id::unique("pc-compare-view-focus")
+/// Each window has its own focus, and its passes know nothing of another's.
+fn view_focus_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("pc-compare-view-focus", ctx.viewport_id()))
 }
 
-/// Whether the View dropdown had the keyboard before this pass, whose Esc egui itself already took the focus for. A
-/// document's own window has a focus of its own, which says nothing about the dropdown.
+/// Whether a View dropdown had the keyboard before this pass, whose Esc egui itself already took the focus for.
 fn view_had_focus(ctx: &egui::Context) -> bool {
-    let Some(ViewFocus(id, had, window)) = ctx.data(|data| data.get_temp(view_focus_key())) else { return false };
-    if ctx.viewport_id() != window {
-        return false;
+    let key = view_focus_key(ctx);
+    let Some(ViewFocus(mut selects)) = ctx.data(|data| data.get_temp(key)) else { return false };
+    let had = selects.iter().any(|(_, had)| *had);
+    for (id, had) in &mut selects {
+        *had = focus::has(ctx, *id);
     }
-    let has = focus::has(ctx, id);
-    if has != had {
-        ctx.data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(id, has, window)));
-    }
+    ctx.data_mut(|data| data.insert_temp(key, ViewFocus(selects)));
     had
+}
+
+/// A dropdown named `name` over the three views, which writes the picked one to `picked`. A document without a split
+/// view (`splits` is false) can pick the single view only.
+pub(crate) fn view_select(ui: &mut egui::Ui, name: &str, picked: &mut CompareView, splits: bool) {
+    let views = CompareView::ALL.map(|view| Entry::new(view, view.label().to_owned()).enabled(splits || view == CompareView::Single));
+    let select = Select::new(name.to_owned(), Bind::bound(picked), &views).tooltip(tl!("Choose how the original image is shown").to_owned()).show(ui);
+    let (id, key) = (select.response.id, view_focus_key(ui.ctx()));
+    ui.ctx().data_mut(|data| {
+        let ViewFocus(selects) = data.get_temp_mut_or_default(key);
+        if !selects.iter().any(|(known, _)| *known == id) {
+            selects.push((id, false));
+        }
+    });
 }
 
 /// Esc ends the mode before it straightens a turned view, leaves a full screen mode or deselects. With the View
@@ -525,12 +620,7 @@ fn idle(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
 /// Returns whether it is.
 pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let Some(mut picked) = view(app) else { return false };
-    let views = CompareView::ALL.map(|view| Entry::new(view, view.label().to_owned()));
-    let select =
-        Select::new(tl!("View").to_owned(), Bind::bound(&mut picked), &views).tooltip(tl!("Choose how the original image is shown").to_owned()).show(ui);
-    let had = ui.ctx().data(|data| data.get_temp(view_focus_key())).is_some_and(|ViewFocus(_, had, _)| had);
-    let window = ui.ctx().viewport_id();
-    ui.ctx().data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(select.response.id, had, window)));
+    view_select(ui, tl!("View"), &mut picked, splits(app));
     show_as(app, picked);
     Divider::vertical().show(ui);
     for tool in [Tool::Zoom, Tool::Hand] {
@@ -549,7 +639,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     true
 }
 
-/// The opened image as a raster display reads it.
+/// The opened image as a raster display or the pixel grid reads it.
 struct BeforePicture {
     doc: Arc<Document>,
     display: Option<Arc<CanvasDisplay>>,
@@ -564,6 +654,8 @@ struct BeforePicture {
     look: Option<Arc<ShaderLook>>,
     /// The channel or mask view the canvas shows over its picture.
     overlay: Option<Overlay>,
+    /// Asked for another pass when a scratch tile could not be read.
+    ctx: egui::Context,
 }
 
 impl RasterSource for BeforePicture {
@@ -582,6 +674,7 @@ impl RasterSource for BeforePicture {
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         write_region(self.doc.bounds(), region, factor, out, |area, factor| {
             let render = if self.sampled { photocraft_compose::render_sampled_by } else { photocraft_compose::render_reduced_by };
+            let generation = photocraft_raster::spill::read_error_generation();
             let buf = render(&self.doc, area, factor);
             let mut image = match &self.look {
                 Some(look) => look.image(buf),
@@ -599,6 +692,11 @@ impl RasterSource for BeforePicture {
                 for (pixel, over) in image.pixels.iter_mut().zip(view) {
                     *pixel = pixel.blend(over);
                 }
+            }
+            // A tile that could not be read draws as empty, which is not the opened image: the next pass finds it and
+            // ends the mode, or draws the picture again once the tile reads.
+            if photocraft_raster::spill::check_since(generation).and_then(|()| self.doc.scratch_health()).is_err() {
+                self.ctx.request_repaint();
             }
             Some((image.size[0], image.pixels))
         });
@@ -652,13 +750,50 @@ pub(crate) struct CompareCanvas<'a> {
     pub scroll_bar: f32,
 }
 
+/// What the pixel grid reads over the opened image. It takes each line's colour from the pixel under it, so there it
+/// reads the opened image as the canvas's grid reads the current one: through the display's colour management, without
+/// the checkerboard, the shader's views and the channel view.
+pub(crate) struct OpenedGrid {
+    picture: BeforePicture,
+    /// The part of the canvas that shows the opened image.
+    opened: Rect,
+    /// The part that shows the current image; empty in the single view.
+    current: Rect,
+}
+
+/// View › Show › Pixel Grid over the canvas in `rect`, named after the canvas's `label`: `current` reads the current
+/// image. During a comparison it is drawn in two parts, each from the picture it lies over. Answers whether it drew.
+pub(crate) fn pixel_grid(ui: &mut egui::Ui, rect: Rect, label: &str, current: Option<&dyn RasterSource>, compared: Option<&OpenedGrid>) -> bool {
+    let clip = ui.clip_rect();
+    if let Some(source) = current {
+        if let Some(compared) = compared {
+            ui.set_clip_rect(clip.intersect(compared.current));
+        }
+        PixelGrid::new(label.to_owned(), source).show_at(ui, rect);
+        ui.set_clip_rect(clip);
+    }
+    if let Some(compared) = compared {
+        ui.set_clip_rect(clip.intersect(compared.opened));
+        let name = format!("{label} {}", tl!("Original"));
+        PixelGrid::new(name, &compared.picture as &dyn RasterSource).id_salt("pc-compare-before-grid").show_at(ui, rect);
+        ui.set_clip_rect(clip);
+    }
+    current.is_some() || compared.is_some()
+}
+
 /// The opened image left of the line or above it, and the line, over the picture of the active document's own canvas; in
-/// the single view the opened image alone. `frame` gives the display the canvas picture's grid and edge.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareCanvas<'_>, frame: impl for<'d> Fn(RasterDisplay<'d>) -> RasterDisplay<'d>) {
+/// the single view the opened image alone. `frame` gives the display the canvas picture's grid and edge. Answers what
+/// the pixel grid, drawn later, reads over the opened image; `None` while the canvas shows no comparison.
+pub(crate) fn show(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    canvas: &CompareCanvas<'_>,
+    frame: impl for<'d> Fn(RasterDisplay<'d>) -> RasterDisplay<'d>,
+) -> Option<OpenedGrid> {
     follow_view(app);
-    let Some(compare) = shown(app).copied().filter(|_| canvas.shows) else { return };
-    let Some(state) = app.session.active() else { return };
-    let view = Remembered::of(app).view;
+    let compare = shown(app).copied().filter(|_| canvas.shows)?;
+    let state = app.session.active()?;
+    let view = view_now(app);
     let centre = image_centre(canvas.view, state.doc.size);
     let position = compare.position.unwrap_or_else(|| share(canvas.rect, centre, view.level()));
     let before = match app.session.before_image() {
@@ -669,7 +804,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
             end(app);
             app.ui.status = error;
             app.ui.status_error = true;
-            return;
+            return None;
         }
     };
     let (display, display_key) = canvas_display(app, &before, canvas.output);
@@ -678,18 +813,37 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     // image made from it may come at the address the last one had.
     let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize, opened_address(state));
     // The views the current image is seen through: a difference across the line is always an edit.
-    let look = canvas.gpu.then(|| ShaderLook::of(app, &before, canvas.output, hdr_preview(app, &state.doc))).flatten();
+    let look = canvas.gpu.then(|| ShaderLook::of(app, &before, &state.doc, canvas.output, hdr_preview(app, &state.doc))).flatten();
     let doc = displayed(ui.ctx(), before);
     let overlay = app.session.active_index().and_then(|idx| Overlay::of(app, idx, &doc, canvas.output));
     let views = (look.as_ref().map(|look| look.key), overlay.as_ref().map(|overlay| overlay.key), canvas.checker);
-    let revision = Revision::of(&(made, display_key, sampled, on_white, views));
-    let picture = BeforePicture { doc, display, revision, sampled, on_white, checker: canvas.checker, look, overlay };
-    let mut opened = canvas.rect;
+    let scratch = crate::scratch_reads::generation();
+    let revision = Revision::of(&(made, display_key, sampled, on_white, views, scratch));
+    let grid = BeforePicture {
+        doc: doc.clone(),
+        display: display.clone(),
+        revision: Revision::of(&(made, display_key, scratch)),
+        sampled: false,
+        on_white: false,
+        checker: None,
+        look: None,
+        overlay: None,
+        ctx: ui.ctx().clone(),
+    };
+    let picture = BeforePicture { doc, display, revision, sampled, on_white, checker: canvas.checker, look, overlay, ctx: ui.ctx().clone() };
+    let (mut opened, mut current) = (canvas.rect, canvas.rect);
     match view {
-        CompareView::LeftRight => opened.max.x = line_at(canvas.rect, position, false, canvas.scroll_bar),
-        CompareView::TopBottom => opened.max.y = line_at(canvas.rect, position, true, canvas.scroll_bar),
-        CompareView::Single => {}
+        CompareView::LeftRight => {
+            opened.max.x = line_at(canvas.rect, position, false, canvas.scroll_bar);
+            current.min.x = opened.max.x;
+        }
+        CompareView::TopBottom => {
+            opened.max.y = line_at(canvas.rect, position, true, canvas.scroll_bar);
+            current.min.y = opened.max.y;
+        }
+        CompareView::Single => current.max = current.min,
     }
+    let grid = Some(OpenedGrid { picture: grid, opened, current });
     ui.scope_builder(UiBuilder::new().max_rect(canvas.rect).id_salt("pc-compare-before"), |ui| {
         ui.shrink_clip_rect(opened);
         let name = format!("{} {}", canvas.label, tl!("Original"));
@@ -697,7 +851,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
         frame(picture).show_at(ui, canvas.rect);
     });
     if view == CompareView::Single {
-        return;
+        return grid;
     }
     let mut next = position;
     let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next)).clear_of(canvas.scroll_bar);
@@ -710,6 +864,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
         compare.position = Some(next);
         ui.ctx().request_repaint();
     }
+    grid
 }
 
 /// The screen coordinate of a line at the share `position` of `rect`'s width, or of its height for a `level` line. It is

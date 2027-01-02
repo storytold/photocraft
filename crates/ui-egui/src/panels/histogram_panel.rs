@@ -594,16 +594,21 @@ fn scope_channels(h: &Histograms, mode: ColorMode) -> Vec<ScopeChannel<'_>> {
         .collect()
 }
 
-/// The Color Samplers' ticks on the plot: each sampler's level in `channel` (the composite while Colors shows).
-fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChannel) -> Vec<(f32, Label)> {
+/// The Color Samplers' ticks on the plot: each sampler's level in `channel` (the composite while Colors shows). A
+/// 32-bit RGB document's histogram counts sRGB-encoded levels, so its markers encode the unrounded composite the same way.
+pub(crate) fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChannel) -> Vec<(f32, Label)> {
     let mark_channel = if channel == HistChannel::Colors { HistChannel::Composite } else { channel };
+    let encode = app.session.active().is_some_and(|st| tone::encodes_srgb(&st.doc));
     let depth = app.session.active().map_or(photocraft_doc::SampleType::U8, |state| state.doc.depth);
     crate::panels::sampler_readouts(app)
         .iter()
         .filter_map(|v| {
-            let rgb = v["rgb"].as_array()?.iter().filter_map(Value::as_f64).map(|c| (c / 255.0) as f32).collect::<Vec<_>>();
-            let (&red, &green, &blue) = (rgb.first()?, rgb.get(1)?, rgb.get(2)?);
-            Some((f32::from(channel_level(mode, depth, mark_channel, [red, green, blue, 1.0])), Label::from(v["number"].to_string())))
+            let list = |key: &str, scale: f64| -> Option<[f32; 3]> {
+                let c = v[key].as_array()?.iter().filter_map(Value::as_f64).map(|c| (c / scale) as f32).collect::<Vec<_>>();
+                Some([*c.first()?, *c.get(1)?, *c.get(2)?])
+            };
+            let rgb = if encode { list("composite", 1.0).or_else(|| list("rgb", 255.0))?.map(tone::srgb_level) } else { list("rgb", 255.0)? };
+            Some((f32::from(channel_level(mode, depth, mark_channel, [rgb[0], rgb[1], rgb[2], 1.0])), Label::from(v["number"].to_string())))
         })
         .collect()
 }
