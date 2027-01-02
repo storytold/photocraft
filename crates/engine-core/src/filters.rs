@@ -886,6 +886,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         label = name.to_string();
     }
+    // Color Halftone on each ink of a Multichannel document in turn screens the ink as ink, and so does a call on the one
+    // ink of a document, however its target was reached (#27381).
+    let screens_ink = id == COLOR_HALFTONE
+        && s.active().is_some_and(|st| {
+            crate::channel_cmds::is_multichannel_ink(&st.doc, p) && (s.slot_or_default::<ScreeningInks>().0 || crate::channel_cmds::has_one_ink(&st.doc))
+        });
     if id == "filter.blur.motionBlur" {
         motion_blur_refusal(s, p)?;
     }
@@ -958,6 +964,20 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                     let read = if matches!(fp, FilterParams::FindEdges) { area.inflate(1) } else { area };
                     tone.reach_with([read.intersect(&content)], || ctx.check())?;
                     tone.painted = filter(&tone.painted, &fp, area, frame, selection.as_ref(), extent)?;
+                    tone.store_with(surf, area, || ctx.check())?;
+                } else if screens_ink {
+                    // The filter draws its dots in the dark of a grey image: it screens the ink's tone, which goes back as ink.
+                    // Tiles are turned over and stored with the job's check, as for Find Edges and Solarize above.
+                    let mut tone = crate::channel_cmds::InkTone::lazy(surf)?;
+                    // Only what the filter reads for `area`: the area grown by its halo, as the tiled run reads.
+                    let read = match fp.halo_for(frame) {
+                        algo::Halo::Radius(r) if !area.is_empty() => area.inflate(r).intersect(&content),
+                        algo::Halo::Radius(_) => area,
+                        algo::Halo::Bounds => content,
+                    };
+                    tone.reach_with([read], || ctx.check())?;
+                    let screened = filter(tone.split().0, &fp, area, frame, selection.as_ref(), extent)?;
+                    *tone.split().1 = screened;
                     tone.store_with(surf, area, || ctx.check())?;
                 } else {
                     *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
@@ -1493,6 +1513,77 @@ pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
         used.insert(key.to_owned(), value);
     }
     s.slot_or_default_mut::<LastHalftoneValues>().0 = Some(used);
+}
+
+/// Set while Color Halftone runs on each ink of a Multichannel document in turn (#27381): an ink stores the amount of
+/// ink, and the dots the filter draws on it are then ink, as they are the dark of a channel in RGB. With two inks or
+/// more, one targeted or named ink keeps being screened as a grey image; the one ink of a document is screened as ink
+/// whatever targets it (`has_one_ink`).
+#[derive(Default)]
+pub(crate) struct ScreeningInks(pub(crate) bool);
+
+/// `params` of Color Halftone for the ink at `position` among the inks it runs on (#27381). Each ink is a one-channel
+/// image, which the filter screens at the angle of Channel 1, so that ink gets the angle entered for its own channel:
+/// Channel 1 for the first ink, Channel 2 for the second, Channel 3 for the third and Channel 4 for the fourth and any
+/// later one. An angle the params leave out is that channel's default.
+pub(crate) fn halftone_for_ink(params: &mut Value, position: usize) {
+    let channel = position.min(3) + 1;
+    let (Some(key), Some(default)) = (HALFTONE_VALUES.get(channel), HALFTONE_DEFAULTS.get(channel)) else { return };
+    let angle = params.get(*key).cloned().unwrap_or_else(|| json!(default));
+    if let Some(object) = params.as_object_mut() {
+        object.insert("channel1".into(), angle);
+    }
+}
+
+/// What the session remembers of its Color Halftone runs, kept before a run on every ink so that a failure on a later
+/// ink can put it back (#27381): the inks before it ran with their own angle as Channel 1.
+pub(crate) struct HalftoneMemory(Option<serde_json::Map<String, Value>>, Option<LastRun>);
+
+impl HalftoneMemory {
+    pub(crate) fn of(s: &Session) -> Self {
+        Self(s.slot_or_default::<LastHalftoneValues>().0.clone(), s.last_runs.get(COLOR_HALFTONE).cloned())
+    }
+
+    pub(crate) fn restore(self, s: &mut Session) {
+        s.slot_or_default_mut::<LastHalftoneValues>().0 = self.0;
+        match self.1 {
+            Some(run) => s.last_runs.insert(COLOR_HALFTONE.to_owned(), run),
+            None => s.last_runs.remove(COLOR_HALFTONE),
+        };
+    }
+}
+
+/// After Color Halftone ran on every ink (#27381): the session's last values, the journal entry from `mark` on (Last
+/// Filter, a recorded action) and the reply `last` hold the four angles of `params`, as entered, not those the last
+/// ink ran with.
+pub(crate) fn keep_entered_halftone_values(s: &mut Session, params: &Value, mark: usize, last: &mut Value) {
+    let angles: Vec<(&str, Value)> = HALFTONE_VALUES
+        .iter()
+        .zip(HALFTONE_DEFAULTS)
+        .skip(1)
+        .map(|(key, default)| (*key, params.get(*key).cloned().unwrap_or_else(|| json!(default))))
+        .collect();
+    let mut remembered = s.slot_or_default::<LastHalftoneValues>().0.clone().unwrap_or_default();
+    let run = s.last_runs.entry(COLOR_HALFTONE.to_owned()).or_default();
+    for (key, angle) in &angles {
+        remembered.insert((*key).to_owned(), angle.clone());
+        run.values.insert((*key).to_owned(), angle.clone());
+    }
+    s.slot_or_default_mut::<LastHalftoneValues>().0 = Some(remembered);
+    if s.journal.len() > mark
+        && let Some((id, entry)) = s.journal.last_mut()
+        && id == COLOR_HALFTONE
+        && let Some(object) = entry.as_object_mut()
+    {
+        for (key, angle) in &angles {
+            object.insert((*key).to_owned(), angle.clone());
+        }
+    }
+    // The reply lists the angles as the filter read them, as it does after a run on one image.
+    if let Some(reply) = last.get_mut("filter").and_then(|f| f.get_mut("angles")) {
+        let read = HALFTONE_DEFAULTS.iter().skip(1).zip(&angles).map(|(default, (_, angle))| json!(angle.as_f64().unwrap_or(*default) as f32));
+        *reply = Value::Array(read.collect());
+    }
 }
 
 /// Make Work Path's tolerance (#29307): the last explicit in-range value a run of it committed, not yet taken by the

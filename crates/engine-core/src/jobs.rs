@@ -2541,7 +2541,7 @@ impl Session {
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
     /// leaves the document, the history, Fade, the journal and the filter's remembered values (`last_runs`) as they were. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
-    fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
+    pub(crate) fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
         crate::filters_ext::share_pattern(id, &mut params);
         let captured_background = self.supply_ink_filter_colours(id, &mut params);
         let index = self.active.ok_or(EngineError::NoDocument)?;
@@ -2592,6 +2592,9 @@ impl Session {
                 if ink_filter || crate::channel_cmds::ink_adjustment(id) {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
                     self.journal_inks_as_one_step(journal_mark, own_key, captured_background);
+                    if id == crate::filters::COLOR_HALFTONE {
+                        crate::filters::keep_entered_halftone_values(self, &params, journal_mark, &mut last);
+                    }
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
                     self.edit_state.fade = None;
                 }
@@ -2641,11 +2644,28 @@ impl Session {
         self.journal.push((id, params));
     }
 
+    /// Color Halftone screens each ink at the angle entered for its own channel, as ink (#27381).
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
-        for &ink in inks {
+        let halftone = id == crate::filters::COLOR_HALFTONE;
+        // A failure on a later ink leaves no values behind of the inks that ran before it.
+        let remembered = halftone.then(|| crate::filters::HalftoneMemory::of(self));
+        self.slot_or_default_mut::<crate::filters::ScreeningInks>().0 = halftone;
+        let result = self.run_each_ink(id, params, inks, key, last);
+        self.slot_or_default_mut::<crate::filters::ScreeningInks>().0 = false;
+        if let (Err(_), Some(remembered)) = (&result, remembered) {
+            remembered.restore(self);
+        }
+        result
+    }
+
+    fn run_each_ink(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
+        for (position, &ink) in inks.iter().enumerate() {
             let mut each = if params.is_object() { params.clone() } else { json!({}) };
             each["target"] = json!({ "channel": ink });
             each["coalesce"] = json!(key);
+            if id == crate::filters::COLOR_HALFTONE {
+                crate::filters::halftone_for_ink(&mut each, position);
+            }
             match self.dispatch(id, each, false)? {
                 Started::Done(v) => *last = v,
                 Started::Job(j) => *last = self.wait_job(j)?,

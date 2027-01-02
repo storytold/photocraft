@@ -817,9 +817,9 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
 /// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
 /// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Pointillize #31670; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
 /// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235; Tiles #32178; Diffuse and Fibers #29491 #29863;
-/// Mezzotint #30882).
+/// Mezzotint #30882; Color Halftone, which screens each ink at the angle of its own channel, #27381).
 /// For membership including tone filters, use [`is_ink_filter`].
-pub const INK_FILTERS: [&str; 33] = [
+pub const INK_FILTERS: [&str; 34] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -840,6 +840,7 @@ pub const INK_FILTERS: [&str; 33] = [
     "filter.pixelate.mezzotint",
     "filter.pixelate.mosaic",
     "filter.pixelate.pointillize",
+    "filter.pixelate.colorHalftone",
     "filter.render.clouds",
     "filter.render.differenceClouds",
     "filter.render.fibers",
@@ -907,6 +908,13 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
         && params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64) == Some(first as u64)
 }
 
+/// Whether a Multichannel document holds exactly one ink (besides any alpha channel). Its ink cannot be told from
+/// "every ink": `channel.target`, the filter preview's session and a History jump (#28413) clear the view's every-ink
+/// flag for it, and a target naming it is the same ink, so Color Halftone screens it as ink on every path (#27381).
+pub(crate) fn has_one_ink(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.iter().filter(|c| c.spot.is_some()).count() == 1
+}
+
 /// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
 /// document is targeted (#19850): the engine's real target there is all of them, as it is every
 /// colour channel while the composite is targeted in RGB. `None` for any other target, for a
@@ -929,7 +937,9 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
         Some(_) => return None,
     }
     let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
-    (inks.len() > 1 || inks.len() == 1 && ink_tone_filter(id)).then_some(inks)
+    // Color Halftone on several inks screens each as ink because it runs on them in turn; a document of one ink takes the
+    // same path, so the run is one step with no target in the journal (#27381).
+    (inks.len() > 1 || inks.len() == 1 && (ink_tone_filter(id) || id == crate::filters::COLOR_HALFTONE)).then_some(inks)
 }
 
 /// The alpha channel a stroke with `params` paints besides the colour channels (#28560): the one targeted

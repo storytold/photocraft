@@ -660,6 +660,8 @@ mod blur_gallery_history_name_tests;
 #[cfg(test)]
 mod color_halftone_last_values_tests;
 #[cfg(test)]
+mod color_halftone_multichannel_tests;
+#[cfg(test)]
 mod color_halftone_script_radius_tests;
 #[cfg(test)]
 mod crystallize_seed_tests;
