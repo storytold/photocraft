@@ -2687,13 +2687,13 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                             batch.push(next);
                         }
                     }
-                    delete_shapes(app, ctx, &batch);
+                    request_delete_shapes(app, ctx, batch);
                     continue;
                 }
                 PresetEvent::Footer(PresetFooterEvent::Delete) => {
                     let keys = shapes_deletable(ctx, &app.ui.presets_ui);
                     if !keys.is_empty() {
-                        delete_shapes(app, ctx, &keys);
+                        request_delete_shapes(app, ctx, keys);
                     }
                     continue;
                 }
@@ -3169,12 +3169,85 @@ fn shift_sel_after_delete(snap: &mut ShapesSelSnapshot, dg: usize, di: Option<us
     snap.anchor = snap.anchor.and_then(|t| shift_sel_target_after_delete(t, dg, di));
 }
 
+#[derive(PartialEq)]
+struct ShapesDeleteSnapshot {
+    presets_revision: craft::tracked::Revision,
+    custom_shapes: Vec<(String, photocraft_doc::vector::Path)>,
+}
+
+fn shapes_delete_snapshot(app: &PhotocraftApp) -> ShapesDeleteSnapshot {
+    ShapesDeleteSnapshot {
+        presets_revision: app.session.presets().revision(),
+        custom_shapes: app.session.edit_state.custom_shapes.iter().map(|s| (s.name.clone(), s.path.clone())).collect(),
+    }
+}
+
+pub(crate) struct PendingShapesDelete {
+    keys: Vec<PresetKey>,
+    snapshot: ShapesDeleteSnapshot,
+}
+
+/// Deletes a single shape immediately, or asks once before deleting multiple items or any group.
+fn request_delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: Vec<PresetKey>) {
+    if keys.len() > 1 || keys.iter().any(|key| matches!(key, PresetKey::Group(_))) {
+        ask_to_delete_shapes(app, keys);
+    } else {
+        delete_shapes(app, ctx, &keys);
+    }
+}
+
+/// Asks once before deleting a shape group or a multi-selection of shapes and groups.
+fn ask_to_delete_shapes(app: &mut PhotocraftApp, keys: Vec<PresetKey>) {
+    let lang = crate::i18n::current();
+    let (title, question) = match keys.as_slice() {
+        [PresetKey::Group(group)] => (tl!("Delete Group"), crate::i18n::fmt(tl!("Delete the group “{group}” and its shapes?"), &[("group", group.as_str())])),
+        _ if keys.iter().all(|key| matches!(key, PresetKey::Item(_))) => {
+            (tl!("Delete Shapes"), crate::i18n::trn(lang, keys.len() as u64, "Delete the {n} selected shape?", "Delete the {n} selected shapes?"))
+        }
+        _ if keys.iter().all(|key| matches!(key, PresetKey::Group(_))) => (
+            tl!("Delete Groups"),
+            crate::i18n::trn(lang, keys.len() as u64, "Delete the {n} selected group and its shapes?", "Delete the {n} selected groups and their shapes?"),
+        ),
+        _ => (
+            tl!("Delete Shapes"),
+            crate::i18n::trn(lang, keys.len() as u64, "Delete the {n} selected shape or group?", "Delete the {n} selected shapes and groups?"),
+        ),
+    };
+    let prompt = StandardPrompt::custom(question.clone())
+        .title(title.to_owned())
+        .icon(craft::behavior::IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(PendingShapesDelete { keys, snapshot: shapes_delete_snapshot(app) });
+    match crate::dialogs::alerts::open_prompt(app, prompt) {
+        Ok(_) => craft::ui::runtime::access::announce(app.ctx(), question, craft::ui::runtime::access::Politeness::Assertive),
+        Err(_) => crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then delete the shapes again.")),
+    }
+}
+
+/// Handles the Shapes delete confirmation prompt even if the Shapes panel is no longer being drawn.
+pub(crate) fn answer_shapes_delete(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(pending) = answer.take_tag::<PendingShapesDelete>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    if shapes_delete_snapshot(app) != pending.snapshot {
+        crate::dialogs::alerts::report_error(app, tl!("The shape presets changed. Please request deletion again."));
+        return true;
+    }
+    if delete_shapes(app, ctx, &pending.keys) {
+        craft::ui::runtime::access::announce(ctx, tl!("Shapes deleted."), craft::ui::runtime::access::Politeness::Polite);
+    }
+    true
+}
+
 /// Deletes every shape and group in `keys` from the Shapes panel via `shape.presets.edit`,
 /// removing individual shapes in reverse group-name position order first (so duplicate-named
 /// shapes never shift each other's positions) and skipping shapes inside a deleted group,
 /// then removing groups in reverse index order (a group whose name has spaces around it is left, as the command reads
 /// group names trimmed). Keeps `custom_shape` and any surviving selection items pointing at their shapes.
-fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey]) {
+/// Returns `true` when at least one item or group was deleted and none failed or were skipped.
+fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey]) -> bool {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
     let stored = app.session.presets().shapes.len();
@@ -3204,6 +3277,8 @@ fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey
     items.sort_unstable_by(|a, b| b.4.cmp(&a.4).then_with(|| b.0.cmp(&a.0)).then_with(|| b.1.cmp(&a.1)));
 
     let mut snap = snapshot_shapes_selection(app, ctx);
+    let attempted = items.len() + group_indices.len();
+    let mut deleted = 0usize;
 
     for (gi, ii, group, name, pos) in items {
         let now_groups = photocraft_engine::presets::shapes::all_groups(&app.session);
@@ -3213,6 +3288,7 @@ fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey
         if run(app, "shape.presets.edit", params).is_some() {
             keep_chosen_shapes(app, chosen);
             shift_sel_after_delete(&mut snap, gi, Some(ii));
+            deleted += 1;
         }
     }
 
@@ -3230,10 +3306,12 @@ fn delete_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, keys: &[PresetKey
         if run(app, "shape.presets.edit", params).is_some() {
             keep_chosen_shapes(app, chosen);
             shift_sel_after_delete(&mut snap, gi, None);
+            deleted += 1;
         }
     }
 
     rekey_shapes_selection(app, ctx, snap, None);
+    deleted > 0 && deleted == attempted
 }
 
 /// The key the row `key` has once the row `old` is renamed `text`: `old` itself (`itself`), whose qualified key keeps its

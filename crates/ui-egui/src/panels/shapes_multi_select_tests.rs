@@ -133,6 +133,15 @@ fn ctrl_click_toggles_shapes_and_groups_together_without_changing_tool_or_docume
     assert_eq!(h.state().session.active().unwrap().history.past_len(), history_before);
 }
 
+fn confirm_delete(h: &mut H) {
+    assert!(
+        crate::dialogs::alerts::prompt_tagged::<super::preset_browser::PendingShapesDelete>(h.state()).is_some(),
+        "confirmation dialog should be open before deleting multiple shapes or a group"
+    );
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+}
+
 #[test]
 fn trash_button_removes_all_selected_shapes_and_groups() {
     let mut h = harness(|_| {});
@@ -142,6 +151,8 @@ fn trash_button_removes_all_selected_shapes_and_groups() {
 
     let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
     click(&mut h, trash, Modifiers::NONE);
+    assert!(symbol_names(&h).contains(&"Heart".to_string()), "nothing is deleted before confirming");
+    confirm_delete(&mut h);
 
     assert!(!h.state().ui.status_error, "deleting shapes and groups should succeed: {}", h.state().ui.status);
     let symbols = symbol_names(&h);
@@ -154,6 +165,30 @@ fn trash_button_removes_all_selected_shapes_and_groups() {
 }
 
 #[test]
+fn cancelling_delete_confirmation_keeps_all_selected_shapes_and_groups() {
+    let mut h = harness(|_| {});
+    click_shape(&mut h, "Heart", Modifiers::NONE);
+    click_shape(&mut h, "Burst", Modifiers::COMMAND);
+    click_group(&mut h, "Arrows", Modifiers::COMMAND);
+
+    let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
+    click(&mut h, trash, Modifiers::NONE);
+    assert!(crate::dialogs::alerts::prompt_tagged::<super::preset_browser::PendingShapesDelete>(h.state()).is_some());
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+
+    assert!(crate::dialogs::alerts::prompt_tagged::<super::preset_browser::PendingShapesDelete>(h.state()).is_none());
+    let symbols = symbol_names(&h);
+    assert!(symbols.contains(&"Heart".to_string()) && symbols.contains(&"Burst".to_string()), "cancelling keeps all shapes");
+    assert!(group_names(&h).contains(&"Arrows".to_string()), "cancelling keeps selected groups");
+    assert_eq!(
+        selected_keys(&h),
+        [PresetKey::Item("Heart".into()), PresetKey::Item("Burst".into()), PresetKey::Group("Arrows".into())],
+        "cancelling keeps the selection"
+    );
+}
+
+#[test]
 fn delete_key_removes_all_selected_shapes_and_groups() {
     let mut h = harness(|_| {});
     click_shape(&mut h, "Heart", Modifiers::NONE);
@@ -162,6 +197,8 @@ fn delete_key_removes_all_selected_shapes_and_groups() {
 
     h.key_press(Key::Delete);
     h.run_steps(4);
+    assert!(symbol_names(&h).contains(&"Heart".to_string()), "nothing is deleted before confirming");
+    confirm_delete(&mut h);
 
     assert!(!h.state().ui.status_error, "Delete key should remove every selected shape and group: {}", h.state().ui.status);
     let symbols = symbol_names(&h);
@@ -193,6 +230,7 @@ fn deleting_duplicate_named_custom_shapes_removes_only_selected_ones() {
     click(&mut h, dups[2], Modifiers::COMMAND);
     h.key_press(Key::Delete);
     h.run_steps(4);
+    confirm_delete(&mut h);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
     assert_eq!(custom_shape_knot_counts(&h), [4], "both selected duplicates are removed and the unselected middle one stays");
 
@@ -204,6 +242,7 @@ fn deleting_duplicate_named_custom_shapes_removes_only_selected_ones() {
     click(&mut h, dups[2], Modifiers::SHIFT);
     let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
     click(&mut h, trash, Modifiers::NONE);
+    confirm_delete(&mut h);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
     assert!(custom_shape_knot_counts(&h).is_empty(), "all three selected duplicates are removed");
     assert!(!h.state().ui.presets_ui.selected.contains_key(SHAPES.id));
@@ -218,6 +257,7 @@ fn deleting_group_and_its_own_shape_together_succeeds_without_error() {
 
     let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
     click(&mut h, trash, Modifiers::NONE);
+    confirm_delete(&mut h);
 
     assert!(!h.state().ui.status_error, "deleting a group and its child shape together must not error: {}", h.state().ui.status);
     assert!(!group_names(&h).contains(&"Symbols".to_string()));
@@ -283,6 +323,7 @@ fn trash_keeps_selected_shapes_in_a_closed_group() {
 
     let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
     click(&mut h, trash, Modifiers::NONE);
+    confirm_delete(&mut h);
 
     let symbols = symbol_names(&h);
     assert!(symbols.contains(&"Heart".to_string()) && symbols.contains(&"Burst".to_string()), "shapes the panel does not show stay");
@@ -303,6 +344,7 @@ fn a_selection_follows_its_shapes_through_a_preset_manager_delete() {
 
     let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
     click(&mut h, trash, Modifiers::NONE);
+    confirm_delete(&mut h);
     assert_eq!(custom_shape_knot_counts(&h), [5], "the selected duplicate, not the one that took its place, is deleted");
     assert!(!symbol_names(&h).contains(&"Heart".to_string()));
 }
@@ -326,4 +368,25 @@ fn dragging_one_of_several_selected_shapes_moves_nothing() {
     };
     assert!(super::preset_browser::act(SHAPES, &moved(vec![key("Heart")]), &rows, None).is_some(), "one shape moves");
     assert!(super::preset_browser::act(SHAPES, &moved(vec![key("Heart"), key("Burst")]), &rows, None).is_none(), "several selected shapes do not");
+}
+
+#[test]
+fn stale_delete_confirmation_is_rejected_when_custom_shapes_change() {
+    let mut h = harness(add_three_duplicate_custom_shapes);
+    let dups: Vec<Pos2> = h.query_all_by_label("Dup").map(|n| n.rect().center()).collect();
+    assert_eq!(dups.len(), 3);
+    click(&mut h, dups[0], Modifiers::NONE);
+    click(&mut h, dups[2], Modifiers::COMMAND);
+    let trash = h.get_by_role_and_label(Role::Button, "Delete").rect().center();
+    click(&mut h, trash, Modifiers::NONE);
+    assert!(crate::dialogs::alerts::prompt_tagged::<super::preset_browser::PendingShapesDelete>(h.state()).is_some());
+
+    // Replace the first duplicate with a different single-subpath "Dup" while the confirmation is open.
+    crate::prefs::prefs_ui::presets::run_event(h.state_mut(), "customShapes", egui_pattern_delete(0));
+    define_polygon(h.state_mut(), "Dup", &[[0.0, 0.0], [50.0, 0.0], [100.0, 50.0], [50.0, 100.0], [0.0, 100.0], [0.0, 50.0]]);
+    assert_eq!(custom_shape_knot_counts(&h), [4, 5, 6]);
+
+    confirm_delete(&mut h);
+    assert!(h.state().ui.status_error, "stale confirmation should report an error instead of deleting replaced shapes");
+    assert_eq!(custom_shape_knot_counts(&h), [4, 5, 6], "no replacement shapes are deleted");
 }
