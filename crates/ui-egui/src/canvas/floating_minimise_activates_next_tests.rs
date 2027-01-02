@@ -312,7 +312,7 @@ fn a_second_view_closed_in_the_same_pass_does_not_keep_the_document_active() {
 /// An app that draws nothing, with Docked in the main window, a window for each of `floating`, and Docked's second view
 /// as the shown and active tab of Floating's window. Returns the second view and that window too.
 fn undrawn(floating: &[&str]) -> (Box<PhotocraftApp>, ViewKey, u64) {
-    let mut app = PhotocraftApp::with_context(egui::Context::default(), photocraft_engine::Session::new(), Default::default());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.background_jobs = false;
     open_documents(&mut app, &[&["Docked"], floating].concat(), &["Docked"]);
     let (second, window) = second_view_in_floating_window(&mut app);
