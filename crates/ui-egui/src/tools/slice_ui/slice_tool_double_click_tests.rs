@@ -2,7 +2,8 @@
 //!
 //! The shared `SliceTool` reports `SliceCommand::Options` on a double click in Slice mode too; `drain`
 //! ignores it there, while Slice Select's double click comes from the slice overlay in `canvas_controls`
-//! and keeps opening the dialog.
+//! and keeps opening the dialog. A double click with Ctrl (Command on macOS) held was not measured and
+//! keeps opening the dialog with the Slice tool.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -58,6 +59,17 @@ fn a_double_click_with_the_slice_tool_opens_no_slice_options_and_adds_nothing() 
     assert!(!options_open(&app), "the Slice tool's double click opens no Slice Options");
     assert_eq!(history(&app), steps, "no history step: {:#?}", app.session.active().unwrap().history.entries());
     assert_eq!(stored(&app), slices, "no slice added");
+}
+
+#[test]
+fn a_command_double_click_with_the_slice_tool_still_opens_slice_options() {
+    // Not measured in the reference application: it keeps today's behaviour.
+    let mut app = with_slice(Tool::Slice);
+    let (steps, slices) = (history(&app), stored(&app));
+    testing::double_click(&mut app, INSIDE, Modifiers::COMMAND);
+    assert!(options_open(&app), "a Ctrl/Command double click with the Slice tool keeps opening Slice Options");
+    assert_eq!(history(&app), steps, "opening the dialog adds no history step");
+    assert_eq!(stored(&app), slices, "opening the dialog adds no slice");
 }
 
 #[test]

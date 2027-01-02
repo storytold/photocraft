@@ -174,11 +174,16 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host
 ///
 /// The shared `SliceTool` reports `SliceCommand::Options` on a double click in Slice mode too, but the
 /// reference application opens Slice Options only from Slice Select (#29423): the overlay reports
-/// that double click when Select is the tool, so the tool's own command is left out here.
+/// that double click when Select is the tool, so the tool's own command is left out here. A double click
+/// with Ctrl (Command on macOS) held was not measured, so it keeps opening the dialog as before: the tool
+/// reports the click's `Select` (with its modifiers) just before the command.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &ToolHostResponse) {
+    let mut command_held = false;
     for event in state.take_events() {
-        if matches!(event, SliceEvent::Command(SliceCommand::Options)) {
-            continue;
+        match &event {
+            SliceEvent::Select { mods, .. } => command_held = mods.cmd || mods.ctrl,
+            SliceEvent::Command(SliceCommand::Options) if !command_held => continue,
+            _ => {}
         }
         apply(app, event);
     }
