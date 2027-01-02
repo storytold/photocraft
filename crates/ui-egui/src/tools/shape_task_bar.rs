@@ -57,6 +57,21 @@ struct ShownRect {
     rect: [f32; 4],
 }
 
+/// What the target layer's fill and stroke were when a drag of the bar's control `field` began, for the gesture,
+/// document and layer it runs on. A cancelled drag puts this back, not the preview the control showed.
+#[derive(Clone)]
+struct GestureStart {
+    field: String,
+    gesture: u64,
+    doc: u64,
+    layer: u64,
+    fill: Option<photocraft_doc::Fill>,
+    stroke: Option<photocraft_doc::ShapeStroke>,
+}
+
+/// The most gestures whose start is kept at once; a gesture that never ends (its control went away) is dropped first.
+const GESTURE_STARTS_KEPT: usize = 8;
+
 fn shown_id() -> egui::Id {
     egui::Id::unique("shape-layer-task-bar-rect")
 }
@@ -86,6 +101,17 @@ impl Corners {
             LiveShape::Rect { radii, .. } => Some(Self::Each(*radii)),
             LiveShape::Polygon { corner_radius, .. } | LiveShape::Triangle { corner_radius, .. } => Some(Self::Uniform(*corner_radius)),
             LiveShape::Ellipse { .. } | LiveShape::Line { .. } | LiveShape::ArrowLine { .. } => None,
+        }
+    }
+
+    /// Whether the radius of `corner` (`None`: every corner) is already `r`.
+    fn shows(self, corner: Option<usize>, r: f64) -> bool {
+        let same = |a: f64| (a - r).abs() < f64::EPSILON;
+        match (self, corner) {
+            (Self::Each(radii), None) => radii.iter().all(|a| same(*a)),
+            (Self::Each(radii), Some(i)) => radii.get(i).is_some_and(|a| same(*a)),
+            (Self::Uniform(a), None) => same(a),
+            (Self::Uniform(_), Some(_)) => true,
         }
     }
 
@@ -372,37 +398,103 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
                 report(app, result);
                 continue;
             }
+            // A cancelled drag (Escape) carries the value the gesture began with: restore it
+            // through the same coalesced step, so the layer ends where the drag started. A
+            // cancel with no shared start value (the target changed) has nothing to restore, and
+            // neither has one that would restore what the layer already holds (no edit reached
+            // it, so a restore would add an empty history step) or that ends a gesture which
+            // began on another layer or document.
             Change::Fill(event) => {
-                let Some(paint) = event.value() else { continue };
-                if committed(event) {
-                    recent = solid_rgb(paint).or(recent);
-                    remembered.extend(picked_gradient(paint, &gradients[0]));
+                // Read first: a cancel with no start value still ends the gesture's remembered start.
+                let start = gesture_start(ctx, t, "fill", event);
+                let Some(paint) = event.landed() else { continue };
+                if matches!(event, EditEvent::Cancel { .. }) {
+                    let Some(start) = start else { continue };
+                    if live_shape(app, t).is_none_or(|live| live.fill == start.fill) {
+                        continue;
+                    }
+                    (json!({"fill": restored_param(start.fill.as_ref(), paint, &gradients[0])}), coalesce(t, "fill", event))
+                } else {
+                    if committed(event) {
+                        recent = solid_rgb(paint).or(recent);
+                        remembered.extend(picked_gradient(paint, &gradients[0]));
+                    }
+                    (json!({"fill": fill_param(paint, &gradients[0], inks[0].filter(|_| committed(event)))}), coalesce(t, "fill", event))
                 }
-                (json!({"fill": fill_param(paint, &gradients[0], inks[0].filter(|_| committed(event)))}), coalesce(t, "fill", event))
             }
             Change::Stroke(event) => {
-                let Some(paint) = event.value() else { continue };
-                if committed(event) {
-                    recent = solid_rgb(paint).or(recent);
-                    remembered.extend(picked_gradient(paint, &gradients[1]));
+                let start = gesture_start(ctx, t, "stroke", event);
+                let Some(paint) = event.landed() else { continue };
+                if matches!(event, EditEvent::Cancel { .. }) {
+                    let Some(start) = start else { continue };
+                    if live_shape(app, t).is_none_or(|live| live.stroke == start.stroke) {
+                        continue;
+                    }
+                    // The whole stroke as it began: its colour and the width the first edit may have
+                    // changed (a width-0 stroke stays invisible, no stroke stays none).
+                    let stroke = match &start.stroke {
+                        Some(s) => match restored_param(Some(&s.paint), paint, &gradients[1]) {
+                            Value::Null => Value::Null,
+                            color => json!({"color": color, "width": s.width}),
+                        },
+                        None => Value::Null,
+                    };
+                    (json!({"stroke": stroke}), coalesce(t, "stroke", event))
+                } else {
+                    if committed(event) {
+                        recent = solid_rgb(paint).or(recent);
+                        remembered.extend(picked_gradient(paint, &gradients[1]));
+                    }
+                    let color = fill_param(paint, &gradients[1], inks[1].filter(|_| committed(event)));
+                    // Every edit turns a 0 width into the visible default.
+                    let width = crate::vector_ui::enabled_stroke_width(t.shape.stroke.as_ref().map_or(0.0, |s| s.width));
+                    let stroke = if color.is_null() { Value::Null } else { json!({"color": color, "width": width}) };
+                    (json!({"stroke": stroke}), coalesce(t, "stroke", event))
                 }
-                let color = fill_param(paint, &gradients[1], inks[1].filter(|_| committed(event)));
-                let width = t.shape.stroke.as_ref().map_or(0.0, |s| s.width);
-                let stroke = if color.is_null() { Value::Null } else { json!({"color": color, "width": crate::vector_ui::enabled_stroke_width(width)}) };
-                (json!({"stroke": stroke}), coalesce(t, "stroke", event))
             }
             Change::Cells(event) => {
-                let Some(patch) = event.value().and_then(|c| cell_patch(c, &t.shape)) else { continue };
-                (patch, coalesce(t, "stroke-cells", event))
+                let start = gesture_start(ctx, t, "stroke-cells", event);
+                let Some(change) = event.landed() else { continue };
+                if matches!(event, EditEvent::Cancel { .. }) {
+                    let Some(start) = start else { continue };
+                    let Some(live) = live_shape(app, t) else { continue };
+                    let patch = match (&start.stroke, &live.stroke) {
+                        (None, None) => continue,
+                        // The first edit made the stroke: put back the shape without one.
+                        (None, Some(_)) => json!({"stroke": null}),
+                        (Some(_), _) if cell_shown(change, &live) => continue,
+                        (Some(_), _) => match cell_patch(change, &live) {
+                            Some(patch) => patch,
+                            None => continue,
+                        },
+                    };
+                    (patch, coalesce(t, "stroke-cells", event))
+                } else {
+                    let Some(patch) = cell_patch(change, &t.shape) else { continue };
+                    (patch, coalesce(t, "stroke-cells", event))
+                }
             }
             Change::Radius(corner, event) => {
-                let Some(r) = event.value().copied().flatten().filter(|r| r.is_finite()).map(|r| r.max(0.0)) else { continue };
-                let Some(patch) = Corners::of(&t.shape).and_then(|corners| corners.patch(*corner, r)) else { continue };
                 let field = match corner {
                     None => "radius-all".to_owned(),
                     Some(i) => format!("radius-{i}"),
                 };
-                (patch, coalesce(t, &field, event))
+                let start = gesture_start(ctx, t, &field, event);
+                let Some(r) = event.landed().copied().flatten().filter(|r| r.is_finite()).map(|r| r.max(0.0)) else { continue };
+                if matches!(event, EditEvent::Cancel { .. }) {
+                    if start.is_none() {
+                        continue;
+                    }
+                    let Some(corners) = live_shape(app, t).as_ref().and_then(Corners::of) else { continue };
+                    if corners.shows(*corner, r) {
+                        continue;
+                    }
+                    let Some(patch) = corners.patch(*corner, r) else { continue };
+                    (patch, coalesce(t, &field, event))
+                } else {
+                    let Some(patch) = Corners::of(&t.shape).and_then(|corners| corners.patch(*corner, r)) else { continue };
+                    (patch, coalesce(t, &field, event))
+                }
             }
         };
         patch["layer"] = json!(t.layer.0);
@@ -419,6 +511,66 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, gradients: &[
     }
     for g in &remembered {
         crate::shape_gradient_ui::remember_recent(&mut app.ui.recent_gradients, g);
+    }
+}
+
+/// The start of the gesture `event` belongs to on control `field`: the target's fill and stroke as the gesture's first
+/// `Begin` or `Update` saw them. `t` is rebuilt from the shape every frame, so the start is kept per field, gesture,
+/// document and layer across frames; a `Commit` or `Cancel` returns it and forgets it. `None` for an event of no
+/// gesture (`Set`), and for a `Commit` or `Cancel` of a gesture that began on another layer or document, or was never
+/// seen begin: its cancel must not write to the layer it finds now.
+fn gesture_start<T>(ctx: &egui::Context, t: &Target, field: &str, event: &EditEvent<T>) -> Option<GestureStart> {
+    let gesture = event.id()?.0;
+    let key = egui::Id::unique("shape-task-bar-gesture-start");
+    let mut starts = ctx.data(|data| data.get_temp::<Vec<GestureStart>>(key)).unwrap_or_default();
+    let ends = matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. });
+    let found = starts.iter().position(|s| s.field == field && s.gesture == gesture && s.doc == t.doc && s.layer == t.layer.0);
+    let start = match found {
+        Some(i) if ends => Some(starts.remove(i)),
+        Some(i) => Some(starts[i].clone()),
+        None if ends => None,
+        None => {
+            let start =
+                GestureStart { field: field.to_owned(), gesture, doc: t.doc, layer: t.layer.0, fill: t.shape.fill.clone(), stroke: t.shape.stroke.clone() };
+            if starts.len() >= GESTURE_STARTS_KEPT {
+                starts.remove(0);
+            }
+            starts.push(start.clone());
+            Some(start)
+        }
+    };
+    ctx.data_mut(|data| data.insert_temp(key, starts));
+    start
+}
+
+/// The target layer's shape as the document holds it now, which is newer than `t` when an earlier change of this pass
+/// edited it; `None` when the active document is another one or the layer is gone or no shape.
+fn live_shape(app: &PhotocraftApp, t: &Target) -> Option<ShapeLayer> {
+    let st = app.session.active().filter(|st| st.doc.id.0 == t.doc)?;
+    match &st.doc.layer(t.layer)?.content {
+        LayerContent::Shape(shape) => Some(shape.clone()),
+        _ => None,
+    }
+}
+
+/// The `shape.edit` parameter that puts a paint back to `start`, the layer's own fill as the gesture began: a solid
+/// as its stored colour (a CMYK or Lab colour keeps its model, not the RGB preview the chip showed) and a gradient
+/// with its stops as stored. A start the chip cannot show (none, a pattern) restores what the chip showed, `paint`.
+fn restored_param(start: Option<&photocraft_doc::Fill>, paint: &Paint, base: &photocraft_doc::Fill) -> Value {
+    match start {
+        Some(photocraft_doc::Fill::Solid(color)) => json!(color),
+        Some(fill @ photocraft_doc::Fill::Gradient { .. }) => crate::shape_paint_ui::paint_param(fill),
+        _ => fill_param(paint, base, None),
+    }
+}
+
+/// Whether the stroke of `shape` already has what a cancelled cell gesture would restore.
+fn cell_shown(change: &ShapeChange, shape: &ShapeLayer) -> bool {
+    let appearance = crate::shape_paint_ui::appearance_of(shape, false);
+    match change {
+        ShapeChange::StrokeWidth(w) => appearance.stroke_width == *w,
+        ShapeChange::StrokeStyle { style, width, .. } => appearance.stroke_style == *style && width.is_none_or(|w| appearance.stroke_width == w),
+        _ => false,
     }
 }
 
@@ -479,3 +631,7 @@ mod task_bar_corner_radius_label_tests;
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_selection_tests.rs"]
 mod task_bar_shape_layer_selection_tests;
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_escape_tests.rs"]
+mod task_bar_shape_layer_escape_tests;
