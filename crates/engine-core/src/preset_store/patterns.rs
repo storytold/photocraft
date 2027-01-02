@@ -5,7 +5,8 @@
 //!   when the pattern enters the library and deleted when it leaves it;
 //! - `pattern-<hash>.preview.pat`: the same pattern shrunk to at most [`PREVIEW_SIDE`] px, for
 //!   patterns larger than that;
-//! - `patterns.json`: the library order, names and full sizes (renaming rewrites only this file).
+//! - `patterns.json`: the library order, names and full sizes (renaming rewrites only this file),
+//!   and the built-in patterns the user deleted, which stay deleted after a restart (#31570).
 //!
 //! Opening the store reads the index and the previews, never a large pattern's pixels: texture
 //! libraries run to gigabytes (Debaser's colour libraries hold twenty 4500 × 4500 px patterns per
@@ -16,7 +17,7 @@
 //! Built-in patterns are never written. A pattern file or index that fails to load is left on
 //! disk untouched and never overwritten or deleted; a missing index is an empty library.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use photocraft_color::ColorMode;
 use photocraft_doc::{ColorTable, Pattern};
@@ -99,6 +100,20 @@ mod hex_table {
 struct IndexFile {
     version: u32,
     patterns: Vec<Entry>,
+    /// Built-in patterns the user deleted (by id), as the brush index's `hidden_builtins`. Missing
+    /// in older files and left out when empty, so such an index is written as before. A value of
+    /// the wrong type counts as missing: damage to this field doesn't hide the stored patterns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_ids")]
+    hidden_builtins: Vec<String>,
+}
+
+/// The strings of a JSON array; anything else is no ids.
+fn lenient_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(match value {
+        serde_json::Value::Array(items) => items.into_iter().filter_map(|v| if let serde_json::Value::String(s) = v { Some(s) } else { None }).collect(),
+        _ => Vec::new(),
+    })
 }
 
 /// The store's view of the pattern files it owns.
@@ -106,15 +121,27 @@ struct IndexFile {
 pub(super) struct PatternFiles {
     /// The index as last loaded or written.
     pub index: Vec<Entry>,
+    /// The deleted built-ins (ids) as last loaded or written: attaching the store removes them
+    /// from the library.
+    pub hidden_builtins: Vec<String>,
     /// `patterns.json` exists but failed to load: never written.
     pub index_skipped: bool,
     /// Pattern files that failed to load: never written or deleted.
     pub skipped: HashSet<String>,
-    /// Patterns that couldn't be written (too large, I/O error): not retried this session, so
-    /// one failure is one warning.
-    pub failed: HashSet<String>,
+    /// Patterns that couldn't be written (too large, I/O error), by id, with their revision
+    /// ([`PatternLibrary::revs`]) then: not retried this session until the user brings in new
+    /// pixels for them, so one failure is one warning.
+    pub failed: HashMap<String, u64>,
+    /// By id, the revision ([`PatternLibrary::revs`]) of the pixels last written to the pattern's files this session.
+    /// An indexed pattern whose revision differs has new pixels the files don't hold: one deleted while the index
+    /// couldn't be saved, then imported again under its id.
+    pub saved_revs: HashMap<String, u64>,
     pub pixels_rev: u64,
     pub pending_removals: HashSet<String>,
+    /// Files taken back from `pending_removals` because the library names their pattern again,
+    /// until the index names them: still the store's own, so new pixels may overwrite them, also
+    /// after a failed write or an index that couldn't be saved.
+    pub reclaimed: HashSet<String>,
 }
 
 impl PatternFiles {
@@ -200,8 +227,8 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
             return (Vec::new(), files);
         }
     };
-    let index = match serde_json::from_slice::<IndexFile>(&bytes) {
-        Ok(f) if f.version == 1 => f.patterns,
+    let (index, hidden) = match serde_json::from_slice::<IndexFile>(&bytes) {
+        Ok(f) if f.version == 1 => (f.patterns, f.hidden_builtins),
         Ok(f) => {
             warnings.push(format!("patterns: {PATTERNS_FILE} skipped: unsupported version {}", f.version));
             files.index_skipped = true;
@@ -220,6 +247,13 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
             .push("patterns: invalid/duplicate index entries; preserve files and recover patterns.json before saving (legacy PAT is not reimported)".into());
         files.index_skipped = true;
         return (Vec::new(), files);
+    }
+    // Only built-in ids, once each: an edited index can't hide the user's own patterns.
+    let builtins = crate::pattern_cmds::builtin();
+    for id in hidden {
+        if builtins.iter().any(|b| b.id == id) && !files.hidden_builtins.contains(&id) {
+            files.hidden_builtins.push(id);
+        }
     }
     let mut patterns = Vec::new();
     let mut seen = HashSet::new();
@@ -263,13 +297,6 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
 /// Write what changed: new patterns' files (and previews), the index when the order or a name
 /// changed, and delete the files of patterns that left the library. Failures are warnings.
 pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, library: &PatternLibrary, warnings: &mut Vec<String>) {
-    files.pending_removals.retain(|f| match backend.remove(f) {
-        Ok(()) => false,
-        Err(e) => {
-            warnings.push(format!("Couldn't delete pattern file {f}: {e}"));
-            true
-        }
-    });
     let builtins = crate::pattern_cmds::builtin();
     let pixels_changed = files.pixels_rev != library.pixels_rev;
     let mut want: Vec<Entry> = library
@@ -289,18 +316,45 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             }
         })
         .collect();
+    // A queued removal of a file the library names again (the pattern came back under the same id)
+    // is dropped: retrying it would delete that pattern's file. The file stays the store's own
+    // (`reclaimed`) until the index names it, so the pattern's new pixels may overwrite it. A
+    // reclaimed file whose pattern left the library again is queued again. The rest are tried again.
+    let wanted_files: HashSet<String> = want.iter().flat_map(|e| [e.file.clone(), preview_name(&e.id)]).collect();
+    let unwanted: Vec<String> = files.reclaimed.iter().filter(|f| !wanted_files.contains(*f)).cloned().collect();
+    for f in unwanted {
+        files.reclaimed.remove(&f);
+        files.pending_removals.insert(f);
+    }
+    let reclaimed = &mut files.reclaimed;
+    files.pending_removals.retain(|f| {
+        if wanted_files.contains(f) {
+            reclaimed.insert(f.clone());
+            return false;
+        }
+        match backend.remove(f) {
+            Ok(()) => false,
+            Err(e) => {
+                warnings.push(format!("Couldn't delete pattern file {f}: {e}"));
+                true
+            }
+        }
+    });
+    // Built-ins that left the library: the user deleted them.
+    let mut hidden: Vec<String> = builtins.iter().filter(|b| !library.items.iter().any(|p| p.id == b.id)).map(|b| b.id.clone()).collect();
     // Unreadable files stay listed (at the end) until the library takes their pattern back.
     for e in &files.index {
         if files.skipped.contains(&e.file) && !want.iter().any(|w| w.id == e.id) {
             want.push(e.clone());
         }
     }
-    if want == files.index && !pixels_changed {
+    if want == files.index && hidden == files.hidden_builtins && !pixels_changed {
         return;
     }
     if files.index_skipped {
         warnings.push(format!("Couldn't save patterns: {PATTERNS_FILE} could not be read, so it was left unchanged"));
         files.index = want;
+        files.hidden_builtins = hidden;
         return;
     }
     // The whole index must fit before any pattern file is written: a file the saved index doesn't
@@ -309,7 +363,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         warnings.push("patterns: index count limit exceeded".into());
         return;
     }
-    match serde_json::to_vec_pretty(&IndexFile { version: 1, patterns: want.clone() }) {
+    match serde_json::to_vec_pretty(&IndexFile { version: 1, patterns: want.clone(), hidden_builtins: hidden.clone() }) {
         Ok(b) if b.len() as u64 > MAX_PATTERN_INDEX_BYTES => {
             warnings.push("patterns: index byte limit exceeded".into());
             return;
@@ -322,27 +376,69 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     }
     let have: HashSet<&str> = files.index.iter().map(|e| e.id.as_str()).collect();
     let mut written = Vec::with_capacity(want.len());
+    // Deleted built-ins whose id a pattern that couldn't be saved took over: still deleted on disk.
+    let mut still_hidden: HashSet<String> = HashSet::new();
     for e in want {
+        // A pattern that failed once this session is not encoded and tried again on every sync, and
+        // its saved entry stays as it was: the files on disk still hold the old pixels.
+        let rev = library.revs.get(&e.id).copied().unwrap_or(0);
+        let failed = files.failed.get(&e.id) == Some(&rev);
+        let saved = files.saved_revs.get(&e.id).copied().unwrap_or(0) == rev;
         // Already on disk (a preview in the library included: its pixels never left the disk).
-        if (have.contains(e.id.as_str()) && !pixels_changed) || files.skipped.contains(&e.file) || library.stored.contains_key(&e.id) {
+        if files.skipped.contains(&e.file) || (!failed && ((have.contains(e.id.as_str()) && !pixels_changed && saved) || library.stored.contains_key(&e.id))) {
             written.push(e);
             continue;
         }
         let Some(p) = library.items.iter().find(|p| p.id == e.id) else { continue };
-        match write_pattern(backend, p, &e, have.contains(e.id.as_str())) {
-            Ok(()) => written.push(e),
+        // Each file on its own: a removal may have failed for the preview alone.
+        let owned = |f: &str| have.contains(e.id.as_str()) || files.reclaimed.contains(f);
+        let owned = Owned { file: owned(&e.file), preview: owned(&preview_name(&e.id)) };
+        let result = if failed {
+            Err(None)
+        } else {
+            write_pattern(backend, p, &e, owned).map_err(|(err, preview)| {
+                // A preview written before the full file failed is the store's own: the next try may overwrite it.
+                if let Some(preview) = preview {
+                    files.reclaimed.insert(preview);
+                }
+                Some(err)
+            })
+        };
+        match result {
+            Ok(()) => {
+                files.saved_revs.insert(e.id.clone(), rev);
+                written.push(e);
+            }
             Err(err) => {
-                warnings.push(err);
-                files.failed.insert(e.id);
-                return;
+                // The index still goes out, so the deleted built-ins are kept: a pattern that was
+                // indexed keeps its entry (its file is the old one), a new one is left out, and a
+                // deleted built-in whose id it took stays deleted.
+                // Its name is the library's: the index holds names, the files only pixels.
+                if let Some(old) = files.index.iter().find(|old| old.id == e.id) {
+                    written.push(Entry { name: e.name.clone(), ..old.clone() });
+                } else if files.hidden_builtins.contains(&e.id) {
+                    still_hidden.insert(e.id.clone());
+                }
+                if let Some(err) = err {
+                    warnings.push(err);
+                    files.failed.insert(e.id, rev);
+                }
             }
         }
+    }
+    if !still_hidden.is_empty() {
+        hidden = builtins.iter().filter(|b| hidden.contains(&b.id) || still_hidden.contains(&b.id)).map(|b| b.id.clone()).collect();
+    }
+    // Nothing in `patterns.json` changed (only patterns that can't be saved differ): not rewritten.
+    if written == files.index && hidden == files.hidden_builtins {
+        files.pixels_rev = library.pixels_rev;
+        return;
     }
     if written.len() > MAX_PATTERNS {
         warnings.push("patterns: index count limit exceeded".into());
         return;
     }
-    let index = IndexFile { version: 1, patterns: written };
+    let index = IndexFile { version: 1, patterns: written, hidden_builtins: hidden };
     let bytes = match serde_json::to_vec_pretty(&index) {
         Ok(b) => b,
         Err(e) => {
@@ -371,21 +467,49 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             }
         }
     }
+    // Reclaimed files the saved index now names are owned through it.
+    let named: HashSet<String> = index.patterns.iter().flat_map(|e| [e.file.clone(), preview_name(&e.id)]).collect();
+    files.reclaimed.retain(|f| !named.contains(f));
     files.index = index.patterns;
+    files.hidden_builtins = index.hidden_builtins;
     files.pixels_rev = library.pixels_rev;
 }
 
-fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: bool) -> Result<(), String> {
-    let bytes = photocraft_io::pattern_map::write_pat(std::slice::from_ref(p)).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
-    if bytes.len() as u64 > MAX_PATTERN_BYTES {
-        return Err(format!("pattern \"{}\" is too large to save ({} MB limit)", p.name, MAX_PATTERN_BYTES >> 20));
+/// Remove the built-ins `files` names as deleted from `library` (attaching the store). A stored
+/// pattern under such an id is the user's own and stays, and so does one the session imported
+/// before the store attached (`upserted`): an import of a deleted built-in brings it back.
+pub(super) fn hide_deleted_builtins(library: &mut PatternLibrary, files: &PatternFiles, builtins: &[Pattern]) {
+    let hidden = &files.hidden_builtins;
+    if !hidden.is_empty() {
+        let upserted = &library.upserted;
+        library.items.retain(|q| !(hidden.contains(&q.id) && !upserted.contains(&q.id) && crate::pattern_cmds::is_pristine_builtin(q, builtins)));
     }
+}
+
+/// Which of a pattern's files the store may overwrite: its own (indexed, or queued for removal).
+#[derive(Clone, Copy)]
+struct Owned {
+    file: bool,
+    preview: bool,
+}
+
+/// Writes `p`'s files. `Err` carries the message and, when the preview was written before the full file failed, the
+/// preview's file name.
+fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: Owned) -> Result<(), (String, Option<String>)> {
+    let fail = |err: String| (format!("Couldn't save pattern \"{}\": {err}", p.name), None);
+    let bytes = photocraft_io::pattern_map::write_pat(std::slice::from_ref(p)).map_err(|err| fail(err.to_string()))?;
+    if bytes.len() as u64 > MAX_PATTERN_BYTES {
+        return Err((format!("pattern \"{}\" is too large to save ({} MB limit)", p.name, MAX_PATTERN_BYTES >> 20), None));
+    }
+    let mut preview_written = None;
     if is_large(p.width, p.height) {
         // The preview first: a full file without one still loads (by making it).
-        let small = photocraft_io::pattern_map::write_pat(&[preview(p)]).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
-        write_asset(backend, &preview_name(&e.id), &small, owned).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
+        let small = photocraft_io::pattern_map::write_pat(&[preview(p)]).map_err(|err| fail(err.to_string()))?;
+        let name = preview_name(&e.id);
+        write_asset(backend, &name, &small, owned.preview).map_err(fail)?;
+        preview_written = Some(name);
     }
-    write_asset(backend, &e.file, &bytes, owned).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))
+    write_asset(backend, &e.file, &bytes, owned.file).map_err(|err| (fail(err).0, preview_written))
 }
 
 /// The index itself is the atomic migration commit. Never consult stale PAT when it exists,
@@ -429,7 +553,7 @@ fn migrate_legacy(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (V
                 source_table: p.source_table.clone(),
             })
             .collect();
-        let index = serde_json::to_vec_pretty(&IndexFile { version: 1, patterns: entries.clone() }).map_err(|e| e.to_string())?;
+        let index = serde_json::to_vec_pretty(&IndexFile { version: 1, patterns: entries.clone(), hidden_builtins: Vec::new() }).map_err(|e| e.to_string())?;
         if index.len() as u64 > MAX_PATTERN_INDEX_BYTES {
             return Err("index exceeds size limit".into());
         }
@@ -471,3 +595,7 @@ fn write_migration_asset(backend: &dyn PresetBackend, name: &str, bytes: &[u8]) 
 fn write_asset(backend: &dyn PresetBackend, name: &str, bytes: &[u8], owned: bool) -> Result<(), String> {
     if owned { backend.write(name, bytes) } else { write_migration_asset(backend, name, bytes) }
 }
+
+#[cfg(test)]
+#[path = "deleted_builtin_patterns_tests.rs"]
+mod deleted_builtin_patterns_tests;
