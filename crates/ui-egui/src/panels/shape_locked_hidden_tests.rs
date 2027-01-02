@@ -170,6 +170,22 @@ fn select(h: &mut Harness<'_, Box<PhotocraftApp>>, active: photocraft_doc::Layer
     h.run_steps(6);
 }
 
+/// Types `text` into the Transform field named `label`, then commits it with Enter.
+fn type_into(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, text: &str) {
+    field(h, label).unwrap_or_else(|| panic!("{label} is not shown")).focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(6);
+}
+
+/// The Transform frames of `ids`.
+fn frames(h: &mut Harness<'_, Box<PhotocraftApp>>, ids: &[photocraft_doc::LayerId]) -> Vec<Option<[f64; 4]>> {
+    ids.iter().map(|&id| crate::layer_props_ui::current_frame(h.state_mut(), id)).collect()
+}
+
 #[test]
 fn several_selected_layers_keep_the_joined_box_when_the_active_shape_is_locked() {
     // Two pixel layers beside it: the panel shows the active layer's page with the joined box.
@@ -182,6 +198,14 @@ fn several_selected_layers_keep_the_joined_box_when_the_active_shape_is_locked()
     for label in TRANSFORM {
         assert!(!greyed(&h, label), "locked: the joined box's {label} is shown and usable");
     }
+    // A typed width reaches the edit and the position lock refuses it, as it refuses any transform of the shape: the
+    // panel says so on the status line and no frame moves.
+    let before = frames(&mut h, &[shape, a, b]);
+    assert!(!h.state().ui.status_error, "no refusal is showing yet");
+    let width = shown(&h, "Width").unwrap();
+    type_into(&mut h, "Width", &format!("{}", width + 30.0));
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("locked"), "the lock refuses the edit: {:?}", h.state().ui.status);
+    assert_eq!(frames(&mut h, &[shape, a, b]), before, "a refused edit moves no frame");
 }
 
 #[test]
@@ -194,6 +218,15 @@ fn several_selected_layers_keep_the_joined_box_usable_when_the_active_shape_is_h
     for label in TRANSFORM {
         assert!(!greyed(&h, label), "hidden: the joined box's {label} is usable");
     }
+    // A typed width lands: it resizes the hidden shape, as it does for a visible one, and nothing refuses it.
+    let before = frames(&mut h, &[shape, a]);
+    assert!(!h.state().ui.status_error, "no refusal is showing yet");
+    let width = shown(&h, "Width").unwrap();
+    type_into(&mut h, "Width", &format!("{}", width + 30.0));
+    assert!(!h.state().ui.status_error, "the edit is not refused: {:?}", h.state().ui.status);
+    let after = frames(&mut h, &[shape, a]);
+    assert_ne!(after[0], before[0], "the hidden shape's frame changed");
+    assert_eq!(shown(&h, "Width"), Some(width + 30.0), "the field shows the typed width");
 }
 
 #[test]
