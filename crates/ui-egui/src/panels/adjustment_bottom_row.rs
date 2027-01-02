@@ -31,9 +31,9 @@ pub(crate) struct PreviousState {
     found: Adjustment,
     /// The document revision the settings were last compared at.
     seen: u64,
-    /// Whether the settings changed since the record started or a Posterize or Threshold layer was reset.
+    /// Whether the settings changed since the record started or a Posterize, Threshold or Gradient Map layer was reset.
     changed: bool,
-    /// Posterize and Threshold: the settings to compare with after Reset. Holding View previous still uses `found`.
+    /// Posterize, Threshold and Gradient Map: the settings to compare with after Reset. Holding View previous still uses `found`.
     reset_to: Option<Adjustment>,
     /// The frame View previous state was last held in; `None` while it is not held.
     held: Option<u64>,
@@ -45,6 +45,35 @@ pub(crate) struct PreviousState {
 /// the Properties menu's Reset Photo Filters restores them (#25851).
 pub(crate) fn found(app: &PhotocraftApp, doc: DocId, layer: LayerId) -> Option<&Adjustment> {
     app.adjust_previous.as_ref().filter(|p| p.doc == doc && p.layer == layer && p.hidden == app.properties_hidden).map(|p| &p.found)
+}
+
+/// Whether the panel's current `PreviousState` record for `id` has seen a change since it opened (or was reset).
+/// `None` when the panel has not yet recorded a starting state for `id`.
+pub(crate) fn changed(app: &PhotocraftApp, id: LayerId) -> Option<bool> {
+    let st = app.session.active()?;
+    let LayerContent::Adjustment(adj) = &st.doc.layer(id)?.content else { return None };
+    let p = app.adjust_previous.as_ref().filter(|p| p.doc == st.doc.id && p.layer == id && p.hidden == app.properties_hidden && same_kind(&p.found, adj))?;
+    Some(p.changed || (p.seen != st.revision && p.reset_to.as_ref().unwrap_or(&p.found) != adj))
+}
+
+/// Resets a Gradient Map layer through `layer.setAdjustment` (`adjust_editors::layer_reset`),
+/// merging into the open `"Modify Gradient Map Layer"` history state and updating the previous-state
+/// record so Reset greys again while preserving `found` for View previous state.
+pub(crate) fn reset_gradient_map(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Result<(), String> {
+    let params = crate::adjust_editors::layer_reset(app, id, adj);
+    let reset_result = app.run("layer.setAdjustment", params);
+    app.live_adjust = None;
+    if reset_result.is_ok()
+        && let Some(st) = app.session.active()
+        && let Some(LayerContent::Adjustment(now @ Adjustment::GradientMap { .. })) = st.doc.layer(id).map(|l| &l.content)
+        && let Some(p) =
+            app.adjust_previous.as_mut().filter(|p| p.doc == st.doc.id && p.layer == id && p.hidden == app.properties_hidden && same_kind(&p.found, now))
+    {
+        p.reset_to = Some(now.clone());
+        p.seen = st.revision;
+        p.changed = false;
+    }
+    reset_result.map(drop)
 }
 
 /// After a successful Reset of a Posterize or Threshold layer from outside the row (the Properties menu): compares
@@ -175,17 +204,15 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
     });
     // Outside the row: Black & White keeps its Custom mark under the panel's id.
     if reset.inner {
+        if matches!(adj, Adjustment::GradientMap { .. }) {
+            // `app.run` has already reported a refusal in the status bar, translated.
+            let _ = reset_gradient_map(app, id, adj);
+            return;
+        }
         // Reset through the layer's adjustment command.
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let reset_result = app.run("layer.setAdjustment", params);
         app.live_adjust = None;
-        if reset_result.is_ok()
-            && matches!(adj, Adjustment::GradientMap { .. })
-            && app.session.active().is_some_and(|s| s.doc.mode == photocraft_color::ColorMode::Rgb && s.doc.depth == photocraft_doc::SampleType::U8)
-            && !app.session.tools.mask_targeted
-        {
-            app.adjust_previous = None;
-        }
         if matches!(adj, Adjustment::BlackWhite { .. }) {
             crate::adjust_editors::black_white_presets::clear_custom(ui);
         }

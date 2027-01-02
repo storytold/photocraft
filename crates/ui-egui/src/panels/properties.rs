@@ -44,8 +44,12 @@ mod posterize_layer_properties_flyout_tests;
 #[path = "threshold_layer_properties_flyout_tests.rs"]
 mod threshold_layer_properties_flyout_tests;
 
+#[cfg(test)]
+mod gradient_map_layer_flyout_tests;
+
 /// The Properties panel menu's own rows, before the dock's: the mask entries while a targeted mask shows, else the
-/// entries of a Levels (#25709), Vibrance (#19661), Color Balance (#25611), Photo Filter (#25851), Posterize (#25890) or Threshold (#26663) layer.
+/// entries of a Levels (#25709), Vibrance (#19661), Color Balance (#25611), Photo Filter (#25851), Posterize (#25890),
+/// Threshold (#26663) or Gradient Map (#25657) layer.
 pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let rows = masks_flyout::panel_rows(app);
     if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
@@ -61,6 +65,11 @@ pub(super) fn shortcut_rows() -> Vec<PanelRow> {
 /// The states of the menu's own entries.
 pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     masks_flyout::artboard_states(app).unwrap_or_else(|| adjustments::source_states(app, name))
+}
+
+/// Why a menu entry cannot run now, `None` when it can or is not one of the menu's own.
+pub(super) fn flyout_refusal(app: &PhotocraftApp, command: &CommandRef) -> Option<String> {
+    adjustments::refusal(app, command)
 }
 
 /// Runs a fired entry of the menu; `false` for another command.

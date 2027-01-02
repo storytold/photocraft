@@ -50,6 +50,7 @@ pub mod values;
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
+pub(crate) use session::gradient_map_swatch_reset;
 pub(crate) use session::{PropertiesAdjust, layer_key, show_live};
 pub use session::{layer_editor, layer_reset};
 

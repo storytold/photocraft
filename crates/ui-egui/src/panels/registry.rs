@@ -458,6 +458,11 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
     PANELS.iter().any(|panel| (panel.run)(app, ctx, command))
 }
 
+/// Why a panel menu command cannot run now, for automation, which has no disabled row to read it from.
+pub(crate) fn refusal(app: &PhotocraftApp, command: &CommandRef) -> Option<String> {
+    super::properties::flyout_refusal(app, command)
+}
+
 /// The groups of saved layouts written before the workspace (`panels.<group>`, `dockTabs.<group>`,
 /// `dock.collapsed`): each old group key with its panels in the fixed legacy order the `dockTabs` indices count in (the built-in
 /// workspaces may list a group's tabs differently: Brush Settings comes first there). Color, Properties, Character and
