@@ -1068,11 +1068,11 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   decode, and the holder cannot release the gate before that job returns, so waiting there
   would stop both for good (#24782). Other threads still wait their turn. An import admitted
   this way is not kept apart from the holder's: each checks memory on its own, so the two can
-  count the same free memory. Another import that such a worker picks up while it decodes is
-  not nested in the worker's own import: it runs its own memory checks and gets its own
-  allowance, and the worker's import gets its state back when it ends. The worker cannot tell
-  such an import from one that a cancel or progress callback of its own import starts, so that
-  one is independent too.
+  count the same free memory. Another import that a worker picks up while it decodes, also one
+  that holds the gate itself, is not nested in the worker's own import: it runs its own memory
+  checks and gets its own allowance, and the worker's import gets its state back when it ends.
+  The worker cannot tell such an import from one that a cancel or progress callback of its own
+  import starts, so that one is independent too.
 
 Headless RPC and MCP report approval-required memory errors with byte counts (`required`,
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available
