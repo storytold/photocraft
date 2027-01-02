@@ -955,6 +955,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::Facet => r(3.0),
         FilterParams::Fragment => r(4.0),
         FilterParams::Mezzotint { .. } | FilterParams::HsbHsl { .. } | FilterParams::ColorToAlpha { .. } | FilterParams::NtscColors => Halo::Radius(0),
+        FilterParams::Diffuse { mode: DiffuseMode::Anisotropic, .. } => Halo::Radius(stylize2::ANISOTROPIC_REACH),
         FilterParams::Diffuse { .. } => r(1.0),
         FilterParams::Extrude { kind: ExtrudeType::Blocks, .. } => Halo::Bounds,
         FilterParams::Extrude { size, .. } => r(size.clamp(2.0, 255.0) * 3.0 + 1.0),
