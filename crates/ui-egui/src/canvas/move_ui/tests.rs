@@ -570,6 +570,43 @@ fn with_a_selection_the_move_tool_moves_only_the_selected_pixels() {
     }
 }
 
+/// #13015: if a command drops the floating piece during a pixel drag, the next motion
+/// must leave the unselected blue square in place, just as the release does.
+#[test]
+fn dropping_the_float_mid_drag_does_not_preview_a_whole_layer_move() {
+    for m in [egui::Modifiers::NONE, egui::Modifiers::ALT] {
+        let (mut app, id) = selected_pixels(8);
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 20.0, y: 16.0, pressure: 1.0 }, m);
+        assert!(super::display_doc(&mut app, 0).is_some());
+        app.run("select.drop", json!({})).unwrap();
+        assert_eq!(offset(&app), None);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 26.0, y: 21.0, pressure: 1.0 }, m);
+        let check = |app: &mut PhotocraftApp| {
+            let shown = super::display_doc(app, 0).unwrap().0;
+            let surface = shown.layer(id).unwrap().surface().unwrap();
+            assert_eq!(surface.rgba(42, 10)[3], 1.0, "blue stays put");
+            assert_eq!(surface.rgba(30, 25)[3], 1.0, "red follows the pointer");
+            assert_eq!(surface.rgba(10, 10)[3] == 1.0, m.alt, "only a copy keeps the original");
+        };
+        check(&mut app);
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 26.0, y: 21.0 }, m);
+        assert_eq!(offset(&app), Some((10, 5)));
+        check(&mut app);
+    }
+}
+
+#[test]
+fn clearing_the_selection_mid_drag_does_not_move_the_layer() {
+    let (mut app, _) = selected_pixels(8);
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 16.0, y: 16.0, pressure: 1.0 }, m);
+    app.run("select.deselect", json!({})).unwrap();
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 26.0, y: 21.0, pressure: 1.0 }, m);
+    assert_eq!(offset(&app), None);
+    assert!(super::display_doc(&mut app, 0).is_none());
+}
+
 /// ⌥ copies the selected pixels (no layer copy), ⇧ locks the drag to multiples of 45°.
 #[test]
 fn alt_copies_and_shift_constrains_the_selected_pixels() {

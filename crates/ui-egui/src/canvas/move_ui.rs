@@ -624,9 +624,12 @@ pub(crate) fn pattern_wrap(app: &PhotocraftApp, mut args: serde_json::Value) -> 
     args
 }
 
-/// The whole-pixel offset of the current Move drag on document `idx`, if one is under way. The
-/// tool's ΔX/ΔY readout shows the same value (#5727); Free Transform shows its own.
+/// The offset for a whole-layer preview. A command can drop the floating piece while
+/// the pointer is still down. Its drag still belongs to the selected pixels (#13015).
 fn drag_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
+    if app.canvas_tools.mover.drag_moves_selection() == Some(true) {
+        return None;
+    }
     app.canvas_tools.mover.offset()
 }
 
