@@ -253,11 +253,24 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     smart_object_refusal(s, "filter.render.tree", p)?;
     let mut m = normalized(p, &["leavesColor", "branchesColor"]);
     index_param(&mut m, "baseTreeType", &render2::tree_type_names());
-    if m.contains_key("leavesColor") && !m.contains_key("defaultLeaves") {
-        m.insert("defaultLeaves".into(), json!(false));
+    let valid_or_absent = |key: &str| m.contains_key(key) || !p.as_object().is_some_and(|o| o.contains_key(key));
+    // A flag that is absent is inferred from its swatch; one that is present and not a boolean stays as sent, so
+    // `spec_from` refuses it instead of it being read as absent.
+    let custom_leaves = match m.get("customLeavesColor") {
+        None => Some(m.contains_key("leavesColor") && m.get("defaultLeaves").and_then(Value::as_bool) != Some(true)),
+        Some(Value::Bool(on)) => Some(*on && valid_or_absent("leavesColor")),
+        Some(_) => None,
+    };
+    let custom_branches = match m.get("customBranchColor") {
+        None => Some(m.contains_key("branchesColor")),
+        Some(Value::Bool(on)) => Some(*on && valid_or_absent("branchesColor")),
+        Some(_) => None,
+    };
+    if let Some(on) = custom_leaves {
+        m.insert("customLeavesColor".into(), json!(on));
     }
-    if m.contains_key("branchesColor") && !m.contains_key("customBranchColor") {
-        m.insert("customBranchColor".into(), json!(true));
+    if let Some(on) = custom_branches {
+        m.insert("customBranchColor".into(), json!(on));
     }
     whole_numbers(&mut m, &["baseTreeType", "lightDirection", "seed"]);
     let spec: TreeSpec = spec_from(m)?;
@@ -335,7 +348,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tree…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"tilt":0..24=0,"seed":u32=0,"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType}"##,
+            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"customLeavesColor":bool,"leavesColor":color=#6b823b,"customBranchColor":bool,"branchesColor":color=#8a8063,"flatShading":bool,"tilt":0..24=0,"seed":u32=0,"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType}"##,
             enabled: has_doc,
             run: run_tree,
             journal: true,
@@ -541,6 +554,8 @@ mod tests {
             ("filter.render.tree", json!({"baseTreeType": -1.0})),
             ("filter.render.tree", json!({"lightDirection": 1e300})),
             ("filter.render.tree", json!({"seed": -0.6})),
+            ("filter.render.tree", json!({"branchesColor": "#0000ff", "customBranchColor": "false"})),
+            ("filter.render.tree", json!({"leavesColor": "#ff0000", "customLeavesColor": 1})),
             ("filter.render.pictureFrame", json!({"lines": -3.5})),
             ("filter.render.pictureFrame", json!({"seed": 5e9})),
             ("filter.render.pictureFrame", json!({"lines": "two"})),

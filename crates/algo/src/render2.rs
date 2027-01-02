@@ -995,8 +995,10 @@ pub struct TreeSpec {
     pub branches_height: f32,
     /// 50–200 %.
     pub branches_thickness: f32,
-    /// Use the type's leaf colour; otherwise `leaves_color`.
+    /// Meant to pick the type's leaf shape. Nothing reads it yet: it decides neither the shape nor the colour (#32282).
     pub default_leaves: bool,
+    /// Use `leaves_color` instead of the type's leaf colour.
+    pub custom_leaves_color: bool,
     pub leaves_color: [f32; 4],
     /// Use `branches_color` instead of the type's bark.
     pub custom_branch_color: bool,
@@ -1024,9 +1026,10 @@ impl Default for TreeSpec {
             branches_height: 100.0,
             branches_thickness: 100.0,
             default_leaves: true,
-            leaves_color: [0.24, 0.52, 0.16, 1.0],
+            custom_leaves_color: false,
+            leaves_color: [107.0 / 255.0, 130.0 / 255.0, 59.0 / 255.0, 1.0],
             custom_branch_color: false,
-            branches_color: [0.36, 0.25, 0.16, 1.0],
+            branches_color: [138.0 / 255.0, 128.0 / 255.0, 99.0 / 255.0, 1.0],
             flat_shading: false,
             tilt: 0.0,
             seed: 0,
@@ -1289,7 +1292,7 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
         _ => 0.0,
     }
     .to_radians();
-    let leaf = if spec.default_leaves { kind.leaf_col } else { [spec.leaves_color[0], spec.leaves_color[1], spec.leaves_color[2]] };
+    let leaf = if spec.custom_leaves_color { [spec.leaves_color[0], spec.leaves_color[1], spec.leaves_color[2]] } else { kind.leaf_col };
     let bark = if spec.custom_branch_color { [spec.branches_color[0], spec.branches_color[1], spec.branches_color[2]] } else { kind.bark };
     let thick = spec.branches_thickness.clamp(50.0, 200.0) / 100.0;
     let bh = spec.branches_height.clamp(50.0, 300.0) / 100.0;

@@ -646,6 +646,47 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
     hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
 }
 
+/// A recorded Tree step opens the editor on its own colours. A step from before the custom-colour boxes names no
+/// `customLeavesColor` or `customBranchColor`, and `run_tree` then applies a `leavesColor` unless `defaultLeaves` is
+/// true and applies a `branchesColor`. The editor opens with both boxes off and a greyed swatch refuses its value, so
+/// the step gets the flags `run_tree` infers, and only a swatch `run_tree` takes counts; a flag it names, off included,
+/// stays as recorded, except that a flag named on beside a swatch `run_tree` drops goes off, as it does there (an
+/// absent swatch leaves it on). A recorded swatch is the `#rrggbb` the command took, and the editor's swatch row takes
+/// the colour as its three channels.
+pub(crate) fn prepare_recorded_tree(command: &str, values: &mut Value) {
+    if command != "filter.render.tree" {
+        return;
+    }
+    let Some(object) = values.as_object_mut() else { return };
+    let named = |object: &Map<String, Value>, key: &str| object.get(key).is_some_and(|value| !value.is_null());
+    // A swatch counts when `run_tree` takes it: three or more channels, or `#rrggbb`. It drops any other value, and
+    // the editor refuses it too.
+    let taken = |object: &Map<String, Value>, key: &str| match object.get(key) {
+        Some(Value::Array(channels)) => channels.len() >= 3,
+        Some(Value::String(text)) => text.len() == 7 && text.starts_with('#') && crate::color_picker_ui::parse_hex(text).is_some(),
+        _ => false,
+    };
+    // A flag the step turns on needs a swatch `run_tree` takes when it names one, as `run_tree` turns it off otherwise.
+    let allowed = |object: &Map<String, Value>, key: &str| taken(object, key) || !object.contains_key(key);
+    if !named(object, "customLeavesColor") {
+        let custom = taken(object, "leavesColor") && object.get("defaultLeaves").and_then(Value::as_bool) != Some(true);
+        object.insert("customLeavesColor".into(), json!(custom));
+    } else if object.get("customLeavesColor").and_then(Value::as_bool) == Some(true) && !allowed(object, "leavesColor") {
+        object.insert("customLeavesColor".into(), json!(false));
+    }
+    if !named(object, "customBranchColor") {
+        let custom = taken(object, "branchesColor");
+        object.insert("customBranchColor".into(), json!(custom));
+    } else if object.get("customBranchColor").and_then(Value::as_bool) == Some(true) && !allowed(object, "branchesColor") {
+        object.insert("customBranchColor".into(), json!(false));
+    }
+    for key in ["leavesColor", "branchesColor"] {
+        if let Some(rgb) = object.get(key).and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex) {
+            object.insert(key.into(), json!(rgb));
+        }
+    }
+}
+
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
 pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
     if let Some(object) = params.as_object_mut() {
@@ -833,6 +874,19 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         if command == "filter.stylize.oilPaint" && matches!(p.key.as_str(), "angle" | "shine") { p.enabled_when("lighting", true) } else { p }
     }
 
+    fn tree_color_row(command: &str, p: Param) -> Param {
+        if command != "filter.render.tree" {
+            return p;
+        }
+        match p.key.as_str() {
+            // Default Leaves decides nothing yet (#32282): greyed until it picks the leaf shape.
+            "defaultLeaves" => p.disabled(),
+            "leavesColor" => p.enabled_when("customLeavesColor", true),
+            "branchesColor" => p.enabled_when("customBranchColor", true),
+            _ => p,
+        }
+    }
+
     fn wave_limit_row(command: &str, p: Param) -> Param {
         if command != "filter.distort.wave" {
             return p;
@@ -916,6 +970,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
+            p = tree_color_row(command, p);
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
             // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
