@@ -6629,3 +6629,77 @@ fn legacy_document_objects_restyle_for_kana_and_roman_italics() {
     let reset_runs = era_runs(&crate::psd::parse_txt2(&reset).unwrap());
     assert!(reset_runs.iter().all(|(_, f)| f.get("Kana").and_then(E::as_bool) == Some(false) && f.get("Italics").and_then(E::as_bool) == Some(false)));
 }
+
+/// #32519: a template whose existing Normal style sheet already has OpenType flags enabled (such
+/// as PSDs saved by earlier builds or Photoshop templates) must not leak those flags onto runs
+/// that turn them off on export/reopen.
+#[test]
+fn psd_template_normal_sheet_opentype_flags_do_not_leak_when_turned_off() {
+    use crate::engine_data::Value as E;
+    use crate::psd::{engine_data, parse_tysh, write_tysh};
+    use craft_psd::descriptor::Value as D;
+
+    let feat = |tags: &[&str]| CharStyle {
+        font_family: "Inter".into(),
+        features: tags.iter().map(|&t| FontFeature { tag: t.into(), value: 1 }).collect(),
+        ..Default::default()
+    };
+
+    // Build a template TySh and inject OpenType flags onto its Normal sheet (sheet 0).
+    let seed = runs_of("ab", &[(1, feat(&["swsh", "hkna", "ital"])), (1, feat(&["swsh", "hkna", "ital"]))]);
+    let seed_tysh = crate::psd::build_tysh(&seed, 72.0, None).unwrap();
+    let mut tysh = parse_tysh(&seed_tysh).unwrap();
+    let mut ed = engine_data(&tysh.text).unwrap();
+    for res_key in ["ResourceDict", "DocumentResources"] {
+        let Some(E::Array(set)) = ed.get_mut(res_key).and_then(|r| r.get_mut("StyleSheetSet")) else { panic!("StyleSheetSet") };
+        let data = set[0].get_mut("StyleSheetData").unwrap();
+        data.set("Swash", E::Bool(true));
+        data.set("Kana", E::Bool(true));
+        data.set("Italics", E::Bool(true));
+    }
+    let ed_entry = tysh.text.items.iter_mut().find(|(k, _)| k.is("EngineData")).unwrap();
+    ed_entry.1 = D::RawData(crate::engine_data::write(&ed));
+    let leaking_template = write_tysh(&tysh).unwrap();
+
+    // Edit: keep swsh + hkna on run 0 (turning ital off), and turn all three off on run 1.
+    let mut edited = runs_of("ab", &[(1, feat(&["swsh", "hkna"])), (1, feat(&[]))]);
+    edited.psd_raw = Some(std::sync::Arc::new(leaking_template));
+    let saved = crate::psd::build_tysh(&edited, 72.0, None).unwrap();
+
+    let saved_ed = engine_data(&parse_tysh(&saved).unwrap().text).unwrap();
+    let sruns = saved_ed.path(&["EngineDict", "StyleRun", "RunArray"]).and_then(E::as_array).unwrap();
+    assert_eq!(sruns.len(), 2);
+    let r0 = sruns[0].path(&["StyleSheet", "StyleSheetData"]).unwrap();
+    assert_eq!(r0.get("Swash").and_then(E::as_bool), Some(true));
+    assert_eq!(r0.get("Kana").and_then(E::as_bool), Some(true));
+    assert_eq!(r0.get("Italics").and_then(E::as_bool), Some(false));
+    let r1 = sruns[1].path(&["StyleSheet", "StyleSheetData"]).unwrap();
+    assert_eq!(r1.get("Swash").and_then(E::as_bool), Some(false));
+    assert_eq!(r1.get("Kana").and_then(E::as_bool), Some(false));
+    assert_eq!(r1.get("Italics").and_then(E::as_bool), Some(false));
+
+    let reopened = crate::psd::text_layer_from_tysh(&saved, 72.0).unwrap();
+    let tags: Vec<Vec<String>> = reopened.char_runs().iter().map(|r| r.style.features.iter().map(|f| f.tag.clone()).collect()).collect();
+    assert_eq!(tags, vec![vec!["swsh", "hkna"], Vec::<&str>::new()]);
+
+    // Also verify when `TheNormalStyleSheet` points to a non-zero sheet index with `Italics: true`
+    // while sheet 0 omits `Italics`.
+    let mut tysh_idx1 = parse_tysh(&seed_tysh).unwrap();
+    let mut ed_idx1 = engine_data(&tysh_idx1.text).unwrap();
+    for res_key in ["ResourceDict", "DocumentResources"] {
+        let res = ed_idx1.get_mut(res_key).unwrap();
+        let Some(E::Array(set)) = res.get_mut("StyleSheetSet") else { panic!("StyleSheetSet") };
+        set.push(E::Dict(vec![
+            ("Name".into(), E::String("Custom Normal".into())),
+            ("StyleSheetData".into(), E::Dict(vec![("Italics".into(), E::Bool(true))])),
+        ]));
+        res.set("TheNormalStyleSheet", E::Int(1));
+    }
+    tysh_idx1.text.items.iter_mut().find(|(k, _)| k.is("EngineData")).unwrap().1 = D::RawData(crate::engine_data::write(&ed_idx1));
+    let mut edited_idx1 = runs_of("ab", &[(1, feat(&["ital"])), (1, feat(&[]))]);
+    edited_idx1.psd_raw = Some(std::sync::Arc::new(write_tysh(&tysh_idx1).unwrap()));
+    let saved_idx1 = crate::psd::build_tysh(&edited_idx1, 72.0, None).unwrap();
+    let reopened_idx1 = crate::psd::text_layer_from_tysh(&saved_idx1, 72.0).unwrap();
+    let tags_idx1: Vec<Vec<String>> = reopened_idx1.char_runs().iter().map(|r| r.style.features.iter().map(|f| f.tag.clone()).collect()).collect();
+    assert_eq!(tags_idx1, vec![vec!["ital"], Vec::<&str>::new()]);
+}

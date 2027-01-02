@@ -1495,6 +1495,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         at += c.len_utf16() as i64;
     }
     // Each output run is a model run piece: its model data and the template run it keeps keys from.
+    let inherited_opentype = inherited_opentype_flags(&e);
     let mut datas = Vec::new();
     let mut pieces = Vec::new();
     let mut at16 = 0i64;
@@ -1502,6 +1503,11 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         let Some(r) = runs.get(ri) else { continue };
         let fi = font_index(postscript_for(&r.style));
         let mut data = style_sheet_data(&r.style, fi, k);
+        for (&inherited, (key, tag)) in inherited_opentype.iter().zip(OPENTYPE_KEYS) {
+            if inherited && flag_feature(&r.style, tag) != Some(true) {
+                data.set(key, E::Bool(false));
+            }
+        }
         data.set("AutoKerning", E::Bool(pair.0));
         data.set("Kerning", E::Int(pair.1));
         // Keys the model doesn't hold (language, stroke, no-break, ...) stay as the run at the
@@ -1677,6 +1683,26 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         }
     }
     e
+}
+
+/// Which [`OPENTYPE_KEYS`] flags are enabled on a template style sheet that output runs inherit
+/// from (`DefaultStyleSheet` 0 or `TheNormalStyleSheet` in `ResourceDict` / `DocumentResources`).
+/// Any flag that is `true` there must be written explicitly as `false` on runs that turn it off,
+/// or reopening falls back to the sheet and turns the flag back on.
+fn inherited_opentype_flags(e: &E) -> [bool; OPENTYPE_KEYS.len()] {
+    let mut inherited = [false; OPENTYPE_KEYS.len()];
+    for res_key in ["ResourceDict", "DocumentResources"] {
+        let Some(res) = e.get(res_key) else { continue };
+        let Some(style_set) = res.get("StyleSheetSet").and_then(E::as_array) else { continue };
+        let normal_idx = res.get("TheNormalStyleSheet").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok());
+        let sheets = [style_set.first(), normal_idx.and_then(|i| style_set.get(i))];
+        for (slot, (key, _)) in inherited.iter_mut().zip(OPENTYPE_KEYS) {
+            if sheets.into_iter().flatten().any(|s| s.path(&["StyleSheetData", key]).and_then(E::as_bool) == Some(true)) {
+                *slot = true;
+            }
+        }
+    }
+    inherited
 }
 
 /// The template's runs of `EngineDict/<key>`, each with its UTF-16 start offset. A template
