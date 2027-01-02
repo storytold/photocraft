@@ -44,6 +44,12 @@ fn caption(h: &Bar) -> Pos2 {
 
 /// Picks `tool` with a Feather of `from` and drags the caption by `by` points, one a pass, with `held` down from the press to the release; the Feather after.
 fn drag(h: &mut Bar, tool: Tool, from: f32, held: Modifiers, by: i32) -> f32 {
+    h.ctx.memory_mut(|memory| {
+        if let Some(id) = memory.focused() {
+            memory.surrender_focus(id);
+        }
+    });
+    h.run_steps(1);
     let ui = &mut h.state_mut().ui;
     ui.tool = tool;
     ui.tool_options.set_feather(tool, from);
@@ -68,7 +74,7 @@ fn drag(h: &mut Bar, tool: Tool, from: f32, held: Modifiers, by: i32) -> f32 {
 
 const NONE: Modifiers = Modifiers::NONE;
 
-/// One bar for every drag; each is longer than the 6 points under which a press is a click.
+/// One bar for every drag; the short one shows that travel under the 6 points of a click counts too.
 #[test]
 fn a_feather_label_drag_moves_one_pixel_per_point_on_the_marquees_and_a_tenth_on_the_lassos() {
     let mut h = bar(Tool::RectMarquee, 10.0);
@@ -84,6 +90,7 @@ fn a_feather_label_drag_moves_one_pixel_per_point_on_the_marquees_and_a_tenth_on
         (Tool::Lasso, 10.0, NONE, 10, 11.0),
         (Tool::PolygonLasso, 20.0, NONE, 10, 21.0),
         (Tool::MagneticLasso, 30.0, NONE, 10, 31.0),
+        (Tool::RectMarquee, 30.0, NONE, -5, 25.0),
     ] {
         let got = drag(&mut h, tool, from, held, by);
         assert!((got - expected).abs() < 1e-3, "{tool:?}, {held:?}, {by} points from {from} px: {got}, expected {expected}");

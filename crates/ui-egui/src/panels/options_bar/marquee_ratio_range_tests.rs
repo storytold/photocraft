@@ -68,7 +68,7 @@ fn near(a: f32, b: f64) -> bool {
 #[test]
 fn a_typed_ratio_is_kept_to_three_decimals_from_0_001_to_999_999() {
     let (mut f, app) = rig();
-    for (text, expected) in [("2000", 999.999), ("999.5", 999.5), ("1.23456", 1.235), ("0", 0.001)] {
+    for (text, expected) in [("2000", 999.999), ("999.5", 999.5), ("1.23456", 1.235), ("2.0004", 2.0), ("0", 0.001), ("50", 50.0), ("-3", 0.001)] {
         let got = width_after(&mut f, &app, text);
         assert!(near(got, expected), "{text} gives {expected}, got {got}");
     }

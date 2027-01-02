@@ -89,8 +89,14 @@ fn dismiss(f: &mut Fixture, app: &App) {
 fn check(locale: &str, cases: &[(f32, &str, Option<f32>)]) {
     let (mut f, app) = rig(locale, Tool::RectMarquee);
     for &(from, text, expected) in cases {
-        app.borrow_mut().ui.tool_options.set_feather(Tool::RectMarquee, from);
-        f.settle();
+        if from == 10.0 {
+            app.borrow_mut().ui.tool_options.set_feather(Tool::RectMarquee, from);
+            f.settle();
+        } else {
+            // Typed, so the edit an operator acts on starts from a committed value.
+            let mark = if locale == "de-DE" { "," } else { "." };
+            type_value(&mut f, &from.to_string().replace('.', mark), Key::Enter);
+        }
         type_value(&mut f, text, Key::Enter);
         let got = value(&app);
         let want = expected.unwrap_or(from);
@@ -112,14 +118,19 @@ fn a_dot_region_reads_its_own_mark_groups_thousands_and_takes_a_lone_comma_as_ze
             // Its own mark: tenths, rounded.
             (10.0, "2.5", Some(2.5)),
             (10.0, "0.05", Some(0.1)),
+            (10.0, "0.15", Some(0.2)),
+            (10.0, "0.25 px", Some(0.3)),
             (10.0, "0.04", Some(0.0)),
             (10.0, "999.99", Some(1000.0)),
             // A value outside 0 to 1000 is clamped silently (#19768).
             (10.0, "-3", Some(0.0)),
             (10.0, "1001", Some(1000.0)),
-            // The other decimal mark is 0 px unless it groups thousands, also after an operator (#19768).
+            // The other decimal mark groups thousands before exactly three digits and is 0 px elsewhere, also after an operator
+            // (#19768). After a lone zero it is read as the decimal mark.
             (10.0, "2,5", Some(0.0)),
+            (10.0, "12,50", Some(0.0)),
             (10.0, "*2,5", Some(0.0)),
+            (10.0, "/2,5", Some(0.0)),
             (10.0, "1,000", Some(1000.0)),
             (10.0, "1, 000", Some(1000.0)),
             (10.0, "0,125", Some(0.1)),
@@ -145,6 +156,7 @@ fn a_comma_region_reads_a_period_as_zero_unless_it_groups_and_keeps_exponents_un
         &[
             (10.0, "2,5", Some(2.5)),
             (10.0, "0,05", Some(0.1)),
+            (10.0, "-3", Some(0.0)),
             (10.0, "3 px", Some(3.0)),
             (10.0, "5 pixels", Some(5.0)),
             (10.0, "4,5px", Some(4.5)),
@@ -155,27 +167,32 @@ fn a_comma_region_reads_a_period_as_zero_unless_it_groups_and_keeps_exponents_un
             (10.0, "5e-1", Some(0.5)),
             (10.0, "", Some(0.0)),
             (10.0, "2.5", Some(0.0)),
+            (10.0, "2.55", Some(0.0)),
             (10.0, "*2.5", Some(0.0)),
-            // #19768: a period before three digits groups, but not after a lone zero that is the number's only mark's.
+            // #19768: a period before three digits groups, except after a lone zero when that period is the number's only mark.
             (10.0, "1.000", Some(1000.0)),
+            (10.0, "1. 000", Some(1000.0)),
+            (10.0, "\u{661}.\u{660}\u{660}\u{660}", Some(1000.0)),
             (0.5, "*1.000", Some(500.0)),
             (10.0, "0.125", Some(0.0)),
             (10.0, "0.125,5", Some(125.5)),
             (10.0, "0.125.000", Some(1000.0)),
             (10.0, "50%", Some(50.0)),
+            (10.0, "50 %", None),
+            (10.0, "-50%", None),
         ],
     );
 }
 
 #[test]
-fn arrows_take_tenths_and_shift_arrows_take_whole_pixels() {
-    let (mut f, app) = rig("de-DE", Tool::RectMarquee);
+fn arrows_take_tenths_and_shift_arrows_add_whole_pixels() {
+    let (mut f, app) = rig("de-DE", Tool::EllipseMarquee);
     type_value(&mut f, "10", Key::Enter);
     f.click(&field(&f));
     for (key, modifiers, expected) in [
         (Key::ArrowUp, Modifiers::NONE, 10.1),
-        (Key::ArrowDown, Modifiers::NONE, 10.0),
-        (Key::ArrowUp, Modifiers::SHIFT, 11.0),
+        (Key::ArrowUp, Modifiers::SHIFT, 11.1),
+        (Key::ArrowDown, Modifiers::NONE, 11.0),
         (Key::ArrowDown, Modifiers::SHIFT, 10.0),
     ] {
         f.key(key, modifiers).settle();
@@ -189,7 +206,7 @@ fn invalid_pixels_restore_the_previous_value_on_enter_or_focus_loss() {
     let (mut f, app) = rig("de-DE", Tool::Lasso);
     type_value(&mut f, "7,5", Key::Enter);
     // Letters no unit holds are tool keys (#18133); `x` is a unit letter that makes no number.
-    for (text, commit) in [("x", Key::Enter), ("1 cm", Key::Tab), ("x", Key::Tab)] {
+    for (text, commit) in [("x", Key::Enter), ("10 mm", Key::Enter), ("1 cm", Key::Tab), ("x", Key::Tab)] {
         type_value(&mut f, text, commit);
         near(&app, 7.5);
         let message = alert(&app);

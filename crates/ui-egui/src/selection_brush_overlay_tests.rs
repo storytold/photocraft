@@ -137,6 +137,8 @@ fn the_canvas_draws_the_tint_and_follows_every_selection_change() {
     let mut last = revision(h.state());
     for step in ["select.all", "edit.undo", "select.inverse"] {
         h.state_mut().run(step, json!({})).unwrap();
+        h.run_steps(1);
+        assert!(tint_shown(&h), "{step} shows as the tint");
         let now = revision(h.state());
         assert_ne!(now, last, "{step} redraws the tint");
         last = now;

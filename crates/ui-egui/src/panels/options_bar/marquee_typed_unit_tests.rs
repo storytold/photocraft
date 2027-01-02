@@ -72,6 +72,7 @@ fn a_typed_unit_switches_the_fields_to_it_and_a_bare_number_keeps_theirs() {
     assert_eq!(o.rect_marquee.width, 216.0, "3 in at 72 ppi is 216 px");
     assert_eq!(o.rect_marquee.height, 50.0);
     assert!(shows(&h, 3.0), "Width shows 3 in");
+    assert!(checked_in_menu(&mut h, 3.0, "Inches"), "the units menu has Inches checked");
 
     type_over(&mut h, 3.0, "2");
     let o = &h.state().ui.tool_options;

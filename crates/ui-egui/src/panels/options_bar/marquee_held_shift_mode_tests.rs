@@ -47,7 +47,7 @@ fn canvas(h: &H) -> Pos2 {
     h.state().last_canvas_rect.center()
 }
 
-/// One app for every case; the bar shows the other mode before each one that could be missed.
+/// One app for every case; the bar shows the other mode before each one, so it has to change for it.
 #[test]
 fn shift_alone_over_the_canvas_shows_add_for_the_marquees_and_nothing_else_does() {
     let mut h = harness(Tool::RectMarquee);
@@ -62,14 +62,21 @@ fn shift_alone_over_the_canvas_shows_add_for_the_marquees_and_nothing_else_does(
     hold(&mut h, at, Modifiers::NONE);
     assert!(chosen(&h, NEW) && !chosen(&h, ADD), "the release shows the stored mode again");
     for m in [Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT] {
+        hold(&mut h, at, Modifiers::SHIFT);
+        assert!(chosen(&h, ADD), "before {m:?}");
         hold(&mut h, at, m);
         assert!(chosen(&h, NEW) && !chosen(&h, ADD), "{m:?} keeps the stored mode");
     }
 
     hold(&mut h, at, Modifiers::SHIFT);
-    for (tool, adds) in
-        [(Tool::EllipseMarquee, true), (Tool::Lasso, false), (Tool::SingleRowMarquee, true), (Tool::MagicWand, false), (Tool::SingleColumnMarquee, true)]
-    {
+    for (tool, adds) in [
+        (Tool::Lasso, false),
+        (Tool::EllipseMarquee, true),
+        (Tool::MagicWand, false),
+        (Tool::SingleRowMarquee, true),
+        (Tool::Lasso, false),
+        (Tool::SingleColumnMarquee, true),
+    ] {
         h.state_mut().ui.tool = tool;
         h.run_steps(2);
         assert_eq!((chosen(&h, ADD), chosen(&h, NEW)), (adds, !adds), "{tool:?}");

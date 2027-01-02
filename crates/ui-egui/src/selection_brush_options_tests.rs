@@ -196,10 +196,12 @@ fn opacity_and_the_pickers_size_and_hardness_clamp_with_a_message_and_the_picker
     type_into(&mut h, "Opacity", "50");
     assert_eq!(h.state().session.tools.brush.opacity, 0.5);
     assert_eq!(alerts(h.state()), 0, "a value in range opens no alert");
-    type_into(&mut h, "Opacity", "0");
-    assert_eq!(h.state().session.tools.brush.opacity, 0.01, "the nearest end");
-    assert_eq!(alerts(h.state()), 1, "the user is told");
-    close_alerts(&mut h);
+    for (typed, want) in [("150", 1.0), ("0", 0.01)] {
+        type_into(&mut h, "Opacity", typed);
+        assert_eq!(h.state().session.tools.brush.opacity, want, "{typed}: the nearest end");
+        assert_eq!(alerts(h.state()), 1, "{typed}: the user is told");
+        close_alerts(&mut h);
+    }
 
     h.state_mut().session.tools.brush.hardness = 0.5;
     click(&mut h, "Brush Preset");
@@ -209,7 +211,7 @@ fn opacity_and_the_pickers_size_and_hardness_clamp_with_a_message_and_the_picker
         assert!(!fields.iter().any(|l| l.starts_with(absent)), "no {absent}: {fields:?}");
     }
     assert!(h.query_by_label("Search").is_none(), "no preset list or search row");
-    for (field, typed, want) in [("Size", "6000", 5000.0), ("Hardness", "150", 1.0)] {
+    for (field, typed, want) in [("Size", "6000", 5000.0), ("Size", "0", 1.0), ("Hardness", "150", 1.0)] {
         type_into(&mut h, field, typed);
         let b = &h.state().session.tools.brush;
         let got = if field == "Size" { b.size } else { b.hardness };

@@ -62,8 +62,8 @@ fn type_text(h: &mut Harness<'_, Box<PhotocraftApp>>, text: &str) {
 }
 
 /// A letter no unit holds drops the field's draft and is its tool's key; one no tool has only drops the draft. Nothing
-/// is left behind on the old tool's field: back on it, the first scrub of its label counts. Unit letters are text, which
-/// `feather_tests` checks.
+/// is left behind on the old tool's field: back on it, the first scrub of its label counts. Unit letters stay text and
+/// commit, and an arrow steps the value, through the whole window.
 #[test]
 fn a_letter_no_unit_holds_drops_the_draft_and_picks_its_tool() {
     let mut h = harness(Tool::RectMarquee);
@@ -75,7 +75,6 @@ fn a_letter_no_unit_holds_drops_the_draft_and_picks_its_tool() {
         h.run_steps(4);
         focus_field(&mut h, "Feather");
         type_text(&mut h, typed);
-        h.run_steps(4);
         assert_eq!(h.state().ui.tool, want, "{tool:?}, typed {typed}");
         assert!(feather_unchanged(&h), "{tool:?}, typed {typed}: Feather unchanged");
         assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the abandoned draft's Escape deselects nothing");
@@ -99,6 +98,17 @@ fn a_letter_no_unit_holds_drops_the_draft_and_picks_its_tool() {
     h.event(Event::PointerMoved(to));
     h.run_steps(1);
     assert!(h.state().ui.tool_options.feather(Tool::RectMarquee) > 7.0, "the first scrub step raised Feather");
+    h.event(Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+
+    focus_field(&mut h, "Feather");
+    type_text(&mut h, "12px");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().ui.tool, Tool::RectMarquee, "unit letters pick no tool");
+    assert_eq!(h.state().ui.tool_options.feather(Tool::RectMarquee), 12.0);
+    focus_field(&mut h, "Feather");
+    key(&mut h, Key::ArrowUp, Modifiers::NONE);
+    assert!((h.state().ui.tool_options.feather(Tool::RectMarquee) - 12.1).abs() < 1e-4, "Up adds a tenth");
 }
 
 #[test]
@@ -139,7 +149,20 @@ fn type_shifted(h: &mut Harness<'_, Box<PhotocraftApp>>, c: char) {
 fn a_shared_letter_steps_its_tools_from_the_field() {
     let mut h = harness(Tool::RectMarquee);
     lassos_on_q(&mut h);
-    for (shift, want) in [(true, Tool::Lasso), (true, Tool::PolygonLasso), (false, Tool::MagneticLasso), (false, Tool::Lasso)] {
+    for (shift, enter, want) in [
+        (true, true, Tool::Lasso),
+        (true, false, Tool::PolygonLasso),
+        (true, false, Tool::MagneticLasso),
+        (true, false, Tool::Lasso),
+        (false, true, Tool::Lasso),
+        (false, false, Tool::PolygonLasso),
+        (false, false, Tool::MagneticLasso),
+        (false, false, Tool::Lasso),
+    ] {
+        if enter {
+            h.state_mut().ui.remember_group_tool(Tool::Lasso);
+            h.state_mut().ui.tool = Tool::RectMarquee;
+        }
         h.state_mut().session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift);
         h.run_steps(2);
         focus_field(&mut h, "Feather");
