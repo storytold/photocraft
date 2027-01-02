@@ -215,7 +215,7 @@ fn a_sparse_saved_set_keeps_the_fixed_default_for_a_saved_variable() {
 }
 
 /// Review of #34224: the exemption is for the variable the document had (same name, layer and type), so a variable
-/// re-bound to another layer in the dialog starts from the document when OK fills it.
+/// re-bound to another layer on the Define page starts from the document when OK fills it (the dialog opened on Define).
 #[test]
 fn a_saved_name_rebound_to_a_hidden_layer_starts_from_the_document_on_ok() {
     let (mut app, [photo, badge, _]) = app("Hello", false);
@@ -232,6 +232,29 @@ fn a_saved_name_rebound_to_a_hidden_layer_starts_from_the_document_on_ok() {
     let got: Vec<_> = doc.variables.data_sets[0].values.iter().map(|v| (v.variable.as_str(), v.value.clone())).collect();
     use photocraft_doc::variables::Value as V;
     assert_eq!(got, [("Badge", V::Visibility(false))]);
+}
+
+/// Review of #34224: after an Apply the variables Apply saved count as the document's: a set that lacks one gets the
+/// fixed default, not the layer's current state.
+#[test]
+fn a_variable_applied_in_the_dialog_is_a_saved_one_afterwards() {
+    let (mut app, [photo, badge, _]) = app("Hello", false);
+    define(&mut app, vec![def("Photo", photo, "visibility")]);
+    app.session
+        .execute("image.variables.dataSets", json!({"dataSets": [{"name": "One", "values": [{"variable": "Photo", "kind": "visibility", "value": true}]}]}))
+        .unwrap();
+    let mut h = open(app);
+    add_def(&mut h, VarDef { name: "Badge".into(), layer: badge, ty: "visibility".into(), method: fit(), align: center(), clip: false });
+    h.run_steps(2);
+    h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().expect("the Variables dialog is open").apply = Some(0);
+    let ctx = h.ctx.clone();
+    take(h.state_mut(), &ctx);
+    h.run_steps(2);
+    let sparse = json!([{"name": "One", "values": [{"variable": "Photo", "kind": "visibility", "value": true}]}]);
+    h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().unwrap().set_json_field(&ctx, "dataSets", sparse).unwrap();
+    h.run_steps(3);
+    let got = values(&mut h, 0);
+    assert_eq!(got.iter().find(|(n, _)| n == "Badge").map(|(_, v)| v.clone()), Some(flag(true)), "the fixed default, though the layer is hidden");
 }
 
 #[test]

@@ -218,7 +218,7 @@ impl VariablesState {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
     }
 
-    /// What OK saves: fills only the variables added in the dialog (not in `saved`) from the document, in every set,
+    /// What OK saves: fills only the variables added in the dialog (not in `saved`, the variables the document held when the dialog opened or after its last Apply) from the document, in every set,
     /// so OK without a visit to the Data Sets page saves what that page would have shown.
     fn fill_new(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<SavedKey>) {
         let all = std::mem::take(&mut self.defs);
@@ -230,7 +230,7 @@ impl VariablesState {
     /// Gives every data set one value per variable. A missing value starts from the bound layer's current state in
     /// `now` (see [`layer_states`]): its visibility, or its text for a Text Replacement on a text layer. Anything
     /// else, a layer `now` doesn't list, and a variable in `saved` (one the document already had when the
-    /// dialog opened, with the same layer and type, so a sparse set keeps showing the fixed default) gets the fixed default: Visible, empty
+    /// dialog opened or after its last Apply, with the same layer and type, so a sparse set keeps showing the fixed default) gets the fixed default: Visible, empty
     /// text, no file.
     fn fill_values(&mut self, now: &HashMap<u64, LayerNow>, saved: &HashSet<SavedKey>) {
         for set in &mut self.data_sets {
@@ -255,8 +255,9 @@ impl VariablesState {
     }
 }
 
-/// What makes a variable the one the document already had: its name, bound layer and type. A variable whose layer or
-/// type changed in the dialog is new in effect and starts from the document; one re-added unchanged is the saved one.
+/// What makes a variable the one the document already had: its name, bound layer and type. The key decides how a value a set lacks is
+/// filled: a variable whose layer or type changed in the dialog starts from the document, one re-added unchanged gets the
+/// fixed default. A set that already holds a cell for the name keeps it.
 type SavedKey = (String, u64, String);
 
 fn saved_key(def: &VarDef) -> SavedKey {
