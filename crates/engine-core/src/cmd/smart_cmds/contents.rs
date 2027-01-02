@@ -107,11 +107,17 @@ fn source_ppi(meta: &Metadata, source: &SmartSource) -> Option<f64> {
 }
 
 /// The scale factor that moves a relinked smart object from `old`'s physical scale to `new`'s in
-/// `doc` (#31754); `None` when either resolution cannot be read or both scales agree.
+/// `doc` (#31754); `None` when either resolution cannot be read, either file is below the
+/// document's resolution (not measured, so the placement stays as it is) or both scales agree.
 fn relink_resolution_ratio(doc: &Document, old: &SmartSource, new: &SmartSource) -> Option<f64> {
     let doc_ppi = f64::from(doc.resolution_dpi);
-    let old_scale = crate::file_cmds::physical_scale(source_ppi(&doc.metadata, old)?, doc_ppi);
-    let new_scale = crate::file_cmds::physical_scale(source_ppi(&doc.metadata, new)?, doc_ppi);
+    let old_ppi = source_ppi(&doc.metadata, old)?;
+    let new_ppi = source_ppi(&doc.metadata, new)?;
+    if old_ppi < doc_ppi || new_ppi < doc_ppi {
+        return None;
+    }
+    let old_scale = crate::file_cmds::physical_scale(old_ppi, doc_ppi);
+    let new_scale = crate::file_cmds::physical_scale(new_ppi, doc_ppi);
     let ratio = new_scale / old_scale;
     (ratio.is_finite() && ratio > 0.0 && (ratio - 1.0).abs() > 1e-9).then_some(ratio)
 }

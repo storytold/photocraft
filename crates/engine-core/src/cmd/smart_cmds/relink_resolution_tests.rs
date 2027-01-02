@@ -149,6 +149,29 @@ fn relink_same_resolution_or_lower_than_document_keeps_transform() {
 }
 
 #[test]
+fn relink_between_a_file_above_and_one_below_document_resolution_keeps_transform() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_300 = dir.path().join("src_300.png");
+    let src_36 = dir.path().join("src_36.png");
+    write_image(&src_300, 100, 60, 300.0, [1.0, 0.0, 0.0, 1.0]);
+    write_image(&src_36, 80, 80, 36.0, [0.0, 0.0, 1.0, 1.0]);
+
+    let mut s = doc_session(400, 300, 72.0);
+    let r = s.execute("file.placeLinked", json!({"path": src_300})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let before = smart(&s.active().unwrap().doc, id).unwrap().transform;
+
+    // 300 ppi to 36 ppi: the new file is below the document's resolution.
+    s.execute(RELINK, json!({"layer": id.0, "path": src_36})).unwrap();
+    assert_eq!(smart(&s.active().unwrap().doc, id).unwrap().transform, before);
+
+    // 36 ppi back to 300 ppi: the old file is below the document's resolution.
+    let before = smart(&s.active().unwrap().doc, id).unwrap().transform;
+    s.execute(RELINK, json!({"layer": id.0, "path": src_300})).unwrap();
+    assert_eq!(smart(&s.active().unwrap().doc, id).unwrap().transform, before);
+}
+
+#[test]
 fn relink_with_missing_old_file_keeps_transform() {
     let dir = tempfile::tempdir().unwrap();
     let src_300 = dir.path().join("src_300.png");
