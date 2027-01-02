@@ -87,9 +87,11 @@ impl WritePin {
     }
 }
 
-/// Why a save without a path refuses a file whose pinned folder moved.
-pub(crate) fn moved_message(file: &str) -> String {
+/// Why a save without a path refuses a file whose pinned folder moved. The way out differs: a request can pass `path`,
+/// a person in the window chooses Save As.
+pub(crate) fn moved_message(file: &str, by_automation: bool) -> String {
+    let way_out = if by_automation { "choose where to save with Save As, or pass `path`" } else { "choose where to save with Save As" };
     format!(
-        "`{file}` was recorded by an automation save or open, and the folder on its path now leads somewhere else (a link to it was changed or the folder was moved), so saving there would not write the file the document came from; choose where to save with Save As, or pass `path`"
+        "`{file}` was recorded by an automation save or open, and the folder on its path now leads somewhere else (a link to it was changed or the folder was moved), so saving there would not write the file the document came from; {way_out}"
     )
 }

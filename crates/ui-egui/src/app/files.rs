@@ -457,7 +457,7 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
-        self.check_write_pin(&path)?;
+        self.check_write_pin(&path, false)?;
         let r = self.with_save_as_record(None, |app| {
             if let Some(pdf) = &choices.pdf {
                 pdf.check_own_file(&path)?;
@@ -484,7 +484,7 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
-        self.check_write_pin(&path)?;
+        self.check_write_pin(&path, false)?;
         if choices.tga_bits.is_none() && targa_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             targa_options_ui::park(self, path.clone(), copy, "file.save")?;
@@ -990,9 +990,9 @@ impl PhotocraftApp {
 
     /// `Err` when `path` is the active document's file as an automation save or open recorded it, and the folder on
     /// that path no longer leads to the one pinned then (#26102): a save back to it would land in another folder.
-    pub(crate) fn check_write_pin(&self, path: &str) -> Result<(), String> {
+    pub(crate) fn check_write_pin(&self, path: &str, by_automation: bool) -> Result<(), String> {
         match self.session.active().and_then(|st| self.write_pin(st)) {
-            Some(pin) if pin.file() == path && pin.moved() => Err(write_pin::moved_message(path)),
+            Some(pin) if pin.file() == path && pin.moved() => Err(write_pin::moved_message(path, by_automation)),
             _ => Ok(()),
         }
     }
@@ -1000,8 +1000,9 @@ impl PhotocraftApp {
     /// Notes the save of the active document starting now: a Save As to `path` (not a copy), or another save (`None`).
     /// A Save As the user points at the document's recorded file after its folder moved writes there on purpose: it
     /// ends the pin once written and recorded ([`Self::pin_saved_file`]), and a cancel, refusal, failure or copy keeps
-    /// it (#26102). A File › Save is refused then instead. Whether the folder moved is decided here, as the save
-    /// starts: a link pointed elsewhere while it runs does not make it a Save As over a moved pin.
+    /// it (#26102). A File › Save is refused then instead. Whether the folder had moved is decided here, as the save
+    /// starts (for one parked on a format prompt, when the prompt is answered), and must still hold when the save is
+    /// recorded: a link pointed elsewhere while it runs does not make it a Save As over a moved pin.
     fn note_save_as(&mut self, path: Option<&str>) {
         let Some(doc) = self.session.active().map(|st| st.doc.id) else { return };
         self.save_as_writes.retain(|(d, _)| *d != doc);
@@ -1036,6 +1037,7 @@ impl PhotocraftApp {
         // Pins of documents that are gone, or of saves that ended without a file, are not kept.
         let open: Vec<DocId> = self.session.documents().iter().map(|st| st.doc.id).collect();
         self.pending_write_pins.retain(|(d, _)| open.contains(d));
+        self.save_as_writes.retain(|(d, _)| open.contains(d));
         match kind {
             // Without a write-location service the request path is the file, and nothing goes through a write root.
             SaveKind::Automation if self.services.automation_write_location.is_none() => {
@@ -1051,10 +1053,10 @@ impl PhotocraftApp {
             },
             // A user's save to another file leaves no pin; one back to the pinned file keeps it, also when the folder
             // moved before the save was recorded (a background File › Save that wrote the pinned folder). A Save As to
-            // it that began after the folder moved ends it ([`Self::note_save_as`]).
+            // it that began after the folder moved, and still leads elsewhere when recorded, ends it ([`Self::note_save_as`]).
             SaveKind::User => {
                 let save_as = self.save_as_writes.contains(&(doc, path.to_owned()));
-                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path || save_as) {
+                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path || save_as && pin.moved()) {
                     self.write_pins.remove(&doc);
                 }
             }
@@ -1276,7 +1278,7 @@ impl PhotocraftApp {
             // The folder can move while the prompt is open: a File › Save is checked again as it writes, and a Save As
             // ends the pin only once it has written (#26102).
             if record == "file.save" {
-                app.check_write_pin(&path)?;
+                app.check_write_pin(&path, false)?;
             }
             let record_path = (record == "file.saveAs" && !copy).then(|| path.clone());
             app.with_save_as_record(record_path.as_deref(), |app| app.write_document(path, settings, copy))
@@ -1371,7 +1373,7 @@ impl PhotocraftApp {
         };
         // Its own file, recorded through a folder that leads elsewhere now (#26102).
         if own_file {
-            self.check_write_pin(&target).map_err(|message| EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message })?;
+            self.check_write_pin(&target, true).map_err(|message| EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message })?;
         }
         let state = self.session.active().ok_or_else(no_document)?;
         self.check_mockup_export(&state.doc, &target, true)

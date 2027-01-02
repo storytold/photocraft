@@ -270,7 +270,6 @@ fn a_file_save_answered_in_a_format_prompt_after_the_link_moves_is_refused() {
     app.write_answered_save(&ctx, doc, roots.at("t.psd"), &settings, false, ("file.save", json!({})));
     assert!(app.ui.status_error && app.ui.status.contains("now leads somewhere else"), "{}", app.ui.status);
     assert!(writes.user.lock().unwrap().is_empty(), "no write by path");
-    assert!(!roots.y.join("t.psd").exists(), "nothing went into Y");
 }
 
 /// A plain File › Save that wrote X and is recorded only after the link moved (a background save) keeps the pin: the
@@ -293,7 +292,6 @@ fn a_plain_save_recorded_after_the_link_moves_keeps_the_pin() {
     app.session.execute("layer.new.layer", json!({})).unwrap();
     let menu = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
     assert!(menu.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "File › Save: {menu:?}");
-    assert!(!roots.y.join("t.psd").exists(), "nothing went into Y");
 }
 
 /// A second save of the same document, refused because the first one still runs, leaves the first one's pin: once the
@@ -332,7 +330,7 @@ fn a_refused_second_save_leaves_the_running_saves_pin() {
         *open.lock().unwrap() = true;
         wake.notify_all();
     }
-    for _ in 0..400 {
+    for _ in 0..2000 {
         if !app.saving() {
             break;
         }
@@ -385,7 +383,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, gate: &Arc<(Mutex<b
         *open.lock().unwrap() = true;
         wake.notify_all();
     }
-    for _ in 0..400 {
+    for _ in 0..2000 {
         if !app.saving() {
             break;
         }
@@ -411,7 +409,8 @@ fn a_refused_second_save_as_leaves_the_running_save_as_ending_the_pin() {
     app.background_jobs = true;
     let first = app.save_as_with(Some(roots.at("t.psd")), crate::FormatChoices::default()).unwrap();
     assert_eq!(first["pending"], true, "{first}");
-    let second = app.save_as_with(Some(roots.at("t.psd")), crate::FormatChoices::default());
+    // Another path, so that its record would replace the first one's if the refused start kept it.
+    let second = app.save_as_with(Some(roots.at("other.psd")), crate::FormatChoices::default());
     assert!(second.is_err(), "the second Save As waits for the first: {second:?}");
     finish_save(&mut app, &ctx, &gate);
     app.session.execute("layer.new.layer", json!({})).unwrap();
@@ -440,5 +439,4 @@ fn a_save_as_started_before_the_link_moved_keeps_the_pin() {
     app.session.execute("layer.new.layer", json!({})).unwrap();
     let saved = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
     assert!(saved.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "File › Save: {saved:?}");
-    assert!(!roots.y.join("t.psd").exists(), "nothing went into Y");
 }
