@@ -403,7 +403,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "List Recent Document Settings",
             menu: &[],
             shortcut: None,
-            params: "{} -> {recent:[settings]} (newest first; each settings.command params minus unit/resolutionUnit go to file.new)",
+            params: "{} -> {recent:[settings]} (newest first; file.new takes each settings without unit, resolutionUnit and pixelAspect; it refuses those keys)",
             enabled: always,
             run: |s, _| Ok(json!({"recent":s.presets().recent_documents})),
             journal: false,
