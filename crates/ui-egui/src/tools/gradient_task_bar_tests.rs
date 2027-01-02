@@ -246,6 +246,20 @@ fn a_preset_click_changes_the_stops_in_one_step_and_keeps_the_layout_and_the_pic
     assert!(opacity_stops.iter().any(|(_, a)| *a < 0.5), "the opacity stops follow the preset: {opacity_stops:?}");
 }
 
+/// #32956: the preset picked in the bar is noted for the layer, so the next preset step starts from it, also where
+/// "Foreground to Background" and "Black, White" look the same.
+#[test]
+fn a_preset_click_is_the_preset_the_next_preset_step_starts_from() {
+    let (mut h, _) = harness(Tool::Gradient);
+    h.get_by_label("Gradient presets").click();
+    h.run_steps(3);
+    click_at(&mut h, "Black, White");
+    let names: Vec<String> = h.state().session.presets().gradients.iter().flat_map(|g| g.all_items()).map(|g| g.name.clone()).collect();
+    let twin = names.iter().position(|n| n == "Black, White").unwrap();
+    let step = h.state_mut().run("gradient.fill.nextPreset", json!({})).unwrap();
+    assert_eq!(step["preset"], json!(names[twin + 1]));
+}
+
 #[test]
 fn the_style_select_and_reverse_each_add_one_step_and_keep_the_rest() {
     let (mut h, id) = harness(Tool::Gradient);
