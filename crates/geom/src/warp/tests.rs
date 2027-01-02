@@ -306,6 +306,23 @@ fn remove_split_v_rejects_out_of_range_indices() {
 }
 
 #[test]
+fn point_outside_the_grid_does_not_wrap_into_the_next_row() {
+    // A 1 x 1 mesh is a 4 x 4 grid; point k of the storage is (k, -k), so the row a
+    // result came from is visible in its value.
+    let m = BezierMesh { us: vec![0.0, 1.0], vs: vec![0.0, 1.0], points: (0..16).map(|k| [k as f64, -(k as f64)]).collect() };
+    assert_eq!((m.nx(), m.ny()), (4, 4));
+    assert_eq!(m.point(0, 1), [4.0, -4.0]);
+    // Column 4 is outside the grid: it used to read index 4, the first point of row 1,
+    // while the equally outside (4, 3) and (0, 4) fell back to the origin.
+    for (i, j) in [(4, 0), (5, 1), (4, 3), (0, 4), (usize::MAX, 0), (0, usize::MAX)] {
+        assert_eq!(m.point(i, j), [0.0, 0.0], "point({i}, {j})");
+    }
+    // In-grid points are unchanged.
+    assert_eq!(m.point(0, 0), [0.0, 0.0]);
+    assert_eq!(m.point(3, 3), [15.0, -15.0]);
+}
+
+#[test]
 fn splits_are_exact_and_removable() {
     let mut m = BezierMesh::identity(B, 1, 1);
     // Bend it: move an inner control point.
