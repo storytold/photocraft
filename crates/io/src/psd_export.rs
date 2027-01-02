@@ -31,8 +31,8 @@ pub use document::{document_to_psd, document_to_psd_with, psd_always_has_merged_
 use document::{document_to_psd_nested, mask_parameters};
 pub(crate) use estimate::{fit_psd_size, psd_version, sign_global_blocks};
 pub(crate) use resources::{
-    global_block, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name, pascal_names_resource,
-    path_resources, unicode_names_resource,
+    clipping_path_resource, global_block, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name,
+    pascal_names_resource, path_resources, unicode_names_resource,
 };
 use smart::{
     LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, legacy_effects_current, masked, size_from_layer, smart_keys, upsert,
@@ -89,7 +89,7 @@ pub struct PsdExportOptions {
     pub merged_matte: bool,
     /// Compression of the merged image (32-bit float documents are always written raw). Does not
     /// apply to a merged image written back by `keep_opened_merged`, which keeps its stored
-    /// compression (raw only, for 32-bit float).
+    /// compression (raw only, for 32-bit float; raw too when `uncompressed_channels` is on).
     pub merged_compression: Compression,
     /// Write the real merged image (Preferences › File Handling › Maximize PSD and PSB File
     /// Compatibility). `false` writes Photoshop's white placeholder instead and records
@@ -114,8 +114,15 @@ pub struct PsdExportOptions {
     /// Write back the merged image of the PSD/PSB the document was opened from while the document
     /// still shows what it showed then (#4089). A writer that reads the merged image as raw
     /// planes of its own (the layered TIFF) turns this off. It takes precedence over
-    /// `merged_matte` and `merged_compression`: the stored image is written as it is.
+    /// `merged_matte` and `merged_compression`: the stored image is written as it is, or raw when
+    /// `uncompressed_channels` is on.
     pub keep_opened_merged: bool,
+    /// Write layer and mask channels raw, with no compression (Preferences › File Handling ›
+    /// Disable Compression of PSD and PSB Files). A rendered merged image follows `merged_compression`, except the
+    /// white placeholder of a save with Maximize Compatibility off, which keeps the default; one written back by
+    /// `keep_opened_merged` is decoded and written raw. The merged image of a Multichannel, Bitmap or Indexed
+    /// save (their own layerless writers) is written raw too.
+    pub uncompressed_channels: bool,
 }
 
 impl Default for PsdExportOptions {
@@ -131,6 +138,7 @@ impl Default for PsdExportOptions {
             stage_on_scratch_from: None,
             embed_icc: true,
             keep_opened_merged: true,
+            uncompressed_channels: false,
         }
     }
 }
@@ -173,6 +181,8 @@ struct Ex<'c> {
     cc: usize,
     cmyk: bool,
     version: Version,
+    /// Layer and mask channels are written raw ([`PsdExportOptions::uncompressed_channels`]).
+    uncompressed: bool,
     next_id: u32,
     /// Reserved imported layer and generated divider IDs.
     used_ids: std::collections::HashSet<u32>,
@@ -291,6 +301,9 @@ fn place_unfiltered(
 
 impl Ex<'_> {
     fn compression(&self) -> Compression {
+        if self.uncompressed {
+            return Compression::Raw;
+        }
         if self.fmt.sample == SampleType::F32 { Compression::ZipPrediction } else { Compression::Rle }
     }
 

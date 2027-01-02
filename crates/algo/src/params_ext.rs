@@ -271,7 +271,7 @@ impl Default for SpinPin {
     }
 }
 
-/// Path Blur path: a polyline (fractions of the bounds) giving the motion direction.
+/// Path Blur path: a line or smooth curve through points given as fractions of the bounds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BlurPath {

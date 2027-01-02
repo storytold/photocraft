@@ -201,7 +201,8 @@ fn import_flat_impl_with_options(
                 .map_err(|e| if format == Some(Format::Png) { crate::png_size::refusal(bytes, &limits, e.into()) } else { e.into() })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
             ctl.progress(0.6);
-            (image_to_document_with(name, &img, ctl)?, Some(img))
+            let import_paths = !(format == Some(Format::Jpeg) && jpeg_turned_by_exif(bytes, decode.keep_orientation));
+            (image_to_document_with_paths(name, &img, ctl, import_paths)?, Some(img))
         }
     };
     apply_flat_format(&mut r, bytes, format, img.as_ref())?;
@@ -357,6 +358,7 @@ impl FlatBuilder {
         let Self { name, img, mode, depth, surface, warnings, .. } = self;
         let (w, h) = img.dimensions();
         let mut r = flat_document(&name, (w, h, img.layout(), mode, depth), surface, img.icc.clone(), &img.meta, warnings, Some(&img))?;
+        apply_photoshop_resources(&mut r.document, img.meta.photoshop_resources.as_deref(), true, &mut r.warnings);
         r.document.file_encoding.source_images = source_images(&img.warnings);
         apply_flat_format(&mut r, bytes, format, Some(&img))?;
         Ok(r)
@@ -899,7 +901,9 @@ fn import_tiff_with_extras(
     };
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let analysis = crate::annotations_map::tiff_analysis_resources(img.meta.photoshop_resources.as_deref());
-    let mut r = image_to_document(name, &img.oriented(orientation)?)?;
+    // Path records are fractions of the image as stored; an Orientation tag of 2-8 turns the pixels.
+    let turned = (2..=8).contains(&orientation);
+    let mut r = image_to_document_with_paths(name, &img.oriented(orientation)?, &Interrupt::NONE, !turned)?;
     crate::annotations_map::import_analysis_resources(&mut r.document, analysis);
     Ok(r)
 }
@@ -1021,9 +1025,13 @@ fn tiff_to_document(
     s.prune();
     let mut warnings: Vec<String> = bands.warnings.iter().map(ToString::to_string).collect();
     warnings.extend(f.warning.clone());
-    let meta = std::mem::take(&mut bands.meta);
+    let mut meta = std::mem::take(&mut bands.meta);
     let analysis = crate::annotations_map::tiff_analysis_resources(meta.photoshop_resources.as_deref());
+    // Path records are fractions of the image as stored; an Orientation tag of 2-8 turned the pixels.
+    let turned = (2..=8).contains(&bands.orientation());
+    let resources = meta.photoshop_resources.take();
     let mut r = single_layer_document(name, (w, h), f, layout.has_alpha(), s, bands.icc.take(), meta, warnings);
+    apply_photoshop_resources(&mut r.document, resources.as_deref(), !turned, &mut r.warnings);
     crate::annotations_map::import_analysis_resources(&mut r.document, analysis);
     r.document.file_encoding.source_images = source_images(&bands.warnings);
     Ok(r)
@@ -1141,12 +1149,28 @@ pub fn image_to_document(name: &str, img: &Image) -> Result<ImportResult, IoErro
 /// [`image_to_document`], checking `ctl` before and after the tiles are built (progress 0.95
 /// once they are), and refusing tiles the machine can't hold beside the decoded image.
 fn image_to_document_with(name: &str, img: &Image, ctl: &Interrupt) -> Result<ImportResult, IoError> {
-    image_to_document_with_memory(name, img, ctl, crate::memory::available())
+    image_to_document_with_paths(name, img, ctl, true)
+}
+
+/// [`image_to_document_with`], controlling whether Photoshop path resources are imported.
+fn image_to_document_with_paths(name: &str, img: &Image, ctl: &Interrupt, import_paths: bool) -> Result<ImportResult, IoError> {
+    image_to_document_with_memory_and_paths(name, img, ctl, crate::memory::available(), import_paths)
 }
 
 /// [`image_to_document_with`], with the memory the machine can still use given (see
 /// [`crate::memory::available`]): `None` when it isn't known.
+#[cfg(test)]
 fn image_to_document_with_memory(name: &str, img: &Image, ctl: &Interrupt, available: Option<u64>) -> Result<ImportResult, IoError> {
+    image_to_document_with_memory_and_paths(name, img, ctl, available, true)
+}
+
+fn image_to_document_with_memory_and_paths(
+    name: &str,
+    img: &Image,
+    ctl: &Interrupt,
+    available: Option<u64>,
+    import_paths: bool,
+) -> Result<ImportResult, IoError> {
     let warnings = flat_warnings(img);
     let (mode, target_layout, depth, csample) = flat_target(img.layout(), img.sample_type());
     let (w, h) = img.dimensions();
@@ -1162,6 +1186,7 @@ fn image_to_document_with_memory(name: &str, img: &Image, ctl: &Interrupt, avail
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(0.95);
     let mut r = flat_document(name, (w, h, img.layout(), mode, depth), s, img.icc.clone(), &img.meta, warnings, Some(img))?;
+    apply_photoshop_resources(&mut r.document, img.meta.photoshop_resources.as_deref(), import_paths, &mut r.warnings);
     r.document.file_encoding.source_images = source_images(&img.warnings);
     Ok(r)
 }
@@ -1243,12 +1268,163 @@ fn flat_document(
         doc.resolution_dpi = x;
         warnings.extend(crate::unequal_resolution_warning(f64::from(x), f64::from(y)));
     }
-    // Guides in the Photoshop resources a JPEG (APP13) or TIFF carries: resource 1032.
-    let guides = meta.photoshop_resources.as_deref().and_then(|r| craft_psd::tiff::resources_from_bytes(r).ok());
-    if let Some(g) = guides.as_ref().and_then(|(res, _)| res.iter().find(|r| r.id == 1032)) {
-        crate::psd_import::parse_guides(&g.data, &mut doc);
-    }
     Ok(ImportResult { document: doc, warnings, source_read_only: false, preview_only: false })
+}
+
+/// Whether a JPEG's EXIF orientation (2–8) caused the decoder to turn its pixels upright.
+fn jpeg_turned_by_exif(bytes: &[u8], keep_orientation: bool) -> bool {
+    if keep_orientation {
+        return false;
+    }
+    let mut orientation = 1u16;
+    let _ = codecs::jpeg_probe::walk_jpeg_segments(bytes, |marker, _, seg| {
+        if marker == 0xE1
+            && let Some(exif) = seg.strip_prefix(b"Exif\0\0")
+        {
+            orientation = codecs::exif_orientation(exif);
+            return Ok(codecs::jpeg_probe::JpegVisit::Stop);
+        }
+        Ok(codecs::jpeg_probe::JpegVisit::Continue)
+    });
+    (2..=8).contains(&orientation)
+}
+
+/// Converts untranscoded little-endian 26-byte path records to big-endian.
+///
+/// `craft_psd::tiff::resources_from_bytes` converts saved paths (`2000..=2997`) from `MIB8`/`46B8`
+/// blocks but leaves Work Path (`1025`) in little-endian. Leaves already big-endian payloads
+/// untouched so this becomes a no-op once `craft-psd` handles `1025`.
+fn transcode_little_endian_path_records(data: &[u8]) -> Option<Vec<u8>> {
+    let (records, rem) = data.as_chunks::<26>();
+    if records.is_empty() || !rem.is_empty() {
+        return None;
+    }
+    let mut saw_le = false;
+    let mut saw_be = false;
+    for rec in records {
+        let (b0, b1) = (rec[0], rec[1]);
+        if b1 == 0 && (1..=8).contains(&b0) {
+            saw_le = true;
+        } else if b0 == 0 && (1..=8).contains(&b1) {
+            saw_be = true;
+        }
+    }
+    if !saw_le || saw_be {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len());
+    for rec in records {
+        let selector = u16::from_le_bytes([rec[0], rec[1]]);
+        out.extend_from_slice(&selector.to_be_bytes());
+        match selector {
+            1 | 2 | 4 | 5 => {
+                for word in rec[2..26].as_chunks::<4>().0 {
+                    out.extend_from_slice(&i32::from_le_bytes(*word).to_be_bytes());
+                }
+            }
+            0 | 3 => {
+                for half in rec[2..26].as_chunks::<2>().0 {
+                    out.extend_from_slice(&u16::from_le_bytes(*half).to_be_bytes());
+                }
+            }
+            7 => {
+                for word in rec[2..22].as_chunks::<4>().0 {
+                    out.extend_from_slice(&i32::from_le_bytes(*word).to_be_bytes());
+                }
+                out.extend_from_slice(&rec[22..26]);
+            }
+            8 => {
+                out.extend_from_slice(&u16::from_le_bytes([rec[2], rec[3]]).to_be_bytes());
+                out.extend_from_slice(&rec[4..26]);
+            }
+            _ => out.extend_from_slice(&rec[2..26]),
+        }
+    }
+    Some(out)
+}
+
+/// Extracts the raw payloads of resource `target_id` from a little-endian (`MIB8`) image resource
+/// block, in order, so a clipping path (`2999`) whose payload is >= 26 bytes can be recovered if
+/// `craft-psd`'s TIFF transcoder passed it through 26-byte path-record byte swapping.
+fn raw_little_endian_resources(raw: &[u8], target_id: u16) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rest) = raw.get(pos..) {
+        if rest.len() < 12 || rest.get(..4) != Some(b"MIB8") {
+            break;
+        }
+        let Some(id_bytes) = rest.get(4..6).and_then(|b| <[u8; 2]>::try_from(b).ok()) else {
+            break;
+        };
+        let Some(&name_len) = rest.get(6) else {
+            break;
+        };
+        let name_padded = (1usize + usize::from(name_len) + 1) & !1;
+        let size_at = 6 + name_padded;
+        let Some(size_bytes) = rest.get(size_at..size_at + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()) else {
+            break;
+        };
+        let data_len = u32::from_le_bytes(size_bytes) as usize;
+        let data_at = size_at + 4;
+        let Some(data_end) = data_at.checked_add(data_len) else {
+            break;
+        };
+        let Some(data) = rest.get(data_at..data_end) else {
+            break;
+        };
+        if u16::from_le_bytes(id_bytes) == target_id {
+            out.push(data);
+        }
+        let Some(padded_len) = data_len.checked_add(1).map(|n| n & !1) else {
+            break;
+        };
+        let Some(next) = pos.checked_add(data_at).and_then(|n| n.checked_add(padded_len)) else {
+            break;
+        };
+        pos = next;
+    }
+    out
+}
+
+/// Guides (1032) and paths (2000–2997, 1025, 2999) from the Photoshop image resources a JPEG
+/// (APP13) or flat TIFF (tag 34377) carries. Damaged or cut-off resource blocks are ignored so
+/// the image still opens. Path records are fractions of the image as stored, so when
+/// `import_paths` is false (the decoder turned the pixels upright by an orientation tag 2–8) the
+/// paths are left unimported, and a warning says so when the file had any.
+fn apply_photoshop_resources(doc: &mut Document, raw: Option<&[u8]>, import_paths: bool, warnings: &mut Vec<String>) {
+    let Some(raw) = raw.filter(|r| !r.is_empty()) else {
+        return;
+    };
+    let Ok((mut res, _)) = craft_psd::tiff::resources_from_bytes(raw) else {
+        return;
+    };
+    if let Some(g) = res.iter().find(|r| r.id == 1032) {
+        crate::psd_import::parse_guides(&g.data, doc);
+    }
+    if import_paths {
+        if matches!(raw.get(..4), Some(b"MIB8" | b"46B8")) {
+            let mut raw_clips = raw_little_endian_resources(raw, crate::vector_map::CLIPPING_PATH).into_iter();
+            for r in &mut res {
+                if r.id == crate::vector_map::WORK_PATH
+                    && let Some(be) = transcode_little_endian_path_records(&r.data)
+                {
+                    r.data = be;
+                } else if r.id == crate::vector_map::CLIPPING_PATH
+                    && let Some(raw_clip) = raw_clips.next()
+                    && craft_psd::path::clipping_path_name(raw_clip).is_some()
+                    && craft_psd::path::clipping_path_name(&r.data) != craft_psd::path::clipping_path_name(raw_clip)
+                {
+                    r.data = raw_clip.to_vec();
+                }
+            }
+        }
+        crate::psd_import::import_path_resources(&res, doc.size.width, doc.size.height, doc);
+    } else if res
+        .iter()
+        .any(|r| crate::vector_map::SAVED_PATHS.contains(&r.id) || r.id == crate::vector_map::WORK_PATH || r.id == crate::vector_map::CLIPPING_PATH)
+    {
+        warnings.push("the image was turned upright by its orientation tag, so its saved paths, Work Path and clipping path were not opened".to_string());
+    }
 }
 
 /// A PNG opened straight into the tiles of its layer, a group of rows at a time, so the whole
@@ -1393,6 +1569,7 @@ impl RowStream {
         let images = source_images(warnings);
         let warnings = warnings.iter().map(ToString::to_string).collect();
         let mut r = flat_document(name, (header.width, header.height, header.layout, mode, depth), surface, icc, meta, warnings, None)?;
+        apply_photoshop_resources(&mut r.document, meta.photoshop_resources.as_deref(), true, &mut r.warnings);
         r.document.file_encoding.source_images = images;
         Ok(r)
     }
@@ -1548,11 +1725,6 @@ fn single_layer_document(
     if let Some((x, y)) = meta.dpi {
         doc.resolution_dpi = x;
         warnings.extend(crate::unequal_resolution_warning(f64::from(x), f64::from(y)));
-    }
-    // Guides in the Photoshop resources a JPEG (APP13) or TIFF carries: resource 1032.
-    let guides = meta.photoshop_resources.as_deref().and_then(|r| craft_psd::tiff::resources_from_bytes(r).ok());
-    if let Some(g) = guides.as_ref().and_then(|(res, _)| res.iter().find(|r| r.id == 1032)) {
-        crate::psd_import::parse_guides(&g.data, &mut doc);
     }
     ImportResult { document: doc, warnings, source_read_only: false, preview_only: false }
 }
@@ -2203,7 +2375,15 @@ pub fn export_flat_with_renderer(
                     img = dds_image(doc, img, &mut warnings)?;
                 }
                 if format == Format::Tiff {
-                    warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
+                    warnings.extend(crate::tiff_layers::flat_transparency_and_channels(
+                        doc,
+                        &mut img,
+                        opts.tiff_transparency,
+                        opts.preserve_alpha,
+                        opts.encode.embed_metadata,
+                    )?);
+                } else if format == Format::Jpeg && opts.encode.embed_metadata {
+                    crate::tiff_layers::write_flat_paths(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
                 }
                 strip_exif(&mut img, format, opts, &mut warnings);
                 // Drain only once encoding succeeded: if it fails, the queued diagnostics stay
@@ -2257,7 +2437,15 @@ pub fn export_flat_with_renderer(
         img = dds_image(doc, img, &mut warnings)?;
     }
     if format == Format::Tiff {
-        warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
+        warnings.extend(crate::tiff_layers::flat_transparency_and_channels(
+            doc,
+            &mut img,
+            opts.tiff_transparency,
+            opts.preserve_alpha,
+            opts.encode.embed_metadata,
+        )?);
+    } else if format == Format::Jpeg && opts.encode.embed_metadata {
+        crate::tiff_layers::write_flat_paths(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
     }
     strip_exif(&mut img, format, opts, &mut warnings);
     encode_image(&img, format, opts, warnings)
@@ -3909,6 +4097,10 @@ mod pbm_bitmap_tests;
 #[cfg(test)]
 #[path = "pfm_linear_values_tests.rs"]
 mod pfm_linear_values_tests;
+
+#[cfg(test)]
+#[path = "flat_saved_paths_tests.rs"]
+mod flat_saved_paths_tests;
 #[cfg(test)]
 mod bilevel_tiff_tests {
     use super::*;
