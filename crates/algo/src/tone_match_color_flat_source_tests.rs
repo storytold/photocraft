@@ -113,6 +113,20 @@ fn soft_edged_near_flat_selection_preserves_target_strip_detail() {
 }
 
 #[test]
+fn flat_source_with_a_few_strongly_different_pixels_preserves_target_strip_detail() {
+    // A few percent of a percent of the weight from a very different color gives a spread of
+    // about 0.1..0.5 in one channel, which is still visually flat.
+    let mut source_pixels = vec![pixel(FLAT); 10_000];
+    source_pixels.push(pixel([255, 255, 255]));
+    let mut mask = vec![1.0; 10_000];
+    mask.push(0.04);
+    let selected_source = lab_stats(&source_pixels, Some(&mask)).unwrap();
+    let widest = selected_source.std.iter().copied().fold(0.0, f32::max);
+    assert!(widest > 0.1 && widest < 0.5, "got {:?}", selected_source.std);
+    keeps_strip_detail(&selected_source);
+}
+
+#[test]
 fn low_but_measurable_source_uses_its_full_contrast_ratio() {
     let mut pixels: Vec<[f32; 4]> = (0..32)
         .map(|i| {
