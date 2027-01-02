@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+#[cfg(test)]
+mod replace_color_one_sample_tests;
 mod replace_color_range;
 pub mod shadows_highlights_shh;
 
@@ -1455,8 +1457,15 @@ pub(crate) fn adjust_as_filter(
     let mut out = surf.clone();
     if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
-        process_surface(&mut out, None, &mut |px, _| {
-            tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
+        // The replay takes sample and pixels as sRGB, through the matcher the direct edit uses
+        // (#26045): it has no profile of an RGB document at hand, and `icc`, a tagged Grayscale
+        // document's, is not used here. Both give the same result where the direct edit reads the
+        // document as sRGB; with another profile, or in Grayscale, they differ.
+        let grid8 = surf.format().sample == photocraft_doc::SampleType::U8;
+        let sample = crate::selection_cmds::ColorRangeSamples::srgb_color([c[0], c[1], c[2]], fuzz, grid8)?;
+        process_surface(&mut out, None, &mut |px, area| {
+            let mask = samples_coverage(&sample, px, area.width() as usize, 1.0, [area.x0 as f32, area.y0 as f32]);
+            tone::replace_color_masked(px, &mask, h, sat, l);
         })?;
     } else if kind == "desaturate" {
         let mode = surf.format().mode;
@@ -1663,13 +1672,11 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
 /// command applies and what its dialog's Selection thumbnail shows (#6281). Recorded Lab bounds
 /// (`labMinimum` / `labMaximum`, from `.atn` playback) take `replace_color_range` and are refused.
 pub enum ReplaceColorMatch {
-    /// One colour, matched everywhere.
-    Single { color: [f32; 3], fuzziness: f32 },
     /// Localized Color Clusters: one colour by its own colour rule, the same everywhere in the
     /// image (#26049).
     Localized { color: [f32; 3], fuzziness: f32 },
-    /// Several samples (Add to Sample / Subtract from Sample, #6280), through Select › Color
-    /// Range's matcher.
+    /// One sample (#26045) or several (Add to Sample / Subtract from Sample, #6280), through
+    /// Select › Color Range's matcher and the document's profile.
     Samples(crate::selection_cmds::ColorRangeSamples),
 }
 
@@ -1715,7 +1722,19 @@ impl ReplaceColorMatch {
         if p.get("localized").and_then(Value::as_bool).unwrap_or(false) {
             return Ok(Self::Localized { color, fuzziness });
         }
-        Ok(Self::Single { color, fuzziness })
+        // One sample on a smart object: OK records a smart filter, whose replay takes sample and
+        // pixels as sRGB ([`adjust_as_filter`]). The same match here, so the Selection thumbnail
+        // shows what OK changes.
+        if smart_pixel_target(s, p)?.is_some() {
+            let grid8 = s.active().is_some_and(|d| d.doc.depth == photocraft_doc::SampleType::U8);
+            return Ok(Self::Samples(crate::selection_cmds::ColorRangeSamples::srgb_color(color, fuzziness, grid8)?));
+        }
+        // One sample (#26045): its Lab distance decides the weight, through the matcher and the
+        // document's profile that several samples use, so one sample and the same colour clicked twice
+        // give the same result. Only the colour is forwarded: a forwarded point would be sampled anew.
+        let sample = json!({"color": color, "fuzziness": fuzziness});
+        let samples = crate::selection_cmds::ColorRangeSamples::new(s, &sample).map_err(|e| bad(CMD, e.to_string()))?;
+        Ok(Self::Samples(samples))
     }
 
     /// Coverage of a rectangle of straight RGBA pixels, `width` wide. `scale` is the document
@@ -1724,11 +1743,34 @@ impl ReplaceColorMatch {
     pub fn coverage(&self, px: &[[f32; 4]], width: usize, scale: f32, origin: [f32; 2]) -> Vec<f32> {
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         match self {
-            Self::Single { color, fuzziness } => photocraft_algo::selection::color_range(px, *color, *fuzziness),
             Self::Localized { color, fuzziness } => tone::replace_color_localized_mask(px, *color, *fuzziness),
-            Self::Samples(samples) => samples.coverage(px, width, scale, origin),
+            Self::Samples(samples) => samples_coverage(samples, px, width, scale, origin),
         }
     }
+}
+
+/// [`ColorRangeSamples::coverage`](crate::selection_cmds::ColorRangeSamples::coverage) for Replace
+/// Color, a band of rows at a time: the matcher holds two Lab copies of the pixels it is given,
+/// which the budget of the edit's buffers does not count, so they stay a band's. A pixel whose
+/// colour is not finite gets 0, as before #26045: the conversion would clamp it to a colour that
+/// can match.
+fn samples_coverage(samples: &crate::selection_cmds::ColorRangeSamples, px: &[[f32; 4]], width: usize, scale: f32, origin: [f32; 2]) -> Vec<f32> {
+    /// Pixels in a band: its two Lab copies take 16 MB.
+    const BAND: usize = 1 << 19;
+    let width = width.max(1);
+    let rows = (BAND / width).max(1);
+    let mut out = Vec::with_capacity(px.len());
+    for (i, band) in px.chunks(rows * width).enumerate() {
+        let top = origin[1] + (i * rows) as f32 * scale;
+        let mut cover = samples.coverage(band, width, scale, [origin[0], top]);
+        for (k, p) in cover.iter_mut().zip(band) {
+            if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+                *k = 0.0;
+            }
+        }
+        out.extend(cover);
+    }
+    out
 }
 
 /// The `points` of a command (`[[x, y], …]` in document pixels), or a message saying what is wrong.
