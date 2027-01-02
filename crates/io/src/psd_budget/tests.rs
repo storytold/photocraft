@@ -120,6 +120,47 @@ fn a_layer_shorter_than_a_band_is_charged_for_its_own_rows() {
 }
 
 #[test]
+fn offset_layers_pay_for_the_largest_aligned_band() {
+    // #15173: a 20,000 px wide layer decodes one tile row at a time. Its first
+    // band stops at the tile boundary, even when the layer starts above the canvas.
+    let mut file = testgen::small(Version::Psd, Compression::Rle);
+    file.layer_info.as_mut().unwrap().layers.truncate(1);
+    // The fixture mixes codecs. Isolate the band and row indexes from ZIP's whole planes.
+    for channel in &mut file.layers_mut()[0].channels {
+        channel.compression = Some(Compression::Rle);
+    }
+    assert_eq!(crate::psd_import::band_height(20_000 * 4), 256);
+    for (top, height, rows) in [(128, 256, 128), (-128, 256, 128), (200, 256, 200), (0, 256, 256), (128, 456, 256)] {
+        file.layers_mut()[0].rect = Rect::from_xywh(0, top, 20_000, height);
+        let expected = 20_000 * rows * 4 * 7 + (u64::from(height) + 1) * 4 * 8;
+        assert_eq!(super::estimate(&file).unwrap().workspace_bytes, expected, "top {top}, height {height}");
+    }
+}
+
+#[test]
+fn a_mask_split_between_two_tile_rows_reopens_at_its_actual_band_limit() {
+    let mut file = testgen::small(Version::Psd, Compression::Raw);
+    let record = &mut file.layers_mut()[0];
+    let craft_psd::layer::MaskData::Mask(mask) = &mut record.mask else { panic!("fixture needs a parsed mask") };
+    mask.rect = Rect::from_xywh(0, -32, 512, 64);
+    let channel = record.channels.iter_mut().find(|c| c.id == CHANNEL_USER_MASK).unwrap();
+    *channel = ChannelData::encode(CHANNEL_USER_MASK, Compression::Raw, &vec![128; 512 * 64], 512, 64, 8, Version::Psd).unwrap();
+    let saved = estimate_reopen(&file).unwrap();
+    let bytes = file.to_bytes().unwrap();
+    let source = || craft_psd::Source::new(bytes.clone());
+    let reopened = PsdFile::from_source(source()).unwrap();
+    assert_eq!(saved, super::estimate(&reopened).unwrap());
+    // Each band decodes 32 rows, plus one byte per sample read from the file.
+    let limit = saved.retained_bytes + 512 * 32 * (7 + 1);
+    let open = |cap| crate::import_source_with_limit("split.psd", source(), &photocraft_raster::Interrupt::NONE, cap);
+    crate::memory::with_mock_memory(crate::memory::MemorySnapshot::UNKNOWN, || {
+        let (_, damaged) = open(limit).unwrap();
+        assert!(!damaged);
+        assert!(matches!(open(limit - 1), Err(IoError::PsdImportBudget { .. })));
+    });
+}
+
+#[test]
 fn only_zip_channels_pay_for_a_whole_plane() {
     let source = |len: u64| Some(craft_psd::Stored { source: craft_psd::Source::new(vec![0; 4]), offset: 0, len });
     let channel = |compression, stored| craft_psd::layer::ChannelData { stored, ..craft_psd::layer::ChannelData::new(0, compression, Vec::new()) };

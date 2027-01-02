@@ -167,6 +167,14 @@ fn is_zip(channel: &ChannelData) -> bool {
     matches!(channel.compression, Some(Compression::Zip | Compression::ZipPrediction))
 }
 
+/// Largest band decoded by `psd_import::row_bands` (#15173). The first band ends
+/// on a tile boundary. The next one is either full or contains every remaining
+/// row, so no later band can be larger.
+fn largest_band(top: i32, height: usize, rows: usize) -> u64 {
+    let first = height.min(rows - top.rem_euclid(TILE_SIZE) as usize);
+    first.max((height - first).min(rows)) as u64
+}
+
 impl ImportBudget {
     fn retain(&mut self, bytes: u64) -> Result<(), IoError> {
         self.retained = self.retained.checked_add(bytes).ok_or_else(overflow)?;
@@ -269,7 +277,7 @@ fn estimate_with_storage(file: &PsdFile, assume_stored: bool) -> Result<PsdMemor
                 // One band's planes + interleave + temporary float pixels, as the importer's
                 // `band_rows` cuts them, even for a single very wide row.
                 let row_bytes = usize::try_from(mul(w as u64, mul(cc + 1, sample)?)?).unwrap_or(usize::MAX);
-                let band_rows = (super::psd_import::band_height(row_bytes) as u64).min(hh as u64);
+                let band_rows = largest_band(rec.rect.top, hh, super::psd_import::band_height(row_bytes));
                 let band = mul(mul(w as u64, band_rows)?, mul(cc + 1, sample * 3 + 4)?)?;
                 // The ZIP channels' planes are inflated side by side and live until the layer ends.
                 let plane = mul(pixels, sample)?;
@@ -296,7 +304,7 @@ fn estimate_with_storage(file: &PsdFile, assume_stored: bool) -> Result<PsdMemor
                     budget.surface(rect, 1, sample)?;
                     // The layer's ZIP decoders have been dropped before record_mask runs.
                     let pixels = mul(w as u64, hh as u64)?;
-                    let band_rows = (hh as u64).min(TILE_SIZE as u64);
+                    let band_rows = largest_band(rect.top, hh, TILE_SIZE as usize);
                     let band = mul(mul(w as u64, band_rows)?, sample * 3 + 4)?
                         .checked_add(band_input_bytes(rec.channel(id), band_rows, w as u64 * sample, psb, assume_stored, widened(hh)))
                         .ok_or_else(overflow)?;
