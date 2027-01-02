@@ -116,10 +116,16 @@ pub enum SaveWarning {
 /// Three sampled images per preset (tip, dual tip, texture), plus group/index/action/pattern/type style records.
 pub const MAX_RECORDS: usize = MAX_GROUPS + MAX_PRESETS_PER_GROUP * 3 + 4;
 
+/// The libraries of the browser together, below the engine's own limit (2 GB): the start-up
+/// read copies them into the WebAssembly heap, which has less room than a disk has.
+pub const MAX_BROWSER_LIBRARY_BYTES: u64 = 512 << 20;
+
 #[derive(Default)]
 struct State {
     files: BTreeMap<String, Arc<[u8]>>,
     bytes: u64,
+    /// The bytes of the files of libraries among `bytes`.
+    library_bytes: u64,
     dirty: BTreeSet<String>,
     writing: bool,
     unavailable: bool,
@@ -132,6 +138,8 @@ struct State {
     error: Option<String>,
     rejected: BTreeMap<String, String>,
     preserve_tips: bool,
+    library_problems: Vec<String>,
+    library_read_error: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -139,19 +147,35 @@ pub struct Bridge(Arc<Mutex<State>>);
 
 pub fn session(backend: Bridge) -> (Session, Vec<String>) {
     let mut session = Session::new();
-    let opened = preset_store::open(Box::new(backend.clone()));
+    let mut opened = preset_store::open(Box::new(backend.clone()));
     if opened.store.actions_load_failed() {
         backend.quarantine_actions("Browser Actions definitions could not be loaded".into());
     }
     // An unreadable group may reference any tip, including one shared with a good group.
     // Keep all tips until the damaged library can be recovered; unrelated edits still save.
     backend.state().preserve_tips = !opened.warnings.is_empty();
+    backend.state().library_problems = std::mem::take(&mut opened.library_problems);
     let warnings = session.attach_preset_store(opened);
     (session, warnings)
 }
 
+/// Whether the record belongs to a library (they are read apart from the brushes at start-up).
+pub fn is_library_record(name: &str) -> bool {
+    preset_store::library_file_limit(name).is_some()
+}
+
+/// The order a start reads the files of libraries in: the libraries, then their items, then the documents of those. The
+/// documents are the large ones, so what is not read in time costs no library.
+pub fn library_reading_order(name: &str) -> usize {
+    // libraries/<library>.json, libraries/<library>.<item>.json, libraries/<library>.<item>.pcraft
+    name.len()
+}
+
 /// Check metadata before copying a browser record into Rust memory.
 pub fn record_limit(name: &str) -> Result<u64, String> {
+    if let Some(limit) = preset_store::library_file_limit(name) {
+        return Ok(limit);
+    }
     let leaf = name.strip_prefix("tips/").unwrap_or(name);
     if leaf.is_empty() || leaf.len() > 128 || leaf.starts_with('.') || !leaf.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.')) {
         return Err("invalid preset record name".into());
@@ -172,18 +196,37 @@ impl Bridge {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn insert(s: &mut State, name: &str, bytes: &[u8]) -> Result<(), String> {
-        if bytes.len() as u64 > record_limit(name)? {
+    /// The store's size after `name` takes `len` bytes, or the reason it has no room for them.
+    fn room(s: &State, name: &str, len: u64) -> Result<u64, String> {
+        if len > record_limit(name)? {
             return Err(format!("{name}: preset record too large"));
         }
         let old = s.files.get(name).map_or(0, |b| b.len() as u64);
-        let size = s.bytes.saturating_sub(old).saturating_add(bytes.len() as u64);
+        let size = s.bytes.saturating_sub(old).saturating_add(len);
         if size > MAX_STORE_BYTES || (!s.files.contains_key(name) && s.files.len() >= MAX_RECORDS) {
             return Err("browser preset store is full".into());
+        }
+        // `library_bytes` is kept by `insert` and `remove`, so this costs the same with a thousand library files as with one.
+        if is_library_record(name) && s.library_bytes.saturating_sub(old).saturating_add(len) > MAX_BROWSER_LIBRARY_BYTES {
+            return Err(format!("the libraries in the browser take more than {} MB", MAX_BROWSER_LIBRARY_BYTES >> 20));
+        }
+        Ok(size)
+    }
+
+    fn insert(s: &mut State, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let size = Self::room(s, name, bytes.len() as u64)?;
+        if is_library_record(name) {
+            let old = s.files.get(name).map_or(0, |b| b.len() as u64);
+            s.library_bytes = s.library_bytes.saturating_sub(old).saturating_add(bytes.len() as u64);
         }
         s.files.insert(name.to_string(), Arc::from(bytes));
         s.bytes = size;
         Ok(())
+    }
+
+    /// Whether a record of `len` bytes would be taken, asked before its bytes are copied into memory.
+    pub fn has_room(&self, name: &str, len: u64) -> Result<(), String> {
+        Self::room(&self.state(), name, len).map(|_| ())
     }
 
     pub fn load(&self, name: &str, bytes: Vec<u8>) -> Result<(), String> {
@@ -318,6 +361,18 @@ impl Bridge {
             })
     }
 
+    /// Library files the start-up read could not bring in (too slow, too large, or no room for them). They stay in the
+    /// bridge as empty files, so the engine reports them and leaves them alone; brushes, Actions and patterns are not held back.
+    pub fn libraries_not_loaded(&self, error: String) {
+        self.state().library_read_error.get_or_insert(error);
+    }
+
+    /// The libraries that could not be read when the session was made.
+    pub fn library_problems(&self) -> Vec<String> {
+        let s = self.state();
+        s.library_read_error.iter().chain(&s.library_problems).cloned().collect()
+    }
+
     pub fn unsaved(&self) -> bool {
         let s = self.state();
         s.writing || s.actions_unsynced || !s.dirty.is_empty() || !s.rejected.is_empty() || s.current_keys != s.committed_keys
@@ -385,13 +440,17 @@ impl PresetBackend for Bridge {
             s.rejected.remove(name);
             return Ok(());
         }
-        if !s.dirty.contains(name) && s.dirty.len() >= MAX_RECORDS {
+        // A file that is not there takes no pending record, whether or not there is room for one.
+        if s.files.contains_key(name) && !s.dirty.contains(name) && s.dirty.len() >= MAX_RECORDS {
             let e = "too many pending preset records".to_string();
             s.rejected.insert(name.to_string(), e.clone());
             return Err(e);
         }
         if let Some(bytes) = s.files.remove(name) {
             s.bytes = s.bytes.saturating_sub(bytes.len() as u64);
+            if is_library_record(name) {
+                s.library_bytes = s.library_bytes.saturating_sub(bytes.len() as u64);
+            }
             s.dirty.insert(name.to_string());
         }
         s.rejected.remove(name);
@@ -638,6 +697,85 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_library_is_no_brush_problem_and_keeps_no_tips() {
+        for (name, keeps) in [("libraries/0123456789abcdef.json", false), ("bad.pcbrushes", true)] {
+            let b = Bridge::default();
+            b.load(name, b"corrupt".to_vec()).unwrap();
+            b.load("tips/a.pctip", vec![1]).unwrap();
+            let (_, warnings) = session(b.clone());
+            assert_eq!((warnings.is_empty(), b.library_problems().is_empty()), (!keeps, keeps), "{name}");
+            b.remove("tips/a.pctip").unwrap();
+            assert_eq!(b.read("tips/a.pctip", 100).is_ok(), keeps, "{name}");
+        }
+    }
+
+    #[test]
+    fn libraries_left_out_of_the_start_up_read_leave_the_brushes_alone() {
+        let library = "libraries/0123456789abcdef.json";
+        let document = "libraries/0123456789abcdef.fedcba9876543210.pcraft";
+        assert!(is_library_record(library) && is_library_record(document));
+        assert!(!is_library_record("index.json") && !is_library_record("tips/a.pctip"));
+        let b = Bridge::default();
+        // As the start-up read leaves them when it runs out of time: there, but empty.
+        b.load(library, Vec::new()).unwrap();
+        b.load(document, Vec::new()).unwrap();
+        b.libraries_not_loaded("browser preset storage timed out".into());
+        let (_, warnings) = session(b.clone());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let problems = b.library_problems();
+        assert!(problems[0].contains("timed out"), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains(library)), "{problems:?}");
+        assert!(!b.unsaved());
+        assert_eq!(b.read(library, 100).unwrap(), b"");
+    }
+
+    #[test]
+    fn a_start_reads_every_library_before_the_large_documents() {
+        let mut names =
+            ["libraries/0123456789abcdef.fedcba9876543210.pcraft", "libraries/0123456789abcdef.fedcba9876543210.json", "libraries/fedcba9876543210.json"];
+        names.sort_by_key(|name| library_reading_order(name));
+        assert!(names[0].starts_with("libraries/fedcba9876543210") && names[2].ends_with(".pcraft"), "{names:?}");
+    }
+
+    #[test]
+    fn the_libraries_of_the_browser_have_a_share_of_their_own() {
+        let b = Bridge::default();
+        let (first, second) = ("libraries/0123456789abcdef.json", "libraries/fedcba9876543210.json");
+        // Asked from the size alone, before any bytes are copied.
+        assert!(b.has_room("libraries/0123456789abcdef.fedcba9876543210.pcraft", preset_store::MAX_LIBRARY_DOCUMENT_BYTES).is_ok());
+        const { assert!(MAX_BROWSER_LIBRARY_BYTES >= preset_store::MAX_LIBRARY_DOCUMENT_BYTES, "one largest graphic fits") };
+        assert!(b.has_room("libraries/0123456789abcdef.fedcba9876543210.pcraft", (256 << 20) + 1).is_err());
+        b.load(first, vec![0; 1 << 20]).unwrap();
+        assert!(b.has_room(second, preset_store::MAX_LIBRARY_RECORD_BYTES).is_ok());
+        // A brush record is no library: the share does not hold it back.
+        assert!(b.has_room("index.json", 1).is_ok());
+        // Replacing a file counts its old size out.
+        assert!(b.has_room(first, preset_store::MAX_LIBRARY_RECORD_BYTES).is_ok());
+    }
+
+    #[test]
+    fn the_bytes_of_the_libraries_follow_every_change_of_their_files() {
+        let b = Bridge::default();
+        let (first, second) = ("libraries/0123456789abcdef.json", "libraries/fedcba9876543210.json");
+        b.load(first, vec![0; 100]).unwrap();
+        b.load(second, vec![0; 50]).unwrap();
+        b.load("index.json", vec![0; 7]).unwrap();
+        assert_eq!(b.state().library_bytes, 150, "a brush record is not counted");
+        b.load(first, vec![0; 30]).unwrap();
+        assert_eq!(b.state().library_bytes, 80, "a file that is replaced counts once");
+        assert!(b.load(first, vec![0; (preset_store::MAX_LIBRARY_RECORD_BYTES + 1) as usize]).is_err());
+        assert_eq!(b.state().library_bytes, 80, "a refused file changes nothing");
+        b.remove(first).unwrap();
+        b.remove(first).unwrap();
+        b.remove("index.json").unwrap();
+        assert_eq!(b.state().library_bytes, 50);
+        b.write(second, &[1; 10]).unwrap();
+        assert_eq!(b.state().library_bytes, 10);
+        let held: u64 = b.state().files.iter().filter(|(name, _)| is_library_record(name)).map(|(_, bytes)| bytes.len() as u64).sum();
+        assert_eq!(held, b.state().library_bytes);
+    }
+
+    #[test]
     fn corrupt_record_is_skipped_with_warning_and_kept_for_recovery() {
         let b = Bridge::default();
         b.load("bad.pcbrushes", b"corrupt".to_vec()).unwrap();
@@ -653,6 +791,8 @@ mod tests {
         assert!(record_limit("unknown.bin").is_err());
         assert_eq!(record_limit("index.json").unwrap(), MAX_INDEX_BYTES);
         assert_eq!(record_limit("tips/a.pctip").unwrap(), MAX_TIP_BYTES);
+        assert_eq!(record_limit("libraries/0123456789abcdef.json").unwrap(), preset_store::MAX_LIBRARY_RECORD_BYTES);
+        assert!(record_limit("libraries/mine.json").is_err());
         assert_eq!(record_limit(TYPE_STYLES_FILE).unwrap(), MAX_TYPE_STYLES_BYTES);
         let b = Bridge::default();
         b.load("index.json", b"initial".to_vec()).unwrap();
@@ -688,6 +828,26 @@ mod tests {
         b.remove("other.pcbrushes").unwrap();
         assert!(b.error().is_none());
         assert!(!b.unsaved(), "discarding the rejected absent record resolves its pending edit");
+    }
+
+    /// Nothing will ever save under the random name of a library or an item that was refused.
+    #[test]
+    fn a_library_that_a_full_store_refuses_leaves_no_unsaved_edit() {
+        let b = Bridge::default();
+        let (mut s, _) = session(b.clone());
+        for n in 1..MAX_RECORDS {
+            b.write(&format!("{n}.pcbrushes"), &[]).unwrap();
+        }
+        let library = s.execute("library.create", json!({"name": "Mine"})).unwrap()["library"].clone();
+        // First too many edits wait to be saved, then there are too many files.
+        for _ in 0..2 {
+            assert!(s.execute("library.create", json!({"name": "Other"})).is_err());
+            assert!(s.execute("library.add", json!({"library": library, "type": "color"})).is_err());
+            while let Some(batch) = b.begin() {
+                b.finish(batch, Ok(()));
+            }
+            assert!(!b.unsaved());
+        }
     }
 
     #[test]

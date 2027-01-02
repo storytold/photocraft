@@ -1,5 +1,6 @@
 //! #13097: the reference application lists nothing in History while a Type Mask is typed. Its
-//! commit adds one state named "Type Mask Tool", and a cancelled mask adds nothing. Sessions start
+//! commit adds one state named after its tool ("Type Mask Tool", or "Vertical Type Mask Tool"
+//! for the Vertical Type Mask tool, #29460), and a cancelled mask adds nothing. Sessions start
 //! through the canvas's tool events and the rows are the ones the History panel lists.
 
 use egui::Modifiers;
@@ -84,7 +85,9 @@ fn the_history_copy_picker_follows_the_panel_while_a_mask_is_typed() {
     type_mask(&mut app);
     let key = current_key(&app).unwrap();
     let HistoryKey::State(current) = key else { panic!("the current row is a state") };
+    ctx.input_mut(|i| i.modifiers.alt = true);
     crate::panels::history::apply(&mut app, HistoryEvent::NewDocument);
+    ctx.input_mut(|i| i.modifiers.alt = false);
     let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref().is_some_and(crate::dialogs::history_copy::owns));
     let dialog = dialog.expect("the picker is open");
     assert_eq!(dialog.fields.unwrap().get("historyState").and_then(|v| v.as_str()), Some(current.to_string().as_str()), "the panel's current row");
@@ -95,19 +98,24 @@ fn the_history_copy_picker_follows_the_panel_while_a_mask_is_typed() {
     assert_eq!(copy.doc.layers.len(), layers, "no working layer of the mask");
 }
 
-/// Done when: committing the mask adds exactly one state, named "Type Mask Tool".
+/// Done when: committing the mask adds exactly one state, named after the tool ("Type Mask Tool",
+/// or "Vertical Type Mask Tool" for the Vertical Type Mask tool, #29460).
 #[test]
 fn a_committed_type_mask_lists_one_type_mask_tool_row() {
-    let mut app = new_app();
-    let before = listed(&app);
-    type_mask(&mut app);
-    commit_with(&mut app, Modifiers::NONE);
-    assert!(app.ui.text_edit.is_none(), "the session ended");
-    let after = listed(&app);
-    assert_eq!(after[..before.len()], before[..], "the earlier rows stay");
-    assert_eq!(after[before.len()..], ["Type Mask Tool"], "one row for the mask");
-    let last = shown_rows(&app).iter().rfind(|r| !r.redo).map(|r| r.key);
-    assert_eq!(current_key(&app), last, "the mask's row is the current one");
+    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut app = new_app();
+        app.ui.tool = tool;
+        let before = listed(&app);
+        type_mask(&mut app);
+        commit_with(&mut app, Modifiers::NONE);
+        assert!(app.ui.text_edit.is_none(), "{tool:?}: the session ended");
+        let after = listed(&app);
+        assert_eq!(after[..before.len()], before[..], "{tool:?}: the earlier rows stay");
+        let want = if tool == Tool::VerticalTypeMask { "Vertical Type Mask Tool" } else { "Type Mask Tool" };
+        assert_eq!(after[before.len()..], [want], "{tool:?}: one row for the mask");
+        let last = shown_rows(&app).iter().rfind(|r| !r.redo).map(|r| r.key);
+        assert_eq!(current_key(&app), last, "{tool:?}: the mask's row is the current one");
+    }
 }
 
 /// Done when: cancelling a session still adds no state.

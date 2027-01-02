@@ -31,6 +31,7 @@ fn begin_edit(app: &mut PhotocraftApp, id: LayerId) {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
 }
 

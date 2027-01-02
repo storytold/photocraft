@@ -95,6 +95,7 @@ fn digits_set_the_selected_characters_of_an_edit() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     };
     app.ui.tool = crate::state::Tool::Type;
     app.ui.text_edit = Some(edit(2, 0));

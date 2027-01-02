@@ -313,14 +313,14 @@ fn painting_a_clip_before_it_starts_is_refused() {
     // Picture Frame needs at least 32 x 32 pixels.
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
-    let path = format!("{}/still.png", tmpdir("before-start"));
+    let path = format!("{}/still1.png", tmpdir("before-start"));
     write_png(&path, 40, 40, "#808080");
     s.execute("timeline.create", json!({"duration": 4, "fps": 30})).unwrap();
     s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
     let background = s.active().unwrap().active_layer.unwrap().0;
     let clip = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap()["layer"].clone();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[1, 1], [9, 1], [9, 9]]}]}})).unwrap();
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[4, 4], [24, 4], [24, 24]]}]}})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 34, "height": 34})).unwrap();
     let points = json!([[2, 2], [9, 2], [9, 9]]);
     let plane = json!({"corners": [[1, 1], [12, 1], [12, 10], [1, 10]]});

@@ -23,7 +23,7 @@ use serde_json::Value;
 /// photocraft-cli: headless PhotoCraft
 #[derive(Parser)]
 #[command(name = "photocraft-cli", version = photocraft_engine::build_info::long_version_static(), propagate_version = true, arg_required_else_help = true)]
-#[command(after_help = "A series of pictures or many steps? Use `serve`, which keeps one session open.")]
+#[command(after_help = "A series of pictures or many steps? Use `serve`, which keeps one session open. Run `photocraft-cli guide` for examples.")]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -37,6 +37,8 @@ pub(crate) enum Command {
     Batch(BatchArgs),
     Droplet(DropletArgs),
     Commands(CommandsArgs),
+    /// Print the offline scripting guide (run, batch, serve, layers, text, export)
+    Guide,
     PerfReport(PerfReportArgs),
     Mcp(McpArgs),
     Serve(ServeArgs),
@@ -52,7 +54,7 @@ impl Command {
             Self::Batch(args) => args.scratch.directory.as_deref(),
             Self::Serve(args) => args.scratch.directory.as_deref(),
             Self::Mcp(args) => args.scratch_dir.as_deref(),
-            Self::Droplet(_) | Self::Commands(_) | Self::PerfReport(_) => None,
+            Self::Droplet(_) | Self::Commands(_) | Self::Guide | Self::PerfReport(_) => None,
         }
     }
 
@@ -187,18 +189,21 @@ pub(crate) struct ConvertArgs {
     pub(crate) fonts: FontArgs,
 }
 
-/// Print the document as JSON (size, mode, depth, layer tree)
+/// Print the document as JSON (size, mode, depth, layer tree), or one line per layer with --brief
 #[derive(Args)]
 pub(crate) struct InfoArgs {
     pub(crate) file: PathBuf,
     /// One line of JSON instead of pretty-printed
-    #[arg(long)]
+    #[arg(long, conflicts_with = "brief")]
     pub(crate) compact: bool,
+    /// Print size, color mode and one line per layer (id, kind, name, bounds as [x, y, width, height], visible)
+    #[arg(long, conflicts_with_all = ["compact", "detail"])]
+    pub(crate) brief: bool,
     /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
     #[arg(long)]
     pub(crate) approve_high_memory: bool,
     /// Also list every text run and paragraph run, anti-aliasing and full layer-effect settings
-    #[arg(long)]
+    #[arg(long, conflicts_with = "brief")]
     pub(crate) detail: bool,
     #[command(flatten)]
     pub(crate) scratch: ScratchArgs,
@@ -211,12 +216,21 @@ pub(crate) struct InfoArgs {
 /// Prints each command's JSON result. Give <FILE> or --new, and at least one --cmd or --out.
 /// Photomerge and Merge to HDR Pro can start the command list with their own input paths.
 /// An --out that is an input file is refused unless --in-place is given.
+/// With --control, <FILE> is a JSON-lines script for a running app, and the options of a
+/// local run are refused.
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"])))]
-#[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
-#[command(after_help = "A series of pictures or many steps should use `photocraft-cli serve`, which keeps one session open.")]
+#[command(group(ArgGroup::new("work").args(["cmd", "out", "control"]).required(true).multiple(true)))]
+#[command(after_help = "Many pictures or many steps? Use `photocraft-cli serve`, which keeps one session open. Run `photocraft-cli guide` for examples.")]
 pub(crate) struct RunArgs {
-    /// The document to open
+    /// Run a JSON-lines command file against the app on 127.0.0.1:PORT
+    #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..), requires = "file",
+          conflicts_with_all = ["new", "cmd", "params", "out", "in_place", "approve_high_memory", "ExportArgs", "GpuArgs", "ScratchArgs", "FontArgs"])]
+    pub(crate) control: Option<u16>,
+    /// Read the running app's control token from this file; requires --control
+    #[arg(long, visible_alias = "token-file", value_name = "PATH", requires = "control")]
+    pub(crate) control_token_file: Option<PathBuf>,
+    /// The document to open, or the JSON-lines script when --control is given
     pub(crate) file: Option<PathBuf>,
     /// Start from a new document with these JSON parameters instead of opening a file
     #[arg(long, value_name = "JSON", value_parser = json)]
@@ -491,6 +505,9 @@ enum ServerOptionError {
     /// `--when-closed` is about the open app, which a bridge names itself.
     #[error("--when-closed is for the open window; --bridge names the app itself")]
     BridgeWhenClosed,
+    /// A remote `run` given a token and a token file, as `serve` and `mcp` refuse the pair.
+    #[error("the argument '{token}' cannot be used with '{file}'")]
+    TokenPair { token: &'static str, file: &'static str },
     /// `mcp` without a bridge keeps to the roots it is given, so it needs both (AGENTS.md rule 18).
     #[error(
         "`mcp` needs folders to keep to: give both --automation-read-root DIR and --automation-write-root DIR, or --bridge PORT for a running `photocraft --control PORT`, which keeps agents to its own folders (docs/mcp.md)"
@@ -505,7 +522,9 @@ impl ServerOptionError {
     fn into_clap(self, cmd: &mut clap::Command) -> clap::Error {
         let kind = match self {
             Self::BridgeVar(_) | Self::GpuVar(_) => ErrorKind::ValueValidation,
-            Self::BridgeRoots | Self::BridgeGpu | Self::BridgeFonts | Self::HeadlessBridge(_) | Self::BridgeWhenClosed => ErrorKind::ArgumentConflict,
+            Self::BridgeRoots | Self::BridgeGpu | Self::BridgeFonts | Self::HeadlessBridge(_) | Self::BridgeWhenClosed | Self::TokenPair { .. } => {
+                ErrorKind::ArgumentConflict
+            }
             Self::NeedsTransport { .. } | Self::McpNeedsRoots | Self::HeadlessNeedsRoots => ErrorKind::MissingRequiredArgument,
         };
         cmd.error(kind, self)
@@ -649,7 +668,23 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     match (&mut cli.command, matches.subcommand()) {
         (Command::Run(r), Some((name, m))) => {
             r.steps = if let Some(sub) = cmd.find_subcommand_mut(name) { steps(m, sub)? } else { steps(m, &mut cmd)? };
-            check_gpu_env(&mut cmd, m)?;
+            if r.control.is_none() {
+                check_gpu_env(&mut cmd, m)?;
+            } else {
+                // Only a remote run reads a token, so a stale exported pair doesn't stop a local one.
+                // The variables are read as the remote runner reads them: blank counts as unset.
+                let token = std::env::var("PHOTOCRAFT_CONTROL_TOKEN").is_ok_and(|v| !v.trim().is_empty());
+                let file = if r.control_token_file.is_some() {
+                    Some("--control-token-file")
+                } else {
+                    std::env::var_os("PHOTOCRAFT_CONTROL_TOKEN_FILE").filter(|v| !v.is_empty()).map(|_| "PHOTOCRAFT_CONTROL_TOKEN_FILE")
+                };
+                if let (true, Some(file)) = (token, file)
+                    && let Some(sub) = cmd.find_subcommand_mut(name)
+                {
+                    return Err(ServerOptionError::TokenPair { token: "PHOTOCRAFT_CONTROL_TOKEN", file }.into_clap(sub));
+                }
+            }
         }
         (Command::Mcp(a), Some((name, m))) => {
             if a.headless {

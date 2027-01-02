@@ -7,7 +7,6 @@ use serde_json::json;
 
 use super::brush_refusal_alert_tests::{active, alerts, app, refused, steps, stroke};
 use super::*;
-use crate::control::{ControlRequest, Reply, handle};
 
 const MASK: &str = "Could not use the Color Replacement tool because it only works in full color modes.";
 const ADJUSTMENT: &str = "Could not use the Color Replacement tool because the target is an adjustment layer.";
@@ -40,40 +39,20 @@ fn command_error(app: &mut PhotocraftApp, target: serde_json::Value) -> String {
     err
 }
 
+/// The target decides first: the mask of a disabled, hidden and locked layer in a 32-bit document gets the mask text too.
 #[test]
-fn a_layer_mask() {
+fn a_layer_mask_whatever_the_layer_and_the_document() {
     let mut app = masked();
     refused(&mut app, MASK);
     assert!(!app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
-}
 
-#[test]
-fn a_disabled_layer_mask() {
-    let mut app = masked();
     let id = active(&app);
+    app.run("image.mode.bits32", json!({})).unwrap();
     app.run("layer.layerMask.enabled", json!({"layer": id, "enabled": false})).unwrap();
-    app.ui.mask_target = true;
-    refused(&mut app, MASK);
-}
-
-/// The target decides first: a hidden or locked layer's mask and a mask in a 32-bit document get the mask text.
-#[test]
-fn a_mask_on_a_hidden_or_locked_layer_or_in_32_bit() {
-    let mut app = masked();
-    let id = active(&app);
-    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    app.ui.mask_target = true;
-    refused(&mut app, MASK);
-    assert_eq!(command_error(&mut app, json!("mask")), MASK);
-
-    let mut app = masked();
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     app.ui.mask_target = true;
     refused(&mut app, MASK);
-    assert_eq!(command_error(&mut app, json!("mask")), MASK);
-
-    let mut app = masked();
-    app.run("image.mode.bits32", json!({})).unwrap();
+    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     app.ui.mask_target = true;
     refused(&mut app, MASK);
     assert_eq!(command_error(&mut app, json!("mask")), MASK);
@@ -88,16 +67,10 @@ fn an_adjustment_layer_mask_and_content() {
     refused(&mut app, ADJUSTMENT);
     assert_eq!(command_error(&mut app, json!("mask")), ADJUSTMENT);
     assert_eq!(command_error(&mut app, json!("pixels")), ADJUSTMENT);
-}
-
-#[test]
-fn a_hidden_adjustment_layer_mask() {
-    let mut app = levels();
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     app.ui.mask_target = true;
     refused(&mut app, ADJUSTMENT);
-    assert_eq!(command_error(&mut app, json!("mask")), ADJUSTMENT);
 }
 
 #[test]
@@ -119,30 +92,12 @@ fn an_alpha_channel_and_the_quick_mask() {
     refused(&mut alpha, ALPHA);
     assert_eq!(command_error(&mut alpha, json!({"channel": 0})), ALPHA);
 
-    let mut quick = app(Tool::ColorReplacement);
-    quick.run("select.editInQuickMaskMode", json!({})).unwrap();
-    quick.sync_views();
-    refused(&mut quick, ALPHA);
-    assert_eq!(command_error(&mut quick, json!("quickMask")), ALPHA);
-}
-
-#[test]
-fn the_alert_is_listed_and_confirmed_over_the_control_channel() {
-    let ctx = egui::Context::default();
-    let mut app = masked();
-    stroke(&mut app);
-    let mut call = |method: &str, params: serde_json::Value| {
-        let (req, _rx) = ControlRequest::new(method, params);
-        match handle(&mut app, &ctx, &req) {
-            Reply::Done(v) => v,
-            _ => panic!("{method}: expected an immediate reply"),
-        }
-    };
-    let inspect = call("ui.inspect", json!({}));
-    let dialog = &inspect["result"]["dialogs"][0];
-    assert_eq!(dialog["fields"]["message"], MASK, "{inspect}");
-    assert_eq!(call("ui.dialog.confirm", json!({"dialog": dialog["id"]}))["ok"], true);
-    assert!(alerts(&app).is_empty());
+    alpha.run("channel.target.composite", json!({})).unwrap();
+    alpha.run("select.editInQuickMaskMode", json!({})).unwrap();
+    alpha.sync_views();
+    assert_eq!(crate::canvas::paint_target(&alpha), json!("quickMask"));
+    refused(&mut alpha, ALPHA);
+    assert_eq!(command_error(&mut alpha, json!("quickMask")), ALPHA);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use photocraft_doc::{Fill, GlobalLight};
 
-use super::content::{render_content_with, surface_to_buffer_with};
+use super::content::{render_content_with, surface_to_buffer_with, valid_fill_cache};
 use super::ctx::Ctx;
 use super::{
     BlendMode, BufferAlloc, Document, InfallibleBufferAlloc, Layer, LayerContent, Rect, adjustment_quantum, advanced, bounds, effects, masks, shape_split,
@@ -9,6 +9,16 @@ use super::{
 /// Bounds of a layer's own pixels (union over group children; the canvas
 /// for fill layers; an artboard's board).
 pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
+    layer_bounds_with(layer, canvas, bounds::content_bounds)
+}
+
+/// Like [`layer_bounds`], measuring pixel surfaces by opacity (`painted_bounds`) so erased
+/// clear pixels that keep their colour do not expand the bounds (#29295).
+pub fn painted_layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
+    layer_bounds_with(layer, canvas, bounds::painted_bounds)
+}
+
+fn layer_bounds_with(layer: &Layer, canvas: Rect, surface_bounds: fn(&photocraft_raster::Surface) -> Rect) -> Rect {
     if let Some(f) = &layer.frame {
         // Empty placeholders are shell overlays, so they must not schedule a full frame-sized
         // mask/composite on either renderer (particularly on 24+ MP documents).
@@ -29,7 +39,7 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
     match &layer.content {
         LayerContent::Group(g) if g.artboard.is_some() => g.artboard.as_ref().map_or(Rect::EMPTY, |a| a.rect),
         LayerContent::Group(g) => g.children.iter().filter(|c| c.visible).fold(frame_stroke_bounds(layer, canvas), |acc, c| {
-            let b = layer_bounds(c, canvas);
+            let b = layer_bounds_with(c, canvas, surface_bounds);
             if b.is_empty() {
                 acc
             } else if acc.is_empty() {
@@ -41,7 +51,7 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
         // A filter layer changes what is beneath it anywhere on the canvas, and spreads it.
         LayerContent::Fill(_) | LayerContent::Filter(_) => canvas,
         _ => {
-            let b = layer.surface().map_or(Rect::EMPTY, bounds::content_bounds);
+            let b = layer.surface().map_or(Rect::EMPTY, surface_bounds);
             let b = match &layer.content {
                 LayerContent::Shape(sh) => {
                     let p = shape_bounds(sh).map(|r| r.intersect(&canvas)).unwrap_or(Rect::EMPTY);
@@ -56,13 +66,33 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
                 _ => b,
             };
             // Effects follow a filled shape's outline, also where its fill is transparent.
-            match effect_outline(layer).and_then(|_| paint_bounds(layer)).filter(|_| effects::has_effects(layer)) {
-                Some(p) if !b.is_empty() => b.union(&p),
-                Some(p) => p,
-                None => b,
-            }
+            with_effect_outline(layer, b)
         }
     }
+}
+
+/// `painted` (a layer's own pixel bounds) joined with the bounds of the outline its effects follow,
+/// when it has one ([`effect_outline`]) and an effect is on: the effects draw along a filled
+/// shape's path also where its fill is transparent or rounds to zero opacity.
+pub fn with_effect_outline(layer: &Layer, painted: Rect) -> Rect {
+    match effect_outline(layer).and_then(|_| effect_outline_bounds(layer)).filter(|_| effects::has_effects(layer)) {
+        Some(p) if !painted.is_empty() => painted.union(&p),
+        Some(p) => p,
+        None => painted,
+    }
+}
+
+/// The bounds of the outline the effects of `layer` follow: [`paint_bounds`], or, where that is
+/// empty because the path is narrower than one pixel (its edges truncate to the same pixel), the
+/// path's control bounds rounded outwards. The effects still draw along such a path
+/// ([`effect_shape`] builds the shape from the path's coverage), so the bounds must not be empty.
+fn effect_outline_bounds(layer: &Layer) -> Option<Rect> {
+    paint_bounds(layer).or_else(|| {
+        let LayerContent::Shape(sh) = &layer.content else { return None };
+        let (x0, y0, x1, y1) = sh.path.control_bounds()?;
+        let r = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32);
+        (!r.is_empty()).then_some(r)
+    })
 }
 
 /// Where a Photoshop Frame's stroke ([`shape_split::frame_shape`]) draws, within `canvas`; empty
@@ -120,9 +150,9 @@ pub fn effect_outline(layer: &Layer) -> Option<&photocraft_doc::vector::Path> {
 /// fill is opaque (it can differ from ours by a fraction of a pixel: psd-tools shape-fx2), the
 /// path where the fill fades out (psd-tools stroke-effects).
 ///
-/// Exception: a fill layer renders on past the canvas, but its shape ends there (zero past it),
-/// and a group holding one is rendered past the canvas with its fill layers' pixels ending at the
-/// canvas ([`fill_layer_ends_at_canvas`]).
+/// Exception: a fill layer without a valid fill cache renders on past the canvas, but its shape
+/// ends there (zero past it), and a group holding one is rendered past the canvas with those fill
+/// layers' pixels ending at the canvas ([`fill_layer_ends_at_canvas`]).
 pub(crate) fn effect_shape(layer: &Layer, rect: Rect, cx: &Ctx) -> Vec<f32> {
     match effect_shape_with(layer, rect, cx, &InfallibleBufferAlloc) {
         Ok(shape) => shape,
@@ -148,7 +178,7 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
         };
         let mut a: Vec<f32> = rendered.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
         fill_past_canvas(layer, rect, cx, &mut a);
-        fill_layer_ends_at_canvas(layer, rect, cx, &mut a);
+        fill_layer_ends_at_canvas(layer, rect, cx, &shape_alloc, &mut a);
         return Ok(a);
     };
     // Unmasked: the masks scale the shape, they aren't the fill's transparency.
@@ -226,7 +256,9 @@ fn holds_fill(layer: &Layer) -> bool {
 
 /// A fill layer's shape ends at the canvas, as its cached pixels (the reference application's own
 /// rendering) do, though its fill renders on past it: the canvas border is an edge of the shape,
-/// so an Inside stroke frames a fill layer that covers the canvas (#16209).
+/// so an Inside stroke frames a fill layer that covers the canvas (#16209). A fill whose cache is
+/// valid is left as the cache gives it, past the canvas too: an artboard's file keeps a loose
+/// fill's layout as such a cache, so the board's edge is no edge of the fill (#22400).
 ///
 /// A group's shape is built from its children, so a fill layer inside it ends at the canvas too:
 /// past the canvas the group's shape is the group rendered with its fill layers' pixels ending at
@@ -237,8 +269,13 @@ fn holds_fill(layer: &Layer) -> bool {
 ///
 /// This zeroes a fill layer's own shape past the canvas; a group's is already made.
 #[inline(never)]
-fn fill_layer_ends_at_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
-    if cx.canvas.contains_rect(&rect) || !matches!(layer.content, LayerContent::Fill(_)) {
+fn fill_layer_ends_at_canvas<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A, a: &mut [f32]) {
+    let LayerContent::Fill(original) = &layer.content else { return };
+    if cx.canvas.contains_rect(&rect) {
+        return;
+    }
+    let projected = alloc.fill(original);
+    if valid_fill_cache(layer, projected.as_ref().unwrap_or(original), alloc).is_some() {
         return;
     }
     let w = rect.width() as usize;
@@ -396,7 +433,7 @@ pub fn effects_frame(layer: &Layer, canvas: Rect) -> Rect {
 /// empty rectangle and a white default): Photoshop lays the group's effects out over the whole
 /// document then: a Gradient Overlay on such a group spans the canvas, not its children's
 /// bounds (measured in Photoshop 2026 on a group over a wide band of children).
-fn reveal_all_group_mask(layer: &Layer) -> bool {
+pub fn reveal_all_group_mask(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Group(_))
         && layer.mask.as_ref().is_some_and(|m| m.enabled && m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v >= 0.999))
 }
@@ -778,7 +815,7 @@ pub(crate) fn shapeless_stroke_bounds(layer: &Layer) -> Option<Rect> {
             let b = layer.surface().map_or(Rect::EMPTY, bounds::content_bounds);
             // A filled shape's effects follow its outline, also where its fill is transparent (as
             // in `layer_bounds`).
-            Some(match effect_outline(layer).and_then(|_| paint_bounds(layer)) {
+            Some(match effect_outline(layer).and_then(|_| effect_outline_bounds(layer)) {
                 Some(p) if !b.is_empty() => b.union(&p),
                 Some(p) => p,
                 None => b,

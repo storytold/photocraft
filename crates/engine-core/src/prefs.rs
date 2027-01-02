@@ -207,7 +207,7 @@ fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result
 }
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
-choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
+choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default SessionsOnly);
 choice!(
     /// History & Content Credentials › Content Credentials (Beta): Document Settings: which documents carry Content
     /// Credentials. `saved`: saved documents that already have them; `all`: those and new documents.
@@ -1049,7 +1049,7 @@ impl Default for HistoryLog {
             enabled: false,
             destination: LogDestination::Metadata,
             file_path: String::new(),
-            detail: LogDetail::Concise,
+            detail: LogDetail::SessionsOnly,
             content_credentials: ContentCredentials::default(),
         }
     }
@@ -1108,6 +1108,8 @@ pub struct FileHandling {
     pub exr_aces_cg: bool,
     pub ask_before_saving_layered_tiff: bool,
     pub maximize_psd_compatibility: Ask,
+    /// Write PSD/PSB channels uncompressed: a bigger file, a faster save.
+    pub disable_psd_compression: bool,
     /// A `.pcraft` save also writes the flattened document at its canvas size as
     /// `composite/full.png`. Off by default.
     pub pcraft_full_composite: bool,
@@ -1167,6 +1169,7 @@ impl Default for FileHandling {
             exr_aces_cg: false,
             ask_before_saving_layered_tiff: true,
             maximize_psd_compatibility: Ask::Ask,
+            disable_psd_compression: false,
             pcraft_full_composite: false,
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
@@ -2131,6 +2134,41 @@ impl RawSharpen {
             RawSharpen::Matte => Some((35.0, 1.2)),
             RawSharpen::Glossy => Some((40.0, 1.0)),
         }
+    }
+
+    /// Unsharp-mask `(amount, radius)` for output sharpening of this medium at `level` and
+    /// `resolution_ppi` (pixels per inch), or `None` when sharpening is off (#28746).
+    ///
+    /// Screen sharpening uses a fixed radius (~2 px reach to each side of an edge) independent of
+    /// resolution. Glossy and Matte paper sharpening use a wider radius (~5 px reach at 300 ppi)
+    /// that scales with resolution.
+    pub fn output_sharpening(self, level: RawSharpenAmount, resolution_ppi: f32) -> Option<(f32, f32)> {
+        let ppi = if resolution_ppi.is_finite() && resolution_ppi > 0.0 { resolution_ppi } else { 300.0 };
+        let paper_radius = (1.9 * (ppi / 300.0).powf(0.75)).clamp(0.1, 1000.0);
+        let (amount, radius) = match (self, level) {
+            (RawSharpen::None, _) => return None,
+            (RawSharpen::Screen, RawSharpenAmount::Low) => (25.0, 0.85),
+            (RawSharpen::Screen, RawSharpenAmount::Standard) => (45.0, 0.85),
+            (RawSharpen::Screen, RawSharpenAmount::High) => (86.0, 0.85),
+            (RawSharpen::Glossy, RawSharpenAmount::Low) => (42.0, paper_radius),
+            (RawSharpen::Glossy, RawSharpenAmount::Standard) => (80.0, paper_radius),
+            (RawSharpen::Glossy, RawSharpenAmount::High) => (155.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::Low) => (48.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::Standard) => (92.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::High) => (178.0, paper_radius),
+        };
+        Some((amount, radius))
+    }
+
+    /// Applies output sharpening to the active document in `session` after development and any
+    /// resize (#28746). Returns `Ok(true)` if sharpening ran, or `Ok(false)` when `self` is
+    /// `RawSharpen::None`.
+    pub fn apply_output_sharpening(self, level: RawSharpenAmount, resolution_ppi: f32, session: &mut Session) -> Result<bool> {
+        let Some((amount, radius)) = self.output_sharpening(level, resolution_ppi) else {
+            return Ok(false);
+        };
+        session.execute("filter.sharpen.unsharpMask", json!({"amount": amount, "radius": radius, "threshold": 0.0}))?;
+        Ok(true)
     }
 }
 
@@ -3137,6 +3175,16 @@ pub struct ScriptBinding {
     pub name: String,
 }
 
+/// A custom event added with the Script Events Manager's "Add an Event..." (#26531).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomScriptEvent {
+    /// The Event Name field: what the event list shows.
+    pub name: String,
+    /// The Descriptive Label field: the event a binding stores, the id of the command that fires it.
+    pub label: String,
+}
+
 /// Preferences › Script Events Manager.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -3144,6 +3192,8 @@ pub struct ScriptEvents {
     /// "Enable Events to Run Scripts/Actions".
     pub enabled: bool,
     pub bindings: Vec<ScriptBinding>,
+    /// Custom events, in the order they were added. Remove All keeps them.
+    pub custom: Vec<CustomScriptEvent>,
 }
 
 /// Removes every null from `v`: object entries holding null and null list items, at any depth.
@@ -3236,6 +3286,10 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prefs/history_log_default_tests.rs"]
+mod history_log_default_tests;
 
 #[cfg(test)]
 #[path = "prefs/artboard_guides_prefs_tests.rs"]

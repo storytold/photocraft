@@ -30,7 +30,7 @@ fn descends(colors: &[[u8; 3]]) -> bool {
 #[test]
 fn web_runs_from_white_to_black_whatever_forced_says() {
     for forced in [None, Some("none"), Some("blackWhite"), Some("primaries"), Some("web")] {
-        let mut p = json!({"palette": "web"});
+        let mut p = json!({"palette": "web", "transparency": false});
         if let Some(forced) = forced {
             p["forced"] = json!(forced);
         }
@@ -61,7 +61,8 @@ fn uniform_with_fewer_colours_than_a_cube_keeps_its_forced_black_and_white() {
 }
 
 /// Converts an image that is white on its left half and clear on its right with `params`, and gives the opaque colours of
-/// its table and the entries that a white and a clear pixel point to. The transparent entry must be the last one.
+/// its table and the entries that a white and a clear pixel are recorded on. The transparent entry must be the last one;
+/// a clear pixel is recorded on the first entry instead (a black transparent entry could not be told from it otherwise).
 fn half_clear(params: Value) -> (Vec<[u8; 3]>, [u8; 2]) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
@@ -87,7 +88,7 @@ fn the_transparent_entry_follows_the_colours() {
     let (colors, entries) = half_clear(json!({"palette": "web", "dither": "none"}));
     assert_eq!(colors.len(), 216);
     assert!(descends(&colors));
-    assert_eq!(entries, [0, 216], "white, then clear");
+    assert_eq!(entries, [0, 0], "white, then clear (recorded on the first entry)");
 }
 
 /// Not measured, so it stays as it was: the forced colours come first, and they count, as the transparent entry does.
@@ -97,7 +98,7 @@ fn uniform_keeps_its_table_on_an_image_with_clear_pixels() {
         let (table, entries) = half_clear(json!({"palette": "uniform", "colors": colors, "forced": forced, "dither": "none"}));
         assert_eq!(table, former_order(forced, quantize::uniform_palette(side * side * side)), "{colors} colours, forced {forced}");
         let white = table.iter().position(|c| *c == [255; 3]).unwrap();
-        assert_eq!(entries.map(usize::from), [white, table.len()], "{colors} colours, forced {forced}: white, then clear");
+        assert_eq!(entries.map(usize::from), [white, 0], "{colors} colours, forced {forced}: white, then clear (recorded on the first entry)");
     }
 }
 
@@ -163,7 +164,10 @@ fn moved(row: &[[f32; 3]], order: &[[u8; 3]], params: &Value) -> Vec<String> {
             let doc = &s.active().unwrap().doc;
             let source = doc.layers[0].surface().unwrap().read_region(doc.bounds());
             let mut px: Vec<[f32; 4]> = source.as_chunks::<4>().0.to_vec();
-            let former = quantize::quantize(&mut px, row.len(), order, method, amount as f32 / 100.0, None);
+            let kind = quantize::PaletteKind::from_id(params["palette"].as_str().unwrap()).unwrap();
+            let colors = params.get("colors").and_then(Value::as_u64).unwrap_or(256) as usize;
+            let cube_step = quantize::measured_dither_step(kind, colors, order.len());
+            let former = quantize::quantize_with_step(&mut px, row.len(), order, method, amount as f32 / 100.0, None, cube_step);
             let want: Vec<[u8; 3]> = former.iter().map(|i| order[usize::from(*i)]).collect();
             let mut p = params.clone();
             p["dither"] = json!(dither);

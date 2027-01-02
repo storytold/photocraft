@@ -25,7 +25,17 @@ const ANTI_ALIAS_METHODS: [TextAntiAlias; 5] = [TextAntiAlias::None, TextAntiAli
 
 /// A text edit session on layer `layer` with the given selection, as the editor holds it.
 fn edit_of(layer: u64, caret: usize, anchor: usize, session: &str) -> crate::state::TextEdit {
-    crate::state::TextEdit { layer, document: None, caret, anchor, session: session.into(), created: false, mask: false, mask_start_mode: None }
+    crate::state::TextEdit {
+        layer,
+        document: None,
+        caret,
+        anchor,
+        session: session.into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    }
 }
 
 /// Starts the session on the active type layer.
@@ -647,7 +657,7 @@ fn clicks_and_drags_land_on_the_glyph_under_the_pointer() {
         if let Some(a) = tf {
             app.run("type.edit", json!({"layer": id.0, "transform": a.m})).unwrap();
         }
-        app.ui.view.flip_horizontal = flip;
+        app.ui.views[0].flip_horizontal = flip;
         let mut h = harness(ppp, app);
         // Centre the view on the text's middle, then pan.
         let (l, aff, _) = layout(h.state_mut(), id).unwrap();
@@ -1307,7 +1317,7 @@ fn temporary_type_transform_scales_without_reflow_or_leaving_type() {
         let mut h = harness(ppp, app);
         let f = frame_of(h.state_mut()).unwrap();
         let center = f.pivot;
-        h.state_mut().ui.view.flip_horizontal = flip;
+        h.state_mut().ui.views[0].flip_horizontal = flip;
         // At high zoom, show the dragged corner; a release beyond the canvas is valid.
         let at = if zoom >= 2.0 { [f.quad[2][0] as f32, f.quad[2][1] as f32] } else { [center[0] as f32 + 17.0, center[1] as f32 - 9.0] };
         set_view(&mut h, zoom, at);

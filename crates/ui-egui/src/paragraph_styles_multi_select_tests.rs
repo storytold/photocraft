@@ -31,7 +31,7 @@ fn ctrl_click_selects_paragraph_styles_that_only_delete_acts_on() {
     assert!(text(&h, layer) == before, "nothing applied");
     assert!(h.state().session.active().unwrap().history.entries() == history, "no history state");
 
-    for name in ["Clear Override", "Create new style (from the selected type)", "Redefine style by current selection", "Duplicate style", "Style Options…"] {
+    for name in ["Clear Override", "Create a paragraph style", "Update the paragraph style with the text's overrides"] {
         assert!(!enabled(&h, Role::Button, name), "{name}");
     }
     assert!(enabled(&h, Role::Button, TRASH));

@@ -1,16 +1,17 @@
 //! The Set Measurement Scale, Select Data Points and Place Scale Marker dialogs: parameter forms hosted on the dialog
 //! host, answered through the `ParamFamily` row of `dialogs.rs`.
 
-use craft::behavior::IconId;
+use craft::behavior::{CancelReason, IconId, NumberCodec};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CanvasGesture, Props as _, Sampler as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt, dialog_id};
 use craft::ui::display::{Divider, Elide, Icon, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::env::{Env, Label};
+use craft::ui::text::NumberField;
 use photocraft_doc::{DocId, Document, MeasurementScale};
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
@@ -19,6 +20,9 @@ use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::params;
 use crate::state::Tool;
+
+const MARKER_FONT: &str = "Times New Roman";
+const MARKER_SIZE: &str = "4";
 
 /// The three analysis dialogs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,11 +55,9 @@ fn point_groups() -> impl Iterator<Item = (&'static str, &'static [&'static str]
     [tl!("Common"), tl!("Selections"), tl!("Ruler Tool"), tl!("Count Tool")].into_iter().zip(analysis_cmds::DATA_POINT_GROUPS)
 }
 
-/// A "nice" bar length near a fifth of the image width (same rule as the engine default).
-fn suggested_length(d: &Document) -> f64 {
-    let target = f64::from(d.size.width) / 5.0 * d.measurement.scale.factor();
-    let e = 10f64.powf(target.log10().floor());
-    [5.0, 2.0, 1.0].into_iter().map(|m| m * e).find(|v| *v <= target).unwrap_or(e)
+/// Session-only defaults. A form OK can still be cancelled at the existing-marker question.
+fn marker_defaults_id() -> egui::Id {
+    egui::Id::unique("photocraft.scale-marker.defaults")
 }
 
 /// Opens the dialog of `kind` with the values the document and the session hold now. `Err` when the dialog needs a
@@ -64,6 +66,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
     let no_document = || tl!("No document is open.").to_owned();
     let mut fields = DialogFields::new();
     let mut captured = Value::Null;
+    let mut marker_unit = String::new();
     match kind {
         Kind::Scale => {
             let id = scale_id();
@@ -91,16 +94,27 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind) -> Result<DialogId, Stri
             }
         }
         Kind::ScaleMarker => {
-            let doc = app.session.active().ok_or_else(no_document)?.doc.clone();
-            fields.set("length", suggested_length(&doc));
-            fields.set("fontSize", 12.0);
-            fields.set("displayText", true);
-            fields.set("textPosition", "bottom");
-            fields.set("color", "black");
+            let doc = &app.session.active().ok_or_else(no_document)?.doc;
+            let scale = &doc.measurement.scale;
+            marker_unit = format!("x {} {}", scale.logical_length, scale.units);
+            let last = app.ctx().data(|data| data.get_temp::<DialogFields>(marker_defaults_id())).unwrap_or_default();
+            let max = if scale.pixel_length > 0.0 && scale.pixel_length.is_finite() {
+                // Keep a whole step count when division rounds one float below it.
+                (f64::from(doc.size.width) / scale.pixel_length).next_up().floor().clamp(1.0, 1e7)
+            } else {
+                1.0
+            };
+            fields.set("length", last.number("length").unwrap_or(1.0).min(max));
+            publish_length_top(app);
+            fields.set("font", last.text("font").unwrap_or(MARKER_FONT));
+            fields.set("fontSize", MARKER_SIZE);
+            fields.set("displayText", last.bool("displayText").unwrap_or(true));
+            fields.set("textPosition", last.text("textPosition").unwrap_or("bottom"));
+            fields.set("color", last.text("color").unwrap_or("black"));
         }
     }
     let scale_canvas = app.session.active_index().filter(|_| kind == Kind::Scale).map(|index| CanvasHost::primary(app, index).canvas_id());
-    Ok(params::open_param(app, kind.command(), fields, captured, move |f: &mut DialogFields| form(kind, f, scale_canvas)))
+    Ok(params::open_param(app, kind.command(), fields, captured, move |f: &mut DialogFields| form(kind, f, scale_canvas, &marker_unit)))
 }
 
 fn scale_id() -> DialogId {
@@ -165,11 +179,23 @@ pub(crate) fn command(kind: Kind, f: &DialogFields) -> Option<(&'static str, Val
             let chosen = |source: &str| -> Vec<&'static str> { analysis_cmds::available(source).into_iter().filter(|c| f.bool(c) == Some(true)).collect() };
             (id, json!({"selection": chosen("selection"), "ruler": chosen("ruler"), "count": chosen("count")}))
         }
-        Kind::ScaleMarker => (
-            id,
-            json!({"length": f.number("length"), "fontSize": f.number("fontSize"), "displayText": f.bool("displayText"), "textPosition": f.text("textPosition"), "color": f.text("color")}),
-        ),
+        Kind::ScaleMarker => {
+            let selected_font = f.text("font").unwrap_or(MARKER_FONT);
+            let font = marker_font(selected_font, &mut photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()));
+            let size = f.text("fontSize").and_then(|size| size.parse::<u32>().ok());
+            let mut params = json!({"length": f.number("length"), "fontSize": size, "displayText": f.bool("displayText"), "textPosition": f.text("textPosition"), "color": f.text("color")});
+            if let Some(font) = font {
+                params["font"] = json!(font);
+            }
+            (id, params)
+        }
     })
+}
+
+/// A marker's font choice names an installed family; otherwise no font is sent and the type is set in the default
+/// family.
+fn marker_font<'a>(selected: &'a str, text: &mut photocraft_text::TextEngine) -> Option<&'a str> {
+    text.has_family(selected).then_some(selected)
 }
 
 /// OK: runs the dialog's command; an engine refusal goes to the status line. Place Scale Marker on a document that
@@ -184,18 +210,23 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             Some(doc) => app.with_document(doc, |app| app.run(id, values)),
             None => Err(tl!("No document is open.").to_owned()),
         }
-    } else {
-        if kind == Kind::ScaleMarker && ask_existing_marker(app, &values) {
-            return;
+    } else if kind == Kind::ScaleMarker {
+        if !ask_existing_marker(app, &values, &result.fields) {
+            place(app, values, result.fields);
         }
+        return;
+    } else {
         app.run(id, values)
     };
     report(app, outcome);
 }
 
-/// Runs `id` with `params`; an engine refusal goes to the status line.
-fn place(app: &mut PhotocraftApp, id: &str, params: Value) {
-    let outcome = app.run(id, params);
+/// Keep the selected font even when the command falls back to an installed one.
+fn place(app: &mut PhotocraftApp, params: Value, fields: DialogFields) {
+    let outcome = app.run(Kind::ScaleMarker.command(), params);
+    if outcome.is_ok() {
+        app.ctx().data_mut(|data| data.insert_temp(marker_defaults_id(), fields));
+    }
     report(app, outcome);
 }
 
@@ -210,21 +241,22 @@ fn report(app: &mut PhotocraftApp, outcome: Result<Value, String>) {
 }
 
 /// The tag of the question Place Scale Marker asks when the document already holds a marker: the marker settings the
-/// dialog's OK gave, for the document `doc` under the measurement scale `scale` (its `length` is in those units).
+/// dialog's OK gave, for the document `doc` under the measurement scale `scale` (its `length` counts steps of that scale).
 pub(crate) struct ExistingScaleMarker {
     doc: u64,
     scale: MeasurementScale,
     params: Value,
+    fields: DialogFields,
 }
 
 /// When the active document already holds a scale marker, opens the reference's question: Remove (the default)
 /// replaces it, Keep places the new marker beside it, Cancel places nothing. True when the question is open.
-fn ask_existing_marker(app: &mut PhotocraftApp, params: &Value) -> bool {
+fn ask_existing_marker(app: &mut PhotocraftApp, params: &Value, fields: &DialogFields) -> bool {
     let Some(state) = app.session.active() else { return false };
     if !analysis_cmds::has_scale_marker(&state.doc) {
         return false;
     }
-    let tag = ExistingScaleMarker { doc: state.doc.id.0, scale: state.doc.measurement.scale.clone(), params: params.clone() };
+    let tag = ExistingScaleMarker { doc: state.doc.id.0, scale: state.doc.measurement.scale.clone(), params: params.clone(), fields: fields.clone() };
     let prompt = StandardPrompt::custom(tl!("Remove existing scale markers?").to_owned())
         .title(tl!("PhotoCraft"))
         .button(PromptChoice::Proceed, tl!("Remove"))
@@ -241,7 +273,7 @@ fn ask_existing_marker(app: &mut PhotocraftApp, params: &Value) -> bool {
 /// The `PROMPTS` entry of that question: Remove runs the marker with `"existing": "remove"`, Keep with `"keep"`,
 /// Cancel places nothing. `false` for another family's answer.
 pub(crate) fn existing_marker_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(ExistingScaleMarker { doc, scale, mut params }) = answer.take_tag::<ExistingScaleMarker>() else { return false };
+    let Some(ExistingScaleMarker { doc, scale, mut params, fields }) = answer.take_tag::<ExistingScaleMarker>() else { return false };
     let existing = match answer.choice {
         PromptChoice::Proceed => "remove",
         PromptChoice::Alternate => "keep",
@@ -251,14 +283,13 @@ pub(crate) fn existing_marker_answer(app: &mut PhotocraftApp, _ctx: &egui::Conte
         crate::dialogs::alerts::report_error(app, tl!("The document changed. Place the scale marker again."));
         return true;
     }
-    // The length is in the units the question was asked under: a scale set while it was open (say over the control
-    // channel) would place 5 mm as 5 cm.
+    // The length counts steps of the captured scale, so a change can alter both the graphic and its caption.
     if app.session.active().map(|st| &st.doc.measurement.scale) != Some(&scale) {
         crate::dialogs::alerts::report_error(app, tl!("The measurement scale changed. Place the scale marker again."));
         return true;
     }
     params["existing"] = json!(existing);
-    place(app, Kind::ScaleMarker.command(), params);
+    place(app, params, fields);
     true
 }
 
@@ -328,8 +359,160 @@ fn data_point_bulk_buttons() -> Param {
     .full_width()
 }
 
+/// The most a Length row takes when no document gives its width: the old field's top end.
+const MAX_LENGTH: f64 = 1e7;
+
+/// The top of Place Scale Marker's Length (#25870): the image width in steps of the measurement scale (Length is a
+/// multiple of it), rounded down, as the reference measures it (400 on a 400 px image at 1 px = 1 pixels, 8 at 50 px =
+/// 2 mm). The bottom is 0.
+fn length_max(d: &Document) -> f64 {
+    // Keep a whole step count when division rounds one float below it.
+    let high = (f64::from(d.size.width) / d.measurement.scale.pixel_length).next_up().floor();
+    // A fine scale makes the width more than `MAX_LENGTH` steps; the width is still the top.
+    if high.is_finite() { high.max(0.0) } else { MAX_LENGTH }
+}
+
+fn length_top_id() -> egui::Id {
+    egui::Id::unique("pc-scale-marker-length-top")
+}
+
+/// Hands the Length row the top of its range from the active document as it is now. The host calls it on every pass
+/// the dialog is open, before the rows show, so a scale or width change made under the open dialog (a script, a control client) moves the
+/// range with it, in step with the engine's check at placement.
+pub(crate) fn publish_length_top(app: &PhotocraftApp) {
+    if let Some(open) = app.session.active() {
+        let high = length_max(&open.doc);
+        app.ctx().data_mut(|data| data.insert_temp(length_top_id(), high));
+    }
+}
+
+/// Why Place Scale Marker cannot be confirmed now (#25870): the form's Length (`held`) is outside the range, as it is
+/// while a number outside it is still being typed (the form holds the number as typed until the field commits it under
+/// the alert) or after a Length set from outside the row that is wider than the image. A confirm from outside the
+/// dialog (`ui.dialog.confirm`) is refused with this text instead of placing a marker of a length nobody asked for. The
+/// top is read from the active document now, so no pass has to run between a change and the confirm.
+pub(crate) fn length_refusal(app: &PhotocraftApp, held: Option<f64>) -> Option<String> {
+    let high = app.session.active().map_or(MAX_LENGTH, |open| length_max(&open.doc));
+    if !held.is_some_and(|length| !(0.0..=high).contains(&length)) {
+        return None;
+    }
+    let high = high.to_string();
+    Some(crate::i18n::fmt(tl!("Length: a value between {low} and {high} is required."), &[("low", "0"), ("high", high.as_str())]))
+}
+
+fn length_alert_id() -> egui::Id {
+    egui::Id::unique("pc-scale-marker-length-alert")
+}
+
+/// The most the Length field holds, either way, while text is typed into it: far past any end, so the form keeps the
+/// number as typed, unrounded, and the row checks it against the range (`length_row`), not the field.
+const MAX_TYPED_LENGTH: f64 = 1e300;
+
+/// Place Scale Marker's Length row (#25870): 0 to the top `publish_length_top` left. The form holds a number as it is
+/// typed, also outside the range; when the edit ends (Tab, a click elsewhere or Enter) a number outside it takes the
+/// closest end and text that is no number puts the previous value back, each with the reference's alert, and the
+/// dialog stays open. An arrow step or the wheel never leaves the range. Length 0 passes the row; OK then gets the
+/// engine's refusal on the status line. Whether the row checks while typing was not measured: it checks when the
+/// keyboard leaves it, as today.
+fn length_row(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext, unit: &str) -> egui::Response {
+    let high = ui.ctx().data(|data| data.get_temp::<f64>(length_top_id())).unwrap_or(MAX_LENGTH);
+    let stored = fields.number("length").unwrap_or(0.0);
+    let env = Env::of(ui);
+    // Text the region's number format does not read is read as `other_number` does.
+    let reader = env.units().reader(None);
+    let decimal = reader.decimal_separator();
+    let codec = NumberCodec::new(reader, 4).or_parse(move |text| other_number(text, decimal));
+    let mut field =
+        NumberField::new(tl!("Length:"), Bind::given(Some(stored))).range(-MAX_TYPED_LENGTH..=MAX_TYPED_LENGTH).step(1.0).codec(codec).cancel_rejected_submit();
+    field = field.unit(unit.to_owned());
+    if let Some(key) = cx.part_key("length") {
+        field = field.automation_key(key);
+    }
+    let shown = field.show(ui);
+    let landed = shown.edit.events.landed().copied().flatten();
+    if let Some(next) = landed {
+        fields.set("length", FieldValue::Number(next));
+    }
+    // Whether the keyboard is still in the field: a number outside the range is still being typed then.
+    let rect = shown.edit.response.rect;
+    let editing = ui.ctx().memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| rect.intersects(r.rect));
+    // The edit ended in this pass: Enter, Tab, a click elsewhere, also in the pass the text arrives. A cancel because
+    // the document moved under the edit (a Length set from outside) is no entry: the set value stays as it is.
+    let moved = shown.edit.events.cancel_reason().is_some_and(CancelReason::document_moved);
+    let ended = (shown.edit.events.ended().is_some() && !moved) || shown.edit.submitted || shown.edit.text_lost_focus;
+    // The wheel over the field steps its value; the field does not report it as a step.
+    let wheel = landed.is_some() && shown.edit.response.contains_pointer() && ui.input(|input| input.is_scrolling());
+    let mut past = shown.out_of_range.is_some();
+    match fields.number("length") {
+        Some(number) if !(0.0..=high).contains(&number) => {
+            let closest = number.clamp(0.0, high);
+            if shown.stepped || wheel || (landed.is_some() && !editing && !ended) {
+                // A step or the wheel stops at the end, without an alert.
+                fields.set("length", FieldValue::Number(closest));
+            } else if ended {
+                past = true;
+                fields.set("length", FieldValue::Number(closest));
+            }
+        }
+        // The form holds the typed number unrounded, so the range is checked on it; an entry inside it ends at the
+        // decimals the field shows.
+        Some(number) if ended && number.abs() < 1e15 && (number * 1e4).round() / 1e4 != number => {
+            fields.set("length", FieldValue::Number((number * 1e4).round() / 1e4));
+        }
+        _ => {}
+    }
+    let end = |n: f64| env.units().number_ungrouped(n, 0..=4);
+    let (low, high_text) = (end(0.0), end(high));
+    let ends = [("low", low.as_str()), ("high", high_text.as_str())];
+    let message = if past {
+        Some(crate::i18n::fmt(tl!("A value between {low} and {high} is required. Closest value inserted."), &ends))
+    } else if shown.emptied.is_some() || shown.edit.rejected {
+        Some(crate::i18n::fmt(tl!("Invalid numeric entry. A value between {low} and {high} is required. Previous value inserted."), &ends))
+    } else {
+        None
+    };
+    // The pass that inserts a value holds OK and Enter, so the dialog stays open under the alert; so does a number
+    // outside the range that is still being typed.
+    let typing_past = editing && fields.number("length").is_some_and(|length| !(0.0..=high).contains(&length));
+    cx.unparsed(shown.edit.unparsed || message.is_some() || typing_past);
+    if let Some(message) = message {
+        ui.data_mut(|data| data.insert_temp(length_alert_id(), message));
+    }
+    shown.edit.response
+}
+
+/// What the Length row makes of typed text the region's number format does not read, as the reference application
+/// does (#25870): a number written with the other decimal mark ("2,5" where the mark is a point) or in exponent form
+/// ("1e2") is that number. Other text is no number, a signed exponent ("1e+2") too: the field holds such text back
+/// until it commits, so it would stay in the field unread while the form holds the number from before.
+fn other_number(text: &str, decimal: char) -> Option<f64> {
+    let marks = text.chars().filter(|c| matches!(c, '.' | ',')).count();
+    let plain = text.chars().enumerate().all(|(at, c)| c.is_ascii_digit() || matches!(c, '.' | ',' | 'e' | 'E') || (at == 0 && c == '-'));
+    let other = if decimal == ',' { '.' } else { ',' };
+    let exponent = text.contains(['e', 'E']);
+    // The region's own mark is the reader's to judge, except in exponent form, which the reader does not know.
+    if !plain || marks > 1 || !(exponent || text.contains(other)) {
+        return None;
+    }
+    text.replace(',', ".").parse::<f64>().ok().filter(|number| number.is_finite())
+}
+
+/// A Length set from outside the row (`ui.dialog.set`): a number below 0 takes 0, as a typed one does; a value that is
+/// no number is refused and Length stays. A length wider than the image is kept, and `length_refusal` refuses the
+/// confirm that would place it.
+fn set_length(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let length = value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("{key} must be a number from 0, got {value}"))?;
+    fields.set(key, FieldValue::Number(length.max(0.0)));
+    Ok(())
+}
+
+/// The alert the Length row left in this pass, once (#25870): the host opens it over the dialog.
+pub(crate) fn take_length_alert(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|data| data.remove_temp::<String>(length_alert_id()))
+}
+
 /// The dialog of `kind` over `fields`.
-fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -> ParamDialog<'_> {
+fn form<'a>(kind: Kind, fields: &'a mut DialogFields, scale_canvas: Option<egui::Id>, marker_unit: &str) -> ParamDialog<'a> {
     let key = kind.command();
     let dialog = match kind {
         Kind::Scale => {
@@ -398,9 +581,16 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
             ParamDialog::command(key, tl!("Select Data Points"), vec![row, data_point_bulk_buttons()]).ok_enabled(has_points)
         }
         Kind::ScaleMarker => {
+            let fonts = options(&[("Arial", "Arial"), ("Courier", "Courier"), (MARKER_FONT, MARKER_FONT)]);
+            let sizes = ["4", "6", "8", "9", "10", "11", "12", "14", "18", "24", "30", "36", "48", "60", "72"]
+                .into_iter()
+                .map(|size| (size.to_owned(), Label::from(format!("{size} {}", tl!("pt")))))
+                .collect();
+            let unit = marker_unit.to_owned();
             let rows = vec![
-                Param::new("length", tl!("Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
-                Param::new("fontSize", tl!("Font Size:"), ParamKind::number(Some(1.0), Some(1000.0), 12.0, 1.0, 1)).unit(UnitKind::Points).not_remembered(),
+                Param::custom("length", tl!("Length:"), move |ui, fields, cx| length_row(ui, fields, cx, &unit)).on_set(set_length).not_remembered(),
+                Param::new("font", tl!("Font:"), ParamKind::choice(fonts, Some(MARKER_FONT.into()))).not_remembered(),
+                Param::new("fontSize", tl!("Font Size:"), ParamKind::choice(sizes, Some(MARKER_SIZE.into()))).not_remembered(),
                 Param::new("displayText", tl!("Display Text"), ParamKind::bool(true)).not_remembered(),
                 Param::new(
                     "textPosition",
@@ -435,6 +625,10 @@ mod scale_readout_tests;
 mod scale_marker_existing_tests;
 
 #[cfg(test)]
+#[path = "scale_marker_font_tests.rs"]
+mod scale_marker_font_tests;
+
+#[cfg(test)]
 #[path = "scale_dialog_open_tests.rs"]
 mod scale_dialog_open_tests;
 
@@ -445,3 +639,11 @@ mod scale_empty_units_tests;
 #[cfg(test)]
 #[path = "scale_marker_dialog_keys_tests.rs"]
 mod scale_marker_dialog_keys_tests;
+
+#[cfg(test)]
+#[path = "scale_marker_defaults_tests.rs"]
+mod scale_marker_defaults_tests;
+
+#[cfg(test)]
+#[path = "scale_marker_length_check_tests.rs"]
+mod scale_marker_length_check_tests;
