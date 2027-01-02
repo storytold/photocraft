@@ -1,5 +1,6 @@
 //! Original Black & White recipes for tonal shifts and the effect of color filters.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft::behavior::{EditEvent, EditEvents, Mixed};
@@ -9,6 +10,7 @@ use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use egui::Ui;
+use photocraft_doc::{DocId, LayerId};
 
 use super::{AdjustAsk, AdjustOut, AdjustValue};
 
@@ -55,15 +57,57 @@ fn manual_id(ui: &Ui) -> egui::Id {
     ui.make_persistent_id("black-white-manual-value")
 }
 
+/// The `manual_id` each Black & White layer's Properties editor keeps its Custom mark under, by document and layer.
+type Targets = HashMap<(DocId, LayerId), egui::Id>;
+
+fn targets_id() -> egui::Id {
+    egui::Id::unique("black-white-manual-targets")
+}
+
+/// Records that the Properties editor of `layer` in `doc` keeps its Custom mark under this `ui`'s id, so a Reset that
+/// runs outside the inspector's `Ui` finds the mark of the layer it resets. The Adjustments dialog never records one.
+pub(crate) fn note_target(ui: &Ui, doc: DocId, layer: LayerId) {
+    let id = manual_id(ui);
+    ui.data_mut(|d| d.get_temp_mut_or_default::<Targets>(targets_id()).insert((doc, layer), id));
+}
+
 pub(crate) fn clear_custom(ui: &Ui) {
-    ui.data_mut(|d| d.remove::<ManualValue>(manual_id(ui)));
+    let id = manual_id(ui);
+    ui.data_mut(|d| {
+        d.remove::<ManualValue>(id);
+        d.get_temp_mut_or_default::<Targets>(targets_id()).retain(|_, target| *target != id);
+    });
     ui.ctx().request_repaint();
+}
+
+/// Clears the Custom preset mark of the Properties editor of `layer` in `doc` when Reset runs from outside the
+/// inspector's `Ui` (the Properties panel menu's Reset Black & White, #25564). The marks of other layers and
+/// documents stay, and a layer no Properties editor has shown has none to clear.
+pub(crate) fn clear_custom_ctx(ctx: &egui::Context, doc: DocId, layer: LayerId) {
+    ctx.data_mut(|d| {
+        if let Some(id) = d.get_temp_mut_or_default::<Targets>(targets_id()).remove(&(doc, layer)) {
+            d.remove::<ManualValue>(id);
+        }
+    });
+    ctx.request_repaint();
+}
+
+/// Whether the Properties editor of `layer` in `doc` shows its Preset as Custom for `current`, the layer's value: its
+/// stored mark is of exactly that value, as `show` compares them. So its Reset has a Preset to restore even when the
+/// values already equal the defaults, and a mark left behind by an Undo or Redo (of another value) does not count. The
+/// stored mark stays, for a Redo to show Custom again.
+pub(crate) fn has_custom(ctx: &egui::Context, doc: DocId, layer: LayerId, current: BlackWhite) -> bool {
+    ctx.data(|d| {
+        let id = d.get_temp::<Targets>(targets_id()).and_then(|targets| targets.get(&(doc, layer)).copied());
+        id.is_some_and(|id| d.get_temp::<ManualValue>(id) == Some(current.into()))
+    })
 }
 
 /// The Properties host applies accepted Color Picker colors and Auto outside the editor's pass.
 pub(super) fn mark_custom(ui: &Ui, value: &AdjustValue) {
     if let AdjustValue::BlackWhite { value } = value {
-        ui.data_mut(|d| d.insert_temp(manual_id(ui), ManualValue::from(*value)));
+        let id = manual_id(ui);
+        ui.data_mut(|d| d.insert_temp(id, ManualValue::from(*value)));
     }
 }
 

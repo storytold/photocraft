@@ -111,7 +111,7 @@ pub(crate) mod plugins_panel;
 mod plugins_panel_tests;
 pub(crate) mod preset_browser;
 pub mod preset_panels;
-mod properties;
+pub(crate) mod properties;
 pub(crate) mod region_versions;
 pub(crate) mod registry;
 pub mod smart_ui;

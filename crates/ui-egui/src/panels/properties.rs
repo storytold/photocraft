@@ -44,8 +44,11 @@ mod posterize_layer_properties_flyout_tests;
 #[path = "threshold_layer_properties_flyout_tests.rs"]
 mod threshold_layer_properties_flyout_tests;
 
+#[cfg(test)]
+mod black_white_layer_flyout_tests;
+
 /// The Properties panel menu's own rows, before the dock's: the mask entries while a targeted mask shows, else the
-/// entries of a Levels (#25709), Vibrance (#19661), Color Balance (#25611), Photo Filter (#25851), Posterize (#25890) or Threshold (#26663) layer.
+/// entries of a Levels (#25709), Black & White (#25564), Vibrance (#19661), Color Balance (#25611), Photo Filter (#25851), Posterize (#25890) or Threshold (#26663) layer.
 pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let rows = masks_flyout::panel_rows(app);
     if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
@@ -66,6 +69,17 @@ pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
 /// Runs a fired entry of the menu; `false` for another command.
 pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
     masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
+}
+
+/// Why a fired entry of the menu does nothing (it has no behaviour yet): the hint its greyed row shows. Automation
+/// is refused with it, so it is never told the entry ran.
+pub(crate) fn unavailable(app: &PhotocraftApp, command: &CommandRef) -> Option<String> {
+    adjustments::unavailable(app, command)
+}
+
+/// What `layer.setAdjustment` would refuse a fired Reset entry of the menu with now: automation gets it as the result.
+pub(crate) fn refused(app: &PhotocraftApp, command: &CommandRef) -> Option<photocraft_engine::EngineError> {
+    adjustments::refused(app, command)
 }
 
 #[cfg(test)]

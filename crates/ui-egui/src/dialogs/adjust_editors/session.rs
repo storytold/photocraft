@@ -3,7 +3,7 @@
 
 use craft::behavior::EditEvent;
 use craft::color_ui::ui::ColorPickerDialog;
-use craft::imaging::ui::adjust::{AdjustContext, AdjustDialogCx, ColorBalanceTone, LevelsClip, TonePicker};
+use craft::imaging::ui::adjust::{AdjustContext, AdjustDialogCx, BlackWhite, ColorBalanceTone, LevelsClip, TonePicker};
 use craft::theme::Srgba;
 use craft::ui::dialog::DialogId;
 use photocraft_doc::{Adjustment, ColorMode, LayerId};
@@ -77,6 +77,18 @@ pub(crate) fn layer_key(app: &PhotocraftApp, id: LayerId, kind: &str) -> String 
 
 fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
     ValueCx::new(mode, committed.clone())
+}
+
+/// The value the Black & White editor shows for the committed adjustment `adj`, as `layer_editor` reads it; `None` for
+/// another kind or when the layer's values can't be read.
+pub(crate) fn black_white_value(app: &PhotocraftApp, adj: &Adjustment) -> Option<BlackWhite> {
+    let mode = app.session.active()?.doc.mode;
+    let params = adjust_params::to_params(adj);
+    let vcx = value_cx(mode, &params);
+    match values::from_params(photocraft_engine::commands::adjustment_kind(adj), &params, &vcx) {
+        Ok(AdjustValue::BlackWhite { value }) => Some(value),
+        _ => None,
+    }
 }
 
 /// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params.
@@ -209,7 +221,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         _ => {}
     }
     let kind = photocraft_engine::commands::adjustment_kind(adj);
-    let Some((mode, depth)) = app.session.active().map(|s| (s.doc.mode, s.doc.depth)) else { return };
+    let Some((mode, depth, doc_id)) = app.session.active().map(|s| (s.doc.mode, s.doc.depth, s.doc.id)) else { return };
     let committed_params = adjust_params::to_params(adj);
     let vcx = value_cx(mode, &committed_params);
     let committed = match values::from_params(kind, &committed_params, &vcx) {
@@ -278,6 +290,10 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         let mut cx = AdjustDialogCx::new(AdjustContext::properties(dynamic).gray(gray), &mut picker, &mut record.channel, &mut record.clipping);
         run(ui, &mut value, &mut cx)
     };
+    if kind == "blackWhite" {
+        // The menu's Reset Black & White clears the Custom mark of the layer it resets, by this record.
+        black_white_presets::note_target(ui, doc_id, id);
+    }
     if picker != armed {
         crate::layer_picker::arm(app, id, picker);
     }

@@ -83,6 +83,22 @@ pub(crate) enum PropertiesCommand {
     /// focus (#19661); what it does for the other layers beyond keeping its state was not measured.
     #[command(label = "Auto-Select Parameter")]
     AutoSelectParameter,
+    /// Shown disabled for Black & White layers until targeted adjustment tool auto-selection is implemented (#25564).
+    #[command(label = "Auto-Select Targeted Adjustment Tool")]
+    AutoSelectTargetedAdjustmentTool,
+    /// Shown disabled for Black & White layers until preset saving is implemented from this menu (#25564).
+    #[command(label = "Save Black & White Preset…")]
+    SaveBlackWhitePreset,
+    /// Shown disabled for Black & White layers until preset loading is implemented from this menu (#25564).
+    #[command(label = "Load Black & White Preset…")]
+    LoadBlackWhitePreset,
+    /// Greyed while a built-in, Default, or Custom preset is selected (#25564).
+    #[command(label = "Delete Current Preset")]
+    DeleteBlackWhitePreset,
+    /// A Black & White layer's weights, Tint, tint colour, and Preset back to the defaults through `layer.setAdjustment`
+    /// (one "Modify Black & White Layer" state, #25564).
+    #[command(label = "Reset Black & White")]
+    ResetBlackWhite,
     #[command(label = "Reset Color Balance")]
     ResetColorBalance,
     /// A Photo Filter layer's colour, density and Preserve Luminosity back to the values it had when it became the
@@ -126,6 +142,11 @@ fn shown_adjustment(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     }
 }
 
+/// The Black & White layer whose controls the panel shows.
+fn black_white_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::BlackWhite { .. }))
+}
+
 /// The Vibrance layer whose controls the panel shows.
 fn vibrance_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Vibrance { .. }))
@@ -154,8 +175,8 @@ fn threshold_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Threshold { .. }))
 }
 
-/// Whether a Posterize or Threshold layer's settings differ from the default for the document's mode, so that its
-/// Reset has something to do.
+/// Whether a Black & White, Posterize or Threshold layer's settings differ from the default for the document's mode,
+/// so that its Reset has something to do.
 fn differs_from_default(app: &PhotocraftApp, current: &Adjustment) -> bool {
     let Some(state) = app.session.active() else { return false };
     photocraft_engine::adjust_params::default_for(photocraft_engine::commands::adjustment_kind(current), state.doc.mode)
@@ -172,6 +193,18 @@ fn color_balance_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment, boo
 
 /// The dock adds Close and Close Tab Group after these rows.
 pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    if black_white_layer(app).is_some() {
+        return vec![
+            PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectParameter)),
+            PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectTargetedAdjustmentTool)),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::from(PropertiesCommand::SaveBlackWhitePreset)),
+            PanelRow::Command(CommandRef::from(PropertiesCommand::LoadBlackWhitePreset)),
+            PanelRow::Command(CommandRef::from(PropertiesCommand::DeleteBlackWhitePreset)),
+            PanelRow::Separator,
+            PanelRow::Command(CommandRef::from(PropertiesCommand::ResetBlackWhite)),
+        ];
+    }
     let reset = if vibrance_layer(app).is_some() {
         CommandRef::new(RESET)
     } else if color_balance_layer(app).is_some() {
@@ -192,6 +225,11 @@ pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     [
         (CommandRef::from(PropertiesCommand::AutoSelectParameter), tl!("Auto-Select Parameter").to_string()),
+        (CommandRef::from(PropertiesCommand::AutoSelectTargetedAdjustmentTool), tl!("Auto-Select Targeted Adjustment Tool").to_string()),
+        (CommandRef::from(PropertiesCommand::SaveBlackWhitePreset), tl!("Save Black & White Preset…").to_string()),
+        (CommandRef::from(PropertiesCommand::LoadBlackWhitePreset), tl!("Load Black & White Preset…").to_string()),
+        (CommandRef::from(PropertiesCommand::DeleteBlackWhitePreset), tl!("Delete Current Preset").to_string()),
+        (CommandRef::from(PropertiesCommand::ResetBlackWhite), tl!("Reset Black & White").to_string()),
         (CommandRef::new(RESET), reset_title("Vibrance")),
         (CommandRef::from(PropertiesCommand::ResetColorBalance), tl!("Reset Color Balance").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPhotoFilters), tl!("Reset Photo Filters").to_string()),
@@ -203,11 +241,79 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     .collect()
 }
 
+/// Whether the Properties editor of the Black & White layer `id`, whose adjustment is `current`, shows its Preset as
+/// Custom by a mark of that very value.
+fn custom_mark(app: &PhotocraftApp, id: LayerId, current: &Adjustment) -> bool {
+    let Some(value) = crate::adjust_editors::black_white_value(app, current) else { return false };
+    app.session.active().is_some_and(|s| crate::adjust_editors::black_white_presets::has_custom(app.ctx(), s.doc.id, id, value))
+}
+
+/// Whether the panel shows the Preset of a Black & White layer as Custom: a Reset that only clears the mark moves no
+/// document revision, so the panel's version holds it to draw the Preset again.
+pub(crate) fn custom_key(app: &PhotocraftApp) -> Option<bool> {
+    black_white_layer(app).map(|(id, current)| custom_mark(app, id, current))
+}
+
+/// The hint of the Auto-Select rows a Black & White layer greys.
+fn auto_hint() -> String {
+    tl!("Not available for Black & White layers yet.").to_string()
+}
+
+fn save_hint() -> String {
+    tl!("Saving Black & White presets is not available yet.").to_string()
+}
+
+fn load_hint() -> String {
+    tl!("Loading Black & White presets is not available yet.").to_string()
+}
+
+fn delete_hint() -> String {
+    tl!("Built-in and custom presets cannot be deleted.").to_string()
+}
+
+/// Why a fired entry of the menu does nothing: the hint its greyed row shows, for the entries that have no behaviour
+/// yet (Auto-Select Parameter only on a Black & White layer, where it changes nothing). `None` for any other command.
+pub(crate) fn unavailable(app: &PhotocraftApp, command: &CommandRef) -> Option<String> {
+    match PropertiesCommand::from_ref(command)? {
+        PropertiesCommand::AutoSelectParameter if black_white_layer(app).is_some() => Some(auto_hint()),
+        PropertiesCommand::AutoSelectTargetedAdjustmentTool => Some(auto_hint()),
+        PropertiesCommand::SaveBlackWhitePreset => Some(save_hint()),
+        PropertiesCommand::LoadBlackWhitePreset => Some(load_hint()),
+        PropertiesCommand::DeleteBlackWhitePreset => Some(delete_hint()),
+        _ => None,
+    }
+}
+
+/// The refusal `layer.setAdjustment` would give a fired Reset entry of the menu now (the comparison with the original,
+/// an open live-shape question), so automation is told the edit did not run instead of getting success. `None` for
+/// any other command, and when nothing holds the edit back.
+pub(crate) fn refused(app: &PhotocraftApp, command: &CommandRef) -> Option<photocraft_engine::EngineError> {
+    use photocraft_engine::EngineError;
+    use photocraft_engine::error::AutomationErrorCode;
+    if !matches!(
+        PropertiesCommand::from_ref(command)?,
+        PropertiesCommand::ResetBlackWhite
+            | PropertiesCommand::ResetColorBalance
+            | PropertiesCommand::ResetPhotoFilters
+            | PropertiesCommand::ResetPosterize
+            | PropertiesCommand::ResetThreshold
+    ) {
+        return None;
+    }
+    if let Some(why) = crate::dialogs::live_shape_prompt::refusal(app, SET_ADJUSTMENT) {
+        return Some(EngineError::Other(why));
+    }
+    crate::canvas::compare_split::blocks(app, SET_ADJUSTMENT)
+        .then(|| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::canvas::compare_split::refusal() })
+}
+
 /// The Properties menu's command states, derived together so the key includes the current mask and adjustment facts.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let mask = super::masks_flyout::mask_layer(app).is_some();
     let vector = super::masks_flyout::vector_mask_layer(app).is_some();
     let levels = super::masks_flyout::levels_layer(app);
+    // Reset Black & White is live while the layer's values differ from the defaults or its Preset shows Custom.
+    let black_white = black_white_layer(app).map(|(id, current)| differs_from_default(app, current) || custom_mark(app, id, current));
     let vibrance = vibrance_layer(app).map(|(id, adj)| (id.0, adj.label().to_string()));
     let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
     let color_balance = color_balance_layer(app).map(|(_, _, changed)| changed);
@@ -217,10 +323,44 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     let auto = auto_select(app.ctx());
     let mask_and_levels = (mask, vector, levels.map(|facts| (facts.at_defaults, facts.auto)));
     // `MemoProps` covers tuples of up to 8 elements, so the last facts are nested.
-    let facts =
-        (mask_and_levels, vibrance.clone(), vibrance_resettable, color_balance, photo_filter, posterize, (threshold, auto), crate::i18n::current().code());
+    let facts = (
+        mask_and_levels,
+        vibrance.clone(),
+        vibrance_resettable,
+        color_balance,
+        photo_filter,
+        posterize,
+        (threshold, black_white, auto),
+        crate::i18n::current().code(),
+    );
     derived_states(app, name, &facts, || {
         let mut states = super::masks_flyout::command_states(mask, vector, levels);
+        if let Some(changed) = black_white {
+            states.extend([
+                (
+                    CommandRef::from(PropertiesCommand::AutoSelectParameter),
+                    // The saved setting, as on the other layers' row; the row stays greyed here.
+                    CommandState::new().enabled(false).checked(auto).title(tl!("Auto-Select Parameter")).hint(auto_hint()),
+                ),
+                (
+                    CommandRef::from(PropertiesCommand::AutoSelectTargetedAdjustmentTool),
+                    CommandState::new().enabled(false).checked(false).title(tl!("Auto-Select Targeted Adjustment Tool")).hint(auto_hint()),
+                ),
+                (
+                    CommandRef::from(PropertiesCommand::SaveBlackWhitePreset),
+                    CommandState::new().enabled(false).title(tl!("Save Black & White Preset…")).hint(save_hint()),
+                ),
+                (
+                    CommandRef::from(PropertiesCommand::LoadBlackWhitePreset),
+                    CommandState::new().enabled(false).title(tl!("Load Black & White Preset…")).hint(load_hint()),
+                ),
+                (
+                    CommandRef::from(PropertiesCommand::DeleteBlackWhitePreset),
+                    CommandState::new().enabled(false).title(tl!("Delete Current Preset")).hint(delete_hint()),
+                ),
+                (CommandRef::from(PropertiesCommand::ResetBlackWhite), CommandState::new().enabled(changed).title(tl!("Reset Black & White"))),
+            ]);
+        }
         if vibrance.is_some() || color_balance.is_some() || photo_filter || posterize.is_some() || threshold.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
         }
@@ -278,10 +418,54 @@ fn reset_values(app: &PhotocraftApp, id: LayerId, current: &Adjustment) -> Optio
 /// to restore (Reset Vibrance: the layer's kind defaults) and drops a running preview of the layer, as the panel's Reset
 /// button does.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    // An entry with no behaviour yet says so in the status bar, as its greyed row does; automation is refused in
+    // `menus::invoke` with the same hint.
+    if let Some(hint) = unavailable(app, command) {
+        app.ui.status = hint;
+        app.ui.status_error = true;
+        return true;
+    }
     match PropertiesCommand::from_ref(command) {
         Some(PropertiesCommand::AutoSelectParameter) => {
             set_saved_value(ctx, &AUTO_SELECT, !auto_select(ctx));
             ctx.request_repaint();
+            true
+        }
+        // Refused above with their hints.
+        Some(
+            PropertiesCommand::AutoSelectTargetedAdjustmentTool
+            | PropertiesCommand::SaveBlackWhitePreset
+            | PropertiesCommand::LoadBlackWhitePreset
+            | PropertiesCommand::DeleteBlackWhitePreset,
+        ) => true,
+        Some(PropertiesCommand::ResetBlackWhite) => {
+            // The values go back through the engine only when they differ; the Custom mark goes either way.
+            let target = black_white_layer(app).map(|(id, current)| (id, current.clone(), differs_from_default(app, current)));
+            if let Some((id, current, changed)) = target {
+                let doc = app.session.active().map(|s| s.doc.id);
+                let run = if changed {
+                    let mut params = crate::adjust_editors::layer_reset(app, id, &current);
+                    if let Some(object) = params.as_object_mut() {
+                        object.remove("coalesce");
+                        object.remove("historyName");
+                    }
+                    app.run(SET_ADJUSTMENT, params).map(|_| ())
+                } else {
+                    Ok(())
+                };
+                match run {
+                    Ok(()) => {
+                        if let Some(doc) = doc {
+                            crate::adjust_editors::black_white_presets::clear_custom_ctx(ctx, doc, id);
+                        }
+                    }
+                    Err(err) => {
+                        app.ui.status = err;
+                        app.ui.status_error = true;
+                    }
+                }
+                app.live_adjust = None;
+            }
             true
         }
         Some(PropertiesCommand::ResetPhotoFilters) => {
