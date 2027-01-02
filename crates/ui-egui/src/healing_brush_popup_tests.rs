@@ -1,7 +1,7 @@
-//! #12107 / #23765: with the Healing Brush, the options-bar brush chip and a canvas right-click open the compact tip
-//! editor (Size, Hardness, Spacing, the angle/roundness widget, Angle, Roundness and the "Size:" pen control) with no
-//! preset list, no search field, no gear and no "Tolerance:" select. "Size:" defaults to Pen Pressure with the tablet
-//! warning triangle, and Roundness accepts 0–100 %. Other tools keep their own defaults and 1–100 % Roundness range.
+//! #12107 / #23765: the Healing Brush's compact tip editor starts with "Size:" on Pen Pressure, beside the tablet warning
+//! triangle, and its Roundness accepts 0–100 %. Quick Selection's starts with "Size:" on Off and keeps 1–100 %. The
+//! rows are the Color Replacement tool's (`color_replacement_popup_tests`) without the "Tolerance:" select
+//! (`compact_popup_pen_labels_tests`).
 
 use crate::app::framework::BuildApp as _;
 use egui::accesskit::Role;
@@ -86,7 +86,7 @@ fn alert_messages(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
 
 #[test]
 fn size_starts_on_pen_pressure_with_its_warning_and_reset_tool_brings_both_back() {
-    let mut h = opened(Tool::Healing, Opened::Canvas);
+    let mut h = opened(Tool::Healing, Opened::Field);
     assert_eq!(size_control(&h.state().session.tools.brush), PEN_PRESSURE, "\"Size:\" defaults to Pen Pressure");
     assert!(!h.state().session.tools.brush.pressure_size, "the options-bar pressure override stays off");
     assert!(shows(&h, PRESSURE_WARNING), "the tablet warning shows");
@@ -107,7 +107,7 @@ fn size_starts_on_pen_pressure_with_its_warning_and_reset_tool_brings_both_back(
 
 #[test]
 fn roundness_accepts_zero_and_alerts_above_hundred() {
-    let mut h = opened(Tool::Healing, Opened::Field);
+    let mut h = opened(Tool::Healing, Opened::Canvas);
     type_into(&mut h, "Roundness", "0");
     assert_eq!(h.state().session.tools.brush.roundness, 0.0, "Roundness stores 0");
     assert_eq!(number(&h, "Roundness"), Some(0.0), "Roundness displays 0");

@@ -1,8 +1,9 @@
 //! #12580: with the Spot Healing Brush, a canvas right-click opens the compact tip editor and heals nothing, and an edit
-//! in it reaches the brush as one `tools.setBrush`. The rows are the ones every compact popup shows
-//! (`color_replacement_popup_tests`).
+//! in it reaches the brush as one `tools.setBrush`. The rows are the Color Replacement tool's
+//! (`color_replacement_popup_tests`) without the "Tolerance:" select (`compact_popup_pen_labels_tests`).
 
 use crate::app::framework::BuildApp as _;
+use egui::accesskit::Role;
 use egui::{Event, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -50,7 +51,7 @@ fn since(h: &Harness<'static, Box<PhotocraftApp>>, from: usize) -> Vec<String> {
 }
 
 #[test]
-fn the_size_pen_control_is_one_brush_edit() {
+fn the_size_pen_control_and_a_typed_spacing_are_one_brush_edit_each() {
     let mut h = opened_on_canvas(Tool::SpotHealing);
     let journal = h.state().session.journal.len();
     h.get_by_label("Size:").click();
@@ -63,6 +64,19 @@ fn the_size_pen_control_is_one_brush_edit() {
     assert_eq!(size_control(&h.state().session.tools.brush), PEN_PRESSURE, "Pen Pressure is the brush's size control");
     assert_eq!(since(&h, journal), ["tools.setBrush"], "one brush edit");
     assert!(shows(&h, crate::bg_eraser_popup::PRESSURE_WARNING), "the tablet warning shows beside Pen Pressure");
+
+    let journal = h.state().session.journal.len();
+    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref() == Some("Spacing")).expect("the Spacing field").click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    for digit in ["4", "0"] {
+        h.event(Event::Text(digit.into()));
+        h.run_steps(1);
+    }
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!((h.state().session.tools.brush.spacing - 0.4).abs() < 1e-4, "the typed Spacing applies");
+    assert_eq!(since(&h, journal), ["tools.setBrush"], "one brush edit");
 }
 
 #[test]

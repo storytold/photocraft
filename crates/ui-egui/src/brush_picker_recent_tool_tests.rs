@@ -7,7 +7,6 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use super::rig::{Rig, bar, canvas, click_at, names, open_chip, picker_open};
-use crate::PhotocraftApp;
 use crate::state::Tool;
 
 /// Uses preset `name` at `size` in the current tool, as a frame notes it.
@@ -31,10 +30,6 @@ fn tile(h: &Rig, name: &str) -> egui::Rect {
         .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
         .unwrap_or_else(|| panic!("the recent tile {name}: {:?}", names(h)))
         .rect()
-}
-
-fn preset_names(app: &PhotocraftApp) -> Vec<String> {
-    app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
 }
 
 #[test]

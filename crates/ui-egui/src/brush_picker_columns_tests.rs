@@ -54,9 +54,13 @@ fn widen(h: &mut Rig, width: f32) {
 #[test]
 fn a_wider_picker_shows_more_columns_and_smaller_thumbnails_more_still() {
     let mut h = canvas(Tool::Brush);
+    let default = popover(&h).width();
     assert_eq!(columns(&h), 1, "the default picker at the default thumbnail size");
     widen(&mut h, 580.0);
     assert_eq!(columns(&h), 2, "a picker about 580 pt wide at the default thumbnail size");
+    widen(&mut h, default);
+    assert_eq!(columns(&h), 1, "back at its old width the picker shows one column again");
+    widen(&mut h, 580.0);
     thumbnails(&mut h, false);
     assert_eq!(columns(&h), 4, "the smallest thumbnails");
 

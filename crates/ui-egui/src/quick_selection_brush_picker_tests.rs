@@ -1,5 +1,6 @@
 //! #12928: with Quick Selection, the options-bar brush chip opens the compact tip editor, and a typed Spacing is one
-//! brush edit. The rows are the ones every compact popup shows (`color_replacement_popup_tests`).
+//! brush edit. The rows are the Color Replacement tool's (`color_replacement_popup_tests`) without the "Tolerance:"
+//! select (`compact_popup_pen_labels_tests`).
 
 use crate::app::framework::BuildApp as _;
 use egui::accesskit::Role;
