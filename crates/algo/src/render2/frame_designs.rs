@@ -334,7 +334,12 @@ fn beaded_line(l: &FrameLayout, out: &mut Vec<Prim>) {
 /// Short strokes with gaps between them, in as many rows as Lines asks for.
 fn dashes(l: &FrameLayout, out: &mut Vec<Prim>) {
     let radius = l.thick * 1.2;
-    let (count, step) = steps(l);
+    let (mut count, mut step) = steps(l);
+    // Every row has its own dashes, so the rows share the limit: fewer, wider apart, still all the way round.
+    let per_row = (MAX_ORNAMENTS / l.lines.max(1)).max(1);
+    if count > per_row {
+        (count, step) = (per_row, l.total / per_row as f32);
+    }
     for li in 0..l.lines {
         let off = (li as f32 - (l.lines - 1) as f32 / 2.0) * l.thick * 4.0;
         for k in 0..count {

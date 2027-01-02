@@ -64,24 +64,24 @@ pub(crate) fn old_design_prims(frame: u32) -> Vec<Prim> {
     picture_frame(&spec, Rect::new(0, 0, 400, 300))
 }
 
-/// [`prims_hash`] of [`old_design_prims`] for the designs 1 to 16, recorded on main before the change.
+/// [`prims_hash`] of [`old_design_prims`] for the designs 1 to 16, recorded on main (1bcaaee57bd, which has the Margin scale of #31599) and unchanged by this PR.
 pub(crate) const OLD_DESIGN_HASHES: [u64; 16] = [
-    0x4851_c2b9_94e6_b2bc,
-    0xf4cb_f4a9_e21c_6afb,
-    0xedac_ba9d_67d8_7fdf,
-    0xcacf_27cb_08cf_207c,
-    0x3361_6580_9e7e_00b4,
-    0x4a90_1e76_c73b_8dcc,
-    0x556b_f11c_c61b_c319,
-    0x76c9_2c17_c6dd_0a48,
-    0xa7ee_a5e0_d194_fe7d,
-    0xdb96_d9ed_8aec_46d5,
-    0xd318_a35f_3636_dfca,
-    0xe95c_ba22_aa85_f11a,
-    0xa1a1_3435_e478_36d6,
-    0xbaca_3c1f_cb4a_73f9,
-    0x3e84_3af8_33e4_e1ab,
-    0x1df8_97ea_2b60_9f3b,
+    0xd1d4_365b_ff5b_3484,
+    0xdd77_d111_b14f_5c58,
+    0x9925_8428_acb5_6a45,
+    0xf753_6c56_2429_b036,
+    0xa878_856a_e6be_154d,
+    0x5f13_1026_c8c3_ea22,
+    0xfe8a_a7b7_71be_d1f3,
+    0xcaa7_1122_2760_e5a6,
+    0x3393_8ddf_19a7_218d,
+    0x6b36_d958_67d0_48a7,
+    0x6a54_7a9b_505a_9829,
+    0xce14_6682_d03d_3cc5,
+    0xbb57_2e9a_539f_dc0a,
+    0xeea6_632e_4bba_acc0,
+    0x8822_da0e_8d8d_ed1f,
+    0x3172_79bb_aa24_583c,
 ];
 
 #[test]
