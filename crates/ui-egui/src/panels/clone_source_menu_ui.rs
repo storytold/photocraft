@@ -4,7 +4,8 @@
 //!
 //! A row fires its command with a `from` param, so that the same command fired from elsewhere (the control channel,
 //! a script) is not taken for the menu's; the param is dropped before the engine sees it. `ui.menu.invoke` of a row
-//! with the params `ui.inspect` lists for it runs the row the same way (`run_marked`).
+//! with the params of its command runs the row's command and returns the engine's answer, or the refusal of a
+//! malformed call (`run_marked`).
 
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
@@ -105,10 +106,16 @@ fn target(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Result<(&'sta
         _ => return None,
     };
     if let Some(extra) = params.as_object().and_then(|o| o.keys().find(|k| *k != "from" && !own.contains(&k.as_str()))) {
-        return Some(Err(format!("unknown parameter `{extra}` for a {run} menu row")));
+        return Some(Err(crate::i18n::fmt(tl!("Unknown parameter `{key}` for this menu row."), &[("key", extra)])));
     }
     Some(match id {
-        SELECT => params.get("index").cloned().map(|index| (run, json!({ "index": index }))).ok_or_else(|| "`index` is missing".to_owned()),
+        SELECT => params
+            .get("index")
+            .filter(|index| !index.is_null())
+            .map(|index| (run, json!({ "index": index })))
+            .ok_or_else(|| tl!("The parameter `index` is missing.").to_owned()),
+        // The row is greyed at the default transform; the same call refuses it there.
+        RESET if !facts(app).resets => Err(tl!("Reset Transform has nothing to change: the current source is at its default transform.").to_owned()),
         RESET => Ok((run, json!({}))),
         _ => {
             let overlay = &app.session.presets().clone.overlay;
@@ -117,7 +124,7 @@ fn target(app: &PhotocraftApp, id: &str, params: &Value) -> Option<Result<(&'sta
                 Some("clipped") => Ok((run, json!({ "clipped": !overlay.clipped }))),
                 Some("autoHide") => Ok((run, json!({ "autoHide": !overlay.auto_hide }))),
                 Some("invert") => Ok((run, json!({ "invert": !overlay.invert }))),
-                _ => Err("`toggle` is missing or none of show, clipped, autoHide, invert".to_owned()),
+                _ => Err(tl!("The parameter `toggle` is missing or none of show, clipped, autoHide, invert.").to_owned()),
             }
         }
     })
@@ -140,12 +147,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     }
 }
 
-/// `ui.menu.invoke` of a row with the params `ui.inspect` lists for it (the `from` marker included): runs the row and
-/// returns the engine's answer, or the error of a malformed call, where a click shows a failure in the status line.
+/// `ui.menu.invoke` of a row with the params of its command (the `from` marker included): runs the row and returns
+/// the engine's answer, or the refusal of a malformed call, where a click shows a failure in the status line.
 /// `None` for any other call, which goes on as before.
 pub(crate) fn run_marked(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<photocraft_engine::Result<Value>> {
     Some(match target(app, id, params)? {
         Ok((id, params)) => app.run_typed(id, params),
-        Err(message) => Err(photocraft_engine::EngineError::Other(format!("invalid parameters: {message}"))),
+        Err(message) => Err(photocraft_engine::EngineError::BadParams { cmd: id.to_owned(), msg: message }),
     })
 }

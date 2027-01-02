@@ -284,7 +284,7 @@ fn the_menu_opens_by_keyboard() {
     assert!(entry(&h, "Source 2").is_none(), "Escape closes it");
 }
 
-/// `ui.menu.invoke` through the control channel.
+/// A `ui.menu.invoke` request handled by `control::handle`.
 fn invoke(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) -> serde_json::Value {
     let ctx = app.ctx().clone();
     let (request, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": id, "params": params}));
@@ -293,7 +293,7 @@ fn invoke(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) -> serde
 }
 
 #[test]
-fn a_row_runs_through_ui_menu_invoke_with_the_params_the_inspection_lists_for_it() {
+fn a_row_runs_through_ui_menu_invoke_with_the_params_of_its_command() {
     let mut app = app(false);
     for label in ["Source 3", "Show Overlay", "Reset Transform"] {
         let command = command(&app, label);
@@ -312,15 +312,26 @@ fn a_row_runs_through_ui_menu_invoke_with_the_params_the_inspection_lists_for_it
 #[test]
 fn a_malformed_marked_row_is_refused_with_a_reason() {
     let mut app = app(false);
-    let overlay = app.session.presets().clone.overlay.clone();
-    for (id, params) in [
-        ("cloneSource.overlay", json!({"from": "cloneSourcePanel", "toggle": "show", "opacity": 50})),
-        ("cloneSource.overlay", json!({"from": "cloneSourcePanel"})),
-        ("cloneSource.select", json!({"from": "cloneSourcePanel"})),
-        ("cloneSource.resetTransform", json!({"from": "cloneSourcePanel", "index": 1})),
+    // A changed source, so that a reset or a select that ran anyway would show.
+    app.run("cloneSource.select", json!({"index": 1})).unwrap();
+    app.run("cloneSource.set", json!({"flipH": true})).unwrap();
+    let before = app.session.presets().clone.clone();
+    for (id, params, names) in [
+        ("cloneSource.overlay", json!({"from": "cloneSourcePanel", "toggle": "show", "opacity": 50}), "opacity"),
+        ("cloneSource.overlay", json!({"from": "cloneSourcePanel"}), "toggle"),
+        ("cloneSource.select", json!({"from": "cloneSourcePanel"}), "index"),
+        ("cloneSource.select", json!({"from": "cloneSourcePanel", "index": null}), "index"),
+        ("cloneSource.resetTransform", json!({"from": "cloneSourcePanel", "index": 1}), "index"),
     ] {
         let result = invoke(&mut app, id, params.clone());
         assert_ne!(result["ok"], true, "{id} {params} is refused: {result}");
+        assert!(result.to_string().contains(names), "the refusal of {id} {params} names `{names}`: {result}");
+        assert_eq!(app.session.presets().clone, before, "nothing ran for {id} {params}");
     }
-    assert_eq!(app.session.presets().clone.overlay, overlay, "nothing ran");
+    // Reset Transform is greyed at the default transform, and the same call refuses it there.
+    app.run("cloneSource.resetTransform", json!({})).unwrap();
+    let before = app.session.presets().clone.clone();
+    let result = invoke(&mut app, "cloneSource.resetTransform", json!({"from": "cloneSourcePanel"}));
+    assert_ne!(result["ok"], true, "{result}");
+    assert_eq!(app.session.presets().clone, before);
 }
