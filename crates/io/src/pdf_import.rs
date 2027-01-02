@@ -16,9 +16,9 @@
 //!   transparent fills and invisible text count), cut by the clip in force and by the crop box;
 //!   strokes grow their path bounds by max(line width / 2, 4) + 2 points on each side; text uses a
 //!   generous box around each glyph origin (see [`GLYPH_BOX`]); an empty page is its crop box;
-//! * a one-page PDF whose only mark is a single image (a scan, a photo wrapped as a PDF) opens as
-//!   that image: its own pixels on a `Background` layer, resolution from its placed width, Gray
-//!   or RGB as the image is. Explicit page settings render the page instead;
+//! * a one-page PDF whose only mark is a single image opens as that image if the page neither
+//!   rotates nor crops it: its own pixels on a `Background` layer, resolution from its placed
+//!   width, Gray or RGB as the image is. Explicit page settings render the page instead;
 //! * the document is named after the file (one page: the stem; several: `stem-N.pdf`), has no
 //!   embedded profile (the working space applies), and isn't tied to the file for Save;
 //! * DeviceCMYK converts like Photoshop's U.S. Web Coated (SWOP) v2 (hayro's compact CMYK profile
@@ -340,8 +340,7 @@ pub fn dialog_snapshot(bytes: &Arc<Vec<u8>>, ctl: &Interrupt) -> Result<Option<P
     Ok(Some(PdfSnapshot { bytes: Arc::clone(bytes), info }))
 }
 
-/// Would `bytes` open as a plain image (a one-page PDF drawing nothing but one raster image)?
-/// Photoshop opens such a file like an image, without its Import PDF dialog.
+/// Would `bytes` open as a plain image, without losing a page rotation or crop?
 pub fn opens_as_image(bytes: &[u8], password: Option<&str>, ctl: &Interrupt) -> bool {
     !ctl.cancelled() && load(bytes, password).is_ok_and(|pdf| is_scan(&pdf, ctl))
 }
@@ -351,6 +350,7 @@ fn is_scan(pdf: &Pdf, ctl: &Interrupt) -> bool {
         return false;
     }
     let Some(page) = pdf.pages().first() else { return false };
+    let Some(crop) = scan_crop(page) else { return false };
     // Interpreting the page decodes its content and fonts: only streams no image codec decodes.
     if codec_check(page, ctl).is_err() {
         return false;
@@ -362,15 +362,28 @@ fn is_scan(pdf: &Pdf, ctl: &Interrupt) -> bool {
         // On the single-threaded web host there is no watcher, but the device can still stop
         // the interpreter itself as soon as a mark rules out a scan.
         let stop = Arc::clone(settings.cancelled.get_or_insert_with(Default::default));
-        let mut device = Scan { stop: &stop, image_seen: false };
+        let mut device = Scan { stop: &stop, crop, image_seen: false };
         let mut context = Context::new(Affine::IDENTITY, media, &cache, page.xref(), settings);
         craft_pdf::interpret_page(page, &mut context, &mut device).is_ok() && device.image_seen && !stop.load(Ordering::Relaxed)
     })
 }
 
-/// A scan probe never needs geometry, image pixels, or a list of placements.
+/// Extracting the raw pixels bypasses the page transform. Only an unrotated page can qualify.
+fn scan_crop(page: &Page) -> Option<[f32; 4]> {
+    matches!(page.rotation(), Rotation::None).then(|| page_bounds(page).1)
+}
+
+/// Compare the whole placed pixel grid, not the already clipped bounds of the page's marks.
+fn scan_fits(crop: [f32; 4], transform: Affine, size: (u32, u32)) -> bool {
+    let b = image_bounds(transform, size);
+    // Compare in the same precision as the page boxes so a flush edge still counts as inside.
+    b.x0 as f32 >= crop[0] && b.y0 as f32 >= crop[1] && b.x1 as f32 <= crop[2] && b.y1 as f32 <= crop[3]
+}
+
+/// The scan probe needs neither decoded pixels nor a list of placements.
 struct Scan<'a> {
     stop: &'a AtomicBool,
+    crop: [f32; 4],
     image_seen: bool,
 }
 
@@ -383,8 +396,8 @@ impl<'a> Device<'a> for Scan<'_> {
         self.stop.store(true, Ordering::Relaxed);
     }
 
-    fn draw_image(&mut self, image: Image<'a, '_>, _: Affine) {
-        if self.image_seen || matches!(image, Image::Stencil(_)) {
+    fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
+        if self.image_seen || matches!(image, Image::Stencil(_)) || !scan_fits(self.crop, transform, (image.width(), image.height())) {
             self.stop.store(true, Ordering::Relaxed);
         } else {
             self.image_seen = true;
@@ -670,16 +683,19 @@ fn to_pt(b: [f32; 4]) -> PtRect {
     PtRect::new(f64::from(b[0]), f64::from(b[1]), f64::from(b[2]), f64::from(b[3]))
 }
 
-fn page_info(p: &Page) -> PdfPage {
+/// The effective media box and crop box in unrotated page coordinates.
+fn page_bounds(p: &Page) -> ([f32; 4], [f32; 4]) {
     // A page without a usable media box is treated as A4, as hayro renders it.
     let mut media = norm(p.media_box());
     if !has_area(media) {
         media = [0.0, 0.0, 595.276, 841.89];
     }
-    let mut crop = inter(norm(p.crop_box()), media);
-    if !has_area(crop) {
-        crop = media;
-    }
+    let crop = inter(norm(p.crop_box()), media);
+    (media, if has_area(crop) { crop } else { media })
+}
+
+fn page_info(p: &Page) -> PdfPage {
+    let (media, crop) = page_bounds(p);
     let get = |key: &[u8]| p.raw().get::<craft_pdf::syntax::object::Rect>(key).map(norm).map(|b| inter(b, media)).filter(|b| has_area(*b)).unwrap_or(crop);
     let rotation = match p.rotation() {
         Rotation::None => 0,
@@ -2087,6 +2103,11 @@ struct Placed {
     decoded: Option<(ImageData, Option<LumaData>)>,
 }
 
+/// The transform places the image's own pixel grid (top row first) in PDF points.
+fn image_bounds(transform: Affine, (w, h): (u32, u32)) -> PtRect {
+    transform.transform_rect_bbox(PtRect::new(0.0, 0.0, f64::from(w), f64::from(h)))
+}
+
 impl Marks {
     fn mark(&mut self, r: PtRect) {
         let r = match self.clips.last() {
@@ -2187,10 +2208,8 @@ impl<'a> Device<'a> for Marks {
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
-        // The transform places the image's own pixel grid (top row first).
-        let (w, h) = (f64::from(image.width()), f64::from(image.height()));
-        self.mark(transform.transform_rect_bbox(PtRect::new(0.0, 0.0, w, h)));
         let (key, size) = (image.cache_key(), (image.width(), image.height()));
+        self.mark(image_bounds(transform, size));
         match image {
             Image::Stencil(_) => {
                 self.stencils = self.stencils.saturating_add(1);
@@ -2221,11 +2240,13 @@ impl<'a> Device<'a> for Marks {
 /// The image of a page that draws exactly one raster image and nothing else, as the document
 /// Photoshop opens for it (see [`image_document`]). `None` for any other page.
 fn image_only(name: &str, page: &Page, ctl: &Interrupt) -> Result<Option<Document>, IoError> {
+    let Some(crop) = scan_crop(page) else { return Ok(None) };
     let m = marks(page, Some(0), ctl)?;
-    if m.paths != 0 || m.glyphs != 0 || m.stencils != 0 || m.images.len() != 1 {
+    let [image] = m.images.as_slice() else { return Ok(None) };
+    if m.paths != 0 || m.glyphs != 0 || m.stencils != 0 || !scan_fits(crop, image.transform, image.size) {
         return Ok(None);
     }
-    Ok(m.images.first().and_then(|p| image_document(name, p)))
+    Ok(image_document(name, image))
 }
 
 /// A placed, decoded image as Photoshop opens it: its own pixels on a locked `Background`

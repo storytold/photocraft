@@ -380,6 +380,48 @@ fn a_page_that_is_one_image_opens_as_that_image() {
     );
 }
 
+/// A black left half and a white right half, placed off the origin on a larger sheet.
+fn two_tone_scan(page_extra: &str) -> Arc<Vec<u8>> {
+    let image = stream("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &[0, 255]);
+    Arc::new(objects_pdf("/XObject << /Im 5 0 R >>", page_extra, "", b"q 48 0 0 24 12 12 cm /Im Do Q", vec![image]))
+}
+
+#[test]
+fn rotated_scans_use_the_dialog_and_render_the_page_orientation() {
+    for rotation in [90, 180, 270] {
+        let bytes = two_tone_scan(&format!("/Rotate {rotation}"));
+        assert!(dialog_snapshot(&bytes, &Interrupt::NONE).unwrap().is_some());
+        assert!(crate::import("scan.pdf", &bytes).unwrap().source_read_only);
+        let r = open(&bytes, PdfOpenOptions::default());
+        assert!(r.source_read_only);
+        let (w, h) = (r.document.size.width as i32, r.document.size.height as i32);
+        assert_eq!(w > h, rotation == 180);
+        let first = pixel(&r, w / 8, h / 8);
+        let last = pixel(&r, w * 7 / 8, h * 7 / 8);
+        let (black, white) = if rotation == 90 { (first, last) } else { (last, first) };
+        assert!(black[0] < white[0] && black[3] > 0.9 && white[3] > 0.9, "rotation {rotation}: {black:?} vs {white:?}");
+    }
+}
+
+#[test]
+fn a_crop_must_cut_the_placed_image_to_prevent_direct_extraction() {
+    let margins = two_tone_scan("/CropBox [12 12 60 36]");
+    assert!(dialog_snapshot(&margins, &Interrupt::NONE).unwrap().is_none());
+    let scan = open(&margins, PdfOpenOptions::default());
+    assert!(!scan.source_read_only);
+    assert_eq!((scan.document.size.width, scan.document.size.height), (2, 1));
+
+    // Only the white half remains inside the crop box.
+    let bytes = two_tone_scan("/CropBox [36 12 60 36]");
+    assert!(dialog_snapshot(&bytes, &Interrupt::NONE).unwrap().is_some());
+    assert!(crate::import("scan.pdf", &bytes).unwrap().source_read_only);
+    let r = open(&bytes, PdfOpenOptions::default());
+    assert!(r.source_read_only);
+    assert_eq!(r.document.size.width, r.document.size.height);
+    let visible = pixel(&r, r.document.size.width as i32 / 4, r.document.size.height as i32 / 2);
+    assert!(visible[0] > 0.5 && visible[3] > 0.9, "{visible:?}");
+}
+
 /// A raster with OCR text or a stencil is a page, not a scan, even when the text is invisible.
 #[test]
 fn scan_detection_stops_on_non_raster_marks() {
