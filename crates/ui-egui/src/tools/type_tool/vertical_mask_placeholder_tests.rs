@@ -103,8 +103,10 @@ fn committing_the_untouched_placeholder_selects_its_outline_like_a_vertical_type
     assert!(app.ui.text_edit.is_none(), "the mask committed");
     let got = selection(&app);
     assert!(bounds(&got).is_some_and(|r| r.x1 > r.x0 && r.y1 > r.y0 && r.x1 < 600), "the placeholder alone: {:?}", bounds(&got));
-    // The outline of a vertical type layer made with the same click.
+    // The outline of a vertical type layer made with the same click and the method a Type Mask
+    // starts with (#28616).
     let mut text = app_with(Tool::VerticalType, true);
+    text.ui.tool_options.type_aa = "smooth".into();
     click(&mut text, AT.0, AT.1, Modifiers::NONE);
     let id = text.ui.text_edit.as_ref().unwrap().layer;
     commit(&mut text);
