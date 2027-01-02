@@ -12,7 +12,7 @@ use egui::{Color32, ColorImage};
 use photocraft_engine::display_color::CanvasDisplay;
 
 use super::channel_view::Overlay;
-use super::display::{BakedChecker, LiveProposal, cache_key, display_image};
+use super::display::{BakedChecker, LiveProposal, ShaderLook, cache_key, display_image};
 use super::textures::{CanvasPicture, ProxyPreview, canvas_picture, damage_since};
 use super::{Document, PhotocraftApp};
 use photocraft_geom::Rect as DRect;
@@ -26,6 +26,10 @@ use unmixed::Unmixed;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "raster_source_proof_tests.rs"]
+mod raster_source_proof_tests;
 
 #[cfg(test)]
 #[path = "../tools/adjustment_brush_overlay_tests.rs"]
@@ -207,6 +211,9 @@ pub(super) fn write_region(b: DRect, region: PixelRect, factor: u32, out: &mut C
 pub(crate) struct PhotoComposite<'a> {
     picture: Picture<'a>,
     display: Option<Arc<CanvasDisplay>>,
+    /// Proof Colors and Gamut Warning, as the GPU canvas's shader shows them; `None`: the plain
+    /// display conversion.
+    look: Option<Arc<ShaderLook>>,
     revision: Revision,
     log: Option<&'a SourceLog<Shown>>,
     part: Option<DRect>,
@@ -220,6 +227,9 @@ pub(crate) struct CompositePrep {
     idx: usize,
     picture: CanvasPicture,
     display: Option<Arc<CanvasDisplay>>,
+    look: Option<Arc<ShaderLook>>,
+    /// The picture's display key with the look's folded in, so a proof or warning change gives a new revision.
+    display_key: u64,
     revision: Revision,
     log_key: (photocraft_doc::DocId, u32),
     shown: Shown,
@@ -283,13 +293,15 @@ impl CompositePrep {
         let seen = app.raster_logs.get(&cache_key(p.id, output)).and_then(|l| l.composite.entries.back()).map(|(_, s)| (s.revision, s.key));
         let part = shown.filter(|_| !sampled).zip(seen).and_then(|(shown, seen)| super::drag_picture::show_part(app, ctx, idx, &mut p, seen, shown));
         let checker = checker.filter(|_| part.is_none() && !p.reduced && p.bounds == p.doc.bounds());
-        let shown = Shown { checker, ..Shown::of(&p, p.display_key, sampled) };
+        let look = ShaderLook::of(app, &p.doc, &p.doc, output, None);
+        let display_key = p.display_key ^ look.as_ref().map_or(0, |look| look.key);
+        let shown = Shown { checker, ..Shown::of(&p, display_key, sampled) };
         // A part's size follows the zoom, also over the same area.
         let revision = shown.revision(p.id, part.map_or(0, |part| (u64::from(part.width()) << 32) | u64::from(part.height())));
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().composite.record(revision, shown);
         let keep = (keep && part.is_none()).then(|| ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
-        Some(CompositePrep { idx, picture: p, display, revision, log_key, shown, keep, part })
+        Some(CompositePrep { idx, picture: p, display, look, display_key, revision, log_key, shown, keep, part })
     }
 
     /// Whether the source keeps its composite without the cells.
@@ -300,8 +312,7 @@ impl CompositePrep {
     /// The source over `app`, the app this was prepared with.
     pub(crate) fn source(self, app: &PhotocraftApp) -> PhotoComposite<'_> {
         let logs = app.raster_logs.get(&self.log_key);
-        let display_key = self.picture.display_key;
-        let picture = Picture::new(app, self.idx, self.picture, display_key, self.shown);
+        let picture = Picture::new(app, self.idx, self.picture, self.display_key, self.shown);
         let unmixed = logs.zip(self.keep).map(|(logs, pass)| {
             if let Ok(mut unmixed) = logs.unmixed.lock() {
                 unmixed.follow(&picture);
@@ -309,7 +320,7 @@ impl CompositePrep {
             }
             &logs.unmixed
         });
-        PhotoComposite { picture, display: self.display, revision: self.revision, log: logs.map(|l| &l.composite), unmixed, part: self.part }
+        PhotoComposite { picture, display: self.display, look: self.look, revision: self.revision, log: logs.map(|l| &l.composite), unmixed, part: self.part }
     }
 }
 
@@ -354,7 +365,10 @@ impl RasterSource for PhotoComposite<'_> {
             let mut img = kept.unwrap_or_else(|| {
                 let buf =
                     if sampled { photocraft_compose::render_sampled_by(doc, area, factor) } else { photocraft_compose::render_reduced_by(doc, area, factor) };
-                let img = display_image(self.display.as_deref(), &buf);
+                let img = match &self.look {
+                    Some(look) => look.image(buf),
+                    None => display_image(self.display.as_deref(), &buf),
+                };
                 if let Some(Ok(mut unmixed)) = self.unmixed.map(Mutex::lock) {
                     unmixed.keep(area, factor, &img);
                 }
