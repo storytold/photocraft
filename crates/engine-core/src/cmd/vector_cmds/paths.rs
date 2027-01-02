@@ -4,7 +4,7 @@ use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
     Affine, BlendMode, ClippingPath, Document, EngineError, FillRule, LayerContent, LayerId, NamedPath, Path, PathOp, Point, Rect, Result, SelectionMode,
-    Session, Subpath, Value, bad, json, parse_blend, sel, vector,
+    Session, Value, bad, json, parse_blend, sel, vector,
 };
 use crate::history_source;
 use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, lab8_source, table_color};
@@ -1680,12 +1680,6 @@ fn stroke_mask(s: &mut Session, p: &Value, tool: &str, lines: &[vector::Polyline
     stroke_with_command(s, &params, cmd, lines, simulate)
 }
 
-/// Whether `sub` is open and every segment is straight (both handles retracted): the only paths whose Pencil edge was
-/// measured (#27179).
-fn is_open_straight(sub: &Subpath) -> bool {
-    !sub.closed && sub.segments().iter().all(|[a, c1, c2, b]| c1 == a && c2 == b)
-}
-
 pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.stroke")?;
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
@@ -1716,14 +1710,16 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     // The path is the exact geometry: stroke smoothing (a hand-drawing aid) would cut its corners.
     brush.smoothing.enabled = false;
     brush.smoothing.amount = 0.0;
-    let mut hard_tip = false;
     match tool {
         "pencil" => {
             brush.hardness = 1.0;
-            // The Pencil tool's tip (no partly covered pixel, at full flow, #27179) is made per subpath below, only
-            // for the open straight ones that were measured; simulated pressure, curved and closed subpaths keep
-            // their earlier edge.
-            hard_tip = !simulate;
+            // Without simulated pressure the Pencil uses the same hard tip and full flow on
+            // every subpath, including curves and the closing segment (#27179, #29158).
+            if !simulate {
+                brush.aliased = true;
+                brush.flow = 1.0;
+                brush.transfer.flow = photocraft_paint::brush::Dynamic::default();
+            }
         }
         "brush" | "eraser" => {}
         o => {
@@ -1756,19 +1752,12 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
             brush.color = bg;
         }
         let mut dmg = Rect::EMPTY;
-        // `lines` hold the flattened subpaths of `path`, one each and in its order.
-        for (i, pl) in lines.iter().enumerate() {
+        for pl in &lines {
             let pts = stroke_points(&pl.pts, pl.closed, simulate);
             if pts.is_empty() {
                 continue;
             }
-            let mut brush = brush.clone();
-            if hard_tip && path.subpaths.get(i).is_some_and(is_open_straight) {
-                brush.aliased = true;
-                brush.flow = 1.0;
-                brush.transfer.flow = photocraft_paint::brush::Dynamic::default();
-            }
-            let r = photocraft_paint::apply_stroke(surf, &photocraft_paint::Stroke { brush, points: pts }, sel.as_ref(), lock);
+            let r = photocraft_paint::apply_stroke(surf, &photocraft_paint::Stroke { brush: brush.clone(), points: pts }, sel.as_ref(), lock);
             dmg = if dmg.is_empty() { r } else { dmg.union(&r) };
         }
         Ok(dmg)
