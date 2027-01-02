@@ -129,11 +129,11 @@ fn shapes_taken_for_their_geometry_keep_a_gradient_that_would_be_rasterised() {
 }
 
 #[test]
-fn a_repeated_gradient_too_large_to_rasterise_keeps_its_shape() {
+fn a_repeated_gradient_too_large_to_rasterise_is_still_drawn() {
     let svg = drawing(r#"x2="0.25" spreadMethod="reflect""#, SQUARE);
     let opened = import_parsed_with_budget("gradient.svg", parse(svg.as_bytes()).unwrap(), MAX_GROUP_DEPTH, 1).unwrap();
-    assert!(is_shape(&opened));
-    assert!(opened.warnings.iter().any(|w| w.contains("approximated")), "{:?}", opened.warnings);
+    assert!(!is_shape(&opened));
+    assert!(opened.warnings.iter().any(|w| w.contains("opened as one pixel layer")), "{:?}", opened.warnings);
 }
 
 #[test]
@@ -179,7 +179,10 @@ fn a_stroked_gradient_is_not_rasterised_where_its_cache_would_be_left_out() {
         counts: [0; 4],
         pixel_budget,
         retained_pixel_bytes: 0,
+        shape_pixel_bytes: 0,
         editable_gradients: false,
+        shapes_required: false,
+        scanned_shape_pixels: 0,
     };
     let layers = conv.convert_children(parsed.tree.root().children(), 0, 0, parsed.tree.root().abs_transform());
     assert!(matches!(layers.as_slice(), [Layer { content: LayerContent::Shape(shape), .. }] if shape.cache.is_none()), "{:?}", conv.warnings);
