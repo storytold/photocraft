@@ -4,12 +4,12 @@ use super::*;
 
 /// A two-pixel red layer with the given alphas, converted with `params`.
 fn convert(alphas: [f32; 2], params: Value) -> Session {
-    convert_at_depth(8, alphas, params)
+    convert_in(("rgb", 8), alphas, params)
 }
 
-fn convert_at_depth(depth: u32, alphas: [f32; 2], params: Value) -> Session {
+fn convert_in((mode, depth): (&str, u32), alphas: [f32; 2], params: Value) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 2, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
+    s.execute("file.new", json!({"width": 2, "height": 1, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
     s.edit("setup", |doc, active| {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         let fmt = surf.format();
@@ -55,7 +55,8 @@ fn a_pixel_below_half_still_becomes_clear() {
 
 #[test]
 fn a_32_bit_image_keeps_its_soft_alpha() {
-    let s = convert_at_depth(32, [0.8, 0.8], json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true}));
+    // RGB and Grayscale at 32 bit are greyed for Indexed Color (#30414); CMYK at 32 bit is not.
+    let s = convert_in(("cmyk", 32), [0.8, 0.8], json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true}));
     for x in 0..2 {
         assert!((pixel(&s, x)[3] - 0.8).abs() < 0.01, "{:?}", pixel(&s, x));
     }

@@ -1,5 +1,5 @@
-//! Image > Mode > Indexed Color is greyed in RGB 16 bit, CMYK and Lab, and stays enabled in RGB 8, Grayscale 8 and
-//! Duotone 8 (#30414). CMYK and Lab at 32 bit were not measured and keep it.
+//! Image > Mode > Indexed Color is greyed in RGB 16 and 32 bit, Grayscale 32 bit, CMYK and Lab, and stays enabled in
+//! RGB 8, Grayscale 8 and Duotone 8 (#30414). CMYK and Lab at 32 bit were not measured and keep it.
 
 use super::*;
 
@@ -13,7 +13,7 @@ fn session(mode: &str, depth: u32) -> Session {
 
 #[test]
 fn rgb_16_cmyk_and_lab_grey_indexed_color_and_refuse_it_without_a_history_step() {
-    for (mode, depth) in [("rgb", 16), ("cmyk", 8), ("cmyk", 16), ("lab", 8), ("lab", 16)] {
+    for (mode, depth) in [("rgb", 16), ("rgb", 32), ("gray", 32), ("cmyk", 8), ("cmyk", 16), ("lab", 8), ("lab", 16)] {
         let mut s = session(mode, depth);
         let past = s.active().unwrap().history.past_len();
         assert!(!s.is_enabled(CMD), "{mode} {depth}: greyed");

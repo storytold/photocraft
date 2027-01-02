@@ -2702,7 +2702,7 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     for (choice, matte) in [("Black", [0.0, 0.0, 0.0]), ("50% Gray", [128.0 / 255.0; 3]), ("Netscape Gray", [192.0 / 255.0; 3]), ("Custom…", [0.0, 0.0, 1.0])]
     {
         let mut session = photocraft_engine::Session::new();
-        session.execute("file.new", json!({"width": 2, "height": 1, "depth": 32, "background": "transparent"})).unwrap();
+        session.execute("file.new", json!({"width": 2, "height": 1, "depth": 8, "background": "transparent"})).unwrap();
         session
             .edit("fixture", |doc, active| {
                 let bounds = doc.bounds();
