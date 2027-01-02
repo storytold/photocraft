@@ -82,7 +82,22 @@ const DUST_THRESHOLD_TRACK: &[(f64, f64)] = &[(0.0, 0.0), (128.0, 0.7), (160.0, 
 /// The tracks of the filters below, from the places where the reference application puts these values.
 const MEDIAN_RADIUS_TRACK: &[(f64, f64)] =
     &[(1.0, 0.0), (2.0, 0.005), (10.0, 0.05), (25.0, 0.13), (50.0, 0.27), (100.0, 0.54), (175.0, 0.75), (250.0, 0.87), (375.0, 0.95), (500.0, 1.0)];
-/// Maximum's Radius track for Preserve: Roundness (0.2 to 500 px); Squareness shares [`MEDIAN_RADIUS_TRACK`] (#30773).
+/// Maximum's Radius track for Preserve: Squareness (0.2 to 500 px), extending [`MEDIAN_RADIUS_TRACK`] down to 0.2 px
+/// so values under 1 px remain reachable and are not clamped up to 1 px (#30773). Median keeps [`MEDIAN_RADIUS_TRACK`].
+const MAXIMUM_SQUARENESS_TRACK: &[(f64, f64)] = &[
+    (0.2, 0.0),
+    (1.0, 0.0025),
+    (2.0, 0.005),
+    (10.0, 0.05),
+    (25.0, 0.13),
+    (50.0, 0.27),
+    (100.0, 0.54),
+    (175.0, 0.75),
+    (250.0, 0.87),
+    (375.0, 0.95),
+    (500.0, 1.0),
+];
+/// Maximum's Radius track for Preserve: Roundness (0.2 to 500 px) (#30773).
 const MAXIMUM_ROUNDNESS_TRACK: &[(f64, f64)] = &[
     (0.2, 0.0),
     (0.5, 0.02),
@@ -160,7 +175,8 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
             SliderScale::custom(|value, min, max| TAPER.position(&(min..=max), value), |position, min, max| TAPER.value_at(&(min..=max), position).round())
         }
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
-        ("filter.noise.median", "radius") | ("filter.other.maximum", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
+        ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
+        ("filter.other.maximum", "radius") => SliderScale::Table(MAXIMUM_SQUARENESS_TRACK),
         ("filter.noise.addNoise", "amount") => SliderScale::Linear,
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
         // The measured 1 and 2.5 px marks sit near 17% and 28% of the track (#32033).
@@ -2144,9 +2160,9 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
     params.iter().map(|p| if all_off && matches!(p.key.as_str(), "askOnPaste" | "askOnMissing") { p.clone().disabled() } else { p.clone() }).collect()
 }
 
-/// Maximum's Radius slider follows Preserve: Squareness shares [`MEDIAN_RADIUS_TRACK`] and Roundness uses [`MAXIMUM_ROUNDNESS_TRACK`] (#30773).
+/// Maximum's Radius slider follows Preserve: Squareness uses [`MAXIMUM_SQUARENESS_TRACK`] and Roundness uses [`MAXIMUM_ROUNDNESS_TRACK`] (#30773).
 pub(crate) fn maximum_radius_scale(mut params: Vec<Param>, fields: &DialogFields) -> Vec<Param> {
-    let track = if fields.text("preserve") == Some("roundness") { MAXIMUM_ROUNDNESS_TRACK } else { MEDIAN_RADIUS_TRACK };
+    let track = if fields.text("preserve") == Some("roundness") { MAXIMUM_ROUNDNESS_TRACK } else { MAXIMUM_SQUARENESS_TRACK };
     for p in &mut params {
         if p.key == "radius"
             && let ParamKind::Range { scale, .. } = &mut p.kind

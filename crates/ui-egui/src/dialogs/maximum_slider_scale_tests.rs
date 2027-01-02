@@ -25,6 +25,7 @@ fn radius_scale(preserve: &str) -> SliderScale {
 #[test]
 fn maximum_slider_places_match_measured_tables_for_squareness_and_roundness() {
     let squareness = [
+        (0.2, 0.0),
         (1.0, 0.0),
         (2.0, 0.01),
         (5.0, 0.02),
@@ -65,7 +66,16 @@ fn maximum_slider_places_match_measured_tables_for_squareness_and_roundness() {
         }
     }
 
-    // Other filter sliders (such as Minimum) keep their existing scale.
+    // Sub-pixel radii under Squareness (e.g. 0.4 px) must not clamp up to 1 px on the slider track.
+    let sq_scale = radius_scale("squareness");
+    let range = 0.2..=500.0;
+    let pos_04 = sq_scale.position(&range, 0.4);
+    let pos_10 = sq_scale.position(&range, 1.0);
+    assert!(pos_04 > 0.0 && pos_04 < pos_10, "0.4 px ({pos_04}) must sit strictly between 0.2 px (0.0) and 1.0 px ({pos_10})");
+    let rt_04 = sq_scale.value_at(&range, pos_04);
+    assert!((rt_04 - 0.4).abs() < 1e-6 && rt_04 < 1.0, "0.4 px round-tripped to {rt_04}");
+
+    // Other filter sliders (such as Minimum and Median) keep their existing scale.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     let min_spec = photocraft_engine::command_specs().iter().find(|c| c.id == "filter.other.minimum").expect("minimum command").params;
     let min_rows = crate::filter_dialog::params(&mut app, "filter.other.minimum", min_spec);
@@ -74,6 +84,13 @@ fn maximum_slider_places_match_measured_tables_for_squareness_and_roundness() {
         ref kind => panic!("minimum radius is no slider: {kind:?}"),
     };
     assert_eq!(min_scale, SliderScale::Log);
+    let med_spec = photocraft_engine::command_specs().iter().find(|c| c.id == "filter.noise.median").expect("median command").params;
+    let med_rows = crate::filter_dialog::params(&mut app, "filter.noise.median", med_spec);
+    let med_scale = match med_rows.iter().find(|p| p.key == "radius").expect("radius row").kind {
+        ParamKind::Range { scale, .. } => scale,
+        ref kind => panic!("median radius is no slider: {kind:?}"),
+    };
+    assert_eq!(med_scale.position(&(1.0..=500.0), 1.0), 0.0);
 }
 
 #[test]
@@ -111,10 +128,14 @@ fn check_maximum_dialog(command: &str) {
         h.run_steps(2);
     };
 
-    // With Squareness (default), 54 % of the track gives ~100 px (not ~13 px from log scale).
+    // With Squareness (default), 54 % of the track gives ~100 px (not ~13 px from log scale),
+    // and the left edge stays under 1 px (0.2 px) rather than clamping sub-pixel values to 1 px.
     click_track(&mut h, 0.54);
     let sq_val = radius(&h);
     assert!((sq_val - 100.0).abs() <= 5.0, "{command}: squareness at 54% gave {sq_val}");
+    click_track(&mut h, 0.0);
+    let sq_left = radius(&h);
+    assert!(sq_left < 1.0, "{command}: squareness left edge gave {sq_left}, want < 1.0 px");
 
     // Switch Preserve to Roundness: clicking 30 % of the track now gives ~10 px (vs ~56 px on Squareness).
     h.get_by_role(Role::ComboBox).click();
@@ -135,4 +156,35 @@ fn check_maximum_dialog(command: &str) {
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
     assert_eq!(radius(&h), 25.0, "{command}");
+}
+
+#[test]
+fn maximum_squareness_drag_near_04_px_stays_under_1_px() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.use_en_us_number_region_in_raw_ui();
+    app.run("file.new", json!({"width": 40, "height": 40, "background": "#808080"})).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1000.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(2);
+    let id =
+        crate::filter_dialog::open_with_recorded(h.state_mut(), MAXIMUM, Some(&json!({"radius": 0.4, "preserve": "squareness"}))).expect("the dialog opens");
+    h.run_steps(4);
+
+    let radius = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the dialog is open");
+        crate::filter_dialog::command_params(MAXIMUM, dialog.fields())["radius"].as_f64().unwrap()
+    };
+    let track = h.get_by_role(Role::Slider).rect();
+    let pos_04 = egui::pos2(track.left() + track.width() * 0.000625, track.center().y);
+    h.event(egui::Event::PointerMoved(pos_04));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: pos_04, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    let after = radius(&h);
+    assert!(after < 1.0, "squareness drag near 0.4 px gave {after}, want < 1.0 px");
 }
