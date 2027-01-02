@@ -276,7 +276,18 @@ pub fn find<'a>(patterns: &'a [Pattern], id: &str, name: &str) -> Option<&'a Pat
     if name.is_empty() {
         return None;
     }
-    patterns.iter().find(|p| p.name == name).or_else(|| patterns.iter().find(|p| p.display_name().eq_ignore_ascii_case(display_name(name))))
+    patterns.iter().find(|p| p.name == name).or_else(|| {
+        let name = display_name(name);
+        let mut lowercase = None;
+        patterns.iter().find(|p| {
+            let shown = p.display_name();
+            if shown.is_ascii() && name.is_ascii() {
+                shown.eq_ignore_ascii_case(name)
+            } else {
+                shown.to_lowercase() == *lowercase.get_or_insert_with(|| name.to_lowercase())
+            }
+        })
+    })
 }
 
 #[cfg(test)]
@@ -298,6 +309,16 @@ mod tests {
         assert!(find(&list, &a.id, "").is_some());
         assert!(find(&list, "nope", "water").is_some());
         assert!(find(&list, "nope", "").is_none());
+    }
+
+    #[test]
+    fn unicode_display_names_are_a_fallback_after_id_and_stored_name() {
+        let pattern = |name: &str| Pattern::new(name, Surface::new(PixelFormat::RGBA8), 1, 1);
+        let patterns = [pattern("$$$/Patterns/Defaults/Bark=ÉCORCE\0"), pattern("Écorce")];
+        let [localized, plain] = &patterns;
+        assert_eq!(find(&patterns, "missing", "écorce"), Some(localized));
+        assert_eq!(find(&patterns, "", "Écorce"), Some(plain));
+        assert_eq!(find(&patterns, &localized.id, "Écorce"), Some(localized));
     }
 
     #[test]
