@@ -1133,6 +1133,8 @@ mod define_custom_shape_menu_state_tests;
 #[cfg(test)]
 mod displace_dialog_reset_tests;
 #[cfg(test)]
+mod displace_map_picker_tests;
+#[cfg(test)]
 mod displace_scale_unit_tests;
 #[cfg(test)]
 mod dodge_airbrush_bar_tests;
