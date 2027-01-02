@@ -168,6 +168,15 @@ fn axis_scales(h: &Homography, r: Rect) -> Option<(f64, f64)> {
     (still(m[1], r.y0, r.y1) && still(m[3], r.x0, r.x1) && m[6] == 0.0 && m[7] == 0.0).then(|| (whole(m[0].abs()), whole(m[4].abs())))
 }
 
+/// Whether `h` keeps the axes of `r` without skew: a scale, flip, half turn or quarter turn, with
+/// no projective term. Rounding leaves a trace of rotation in a quarter turn; it counts only by
+/// how far it moves the pixels of `r`.
+fn axis_keeping(h: &Homography, r: Rect) -> bool {
+    let Some(Homography(m)) = normalized(h) else { return false };
+    let still = |v: f64, a: i32, b: i32| v.abs() * f64::from(a).abs().max(f64::from(b).abs()) < 1e-4;
+    m[6] == 0.0 && m[7] == 0.0 && ((still(m[1], r.y0, r.y1) && still(m[3], r.x0, r.x1)) || (still(m[0], r.x0, r.x1) && still(m[4], r.y0, r.y1)))
+}
+
 /// The scale to reduce the source's x and y axes by before an affine `h` samples it, 1 for one that
 /// doesn't shrink; `None` for a perspective map, whose scale changes over `r`. `one` is `h`'s
 /// single scale √|det J|, which a uniform scale, turned or not, keeps for both axes.
@@ -1107,15 +1116,16 @@ fn warp(
     // An ordinary axis-aligned scale has hard, opaque edges at its rounded corner extents rather
     // than soft fractional edge coverage, measured for reductions and enlargements at every depth
     // (#25183, #28926). Keep pure translations, Nearest, canvas-aware warps (Smart Objects /
-    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box
-    // too thin to round to a pixel (not measured) stays on the soft path rather than going hard,
-    // except in an 8-bit reduction, which goes hard and ends up empty. A reduced box keeps its
-    // faint pixels; a mixed scale (one axis enlarged) is sampled as before this change and can
-    // still lose them when no destination pixel centre falls in its thin footprint.
+    // Convert to Layers) and Perspective Crop's own samplers on their existing paths. A box that
+    // rounds to no pixel (a line scaled under about half a pixel wide, not measured) stays on the
+    // soft path at every depth, so it keeps faint pixels instead of ending up empty (#34372).
+    // Nearest picks single source pixels and can still lose it.
     let reduced_8_bit = fmt.sample == photocraft_color::SampleType::U8 && sx <= 1.0 && sy <= 1.0;
+    let rounded = rounded_bounds(&given);
+    let rounded_fits = rounded.is_some_and(|b| !b.is_empty());
     let hard_edged = match mode {
-        WarpMode::SmartCache => reduced_8_bit,
-        _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && (reduced_8_bit || rounded_bounds(&given).is_some_and(|b| !b.is_empty())),
+        WarpMode::SmartCache => reduced_8_bit && rounded_fits,
+        _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && rounded_fits,
     };
     let hard_scale_edges = hard_edged
         && canvas.is_none()
@@ -1218,6 +1228,12 @@ fn warp(
     let fwd_w = [(sx0, sy0), (sx1, sy0), (sx1, sy1), (sx0, sy1)].map(|(x, y)| h.0[6] * x + h.0[7] * y + h.0[8]);
     let side = [1.0, -1.0].into_iter().find(|&s| fwd_w.iter().all(|&c| s * c > 0.0));
     let w_lo = 1.0 / fwd_w.iter().fold(0.0f64, |m, c| m.max(c.abs()));
+    // A box that rounds to no pixel may hold no pixel centre: the sampler below then reaches as far
+    // as its coverage does (#34372).
+    let thin = side.is_some() && crop_method.is_none() && rounded.is_some_and(|b| b.is_empty());
+    // The interval-product coverage below is exact only when the footprint stays a rectangle in
+    // source space, i.e. the map keeps the axes. A sheared thin map keeps the previous coverage.
+    let thin_axis_keeping = thin && axis_keeping(&h, src_rect);
     // A source straddling the horizon draws only its front side: the inverse w at a pixel has the
     // sign of the forward w at the source point it samples, and the other side would show as a
     // mirrored copy wrapped round infinity (#4863).
@@ -1339,6 +1355,13 @@ fn warp(
         let extent = |e: f64| if e.is_finite() && e > 1e-12 { e } else { 1.0 };
         let foot_u = extent((dx.0 - o.0).abs() + (dy.0 - o.0).abs());
         let foot_v = extent((dx.1 - o.1).abs() + (dy.1 - o.1).abs());
+        // How far outside the source, in source pixels, a destination centre is still sampled: half
+        // a pixel. A thin box reaches half a destination footprint, where coverage ends, short of it
+        // by a hair so that a rounding error leaves no colour under a zero alpha.
+        let reach = |foot: f64| if thin { (foot / 2.0 - 1e-6).max(0.5) } else { 0.5 };
+        let (reach_u, reach_v) = (reach(foot_u), reach(foot_v));
+        let lo = (src_rect.x0 as f64 - 0.5 - reach_u, src_rect.y0 as f64 - 0.5 - reach_v);
+        let hi = (src_rect.x1 as f64 - 0.5 + reach_u, src_rect.y1 as f64 - 0.5 + reach_v);
         let w = t.width() as usize;
         let len = w.checked_mul(t.height() as usize).and_then(|v| v.checked_mul(n)).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
         let bytes = len.checked_mul(std::mem::size_of::<f32>()).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
@@ -1356,10 +1379,15 @@ fn warp(
                 }
                 let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
                 let (u, v) = (u - 0.5, v - 0.5);
+                // A thin box reaches samples far outside the source (half a destination footprint,
+                // which a tiny scale makes huge). Every tap that far out repeats the same edge pixel,
+                // so the tap position is held a few pixels outside the source: the weights and the
+                // colour are the same, and the integer tap arithmetic cannot overflow.
+                let (su, sv) = (u.clamp(src_rect.x0 as f64 - 4.0, src_rect.x1 as f64 + 4.0), v.clamp(src_rect.y0 as f64 - 4.0, src_rect.y1 as f64 + 4.0));
                 let crop = if crop_bilinear { crop_bilinear_plan(&inv, x, y, src_rect)? } else { None };
                 let overlaps = match crop_keys {
                     Some(keys) => crop_keys_overlap(keys, [u, v], [sx, sy], src_rect),
-                    None => !(u < src_rect.x0 as f64 - 1.0 || v < src_rect.y0 as f64 - 1.0 || u > src_rect.x1 as f64 || v > src_rect.y1 as f64),
+                    None => !(u < lo.0 || v < lo.1 || u > hi.0 || v > hi.1),
                 };
                 if crop.is_none() && !overlaps {
                     continue;
@@ -1384,8 +1412,8 @@ fn warp(
                         if let Some(plan) = crop {
                             sample_crop_bilinear(plan, &at, &mut acc[..n])?;
                         } else {
-                            let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                            let (fx, fy) = (u - ix as f64, v - iy as f64);
+                            let (ix, iy) = (su.floor() as i32, sv.floor() as i32);
+                            let (fx, fy) = (su - ix as f64, sv - iy as f64);
                             for (dy, wy) in [(0, 1.0 - fy), (1, fy)] {
                                 for (dx, wx) in [(0, 1.0 - fx), (1, fx)] {
                                     for (c, s) in acc.iter_mut().enumerate().take(n) {
@@ -1396,13 +1424,13 @@ fn warp(
                         }
                     }
                     Interp::BicubicSmoother | Interp::BicubicSharper | Interp::BicubicAutomatic => {
-                        sample_keys([u, v], [kernel_x, kernel_y], &clamped, &mut acc[..n]);
+                        sample_keys([su, sv], [kernel_x, kernel_y], &clamped, &mut acc[..n]);
                     }
                     Interp::Bicubic => {
                         if let Some(keys) = crop_keys {
                             sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes)?;
                         } else {
-                            sample_bicubic([u, v], &px, foot, &clamped, &mut acc[..n]);
+                            sample_bicubic([su, sv], &px, foot, &clamped, &mut acc[..n]);
                         }
                     }
                 }
@@ -1412,8 +1440,19 @@ fn warp(
                     // Canvas-aware Keys weights include interior transparency, so their coverage uses
                     // only the outer edge. Other direct samplers retain their content-edge coverage.
                     let (uc, vc) = (u + 0.5, v + 0.5);
-                    let cu = ((uc - edge.x0 as f64).min(edge.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
-                    let cv = ((vc - edge.y0 as f64).min(edge.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
+                    let (cu, cv) = if thin_axis_keeping {
+                        // A box that rounds to no pixel: the destination pixel's footprint may hold
+                        // the whole source, so the coverage is the part of the footprint the source
+                        // fills, whatever the placement.
+                        let share =
+                            |c: f64, foot: f64, lo: i32, hi: i32| ((c + foot / 2.0).min(f64::from(hi)) - (c - foot / 2.0).max(f64::from(lo))).max(0.0) / foot;
+                        (share(uc, foot_u, edge.x0, edge.x1).clamp(0.0, 1.0), share(vc, foot_v, edge.y0, edge.y1).clamp(0.0, 1.0))
+                    } else {
+                        (
+                            ((uc - edge.x0 as f64).min(edge.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0),
+                            ((vc - edge.y0 as f64).min(edge.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0),
+                        )
+                    };
                     for s in acc.iter_mut().take(n) {
                         *s *= cu * cv;
                     }
