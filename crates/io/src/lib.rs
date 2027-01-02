@@ -91,6 +91,7 @@ pub mod svg;
 mod text_import;
 pub mod text_styles_map;
 pub mod tiff_layers;
+mod tiff_old_jpeg;
 mod timeline_map;
 pub mod vector_map;
 pub mod vector_preview;
