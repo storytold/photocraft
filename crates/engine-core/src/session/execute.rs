@@ -201,6 +201,8 @@ impl Session {
         if id == "image.adjustments.levels" && crate::float_cmds::drops_for(self, id) {
             crate::adjust_params::levels_pick_refusal(self, &run_params)?;
         }
+        // Lab Curves has no composite channel (#25633): refuse non-identity `points` before a floating selection drops.
+        crate::adjust_params::lab_curves_composite_refusal(self, id, &run_params)?;
         // Posterize on an empty layer likewise (#25893).
         if id == crate::adjust_cmds::POSTERIZE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::posterize_empty_refusal(self, &run_params)?;
@@ -268,6 +270,13 @@ impl Session {
         if id == crate::render_cmds::PICTURE_FRAME
             && crate::float_cmds::drops_for(self, id)
             && let Some(why) = crate::render_cmds::picture_frame_refusal(self)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
+        // Flame on a path outside its length limits likewise (#30275).
+        if id == crate::render_cmds::FLAME
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::render_cmds::flame_path_length_refusal_for(self, &run_params)
         {
             return Err(EngineError::Other(why.into()));
         }

@@ -323,6 +323,15 @@ fn forced_colours_filling_the_count_do_not_panic() {
 }
 
 #[test]
+fn single_entry_budget_returns_one_opaque_entry_for_computed_palettes() {
+    let px = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+    for kind in [PaletteKind::Adaptive, PaletteKind::Perceptual, PaletteKind::Selective] {
+        let pal = build_palette(&px, kind, 1, Forced::None).unwrap();
+        assert_eq!(pal.len(), 1, "{kind:?}");
+    }
+}
+
+#[test]
 #[ignore = "24 MP release timing comparison; run with --release --ignored --nocapture"]
 fn indexed_diffusion_24mp_release_comparison() {
     let source = gradient(6000, 4000);

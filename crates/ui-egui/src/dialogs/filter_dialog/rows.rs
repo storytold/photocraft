@@ -98,6 +98,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
+        "filter.distort.wave" => wave(params),
         photocraft_engine::render_cmds::PICTURE_FRAME => picture_frame(params),
         _ => {}
     }
@@ -281,6 +282,39 @@ fn add_noise(params: &mut [Param]) {
     let options = vec![("uniform".to_owned(), Label::from(tl!("Uniform"))), ("gaussian".to_owned(), Label::from(tl!("Gaussian")))];
     if let Some(p) = row(params, "distribution") {
         *p = Param::new("distribution", Label::from(tl!("Distribution")), ParamKind::radio(options, Some("uniform".to_owned())));
+    }
+}
+
+// --- Wave ------------------------------------------------------------------------------------------------------
+
+/// Wave's reference layout (#32445): "Number of Generators", paired Min./Max. sections for Wavelength and Amplitude,
+/// and titled radio groups for Type and Undefined Areas. Parameter keys and values stay unchanged.
+fn wave(params: &mut Vec<Param>) {
+    if let Some(p) = row(params, "generators") {
+        p.label = Label::from(tl!("Number of Generators"));
+    }
+    for (min_key, max_key, heading) in [("wavelengthMin", "wavelengthMax", tl!("Wavelength")), ("amplitudeMin", "amplitudeMax", tl!("Amplitude"))] {
+        if let Some(pos) = params.iter().position(|p| p.key == min_key) {
+            params.insert(pos, Param::section(Label::from(heading)));
+        }
+        if let Some(p) = row(params, min_key) {
+            p.label = Label::from(tl!("Min."));
+        }
+        if let Some(p) = row(params, max_key) {
+            p.label = Label::from(tl!("Max."));
+            *p = p.clone().beside_previous();
+        }
+    }
+    if let Some(pos) = params.iter().position(|p| p.key == "type") {
+        params.insert(pos, Param::section_end("section:waveOptions"));
+    }
+    if let Some(p) = row(params, "type") {
+        let options = menu([("sine", Label::from(tl!("Sine"))), ("triangle", Label::from(tl!("Triangle"))), ("square", Label::from(tl!("Square")))]);
+        *p = Param::new("type", Label::from(tl!("Type")), ParamKind::radio(options, Some("sine".to_owned())));
+    }
+    if let Some(p) = row(params, "undefinedAreas") {
+        let options = menu([("wrap", Label::from(tl!("Wrap Around"))), ("repeat", Label::from(tl!("Repeat Edge Pixels")))]);
+        *p = Param::new("undefinedAreas", Label::from(tl!("Undefined Areas")), ParamKind::radio(options, Some("wrap".to_owned())));
     }
 }
 

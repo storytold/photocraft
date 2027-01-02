@@ -464,7 +464,7 @@ fn perceptual_colors<C: Count>(hist: &[(Rgb8, C)], room: usize) -> Vec<Rgb8> {
     centers.iter().map(|c| lab_to_rgb8(*c)).collect()
 }
 
-/// Builds the palette for `px`. `colors` is the requested count (2..=256) for the computed
+/// Builds the palette for `px`. `colors` is the requested count (1..=256) for the computed
 /// kinds; forced colours are included first and count toward it. A Uniform cube takes none that it lacks, unless `colors`
 /// is below 8, too few for a cube, or `px` has clear pixels.
 pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
@@ -474,7 +474,7 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
 /// [`build_palette`] with more entries from inside a selection: `selected` marks the pixels of `px` in it, or is empty. Only Perceptual,
 /// Selective and Adaptive heed them, and only when the picture has more colours than the palette.
 pub fn build_palette_favouring(px: &[[f32; 4]], selected: &[bool], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
-    let colors = colors.clamp(2, 256);
+    let colors = colors.clamp(1, 256);
     let mut pal = forced_colors(forced);
     let room = colors.saturating_sub(pal.len());
     // Fixed palettes, or computed palettes already filled by forced colours, need no scan.

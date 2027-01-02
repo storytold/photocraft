@@ -25,6 +25,8 @@ mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
 #[cfg(test)]
+mod artistic_colored_pencil_tests;
+#[cfg(test)]
 mod artistic_fresco_tests;
 mod artistic_fx;
 #[cfg(test)]
@@ -755,7 +757,7 @@ impl FilterParams {
 
     /// Pixels read outside an output tile.
     pub fn halo(&self) -> Halo {
-        let g = |sigma: f32| Halo::Radius(((sigma.max(0.0) * 3.0).ceil() as i32).saturating_add(1));
+        let g = |sigma: f32| Halo::Radius(sharpen::blur_reach(sigma));
         match self {
             // Small Gaussian radii use the calibrated seven-tap kernel as well: its reach is
             // three pixels even when ceil(3 * radius) + 1 would be smaller.
@@ -763,6 +765,9 @@ impl FilterParams {
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(*radius),
             FilterParams::UnsharpMask { radius, .. } | FilterParams::UnsharpMaskGaussian { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
             FilterParams::SmartSharpen { .. } if self.is_identity_smart_sharpen() => Halo::Radius(0),
+            FilterParams::SmartSharpen { radius, reduce_noise, .. } if sharpen::weak_edges::acts(*reduce_noise) => {
+                Halo::Radius(sharpen::weak_edges::reach(*radius))
+            }
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
             FilterParams::BoxBlur { radius }
             | FilterParams::SurfaceBlur { radius, .. }
@@ -1009,6 +1014,28 @@ pub fn filter_worker_count() -> usize {
 /// A group also holds at least one tile per worker; callers must account for that minimum.
 pub const FILTER_RESULT_BUDGET: usize = RESULT_BUDGET;
 
+/// Reduce Noise for `out`. `squared_chroma` squares the unfiltered share of the colour planes,
+/// which was measured in 8-bit RGB only (#30179); every other mode and depth keeps the slider
+/// fraction.
+fn reduce_noise_in(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, squared_chroma: bool) -> Vec<f32> {
+    let FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact } = params else {
+        return src.crop(out);
+    };
+    denoise::reduce_noise(
+        src,
+        out,
+        ctx,
+        &denoise::DenoiseSpec {
+            strength: *strength,
+            preserve: *preserve_details,
+            color: *reduce_color_noise,
+            sharpen: *sharpen_details,
+            jpeg: *remove_jpeg_artifact,
+            squared_chroma,
+        },
+    )
+}
+
 /// Context a filter runs in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ctx {
@@ -1204,18 +1231,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             ctx,
             relight::Params { angle: *angle, elevation: *elevation, intensity: *intensity, ambient: *ambient, warmth: *warmth, softness: *softness },
         ),
-        FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact } => denoise::reduce_noise(
-            src,
-            out,
-            ctx,
-            &denoise::DenoiseSpec {
-                strength: *strength,
-                preserve: *preserve_details,
-                color: *reduce_color_noise,
-                sharpen: *sharpen_details,
-                jpeg: *remove_jpeg_artifact,
-            },
-        ),
+        // A kernel is told no sample depth: only `apply` knows the 8-bit RGB case ([`reduce_noise_in`]).
+        FilterParams::ReduceNoise { .. } => reduce_noise_in(params, src, out, ctx, false),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
         // The context carries neither the sample depth nor the document's mode, so a direct call
         // keeps the earlier noise scaling that is right for every depth; `apply_tiled_with_impl`
@@ -1572,7 +1589,7 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     let floats = (channels as u64).saturating_mul(4);
     // Result groups hold at most RESULT_BUDGET bytes of floats, and never more than the area.
     let base = area.size().area().saturating_mul(floats).min(RESULT_BUDGET as u64).saturating_mul(3);
-    let windows = match params.halo_for(bounds) {
+    let windows = match window_halo(params, bounds) {
         Halo::Bounds => {
             base.saturating_add(global_source_bytes(params, area, bounds, channels)).saturating_add(gallery_cutout_bytes(params, area, bounds, tile, threads))
         }
@@ -1599,6 +1616,7 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     };
     windows
         .saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
+        .saturating_add(reduce_noise_bytes(params, tile, channels as u64, threads))
         .saturating_add(gallery_glass_bytes(params, area, bounds, tile, threads))
         .saturating_add(stagger_bytes(params, bounds, threads))
         .saturating_add(lens_flare_bytes(params, area, tile, threads))
@@ -1662,6 +1680,24 @@ fn gallery_cutout_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u
 /// other kernels are allowed three (output plus intermediate passes).
 fn tile_buffers(params: &FilterParams) -> u64 {
     if matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { 1 } else { 3 }
+}
+
+/// How far the window read for a tile goes past it: the halo, but for Smart Sharpen that of its blur alone, as Reduce Noise reads
+/// the lines it looks at itself.
+fn window_halo(params: &FilterParams, bounds: Rect) -> Halo {
+    match params {
+        FilterParams::SmartSharpen { radius, .. } => Halo::Radius(sharpen::blur_reach(*radius)),
+        _ => params.halo_for(bounds),
+    }
+}
+
+/// What Smart Sharpen's Reduce Noise holds beside the sharpened tile, in each worker ([`sharpen::weak_edges::bytes`]).
+fn reduce_noise_bytes(params: &FilterParams, tile: u64, channels: u64, threads: u64) -> u64 {
+    let FilterParams::SmartSharpen { radius, reduce_noise, .. } = params else { return 0 };
+    if !sharpen::weak_edges::acts(*reduce_noise) {
+        return 0;
+    }
+    sharpen::weak_edges::bytes(tile.min(2048), channels, *radius).saturating_mul(threads)
 }
 
 /// What Shape Blur holds beyond the float windows: each worker's f64 prefix sums over its
@@ -1868,7 +1904,7 @@ fn apply_tiled_with_impl(
     if ctl.cancelled() {
         return None;
     }
-    let halo = match (params.halo_for(bounds), preview_scale) {
+    let halo = match (window_halo(params, bounds), preview_scale) {
         (Halo::Radius(reach), Some(scale)) => Halo::Radius(reach.saturating_add(sharpen::preview::halo(scale))),
         (halo, _) => halo,
     };
@@ -1919,10 +1955,10 @@ fn apply_tiled_with_impl(
     let (step_x, step_y) = (tile, tile);
     #[cfg(not(target_arch = "wasm32"))]
     let sharpen = match (params, extent) {
-        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent)) => {
+        (FilterParams::SmartSharpen { amount, radius, .. }, Some(extent)) => {
             let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
             sharpen::prepared::Prepared::new(surface, area, extent, *radius, preview_scale, exact_auto_tiles, ctl)
-                .map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
+                .map(|plan| (plan, sharpen::smart_combine(*amount)))
         }
         _ => None,
     };
@@ -1972,7 +2008,21 @@ fn apply_tiled_with_impl(
             FilterParams::Pointillize { cell_size, seed, background } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, Some(background), extent),
             _ => None,
         };
+        // Smart Sharpen's Reduce Noise looks at the picture around the tile, whichever way the tile was sharpened. What `window`
+        // has of it is not read again; `false` when it would hold too much.
+        let hold_back = |data: &mut [f32], window: &Image| {
+            let FilterParams::SmartSharpen { amount, radius, reduce_noise } = *params else { return true };
+            if !sharpen::weak_edges::acts(reduce_noise) || sharpen::smart_is_identity(amount, radius) {
+                return true;
+            }
+            let layer = sharpen::weak_edges::Pixels::Layer(surface, extent, Some(window));
+            let settings = sharpen::weak_edges::Settings { amount, radius, noise: reduce_noise };
+            sharpen::weak_edges::hold_back(data, &layer, *t, &ctx, settings, ctl)
+        };
         if let Some((src, mut data)) = prepared {
+            if !hold_back(&mut data, &src) {
+                return (*t, TileData::Samples(Vec::new()));
+            }
             if let Some(sel) = selection {
                 restore_alpha(alpha_kept, &mut data, *t, &src);
                 mix_selection(&mut data, *t, sel, &src, fmt.alpha);
@@ -2024,10 +2074,13 @@ fn apply_tiled_with_impl(
                 FilterParams::Custom { kernel: ref weights, scale, offset } if rgb_document && fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::custom_8bit(src, *t, &ctx, weights, scale, offset))
                 }
-                FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
-                    let fast = preview_scale
-                        .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
-                    fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
+                FilterParams::SmartSharpen { amount, radius, .. } => {
+                    let fast = preview_scale.and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount)));
+                    fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, ctl))
+                }
+                FilterParams::ReduceNoise { .. } => {
+                    let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8 && rgb_document;
+                    Some(reduce_noise_in(params, src, *t, &ctx, measured))
                 }
                 // A kernel is told neither the depth nor the document's mode (Indexed and Multichannel
                 // layers are RGB too), so the tile code picks Lens Blur's noise scaling.
@@ -2051,6 +2104,9 @@ fn apply_tiled_with_impl(
         }) else {
             return (*t, TileData::Samples(Vec::new()));
         };
+        if !hold_back(&mut data, src) {
+            return (*t, TileData::Samples(Vec::new()));
+        }
         if let Some(sel) = selection {
             if matches!(params, FilterParams::DustAndScratches { .. }) {
                 restore_unselected(&mut data, *t, sel, src);
@@ -2543,6 +2599,8 @@ mod radial_blur_good_grain_tests;
 #[cfg(test)]
 mod radial_blur_zoom_extent_tests;
 #[cfg(test)]
+mod reduce_noise_color_tests;
+#[cfg(test)]
 mod reduce_noise_feather_tests;
 #[cfg(test)]
 mod reduce_noise_jpeg_tests;
@@ -2558,6 +2616,8 @@ mod shear_curve_interpolation_tests;
 mod shear_height_scale_tests;
 #[cfg(test)]
 mod smart_sharpen_alpha_tests;
+#[cfg(test)]
+mod smart_sharpen_reduce_noise_tests;
 #[cfg(test)]
 mod spherize_edge_tests;
 #[cfg(test)]

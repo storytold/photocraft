@@ -189,12 +189,12 @@ fn imported_spot_set_fails_when_plain_alpha_is_targeted() {
     assert!(ch.spot.is_none(), "plain alpha must not become a spot channel");
     assert!((ch.color.to_rgb()[2] - 1.0).abs() < 1e-3, "plain alpha color must be unchanged");
 
-    // Native channel.options without spotOnly still edits the implicitly targeted plain alpha,
-    // and stays native across save + reload so it keeps working on plain alphas.
+    // Native channel.options without spotOnly that names its channel still edits the plain alpha,
+    // and stays native across save + reload (the standard form has no key for `channel`).
     let native_action = Action {
         name: "Alpha Rename".into(),
         set: Some("Test".into()),
-        steps: vec![ActionStep { command: "channel.options".into(), params: json!({"name": "Alpha Renamed"}) }],
+        steps: vec![ActionStep { command: "channel.options".into(), params: json!({"channel": 0, "name": "Alpha Renamed"}) }],
         ..Default::default()
     };
     let (saved_native, skipped) = export("Test", &[&native_action], &[], false).unwrap();

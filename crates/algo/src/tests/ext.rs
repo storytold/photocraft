@@ -176,7 +176,16 @@ fn new_filters_agree_across_bit_depths() {
                 | FilterParams::Wind { .. }
         ) || matches!(p, FilterParams::Extrude { level_based: true, .. })
     };
-    for p in new_filters() {
+    // Each case names the first depth compared. In 8-bit RGB, Reduce Noise squares the unfiltered share of the colour
+    // (#30179), so all three depths meet at Reduce Color Noise 100; at the list's own setting 16 and 32 bits still do.
+    let cases = new_filters().into_iter().flat_map(|p| match p {
+        FilterParams::ReduceNoise { strength, preserve_details, sharpen_details, remove_jpeg_artifact, .. } => {
+            let full = FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise: 100.0, sharpen_details, remove_jpeg_artifact };
+            vec![(full, 0), (p, 1)]
+        }
+        _ => vec![(p, 0)],
+    });
+    for (p, first) in cases {
         let mut params_u8 = p.clone();
         if let FilterParams::LensBlur { noise, distribution, .. } = &mut params_u8 {
             // 8-bit RGB applies noise at full strength. Match the effective amount used at 16 and 32 bits.
@@ -193,8 +202,8 @@ fn new_filters_agree_across_bit_depths() {
             .collect();
         // De-Interlace reads four rows at 8 and 16 bits and keeps the average of two rows at 32 bits (#27976).
         let depths = if matches!(p, FilterParams::DeInterlace { interpolate: true, .. }) { 2 } else { 3 };
-        for k in 1..depths {
-            let (mx, mn) = (max_diff(&outs[0], &outs[k]), mean_diff(&outs[0], &outs[k]));
+        for k in first + 1..depths {
+            let (mx, mn) = (max_diff(&outs[first], &outs[k]), mean_diff(&outs[first], &outs[k]));
             if thresholdy(&p) {
                 assert!(mn < 0.06, "{}: mean depth difference {mn}", p.label());
             } else {

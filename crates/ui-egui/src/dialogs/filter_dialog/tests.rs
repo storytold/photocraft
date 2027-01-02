@@ -1405,8 +1405,8 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
         ("filter.stylize.findEdges", json!({})),
         ("filter.stylize.emboss", json!({})),
         ("filter.noise.despeckle", json!({})),
-        ("filter.gallery.graphicPen", json!({})),
-        ("filter.gallery.stainedGlass", json!({"cellSize": 10})),
+        ("filter.gallery.graphicPen", json!({"seed": 7})),
+        ("filter.gallery.stainedGlass", json!({"cellSize": 10, "seed": 7})),
         ("image.mode.indexedColor", json!({"colors": 16})),
         ("image.mode.bitmap", json!({"method": "diffusion", "seed": 37})),
     ] {
@@ -2908,4 +2908,72 @@ fn ok_on_an_empty_layer_shows_the_translated_deinterlace_refusal() {
     assert_eq!(app.ui.status, EMPTY_AREA_FRENCH);
     assert!(app.ui.status_error);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
+}
+
+/// The answer a recorded Flame step's editor gives when confirmed untouched, with the recorded values it hides added back.
+fn confirmed_flame_step(app: &mut PhotocraftApp, recorded: &Value, edit: Option<u32>) -> Value {
+    let dialog = crate::panels::actions::open_recorded_editor(app, "filter.render.flame", recorded).unwrap();
+    if let Some(arrangement) = edit {
+        set(app, dialog, "arrangement", json!(arrangement));
+    }
+    let mut answer = command_params("filter.render.flame", &fields_of(app, dialog));
+    add_hidden_values(&mut answer, &hidden_values("filter.render.flame", recorded));
+    cancel(app, dialog);
+    answer
+}
+
+/// Confirming an old Flame step unchanged draws the picture it recorded: its seed shows as the arrangement that maps to it.
+#[test]
+fn recorded_flame_seed_opens_as_the_arrangement_that_draws_it() {
+    let mut app = new_app();
+    // The seed the command runs the answer on: a named seed, else the one its arrangement maps to.
+    let mut seed_of = |recorded: Value, edit| {
+        let answer = confirmed_flame_step(&mut app, &recorded, edit);
+        answer.get("seed").cloned().unwrap_or_else(|| json!(answer["arrangement"].as_f64().unwrap() as u32 - 1))
+    };
+    assert_eq!(seed_of(json!({"seed": 5}), None), json!(5));
+    assert_eq!(seed_of(json!({"seed": 5.0}), None), json!(5));
+    assert_eq!(seed_of(json!({}), None), json!(0));
+    // An edited Arrangement applies over the recorded seed.
+    assert_eq!(seed_of(json!({"seed": 5}), Some(20)), json!(19));
+    // A seed the row can't show stays with the step.
+    assert_eq!(seed_of(json!({"seed": 250}), None), json!(250));
+    // A changed Arrangement replaces such a seed, a step that names both, or a seed of a fraction, instead of being ignored.
+    assert_eq!(seed_of(json!({"seed": 607567}), Some(20)), json!(19));
+    assert_eq!(seed_of(json!({"seed": 2.5}), Some(20)), json!(19));
+    assert_eq!(seed_of(json!({"seed": 250, "arrangement": 5}), None), json!(250));
+    assert_eq!(seed_of(json!({"seed": 250, "arrangement": 5}), Some(5)), json!(250));
+    assert_eq!(seed_of(json!({"seed": 250, "arrangement": 5}), Some(7)), json!(6));
+    // Going back to the default Arrangement is a change when the step opened on another one.
+    assert_eq!(seed_of(json!({"seed": 250, "arrangement": 5}), Some(1)), json!(0));
+}
+
+/// A Flame step whose seed the row can't show opens on Arrangement 1, not the one the dialog remembers, so confirming it
+/// unchanged keeps the seed.
+#[test]
+fn recorded_flame_seed_the_row_cannot_show_survives_a_remembered_arrangement() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let first = open(&mut app, "filter.render.flame").unwrap();
+    set(&mut app, first, "arrangement", json!(20));
+    assert!(ok(&mut app, first), "OK closes the dialog");
+    let remembered = open(&mut app, "filter.render.flame").unwrap();
+    assert_eq!(fields_of(&app, remembered).number("arrangement"), Some(20.0), "the dialog remembers the Arrangement");
+    cancel(&mut app, remembered);
+    for recorded in [json!({"seed": 250}), json!({"seed": 2.5}), json!({"seed": 250, "arrangement": 500}), json!({"seed": 250, "arrangement": 0})] {
+        let answer = confirmed_flame_step(&mut app, &recorded, None);
+        assert_eq!(answer.get("seed"), recorded.get("seed"), "{recorded}");
+    }
+}
+
+/// The preview of a Flame step with a seed its row can't show draws that seed, as OK does, until the Arrangement changes.
+#[test]
+fn hidden_flame_seed_is_added_to_a_preview_only_while_the_arrangement_is_unchanged() {
+    let hidden = hidden_values("filter.render.flame", &json!({"seed": 250}));
+    let mut unchanged = json!({"arrangement": 1});
+    add_hidden_values(&mut unchanged, &hidden);
+    assert_eq!(unchanged, json!({"arrangement": 1, "seed": 250}));
+    let mut edited = json!({"arrangement": 2});
+    add_hidden_values(&mut edited, &hidden);
+    assert_eq!(edited, json!({"arrangement": 2}));
 }

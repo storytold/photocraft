@@ -382,16 +382,27 @@ fn bitmap_to(p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("T   ", D::Descriptor(desc("BtmM").with("Mthd", enm("Mthd", method)))))
 }
 
+/// Whether the step `id` with `p` is a 32 Bits/Channel conversion with a `flatten` choice an Actions file cannot hold.
+/// `Dpth` alone replays as the merge and the event has no layer field: `"flatten": true` is written as a Flatten Image
+/// event followed by `Dpth` (see [`bits32_flatten_first`]), but `false` (discard the layers 32 Bits/Channel cannot
+/// keep) and any other value have no Photoshop equivalent.
+pub fn bits32_flatten_unsupported(id: &str, p: &Value) -> bool {
+    id == "image.mode.bits32" && p.get("flatten").is_some_and(|flatten| flatten != &Value::Bool(true))
+}
+
+/// Whether the step `id` with `p` is a 32 Bits/Channel conversion that flattens first, which an Actions file holds as a
+/// Flatten Image event followed by the `Dpth` one.
+pub(super) fn bits32_flatten_first(id: &str, p: &Value) -> bool {
+    id == "image.mode.bits32" && p.get("flatten") == Some(&Value::Bool(true))
+}
+
 /// Write mode classes and the native CMS conversion's layer policy: Flatten for a flattening
 /// step, layers kept otherwise.
 pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "image.mode.bits8" => desc("null").with("Dpth", long(8.0)),
         "image.mode.bits16" => desc("null").with("Dpth", long(16.0)),
-        // The event has no field for an explicit 32 Bits/Channel layer choice: neither "discard the layers it
-        // cannot keep" (`"flatten": false`, which OK in the mode prompt sends) nor Flatten (`true`). `Dpth` alone
-        // replays as the merge, so a step with either choice is refused.
-        "image.mode.bits32" if p.get("flatten").is_some() => return None,
+        "image.mode.bits32" if bits32_flatten_unsupported(id, p) => return None,
         "image.mode.bits32" => desc("null").with("Dpth", long(32.0)),
         "image.mode.bitmap" => bitmap_to(p)?,
         _ => {

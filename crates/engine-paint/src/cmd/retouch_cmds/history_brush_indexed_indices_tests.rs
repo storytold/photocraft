@@ -71,7 +71,7 @@ fn source_index_takes_its_colour_in_the_current_table() {
 
 #[test]
 fn index_past_the_end_of_the_current_table_shows_black() {
-    let mut s = converted_session(json!({"palette": "exact", "forced": "none"}));
+    let mut s = converted_session(json!({"palette": "exact", "forced": "none", "transparency": false}));
     let table = s.active().unwrap().doc.color_table.clone().unwrap();
     assert_eq!(table.colors.len(), 1, "the red image has one colour");
     click(&mut s, 70).unwrap();
@@ -121,7 +121,7 @@ fn a_layer_without_colour_channels_gives_no_source() {
 /// colour even when the index was past the end of the table when it was painted.
 #[test]
 fn painted_pixels_keep_the_source_index_for_a_later_color_table() {
-    let mut s = converted_session(json!({"palette": "exact", "forced": "none"}));
+    let mut s = converted_session(json!({"palette": "exact", "forced": "none", "transparency": false}));
     click(&mut s, 40).unwrap();
     click(&mut s, 70).unwrap();
     let painted = rgb8(&s, 70, 40);
