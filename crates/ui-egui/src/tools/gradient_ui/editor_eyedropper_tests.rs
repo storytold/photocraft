@@ -256,8 +256,13 @@ fn the_click_samples_with_the_eyedroppers_sample_setting() {
         h.state_mut().ui.tool_options.eyedropper.source = source;
         h.run_steps(2);
         open(&mut h);
+        let before = stop_color(&h, 0);
         click_image(&mut h, [30.5, 150.5]);
-        assert_eq!(near(stop_color(&h, 0), [1.0, 1.0, 1.0]), white, "{source:?}: the stop is white only from All Layers: {:?}", stop_color(&h, 0));
+        if white {
+            assert!(near(stop_color(&h, 0), [1.0, 1.0, 1.0]), "{source:?}: the stop took the white: {:?}", stop_color(&h, 0));
+        } else {
+            assert_eq!(stop_color(&h, 0), before, "{source:?}: the empty layer gives no sample, so the stop keeps its colour");
+        }
     }
 }
 

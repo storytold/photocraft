@@ -243,6 +243,36 @@ fn a_selected_gradient_fill_layer_keeps_its_rows_in_the_properties_panel() {
 }
 
 #[test]
+fn the_preview_shows_the_fill_layers_rows_while_its_mask_is_targeted() {
+    for vector in [false, true] {
+        let mut h = app();
+        h.state_mut().run("layer.newFillLayer.gradient", json!({})).unwrap();
+        // The Layers panel's thumbnail click: it targets the part and clears the layer shown by Properties.
+        let ctx = h.ctx.clone();
+        if vector {
+            h.state_mut().run("layer.vectorMask.revealAll", json!({})).unwrap();
+            crate::panels::layers_events::run_actions(h.state_mut(), &ctx, vec![("ui.vectorMaskTarget".into(), json!(true))]);
+        } else {
+            crate::panels::layers_events::run_actions(h.state_mut(), &ctx, vec![("ui.maskTarget".into(), json!(true))]);
+        }
+        h.state_mut().ui.properties_layer = None;
+        crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
+        h.run_steps(4);
+        let layer = h.state().session.active().unwrap().doc.layer(h.state().session.active().unwrap().active_layer.unwrap()).unwrap().clone();
+        let mask_targeted = |h: &H| {
+            if vector { crate::mask_props_ui::vector_targeted(h.state(), &layer) } else { crate::mask_props_ui::targeted(h.state(), &layer) }
+        };
+        assert!(mask_targeted(&h), "vector {vector}: the layer's mask is targeted");
+        let markers = |h: &H| h.query_all_by_role(Role::GraphicsObject).count();
+        let hidden = markers(&h);
+        click_preview(&mut h);
+        assert!(!is_open(&h), "vector {vector}: no Gradient Editor dialog over a gradient fill layer");
+        assert_eq!(h.state().ui.properties_layer, Some(layer.id.0), "vector {vector}: Properties shows the layer's own content");
+        assert!(markers(&h) > hidden, "vector {vector}: Properties shows the fill layer's gradient stops");
+    }
+}
+
+#[test]
 fn save_as_preset_adds_the_edited_gradient_and_keeps_the_dialog_open() {
     let mut h = app();
     let count = |h: &H| h.state().session.presets().gradients.iter().map(|g| g.items.len()).sum::<usize>();

@@ -298,6 +298,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     if open_editor {
+        // With a gradient fill layer selected the click shows that layer's rows in Properties, even while the Layers panel
+        // targets its mask: Properties shows a targeted mask's page unless it is told to show the layer's own content.
+        if let Some(layer) = super::selected_gradient(app) {
+            app.ui.properties_layer = Some(layer.id.0);
+        }
         super::editor::open(app);
     }
     if let Some(at) = presets {
