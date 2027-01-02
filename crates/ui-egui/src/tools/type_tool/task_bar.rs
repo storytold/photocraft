@@ -331,7 +331,8 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     let mut font_state = super::fonts::font_state(app);
     let pick = {
         let source = font_state.source();
-        let mut field = FontPicker::new(label(tl!("Font")), Bind::bound(&mut fam), source.catalog).served(source.served).scripts(source.scripts);
+        let mut field =
+            FontPicker::new(label(tl!("Font")), Bind::bound(&mut fam), source.catalog).search_styles(true).served(source.served).scripts(source.scripts);
         if let Some(settings) = source.settings {
             field = field.settings(settings);
         }
