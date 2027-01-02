@@ -141,6 +141,24 @@ fn low_but_measurable_source_uses_its_full_contrast_ratio() {
 }
 
 #[test]
+fn source_guard_is_continuous_across_near_flat_luminance_spread() {
+    let target_pixels = COLOR_STRIPS.map(pixel).to_vec();
+    let target = lab_stats(&target_pixels, None).unwrap();
+    let run = |d: f32| {
+        let stats = LabStats { mean: [50.0, 0.0, 0.0], std: [d, 0.001, 0.001], opponent_mean: [0.0; 3], opponent_std: [0.0; 3] };
+        let mut pixels = target_pixels.clone();
+        match_color_unmeasured(&mut pixels, &target, Some(&stats), &MatchColor::default());
+        pixels
+    };
+    let (below, above) = (run(0.09999), run(0.10001));
+    for (a, b) in below.iter().zip(&above) {
+        for i in 0..3 {
+            assert!((a[i] - b[i]).abs() < 0.05, "{a:?} vs {b:?}");
+        }
+    }
+}
+
+#[test]
 fn high_contrast_near_gray_source_reduces_target_chroma() {
     let mut pixels: Vec<_> = (0..64_u32)
         .map(|i| {
