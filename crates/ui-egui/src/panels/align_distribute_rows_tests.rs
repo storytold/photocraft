@@ -131,6 +131,15 @@ fn folding_distribute_keeps_the_section_open_and_its_state_survives_folding_the_
     h.run_steps(8);
     assert!(has(&h, ALIGN[0]));
     assert!(!has(&h, DISTRIBUTE[0]), "Distribute is still folded");
+    // Another active layer is another Properties target: Distribute stays folded, and so stays open once opened.
+    let before = h.state().session.active().unwrap().active_layer;
+    let ids: Vec<u64> = h.state().session.active().unwrap().selected_layers().iter().map(|l| l.0).collect();
+    h.state_mut().run("layer.select", json!({"layer": ids[0]})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": ids[1], "mode": "add"})).unwrap();
+    h.run_steps(8);
+    assert_ne!(h.state().session.active().unwrap().active_layer, before, "the active layer changed");
+    assert!(has(&h, ALIGN[0]));
+    assert!(!has(&h, DISTRIBUTE[0]), "Distribute stays folded for another active layer");
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Distribute").click();
     h.run_steps(8);
     assert!(has(&h, DISTRIBUTE[0]) && has(&h, SPACING[1]), "Distribute opens again");

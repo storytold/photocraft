@@ -140,7 +140,7 @@ fn button_words(action: AlignAction) -> (&'static str, &'static str) {
 /// foldable Distribute part with the six edge and centre distributes and a Spacing group (vertical, then horizontal).
 /// The buttons are enabled as their commands are ([`source_states`]) and run through the same command source as the
 /// Move tool's bar ([`run_fired`]). Folding Distribute leaves the section open; its state is the section's own, kept
-/// while the whole section is folded.
+/// while the whole section is folded and whichever layer or document the panel shows.
 pub(crate) fn rows(app: &PhotocraftApp, ui: &mut egui::Ui) {
     let states = source_states(app, "align");
     let button = |ui: &mut egui::Ui, action: AlignAction| {
@@ -150,7 +150,11 @@ pub(crate) fn rows(app: &PhotocraftApp, ui: &mut egui::Ui) {
         IconButton::command(IconId::new(icon), command).enabled(enabled).label(tl!(label)).tooltip(TooltipSpec::new(tl!(label).to_string())).show(ui);
     };
     ui.horizontal_wrapped(|ui| AlignAction::ALIGN.into_iter().for_each(|action| button(ui, action)));
-    Section::new(tl!("Distribute")).level(1).id_salt("distribute").show(ui, |ui, _| {
+    // Its state is kept under one key for every Properties target, as the section around it is: the inspector scopes
+    // widget ids by the target (document, active layer, mask), which would open Distribute again on each change.
+    let key = egui::Id::unique("properties.align_and_distribute.distribute.open");
+    let mut open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+    Section::new(tl!("Distribute")).level(1).id_salt("distribute").open(Bind::bound(&mut open)).show(ui, |ui, _| {
         ui.horizontal_wrapped(|ui| AlignAction::DISTRIBUTE[..6].iter().for_each(|action| button(ui, *action)));
         Section::fixed(tl!("Spacing")).level(2).id_salt("spacing").show(ui, |ui, _| {
             ui.horizontal_wrapped(|ui| {
@@ -158,6 +162,7 @@ pub(crate) fn rows(app: &PhotocraftApp, ui: &mut egui::Ui) {
             });
         });
     });
+    ui.ctx().data_mut(|data| data.insert_temp(key, open));
 }
 
 /// The bar, Align To, then the gear.
