@@ -866,6 +866,13 @@ const MANY_LAYERS: usize = 64;
 /// Smallest area (pixels) the moving layers cover for [`costly_to_redraw`].
 const LARGE_AREA_PX: u64 = 16 << 20;
 
+/// The area `px` from which a drag counts as large; a test divides it to use smaller documents.
+fn large_px(px: u64) -> u64 {
+    #[cfg(test)]
+    let px = px / tests::AREA_DIVISOR.get();
+    px
+}
+
 /// Whether showing a drag live would redraw a large area of a many-layered document every frame:
 /// every pointer move recomposites where the layers were and are through the whole stack, which
 /// on a storyboard of hundreds of layers took about 100 ms a frame and seconds of redrawing after
@@ -875,7 +882,7 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
     // A layer without bounds (an adjustment layer) shows over the whole canvas.
     let b = bounds.unwrap_or_else(|| doc.bounds()).intersect(&doc.bounds());
     let area = if b.is_empty() { 0 } else { u64::from(b.width()) * u64::from(b.height()) };
-    area >= LARGE_AREA_PX && doc.walk().len() >= MANY_LAYERS
+    area >= large_px(LARGE_AREA_PX) && doc.walk().len() >= MANY_LAYERS
 }
 
 /// Smallest area (pixels) the moving layers must cover on the canvas, and store there, for a drag to
@@ -897,7 +904,8 @@ fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds:
     let Some(b) = bounds else { return false };
     let canvas = doc.bounds();
     let area = |r: Rect| if r.is_empty() { 0 } else { r.size().area() };
-    if area(b.intersect(&canvas)) < SNAPSHOT_AREA_PX
+    let large = large_px(SNAPSHOT_AREA_PX);
+    if area(b.intersect(&canvas)) < large
         || !matches!(doc.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale)
         || doc.depth == photocraft_color::SampleType::F32
         || !views_suit_snapshot(app, idx, doc, b)
@@ -915,7 +923,7 @@ fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds:
         None if l.is_group() => 0,
         None => photocraft_compose::change_bounds(l, canvas).map_or(0, |r| area(r.intersect(&canvas))),
     };
-    if layers.iter().filter(|l| moving.contains(&l.id)).map(|l| stored(l)).sum::<u64>() < SNAPSHOT_AREA_PX {
+    if layers.iter().filter(|l| moving.contains(&l.id)).map(|l| stored(l)).sum::<u64>() < large {
         return false;
     }
     let mut above = false;
