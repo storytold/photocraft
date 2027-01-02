@@ -176,33 +176,7 @@ fn dry_brush_rounds_corners_keeps_checker_crisp_and_preserves_fresco() {
 }
 
 /// Fresco output rendered before Dry Brush was split from it: flat, gradient and edge pixels.
-#[test]
-fn fresco_matches_its_pre_split_output() {
-    let bounds = Rect::new(0, 0, 32, 12);
-    let source = rgb_surface(32, 12, |x, _| match x {
-        0..=9 => [0.2, 0.4, 0.6, 1.0],
-        10..=19 => {
-            let v = (x - 10) as f32 / 9.0;
-            [v, v, v, 1.0]
-        }
-        _ => [0.9, 0.7, 0.1, 1.0],
-    });
-    let out = render_with(&source, bounds, GalleryFilter::Fresco, 2.0, 8.0, 1.0, 32);
-    let reference: [(usize, [f32; 3]); 8] = [
-        (2, [0.03480831, 0.26385856, 0.5280743]),
-        (5, [0.041248057, 0.27216774, 0.53716224]),
-        (12, [0.0, 0.043963745, 0.1325373]),
-        (15, [0.7825458, 0.7893178, 0.8096791]),
-        (19, [0.89093506, 0.7256322, 0.1304048]),
-        (20, [0.91388476, 0.6313238, 0.0]),
-        (21, [0.9488574, 0.66191983, 0.0]),
-        (26, [0.97324455, 0.6817631, 0.0]),
-    ];
-    for (x, rgb) in reference {
-        let p = &out[(6 * 32 + x) * 4..];
-        assert_same_pixels(&p[..3], &rgb);
-    }
-}
+// Pre-split Fresco output was replaced by contour-only Fresco (#28465), covered in `artistic_fresco_tests`.
 
 #[test]
 fn dry_brush_large_brush_keeps_64px_ramp_smooth() {

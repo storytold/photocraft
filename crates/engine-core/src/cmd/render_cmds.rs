@@ -74,15 +74,27 @@ fn index_param(m: &mut Map<String, Value>, k: &str, names: &[&str]) {
     }
 }
 
-/// Flattened polylines of the path Flame follows: `path` (a saved path name, `"work"`), else the
-/// work path, else the first saved path. `None` when the document has no path.
-fn flame_paths(s: &Session, p: &Value) -> Option<Vec<Vec<(f32, f32)>>> {
-    let d = s.active()?;
-    let doc = &d.doc;
-    let path = match p.get("path").and_then(Value::as_str) {
-        Some(n) if !n.is_empty() && !n.eq_ignore_ascii_case("work") => doc.paths.iter().find(|sp| sp.name == n).map(|sp| &sp.path),
-        _ => doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path)),
-    }?;
+/// A saved path named by Flame must exist, including on playback (#30270). An omitted or blank
+/// name, `"work"` (case-insensitive), or `"Work Path"` chooses the nonempty work path, then the
+/// first saved path, unless a saved path has exactly that name (PSD import keeps such names),
+/// which then wins. `run_flame` uses its built-in path when that choice yields no polyline.
+pub(crate) fn flame_path<'a>(s: &'a Session, p: &Value) -> Result<Option<&'a photocraft_doc::Path>> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let name = p.get("path").and_then(Value::as_str).filter(|name| !name.is_empty());
+    // A saved path that is really called "work" or "Work Path" is found by its name first; the alias
+    // applies only when no saved path has that exact name.
+    let saved = name.and_then(|name| doc.paths.iter().find(|sp| sp.name == name));
+    if let Some(sp) = saved {
+        return Ok(Some(&sp.path));
+    }
+    match name.filter(|name| !crate::vector_cmds::is_work(Some(name))) {
+        Some(name) => Err(EngineError::Other(format!("no path named \"{name}\""))),
+        None => Ok(doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path))),
+    }
+}
+
+/// Flatten the selected path into the polylines Flame follows.
+fn flame_paths(path: &photocraft_doc::Path) -> Option<Vec<Vec<(f32, f32)>>> {
     let polys: Vec<Vec<(f32, f32)>> = photocraft_vector::flatten_path(path, 0.5)
         .into_iter()
         .map(|pl| {
@@ -184,7 +196,7 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     }
     whole_numbers(&mut m, &["seed"]);
     let spec: FlameSpec = spec_from(m)?;
-    let found = flame_paths(s, p);
+    let found = flame_path(s, p)?.and_then(flame_paths);
     let used_path = found.is_some();
     let paths = found.unwrap_or_else(|| {
         let c = canvas(s).unwrap_or(Rect::new(0, 0, 1, 1));
@@ -313,7 +325,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Picture Frame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":0..30=4,"size":1..100=50,"arrangement":1..100=50,"lines":1..5=1,"thickness":1..100=30,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
+            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":1..100=14,"size":1..100=20,"arrangement":1..200=1,"lines":1..30=15,"thickness":1..200=5,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
             enabled: has_doc,
             run: run_frame,
             journal: true,
@@ -403,6 +415,76 @@ mod tests {
     }
 
     #[test]
+    fn flame_work_path_names_keep_the_implicit_fallback() {
+        let command = "filter.render.flame";
+        let mut s = session(8);
+        let line = |x| json!({"subpaths": [{"closed": false, "knots": [[x, 110], [x, 20]]}]});
+        let render = |s: &mut Session, params| {
+            s.precheck(command, &params).unwrap();
+            let result = s.execute(command, params).unwrap();
+            s.execute("edit.undo", json!({})).unwrap();
+            result
+        };
+        let mut previous = None;
+        for (name, path) in [("", None), ("Saved", Some(line(20))), ("work", Some(json!({"subpaths": []}))), ("work", Some(line(130)))] {
+            if let Some(path) = path {
+                s.execute("path.set", json!({"name": name, "path": path})).unwrap();
+            }
+            let implicit = render(&mut s, json!({}));
+            assert_eq!(implicit["usedPath"], json!(!name.is_empty()));
+            if name == "work" {
+                let unchanged = s.active().unwrap().doc.work_path.as_ref().unwrap().is_empty();
+                assert_eq!(previous.as_ref() == Some(&implicit["bounds"]), unchanged);
+            }
+            for alias in ["", "work", "WoRk", "Work Path"] {
+                let explicit = render(&mut s, json!({"path": alias}));
+                assert_eq!(explicit["usedPath"], implicit["usedPath"], "{alias:?}");
+                assert_eq!(explicit["bounds"], implicit["bounds"], "{alias:?}");
+            }
+            previous = Some(implicit["bounds"].clone());
+        }
+    }
+
+    #[test]
+    fn flame_uses_a_saved_path_that_is_called_work_path() {
+        let command = "filter.render.flame";
+        let mut s = session(8);
+        s.edit("paths", |doc, _| {
+            for (name, x) in [("Left", 20.0), ("Work Path", 130.0)] {
+                let mut sub = photocraft_doc::Subpath::default();
+                for y in [110.0, 20.0] {
+                    sub.knots.push(photocraft_doc::Knot::corner(x, y));
+                }
+                let path = photocraft_doc::Path { subpaths: vec![sub], ..Default::default() };
+                doc.paths.push(photocraft_doc::NamedPath { name: name.into(), path, ..Default::default() });
+            }
+            Ok(())
+        })
+        .unwrap();
+        let render = |s: &mut Session, params| {
+            let result = s.execute(command, params).unwrap();
+            s.execute("edit.undo", json!({})).unwrap();
+            result["bounds"].clone()
+        };
+        let left = render(&mut s, json!({"path": "Left"}));
+        let named = render(&mut s, json!({"path": "Work Path"}));
+        assert_ne!(left, named, "the saved path called Work Path is followed, not the first saved path");
+        assert_ne!(render(&mut s, json!({})), named, "the implicit choice still falls back to the first saved path");
+    }
+
+    #[test]
+    fn flame_without_a_document_uses_the_disabled_refusal() {
+        let command = "filter.render.flame";
+        let mut s = crate::session();
+        let expected = EngineError::Disabled(command.into(), s.disabled_reason(command).unwrap());
+        for params in [json!({}), json!({"path": "Missing"})] {
+            assert_eq!(s.precheck(command, &params), Err(expected.clone()));
+            assert_eq!(s.execute(command, params.clone()), Err(expected.clone()));
+            assert_eq!(s.start(command, params), Err(expected.clone()));
+        }
+    }
+
+    #[test]
     fn selection_limits_and_new_layer() {
         let mut s = session(8);
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 80, "height": 120})).unwrap();
@@ -433,7 +515,7 @@ mod tests {
         let tree = json!({"baseTreeType": 1.0, "lightDirection": 3.0, "leavesAmount": 50.0, "leavesSize": 100.0, "branchesHeight": 100.0,
             "branchesThickness": 100.0, "defaultLeaves": true, "customBranchColor": false, "flatShading": false, "seed": 0, "x": 0.5, "y": 0.95, "size": 0.8});
         let frame =
-            json!({"frame": "vineWithFlowers", "margin": 4.0, "size": 50.0, "arrangement": 50.0, "lines": 1.0, "thickness": 30.0, "fade": 0.0, "seed": 0});
+            json!({"frame": "vineWithFlowers", "margin": 14.0, "size": 20.0, "arrangement": 1.0, "lines": 15.0, "thickness": 5.0, "fade": 0.0, "seed": 0});
         for (id, floats, ints) in [
             ("filter.render.tree", tree.clone(), json!({"baseTreeType": 1, "lightDirection": 3})),
             (
@@ -441,7 +523,7 @@ mod tests {
                 json!({"baseTreeType": 7.4, "lightDirection": 2.6, "seed": 3.0}),
                 json!({"baseTreeType": 7, "lightDirection": 3, "seed": 3}),
             ),
-            ("filter.render.pictureFrame", frame.clone(), json!({"frame": 1, "lines": 1})),
+            ("filter.render.pictureFrame", frame.clone(), json!({"frame": 1, "lines": 15})),
             ("filter.render.pictureFrame", json!({"frame": 13.0, "lines": 3.0, "seed": 2.0}), json!({"frame": 13, "lines": 3, "seed": 2})),
             ("filter.render.flame", json!({"seed": 4.0}), json!({"seed": 4})),
         ] {
