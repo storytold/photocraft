@@ -45,3 +45,5 @@ jobs:
       tools: mdbook@0.4.52
       cache-version: v2-docs
       command: mdbook build book
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block
