@@ -52,6 +52,12 @@ fn short_clip() -> (Session, LayerId, Vec<f32>) {
     let background = composite(&s);
     s.execute("timeline.create", json!({"duration": CLIP, "fps": 30})).unwrap();
     let id = LayerId(s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+    // A new blank video layer lasts at least five seconds (#30667).
+    s.edit("Shorten Clip", |doc, _| {
+        doc.layer_mut(id).unwrap().video.as_mut().unwrap().frames.truncate(CLIP);
+        Ok(())
+    })
+    .unwrap();
     for n in 0..CLIP {
         go_to(&mut s, n);
         let grey = 0.2 * (n + 1) as f32;

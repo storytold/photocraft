@@ -701,6 +701,11 @@ impl CanvasTool for Preflight<'_, '_> {
         {
             return false;
         }
+        // Perspective Warp takes every arrow, whatever the modifiers: a focused corner (Shift for the far step) or the
+        // Apply prompt. The same key must not also move the layer or selection underneath (#31085).
+        if matches!(key, ToolKey::Nudge { .. }) && self.scope.with_app(|app| app.distort.perspective.is_some()) {
+            return true;
+        }
         if self.inner.key(key, cx) {
             return true;
         }
@@ -1265,6 +1270,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         if let (Some(pos), Some(space), false, true) = (pos, out.space.as_ref(), down, focused)
             // Another layer (a floating bar, a panel) over the bars takes the pointer, so the canvas is not under it.
             && ctx.layer_id_at(pos) == Some(ui.layer_id())
+            // Only the part of the shared strip to the right of the readouts is a scroll bar.
+            && Env::of(ui).get::<super::document_area::ScrollRow>().0.is_none_or(|row| pos.y < row.top() || row.contains(pos))
         {
             let band = Env::of(ui).tokens.tokens().size.hit.edge;
             response.scroll = scrollbar_hover::step(space.view.rect, covered, band, pos, dt.min(0.05));

@@ -3,6 +3,7 @@
 
 use super::super::*;
 use super::{images, tmp};
+use crate::presets::PresetsExt;
 
 const COMMAND: &str = "file.automate.contactSheetII";
 
@@ -40,4 +41,16 @@ fn the_dialog_defaults_make_a_flat_2400_by_3000_sheet_at_300_ppi() {
 fn the_params_doc_says_flatten_defaults_to_true() {
     let spec = specs().into_iter().find(|s| s.id == COMMAND).unwrap();
     assert!(spec.params.contains(r#""flatten":bool=true"#), "{}", spec.params);
+}
+
+#[test]
+fn each_sheet_page_is_recorded_in_recent_at_the_sheets_resolution() {
+    let dir = tmp("defaults-recent");
+    images(&dir, 3, 60, 30);
+    let mut s = crate::session();
+    let d = sheet(&mut s, &dir, json!({"units": "pixels", "width": 400, "height": 300, "columns": 1, "rows": 1, "resolution": 150.0}));
+    assert_eq!(d.resolution_dpi, 150.0);
+    let recent = &s.presets().recent_documents;
+    assert_eq!(recent.len(), 3, "one card per page");
+    assert!(recent.iter().all(|card| card.resolution == 150.0 && (card.width, card.height) == (400, 300)), "{recent:?}");
 }

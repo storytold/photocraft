@@ -45,6 +45,12 @@ fn painting_a_video_layer_past_the_end_of_its_clip_is_refused() {
     s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
     s.execute("timeline.create", json!({"duration": 3})).unwrap();
     s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    // A new blank video layer lasts at least five seconds (#30667).
+    s.edit("Shorten Clip", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().frames.truncate(3);
+        Ok(())
+    })
+    .unwrap();
     s.execute("timeline.setProps", json!({"duration": 5})).unwrap();
     let paints = [
         ("paint.stroke", json!({"points": [[10, 10], [12, 12]], "color": "#ff0000", "size": 9})),

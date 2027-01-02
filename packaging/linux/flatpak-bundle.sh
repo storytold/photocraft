@@ -24,6 +24,11 @@ if [[ "${PHOTOCRAFT_BUILD_CHANNEL:-}" == nightly-v1 || "$VERSION" == *-nightly* 
   FLATPAK_ID="$APP_ID.nightly"
 fi
 FLATHUB=https://dl.flathub.org/repo/flathub.flatpakrepo
+# The bundle names the ArtCraft OCI repository as its update source only when it is signed, is a
+# stable release and the signature service is ready (see below). Any other bundle gets none: an
+# unsigned one would take updates with no signature check, and a locally built one would be
+# replaced by the official stable build.
+OCI_REPO=""
 
 TEST=1
 OCI=0
@@ -106,8 +111,27 @@ flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --forc
   --default-branch="$FLATPAK_BRANCH" --repo="$WORK/repo" --state-dir="$WORK/state" "$WORK/build" "$WORK/$FLATPAK_ID.yml"
 
 OUT="$DIST/$BASENAME.flatpak"
+# A release build (the shared release workflow sets SIGNING_FPR, SIGNING_PUBKEY and GNUPGHOME)
+# signs the commit and embeds the public key, so Flatpak verifies the bundle when installing it.
+GPG_KEYS=()
+if [[ -n "${SIGNING_FPR:-}" ]]; then
+  flatpak build-sign "$WORK/repo" "$FLATPAK_ID" "$FLATPAK_BRANCH" --gpg-sign="$SIGNING_FPR" --gpg-homedir="${GNUPGHOME:?}"
+  GPG_KEYS=(--gpg-keys="${SIGNING_PUBKEY:?}")
+  # A signed bundle's OCI updates are verified, and the bundle cannot name the signature lookaside.
+  # The installer, ArtCraft Launcher, sets it up; a plain `flatpak install` does not, so those
+  # installs stay on upgrades by newer bundle (docs/releasing.md). Add the update source only once
+  # the signature service is ready (the `release` environment variable
+  # LINUX_OCI_SIGNATURES_READY=1); otherwise every update would be refused. The OCI repository
+  # serves only the latest stable release, so a prerelease bundle gets none: Flatpak would replace
+  # it with that older stable build.
+  if [[ "${LINUX_OCI_SIGNATURES_READY:-}" == 1 && "$VERSION" != *-* ]]; then
+    OCI_REPO=oci+https://getartcraft.com
+  fi
+fi
 # --runtime-repo lets `flatpak install` fetch the freedesktop runtime from Flathub if missing.
-flatpak build-bundle --runtime-repo="$FLATHUB" "$WORK/repo" "$OUT" "$FLATPAK_ID" "$FLATPAK_BRANCH"
+# --repo-url (signed stable bundles only) makes the installed origin update from the ArtCraft OCI
+# repository.
+flatpak build-bundle --runtime-repo="$FLATHUB" ${OCI_REPO:+--repo-url="$OCI_REPO"} "${GPG_KEYS[@]}" "$WORK/repo" "$OUT" "$FLATPAK_ID" "$FLATPAK_BRANCH"
 echo "wrote $OUT"
 if [[ "$OCI" = 1 ]]; then
   OUT_OCI="$DIST/$BASENAME-oci"
