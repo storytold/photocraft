@@ -581,7 +581,10 @@ impl ColorState {
             let s = &pv.setup;
             // Legacy Macintosh RGB reads 8-bit numbers with other primaries (#32405).
             let eight_bit = s.kind == crate::proof_sim::ProofKind::LegacyMacintoshRgb && doc.depth == photocraft_color::SampleType::U8;
-            let kind = (s.kind, eight_bit);
+            // Internet Standard RGB and Monitor RGB read RGB numbers only, encoded in 32 bits (#32403).
+            let numbers = matches!(s.kind, crate::proof_sim::ProofKind::InternetStandardRgb | crate::proof_sim::ProofKind::MonitorRgb)
+                .then(|| (crate::proof_sim::has_rgb_numbers(doc), doc.depth == photocraft_color::SampleType::F32));
+            let kind = (s.kind, eight_bit, numbers);
             // Gamut Warning flags nothing where a CMYK document proofs its own inks (#30836), so its table also follows
             // the mode and that profile, which the composite's sRGB does not show. The hash is memoized.
             let own = (pv.gamut_warning && doc.mode == ColorMode::Cmyk).then(|| crate::color_cmds::embedded_profile(doc).map(|p| p.content_hash()));

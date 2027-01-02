@@ -35,11 +35,10 @@ pub(crate) fn panel_alias(id: &str) -> Option<&'static str> {
     })
 }
 
-/// View › Proof Setup presets we can simulate, as `view.proofSetup` profiles.
+/// View › Proof Setup presets that are a plain profile proof, as `view.proofSetup` profiles.
 pub(super) fn proof_preset(id: &str) -> Option<&'static str> {
     Some(match id.strip_prefix("view.proofSetup.")? {
         "workingCmyk" => "working-cmyk",
-        "internetStandardRgb" | "monitorRgb" => "srgb",
         _ => return None,
     })
 }

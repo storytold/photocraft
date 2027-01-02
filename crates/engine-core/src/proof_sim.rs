@@ -10,6 +10,8 @@
 //! * Legacy Macintosh RGB: the document's RGB numbers shown on an old Macintosh display (numbers
 //!   preserved, gamma 1.8 and the primaries of Apple RGB, see [`legacy_mac_display`]; 16 and 32-bit documents and
 //!   monitors other than sRGB keep sRGB's primaries).
+//! * Internet Standard RGB and Monitor RGB: the document's RGB numbers read as sRGB, or sent to the monitor as they are
+//!   (#32403). Documents of other modes have no RGB numbers: they convert to sRGB first, or show as without a proof.
 //! * Color Blindness (protanopia / deuteranopia): Viénot, Brettel & Mollon (1999), "Digital
 //!   video colourmaps for checking the legibility of displays by dichromats", Color Research &
 //!   Application 24(4): linear RGB → LMS, the missing cone response replaced by its projection
@@ -19,10 +21,12 @@
 //!   display unchanged: the canvas texture is clamped to 0–1, so there is nothing above white
 //!   to compress.
 
-use crate::color_cmds::ColorExt;
-use craft_cms::{Builtin, Curve, Intent, Lut3d, Profile, Transform, math};
-use photocraft_color::SampleType;
+use std::sync::Arc;
+
+use crate::color_cmds::{ColorExt, ProofSetup};
+use craft_cms::{Builtin, ColorSpace, Curve, Intent, Lut3d, Profile, Transform, math};
 use photocraft_color::convert::{linear_to_srgb, srgb_to_lab, srgb_to_linear};
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,6 +47,8 @@ pub enum ProofKind {
     /// Cyan, magenta and yellow plates (no black).
     CmyPlate,
     LegacyMacintoshRgb,
+    InternetStandardRgb,
+    MonitorRgb,
     Protanopia,
     Deuteranopia,
 }
@@ -57,6 +63,8 @@ impl ProofKind {
             ProofKind::Plate(_) => "workingBlackPlate",
             ProofKind::CmyPlate => "workingCmyPlate",
             ProofKind::LegacyMacintoshRgb => "legacyMacintoshRgb",
+            ProofKind::InternetStandardRgb => "internetStandardRgb",
+            ProofKind::MonitorRgb => "monitorRgb",
             ProofKind::Protanopia => "colorBlindnessProtanopia",
             ProofKind::Deuteranopia => "colorBlindnessDeuteranopia",
         }
@@ -70,6 +78,8 @@ impl ProofKind {
             "workingBlackPlate" => ProofKind::Plate(3),
             "workingCmyPlate" => ProofKind::CmyPlate,
             "legacyMacintoshRgb" => ProofKind::LegacyMacintoshRgb,
+            "internetStandardRgb" => ProofKind::InternetStandardRgb,
+            "monitorRgb" => ProofKind::MonitorRgb,
             "colorBlindnessProtanopia" => ProofKind::Protanopia,
             "colorBlindnessDeuteranopia" => ProofKind::Deuteranopia,
             _ => return None,
@@ -303,6 +313,12 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
                 Box::new(move |v| eval3(&t, &v.map(|x| srgb_encode(x.max(0.0).powf(1.8)))))
             }
         }
+        ProofKind::InternetStandardRgb | ProofKind::MonitorRgb => {
+            let t = c.display_transform_for(doc, display)?;
+            // The canvas encodes a linear document as sRGB: back to its numbers.
+            let encoded = shown.encode_srgb && shows_numbers(c, doc);
+            Box::new(move |v| eval3(&t, &if encoded { v.map(srgb_to_linear) } else { v }))
+        }
         ProofKind::Protanopia | ProofKind::Deuteranopia => {
             let to_srgb = Transform::new(&src, srgb, Intent::RelativeColorimetric, true).map_err(err)?;
             let to_mon = Transform::new(srgb, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
@@ -323,6 +339,19 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
     lut.map(Some).map_err(err)
 }
 
+/// Whether `doc` has RGB numbers for Internet Standard RGB and Monitor RGB to show. Multichannel has inks, although its
+/// picture is made in RGB.
+pub(crate) fn has_rgb_numbers(doc: &Document) -> bool {
+    crate::color_cmds::mode_space(doc.mode) == ColorSpace::Rgb && doc.mode != ColorMode::Multichannel
+}
+
+/// Whether the proof on now shows the stored numbers of `doc`, also those of a linear profile. A 32-bit document keeps
+/// the encoding every display of it has.
+pub fn shows_numbers(c: &ColorState, doc: &Document) -> bool {
+    let kind = c.proof_ref(doc.id).filter(|proof| proof.enabled).map(|proof| proof.setup.kind);
+    matches!(kind, Some(ProofKind::InternetStandardRgb | ProofKind::MonitorRgb)) && has_rgb_numbers(doc) && doc.depth != SampleType::F32
+}
+
 fn eval3(t: &Transform, v: &[f32]) -> [f32; 3] {
     let mut out = [0.0f32; 16];
     // Callers pass RGB to transforms built from RGB; a refusal leaves black.
@@ -341,26 +370,31 @@ fn is_32(s: &Session) -> std::result::Result<(), String> {
     if d.doc.depth == SampleType::F32 { Ok(()) } else { Err("32-bit Preview Options apply to 32-bit documents".into()) }
 }
 
-/// Select a simulated proof (`kind`) and turn Proof Colors on. Plates use the working CMYK.
+/// Select a simulated proof (`kind`) and turn Proof Colors on. Plates use the working CMYK, Internet Standard RGB and
+/// Monitor RGB start from an sRGB setup.
 pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
-    let cmyk = photocraft_color::ColorMode::Cmyk;
     let working = if !plates {
         None
-    } else if s.authorize.is_some() && s.color().working_reads_file(None, cmyk) {
+    } else if s.authorize.is_some() && s.color().working_reads_file(None, ColorMode::Cmyk) {
         // Automation can't read a working space stored as a profile file (as in `session_proof`): the built-in profile
         // stands in, and the result names it.
-        Some(crate::color_cmds::ProofSetup::default().profile)
+        Some(ProofSetup::default().profile)
     } else {
-        Some(s.color().resolve("working-cmyk", Some(&doc), Some(cmyk))?)
+        Some(s.color().resolve("working-cmyk", Some(&doc), Some(ColorMode::Cmyk))?)
     };
     let pv = match working {
         Some(w) => {
             let pv = s.color_mut().proof_mut_replacing(id);
             pv.setup.profile = w;
             pv.setup.name = "working-cmyk".into();
+            pv
+        }
+        None if matches!(kind, ProofKind::InternetStandardRgb | ProofKind::MonitorRgb) => {
+            let pv = s.color_mut().proof_mut_replacing(id);
+            pv.setup = ProofSetup { name: "srgb".into(), profile: Arc::new(Builtin::Srgb.profile().clone()), ..Default::default() };
             pv
         }
         None => {
@@ -424,6 +458,8 @@ pub fn specs() -> Vec<CommandSpec> {
         kind_spec!("view.proofSetup.workingBlackPlate", "Working Black Plate"),
         kind_spec!("view.proofSetup.workingCmyPlate", "Working CMY Plates"),
         kind_spec!("view.proofSetup.legacyMacintoshRgb", "Legacy Macintosh RGB (Gamma 1.8)"),
+        kind_spec!("view.proofSetup.internetStandardRgb", "Internet Standard RGB (sRGB)"),
+        kind_spec!("view.proofSetup.monitorRgb", "Monitor RGB"),
         kind_spec!("view.proofSetup.colorBlindnessProtanopia", "Color Blindness - Protanopia-type"),
         kind_spec!("view.proofSetup.colorBlindnessDeuteranopia", "Color Blindness - Deuteranopia-type"),
         CommandSpec {
@@ -438,6 +474,10 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "proof_rgb_numbers_tests.rs"]
+mod proof_rgb_numbers_tests;
 
 #[cfg(test)]
 #[path = "proof_color_blindness_gamut_tests.rs"]
