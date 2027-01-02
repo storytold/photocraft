@@ -109,6 +109,13 @@ pub(crate) fn refusal(app: &PhotocraftApp, dialog: DialogId, command: &str, para
     if !(app.session.authorize.is_some() || marked(app, dialog) || synthetic_reached(app, dialog)) {
         return None;
     }
+    policy_refusal(app, dialog, command, params)
+}
+
+/// [`refusal`] for a dialog whatever touched it: why the automation policy refuses `command` with `params` for dialog
+/// `dialog`, or None when it lets it be previewed. For a preview that can start before the synthetic input that
+/// reaches the dialog can be seen to have reached it, such as an Undo the dialog applies and previews in one pass.
+pub(crate) fn policy_refusal(app: &PhotocraftApp, dialog: DialogId, command: &str, params: &Value) -> Option<String> {
     // What confirming would be judged as (the dialog's command and fields), then what the
     // preview actually runs, which can differ (a smart filter's edit, a layer mask target).
     let confirmed = confirmed_as(app, dialog);

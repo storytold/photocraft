@@ -460,21 +460,44 @@ fn gates_refuse(app: &PhotocraftApp, file: &str) -> Result<(), String> {
 /// `ui.screenshot` captures, so a file the policy refuses must not be decoded for it. The preview job has no app, so
 /// the answer is a flag on the source, which renders with the built-in textures while it is set. It is renewed when the
 /// window opens and at the end of [`take`], which runs after every pass and every automation edit, so before the next
-/// preview job starts. A stack with no file is judged with a placeholder file: an Undo or Redo in the window can bring a
-/// file back inside a pass, which previews before this runs again, so the flag says whether the policy refuses texture
-/// files for this dialog at all.
+/// preview job starts. The stack is judged as OK would run it ([`PcGallerySource::command_params`]); one that names no
+/// file is judged with a placeholder file: an Undo or Redo in the window can bring a file back inside a pass, which
+/// previews before this runs again, so the flag says whether the policy refuses texture files for this dialog at all.
 pub(crate) fn judge_previews(app: &PhotocraftApp) {
+    judge(app, false);
+}
+
+/// [`judge_previews`] at the start of a pass that carries synthetic input. That input can change the stack (an Undo)
+/// and preview it in the same pass, before its reach can be seen, so the policy is asked for the dialog whatever the
+/// input touches; [`take`] then renews the flag with the reach known, so a dialog the input left alone previews as
+/// before.
+pub(crate) fn judge_injected_pass(app: &PhotocraftApp) {
+    if app.automation_input {
+        judge(app, true);
+    }
+}
+
+/// Sets the source's flag from the policy's answer for the open gallery; `whole_dialog` asks it for the dialog whatever
+/// touched it.
+fn judge(app: &PhotocraftApp, whole_dialog: bool) {
     let Some(g) = app.gallery.as_ref() else { return };
     let Some(hosted) = app.framework.dialogs.get_by_id::<Hosted>(g.id) else { return };
-    let effects = &hosted.workspace().session().effects;
-    let mut params = g.source.command_params(effects);
-    if !effects.iter().any(|e| !field_text(&e.fields, TEXTURE_FILE).is_empty())
+    let mut params = g.source.command_params(&hosted.workspace().session().effects);
+    let names_a_file = |params: &Value| {
+        let files = params.get("effects").and_then(Value::as_array).into_iter().flatten();
+        files.filter_map(|e| e.get("params")?.get(TEXTURE_FILE)?.as_str()).any(|file| !file.is_empty())
+    };
+    if !names_a_file(&params)
         && let Some(settings) = params.pointer_mut("/effects/0/params").and_then(Value::as_object_mut)
     {
         settings.insert(TEXTURE_FILE.into(), json!("texture.psd"));
     }
-    let refused = crate::automation_preview::refusal(app, g.id, KEY, &params).is_some();
-    g.source.textures_refused.store(refused, Ordering::Release);
+    let refused = if whole_dialog {
+        crate::automation_preview::policy_refusal(app, g.id, KEY, &params)
+    } else {
+        crate::automation_preview::refusal(app, g.id, KEY, &params)
+    };
+    g.source.textures_refused.store(refused.is_some(), Ordering::Release);
 }
 
 /// Judges each texture file an automation request on the open gallery names, before the window or its preview reads

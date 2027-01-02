@@ -800,3 +800,45 @@ fn a_stack_without_a_file_is_judged_too_so_an_undo_cannot_bring_one_back_unjudge
     judge_previews(&app);
     assert!(!refused(&app));
 }
+
+#[test]
+fn a_texture_file_the_list_has_replaced_is_still_judged() {
+    let dir = tempfile::tempdir().unwrap();
+    let stripes = stripes(dir.path());
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run(KEY, json!({"effects": [{"filter": "texturizer", "params": {"textureFile": stripes}}]})).unwrap();
+    open_smart_filter(&mut app, layer, 0).unwrap();
+    // Another texture is picked in the list: OK would drop the file, but the field stays for an Undo to bring back.
+    let id = app.gallery.as_ref().unwrap().id;
+    let h = app.framework.dialogs.get_mut_by_id::<Hosted>(id).unwrap();
+    let effect = h.workspace().session().effects[0].id;
+    h.workspace_mut().set_layer_fields(effect, [("texture".to_owned(), FieldValue::Text("brick".into()))]);
+    let g = app.gallery.as_ref().unwrap();
+    assert!(g.source.command_params(&app.framework.dialogs.get_by_id::<Hosted>(id).unwrap().workspace().session().effects).to_string().contains("brick"));
+    app.session.authorize = Some(refuse_texture_files);
+    judge_previews(&app);
+    assert!(app.gallery.as_ref().unwrap().source.textures_refused.load(Ordering::Acquire), "the stack OK would run names no file, yet the policy is asked");
+}
+
+#[test]
+fn synthetic_input_is_judged_at_the_start_of_its_pass_and_a_dialog_it_leaves_alone_after_it() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, KEY, json!({})).unwrap();
+    app.services.automation_command = Some(Box::new(refuse_texture_files));
+    let refused = |app: &PhotocraftApp| app.gallery.as_ref().unwrap().source.textures_refused.load(Ordering::Acquire);
+    judge_previews(&app);
+    assert!(!refused(&app), "a person's gallery, no input: previews files");
+    judge_injected_pass(&app);
+    assert!(!refused(&app), "no synthetic input in this pass");
+    app.automation_input = true;
+    app.automation_pass_dialogs = Some(crate::automation_preview::snapshot(&app));
+    judge_injected_pass(&app);
+    assert!(refused(&app), "an Undo in this pass previews before the input's reach is known");
+    judge_previews(&app);
+    assert!(!refused(&app), "after the pass a dialog the input left alone is not judged");
+    app.automation_input = false;
+    app.automation_pass_dialogs = None;
+}
