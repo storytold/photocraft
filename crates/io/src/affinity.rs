@@ -580,16 +580,17 @@ impl Builder<'_> {
                 const OUT_OF_BUDGET: &str = "the document's embedded images need more pixel memory than the import allows; the rest were left out";
                 // The decoded size is admitted before the decoder runs, and the decoder is limited
                 // to what is left: a compact document that repeats large images would otherwise
-                // pay for a full decode of each one after the allowance is spent.
+                // pay for a full decode of each one after the allowance is spent. With nothing
+                // left the image is refused before even its size is probed.
                 let left = self.pixel_budget / 4;
-                if let Ok((w, h)) = photocraft_codecs::probe_size(bytes)
-                    && u64::from(w).saturating_mul(u64::from(h)) > left
-                {
+                let max_pixels = MAX_PIXELS.min(left);
+                if max_pixels == 0 {
                     self.warn(OUT_OF_BUDGET);
                     return None;
                 }
-                let max_pixels = MAX_PIXELS.min(left);
-                if max_pixels == 0 {
+                if let Ok((w, h)) = photocraft_codecs::probe_size(bytes)
+                    && u64::from(w).saturating_mul(u64::from(h)) > left
+                {
                     self.warn(OUT_OF_BUDGET);
                     return None;
                 }
