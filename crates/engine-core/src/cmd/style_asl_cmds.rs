@@ -77,7 +77,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         // Agents address styles by name: keep names unique across the library.
         let name = unique_name(styles, &st.name);
         names.push(name.clone());
-        let preset = StylePreset { name, effects: st.effects, blend: st.blend, fill_opacity: st.fill_opacity, opacity: st.opacity, builtin_reset: false };
+        let preset = StylePreset {
+            name,
+            effects: st.effects,
+            blend: st.blend,
+            fill_opacity: st.fill_opacity,
+            opacity: st.opacity,
+            effects_scale: st.effects_scale,
+            builtin_reset: false,
+        };
         if let Some(g) = styles.get_mut(gi) {
             g.items.push(preset);
         }
@@ -125,7 +133,14 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let styles: Vec<AslStyle> = chosen
         .iter()
-        .map(|st| AslStyle { name: st.name.clone(), effects: st.effects.clone(), blend: st.blend, opacity: st.opacity, fill_opacity: st.fill_opacity })
+        .map(|st| AslStyle {
+            name: st.name.clone(),
+            effects: st.effects.clone(),
+            blend: st.blend,
+            opacity: st.opacity,
+            fill_opacity: st.fill_opacity,
+            effects_scale: st.effects_scale,
+        })
         .collect();
     let bytes = asl_map::write_asl(&styles, &patterns).map_err(|e| bad(EXPORT, e))?;
     let mut out = json!({"count": styles.len(), "bytes": bytes.len(), "patterns": patterns.len(), "warnings": warnings});
@@ -251,7 +266,7 @@ mod tests {
         let mut pat = s.patterns.items[1].clone();
         pat.id = "asl-replaced-pattern".into();
         let asl = |p: &photocraft_doc::Pattern| {
-            let style = AslStyle { name: "Pat".into(), effects: vec![], blend: None, opacity: None, fill_opacity: None };
+            let style = AslStyle { name: "Pat".into(), effects: vec![], blend: None, opacity: None, fill_opacity: None, effects_scale: None };
             b64_encode(&asl_map::write_asl(&[style], std::slice::from_ref(p)).unwrap())
         };
         s.execute(IMPORT, json!({"data": asl(&pat), "group": "A"})).unwrap();
@@ -276,7 +291,7 @@ mod tests {
             }
             other => other,
         };
-        let style = AslStyle { name: "Pat".into(), effects: vec![fx], blend: None, opacity: None, fill_opacity: None };
+        let style = AslStyle { name: "Pat".into(), effects: vec![fx], blend: None, opacity: None, fill_opacity: None, effects_scale: None };
         let bytes = asl_map::write_asl(&[style], std::slice::from_ref(&renamed)).unwrap();
         let r = s.execute(IMPORT, json!({"data": b64_encode(&bytes), "group": "Pats"})).unwrap();
         assert_eq!(r["patterns"], json!(["asl-test-pattern"]));
@@ -343,5 +358,235 @@ mod tests {
         }
         s.presets_mut().styles.clear();
         assert!(s.execute(EXPORT, json!({})).is_err());
+    }
+
+    #[test]
+    fn asl_global_effects_scale_persists_exports_and_scales_on_apply() {
+        use craft_psd::asl::{self, AslFile};
+        use craft_psd::descriptor::{Descriptor, Id, UnicodeString, Value as D};
+        use photocraft_geom::Rect;
+
+        let pc = |v: f64| D::UnitFloat { unit: *b"#Prc", value: v };
+        let px = |v: f64| D::UnitFloat { unit: *b"#Pxl", value: v };
+        let en = |t: &str, v: &str| D::Enumerated { type_id: Id::new(t), value: Id::new(v) };
+        let pat_ref = || {
+            D::Descriptor(Descriptor::new("Ptrn").with("Nm  ", D::Text(UnicodeString::new_nul("Tex"))).with("Idnt", D::Text(UnicodeString::new_nul("tex-1"))))
+        };
+        let scale_300 = 300.0_f64 / 72.0 * 100.0; // 416.6666666666667
+        let base_pat = {
+            let mut pat = crate::session().patterns.items[0].clone();
+            pat.id = "tex-1".into();
+            pat.name = "Tex".into();
+            pat
+        };
+        let make_asl = |name: &str, scale: Option<f64>| {
+            let mut lefx = Descriptor::new("Lefx")
+                .with("masterFXSwitch", D::Boolean(true))
+                .with(
+                    "ebbl",
+                    D::Descriptor(
+                        Descriptor::new("ebbl")
+                            .with("enab", D::Boolean(true))
+                            .with("blur", px(20.0))
+                            .with("Sftn", px(4.0))
+                            .with("useTexture", D::Boolean(true))
+                            .with("Ptrn", pat_ref())
+                            .with("Scl ", pc(100.0)),
+                    ),
+                )
+                .with(
+                    "DrSh",
+                    D::Descriptor(
+                        Descriptor::new("DrSh")
+                            .with("enab", D::Boolean(true))
+                            .with("Dstn", px(10.0))
+                            .with("blur", px(12.0))
+                            .with("Opct", pc(100.0))
+                            .with("Md  ", en("BlnM", "Nrml")),
+                    ),
+                )
+                .with(
+                    "patternFill",
+                    D::Descriptor(Descriptor::new("patternFill").with("enab", D::Boolean(true)).with("Ptrn", pat_ref()).with("Scl ", pc(75.0))),
+                );
+            if let Some(s) = scale {
+                lefx = lefx.with("Scl ", pc(s));
+            }
+            let style = Descriptor::new("Styl").with("documentMode", D::Descriptor(Descriptor::new("documentMode"))).with("Lefx", D::Descriptor(lefx));
+            let patterns = asl::parse(&asl_map::write_asl(&[], std::slice::from_ref(&base_pat)).unwrap()).unwrap().patterns;
+            let file = AslFile { patterns, pattern_error: None, styles: vec![asl::AslStyle { name: name.into(), id: "s-1".into(), style }] };
+            b64_encode(&asl::write(&file).unwrap())
+        };
+        let apply_at = |asl_b64: &str, dpi: f32| {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 192, "height": 192})).unwrap();
+            s.edit("Resolution", |doc, _| {
+                doc.resolution_dpi = dpi;
+                Ok(())
+            })
+            .unwrap();
+            s.execute("layer.new.layer", json!({"name": "Square"})).unwrap();
+            s.edit("Fill Square", |doc, active| {
+                let l = doc.layer_mut(active.unwrap()).unwrap();
+                let px = [0.5_f32, 0.5, 0.5, 1.0].repeat(128 * 128);
+                l.surface_mut().unwrap().write_region(Rect::new(32, 32, 160, 160), &px);
+                Ok(())
+            })
+            .unwrap();
+            let imp = s.execute(IMPORT, json!({"data": asl_b64, "group": "Derelict"})).unwrap();
+            let warnings = imp["warnings"].as_array().unwrap().clone();
+            let warnings: Vec<String> =
+                warnings.into_iter().filter_map(|v| v.as_str().map(str::to_string)).filter(|w| !w.contains("patterns not in the file")).collect();
+            let name = imp["imported"][0].as_str().unwrap().to_string();
+            s.execute("style.presets.apply", json!({"preset": name, "group": "Derelict"})).unwrap();
+            let doc = &s.active().unwrap().doc;
+            let fx = doc.layers.last().unwrap().effects.items.clone();
+            let rgba = photocraft_compose::render(doc, Rect::new(0, 0, 192, 192)).to_rgba8().pixels;
+            (s, name, warnings, fx, rgba)
+        };
+        let dims = |fx: &[photocraft_doc::Effect]| -> (f32, f32, f32, f32, f32, f32) {
+            let (mut bsz, mut bsft, mut btex, mut ds_d, mut ds_sz, mut pat_s) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            for e in fx {
+                match e {
+                    photocraft_doc::Effect::BevelEmboss(b) => {
+                        bsz = b.size;
+                        bsft = b.soften;
+                        btex = b.texture.as_ref().unwrap().scale;
+                    }
+                    photocraft_doc::Effect::DropShadow(d) => {
+                        ds_d = d.distance;
+                        ds_sz = d.size;
+                    }
+                    photocraft_doc::Effect::PatternOverlay { scale, .. } => pat_s = *scale,
+                    _ => {}
+                }
+            }
+            (bsz, bsft, btex, ds_d, ds_sz, pat_s)
+        };
+
+        let assert_dims = |got: (f32, f32, f32, f32, f32, f32), want: (f32, f32, f32, f32, f32, f32)| {
+            assert_eq!((got.0, got.1, got.3, got.4), (want.0, want.1, want.3, want.4), "got {got:?} vs {want:?}");
+            assert!((got.2 - want.2).abs() < 1e-5 && (got.5 - want.5).abs() < 1e-5, "got {got:?} vs {want:?}");
+        };
+
+        let asl_100 = make_asl("Base Metal 01", Some(100.0));
+        let asl_300 = make_asl("Base Metal 01", Some(scale_300));
+
+        let (_, _, w100_72, fx100_72, px100_72) = apply_at(&asl_100, 72.0);
+        let (s300_72, n300_72, w300_72, fx300_72, px300_72) = apply_at(&asl_300, 72.0);
+        let (_, _, w100_300, fx100_300, px100_300) = apply_at(&asl_100, 300.0);
+        let (_, _, w300_300, fx300_300, px300_300) = apply_at(&asl_300, 300.0);
+
+        assert!(w100_72.is_empty(), "{w100_72:?}");
+        assert!(w300_72.is_empty(), "{w300_72:?}");
+        assert!(w100_300.is_empty(), "{w100_300:?}");
+        assert!(w300_300.is_empty(), "{w300_300:?}");
+
+        // 100 % at 72 ppi and 416.6666666666667 % at 300 ppi both match their authoring resolution (1:1).
+        assert_dims(dims(&fx100_72), (20.0, 4.0, 1.0, 10.0, 12.0, 0.75));
+        assert_dims(dims(&fx300_300), (20.0, 4.0, 1.0, 10.0, 12.0, 0.75));
+        assert_eq!(px100_72, px300_300);
+
+        // 416.6666666666667 % (300 ppi) applied at 72 ppi scales by 72/300 = 24 % (rounded half up).
+        assert_dims(dims(&fx300_72), (5.0, 1.0, 0.24, 2.0, 3.0, 0.18));
+        assert_ne!(px100_72, px300_72, "72 ppi renders must differ between Scl 100 and 416.67");
+
+        // 100 % (72 ppi) applied at 300 ppi scales by 300/72 = 416.67 % (rounded half up).
+        assert_dims(dims(&fx100_300), (83.0, 17.0, 4.1666665, 42.0, 50.0, 3.125));
+        assert_ne!(px100_300, px300_300, "300 ppi renders must differ between Scl 100 and 416.67");
+
+        // Export and JSON preset persistence keep the exact stored scale and nested pattern scales unchanged.
+        let s_exp = s300_72;
+        let saved = s_exp.presets().to_json(&s_exp);
+        let mut reloaded = crate::session();
+        reloaded.patterns = s_exp.patterns.clone();
+        reloaded.load_presets_json(saved);
+        let exported = reloaded.execute(EXPORT, json!({"styles": [n300_72]})).unwrap();
+        let raw = b64_decode(exported["data"].as_str().unwrap()).unwrap();
+        let parsed = asl::parse(&raw).unwrap();
+        let lefx = parsed.styles[0].style.items.iter().find(|(k, _)| k.is("Lefx")).unwrap().1.clone();
+        let D::Descriptor(lefx) = lefx else { panic!("expected Lefx descriptor") };
+        assert_eq!(lefx.get("Scl "), Some(&pc(scale_300)));
+        let D::Descriptor(ebbl) = lefx.get("ebbl").unwrap() else { panic!("expected ebbl") };
+        assert_eq!(ebbl.get("blur"), Some(&px(20.0)));
+        assert_eq!(ebbl.get("Scl "), Some(&pc(100.0)));
+        let D::Descriptor(pf) = lefx.get("patternFill").unwrap() else { panic!("expected patternFill") };
+        assert_eq!(pf.get("Scl "), Some(&pc(75.0)));
+
+        // Repeated application at 72 ppi then 300 ppi always scales from the stored preset values.
+        let mut s_rep = reloaded;
+        s_rep.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+        s_rep.execute("layer.new.layer", json!({"name": "Layer"})).unwrap();
+        s_rep.execute("style.presets.apply", json!({"preset": n300_72})).unwrap();
+        assert_dims(dims(&s_rep.active().unwrap().doc.layers.last().unwrap().effects.items), (5.0, 1.0, 0.24, 2.0, 3.0, 0.18));
+        s_rep
+            .edit("Resolution 300", |doc, _| {
+                doc.resolution_dpi = 300.0;
+                Ok(())
+            })
+            .unwrap();
+        s_rep.execute("style.presets.apply", json!({"preset": n300_72})).unwrap();
+        assert_eq!(dims(&s_rep.active().unwrap().doc.layers.last().unwrap().effects.items), (20.0, 4.0, 1.0, 10.0, 12.0, 0.75));
+
+        // Adding a scaled style (`add: true`) never rescales existing layer effects.
+        s_rep
+            .edit("Resolution 72", |doc, _| {
+                doc.resolution_dpi = 72.0;
+                Ok(())
+            })
+            .unwrap();
+        s_rep.execute("layer.new.layer", json!({"name": "Existing"})).unwrap();
+        s_rep.execute("layer.layerStyle.dropShadow", json!({"distance": 10, "size": 12})).unwrap();
+        s_rep.execute("style.presets.apply", json!({"preset": n300_72, "add": true})).unwrap();
+        let shadows: Vec<(f32, f32)> = s_rep
+            .active()
+            .unwrap()
+            .doc
+            .layers
+            .last()
+            .unwrap()
+            .effects
+            .items
+            .iter()
+            .filter_map(|e| match e {
+                photocraft_doc::Effect::DropShadow(d) => Some((d.distance, d.size)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shadows, vec![(10.0, 12.0), (2.0, 3.0)], "existing shadow stays unscaled; incoming scales to 24 %");
+
+        // Absent `Scl ` leaves dimensions unchanged at both resolutions and exports 100 %.
+        let asl_absent = make_asl("Absent Scale", None);
+        let (mut s_abs, n_abs, w_abs, fx_abs_72, _) = apply_at(&asl_absent, 72.0);
+        let (_, _, _, fx_abs_300, _) = apply_at(&asl_absent, 300.0);
+        assert!(w_abs.is_empty(), "{w_abs:?}");
+        assert_eq!(dims(&fx_abs_72), (20.0, 4.0, 1.0, 10.0, 12.0, 0.75));
+        assert_eq!(dims(&fx_abs_300), (20.0, 4.0, 1.0, 10.0, 12.0, 0.75));
+        let abs_out = s_abs.execute(EXPORT, json!({"styles": [n_abs]})).unwrap();
+        let abs_parsed = asl::parse(&b64_decode(abs_out["data"].as_str().unwrap()).unwrap()).unwrap();
+        let D::Descriptor(abs_lefx) = abs_parsed.styles[0].style.items.iter().find(|(k, _)| k.is("Lefx")).unwrap().1.clone() else { panic!("expected Lefx") };
+        assert_eq!(abs_lefx.get("Scl "), Some(&pc(100.0)));
+
+        // Legacy saved preset JSON without `effects_scale` still loads cleanly as `None`.
+        let mut legacy = crate::session();
+        legacy.load_presets_json(json!({
+            "styles": [{
+                "name": "Legacy",
+                "items": [{"name": "Old Style", "effects": [], "blend": null, "fill_opacity": null, "opacity": null}]
+            }]
+        }));
+        assert_eq!(legacy.presets().styles[0].items[0].effects_scale, None);
+
+        // `sample_thumbnail` renders at 72 ppi, so a 300 ppi style swatch matches 72 ppi apply scaling.
+        let thumb_100 = {
+            let s = apply_at(&asl_100, 72.0).0;
+            let st = s.presets().styles.iter().find(|g| g.name == "Derelict").unwrap().items[0].clone();
+            crate::presets::styles::sample_thumbnail(&s, &st, 64)
+        };
+        let thumb_300 = {
+            let st = s_rep.presets().styles.iter().find(|g| g.name == "Derelict").unwrap().items[0].clone();
+            crate::presets::styles::sample_thumbnail(&s_rep, &st, 64)
+        };
+        assert_ne!(thumb_100, thumb_300, "thumbnail swatch must reflect effects_scale at 72 ppi");
     }
 }
