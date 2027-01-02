@@ -747,6 +747,7 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
     switch_toolbar(app, &left, id);
+    panel_docking::clear_legacy_front(app);
     panel_docking::keep_layers_name(app, before);
     restore_extras(app, id);
     // Each workspace has its own options bar, shown or hidden and at its own place, whatever it captures.
@@ -1064,6 +1065,7 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
         Some(_) | None => {}
     }
     if command == WorkspaceCommands::Reset {
+        panel_docking::clear_legacy_front(app);
         let current = app.workspaces.set.current.clone();
         restore_extras(app, &current);
         if let Some(own) = own_toolbar(&current) {

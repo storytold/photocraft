@@ -140,6 +140,45 @@ fn saved_and_legacy_layouts_load_unchanged() {
     let place = layout.place(&"history".to_owned()).expect("History is docked");
     assert_eq!(layout.group(&place).expect("History is in a dock group").active_panel(), Some(&"actions".to_owned()), "`dockTabs.history: 1` selects Actions");
     assert_eq!(legacy_view(&migrated)["panels"]["history"], json!(true));
+    assert_eq!(legacy_view(&migrated)["dockTabs"]["history"], json!(2), "migrated `dockTabs.history: 2` reads back as Layer Comps");
+    assert_eq!(legacy_view(&second)["dockTabs"]["history"], json!(1), "migrated `dockTabs.history: 1` reads back as Actions");
+}
+
+#[test]
+fn ui_set_dock_tabs_history_round_trips_layer_comps() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    let control = |app: &mut PhotocraftApp, op: &str, params: Value| {
+        let (request, _) = crate::control::ControlRequest::new(op, params);
+        match crate::control::handle(app, &ctx, &request) {
+            crate::control::Reply::Done(value) => value,
+            _ => panic!("{op} must reply synchronously"),
+        }
+    };
+
+    assert_eq!(control(&mut app, "ui.inspect", json!({}))["result"]["dockTabs"]["history"], json!(0));
+
+    // Selecting index 2 activates Layer Comps and reads back as 2 via `ui.inspect` even while History remains active in its own group.
+    assert_eq!(control(&mut app, "ui.set", json!({"dockTabs": {"history": 2}}))["ok"], json!(true));
+    assert_eq!(control(&mut app, "ui.inspect", json!({}))["result"]["dockTabs"]["history"], json!(2), "`dockTabs.history: 2` reads back as 2");
+
+    // Selecting a tab in an unrelated legacy group preserves `dockTabs.history = 2` via `ui.set` merge.
+    assert_eq!(control(&mut app, "ui.set", json!({"dockTabs": {"color": 1}}))["ok"], json!(true));
+    let inspect = control(&mut app, "ui.inspect", json!({}));
+    assert_eq!(inspect["result"]["dockTabs"]["color"], json!(1));
+    assert_eq!(inspect["result"]["dockTabs"]["history"], json!(2), "unrelated `ui.set` keeps `dockTabs.history` at 2");
+
+    // Selecting index 0 or 1 switches the read-back back to History or Actions.
+    assert_eq!(control(&mut app, "ui.set", json!({"dockTabs": {"history": 1}}))["ok"], json!(true));
+    assert_eq!(control(&mut app, "ui.inspect", json!({}))["result"]["dockTabs"]["history"], json!(1));
+    assert_eq!(control(&mut app, "ui.set", json!({"dockTabs": {"history": 0}}))["ok"], json!(true));
+    assert_eq!(control(&mut app, "ui.inspect", json!({}))["result"]["dockTabs"]["history"], json!(0));
+    assert_eq!(control(&mut app, "ui.set", json!({"dockTabs": {"history": 2}}))["ok"], json!(true));
+    assert_eq!(control(&mut app, "ui.inspect", json!({}))["result"]["dockTabs"]["history"], json!(2));
+
+    // Opening Notes puts Notes in front of Layer Comps, so Layer Comps is no longer selected and History (0) wins.
+    invoke(&mut app, "window.panel.notes", json!({ "show": true }));
+    assert_eq!(control(&mut app, "ui.inspect", json!({}))["result"]["dockTabs"]["history"], json!(0));
 }
 
 #[test]
