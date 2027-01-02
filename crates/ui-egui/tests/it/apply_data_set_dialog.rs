@@ -152,7 +152,7 @@ fn variables_data_sets_page_keeps_its_own_dialog() {
     assert_eq!(listed.len(), 1);
     assert!(listed[0]["fields"].get("defs").is_some());
     h.get_by_label("OK");
-    h.get_by_label("Define");
+    h.get_by_label("Page");
     assert!(h.query_by_label("Data Set:").is_none());
 }
 

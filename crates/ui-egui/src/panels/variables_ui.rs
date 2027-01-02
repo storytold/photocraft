@@ -8,6 +8,7 @@
 //! so [`VariablesState::params`] passes it straight through.
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
+use craft::keymap::{Chord, Platform};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
@@ -15,7 +16,7 @@ use craft::ui::contract::{
     Bind, CollectionEvent, ColumnEvent, ColumnSort, ColumnSpec, Entry, Politeness, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
     announce,
 };
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::list::ListRow;
@@ -24,9 +25,9 @@ use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Label, with_env};
-use craft::ui::sections::GroupBox;
+use craft::ui::runtime::overlay;
+use craft::ui::sections::{DialogRole, FooterButton, GroupBox};
 use craft::ui::table::{Table, sort_rows};
-use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::TextField;
 use egui::{Rect, Stroke, StrokeKind, Vec2, vec2};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,9 @@ mod value_table_tests;
 #[cfg(test)]
 #[path = "variables_description_tests.rs"]
 mod variables_description_tests;
+#[cfg(test)]
+#[path = "variables_page_switch_tests.rs"]
+mod variables_page_switch_tests;
 
 /// The page of the dialog that shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,11 +257,15 @@ pub struct VariablesDialog {
     apply: Option<usize>,
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
     opening: Option<VariablesState>,
+    /// The page the open page list proposes and has not picked yet. It is shown, and is not the state's page.
+    proposed: Option<Page>,
+    /// Start a new picker when an explicit page change replaces its proposal.
+    page_picker_revision: u64,
 }
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, table: ValueTable::default() }
+        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, table: ValueTable::default(), proposed: None, page_picker_revision: 0 }
     }
 }
 
@@ -272,25 +280,64 @@ fn entries(options: &[(&str, &str)]) -> Vec<Entry<String>> {
     options.iter().map(|(key, name)| Entry::new((*key).to_string(), label(crate::i18n::t(name)))).collect()
 }
 
-/// The two pages as the tab strip's item source, keyed by position.
-struct Pages;
+/// The pages in the order the page list shows them, each with the keys that show it while the dialog is on top.
+const PAGES: [(Page, &str); 2] = [(Page::Define, "Cmd+1"), (Page::DataSets, "Cmd+2")];
 
-impl DisplayOrder<usize> for Pages {
-    fn len(&self) -> usize {
-        2
-    }
-    fn key(&self, at: usize) -> usize {
-        at
-    }
-    fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < 2).then_some(*key)
-    }
-    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        Some(Cow::Borrowed(if at == 0 { tl!("Define") } else { tl!("Data Sets") }))
+fn page_label(page: Page) -> &'static str {
+    match page {
+        Page::Define => tl!("Define"),
+        Page::DataSets => tl!("Data Sets"),
     }
 }
 
-impl ItemSource<usize> for Pages {}
+/// The page list's entries. Each shows its keys, and names them for a screen reader where the shown form is glyphs;
+/// [`take_page_keys`] is what answers them.
+fn page_entries() -> Vec<Entry<Page>> {
+    let entry = |(page, keys): &(Page, &str)| {
+        let entry = Entry::new(*page, label(page_label(*page))).shortcut(crate::shortcuts::pretty(keys));
+        match Chord::parse(keys) {
+            Ok(chord) => entry.spoken_shortcut(chord.spoken(Platform::current())),
+            Err(_) => entry,
+        }
+    };
+    PAGES.iter().map(entry).collect()
+}
+
+/// The page after `page` in [`PAGES`], or before it with `back`, going round at the ends.
+fn step_page(page: Page, back: bool) -> Page {
+    let at = PAGES.iter().position(|(listed, _)| *listed == page).unwrap_or(0);
+    let step = if back { PAGES.len() - 1 } else { 1 };
+    PAGES[(at + step) % PAGES.len()].0
+}
+
+/// The page whose keys were pressed last this pass. Every press of a page's keys is consumed, so nothing else answers
+/// it. With Shift or Alt also held they are other keys (AltGr is Ctrl+Alt on Windows and types a character), which a
+/// shortcut match ignores: each press is judged by the modifiers it came with, since they may be up again by now.
+fn take_page_keys(ui: &egui::Ui) -> Option<Page> {
+    let pages: Vec<_> = PAGES.iter().filter_map(|(page, keys)| Some((*page, crate::shortcuts::parse(keys)?))).collect();
+    let mut pressed = None;
+    ui.input_mut(|i| {
+        i.events.retain(|event| {
+            let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
+            if modifiers.shift || modifiers.alt {
+                return true;
+            }
+            let page = pages.iter().find(|(_, keys)| keys.logical_key == *key && modifiers.matches_logically(keys.modifiers));
+            pressed = page.map(|(page, _)| *page).or(pressed);
+            page.is_none()
+        });
+    });
+    pressed
+}
+
+/// Shows `page`. The keys and the Prev and Next buttons leave the focus where it is, so the change is said.
+fn go_to_page(ctx: &egui::Context, state: &mut VariablesState, page: Page) {
+    if state.page != page {
+        state.page = page;
+        announce(ctx, page_label(page), Politeness::Polite);
+        ctx.request_repaint();
+    }
+}
 
 // Use the same wide photo and narrower layer in all four examples.
 const PHOTO: Vec2 = vec2(88.0, 44.0);
@@ -670,32 +717,53 @@ impl StackDialog for VariablesDialog {
 
     /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
     /// of the frame does not file it again.
-    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, opening, table } = self;
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
+        let id = self.id();
+        let VariablesDialog { state, layers, apply, opening, table, proposed, page_picker_revision } = self;
         let previous = state.page;
         let mut reset = false;
-        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state)).on_reset(|_| reset = true);
+        // A dialog over this one keeps the keys from it. An open list or menu of this one takes them and they do
+        // nothing: Enter there picks the row its own keys reached, which a page change under it would not move.
+        // The keys are taken here, before anything else can answer them. Their page shows after the form, so the
+        // page that is up still gets the input that came before them in this pass.
+        let keyed = if stack.is_top(id) && !ui.is_sizing_pass() { take_page_keys(ui).filter(|_| overlay::open_popups(ui.ctx()).is_empty()) } else { None };
+        // Prev and Next stand under OK and Cancel; a pick of either reads as index 2 or 3.
+        let turn = |text: &str, key: &'static str| FooterButton::new(label(text), DialogRole::Other).key(key).stays_open(true);
+        let pages = page_entries();
+        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(&mut *state))
+            .button_place(ButtonPlace::Side)
+            .extra_buttons([turn(tl!("Prev"), "prev"), turn(tl!("Next"), "next")])
+            .on_reset(|_| reset = true);
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
         }
         let mut asked = None;
         let shown = form.show(ui, |ui, _form, state| {
-            let mut page = if state.page == Page::Define { 0 } else { 1 };
-            let strip = TabStrip::new(label(tl!("Variables")))
-                .kind(TabKind::Text)
-                .shown(page)
-                .show_items(ui, &Pages, &mut |key, _| Tab::new(label(if *key == 0 { tl!("Define") } else { tl!("Data Sets") })));
-            for event in strip.response.events {
-                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-                    && let Some(key) = keys.into_iter().last()
-                {
-                    page = key.min(1);
+            // The open list proposes each row the keys reach; only a pick is a page change. Escape or a press outside
+            // drops the proposal.
+            let events = Select::new(label(tl!("Page")), Bind::given(proposed.unwrap_or(state.page)), &pages).id_salt(*page_picker_revision).show(ui).events;
+            match (events.committed(), events.last()) {
+                (Some(page), _) => {
+                    state.page = *page;
+                    *proposed = None;
                 }
+                (None, Some(event)) => *proposed = event.value().copied(),
+                (None, None) => {}
             }
-            state.page = if page == 0 { Page::Define } else { Page::DataSets };
             table.page_changed(previous, state.page);
             if layers.is_empty() {
                 Notice::new(Tone::Info, label(tl!("Open a document to define variables."))).layout(NoticeLayout::Centred).show(ui);
+            } else if let Some(page) = proposed.filter(|page| *page != state.page) {
+                // The preview uses its own widgets and a copy of the form. It can show default values while the
+                // committed data and table state stay intact.
+                let mut look = state.clone();
+                ui.push_id("variables-page-preview", |ui| match page {
+                    Page::Define => define_page(ui, layers, &mut look),
+                    Page::DataSets => {
+                        let mut view = ValueTable { selected: table.selected.clone(), ..ValueTable::default() };
+                        data_sets_page(ui, &mut look, layers, &mut view);
+                    }
+                });
             } else if state.page == Page::Define {
                 define_page(ui, layers, state, table);
             } else {
@@ -703,6 +771,19 @@ impl StackDialog for VariablesDialog {
             }
             true
         });
+        let turn = match shown.picked {
+            Some(pick @ (2 | 3)) => Some(step_page(state.page, pick == 2)),
+            _ => keyed,
+        };
+        if let Some(page) = turn {
+            if proposed.take().is_some() {
+                *page_picker_revision = page_picker_revision.wrapping_add(1);
+                ui.ctx().request_repaint();
+            }
+            let from = state.page;
+            go_to_page(ui.ctx(), state, page);
+            table.page_changed(from, state.page);
+        }
         if reset {
             // Reset restores the opening definitions, so an edited index may now refer to another variable.
             *table = ValueTable::default();
@@ -743,6 +824,10 @@ impl StackDialog for VariablesDialog {
             }
             "page" => {
                 let page = serde_json::from_value(value).map_err(bad)?;
+                let had_proposal = self.proposed.take().is_some();
+                if had_proposal || self.state.page != page {
+                    self.page_picker_revision = self.page_picker_revision.wrapping_add(1);
+                }
                 if self.state.page == page {
                     return Ok(());
                 }

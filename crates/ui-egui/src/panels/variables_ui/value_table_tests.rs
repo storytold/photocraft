@@ -130,9 +130,9 @@ fn returning_to_data_sets_resets_the_order_but_keeps_the_selected_variable() {
     h.run_steps(3);
     click_header(&mut h, "Name");
     sorted(&h, "Name", Descending, ["Title", "Photo", "Badge"]);
-    h.get_by_role_and_label(Role::Tab, "Define").click();
+    h.get_by_role_and_label(Role::Button, "Prev").click();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Tab, "Data Sets").click();
+    h.get_by_role_and_label(Role::Button, "Next").click();
     h.run_steps(3);
     sorted(&h, "Name", Ascending, ["Badge", "Photo", "Title"]);
     assert_eq!(h.get_by_role_and_label(Role::ListItem, "Title, Text Replacement").accesskit_node().is_selected(), Some(true));
