@@ -19,7 +19,8 @@ use craft::ui::contract::{Bind, Politeness, Props as _, Show as _};
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::runtime::env::Env;
-use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::runtime::focus::{FocusRequest, focus_in_run};
+use craft::ui::runtime::keys::{Intent, with_canvas_window_intents};
 use craft::ui::runtime::measure;
 use craft::ui::sections::DialogRole;
 use photocraft_algo::perspective::{PerspectiveMap, Plane as AlgoPlane, Straighten as AlgoStraighten};
@@ -122,6 +123,9 @@ pub struct PerspSession {
     opacity: f32,
     /// The layer's content bounds: the preview's source frame.
     bounds: Rect,
+    /// The options bar's control that had the focus when the bar was last drawn. A hidden bar isn't drawn, so compare it
+    /// with the focus of now.
+    bar_focus: Option<egui::Id>,
     /// The planes, the mode and the undo steps.
     pub warp: PerspectiveSession,
     textures: PreviewTextures,
@@ -208,6 +212,7 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
         preview_doc,
         opacity,
         bounds,
+        bar_focus: None,
         warp: PerspectiveSession::new(doc_rect(bounds)),
         textures,
         last_status_mode: PlaneMode::Layout,
@@ -438,11 +443,12 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, primar
             s.warp.apply(edit);
         }
     }
-    if output.apply {
+    let (enter, escape) = keys_without_a_corner(app, ui.ctx());
+    if output.apply || enter {
         commit(app);
         return;
     }
-    if output.discard {
+    if output.discard || escape {
         cancel(app);
         return;
     }
@@ -467,6 +473,21 @@ fn arrow_without_corner(ctx: &egui::Context) -> bool {
     })
 }
 
+/// This pass's Enter and Escape that reach no corner: the planes hear them only while one of their corners has the focus,
+/// which none has right after opening or after a plane was drawn (#31072). A dialog, a menu, an open list or a field keeps
+/// its keys, a focused control its Enter, the options bar both, and Escape during a drag ends the drag alone.
+fn keys_without_a_corner(app: &PhotocraftApp, ctx: &egui::Context) -> (bool, bool) {
+    let popup_open = ctx.any_popup_open() || !craft::ui::runtime::overlay::open_popups(ctx).is_empty();
+    if popup_open || app.dialog_open() || app.ui.palette.open || app.ui.canvas_tool_menu.is_some() || ctx.input(|i| i.pointer.any_down()) {
+        return (false, false);
+    }
+    // The direction is for arrows only.
+    let enter = with_canvas_window_intents(ctx, false, |intents| intents.take(Intent::Submit));
+    let bar_focus = app.distort.perspective.as_ref().and_then(|session| session.bar_focus);
+    let in_bar = bar_focus.is_some() && bar_focus == ctx.memory(|m| m.focused());
+    (enter, !in_bar && crate::window_keys::take_escape(ctx))
+}
+
 /// What the options bar shows of the open session: the mode and the plane count. A plane drawn on the canvas changes
 /// them without a command, so the options bar's content version holds them.
 pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(PlaneMode, usize)> {
@@ -477,7 +498,9 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(PlaneMode, usize)> {
 /// cancel.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(s) = app.distort.perspective.as_mut() else { return };
-    let output = PerspectiveBar::new(&s.warp).show(ui);
+    let ctx = ui.ctx().clone();
+    let (output, focused) = focus_in_run(&ctx, || PerspectiveBar::new(&s.warp).show(ui));
+    s.bar_focus = focused.and_then(|_| ctx.memory(|m| m.focused()));
     for edit in output.edits {
         s.warp.apply(edit);
     }
@@ -489,6 +512,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         sync_mode_status(app);
     }
 }
+
+#[cfg(test)]
+#[path = "../perspective_warp_enter_escape_tests.rs"]
+mod enter_escape_tests;
 
 #[cfg(test)]
 mod tests {
