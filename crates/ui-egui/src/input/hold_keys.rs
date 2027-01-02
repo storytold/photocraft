@@ -16,6 +16,37 @@ use craft::ui::runtime::commands::FirePhase;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+/// The menu already rules out a bare Alt tap on a wheel or touch event. A trackpad
+/// pinch can arrive as Zoom alone, possibly several frames before Alt goes up (#9051).
+pub(crate) fn alt_zoom(ctx: &egui::Context, raw: &egui::RawInput) {
+    use egui::Event;
+    if !raw.events.iter().any(|e| matches!(e, Event::ModifiersChanged(_) | Event::Zoom(_) | Event::WindowFocused(false))) {
+        return;
+    }
+    let id = egui::Id::unique(("photocraft-alt-zoom", raw.viewport_id));
+    let used = ctx.data_mut(|d| {
+        let (held, zoomed) = d.get_temp_mut_or_default::<(bool, bool)>(id);
+        let mut used = false;
+        for event in &raw.events {
+            match event {
+                Event::ModifiersChanged(m) => {
+                    *held = m.alt;
+                    if !*held {
+                        used |= std::mem::take(zoomed);
+                    }
+                }
+                Event::Zoom(_) if *held => *zoomed = true,
+                Event::WindowFocused(false) => (*held, *zoomed) = (false, false),
+                _ => {}
+            }
+        }
+        used
+    });
+    if used {
+        craft::ui::runtime::keys::claim_alt_tap(ctx, id);
+    }
+}
+
 /// Tools on which ⌘-arrows nudge as the Move tool's arrows do: the tools whose ⌘ press the Move
 /// stand-in takes. Photoshop excepts the Hand, Rotate View, Slice, Path and Direct
 /// Selection, shape and Pen tools (⌘ means something else to each), the Crop tools and the
