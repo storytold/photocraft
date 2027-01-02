@@ -24,6 +24,22 @@ pub struct Ramp<const N: usize = 4> {
     opacity: Vec<(f32, f32)>,
 }
 
+/// Coincident stops at zero form an edge. Only its right side can be seen,
+/// including the area outside the gradient that clamps to t = 0. Keep the
+/// earlier stops for the spline tangents and for round-tripping the source.
+pub fn color_at_origin<T: Copy>(sorted: &[(f32, T)]) -> Option<T> {
+    sorted.iter().take_while(|stop| stop.0 == 0.0).last().map(|stop| stop.1)
+}
+
+// Only touch the prepared copy. Keeping indices fixed preserves segment midpoints.
+pub(crate) fn prepare_origin<T: Copy>(sorted: &mut [(f32, T)]) {
+    if let Some(color) = color_at_origin(sorted)
+        && let Some(first) = sorted.first_mut()
+    {
+        first.1 = color;
+    }
+}
+
 impl Ramp {
     /// Peak metadata scratch for fallible preparation, including temporary stable-sort indices.
     pub fn preparation_bytes(f: &Fill) -> Result<usize, photocraft_raster::AllocationError> {
@@ -73,6 +89,7 @@ impl Ramp {
             opacity.push(*opacity_stops.get(index).ok_or(AllocationError::SizeOverflow)?);
         }
         mids.extend_from_slice(midpoints);
+        prepare_origin(&mut color);
         Ok(Some(Self { color, mids, opacity }))
     }
 
@@ -92,6 +109,7 @@ impl<const N: usize> Ramp<N> {
         color.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut opacity = opacity_stops.clone();
         opacity.sort_by(|a, b| a.0.total_cmp(&b.0));
+        prepare_origin(&mut color);
         Some(Ramp { color, mids: midpoints.clone(), opacity })
     }
 
@@ -423,6 +441,23 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gradient_coincident_zero_stops_use_the_right_color_when_clamped() {
+        use photocraft_doc::effects::Gradient;
+        let stops = vec![(0.0, Color::WHITE), (1.0, Color::WHITE), (0.0, Color::BLACK)];
+        let fill = Fill::gradient(stops.clone(), 0.0, 1.0, GradientStyle::Linear, false);
+        let overlay = Gradient { stops, ..Gradient::default() };
+        let ramp = Ramp::new(&fill).unwrap();
+        let budgeted = Ramp::try_new(&fill, usize::MAX).unwrap().unwrap();
+        for t in [-0.1_f32, 0.0, 0.5, 1.0] {
+            let expected = [t.max(0.0), t.max(0.0), t.max(0.0), 1.0];
+            assert_eq!(ramp.sample(t), expected);
+            assert_eq!(budgeted.sample(t), expected);
+            assert_eq!(crate::effects::sample_gradient(&overlay, t), expected);
+        }
+        assert_eq!(overlay.stops[0].1, Color::WHITE);
+    }
 
     #[test]
     fn small_mask_aligned_ellipses_keep_their_ramp_far_from_the_canvas_origin() {
