@@ -93,6 +93,35 @@ fn a_call_naming_a_hidden_or_locked_layer_is_refused_and_one_naming_a_shown_laye
     }
     s.execute("image.adjustments.invert", json!({"layer": background.0})).unwrap();
     assert_eq!(pixel(&s, background, 0, 0)[..3], [0.0, 0.0, 0.0], "the named Background is inverted");
+    for id in &IDS[1..] {
+        s.execute(id, json!({"layer": background.0})).unwrap_or_else(|e| panic!("{id} naming the shown Background: {e}"));
+    }
+}
+
+#[test]
+fn a_call_naming_a_locked_layer_is_refused_while_the_active_layer_is_free() {
+    let (mut s, background, paint) = session();
+    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    assert_refused(&mut s, &json!({"layer": paint.0}), "locked", "named locked layer");
+    for id in IDS {
+        let named = json!({"layer": background.0});
+        assert!(s.is_enabled_with(id, &named), "{id} naming the free Background: {:?}", s.disabled_reason_with(id, &named));
+    }
+}
+
+/// A colour-channel target is the layer's own pixels, so a hidden or locked layer greys it as it
+/// greys the composite (not measured separately in the reference application).
+#[test]
+fn a_colour_channel_target_over_a_hidden_or_locked_layer_is_greyed_like_the_pixels() {
+    for target in [json!({"target": {"color": 0}}), json!({"target": {"colors": [0, 2]}})] {
+        let (mut s, _, _) = session();
+        s.execute("layer.setProps", json!({"visible": false})).unwrap();
+        assert_refused(&mut s, &target, "hidden", &format!("hidden, {target}"));
+        let (mut s, _, _) = session();
+        s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        assert_refused(&mut s, &target, "locked", &format!("locked, {target}"));
+    }
 }
 
 /// An alpha channel or the Quick Mask targeted over a hidden or locked layer keeps today's
