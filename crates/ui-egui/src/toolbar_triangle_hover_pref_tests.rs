@@ -69,21 +69,25 @@ fn the_corner_triangles_follow_the_preference_in_one_and_two_columns() {
             h.query_by_label("Show in two columns").expect("the floating palette's column button").click();
             h.run_steps(4);
         }
+        // Every tool slot and "…" (the rail's cells), Screen Mode and Add or generate images, by name.
+        let all_marked = |h: &H, state: &str| {
+            let names = marked(h);
+            assert_eq!(names.len(), cells(h.state()) + 2, "{columns} columns, {state}: {names:?}");
+            for one in ["Frame Tool", "Zoom Tool", "Gradient Tool", "Edit Toolbar…", "Screen Mode", "Add or generate images"] {
+                assert!(names.iter().any(|name| name.ends_with(one)), "{columns} columns, {state}: {one} has the triangle: {names:?}");
+            }
+            assert!(!names.iter().any(|name| name.contains("Quick Mask") || name.contains("color")), "{columns} columns, {state}: {names:?}");
+        };
         set(&mut h, true);
-        let on = marked(&h);
         if columns == 1 {
+            let on = marked(&h);
             assert!(on.is_empty(), "{columns} columns, on: no triangle: {on:?}");
         } else {
-            assert_eq!(on.len(), cells(h.state()) + 2, "{columns} columns, on: tool and footer buttons have triangles: {on:?}");
+            // Hover flyouts are off in a multi-column rail, so the tool cells and the footer buttons keep their triangles.
+            all_marked(&h, "on");
         }
         set(&mut h, false);
-        let names = marked(&h);
-        // Every tool slot and "…" (the rail's cells), Screen Mode and Add or generate images.
-        assert_eq!(names.len(), cells(h.state()) + 2, "{columns} columns, off: {names:?}");
-        for one in ["Frame Tool", "Zoom Tool", "Gradient Tool", "Edit Toolbar…", "Screen Mode", "Add or generate images"] {
-            assert!(names.iter().any(|name| name.ends_with(one)), "{columns} columns, off: {one} has the triangle: {names:?}");
-        }
-        assert!(!names.iter().any(|name| name.contains("Quick Mask") || name.contains("color")), "{columns} columns, off: {names:?}");
+        all_marked(&h, "off");
     }
 }
 
