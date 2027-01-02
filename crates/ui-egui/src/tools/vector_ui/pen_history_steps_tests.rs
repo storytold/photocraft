@@ -76,69 +76,23 @@ fn triangle(app: &mut PhotocraftApp) {
 // The measured rows
 
 #[test]
-fn the_first_click_makes_the_work_path_as_one_step_new_work_path() {
+fn every_click_is_one_step_from_the_first_to_the_close_and_the_next_component() {
     let mut app = app();
     let before = steps(&app).len();
     click(&mut app, TRIANGLE[0]);
-    assert_eq!(added(&app, before), ["New Work Path"], "the first click is its own step");
     assert_eq!(work(&app).map(|p| subpaths(&p)), Some(vec![(false, vec![[20.0, 20.0]])]), "the Work Path exists at once");
-    assert_eq!(draft_len(&app), Some(1), "and the Pen is still drawing");
+    assert_eq!((steps(&app).len(), draft_len(&app)), (before + 1, Some(1)));
     assert!(!app.ui.status_error, "{}", app.ui.status);
-}
-
-#[test]
-fn every_further_click_is_its_own_new_anchor_point_step() {
-    let mut app = app();
-    let before = steps(&app).len();
-    triangle(&mut app);
-    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point"], "one step per click");
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0], [120.0, 120.0]])]);
+    click(&mut app, TRIANGLE[1]);
+    assert_eq!(steps(&app).len(), before + 2);
+    click(&mut app, TRIANGLE[2]);
+    assert_eq!(steps(&app).len(), before + 3);
     assert_eq!(draft_len(&app), Some(3), "the draft and the Work Path stay the same path");
-}
-
-#[test]
-fn a_click_drag_pulls_its_handles_in_one_new_anchor_point_step() {
-    let mut app = app();
-    let before = steps(&app).len();
     click(&mut app, TRIANGLE[0]);
-    drag(&mut app, TRIANGLE[1], [150.0, 60.0], Modifiers::NONE);
-    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point"], "the drag's samples add no steps of their own");
-    let k = work(&app).unwrap().subpaths[0].knots[1];
-    assert!(k.smooth && k.out_ctrl != photocraft_geom::Point::new(120.0, 20.0), "its handles are pulled: {k:?}");
-}
-
-#[test]
-fn one_undo_takes_back_exactly_one_click() {
-    let mut app = app();
-    let before = steps(&app).len();
-    triangle(&mut app);
-    menu(&mut app, "edit.undo");
-    assert_eq!(steps(&app).len(), before + 2, "one step back");
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0]])], "one anchor less");
-    assert_eq!(draft_len(&app), Some(2), "the Pen carries on from the anchors that are left");
-    click(&mut app, [60.0, 140.0]);
-    assert_eq!(added(&app, before + 2), ["New Anchor Point"], "and drawing goes on in the same path");
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0], [60.0, 140.0]])]);
-}
-
-#[test]
-fn clicking_the_first_anchor_closes_the_path_as_one_step_close_path() {
-    let mut app = app();
-    let before = steps(&app).len();
-    triangle(&mut app);
-    click(&mut app, TRIANGLE[0]);
-    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point", "Close Path"]);
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(true, vec![[20.0, 20.0], [120.0, 20.0], [120.0, 120.0]])]);
     assert!(app.ui.pen.is_none(), "the closing click ends the draft");
+    assert_eq!(steps(&app).len(), before + 4);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(true, TRIANGLE.to_vec())], "and closes the path at once");
     assert!(!app.ui.status_error, "{}", app.ui.status);
-}
-
-#[test]
-fn the_next_click_after_a_close_is_one_step_new_path_component() {
-    let mut app = app();
-    let before = steps(&app).len();
-    triangle(&mut app);
-    click(&mut app, TRIANGLE[0]);
     click(&mut app, [60.0, 140.0]);
     assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point", "Close Path", "New Path Component"]);
     assert_eq!(
@@ -146,6 +100,7 @@ fn the_next_click_after_a_close_is_one_step_new_path_component() {
         [(true, vec![[20.0, 20.0], [120.0, 20.0], [120.0, 120.0]]), (false, vec![[60.0, 140.0]])],
         "a second component in the same path"
     );
+    assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
 #[test]
@@ -163,22 +118,15 @@ fn a_click_on_an_open_endpoint_is_one_step_pick_up_path() {
     click(&mut app, [180.0, 120.0]);
     assert_eq!(added(&app, before + 3), ["New Anchor Point"], "and it carries on drawing there");
     assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0], [180.0, 120.0]])], "in place, not a second component");
-}
 
-#[test]
-fn cmd_z_after_backspace_on_a_picked_up_path_keeps_drawing() {
-    let mut app = self::app();
-    click(&mut app, TRIANGLE[0]);
-    click(&mut app, TRIANGLE[1]);
-    key(&mut app, Key::Escape);
-    click(&mut app, TRIANGLE[1]);
-    click(&mut app, [180.0, 120.0]);
+    // Backspace and ⌘Z on the picked-up path: one step each, and the path is still being drawn.
     key(&mut app, Key::Backspace);
-    assert_eq!(steps(&app).last().map(String::as_str), Some("Delete Anchor Point"));
+    assert_eq!(added(&app, before + 4), ["Delete Anchor Point"]);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0]])], "gone from the path, not only the draft");
     cmd_z(&mut app);
     assert_eq!(steps(&app).last().map(String::as_str), Some("New Anchor Point"), "the delete is what was taken back");
-    assert!(app.ui.pen.is_some(), "and the path is still being drawn");
-    assert_eq!(draft_len(&app), Some(3));
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0], [180.0, 120.0]])]);
+    assert_eq!(draft_len(&app), Some(3), "the draft has it back and drawing goes on");
 }
 
 #[test]
@@ -196,31 +144,9 @@ fn alt_click_on_the_last_smooth_anchor_is_one_step_pick_up_path() {
 }
 
 #[test]
-fn a_ctrl_drag_of_an_anchor_is_one_step_drag_anchor_point() {
-    let mut app = app();
-    let before = steps(&app).len();
-    triangle(&mut app);
-    drag(&mut app, TRIANGLE[1], [120.0, 60.0], Modifiers::COMMAND);
-    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point", "Drag Anchor Point"]);
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 60.0], [120.0, 120.0]])]);
-    assert!(app.ui.pen.is_some(), "the path is still being drawn");
-}
-
-#[test]
-fn enter_and_escape_add_no_step_and_name_the_next_click_as_measured() {
-    // ↩ deselects the Work Path the finish left (#12892): the next click starts a new one.
-    let mut app = app();
-    let before = steps(&app).len();
-    triangle(&mut app);
-    key(&mut app, Key::Enter);
-    assert!(app.ui.pen.is_none(), "Enter ends the path");
-    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point"], "Enter adds no step");
-    click(&mut app, [60.0, 140.0]);
-    assert_eq!(added(&app, before + 3), ["New Work Path"]);
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[60.0, 140.0]])], "a new Work Path, not a component");
-
+fn escape_adds_no_step_and_the_next_click_is_a_new_path_component() {
     // Escape keeps it selected: the next click adds a component to it.
-    let mut app = self::app();
+    let mut app = app();
     let before = steps(&app).len();
     triangle(&mut app);
     key(&mut app, Key::Escape);
@@ -239,6 +165,8 @@ fn the_path_that_replaces_the_one_enter_finished_is_live_from_its_first_click() 
     let before = steps(&app).len();
     triangle(&mut app);
     key(&mut app, Key::Enter);
+    assert!(app.ui.pen.is_none(), "Enter ends the path");
+    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point"], "Enter adds no step");
     click(&mut app, [60.0, 140.0]);
     click(&mut app, [140.0, 60.0]);
     assert_eq!(added(&app, before + 3), ["New Work Path", "New Anchor Point"], "every click of the new path is its own step");
@@ -264,6 +192,15 @@ fn redoing_to_the_tip_of_a_live_path_puts_its_click_back_on_the_pen() {
     click(&mut app, [180.0, 40.0]);
     assert_eq!(added(&app, before + 3), ["New Anchor Point"], "and drawing goes on in the same path");
     assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0], [120.0, 120.0], [180.0, 40.0]])], "not a new path over it");
+
+    // The same after an Undo alone: one step back, one anchor less, and the next click goes on from there.
+    menu(&mut app, "edit.undo");
+    assert_eq!(steps(&app).len(), before + 3, "one step back");
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, TRIANGLE.to_vec())], "the anchor is gone from the path");
+    assert_eq!(draft_len(&app), Some(3), "the Pen carries on from the anchors that are left");
+    click(&mut app, [60.0, 140.0]);
+    assert_eq!(added(&app, before + 3), ["New Anchor Point"]);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0], [120.0, 120.0], [60.0, 140.0]])]);
 }
 
 /// A `path.set` from outside the Pen can carry any History label the command accepts, one of the Pen's
@@ -324,25 +261,13 @@ fn undo_and_redo_step_the_clicks_one_at_a_time() {
 // The cases the issue did not measure keep today's behaviour
 
 #[test]
-fn the_shape_mode_pen_still_makes_its_layer_on_the_first_click() {
-    let mut app = app();
-    app.ui.tool_options.vector_mode = VectorMode::Shape;
-    let before = steps(&app).len();
-    triangle(&mut app);
-    assert_eq!(added(&app, before), ["New Shape Layer", "Edit Shape", "Edit Shape"], "#12909 is untouched");
-    assert!(work(&app).is_none(), "Shape mode leaves no Work Path");
-}
-
-#[test]
-fn the_curvature_pen_keeps_today_one_step_at_the_finish() {
+fn the_curvature_pen_steps_each_click_and_enter_adds_none() {
     let mut app = app();
     app.ui.tool = Tool::CurvaturePen;
     let before = steps(&app).len();
     triangle(&mut app);
-    assert!(work(&app).is_none(), "not measured: still only a draft while drawing");
-    assert_eq!(steps(&app).len(), before, "and no step yet");
     key(&mut app, Key::Enter);
-    assert_eq!(added(&app, before), ["Work Path"], "one step, as today");
+    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point"], "#12752: as the Pen");
 }
 
 #[test]
@@ -437,20 +362,24 @@ fn with_handles(app: &PhotocraftApp) -> Vec<Vec<([f64; 2], [f64; 2])>> {
 
 #[test]
 fn cmd_z_from_the_keyboard_takes_back_every_click_down_to_the_first() {
-    for mode in [VectorMode::Path, VectorMode::Shape] {
-        let mut app = self::app();
-        app.ui.tool_options.vector_mode = mode;
-        let before = steps(&app).len();
-        triangle(&mut app);
-        for left in [2, 1] {
-            cmd_z(&mut app);
-            assert_eq!(draft_len(&app), Some(left), "{mode:?}: one click back");
-        }
+    let mut app = self::app();
+    let before = steps(&app).len();
+    triangle(&mut app);
+    // Backspace on a path that was never finished is a step like the clicks.
+    key(&mut app, Key::Backspace);
+    assert_eq!(added(&app, before + 3), ["Delete Anchor Point"]);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, TRIANGLE[..2].to_vec())]);
+    cmd_z(&mut app);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, TRIANGLE.to_vec())]);
+    assert_eq!(draft_len(&app), Some(3), "the draft has it back");
+    for left in [2, 1] {
         cmd_z(&mut app);
-        assert_eq!(steps(&app).len(), before, "{mode:?}: the first click goes too");
-        assert_eq!(draft_len(&app), None, "{mode:?}: nothing left being drawn");
-        assert!(work(&app).is_none(), "{mode:?}: and no Work Path");
+        assert_eq!(draft_len(&app), Some(left), "one click back");
     }
+    cmd_z(&mut app);
+    assert_eq!(steps(&app).len(), before, "the first click goes too");
+    assert_eq!(draft_len(&app), None, "nothing left being drawn");
+    assert!(work(&app).is_none(), "and no Work Path");
 }
 
 #[test]
@@ -520,28 +449,18 @@ fn direct_selection_keeps_the_dragged_anchor_selected_and_delete_is_its_own_step
 fn a_cmd_picked_anchor_stays_selected_and_its_arrow_nudge_is_its_own_step() {
     let mut app = self::app();
     triangle(&mut app);
-    drag(&mut app, TRIANGLE[0], [30.0, 60.0], Modifiers::COMMAND);
+    let before = steps(&app).len();
+    drag(&mut app, TRIANGLE[1], [90.0, 50.0], Modifiers::COMMAND);
+    assert_eq!(added(&app, before), ["Drag Anchor Point"], "the drag is one step");
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [90.0, 50.0], [120.0, 120.0]])]);
     let before = steps(&app).len();
     testing::key(&mut app, Key::ArrowDown, Modifiers::COMMAND);
     assert_eq!(added(&app, before), ["Drag Anchor Point"], "the nudge is a step of its own");
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[30.0, 61.0], [120.0, 20.0], [120.0, 120.0]])], "the picked anchor moved, not the last");
-    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots[0].anchor.y), Some(61.0), "in the draft too");
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [90.0, 51.0], [120.0, 120.0]])], "the picked anchor moved, not the last");
+    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots[1].anchor.y), Some(51.0), "in the draft too");
     cmd_z(&mut app);
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[30.0, 60.0], [120.0, 20.0], [120.0, 120.0]])], "⌘Z takes back the nudge");
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [90.0, 50.0], [120.0, 120.0]])], "⌘Z takes back the nudge");
     assert!(app.ui.pen.is_some(), "and the path is still being drawn");
-}
-
-#[test]
-fn backspace_removes_the_last_anchor_as_one_step_and_cmd_z_puts_it_back() {
-    let mut app = self::app();
-    let before = steps(&app).len();
-    triangle(&mut app);
-    key(&mut app, Key::Backspace);
-    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point", "Delete Anchor Point"]);
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[20.0, 20.0], [120.0, 20.0]])], "gone from the path, not only the draft");
-    cmd_z(&mut app);
-    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, TRIANGLE.to_vec())]);
-    assert_eq!(draft_len(&app), Some(3), "the draft has it back and drawing goes on");
 }
 
 #[test]

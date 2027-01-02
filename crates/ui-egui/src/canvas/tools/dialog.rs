@@ -29,6 +29,8 @@ pub(crate) struct DialogTools {
     pick: Option<DialogPick>,
     /// The modifiers held at the press.
     mods: Mods,
+    /// The pointer moved past the click distance since the press: the gesture is a drag, not a click.
+    dragged: bool,
     /// The Pattern Fill drag, from its press to its release.
     phase: Option<PhaseDrag>,
 }
@@ -129,6 +131,9 @@ impl CanvasTool for DialogTool<'_> {
                 DialogPick::CurvesPoint => (canvas_input::add_curve_point(app, at, mods.shift), true),
                 DialogPick::Color => (sampled_pasteboard || canvas_input::pick_color(app, at), !follows),
                 DialogPick::ParamDropper => (canvas_input::pick_dropper(app, at, mods), !follows),
+                // Stroke Path and Stroke Subpath pick on the release of a click: a drag that starts on the picture keeps
+                // today's behaviour, so the press only claims the gesture, and only when no modifier is held.
+                DialogPick::FillForeground if canvas_input::picks_on_release(app) => (mods.is_none(), false),
                 // A drag after the press was not measured, so the press is the whole gesture.
                 DialogPick::FillForeground if !mods.alt && crate::stroke_ui::pick_on_canvas(app, at) => (true, true),
                 DialogPick::FillForeground => (canvas_input::pick_fill_foreground(app, at, mods), true),
@@ -161,11 +166,13 @@ impl CanvasTool for DialogTool<'_> {
         self.state.press = Some(at);
         self.state.pick = Some(pick);
         self.state.mods = mods;
+        self.state.dragged = false;
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press else { return };
+        self.state.dragged = true;
         let at = doc_point(pointer, cx);
         if self.pick_pasteboard(at, pointer, cx) {
             return;
@@ -204,9 +211,17 @@ impl CanvasTool for DialogTool<'_> {
         let at = doc_point(pointer, cx);
         let pick = self.pick;
         let press = self.state.press;
+        // A click of Stroke Path's or Stroke Subpath's pick: the press never left its place, so it picks now.
+        let click = (!self.state.dragged && self.state.pick == Some(pick)).then_some(press).flatten().filter(|_| pick == DialogPick::FillForeground);
+        let mods = self.state.mods;
         let state = &mut *self.state;
         // The release's own position counts, so a drag ending past the last move still lands there.
         self.scope.with_app(|app| {
+            if let Some(start) = click
+                && canvas_input::picks_on_release(app)
+            {
+                canvas_input::pick_fill_foreground(app, start, mods);
+            }
             if pick == DialogPick::SatinDrag
                 && let Some(start) = press
             {

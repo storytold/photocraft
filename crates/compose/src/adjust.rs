@@ -3,6 +3,8 @@
 //! Formulas are documented approximations of Photoshop behaviour. Exact matching is tuned in
 //! milestone M7 against Photoshop-rendered PSD composites (the oracle in `testkit`).
 
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
 use photocraft_color::convert::{D50, SRGB_TO_XYZ_D50, XYZ_D50_TO_SRGB, lab_to_srgb, mat3_mul, rgb_to_gray, srgb_to_lab, srgb_to_linear};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Adjustment;
@@ -22,6 +24,10 @@ mod tone;
 pub mod vibrance_modern;
 
 #[cfg(test)]
+#[path = "exposure_gray_gamma_tests.rs"]
+mod exposure_gray_gamma_tests;
+
+#[cfg(test)]
 use channels::lab_denorm;
 pub use channels::{
     LAB_NEUTRAL, LabOp, apply_cmy, cmy_adjustment, cmyk_channel_adjustment, cmyk_mixer, ink_brightness_contrast_lut, ink_luma, ink_through,
@@ -29,12 +35,12 @@ pub use channels::{
     stored_channels, threshold_white,
 };
 use channels::{apply_lab, gray_from_srgb_lightness, legacy_brightness_contrast, legacy_brightness_contrast_hdr};
-use color::gradient;
 pub use color::{
     BalanceCurve, VIBRANCE_BOOST, VIBRANCE_GREY, bayer4, black_white_gray, color_balance_channel, colorize_saturation, hdr_saturation_factor, hsl_to_rgb,
     hue_range_tables, hue_saturation, hue_saturation_in, lut3d_sample, photo_filter_matrix, range_lightness, rgb_to_hsl, selective_color,
     selective_color_weights, vibrance_lin, vibrance_px,
 };
+use color::{gradient, gradient_dither, gradient_dither_amp, gradient3};
 pub use grain::{GrainParams, grain_px};
 #[cfg(test)]
 use tone::LUT_SIZE;
@@ -47,8 +53,8 @@ pub use tone::{
 use tone::{lut, map_rgb};
 
 /// The document tone curve used to linearize values for adjustments that
-/// work in linear light (Exposure). Until ICC profiles are wired in (M8) this
-/// approximates the Photoshop defaults: sRGB for colour documents and the
+/// work in linear light (Exposure). The fallback approximates the defaults:
+/// sRGB for colour documents and the
 /// "Dot Gain 20%" grey profile (≈ gamma 1.73, fitted on the corpus) for
 /// grayscale documents. 32-bit documents store linear light already.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,13 +78,25 @@ impl Transfer {
             _ => Transfer::Srgb,
         }
     }
+
+    /// Transfer for adjustments on document pixels. Integer Gray Gamma 2.2 documents
+    /// use their embedded tone curve. Other modes and profiles use the default transfer.
+    pub fn for_profile(mode: ColorMode, depth: SampleType, icc: Option<&Arc<Vec<u8>>>) -> Self {
+        if mode == ColorMode::Grayscale && depth != SampleType::F32 && icc.is_some_and(is_gray_gamma_22) {
+            Self::Gamma(2.2)
+        } else {
+            Self::for_document(mode, depth)
+        }
+    }
+
     /// Whether the samples are linear light already (a 32-bit document's).
     pub(crate) fn is_linear(self) -> bool {
         self == Transfer::Gamma(1.0)
     }
+
     /// The tone curve Exposure linearises through: RGB documents use a pure 2.2 power, not the
     /// sRGB curve (psd-tools adjustment_nested_composition_4: an offset of 0.1738 lifts 76 to 134,
-    /// not 136; ag-psd masks), grey documents their dot-gain gamma.
+    /// not 136; ag-psd masks). Grayscale uses the selected gamma.
     pub fn for_exposure(self) -> Self {
         match self {
             Transfer::Srgb => Transfer::Gamma(2.2),
@@ -103,16 +121,37 @@ impl Transfer {
     }
 }
 
-/// Where Exposure's encode in RGB documents turns from the 2.2 power into a straight line, and
-/// that line's slope, which meets the power at the turn. Fitted on Photoshop's 8-bit Exposure
+/// Where Exposure's encode turns from the 2.2 power into a straight line, in RGB documents and in
+/// grey ones with a Gray Gamma 2.2 profile (#14633), and that line's slope, which meets the power
+/// at the turn. Fitted on Photoshop's 8-bit Exposure
 /// ramps (#14635), not derived: a pure power is up to 2 levels off in the darkest results.
 const EXPOSURE_TOE: f32 = 2.44e-4;
 const EXPOSURE_TOE_SLOPE: f32 = 93.4;
 
-/// Linear light → an RGB document's tone, for Exposure only: `x ^ (1/2.2)` with a linear toe
+/// Linear light → tone through the 2.2 transfer, for Exposure only: `x ^ (1/2.2)` with a linear toe
 /// below [`EXPOSURE_TOE`]. compose.wgsl's `exposure_encode` does the same.
 fn exposure_encode(v: f32) -> f32 {
     if v < EXPOSURE_TOE { v.max(0.0) * EXPOSURE_TOE_SLOPE } else { v.powf(1.0 / 2.2) }
+}
+
+fn is_gray_gamma_22(bytes: &Arc<Vec<u8>>) -> bool {
+    // Render contexts can be recreated each frame. Cache the decision for the immutable
+    // profile allocation without keeping the profile alive after the document drops it.
+    type Cache = Mutex<Vec<(Weak<Vec<u8>>, bool)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|(key, _)| key.strong_count() > 0);
+    if let Some((_, matches)) = cache.iter().find(|(key, _)| key.as_ptr() == Arc::as_ptr(bytes)) {
+        return *matches;
+    }
+    let matches = craft_cms::Profile::parse(bytes).is_ok_and(|p| {
+        p.color_space == craft_cms::ColorSpace::Gray
+            && p.a2b.iter().chain(&p.b2a).all(Option::is_none)
+            // ICC v2 curveType stores the exponent in unsigned 8.8 fixed point.
+            && matches!(p.gray_trc, Some(craft_cms::Curve::Gamma(g)) if (g - 2.2).abs() <= 0.5 / 256.0)
+    });
+    cache.push((Arc::downgrade(bytes), matches));
+    matches
 }
 
 /// Applies an adjustment assuming an sRGB document.
@@ -210,7 +249,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             apply_tone(buf, *space, &luts, identity, float_tone_extrapolates(adj, depth, mode));
         }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
-            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth == Some(SampleType::F32)));
+            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth));
             map_rgb(buf, |c| {
                 let (dh, ds, dl) = match &table {
                     Some(t) => {
@@ -308,6 +347,10 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
         Adjustment::GradientMap { stops, reverse, dither, .. } => {
             let (w, x0, y0) = (buf.rect.width().max(1) as usize, buf.rect.x0, buf.rect.y0);
             let gray_lightness = mode == ColorMode::Grayscale && depth != Some(SampleType::F32);
+            let mapped = |t: f32| {
+                let o = gradient(stops, t);
+                if gray_lightness { gray_from_srgb_lightness(o) } else { o }
+            };
             for (i, p) in buf.px.iter_mut().enumerate() {
                 if p[3] <= 0.0 {
                     continue;
@@ -319,14 +362,29 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 if *reverse {
                     t = 1.0 - t;
                 }
-                let mut o = gradient(stops, t);
-                if gray_lightness {
-                    o = gray_from_srgb_lightness(o);
-                }
-                if *dither {
-                    let d = bayer4(x0 + (i % w) as i32, y0 + (i / w) as i32) / 255.0;
-                    o = o.map(|v| (v + d).clamp(0.0, 1.0));
-                }
+                let o = if *dither {
+                    let (px, py) = (x0 + (i % w) as i32, y0 + (i / w) as i32);
+                    // The slope-scaled noise is the 8-bit fix for banding (#14700): 16- and 32-bit
+                    // documents keep the ordered dither they had, and so does a buffer of unknown
+                    // depth (`None`). The 8-bit Gradient Map command passes `Some(U8)` (engine
+                    // `pixels.rs`), so it writes what its adjustment-layer preview shows. An 8-bit
+                    // Grayscale document, not measured, keeps the ordered dither too.
+                    let (o, d) = if depth == Some(SampleType::U8) && !gray_lightness {
+                        let (a, _b) = gradient_dither(px, py);
+                        let eps = 1.0 / 255.0;
+                        let (t_lo, t_hi) = ((t - eps).max(0.0), (t + eps).min(1.0));
+                        // One walk of the stops gives the colour and both slope samples.
+                        let [c_lo, o, c_hi] = gradient3(stops, [t_lo, t, t_hi]);
+                        let span = (t_hi - t_lo).max(1e-6);
+                        let slope = (0..3).fold(0.0f32, |m, ch| m.max((c_hi[ch] - c_lo[ch]).abs() / span));
+                        (o, a * gradient_dither_amp(slope) / 255.0)
+                    } else {
+                        (mapped(t), bayer4(px, py) / 255.0)
+                    };
+                    o.map(|v| (v + d).clamp(0.0, 1.0))
+                } else {
+                    mapped(t)
+                };
                 p[..3].copy_from_slice(&o);
             }
         }
@@ -569,11 +627,17 @@ mod brightness_contrast_layer_legacy_pivot_tests;
 #[cfg(test)]
 mod curves_channel_composite_tests;
 #[cfg(test)]
+mod curves_cmyk_composite_tests;
+#[cfg(test)]
+mod gradient_map_dither_tests;
+#[cfg(test)]
 mod gradient_map_grayscale_tests;
 #[cfg(test)]
 mod levels_cmyk_composite_tests;
 #[cfg(test)]
 mod levels_degenerate_input_tests;
+#[cfg(test)]
+mod posterize_32_levels_tests;
 #[cfg(test)]
 mod threshold_luminance_ties_tests;
 #[cfg(test)]
@@ -581,6 +645,9 @@ mod tone_tests;
 
 #[cfg(test)]
 mod hue_saturation_range_multiply_tests;
+
+#[cfg(test)]
+mod hue_range_edges_tests;
 
 /// Where the destructive command's legacy Brightness/Contrast scales contrast around: 128 of 255
 /// (measured: contrast 80 keeps 128 at 128; a 0.5 pivot moved it to 130).

@@ -277,8 +277,10 @@ fn spread(w: &mut [f64], lo: i64, a: i64, b: i64, v: f64) {
 fn weights(o: i32, scale: f64, kernel: Kernel, edge: Option<(i32, i32)>, content: (i32, i32)) -> (i32, Vec<f64>) {
     match kernel {
         Kernel::Nearest => {
-            let u = (o as f64 + 0.5) / scale - 0.5;
-            ((u + 0.5).floor() as i32, vec![1.0])
+            // The source pixel under the centre, `floor((o + 0.5) / scale)`; the nudge keeps a
+            // centre exactly on a pixel boundary (which a rounded `scale` puts a hair below it)
+            // on the later pixel, as `cover` does.
+            (((o as f64 + 0.5) / scale + 1e-9).floor() as i32, vec![1.0])
         }
         Kernel::Bilinear if scale < 0.5 => {
             let (a, b) = cover(o, scale);
@@ -555,7 +557,7 @@ fn preserve_details(mut out: Surface, src: Option<(&Surface, Option<Rect>)>, fil
 // the existing source-less callers on their original amount and radius.
 fn preserve_details_filter(sx: f64, sy: f64, has_dering_source: bool) -> crate::FilterParams {
     let (amount, radius) = if has_dering_source { (PD_AMOUNT, (PD_RADIUS * sx.max(sy)) as f32) } else { (30.0, 0.6 * sx.max(sy) as f32) };
-    crate::FilterParams::UnsharpMask { amount, radius, threshold: 0.0 }
+    crate::FilterParams::UnsharpMaskGaussian { amount, radius, threshold: 0.0 }
 }
 
 /// Preserve Details' Unsharp Mask amount (%) in the measured case and radius (per unit of

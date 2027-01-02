@@ -34,6 +34,7 @@ layer.newFillLayer.gradient
 layer.setAdjustment
 layer.setFilterLayer
 layer.replaceAdjustment
+layer.resetAdjustment
 layer.moveTo
 layer.translate
 layer.setPosition
@@ -53,6 +54,8 @@ document.activate
 document.move
 command.list
 document.pixel
+document.before
+document.openBefore
 layer.newAdjustmentLayer.light
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast
@@ -298,6 +301,7 @@ layer.vectorMask.fromPath
 layer.vectorMask.edit
 layer.vectorMask.moveTo
 layer.vectorMask.delete
+layer.vectorMask.apply
 layer.rasterize.vectorMask
 layer.vectorMask.revealAll
 layer.vectorMask.hideAll
@@ -324,6 +328,7 @@ path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
 path.copyComponents
+path.cutAnchors
 path.pasteComponents
 select.quick
 select.object
@@ -451,6 +456,7 @@ paint.smudge
 paint.historyBrush
 paint.artHistoryBrush
 paint.adjustmentBrush
+paint.adjustmentBrush.addLayer
 select.brush
 paint.redEye
 image.imageSize
@@ -479,6 +485,7 @@ select.lasso
 select.magneticLasso
 select.sky
 select.isolateLayers
+view.showActiveLayerOnly
 select.transformSelection
 paint.bucket
 paint.outlineFill
@@ -517,6 +524,7 @@ layer.new.backgroundFromLayer
 file.closeAll
 file.closeOthers
 file.revealInFinder
+file.setContentCredentials
 file.revert
 file.saveACopy
 file.openAs
@@ -584,6 +592,7 @@ type.convertToPointText
 type.togglePointParagraph
 type.dynamicText.block
 type.dynamicText.off
+type.dynamicText.release
 type.dynamicText.set
 type.warpText
 type.attachToPath
@@ -596,6 +605,7 @@ type.pasteLoremIpsum
 type.saveDefaultTypeStyles
 type.loadDefaultTypeStyles
 type.resetCharacter
+type.resetParagraph
 type.openType.stylisticSets.set1
 type.openType.stylisticSets.set2
 type.openType.stylisticSets.set3
@@ -636,6 +646,7 @@ type.paragraphStyle.apply
 type.paragraphStyle.redefine
 type.paragraphStyle.clearOverride
 type.paragraphStyle.list
+type.paragraphStyle.load
 edit.checkSpelling
 type.insertText
 type.hitTest
@@ -661,6 +672,7 @@ layer.smartObjects.convertToEmbedded
 layer.smartObjects.embedAllLinked
 layer.smartObjects.convertToLinked
 layer.smartFilter.disableSmartFilters
+layer.smartFilter.addFilterMask
 layer.smartFilter.deleteFilterMask
 layer.smartFilter.disableFilterMask
 layer.smartFilter.blendingOptions
@@ -749,6 +761,7 @@ view.colorSamplers.move
 view.colorSamplers.delete
 view.colorSamplers.clear
 view.colorSamplers.list
+view.colorSamplers.setReadout
 tools.decreaseBrushSize
 tools.increaseBrushSize
 tools.decreaseBrushHardness
@@ -849,6 +862,7 @@ layer.layerContentOptions
 layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
+layer.cleanup
 layer.copyCSS
 layer.copySvg
 layer.copyShapeAttributes
@@ -897,6 +911,7 @@ layer.new.artboardFromLayers
 layer.artboard.set
 view.clearSelectedArtboardGuides
 layer.artboard.addBeside
+layer.artboard.autoSizeCanvas
 view.show.artboardNames
 file.export.artboardsToFiles
 file.export.artboardsToPdf
@@ -959,6 +974,7 @@ gradient.presets.list
 gradient.presets.select
 gradient.presets.stop
 gradient.presets.apply
+gradient.fill.nextPreset
 gradient.presets.new
 gradient.presets.edit
 gradient.presets.reset
@@ -1017,6 +1033,8 @@ slice.promote
 slice.delete
 slice.combine
 slice.divide
+slice.align
+slice.distribute
 slice.arrange
 slice.list
 layer.newLayerBasedSlice
@@ -1121,3 +1139,17 @@ curves.presets.list
 curves.presets.save
 curves.presets.load
 curves.presets.delete
+levels.presets.save
+levels.presets.load
+levels.auto
+library.list
+library.get
+library.create
+library.rename
+library.delete
+library.add
+library.renameItem
+library.duplicateItem
+library.removeItem
+library.applyItem
+library.setColor

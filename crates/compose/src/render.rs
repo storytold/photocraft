@@ -1,7 +1,9 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use photocraft_doc::LayerId;
 
-use super::composite::{composite_stack_at, composite_stack_at_with};
-use super::content::RENDER_TILE;
+use super::composite::{composite_layer_effects_with, composite_stack_at, composite_stack_at_with};
+use super::content::{RENDER_TILE, empty_in};
 use super::ctx::{Ctx, Found, HazeByLayer, RenderVectorMasks, prepare_effects_with, prepare_tones};
 use super::prefix::Prepared;
 use super::{
@@ -29,6 +31,44 @@ pub(crate) fn visible_layers(layers: &[Layer]) -> Vec<&Layer> {
 /// native targets (one after another on wasm and with [`super::set_multithreaded`] off).
 pub fn render(doc: &Document, rect: Rect) -> Buffer {
     render_tiled(doc, rect, RENDER_TILE)
+}
+
+/// Render a single isolated Inner Bevel pass to bake into a clipped pixel layer. The temporary
+/// document holds the source layer with only the pass to bake, at Normal blend and full effect
+/// opacity. The output alpha measures coverage within the source shape. For a Dissolve layer,
+/// pass its intended opacity so rounding the stored alpha preserves the live threshold.
+pub fn render_inner_bevel_layer(doc: &Document, layer: LayerId, rect: Rect, dissolve_opacity: Option<f32>) -> Buffer {
+    let Some(layer) = doc.layer(layer) else { return Buffer::transparent(Rect::EMPTY) };
+    // Use the live bevel's effect source. A mask that hides the finished effect applies through
+    // the clipping base, so it does not enter the baked coverage.
+    let layer = advanced::effects_source(layer);
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx { inner_bevel_layer: Some(&layer), ..Ctx::for_doc(doc, &patterns) };
+    let mut buf = render_tiled_with(doc, rect, RENDER_TILE, &cx);
+    let alpha_levels = match doc.depth {
+        photocraft_color::SampleType::U8 => Some(255.0),
+        photocraft_color::SampleType::U16 => Some(65535.0),
+        photocraft_color::SampleType::F32 => None,
+    };
+    if let (Some(opacity), Some(levels)) = (dissolve_opacity, alpha_levels) {
+        let rect = buf.rect;
+        let width = rect.width().max(1) as usize;
+        for (i, p) in buf.px.iter_mut().enumerate() {
+            let alpha = p[3];
+            if alpha <= 0.0 || alpha >= 1.0 {
+                continue;
+            }
+            let rounded = (alpha * levels + 0.5).floor();
+            let noise = super::dissolve_noise(rect.x0 + (i % width) as i32, rect.y0 + (i / width) as i32);
+            let selected = noise < alpha * opacity;
+            if selected != (noise < (rounded / levels) * opacity) {
+                // Move one stored level when nearest rounding would flip this pixel's Dissolve.
+                let step = if selected { 1.0 } else { -1.0 };
+                p[3] = (rounded + step) / levels;
+            }
+        }
+    }
+    buf
 }
 
 /// Most pixels one [`render`] call will produce (2^30, a 16 GiB buffer; 32768² px). Larger rects
@@ -68,6 +108,39 @@ pub fn render_cached(doc: &Document, rect: Rect, cache: &PrefixCache) -> Buffer 
     match render_tiled_with_alloc(doc, rect, RENDER_TILE, &cx, Some(cache), &InfallibleBufferAlloc) {
         Ok(buffer) => buffer,
         Err(never) => match never {},
+    }
+}
+
+/// [`render`] (with `cache`, [`render_cached`]) that gives up (`None`) soon after `stop` is set, in
+/// the middle of a tile too: for a redraw that may be replaced while it runs.
+pub fn render_until(doc: &Document, rect: Rect, cache: Option<&PrefixCache>, stop: &AtomicBool) -> Option<Buffer> {
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    render_tiled_with_alloc(doc, rect, RENDER_TILE, &cx, cache, &StoppableBufferAlloc(stop)).ok()
+}
+
+/// [`InfallibleBufferAlloc`] that fails once its flag is set: every tile takes several buffers.
+struct StoppableBufferAlloc<'a>(&'a AtomicBool);
+
+/// The render was told to stop.
+struct Stopped;
+
+impl BufferAlloc for StoppableBufferAlloc<'_> {
+    type Error = Stopped;
+    fn check(&self) -> Result<(), Stopped> {
+        if self.0.load(Ordering::Relaxed) { Err(Stopped) } else { Ok(()) }
+    }
+    fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Stopped> {
+        self.check()?;
+        Ok(Buffer::filled(rect, color))
+    }
+    fn clone(&self, buffer: &Buffer) -> Result<Buffer, Stopped> {
+        self.check()?;
+        Ok(buffer.clone())
+    }
+    fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Stopped> {
+        self.check()?;
+        Ok(photocraft_raster::scratch::take(rect.width() as usize * rect.height() as usize, value))
     }
 }
 
@@ -422,6 +495,13 @@ fn render_tile_in_pass<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<Buffer, A::Error> {
     let area = margin_area(limit, t, margin);
+    if let Some(layer) = cx.inner_bevel_layer {
+        let mut b = alloc.filled(area, [0.0; 4])?;
+        if !empty_in(layer, area) {
+            composite_layer_effects_with(layer, &[], &mut b, cx, alloc, true)?;
+        }
+        return if area == t { Ok(b) } else { crop(&b, t, alloc) };
+    }
     if area != t {
         let mut b = multichannel::backdrop_with(doc, area, alloc)?;
         composite_stack_at_with(&doc.layers, &mut b, cx, advanced::Scope::ROOT, alloc)?;
@@ -719,7 +799,7 @@ pub(crate) fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
     let mut cx = Ctx::for_doc(doc, &patterns);
     if let Some(mode) = alloc.render_mode() {
         cx.mode = mode;
-        cx.transfer = adjust::Transfer::for_document(mode, doc.depth);
+        cx.transfer = adjust::Transfer::for_profile(mode, doc.depth, doc.icc_profile.as_ref());
     }
     let rows = band_rows_for(rect.width(), band_rows);
     let mut y = rect.y0;
@@ -885,6 +965,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             curve_levels: true,
             doc: None,
             proxy_group_stroke_frame: None,
+            inner_bevel_layer: None,
             layer_keys: Default::default(),
             haze: Default::default(),
         },
@@ -906,15 +987,15 @@ pub fn render_layer_in(doc: &Document, layer: &Layer, rect: Rect) -> Buffer {
         return Buffer::transparent(Rect::EMPTY);
     }
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
-    // A lone layer: a deep knockout reveals transparency, not the document's Background.
-    let cx = Ctx { doc: None, ..Ctx::for_doc(doc, &patterns) };
+    // Keep artboard ancestry and isolate knockouts from the document's Background.
+    let cx = Ctx::for_doc(doc, &patterns);
     let lab = doc.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
     let eight_bit = eight_bit_rgb(doc);
     let cmyk = cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         let mut buf = Buffer::transparent(rect);
-        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ROOT));
+        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ISOLATED));
         buf
     })
 }
@@ -968,6 +1049,10 @@ mod fallible_bands_tests {
 
     impl BufferAlloc for FailBufferAt {
         type Error = usize;
+
+        fn check(&self) -> Result<(), Self::Error> {
+            self.attempt()
+        }
 
         fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error> {
             self.attempt()?;
@@ -1034,6 +1119,20 @@ mod fallible_bands_tests {
         assert_eq!(composited, regular);
         let alloc = FallibleBufferAlloc;
         assert_eq!(render_tiled_with_alloc(&doc, rect, 8, &ctx, None, &alloc).unwrap(), regular);
+    }
+
+    /// The native CMYK and Lab passes take one buffer for the whole rect: they stop at a band.
+    #[test]
+    fn native_ink_and_lab_renders_stop_after_their_output_buffer() {
+        for mode in [ColorMode::Cmyk, ColorMode::Lab] {
+            let mut doc = Document::with_background("native", Size::new(64, 64), mode, SampleType::U8, Color::WHITE);
+            doc.layers.push(Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert)));
+            assert!(native::render_cmyk(&doc, doc.bounds(), 8).is_some() || native_lab::render_lab(&doc, doc.bounds(), 8).is_some(), "{mode:?} is native");
+            let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&doc);
+            let cx = Ctx::for_doc(&doc, &patterns);
+            let alloc = FailBufferAt { fail_at: 2, attempts: AtomicUsize::new(0) };
+            assert_eq!(render_tiled_with_alloc(&doc, doc.bounds(), 8, &cx, None, &alloc).err(), Some(2), "{mode:?}");
+        }
     }
 
     #[test]

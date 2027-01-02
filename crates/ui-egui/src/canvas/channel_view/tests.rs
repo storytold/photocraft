@@ -178,6 +178,54 @@ fn layer_mask_overlay_takes_its_display_options() {
     assert_eq!(render(&st.doc, &st.channel_view, b, 1, green, st.active_layer).unwrap()[0], Color32::from_rgb(0, 255, 191));
 }
 
+#[test]
+fn solo_rgb_switches_keep_the_sample_grid_and_flatten_over_white() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 17, "height": 11, "background": "transparent"})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 3, "width": 9, "height": 5})).unwrap();
+    s.execute("edit.fill", json!({"color": "#4080c0", "opacity": 50})).unwrap();
+    for (k, name) in ["red", "green", "blue"].into_iter().enumerate() {
+        s.execute("channel.target", json!({"channel": name})).unwrap();
+        let st = s.active().unwrap();
+        let doc = &st.doc;
+        for (r, factor) in [(doc.bounds(), 1), (doc.bounds(), 3), (Rect::new(2, 1, 16, 10), 3)] {
+            let reference = composite_sampled(doc, r, factor);
+            assert!(reference.iter().any(|p| p[k] < 1.0));
+            for in_color in [false, true] {
+                let look = Look { in_color, ..Look::default() };
+                let pixels = render(doc, &st.channel_view, r, factor, look, st.active_layer).unwrap();
+                assert_eq!(pixels.len(), reference.len());
+                for (px, p) in pixels.iter().zip(&reference) {
+                    let mut rgb = [0; 3];
+                    rgb[k] = q(p[k]);
+                    let expected = if in_color { Color32::from_rgb(rgb[0], rgb[1], rgb[2]) } else { Color32::from_gray(rgb[k]) };
+                    assert_eq!(*px, expected, "{name} {r:?} {factor} {in_color}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn one_rgb_channel_still_shows_spots_and_saved_alpha() {
+    let mut doc = spot_doc(ColorMode::Rgb, photocraft_color::SampleType::U8, 1.0, 1.0);
+    let mut view = ChannelView::default();
+    view.set_color_visible(0, false);
+    view.set_color_visible(2, false);
+    let show = |doc: &Document, v: &ChannelView| render(doc, v, doc.bounds(), 1, Look::default(), None).unwrap();
+    let gray = show(&doc, &view);
+    assert_eq!(gray, vec![Color32::from_gray(102); 3]);
+    view.set_alpha_visible(0, true);
+    let spot = show(&doc, &view);
+    assert_eq!(spot[0], Color32::from_rgb(0, 153, 166));
+    assert_eq!(spot[2], gray[2]);
+    doc.channels[0].spot = None;
+    doc.channels[0].opacity = 1.0;
+    let tinted = show(&doc, &view);
+    assert_eq!(tinted[0], gray[0]);
+    assert_eq!(tinted[2], Color32::RED);
+}
+
 /// Interface ▸ Show Channels in Color (#2385): a solo RGB / CMYK channel tints the canvas
 /// instead of staying gray, like the panel thumbnails wired in #1986.
 #[test]
@@ -730,16 +778,16 @@ fn solo_spot_is_grayscale_and_edits_without_layer_mask() {
         assert_eq!(st.channel_view.visible_colors(color_count(&st.doc)), 0);
         let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer)
             .expect("solo spot channel must render without a layer mask");
-        // Selected half (x 0..4) has ink (1.0 -> white in grayscale tone), unselected half is black (0.0).
-        assert_eq!(px[0], Color32::WHITE, "{mode:?}: inked half is white tone");
-        assert_eq!(px[7], Color32::BLACK, "{mode:?}: uninked half is black tone");
+        // Selected half (x 0..4) has ink and reads dark, the unselected half has none (#28466).
+        assert_eq!(px[0], Color32::BLACK, "{mode:?}: the inked half is dark");
+        assert_eq!(px[7], Color32::WHITE, "{mode:?}: the half without ink is white");
 
         // Editing the targeted spot channel updates the solo preview.
         app.run("select.rect", json!({"x": 4, "y": 0, "width": 4, "height": 4})).unwrap();
-        app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
         let st = app.session.active().unwrap();
         let px2 = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).expect("edited spot channel must render");
-        assert_eq!(px2[7], Color32::WHITE, "{mode:?}: newly filled area is now white");
+        assert_eq!(px2[7], Color32::BLACK, "{mode:?}: the area filled with black is now dark");
     }
 }
 
@@ -756,8 +804,8 @@ fn solo_spot_wins_over_an_unrelated_layer_mask() {
         let st = app.session.active().unwrap();
         assert_eq!(st.channel_view.visible_colors(color_count(&st.doc)), 0);
         let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).expect("solo spot renders");
-        // A revealed layer mask is all white; the spot has ink on the left half only.
-        assert_eq!(px[0], Color32::WHITE, "{mode}: inked half");
-        assert_eq!(px[7], Color32::BLACK, "{mode}: uninked half shows the spot, not the mask");
+        // A revealed layer mask is all white; the spot has ink, shown dark, on the left half only.
+        assert_eq!(px[0], Color32::BLACK, "{mode}: inked half shows the spot, not the mask");
+        assert_eq!(px[7], Color32::WHITE, "{mode}: uninked half");
     }
 }

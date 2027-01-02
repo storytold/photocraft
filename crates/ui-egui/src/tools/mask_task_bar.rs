@@ -11,12 +11,12 @@
 //! 6. the ••• menu: Reset layer mask, Invert Mask, Load as selection and More Properties, then a rule and the
 //!    bar's own Hide bar, Reset bar position and Pin bar position (#23457).
 //!
-//! Shown while Window › Contextual Task Bar is ticked, exactly one pixel, adjustment or pattern fill layer or
-//! artboard (#28375) is selected and the Layers panel targets its pixel mask (not a vector or filter mask, an alpha
-//! channel or Quick Mask), nothing is selected, and no Crop tool, transform, canvas gesture, type edit, dialog or
-//! other tool's bar is up. A video layer keeps the image bar with its mask targeted (#19743). Enhance edge is left out
-//! until the shared AI layer offers it. Plain groups, smart objects and the other fill kinds with a targeted mask were
-//! not measured in the reference, so they keep the bar they had.
+//! Shown while Window › Contextual Task Bar is ticked, exactly one pixel, adjustment or pattern fill layer, artboard
+//! (#28375) or group (#28518) is selected and the Layers panel targets its pixel mask (not a vector or filter mask,
+//! an alpha channel or Quick Mask), nothing is selected, and no Crop tool, transform, canvas gesture, type edit,
+//! dialog or other tool's bar is up. A video layer keeps the image bar with its mask targeted (#19743). Enhance edge
+//! is left out until the shared AI layer offers it. Frames, smart objects and the other fill kinds with a targeted
+//! mask were not measured in the reference, so they keep the bar they had.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -87,7 +87,8 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
     // Only these kinds were measured in the reference. A video layer keeps the image bar, mask targeted or not (#19743).
     let measured = match &layer.content {
         LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(Fill::Pattern { .. }) => true,
-        LayerContent::Group(group) => group.artboard.is_some(),
+        // Artboards and plain groups; a frame is a group too.
+        LayerContent::Group(_) => layer.frame.is_none(),
         _ => false,
     };
     if !measured || layer.video.is_some() {

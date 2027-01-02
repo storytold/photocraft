@@ -6,6 +6,9 @@
 //! Layer › New Adjustment Layer's entries ask with the same dialog first, without the neutral fill row; OK runs the
 //! entry's `layer.newAdjustmentLayer.*` command with the values. The Layers panel's adjustment button still makes
 //! the layer at once (#25572).
+//!
+//! Layer › New Fill Layer › Solid Color… asks with the same rows first; its OK opens the Color Picker, whose OK makes
+//! the layer with the step's values in one history state (#26628).
 
 use craft::theme::Srgba;
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -24,6 +27,9 @@ use crate::dialogs::params;
 
 /// The command the dialog stands for; it is also the dialog's key.
 pub const COMMAND: &str = "layer.new.layer";
+/// The key of the menu's Pattern Fill properties form. It is not the command's id: the generic step editor of Record
+/// Again and paused playback keys its dialog by that id and must reach its own family.
+const PATTERN_LAYER: &str = "patternFillLayerProperties";
 
 /// The commands of Layer › New Adjustment Layer's entries.
 pub(crate) const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
@@ -33,9 +39,13 @@ pub(crate) const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
 /// generic command dialogs.
 pub(crate) const STEP_PREFIX: &str = "newAdjustmentLayerStep:";
 
-/// Whether the hosted dialog with `key` is this one: New Layer, or an adjustment layer's New Layer step.
+/// The key prefix of a fill layer's New Layer step, followed by the fill's command (#26628). Its OK runs no command:
+/// it opens the fill's own dialog, which makes the layer.
+pub(crate) const FILL_STEP_PREFIX: &str = "newFillLayerStep:";
+
+/// Whether the hosted dialog with `key` is this one: New Layer, or an adjustment or fill layer's New Layer step.
 pub(crate) fn owns(key: &str) -> bool {
-    key == COMMAND || key.starts_with(STEP_PREFIX)
+    matches!(key, COMMAND | PATTERN_LAYER) || key.starts_with(STEP_PREFIX) || key.starts_with(FILL_STEP_PREFIX)
 }
 
 /// The label colour row of New Layer and New Group: "None" with a crossed chip, then each colour with its chip, as in
@@ -129,6 +139,18 @@ pub(crate) fn open_from_footer(app: &mut PhotocraftApp, request: &Value) -> Resu
 /// "clipping", as in the reference application (#18168).
 const CLIPPING_P: usize = 32;
 
+fn properties_rows(name: String, mode_row: Param, opacity_row: Param) -> Vec<Param> {
+    vec![
+        // Layer names are not limited to the single-line field's default 1024 characters.
+        Param::new("name", tl!("Name:"), ParamKind::text(name)).max_chars(usize::MAX).beside_next().access_key('N'),
+        color_param().access_key('C'),
+        // Underline the first "p" of "clipping", as for New Layer.
+        Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)).access_key_at('P', CLIPPING_P),
+        mode_row.access_key('M'),
+        opacity_row.access_key('O'),
+    ]
+}
+
 fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, String> {
     let doc = &app.session.active().ok_or("no document open")?.doc;
     if let Some(reason) = photocraft_engine::new_layer::mode_refusal(doc.mode) {
@@ -144,21 +166,64 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
         // neutral fill and its swatch; OK and Cancel stand in a column on the right. Each row has the reference
         // application's Alt+letter access key (#18168); Name and the neutral fill share N, and a press reaches the
         // next enabled one after the focused row.
-        let rows = vec![
-            // Layer names are not limited to the single-line field's default 1024 characters.
-            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next().access_key('N'),
-            color_param().access_key('C'),
-            // The underline sits on the first "p" of "clipping", not on the "p" of "previous".
-            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)).access_key_at('P', CLIPPING_P),
-            mode_row.clone().access_key('M'),
-            opacity_row.clone().access_key('O'),
+        let mut rows = properties_rows(name.clone(), mode_row.clone(), opacity_row.clone());
+        rows.extend([
             Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false))
                 .enabled_when_in("mode", neutral_modes)
                 .beside_next()
                 .access_key('N'),
             neutral_swatch(),
-        ];
+        ]);
         ParamDialog::command(COMMAND, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+    }))
+}
+
+/// The context a Pattern Fill creation depends on: the document, the layer it goes above, and what the form shows for
+/// a layer the fill would take over (`reuse`). A change of any of them since the form opened makes the omitted
+/// properties mean something else, so each stage compares against this.
+fn pattern_insertion(app: &PhotocraftApp) -> Option<Value> {
+    let st = app.session.active()?;
+    Some(json!({"document": st.doc.id.0, "insert": st.active_layer.map(|layer| layer.0), "reuse": reuse_baseline(app)}))
+}
+
+/// What the Pattern Fill properties form opens with now, as the creation command's reuse of an empty layer reads it.
+pub(crate) fn reuse_baseline(app: &PhotocraftApp) -> Value {
+    app.session.active().map(|st| serde_json::to_value(pattern_opening(&st.doc, st.active_layer)).unwrap_or(Value::Null)).unwrap_or(Value::Null)
+}
+
+/// The values the Pattern Fill properties form opens with. A new layer starts from the form's defaults and the numbered
+/// name. When the active layer is an empty pixel layer, which the Pattern Fill takes over, the form shows that layer's own
+/// label, mode and opacity (and its name unless it is a default one the fill renames), so leaving a row alone keeps them
+/// and choosing the form's default for a row is a real change.
+fn pattern_opening(doc: &Document, active: Option<photocraft_doc::LayerId>) -> DialogFields {
+    let numbered = doc.next_numbered_layer_name("Pattern Fill");
+    let Some(layer) = photocraft_engine::pattern_cmds::reused_layer(doc, active) else {
+        return DialogFields::from_pairs([("name", numbered)]);
+    };
+    let name = if photocraft_engine::pattern_cmds::is_default_layer_name(&layer.name) { numbered } else { layer.name.clone() };
+    let mut fields = DialogFields::from_pairs([("name", name)]);
+    fields.set("color", layer.label.id());
+    fields.set("mode", layer.blend.key());
+    fields.set("opacity", f64::from(layer.opacity * 100.0).round().clamp(0.0, 100.0));
+    fields
+}
+
+/// Menu creation asks for the new layer's properties before opening Pattern Fill. This form
+/// never remembers values, and the document changes only after both windows are confirmed.
+pub(crate) fn open_pattern(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    let st = app.session.active().ok_or("no document open")?;
+    let doc = &st.doc;
+    if photocraft_engine::pattern_cmds::resolve_id(&app.session, "").is_none() {
+        return Err("no patterns".into());
+    }
+    let opening = pattern_opening(doc, st.active_layer);
+    let name = opening.text("name").unwrap_or_default().to_owned();
+    let mode_row = layer_mode_param(doc);
+    let opacity_row = new_layer_opacity_param(app.ctx());
+    let captured = pattern_insertion(app).ok_or("no document open")?;
+    Ok(params::open_param_unsaved(app, PATTERN_LAYER, opening, captured, move |fields| {
+        let rows = properties_rows(name.clone(), mode_row.clone(), opacity_row.clone());
+        ParamDialog::command(PATTERN_LAYER, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     }))
 }
 
@@ -177,15 +242,37 @@ pub(crate) fn asks_adjustment_first(id: &str, params: &serde_json::Value) -> boo
 /// layer's numbered default name), Color, the clipping check box, Mode and Opacity, each at its default every time.
 pub(crate) fn open_adjustment(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
     let kind = command.strip_prefix(ADJUSTMENT_PREFIX).ok_or("not a new adjustment layer command")?;
+    open_step(app, format!("{STEP_PREFIX}{command}"), |doc| match photocraft_engine::adjust_params::default_for(kind, doc.mode) {
+        Ok(adjustment) => Ok(doc.next_layer_name(adjustment.layer_label())),
+        Err(error) => Err(error.to_string()),
+    })
+}
+
+/// The command of Layer › New Fill Layer › Solid Color….
+const SOLID_COLOR_FILL: &str = "layer.newFillLayer.solidColor";
+
+/// Opens the New Layer step of Layer › New Fill Layer › Solid Color… (#26628): the rows of an adjustment layer's step,
+/// the name the fill would get ("Color Fill N"), each at its default every time. OK goes on to the Color Picker.
+pub(crate) fn open_solid_color_fill(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_step(app, format!("{FILL_STEP_PREFIX}{SOLID_COLOR_FILL}"), |doc| Ok(doc.next_numbered_layer_name("Color Fill")))
+}
+
+/// The `layer.newFillLayer.solidColor` params a fill layer's New Layer step stands for: the layer's name (none for an
+/// empty field, so the fill takes its numbered name), colour tag, mode, opacity as a fraction and clipping.
+pub(crate) fn fill_layer_params(f: &DialogFields) -> Value {
+    let p = params(f);
+    // An unticked box leaves `clipped` out: a fill made inside a clipping stack joins it, as New Layer's does.
+    let clipped = p["clipToPrevious"].as_bool().filter(|clip| *clip);
+    json!({"name": p.get("name"), "labelColor": p["color"], "mode": p["mode"], "opacity": p["opacity"], "clipped": clipped})
+}
+
+/// Opens a New Layer step under `key` for the active document, with the name `name` gives in the Name field and no
+/// neutral fill row. It remembers nothing: every opening shows the defaults.
+fn open_step(app: &mut PhotocraftApp, key: String, name: impl FnOnce(&Document) -> Result<String, String>) -> Result<DialogId, String> {
     let doc = &app.session.active().ok_or("no document open")?.doc;
-    let base = match photocraft_engine::adjust_params::default_for(kind, doc.mode) {
-        Ok(adjustment) => adjustment.layer_label().to_string(),
-        Err(error) => return Err(error.to_string()),
-    };
-    let name = doc.next_layer_name(&base);
+    let name = name(doc)?;
     let mode_row = layer_mode_param(doc);
     let opacity_row = new_layer_opacity_param(app.ctx());
-    let key = format!("{STEP_PREFIX}{command}");
     let open_key = key.clone();
     // The step belongs to the document it opened on: OK is refused once another has been activated (like Rename Layers).
     let captured = json!({"gen": app.session.active_generation(), "document": doc.id.0});
@@ -223,7 +310,7 @@ pub(crate) fn document(captured: &Value) -> Option<DocId> {
 
 /// Refuses an adjustment layer step's OK once another document has been activated since it opened.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    if !result.key.starts_with(STEP_PREFIX) {
+    if !result.key.starts_with(STEP_PREFIX) && !result.key.starts_with(FILL_STEP_PREFIX) {
         return Ok(());
     }
     let captured = params::captured(app, &result.key);
@@ -233,8 +320,20 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     Ok(())
 }
 
-/// OK: makes the layer the values describe.
+/// OK: makes a pixel layer or carries the fill-layer properties to the next dialog.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    // A Solid Color fill's step goes on to the Color Picker, which makes the layer with the step's values (#26628).
+    if result.key.strip_prefix(FILL_STEP_PREFIX) == Some(SOLID_COLOR_FILL) {
+        if crate::solid_fill_ui::open_new_with(app, fill_layer_params(&result.fields)).is_none() {
+            super::alerts::report(app, Err(tl!("no document open").to_string()));
+        }
+        return;
+    }
+    if result.key == PATTERN_LAYER {
+        let outcome = open_pattern_fill(app, &result.fields).map(|_| Value::Null);
+        super::alerts::report(app, outcome);
+        return;
+    }
     if let Some((command, p)) = step_command(&result.key, params(&result.fields)) {
         let outcome = app.run(&command, p);
         super::alerts::report(app, outcome);
@@ -251,6 +350,27 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     super::alerts::report(app, result);
 }
 
+fn open_pattern_fill(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<DialogId, String> {
+    if pattern_insertion(app).as_ref() != Some(&params::captured(app, PATTERN_LAYER)) {
+        return Err(tl!("The active document or insertion layer changed. Reopen the dialog.").into());
+    }
+    let opening = app.session.active().map(|st| pattern_opening(&st.doc, st.active_layer)).unwrap_or_default();
+    crate::pattern_fill_ui::open_new_with_props(app, pattern_properties(fields, &opening), reuse_baseline(app))
+}
+
+/// The properties the user changed on the Pattern Fill form: each value that differs from what the form opened with
+/// (`opening`). A row left alone is left out, so the creation command keeps its own naming, reuse policy and ATN export;
+/// a row set to the form's default while the reused layer has another value differs from what it opened with and is
+/// kept, so the fill applies it.
+fn pattern_properties(fields: &DialogFields, opening: &DialogFields) -> Value {
+    let mut all = properties_params(fields, "labelColor", "clipped");
+    let base = properties_params(opening, "labelColor", "clipped");
+    if let Some(props) = all.as_object_mut() {
+        props.retain(|key, value| base.get(key) != Some(value));
+    }
+    all
+}
+
 fn mode(f: &DialogFields) -> BlendMode {
     f.text("mode").and_then(photocraft_engine::commands::parse_blend).filter(|m| *m != BlendMode::PassThrough).unwrap_or(BlendMode::Normal)
 }
@@ -261,18 +381,22 @@ fn flag(f: &DialogFields, k: &str) -> bool {
 
 /// The `layer.new.layer` params the dialog stands for (opacity is a percentage in the dialog).
 pub fn params(f: &DialogFields) -> Value {
-    let mode = mode(f);
+    let mut p = properties_params(f, "color", "clipToPrevious");
+    // Only modes with a neutral color can fill with one (the checkbox is off for the others).
+    p["fillNeutral"] = json!(flag(f, "fillNeutral") && neutral_color(mode(f)).is_some());
+    p
+}
+
+fn properties_params(f: &DialogFields, color_key: &str, clip_key: &str) -> Value {
     // Whole percents (#17372): a value set with a fraction, as automation can, is rounded as a typed one is.
     let opacity = f.number("opacity").filter(|o| o.is_finite()).unwrap_or(100.0).round().clamp(0.0, 100.0) / 100.0;
     let mut p = json!({
-        "clipToPrevious": flag(f, "clipToPrevious"),
-        "color": f.text("color").and_then(LabelColor::from_id).unwrap_or_default().id(),
-        "mode": mode.label(),
+        (clip_key): flag(f, "clipToPrevious"),
+        (color_key): f.text("color").and_then(LabelColor::from_id).unwrap_or_default().id(),
+        "mode": mode(f).label(),
         "opacity": opacity,
-        // Only modes with a neutral color can fill with one (the checkbox is off for the others).
-        "fillNeutral": flag(f, "fillNeutral") && neutral_color(mode).is_some(),
     });
-    // An empty name gets the next "Layer N", as the Layers panel button does.
+    // Omit a blank name so the creation command chooses its usual name.
     if let Some(name) = f.text("name").filter(|n| !n.trim().is_empty()) {
         p["name"] = json!(name.trim_matches(' '));
     }
@@ -342,6 +466,10 @@ mod new_layer_greyed_modes_tests;
 #[cfg(test)]
 #[path = "new_layer_access_keys_tests.rs"]
 mod new_layer_access_keys_tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_new_layer_step_tests.rs"]
+mod pattern_fill_new_layer_step_tests;
 
 #[cfg(test)]
 mod tests {
@@ -476,3 +604,7 @@ mod new_layer_opacity_tooltip_tests;
 #[cfg(test)]
 #[path = "new_adjustment_layer_step_tests.rs"]
 mod new_adjustment_layer_step_tests;
+
+#[cfg(test)]
+#[path = "solid_fill_new_layer_step_tests.rs"]
+mod solid_fill_new_layer_step_tests;

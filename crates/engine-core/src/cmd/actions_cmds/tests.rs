@@ -1544,19 +1544,27 @@ fn arrange_that_cannot_move_is_a_noop_in_playback() {
     assert_eq!(s.active().unwrap().history.past_len(), before + 2, "the no-op adds no history step");
 
     // The predicate identifies no movement for every layer: top level, above the Background,
-    // and inside a group.
+    // inside a group, and a frame with its image, which stays in it. The frame is opened, so
+    // that nothing entering it rests on it being a frame and not on it being closed.
     let a = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].clone();
     s.execute("layer.select", json!({"layer": a})).unwrap();
     s.execute("layer.groupLayers", json!({})).unwrap();
     s.execute("layer.new.layer", json!({"name": "B"})).unwrap();
-    let cmds = [("layer.arrange.bringForward", 1), ("layer.arrange.bringToFront", 1), ("layer.arrange.sendBackward", -1), ("layer.arrange.sendToBack", -1)];
+    let shape = s.execute("shape.create", json!({"kind": "rectangle", "rect": [1, 1, 4, 4], "fill": "#123456"})).unwrap()["layer"].clone();
+    let frame = s.execute("layer.new.frame", json!({"x": 0, "y": 0, "width": 6, "height": 6, "layer": shape})).unwrap()["layer"].clone();
+    s.execute("layer.setExpanded", json!({"layer": frame, "expanded": true})).unwrap();
+    let frame = photocraft_doc::LayerId(frame.as_u64().unwrap());
+    let framed = |s: &crate::Session| s.active().unwrap().doc.layer(frame).unwrap().children().unwrap().iter().map(|l| l.id).collect::<Vec<_>>();
+    let image = framed(&s);
+    let cmds = ["layer.arrange.bringForward", "layer.arrange.bringToFront", "layer.arrange.sendBackward", "layer.arrange.sendToBack"];
     let ids: Vec<_> = s.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     let bg = crate::background_cmds::background_id(&s.active().unwrap().doc);
     for id in ids.into_iter().filter(|id| Some(*id) != bg) {
-        for (cmd, dir) in cmds {
-            let at_end = super::super::ops::arrange_at_end(&s.active().unwrap().doc, id, dir);
+        for cmd in cmds {
+            let at_end = noop_step(&s, cmd, &json!({"layer": id.0}));
             let history = s.active().unwrap().history.past_len();
             let ran = s.execute(cmd, json!({"layer": id.0}));
+            assert_eq!(framed(&s), image, "{cmd} on {id:?}: nothing leaves or enters the frame");
             if at_end {
                 if matches!(cmd, "layer.arrange.bringToFront" | "layer.arrange.sendToBack") {
                     assert_eq!(ran.unwrap(), json!({"moved": false}), "{cmd} on {id:?}");
@@ -1921,4 +1929,68 @@ fn cancelled_nested_batch_keeps_its_code_and_partial_results() {
 
     result["failed"] = json!({"errorCode": "path_not_authorized"});
     assert_eq!(nested_step_failure(0, batch, message, result)["errorCode"], "path_not_authorized");
+}
+
+/// #29272: a saved Make Selection step without a feather still means 0, and a step recorded from a
+/// call that used the remembered feather names it.
+#[test]
+fn make_selection_steps_replay_with_the_feather_they_were_recorded_with() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let knots = json!([[16, 16], [48, 16], [48, 48], [16, 48]]);
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+    let bounds = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    let play_saved = |s: &mut Session| {
+        let params = playback_params(s, "path.toSelection", &json!({"name": "work"})).unwrap();
+        s.execute("path.toSelection", params).unwrap();
+    };
+    play_saved(&mut s);
+    let hard = bounds(&s);
+    s.execute("path.toSelection", json!({"feather": 6})).unwrap();
+    let soft = bounds(&s);
+    assert_ne!(hard, soft);
+    play_saved(&mut s);
+    assert_eq!(bounds(&s), hard);
+    // A hand-written step that asks to remember but names no feather neither uses nor changes the kept values.
+    s.execute("path.toSelection", json!({"antiAlias": false})).unwrap();
+    let params = playback_params(&s, "path.toSelection", &json!({"name": "work", "remember": true, "antiAlias": true})).unwrap();
+    s.execute("path.toSelection", params).unwrap();
+    assert_eq!(bounds(&s), hard);
+    assert_eq!(crate::vector_cmds::make_selection_values(&s), (6.0, false));
+
+    s.execute("actions.record", json!({"name": "Soft"})).unwrap();
+    s.execute("path.toSelection", json!({})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("path.toSelection", json!({"feather": 0})).unwrap();
+    s.execute("actions.play", json!({"action": "Soft"})).unwrap();
+    assert_eq!(bounds(&s), soft);
+}
+
+/// `null` params mean none: a call and a saved step with them are read as `{}` is.
+#[test]
+fn make_selection_steps_with_null_params_are_read_as_empty() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let knots = json!([[16, 16], [48, 16], [48, 48], [16, 48]]);
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+    let bounds = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    s.execute("path.toSelection", json!({"feather": 0})).unwrap();
+    let hard = bounds(&s);
+    s.execute("path.toSelection", json!({"feather": 6})).unwrap();
+    let soft = bounds(&s);
+    assert_ne!(hard, soft);
+
+    // A saved step with null params replays with 0 and leaves the remembered feather alone.
+    let params = playback_params(&s, "path.toSelection", &Value::Null).unwrap();
+    s.execute("path.toSelection", params).unwrap();
+    assert_eq!(bounds(&s), hard);
+    assert_eq!(crate::vector_cmds::make_selection_values(&s), (6.0, true));
+
+    // A call with null params uses the remembered feather, and its step names it.
+    s.execute("actions.record", json!({"name": "Null"})).unwrap();
+    s.execute("path.toSelection", Value::Null).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("path.toSelection", json!({"feather": 0})).unwrap();
+    s.execute("actions.play", json!({"action": "Null"})).unwrap();
+    assert_eq!(bounds(&s), soft);
 }

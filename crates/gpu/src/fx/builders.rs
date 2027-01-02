@@ -4,7 +4,7 @@ use std::sync::Arc;
 use photocraft_compose::effects::{self as fx, BevelGeom, BevelPaint, FieldKind};
 use photocraft_doc::{Bevel, BevelTechnique, BevelTexture, GlobalLight, Glow, GlowSource, GlowTechnique, Pattern, Satin, Shadow, StrokeFx};
 
-use super::{B, In, StrokeShape, contour_lut, offset, stage};
+use super::{B, GlowTaps, In, StrokeShape, contour_lut, offset, stage};
 use crate::plan::{Kernel, stroke_widths};
 
 /// A flag as the shaders read it: 1.0 or 0.0.
@@ -98,21 +98,14 @@ impl B {
                     self.stages.push(s);
                     return 1;
                 }
-                self.push(stage(Kernel::MGlow, Some(d), None, [solid, soft, 0.0, 0.0], 0))
+                let mut s = stage(Kernel::MGlow, Some(d), None, [solid, soft, 0.0, 0.0], 0);
+                // 1 is the Inner Glow variant above.
+                s.p1[0] = if fx::precise_outer_glow_spread_ramp(g, inner) { 2.0 } else { 0.0 };
+                self.push(s)
             }
             GlowTechnique::Softer => {
                 // Inner glows spread 1 - alpha.
-                // #14951: an Anti-aliased Outer Glow takes the CPU's sub-pixel source offset, on
-                // the CPU's gate only (`fx::aa_shift`: the outer Softer path, the Gaussian contour,
-                // and a Size and Spread that leave the map a shift plus a blur that is not the
-                // identity; a zero offset adds no stage). At a Spread that dilates the CPU recomputes
-                // its dilation distance on the
-                // offset map while this path hands `dilate` the whole-pixel `StrokeOutside` field of
-                // the unshifted shape, and at a blur of width 1 the offset would be the whole map:
-                // both neighbours take no offset here, which is what keeps them equal on both
-                // compositors (`anti_aliased_outer_glow_gated_neighbours_match_the_cpu`).
-                let aa = fx::aa_shift(!inner && g.anti_alias, &g.contour, g.size, g.spread);
-                let src = if inner { self.shift(In::Shape, 0.0, 0.0, 0.0, true) } else { self.shift(In::Shape, aa, aa, 0.0, false) };
+                let src = self.shift(In::Shape, 0.0, 0.0, 0.0, inner);
                 // #14950, #26289: apply the same Size 1 taps as the CPU after spread when the
                 // rounded split leaves one pixel of falloff.
                 if !inner && fx::outer_glow_size_one_remainder(g.size, g.spread) {
@@ -125,7 +118,14 @@ impl B {
             }
         };
         // The same transfer as the CPU's `glow_map`, reach cap included (#11361).
-        self.finish_glow(m, fx::glow_paint_lut(g, inner), inner, center, inner && fx::inner_glow_pixel_area(g));
+        let taps = if fx::supersample_glow(g, inner) {
+            GlowTaps::Subpixels
+        } else if inner && fx::inner_glow_pixel_area(g) {
+            GlowTaps::PixelArea
+        } else {
+            GlowTaps::Centre
+        };
+        self.finish_glow(m, fx::glow_paint_lut(g, inner), inner, center, taps);
         1
     }
 
@@ -149,22 +149,24 @@ impl B {
         // bevel_maps: a height map, then highlight and shadow shading.
         let g = fx::bevel_geom(bv);
         let mut h = self.bevel_height(bv, &g);
-        if let Some(c) = &bv.contour {
+        if let Some(lut) = fx::bevel_contour_lut(bv) {
             // Contour element: the height through `bevel_contour_lut`.
             let mut st = stage(Kernel::MFinish, Some(h), None, [0.0, 0.0, 1.0, 0.0], 0);
-            st.lut = Some(Arc::new(fx::bevel_contour_lut(c)));
+            st.lut = Some(Arc::new(lut));
             h = self.push(st);
         }
+        let mut textured = false;
         if let Some(t) = &bv.texture
             && let Some(pat) = photocraft_doc::pattern::find(patterns, &t.id, &t.name).filter(|p| p.is_paintable())
         {
-            let unit = if bv.depth.abs() > 1e-6 { (g.depth / bv.depth).abs().max(1e-3) } else { g.width.max(1.0) };
-            h = self.bevel_texture(h, t, pat, unit, anchor);
+            h = self.bevel_texture(h, bv, &g, t, pat, anchor);
+            textured = true;
         }
         if bv.soften >= 1.0 {
             h = self.conv(h, fx::tent_kernel(bv.soften));
         }
-        self.bevel_shading(h, bv, &g, light)
+        // #14841: the CPU's gradient filter for a measured textured bevel (`bevel_maps`).
+        self.bevel_shading(h, bv, &g, light, textured && fx::bevel_texture_measured(bv, &g))
     }
 
     /// The bevel's height map: a tent blur of the shape for Smooth, distance ramps for the chisel techniques.
@@ -186,11 +188,12 @@ impl B {
     }
 
     /// `h` with the Texture element's pattern luminance added.
-    fn bevel_texture(&mut self, h: In, t: &BevelTexture, pat: &Pattern, unit: f32, anchor: (f64, f64)) -> In {
-        // Texture element: adds luminance × depth / unit to the height.
-        let pl = photocraft_compose::pattern::Placement::anchored(anchor, t.link, t.phase, t.scale, 0.0);
+    fn bevel_texture(&mut self, h: In, bv: &Bevel, g: &BevelGeom, t: &BevelTexture, pat: &Pattern, anchor: (f64, f64)) -> In {
+        // Texture element: adds luminance × depth × gain to the height, placed as on the CPU.
+        let gain = fx::bevel_texture_gain(bv, g);
+        let pl = fx::bevel_texture_placement(bv, g, anchor, t);
         let (origin, cs, inv) = pl.parts();
-        let mut st = stage(Kernel::MBevelTex, Some(h), None, [t.depth / unit, flag(t.invert), 0.0, 0.0], 0);
+        let mut st = stage(Kernel::MBevelTex, Some(h), None, [t.depth * gain, flag(t.invert), 0.0, 0.0], 0);
         st.p3 = [origin.0 as f32, origin.1 as f32, cs.0 as f32, cs.1 as f32];
         st.p4 = [inv as f32, pat.width as f32, pat.height as f32, 0.0];
         st.pattern = Some(pat.clone());
@@ -198,7 +201,7 @@ impl B {
     }
 
     /// Highlight and shadow shading of height map `h` into maps 0 and 1. Returns 2.
-    fn bevel_shading(&mut self, h: In, bv: &Bevel, g: &BevelGeom, light: &GlobalLight) -> usize {
+    fn bevel_shading(&mut self, h: In, bv: &Bevel, g: &BevelGeom, light: &GlobalLight, smooth_gradient: bool) -> usize {
         let (angle, altitude) = if bv.use_global_light { (light.angle, light.altitude) } else { (bv.angle, bv.altitude) };
         let (sa, ca) = angle.to_radians().sin_cos();
         let (se, ce) = altitude.to_radians().sin_cos();
@@ -210,11 +213,23 @@ impl B {
             BevelPaint::Both if g.pillow => 3.0,
             BevelPaint::Both => 2.0,
         };
-        let outer_chisel = g.paint == BevelPaint::Outer && bv.technique != BevelTechnique::Smooth;
+        let outer_reach = g.paint == BevelPaint::Outer && g.reach_past;
+        // Where an irregular shape pixel (partially covered, or a bend of a curved or diagonal
+        // edge) lies within `hard` px (a square window): one pass along the rows, one down the
+        // columns, read by both shading stages.
+        let hard = if outer_reach { g.reach_hard_radius } else { 0 };
+        let partial = (hard > 0).then(|| {
+            // The row pass also reads each window pixel's right and lower neighbour (its 2x2 block).
+            let rows = self.push(stage(Kernel::MPartial, Some(In::Shape), None, [0.0, hard as f32, 0.0, 0.0], hard + 1));
+            self.push(stage(Kernel::MPartial, Some(rows), None, [1.0, hard as f32, 0.0, 0.0], hard))
+        });
         for (out, which) in [0.0, 1.0].into_iter().enumerate() {
-            let mut s = stage(Kernel::MBevelShade, Some(h), None, [ca * ce, -sa * ce, se, se], 1);
+            let mut s = stage(Kernel::MBevelShade, Some(h), partial, [ca * ce, -sa * ce, se, se], 1);
             s.p1 = [g.depth, region, which, flag(lut.is_some())];
-            s.p3 = [flag(outer_chisel), 0.0, 0.0, 0.0];
+            // p3.y: a measured textured bevel's smoothed gradient; p3.z: an inner bevel lit from
+            // the horizon, which casts no shadow. p3.w: B marks the pixels where the reach is
+            // withheld (an outer Smooth bevel past an anti-aliased or curved edge).
+            s.p3 = [flag(outer_reach), flag(smooth_gradient), flag(g.paint == BevelPaint::Inner && fx::horizon_lit(altitude)), flag(partial.is_some())];
             s.lut = lut.clone();
             s.s = Some(In::Shape);
             s.out = Some(out);
