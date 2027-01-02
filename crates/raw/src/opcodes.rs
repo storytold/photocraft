@@ -104,12 +104,22 @@ pub struct MapPolynomial {
 }
 
 impl MapPolynomial {
-    /// The polynomial at `x`, both clipped to 0..1.
+    /// The polynomial at `x`, both clipped to 0..1. A polynomial with no coefficients, or with
+    /// a coefficient that is not finite, is not a correction at all: it leaves `x` unchanged
+    /// rather than turning every covered sample black.
     #[inline]
     pub fn eval(&self, x: f64) -> f64 {
         let x = x.clamp(0.0, 1.0);
+        if !x.is_finite() {
+            return 0.0;
+        }
+        if self.coefficients.is_empty() || self.coefficients.iter().any(|c| !c.is_finite()) {
+            return x;
+        }
         let y = self.coefficients.iter().rev().fold(0.0, |acc, c| acc * x + c);
-        if y.is_finite() { y.clamp(0.0, 1.0) } else { 0.0 }
+        // Finite coefficients can still overflow to ±∞; that saturates like any
+        // other out-of-range result instead of discarding the correction.
+        if y.is_nan() { x } else { y.clamp(0.0, 1.0) }
     }
 
     /// `true` if the opcode covers active-area pixel (`ax`, `ay`) in sample `s`.
@@ -123,6 +133,43 @@ impl MapPolynomial {
             && ax < self.right
             && (ay - self.top).is_multiple_of(self.row_pitch)
             && (ax - self.left).is_multiple_of(self.col_pitch)
+    }
+}
+
+#[cfg(test)]
+mod polynomial_tests {
+    use super::*;
+
+    fn polynomial(coefficients: Vec<f64>) -> MapPolynomial {
+        MapPolynomial { top: 0, left: 0, bottom: 1, right: 1, plane: 0, planes: 1, row_pitch: 1, col_pitch: 1, coefficients }
+    }
+
+    #[test]
+    fn a_valid_polynomial_still_maps_and_clips() {
+        let p = polynomial(vec![0.0, 2.0]);
+        assert_eq!(p.eval(0.25), 0.5);
+        assert_eq!(p.eval(0.75), 1.0, "clipped above");
+        assert_eq!(p.eval(-1.0), 0.0, "input clipped below");
+    }
+
+    /// A NaN or infinite coefficient used to make every covered sample black,
+    /// whatever its value; an invalid opcode now leaves the sample unchanged.
+    #[test]
+    fn non_finite_coefficients_leave_the_sample_unchanged() {
+        for coefficients in [vec![f64::NAN, 1.0], vec![0.0, f64::INFINITY], vec![0.0, f64::NEG_INFINITY], Vec::new()] {
+            let p = polynomial(coefficients);
+            assert_eq!(p.eval(0.25), 0.25);
+            assert_eq!(p.eval(1.0), 1.0);
+        }
+        assert_eq!(polynomial(vec![0.0, 1.0]).eval(f64::NAN), 0.0, "a NaN sample stays black");
+    }
+
+    /// Finite coefficients that overflow saturate in the direction they overflow,
+    /// rather than being discarded as invalid.
+    #[test]
+    fn overflowing_finite_coefficients_saturate() {
+        assert_eq!(polynomial(vec![1e308, 1e308]).eval(1.0), 1.0);
+        assert_eq!(polynomial(vec![-1e308, -1e308]).eval(1.0), 0.0);
     }
 }
 
