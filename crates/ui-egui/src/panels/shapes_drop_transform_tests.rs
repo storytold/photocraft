@@ -189,3 +189,21 @@ fn a_waiting_drop_is_not_placed_in_another_document() {
     assert!(says_not_placed(&app) && app.waiting_shape_drop.is_none());
     assert_eq!(layers(&app), before);
 }
+
+/// Nor does a shape dropped on another document wait for the transform: its place is one there.
+#[test]
+fn a_drop_on_another_document_does_not_wait() {
+    let mut app = app(Tool::Move);
+    drop_shape(&mut app, 0.0);
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(5.0, 0.0)));
+    app.background_jobs = true;
+    crate::transform_tool::commit(&mut app);
+    let first = app.session.active_index().unwrap();
+    app.session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    drop_shape(&mut app, 0.0);
+    assert!(says_not_placed(&app) && app.waiting_shape_drop.is_none());
+    app.session.set_active(first);
+    let layers = app.session.active().unwrap().doc.layers.len();
+    finish_jobs(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
+}

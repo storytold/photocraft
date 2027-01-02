@@ -2909,8 +2909,10 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                         // at a time (#35652).
                         if let Some(job) = crate::transform_tool::committing(app) {
                             let waits = app.waiting_shape_drop.as_ref().is_some_and(|(waited, _)| *waited == job);
-                            // A command or a Save that closes the document comes first.
-                            if !waits && app.after_transform_commit.is_none() && !crate::discard_ui::waiting_for_transform(app) {
+                            // The place is in the document in front, which has to be the one of the transform. A command or a
+                            // Save that closes the document comes first.
+                            let here = crate::transform_tool::transform_document(app) == app.active_doc_id().ok();
+                            if here && !waits && app.after_transform_commit.is_none() && !crate::discard_ui::waiting_for_transform(app) {
                                 app.waiting_shape_drop = Some((job, params));
                             } else {
                                 // A notice, as the end of that commit takes the status line.
@@ -2941,8 +2943,12 @@ pub(crate) fn place_waiting_shape(app: &mut PhotocraftApp, ctx: &egui::Context, 
         crate::notices::error(app, tl!("The shape was not placed: the transform before it was not applied. Drop it again.").into());
     } else if app.active_doc_id().ok() != Some(document) {
         crate::notices::error(app, tl!("The shape was not placed: another document is in front now. Drop it again.").into());
-    } else if let Some(reply) = run(app, "shape.presets.place", params) {
-        transform_dropped_shape(app, ctx, &reply);
+    } else {
+        // A notice, as the end of the transform takes the status line.
+        match app.run("shape.presets.place", params) {
+            Ok(reply) => transform_dropped_shape(app, ctx, &reply),
+            Err(error) => crate::notices::error(app, error),
+        }
     }
 }
 
