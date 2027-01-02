@@ -1367,7 +1367,7 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
         ("filter.stylize.oilPaint", json!({})),
         ("filter.stylize.tiles", json!({})),
         ("filter.render.flame", json!({})),
-        ("filter.render.fibers", json!({})),
+        ("filter.render.fibers", json!({"seed": 37})),
         ("filter.pixelate.mezzotint", json!({"type": "mediumDots", "seed": 7})),
         ("filter.noise.addNoise", json!({"amount": 12.5})),
         ("filter.noise.dustAndScratches", json!({"radius": 4.0, "threshold": 0.0})),
@@ -2130,12 +2130,92 @@ fn clouds_dialog_previews_only_a_chosen_seed() {
         let (ran, p) = app.session.journal.last().cloned().unwrap();
         assert_eq!((ran.as_str(), p["seed"].as_f64()), (command, Some(0.0)), "{command}: OK keeps seed 0");
     }
-    // Other seeded filters treat seed 0 as a seed and keep their preview.
+    // Fibers opens with a seed of its own and keeps its preview.
     let mut app = new_app();
     app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
     let id = open(&mut app, "filter.render.fibers").unwrap();
     passes(&mut app, 2);
-    assert!(previewing(&app, id), "Fibers previews at seed 0");
+    assert!(previewing(&app, id), "Fibers previews");
+}
+
+/// #29838: the first Fibers dialog, and one opened after a Cancel, starts with a new seed in its Seed field and applies
+/// the pattern of its preview. After OK, or a run without a seed, the next one opens with that run's seed.
+#[test]
+fn fibers_opens_with_a_new_seed_first_and_after_a_cancel() {
+    const COMMAND: &str = "filter.render.fibers";
+    let pixels = |doc: &Document| doc.layers[0].surface().unwrap().read_region(doc.bounds());
+    let shown = |app: &mut PhotocraftApp| {
+        let id = open(app, COMMAND).unwrap();
+        passes(app, 2);
+        (id, ["variance", "strength", "seed"].map(|key| field_json(app, id, key).as_f64().unwrap()))
+    };
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    let ctx = app.ctx().clone();
+    let cancel = |app: &mut PhotocraftApp, id| crate::dialogs::cancel(app, &ctx, id).unwrap();
+
+    let mut seeds = Vec::new();
+    for _ in 0..3 {
+        let (id, [variance, strength, seed]) = shown(&mut app);
+        assert_eq!((variance, strength), (16.0, 4.0));
+        assert!(!seeds.contains(&seed), "{seed} again after {seeds:?}");
+        seeds.push(seed);
+        cancel(&mut app, id);
+    }
+
+    let (id, [.., seed]) = shown(&mut app);
+    app.framework.dialogs.set_json_field(&ctx, id, "variance", json!(30)).unwrap();
+    passes(&mut app, 1);
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx);
+    let previewed = pixels(app.filter_preview.as_ref().and_then(|p| p.result.as_ref()).expect("the live preview has a result"));
+    assert!(ok(&mut app, id));
+    assert!(pixels(&app.session.active().unwrap().doc) == previewed, "OK applies the previewed pattern");
+    assert_eq!(app.session.journal.last().unwrap().1["seed"].as_f64(), Some(seed));
+
+    let (id, after_ok) = shown(&mut app);
+    assert_eq!(after_ok, [30.0, 4.0, seed], "after OK");
+    app.framework.dialogs.set_json_field(&ctx, id, "variance", json!(50)).unwrap();
+    cancel(&mut app, id);
+    let (id, [variance, strength, new]) = shown(&mut app);
+    assert_eq!((variance, strength), (30.0, 4.0), "after Cancel");
+    assert_ne!(new, seed, "after Cancel");
+    cancel(&mut app, id);
+
+    let reply = app.run(COMMAND, json!({})).unwrap();
+    let ran = reply["filter"]["seed"].as_f64().unwrap();
+    // The editor of a smart filter opens with its own seed, and its Cancel leaves the dialog's alone.
+    let smart = open_smart_edit(&mut app, COMMAND, json!({"seed": 0}).as_object().unwrap(), json!({"layer": 1, "index": 0})).unwrap();
+    assert_eq!(field_json(&app, smart, "seed").as_f64(), Some(0.0));
+    cancel(&mut app, smart);
+    assert_eq!(shown(&mut app).1[2], ran, "after a run without a seed");
+}
+
+/// #29838: Cancel in the editor Record Again opened on a Fibers step leaves the seed the menu dialog remembers, and the
+/// editor no longer holds the step; a Cancel of the menu dialog afterwards still gives the next one a new seed.
+#[test]
+fn cancelling_record_again_on_a_fibers_step_keeps_the_remembered_seed() {
+    const COMMAND: &str = "filter.render.fibers";
+    let shown = |app: &mut PhotocraftApp| {
+        let id = open(app, COMMAND).unwrap();
+        passes(app, 2);
+        (id, field_json(app, id, "seed").as_f64().unwrap())
+    };
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    app.run("actions.record", json!({"name": "Fibres"})).unwrap();
+    app.run(COMMAND, json!({"seed": 9})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    app.run(COMMAND, json!({"seed": 77})).unwrap();
+
+    crate::actions::record_again::open(&mut app, 0, 0).unwrap();
+    let editor = top_dialog(&app);
+    passes(&mut app, 2);
+    cancel(&mut app, editor);
+    assert!(app.held_record_again.is_none(), "the editor holds no step any more");
+    let (id, seed) = shown(&mut app);
+    assert_eq!(seed, 77.0, "after Cancel of Record Again");
+    cancel(&mut app, id);
+    assert_ne!(shown(&mut app).1, 77.0, "after Cancel of the menu dialog");
 }
 
 /// Editing a Clouds smart filter recorded with seed 0 (or none) keeps its preview: OK stores seed 0

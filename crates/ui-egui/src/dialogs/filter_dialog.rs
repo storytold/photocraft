@@ -2254,6 +2254,16 @@ fn seed_flame_path(app: &PhotocraftApp, command: &str, recorded: Option<&Value>,
     }
 }
 
+/// The first Fibers dialog, and one after a Cancel, opens with a new seed; the seed of the last run is remembered, and
+/// the dialog lays it over this one (#29838).
+fn seed_fibers(command: &str, params: &[Param], fields: &mut DialogFields) {
+    if command == photocraft_engine::filters_ext::FIBERS
+        && let Some(seed) = params.iter().find(|p| p.key == "seed").and_then(|p| field_for(p, &json!(photocraft_engine::filters_ext::fresh_seed())))
+    {
+        fields.set("seed", seed);
+    }
+}
+
 /// Whether the filter draws a new pattern on every run and its dialog previews it.
 fn draws_new_pattern(command: &str) -> bool {
     matches!(command, "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
@@ -2301,6 +2311,7 @@ fn open_as(
             overlay(&params, &own, &mut fields);
         }
     }
+    seed_fibers(command, &params, &mut fields);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = match (command, layer) {
@@ -2998,10 +3009,28 @@ fn validate_match_color_source_layer(app: &PhotocraftApp, command: &str, fields:
 }
 
 /// A filter dialog was cancelled: its preview goes, and the playing action it paused ends.
-pub(crate) fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, dialog: DialogId) {
+pub(crate) fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: DialogId) {
     app.filter_preview = None;
     if let Some(token) = crate::actions::token_of(app, dialog) {
         crate::actions::stopped(app, token);
+    } else if dialog == dialog_id(photocraft_engine::filters_ext::FIBERS) {
+        if crate::actions::record_again::owns_dialog(app, dialog) {
+            // Record Again's editor has its own values and no claim on the menu dialog's seed; it is done with the step.
+            crate::actions::record_again::cancel(app, dialog);
+        } else if crate::dialogs::params::captured(app, photocraft_engine::filters_ext::FIBERS).is_null() {
+            forget_fibers_seed(ctx);
+        }
+    }
+}
+
+/// The Fibers dialog that opens after a cancelled one starts with a new seed; Variance and Strength stay remembered
+/// (#29838). The editor of a smart filter, an action step or Record Again has its own values and forgets nothing.
+fn forget_fibers_seed(ctx: &egui::Context) {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(photocraft_engine::filters_ext::FIBERS));
+    if let Some(mut saved) = saved_value::<Option<DialogFields>>(ctx, &key) {
+        saved.remove("seed");
+        set_saved_value(ctx, &key, Some(saved));
     }
 }
 

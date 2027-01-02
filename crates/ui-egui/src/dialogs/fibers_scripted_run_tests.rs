@@ -1,6 +1,6 @@
 //! #29846: the Fibers dialog opens with the values and the seed of the last run, also of one from a script or an action.
 
-use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
 use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 
@@ -25,13 +25,23 @@ fn ok(app: &mut PhotocraftApp, values: &Value) {
     crate::dialogs::confirm(app, &ctx, id).unwrap();
 }
 
-/// The fields of `keys` in a freshly opened dialog; it is cancelled then.
+/// The fields of `keys` in a freshly opened dialog; it is cancelled then, and what
+/// it remembers stays.
 fn shown(app: &mut PhotocraftApp, keys: &[&str]) -> Value {
     let ctx = app.ctx().clone();
     let id = crate::filter_dialog::open(app, COMMAND).expect("the dialog opens");
     let all = serde_json::to_value(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields()).unwrap();
-    crate::dialogs::cancel(app, &ctx, id).unwrap();
+    without_forgetting(app, |app| crate::dialogs::cancel(app, &ctx, id).unwrap());
     keys.iter().map(|key| ((*key).to_owned(), all[*key].clone())).collect::<serde_json::Map<_, _>>().into()
+}
+
+/// Runs `look`, whose Cancel would give the next dialog a new seed (#29838), and puts the remembered values back.
+fn without_forgetting(app: &mut PhotocraftApp, look: impl FnOnce(&mut PhotocraftApp)) {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let (ctx, key) = (app.ctx().clone(), SaveKey::named(crate::dialogs::params::memory_scope(COMMAND)));
+    let remembered = saved_value::<Option<DialogFields>>(&ctx, &key);
+    look(app);
+    set_saved_value(&ctx, &key, remembered);
 }
 
 /// Whether `shown` has all `want`, a number in either notation.
@@ -61,9 +71,9 @@ fn the_dialog_opens_with_the_values_of_a_scripted_run() {
     assert_opens_with(&mut app, &confirmed(), "after OK");
     app.run(COMMAND, scripted()).unwrap();
     assert_opens_with(&mut app, &scripted(), "after a script");
-    // A value that is left out keeps the remembered one.
-    app.run(COMMAND, json!({})).unwrap();
-    assert_opens_with(&mut app, &scripted(), "after a script without values");
+    // A value that is left out keeps the remembered one; the seed is the one the run drew.
+    let reply = app.run(COMMAND, json!({})).unwrap();
+    assert_opens_with(&mut app, &json!({"variance": 20, "strength": 7, "seed": reply["filter"]["seed"]}), "after a script without values");
     ok(&mut app, &confirmed());
     assert_opens_with(&mut app, &confirmed(), "after OK again");
 }
@@ -114,7 +124,8 @@ fn a_played_action_counts_and_a_refused_run_or_a_cancelled_dialog_does_not() {
         app.framework.dialogs.set_json_field(&ctx, id, key, value.clone()).unwrap();
     }
     crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
-    assert_opens_with(&mut app, &confirmed(), "after Cancel");
+    assert_opens_with(&mut app, &json!({"variance": 30, "strength": 10}), "after Cancel");
+    app.run(COMMAND, confirmed()).unwrap();
     app.run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
     assert!(app.run(COMMAND, scripted()).is_err(), "a locked layer refuses the run");
     app.run("layer.setProps", json!({"locks": {"all": false}})).unwrap();

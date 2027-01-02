@@ -77,10 +77,13 @@ fn the_fibers_preview_draws_with_the_colours_that_ok_uses() {
     app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
     app.run("image.mode.multichannel", json!({})).unwrap();
     app.run("tools.setColors", json!({"foreground": [0.6, 0.6, 0.6, 1.0], "background": [0.3, 0.3, 0.3, 1.0]})).unwrap();
-    crate::filter_dialog::open(&mut app, FIBERS).expect("the dialog opens");
+    let id = crate::filter_dialog::open(&mut app, FIBERS).expect("the dialog opens");
     crate::dialogs::testing::show(&mut app);
+    // The dialog opens with a new seed, a run without one draws another (#29838).
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "seed", json!(37)).unwrap();
     let preview = previewed(&mut app);
-    app.run(FIBERS, json!({})).unwrap();
+    app.run(FIBERS, json!({"seed": 37})).unwrap();
     assert!(channels(&app.session.active().unwrap().doc) == preview, "OK does what the preview showed");
 }
 

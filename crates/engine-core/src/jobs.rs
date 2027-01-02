@@ -2313,6 +2313,8 @@ impl Session {
                 return Err(EngineError::Other("Close Liquify before converting this document.".into()));
             }
         }
+        // Before the inks of a Multichannel document each get the run: they share the pattern (#29838).
+        crate::filters_ext::supply_fibers_seed(id, &mut params);
         if let Some(inks) = crate::channel_cmds::ink_fan_out(self, id, &params) {
             return self.dispatch_on_each_ink(id, params, &inks);
         }
