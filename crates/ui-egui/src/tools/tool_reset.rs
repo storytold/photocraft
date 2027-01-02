@@ -567,7 +567,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             ellipse_gear,
             path_options,
         ),
-        Tool::Polygon | Tool::Star | Tool::CustomShape => {
+        Tool::Polygon | Tool::CustomShape => {
             reset!(
                 shape_mode,
                 shape_path_op,
@@ -590,6 +590,31 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
                 line_weight
             )
         }
+        // The Star tool's two corner radii (#16868) reset with that tool and its presets only. Whether they are linked
+        // is the session's, not an option.
+        Tool::Star => reset!(
+            shape_mode,
+            shape_path_op,
+            shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
+            stroke_width,
+            shape_stroke_width_unit,
+            shape_radius_unit,
+            shape_stroke_color,
+            shape_stroke_cmyk,
+            shape_stroke,
+            shape_fill_gradient,
+            shape_stroke_gradient,
+            corner_radius,
+            align_edges,
+            polygon_sides,
+            star_points,
+            polygon_corner_radius,
+            star_outer_corner_radius,
+            star_inner_corner_radius,
+            line_weight
+        ),
         Tool::MixerBrush => reset!(mixer_combination),
         Tool::PathSelection => reset!(path_select_all_layers, path_constrain_dragging),
         Tool::DirectSelection => reset!(path_constrain_dragging),

@@ -117,7 +117,7 @@ fn dragging_past_the_tightest_corner_keeps_one_radius_for_every_corner() {
     let mut app = app(5, 20.0);
     let id = active(&app);
     let LiveShape::Polygon { rect, sides, star_ratio, fills_box, .. } = live_of(&app, id) else { panic!("a live polygon") };
-    let live = LiveShape::Polygon { rect, sides, star_ratio, corner_radius: 0.0, fills_box };
+    let live = LiveShape::Polygon { rect, sides, star_ratio, corner_radius: 0.0, inner_corner_radius: 0.0, fills_box };
     let v = vertices(&app, id);
     let n = v.len();
     let most: Vec<f64> = (0..n).map(|i| shapes::fillet(v[(i + n - 1) % n], v[i], v[(i + 1) % n], 1e12).expect("a corner").radius).collect();

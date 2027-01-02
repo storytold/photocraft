@@ -152,7 +152,17 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let greyed = frame_greyed(app);
     let share_enabled = app.session.active().is_some() && !greyed;
     let mut share_clicked = false;
+    // The Star tool's Align Edges leads the end group, which stays in view while the members scroll: its two radius
+    // fields would push it out of reach in the body (#16868). The group never touches `app`, so the checkbox is read
+    // here and its change applied after the bar.
+    let star_align = star_align_edges_at_end(app, tool, hint).then(|| crate::vector_ui::alignment::shape_tool_checkbox(app));
+    let mut star_align_picked = None;
     bar = bar.trailing(|ui, _| {
+        if let Some(checkbox) = &star_align
+            && let Some(value) = checkbox.show(ui)
+        {
+            star_align_picked = Some(value);
+        }
         if crate::export_dialog::share_supported() {
             share_button(ui, share_enabled, &mut share_clicked);
         }
@@ -176,6 +186,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         };
         with_env(ui, env, |ui| body(app, ui, hint))
     });
+    if let (Some(checkbox), Some(value)) = (star_align, star_align_picked) {
+        checkbox.apply(app, value);
+    }
     if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
         app.ui.status = e;
     }
@@ -272,6 +285,19 @@ fn answer(app: &mut PhotocraftApp, ui: &egui::Ui, tool: Tool, end: End, out: &Ba
             }
         }
     }
+}
+
+/// Whether this pass's body is the Star tool's shape bar (`tool` the bar's tool), whose Align Edges the end group shows
+/// in its place (#16868): none of [`body`]'s hints or on-canvas modes stands in for the tool's members.
+fn star_align_edges_at_end(app: &PhotocraftApp, tool: Tool, hint: Option<&'static str>) -> bool {
+    tool == Tool::Star
+        && hint.is_none()
+        && crate::dialogs::canvas_input::drag_hint(app).is_none()
+        && app.ui.transform.is_none()
+        && !crate::symmetry_ui::is_open(app)
+        && app.distort.puppet.is_none()
+        && app.distort.perspective.is_none()
+        && crate::canvas::compare_split::view(app).is_none()
 }
 
 /// The bar's members in order, after the grip the bar leads with: Home, the tool icon, then the active tool's options.

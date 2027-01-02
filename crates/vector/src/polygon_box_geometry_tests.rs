@@ -79,9 +79,9 @@ fn a_star_keeps_its_outer_points_on_the_polygon_vertices() {
 
 #[test]
 fn without_the_flag_a_polygon_keeps_the_inscribed_geometry() {
-    let old = LiveShape::Polygon { rect: BOX, sides: 5, star_ratio: 1.0, corner_radius: 0.0, fills_box: false };
+    let old = LiveShape::Polygon { rect: BOX, sides: 5, star_ratio: 1.0, corner_radius: 0.0, inner_corner_radius: 0.0, fills_box: false };
     assert_eq!(anchors(&live_path(&old)), anchors(&polygon(BOX[0], BOX[1], BOX[2], BOX[3], 5, 1.0)));
-    let new = LiveShape::Polygon { rect: BOX, sides: 5, star_ratio: 1.0, corner_radius: 0.0, fills_box: true };
+    let new = LiveShape::Polygon { rect: BOX, sides: 5, star_ratio: 1.0, corner_radius: 0.0, inner_corner_radius: 0.0, fills_box: true };
     assert_near(&anchors(&live_path(&new)), &filled(5, 1.0), "flagged");
 }
 

@@ -103,8 +103,14 @@ pub fn star_path(sides: u64, percent: f64, radius: f64, smooth: bool, w: f64, h:
 /// in the box's ellipse; its corners rounded by `radius` px after the stretch.
 fn box_filling_polygon(sides: u64, star_ratio: f64, radius: f64, smooth: bool, w: f64, h: f64) -> Result<Path> {
     let sides = sides.clamp(3, 100);
-    let sharp =
-        vector::shapes::live_path(&LiveShape::Polygon { rect: [0.0, 0.0, w, h], sides: sides as u32, star_ratio, corner_radius: 0.0, fills_box: false });
+    let sharp = vector::shapes::live_path(&LiveShape::Polygon {
+        rect: [0.0, 0.0, w, h],
+        sides: sides as u32,
+        star_ratio,
+        corner_radius: 0.0,
+        inner_corner_radius: 0.0,
+        fills_box: false,
+    });
     let sized = normalized(&sharp)?.0.transform(&Affine { m: [w, 0.0, 0.0, h, 0.0, 0.0] });
     // A star's inner points are its odd vertices.
     let indents: Vec<_> = if smooth { sized.subpaths.iter().flat_map(|sp| sp.knots.iter().skip(1).step_by(2)).map(|k| k.anchor).collect() } else { Vec::new() };

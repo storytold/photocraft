@@ -11,6 +11,8 @@ use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
 
+mod star_corner_handle_tests;
+
 const NONE: Modifiers = Modifiers::NONE;
 
 /// A 200 × 260 document at 100 % with a live rectangle at (40, 40), 120 × 80, radii 20. The radius is above

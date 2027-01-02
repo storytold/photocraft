@@ -358,21 +358,29 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
             LiveShape::Triangle { rect: rect()?, corner_radius }
         }
         "polygon" | "star" => {
-            let (ps, pr, pc, pf) = match prev {
-                Some(LiveShape::Polygon { sides, star_ratio, corner_radius, fills_box, .. }) => (*sides, *star_ratio, *corner_radius, *fills_box),
-                _ => (5, if kind == "star" { 0.5 } else { 1.0 }, 0.0, false),
+            let (ps, pr, po, pi, pf) = match prev {
+                Some(LiveShape::Polygon { sides, star_ratio, corner_radius, inner_corner_radius, fills_box, .. }) => {
+                    (*sides, *star_ratio, *corner_radius, *inner_corner_radius, *fills_box)
+                }
+                _ => (5, if kind == "star" { 0.5 } else { 1.0 }, 0.0, 0.0, false),
             };
-            let corner_radius = f64p(p, "cornerRadius").map_or(pc, |v| if v.is_finite() { v.clamp(0.0, 1.0e6) } else { pc });
+            let radius = |key, prior| f64p(p, key).filter(|v| v.is_finite()).map_or(prior, |v| v.clamp(0.0, 1.0e6));
             let sides = f64p(p, "sides").map_or(ps, |v| v.round().clamp(3.0, 100.0) as u32);
             let ratio = f64p(p, "starRatio").map_or(if kind == "star" && pr >= 1.0 { 0.5 } else { pr }, |v| v.clamp(0.01, 1.0));
+            let star_ratio = if kind == "polygon" && f64p(p, "starRatio").is_none() { 1.0 } else { ratio };
+            // The Polygon tool's geometry, which fills `rect` (#13298); off by default, so scripts and
+            // edits of older polygons keep theirs.
+            let fills_box = p.get("fillsBox").and_then(Value::as_bool).unwrap_or(pf);
+            // The radii are stored as asked (0 to 1e6 px), not as the star's edges allow now: drawing caps them
+            // (`shapes::live_path`), so a later edit that gives the edges room brings the radius back. The inner radius
+            // is kept on a shape with a ratio of 1 too, which draws none, so setting the ratio back restores it.
             LiveShape::Polygon {
                 rect: rect()?,
                 sides,
-                star_ratio: if kind == "polygon" && f64p(p, "starRatio").is_none() { 1.0 } else { ratio },
-                corner_radius,
-                // The Polygon tool's geometry, which fills `rect` (#13298); off by default, so scripts and
-                // edits of older polygons keep theirs.
-                fills_box: p.get("fillsBox").and_then(Value::as_bool).unwrap_or(pf),
+                star_ratio,
+                corner_radius: radius("cornerRadius", po),
+                inner_corner_radius: radius("innerCornerRadius", pi),
+                fills_box,
             }
         }
         "line" => {

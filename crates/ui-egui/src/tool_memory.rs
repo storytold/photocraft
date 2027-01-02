@@ -1186,6 +1186,9 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     o.polygon_sides = o.polygon_sides.clamp(3, 100);
     fit(&mut o.polygon_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.polygon_corner_radius);
     fit(&mut o.triangle_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.triangle_corner_radius);
+    // The Star tool's two radius fields (#16868) hold what the Radius field does; one that is not a number is sharp.
+    fit(&mut o.star_outer_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.star_outer_corner_radius);
+    fit(&mut o.star_inner_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.star_inner_corner_radius);
     if !photocraft_engine::sample_cmds::SAMPLE_SIZES.contains(&o.magic_wand_sample_size) {
         o.magic_wand_sample_size = d.magic_wand_sample_size;
     }
@@ -1437,5 +1440,25 @@ mod tests {
             sanitize(&mut o);
             assert!((1.0..=7.0).contains(&o.patch_diffusion), "{damaged} restored as {}", o.patch_diffusion);
         }
+    }
+
+    /// Saved preferences can't start the Star tool with a corner radius its two fields could never hold, and one that
+    /// is not a number draws sharp points (#16868).
+    #[test]
+    fn sanitize_brings_the_star_radii_into_their_field_range() {
+        let range = *RADIUS_RANGE.start() as f32..=*RADIUS_RANGE.end() as f32;
+        for damaged in [-5.0, f32::INFINITY, 1.0e12, f32::NAN] {
+            let mut o = ToolOptions { star_outer_corner_radius: damaged, star_inner_corner_radius: damaged, ..ToolOptions::default() };
+            sanitize(&mut o);
+            for (name, radius) in [("outer", o.star_outer_corner_radius), ("inner", o.star_inner_corner_radius)] {
+                assert!(range.contains(&radius), "{name} {damaged} restored as {radius}");
+                if damaged.is_nan() {
+                    assert_eq!(radius, 0.0, "{name}: not a number is sharp");
+                }
+            }
+        }
+        let mut o = ToolOptions { star_outer_corner_radius: 12.5, star_inner_corner_radius: 4.0, ..ToolOptions::default() };
+        sanitize(&mut o);
+        assert_eq!((o.star_outer_corner_radius, o.star_inner_corner_radius), (12.5, 4.0), "values in range stay");
     }
 }
