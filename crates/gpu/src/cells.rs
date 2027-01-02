@@ -15,7 +15,8 @@ const MIN_BATCH_UPLOAD_TILES: usize = CONVERT_BATCH / 2;
 /// RGB8 photo layers often arrive as cell-local groups just below the general staging threshold.
 const MIN_DIRECT_RGBA8_BATCH_UPLOAD_TILES: usize = 8;
 
-/// Resident layer pages scored as the source of a new layer's texture copy.
+/// Resident layer pages, among those sharing a tile with the new layer, scored as the source of its
+/// texture copy.
 const MAX_DONOR_CANDIDATES: usize = 64;
 
 fn put_converted_batch<T>(
@@ -579,15 +580,20 @@ impl Compositor {
             // converted and uploaded every tile again.
             let shares =
                 |o: &Resident| region.tiles().filter(|c| surface.tile(*c).is_some_and(|t| o.tiles.get(c).is_some_and(|ot| Arc::ptr_eq(ot, t)))).count();
-            // Scoring walks the new surface's tiles per candidate, so only the first `MAX_DONOR_CANDIDATES`
-            // compatible residents are scored, and the search stops at one holding every tile: a document
-            // of many layers over one shared tile no longer scores every earlier layer for each new one.
+            // Scoring walks the new surface's tiles per candidate, so a resident is only scored when it
+            // holds the very tile the new surface has at its first stored coordinate (one pointer
+            // comparison, so a layer's source is never skipped however many unrelated compatible
+            // residents exist). At most `MAX_DONOR_CANDIDATES` of those are scored, and the search stops
+            // at one holding every tile: a document of many layers over one shared tile no longer scores
+            // every earlier layer for each new one.
+            let probe = region.tiles().find_map(|c| surface.tile(c).map(|t| (c, t)));
             let wanted = region.tiles().filter(|c| surface.tile(*c).is_some()).count();
             let mut donor: Option<(usize, _)> = None;
             for (k, o) in self
                 .residents
                 .iter()
                 .filter(|(k, o)| k.1 == key.1 && o.region == region && o.kind == kind && o.format == format && o.cmyk == cmyk && o.default_bits == default_bits)
+                .filter(|(_, o)| probe.is_some_and(|(c, t)| o.tiles.get(&c).is_some_and(|ot| Arc::ptr_eq(ot, t))))
                 .take(MAX_DONOR_CANDIDATES)
             {
                 let n = shares(o);
