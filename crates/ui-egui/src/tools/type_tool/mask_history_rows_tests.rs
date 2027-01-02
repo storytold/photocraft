@@ -56,6 +56,32 @@ fn a_type_mask_being_typed_lists_no_history_row() {
     assert_eq!(current_key(&app), current, "the current row is still the one before the mask");
 }
 
+/// #30337: typed from a snapshot, the mask's states are held as from any state. The snapshot's row stays the current
+/// one, standing for the state before the mask: the trash waits for it, and a click on it leaves the mask alone, as
+/// they do for that state.
+// Over 0.1 s, as every test of this file: the app and the typed mask take that long.
+#[test]
+fn a_type_mask_typed_from_a_snapshot_keeps_its_row_current_and_the_panel_leaves_the_mask_alone() {
+    use crate::panels::history::{apply, can_delete};
+    use craft::ui::patterns::panels::HistoryEvent;
+    let mut app = new_app();
+    let snapshot = app.run("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    app.run("history.selectSnapshot", json!({"snapshot": snapshot})).unwrap();
+    app.sync_views();
+    let key = HistoryKey::Snapshot(snapshot);
+    let before = listed(&app);
+    assert!(can_delete(&app, &key), "the trash takes the selected snapshot");
+
+    type_mask(&mut app);
+
+    assert_eq!((listed(&app), current_key(&app)), (before, Some(key)), "the list and its current row stay");
+    assert!(!can_delete(&app, &key), "the trash waits for the mask");
+    let states = app.session.active().unwrap().history.entries();
+    apply(&mut app, HistoryEvent::Select(key));
+    assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "a click on its row leaves the mask open");
+    assert_eq!(app.session.active().unwrap().history.entries(), states, "and adds no state");
+}
+
 /// The row shown as current and the trash act on the state before the mask: a click on that row and
 /// the trash leave the typed mask and its states alone.
 #[test]

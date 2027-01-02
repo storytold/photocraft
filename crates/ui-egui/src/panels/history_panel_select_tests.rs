@@ -200,25 +200,32 @@ fn history_rows_wait_for_an_open_transform() {
 }
 
 /// Snapshot rows (#2966): selecting one returns to it as a new state and selects it, a rename keeps the
-/// states, and a delete removes it.
+/// states, and a delete removes it. That state is no row (#30337): the snapshot's row is the current one, and the
+/// same state rows as before are all dimmed until a click on one of them leaves the snapshot.
 #[test]
 fn snapshot_rows_select_rename_and_delete() {
     let mut app = with_snapshot();
     let id = last_snapshot(&app);
     let before = steps(&app);
+    let state_rows = |app: &PhotocraftApp| -> Vec<(HistoryKey, bool)> {
+        rows(app.session.active().unwrap(), 0).iter().filter(|r| matches!(r.key, HistoryKey::State(_))).map(|r| (r.key, r.dimmed)).collect()
+    };
+    let listed = state_rows(&app);
     apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(id)));
     assert_eq!(app.perf.last_command, "history.selectSnapshot");
     assert_eq!(steps(&app), before + 1);
     assert_eq!(app.session.active().unwrap().history.entries().last().map(String::as_str), Some("Snapshot 1"));
     assert_eq!(top_pixel(&app), [1.0, 0.0, 0.0, 1.0], "back to red");
     assert_eq!(selected_snapshot(&app), Some(id), "the snapshot shows selected");
+    assert_eq!(history::current_key(&app), Some(HistoryKey::Snapshot(id)), "its row is the current one");
+    let dimmed: Vec<(HistoryKey, bool)> = listed.iter().map(|(key, _)| (*key, true)).collect();
+    assert_eq!(state_rows(&app), dimmed, "the same state rows, all dimmed");
 
-    // Clicking the current state while a snapshot is selected only clears the selection.
-    let revision = state(&app).2;
-    let event = HistoryEvent::Select(state_key(&app, state(&app).0));
+    // A click on a state row leaves the snapshot.
+    let event = HistoryEvent::Select(listed.last().unwrap().0);
     apply(&mut app, event);
     assert_eq!(selected_snapshot(&app), None);
-    assert_eq!(state(&app).2, revision, "and runs no command");
+    assert_eq!(top_pixel(&app), [0.0, 0.0, 1.0, 1.0], "back to blue");
 
     apply(&mut app, HistoryEvent::rename(id, "Lesson start"));
     assert_eq!(app.perf.last_command, "history.renameSnapshot");
@@ -230,6 +237,23 @@ fn snapshot_rows_select_rename_and_delete() {
     assert_eq!(snapshots(&app), 1, "the snapshot is gone, the first one stays");
     assert_eq!(steps(&app), kept, "deleting leaves the history alone");
     assert!(!app.ui.status_error, "{}", app.ui.status);
+}
+
+/// Allow Non-Linear History decides which states are rows (#30337), and switching it moves no generation of the
+/// history: the rows the panel shows follow the option all the same.
+// Over 0.1 s, as every test of this file: the app takes that long to build.
+#[test]
+fn the_shown_rows_follow_allow_non_linear_history() {
+    let mut app = with_snapshot();
+    let id = last_snapshot(&app);
+    apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(id)));
+    app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    let states = |app: &PhotocraftApp| history::shown_rows(app).iter().filter(|r| matches!(r.key, HistoryKey::State(_))).count();
+    assert_eq!(states(&app), 1, "the step after the click is the only state row");
+
+    app.run("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+
+    assert_eq!(states(&app), steps(&app) - 1, "every state but the click's is a row again");
 }
 
 /// Clicking a snapshot selects it, and the trash then deletes the snapshot instead of a state (#5324); the
@@ -441,39 +465,80 @@ fn a_new_state_at_the_history_limit_still_scrolls_into_view() {
     assert!(history::take(&mut app).is_some(), "a new state at the limit scrolls into view");
 }
 
-/// A selected snapshot keeps the list where the user put it.
+/// #30337, through the drawn panel: a click on a snapshot's row adds no row. In the accessibility tree the snapshot's
+/// row is the selected one, and the state that was current is selected no longer.
+// Draws the panel for several frames, which takes longer than 0.1 s.
+#[test]
+fn a_click_on_a_snapshot_row_in_the_drawn_panel_selects_it_and_adds_no_row() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    type H = Harness<'static, Box<PhotocraftApp>>;
+    let app = with_snapshot();
+    let mut h: H = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(320.0, 480.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| history::history(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    // Whether each row named `name` is the selected one, top to bottom, and whether it takes a click.
+    let named = |h: &H, name: &str| {
+        let all: Vec<_> = h
+            .query_all_by_label(name)
+            .map(|node| (node.accesskit_node().role(), node.accesskit_node().is_selected() == Some(true), !node.accesskit_node().is_disabled()))
+            .collect();
+        let listed: Vec<(bool, bool)> = all.iter().filter(|(role, ..)| *role == Role::ListItem).map(|(_, selected, live)| (*selected, *live)).collect();
+        assert!(!listed.is_empty(), "{name}: no list row among {all:?}");
+        listed
+    };
+    assert_eq!(named(&h, "Fill"), [(false, true), (true, true)], "the last state is the current row");
+    assert_eq!(named(&h, "Snapshot 1"), [(false, true)]);
+
+    h.get_by_role_and_label(Role::ListItem, "Snapshot 1").click();
+    h.run_steps(4);
+
+    assert_eq!(top_pixel(h.state()), [1.0, 0.0, 0.0, 1.0], "the document is the snapshot");
+    assert_eq!(named(&h, "Snapshot 1"), [(true, true)], "one row of that name, and it is the selected one");
+    assert_eq!(named(&h, "Fill"), [(false, true), (false, true)], "the states stay and take a click, and none is the current row");
+}
+
+/// A selected snapshot keeps the list where the user put it: the click spends a reveal filed before it and files none.
 #[test]
 fn a_selected_snapshot_asks_for_no_reveal() {
     let mut app = with_snapshot();
+    app.ui.history_reveal = Some(current_key(&app));
     let before = history::mark(&app);
     let event = HistoryEvent::Select(HistoryKey::Snapshot(last_snapshot(&app)));
     apply(&mut app, event);
     history::file(&mut app, before);
-    assert_eq!(history::take(&mut app), None, "selecting a snapshot adds a state but shows the snapshot row");
+    assert_eq!(history::take(&mut app), None, "selecting a snapshot leaves the list where it is");
 }
 
+/// The selected snapshot is the one the document stands on (#30337). At the History States limit, selecting it again
+/// by command is a step whose state takes no place: the states stay and the snapshot stays selected. A new state
+/// deselects it.
 #[test]
 fn a_new_state_at_the_history_limit_deselects_the_snapshot() {
     let mut app = app();
     app.run("history.newSnapshot", json!({})).unwrap();
-    // What a click on the snapshot row does: the command, then the selection at the state it made.
     let id = app.session.active().unwrap().snapshots()[0].id;
     app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
-    select_snapshot(&mut app, id);
     assert_eq!(selected_snapshot(&app), Some(id), "the snapshot is selected");
-    // At the limit, selecting the snapshot again by command adds a state with the same name and
-    // drops the oldest: only the newest state tells the two apart.
+    // The limit counts the rows: every state but the one the click made.
     let st = app.session.active_mut().unwrap();
-    st.history.max_states = st.history.entries().len();
+    st.history.max_states = st.history.entries().len() - 1;
     let past = st.history.past_len();
     app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
-    assert_eq!(app.session.active().unwrap().history.past_len(), past, "the oldest state was dropped");
+    assert_eq!(app.session.active().unwrap().history.past_len(), past + 1, "no state was dropped for the new one");
+    assert_eq!(selected_snapshot(&app), Some(id), "and the snapshot stays selected");
+    app.run("layer.new.layer", json!({})).unwrap();
     assert_eq!(selected_snapshot(&app), None, "a new state deselects the snapshot");
 }
 
 /// At History States = 1 (`past_len == 0`), repeated same-named edits still change `current_id`
-/// so History reveals the new current state, and same-named steps (or re-selecting a snapshot)
-/// still clear the previous snapshot selection.
+/// so History reveals the new current state, and a same-named step still clears the snapshot
+/// selection. Selecting the snapshot again keeps it selected (#30337).
 #[test]
 fn at_limit_one_same_named_step_reveals_and_deselects_snapshot() {
     let mut app = app();
@@ -487,23 +552,23 @@ fn at_limit_one_same_named_step_reveals_and_deselects_snapshot() {
     assert_eq!(app.session.active().unwrap().history.past_len(), 0);
     assert_eq!(history::take(&mut app), Some(current_key(&app)), "same-named edit at limit 1 scrolls into view");
 
-    // Snapshot selection at limit 1 is cleared both by a same-named edit and by re-running
+    // Snapshot selection at limit 1 is cleared by a same-named edit, and kept by re-running
     // `history.selectSnapshot` for the same snapshot.
     app.run("history.newSnapshot", json!({"name": "New Layer"})).unwrap();
     let id = app.session.active().unwrap().snapshots().last().unwrap().id;
     app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
-    select_snapshot(&mut app, id);
     assert_eq!(selected_snapshot(&app), Some(id));
 
     app.run("layer.new.layer", json!({})).unwrap();
-    assert_eq!(app.session.active().unwrap().history.past_len(), 0);
+    // The state that stands on the snapshot stays for Undo and is no row: the list holds the one new state.
+    let listed = rows(app.session.active().unwrap(), 0).iter().filter(|r| matches!(r.key, HistoryKey::State(_))).count();
+    assert_eq!(listed, 1);
     assert_eq!(selected_snapshot(&app), None, "same-named edit at limit 1 clears snapshot selection");
 
     app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
-    select_snapshot(&mut app, id);
     assert_eq!(selected_snapshot(&app), Some(id));
     app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
-    assert_eq!(selected_snapshot(&app), None, "re-selecting snapshot by command at limit 1 clears prior selection");
+    assert_eq!(selected_snapshot(&app), Some(id), "selecting the snapshot again at limit 1 keeps it selected");
 }
 
 /// ⌥-click on the camera opens New Snapshot (#2966): the name and From; OK takes the snapshot. No snapshot is

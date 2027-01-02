@@ -6,7 +6,9 @@
 //!
 //! Snapshots (#2966, the camera button) are named copies of the document that outlive the
 //! states: `history.newSnapshot` takes one, `history.selectSnapshot` brings it back as a new,
-//! undoable state. They live on [`crate::DocState::snapshots`] for the session only, as in
+//! undoable state. That state stands on the snapshot and is no row of the History panel
+//! ([`stands_on`], [`listed_rows`], #30337). Snapshots live on
+//! [`crate::DocState::snapshots`] for the session only, as in
 //! Photoshop, and are addressed by an id that is never reused. Their tiles are shared
 //! copy-on-write with the document and its history; the tiles only snapshots hold count against
 //! the history's pixel budget ([`crate::DocState::trim_history`]), so a Merged Layers snapshot
@@ -193,12 +195,54 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     // An action's New Snapshot with "replace existing": a snapshot of that name gives way.
     if p.get("replaceExisting").and_then(Value::as_bool) == Some(true) {
         st.snapshots_mut().retain(|snap| snap.name != name);
+        snapshots_removed(st);
     }
     st.snapshots_mut().push(Snapshot { id, name: name.clone(), doc, layers });
     Ok(json!({ "snapshot": id, "name": name }))
 }
 
-/// Clicking a snapshot: the document returns to it as one new, undoable state named after it.
+/// Tells the history which snapshots are left after some were taken off the list: the states that stood on one that
+/// is gone stand on none any more ([`photocraft_ops::History::keep_snapshots`]).
+fn snapshots_removed(st: &mut crate::DocState) {
+    let kept: Vec<u64> = st.snapshots().iter().map(|snap| snap.id).collect();
+    st.history.keep_snapshots(&kept);
+}
+
+/// The snapshot the state with id `id` stands on: a click on that snapshot made the state (#30337), and the snapshot
+/// is there. Such a state is no row of the History panel: the snapshot's row stands for it. Read from the snapshot
+/// list too, so the state the panel shows as current always has a row, its own or its snapshot's.
+pub fn stands_on(st: &crate::DocState, id: u64) -> Option<u64> {
+    st.history.snapshot_of(id).filter(|snapshot| st.snapshots().iter().any(|snap| snap.id == *snapshot))
+}
+
+/// The snapshot the document stands on, which the History panel shows as its current row (#30337): a click on it made
+/// the current state, or an Undo or Redo returned to that state.
+pub fn current_snapshot(st: &crate::DocState) -> Option<u64> {
+    stands_on(st, st.history.current_id())
+}
+
+/// Which history states the History panel lists (#30337), in the order of [`photocraft_ops::History::row_ids`]. A
+/// state that stands on a snapshot is no row ([`stands_on`]). In linear history a step made from a state that a click
+/// on a snapshot made, other than a click on another snapshot, starts the list anew: from that step on, that state
+/// and the states before it are no rows, but for a state set as the History Brush's source, which the history never
+/// lets fall off either. They stay in the history, so Undo reaches them as before, and they are rows again once the
+/// document is back on that state or before it. With Allow Non-Linear History they stay rows.
+/// `held`: the newest states, up to the current one, that the panel leaves out, showing the state before them as the
+/// current one (a Type Mask being typed, #13097).
+pub fn listed_rows(st: &crate::DocState, held: usize) -> Vec<bool> {
+    let history = &st.history;
+    let ids: Vec<u64> = history.row_ids().collect();
+    let shown = history.past_len().saturating_sub(held);
+    // The clicks on snapshots that end in the state shown as current: no step follows them yet.
+    let clicks = ids.iter().take(shown + 1).rev().take_while(|id| history.from_snapshot(**id)).count();
+    // The newest click before those: the step after it started the list anew.
+    let start = if history.non_linear { None } else { ids.iter().take(shown + 1 - clicks).rposition(|id| history.from_snapshot(*id)) };
+    let after_start = |row: usize, id: u64| start.is_none_or(|start| row > start) || history.is_set_source(id);
+    ids.iter().enumerate().map(|(row, id)| stands_on(st, *id).is_none() && after_start(row, *id)).collect()
+}
+
+/// Clicking a snapshot: the document returns to it as one new, undoable state named after it. That state stands on
+/// the snapshot and is no row of the History panel ([`current_snapshot`], [`listed_rows`], #30337).
 fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.selectSnapshot";
     let i = snapshot_index(s, CMD, p)?;
@@ -207,7 +251,15 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("the document is busy with a background job".into()));
     }
     let snap = s.active().and_then(|st| st.snapshots().get(i).cloned()).ok_or(EngineError::NoDocument)?;
-    s.edit(&snap.name, |doc, active| {
+    // An action played as one history state takes the history it starts from before the note below is in it.
+    s.begin_unrecorded_action_edit();
+    // The state this step makes is no row of the History panel, so the step pushes no state off the list at the
+    // History States limit.
+    let from = s.active_mut().map(|st| {
+        st.history.expect_snapshot_step(true);
+        st.history.current_id()
+    });
+    let edited = s.edit(&snap.name, |doc, active| {
         // Keep the identity (colour state, views and caches are keyed by it), the tab name, what
         // the document's file holds (#28449), and the non-history artboard canvas options (#30865).
         let (id, name, merged, auto_size, shrinkwrap) =
@@ -220,10 +272,18 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         doc.artboard_shrinkwrap_on_save = shrinkwrap;
         *active = snap.layers.active.filter(|l| doc.layer(*l).is_some()).or_else(|| doc.top_layer());
         Ok(())
-    })?;
+    });
+    if let Some(st) = s.active_mut() {
+        st.history.expect_snapshot_step(false);
+    }
+    edited?;
     // Its Gradient Fill layers are the snapshot's: the presets noted for them before say nothing about these.
     crate::presets::gradients::note_document_replaced(s);
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    // A step that a `coalesce` key joined to the state before it made no state of its own to mark.
+    if Some(st.history.current_id()) != from {
+        st.history.set_current_snapshot(snap.id);
+    }
     if st.active_layer == snap.layers.active {
         st.selection_mut().clone_from(&snap.layers.selected);
         crate::fix_selection(st);
@@ -246,9 +306,9 @@ fn rename_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
 /// The snapshot a `history.deleteSnapshot` with `selected` returns the document to before it removes snapshot `id`:
 /// the one above it. `None`, so the delete only takes `id` off the list, for the topmost snapshot, and while Clear
 /// History can still be undone, a later state can be stepped to or legacy ⌘Z holds a state. A click on a snapshot
-/// records a step, which leaves none of those, so the History panel has no selected snapshot while there is one, and
-/// the return's step would forget it. A floating selection is dropped as a step before the delete runs, which forgets
-/// it anyway.
+/// records a step, which leaves none of those, so the History panel has a selected snapshot beside one of them only
+/// once an Undo or Redo is back on the state that click made (#30337), and the return's step would forget it. A
+/// floating selection is dropped as a step before the delete runs, which forgets it anyway.
 pub fn delete_returns_to(st: &crate::DocState, id: u64) -> Option<u64> {
     let history = &st.history;
     if crate::float_cmds::floating(st).is_none() && (history.is_cleared() || history.can_redo() || history.held_label().is_some()) {
@@ -272,9 +332,10 @@ pub(crate) fn selected_param(p: &Value) -> Result<bool> {
 /// above it becomes current and the document returns to it, as a click on that row does (#30344).
 /// Otherwise, and where [`delete_returns_to`] names none, the document and its history are unchanged.
 /// The return answers to the session's authorization gate as `history.selectSnapshot`, before anything
-/// changes. It is a step under the normal History States and memory limits, so it can drop the oldest
-/// states, as a click does; it is recorded before `id` is taken off the list, so `id`'s pixels still
-/// count against the memory budget then.
+/// changes. It is a step as a click is: under the normal memory limit, so it can drop the oldest states,
+/// and with no place of its own in History States (#30337). It is recorded before `id` is taken off the
+/// list, so `id`'s pixels still count against the memory budget then. A state that stood on `id` stands
+/// on no snapshot any more ([`stands_on`]): where the History panel lists it, it is a row under `id`'s name.
 fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.deleteSnapshot";
     let i = snapshot_index(s, CMD, p)?;
@@ -294,6 +355,7 @@ fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let i = st.snapshots().iter().position(|snap| snap.id == id).ok_or_else(|| bad(CMD, format!("no snapshot {id}")))?;
     let snap = st.snapshots_mut().remove(i);
+    snapshots_removed(st);
     Ok(json!({ "snapshot": snap.id, "snapshots": st.snapshots().len(), "selected": above }))
 }
 
@@ -389,7 +451,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Snapshot",
             menu: &[],
             shortcut: None,
-            params: r##"{"snapshot":id} → {snapshot,name}: the document returns to the snapshot as a new history state named after it"##,
+            params: r##"{"snapshot":id} → {snapshot,name}: the document returns to the snapshot as a new history state named after it; the History panel shows the snapshot as its current row and does not list that state"##,
             enabled: has_doc,
             run: select_snapshot,
             journal: true,
@@ -409,7 +471,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Snapshot",
             menu: &[],
             shortcut: None,
-            params: r##"{"snapshot":id,"selected":bool=false (it is the History panel's selected snapshot)} → {snapshot,snapshots,selected}: with `selected` the snapshot above it becomes current (`selected` = its id) and the document returns to it as one state named after it, as clicking it does (under the normal History States and memory limits, so the oldest states can drop off); otherwise (and for the topmost snapshot, or while a later state can be stepped to or Clear History or a legacy ⌘Z can still be taken back) the document and its history are unchanged"##,
+            params: r##"{"snapshot":id,"selected":bool=false (it is the History panel's selected snapshot)} → {snapshot,snapshots,selected}: with `selected` the snapshot above it becomes current (`selected` = its id) and the document returns to it as one state named after it, as clicking it does (under the normal memory limit, so the oldest states can drop off); otherwise (and for the topmost snapshot, or while a later state can be stepped to or Clear History or a legacy ⌘Z can still be taken back) the document and its history are unchanged"##,
             enabled: has_doc,
             run: delete_snapshot,
             journal: true,
@@ -423,6 +485,9 @@ mod history_delete_snapshot_tests;
 #[cfg(test)]
 #[path = "history_merged_snapshot_tests.rs"]
 mod history_merged_snapshot_tests;
+#[cfg(test)]
+#[path = "../history_snapshot_select_tests.rs"]
+mod history_snapshot_select_tests;
 
 #[cfg(test)]
 #[path = "history_new_document_name_tests.rs"]

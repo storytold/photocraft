@@ -156,6 +156,11 @@ pub struct History {
     /// The state each recorded state was made from, by id, for [`History::derives_from`]. It outlives the states: a
     /// trimmed or discarded state stays in the chain. The oldest entries go past [`MAX_PARENTS`].
     parents: BTreeMap<u64, u64>,
+    /// The states that a click on a History panel snapshot made, by id, with the id of the snapshot they stand on
+    /// ([`History::set_current_snapshot`], #30337), or `None` once that snapshot is gone ([`History::keep_snapshots`]).
+    snapshot_states: BTreeMap<u64, Option<u64>>,
+    /// See [`History::expect_snapshot_step`].
+    snapshot_step: bool,
     /// The History Brush's source state, set in the History panel (`None`: the default).
     brush_source: Option<u64>,
     /// A snapshot-backed alias of a folded row. Clear History moves this with its row source;
@@ -346,6 +351,8 @@ impl History {
             current_id: 0,
             next_id: 1,
             parents: BTreeMap::new(),
+            snapshot_states: BTreeMap::new(),
+            snapshot_step: false,
             brush_source: None,
             brush_source_snapshot: None,
             kept_source: None,
@@ -421,6 +428,7 @@ impl History {
         color_samplers: Option<ColorSamplerChange>,
     ) {
         self.changed();
+        let snapshot_step = std::mem::take(&mut self.snapshot_step);
         let undo_or_redo_before = self.undo_or_redo_last;
         self.end_legacy();
         let hidden_before = Self::take_counted_state(&mut self.hidden_undo, &mut self.tiles).filter(|_| self.max_states <= 1);
@@ -479,7 +487,7 @@ impl History {
         self.current_color_samplers = combine_sampler_changes(skipped_samplers.map(ColorSamplerChange::reversed), color_samplers.clone());
         let mut evicted = Vec::new();
         let mut merged_visibility_before: Vec<(u64, Vec<LayerId>)> = Vec::new();
-        self.evict_over_limit(&mut evicted, &mut merged_visibility_before);
+        self.evict_over_limit(snapshot_step, &mut evicted, &mut merged_visibility_before);
         self.last_record = Some(LastRecord {
             before,
             color_samplers,
@@ -497,11 +505,20 @@ impl History {
         });
     }
 
-    /// Drops the oldest states until the undo list and the current state are within [`History::max_states`], keeping
-    /// what [`History::rollback`] needs to put them back in `evicted` and `merged_visibility_before`.
-    fn evict_over_limit(&mut self, evicted: &mut Vec<EvictedState>, merged_visibility_before: &mut Vec<(u64, Vec<LayerId>)>) {
-        let max_past = self.max_states.saturating_sub(1);
-        while self.undo.len() > max_past {
+    /// The most earlier states the list may hold within [`History::max_states`]. A state that stands on a snapshot is
+    /// no row of the History panel (#30337), so it takes no place. No more of them than History States allows stay out
+    /// of the count: past that, a click on a snapshot pushes the oldest state off, as every step does. `snapshot_step`:
+    /// the current state is about to be marked as one ([`History::expect_snapshot_step`]).
+    fn past_limit(&self, snapshot_step: bool) -> usize {
+        let unlisted = self.undo.iter().map(|state| state.id).chain([self.current_id]).filter(|id| self.snapshot_of(*id).is_some()).count();
+        self.max_states.saturating_sub(1) + (unlisted + usize::from(snapshot_step)).min(self.max_states)
+    }
+
+    /// Drops the oldest states until the undo list and the current state are within [`History::max_states`]
+    /// ([`History::past_limit`]), keeping what [`History::rollback`] needs to put them back in `evicted` and
+    /// `merged_visibility_before`.
+    fn evict_over_limit(&mut self, snapshot_step: bool, evicted: &mut Vec<EvictedState>, merged_visibility_before: &mut Vec<(u64, Vec<LayerId>)>) {
+        while self.undo.len() > self.past_limit(snapshot_step) {
             // The History Brush's source doesn't fall off (as in Photoshop): the next oldest does.
             let pinned = self.undo.front().is_some_and(|s| Some(s.id) == self.brush_source);
             let at = usize::from(pinned);
@@ -533,8 +550,10 @@ impl History {
         }
         // #31119: at History States = 1 the one earlier state is kept hidden so Undo still takes
         // this step back (and Redo puts it back), while the panel still lists only the current
-        // state. A pinned History Brush source or non-linear history keeps the old eviction.
-        if self.can_use_hidden_history()
+        // state. A pinned History Brush source or non-linear history keeps the old eviction. With a state that
+        // stands on a snapshot left in the list, that state is the earlier one, and it is no hidden one.
+        if self.undo.is_empty()
+            && self.can_use_hidden_history()
             && let Some(state) = evicted.last().map(|held| held.state.clone())
         {
             if let Some(tiles) = &mut self.tiles {
@@ -580,6 +599,58 @@ impl History {
     /// panel draws that row's name in italics.
     pub fn is_kept_source(&self, id: u64) -> bool {
         self.kept_source == Some(id)
+    }
+
+    /// Whether the state with id `id` is the one set as the History Brush's source ([`History::set_brush_source`]),
+    /// which stays when it would fall off the history. The default source ([`History::brush_source`]) is not.
+    pub fn is_set_source(&self, id: u64) -> bool {
+        self.brush_source == Some(id)
+    }
+
+    /// Marks the current state as standing on the History panel snapshot `snapshot` (#30337): the step that made it
+    /// returned the document to that snapshot. Undo, Redo and the memory budget treat it as any other state. It is no
+    /// row of the History panel, which shows the snapshot's row as the current one instead, so it takes no place in
+    /// [`History::max_states`].
+    pub fn set_current_snapshot(&mut self, snapshot: u64) {
+        self.changed();
+        // Ids are never reused, so the mark of a state that is gone only takes room.
+        let kept: HashSet<u64> = self.kept_ids().collect();
+        self.snapshot_states.retain(|id, _| kept.contains(id));
+        self.snapshot_states.insert(self.current_id, Some(snapshot));
+    }
+
+    /// Says whether the step about to be recorded returns the document to a snapshot, so that the state it makes gets
+    /// marked with [`History::set_current_snapshot`]. Such a step pushes no state off the list at the History States
+    /// limit: its own state takes no place there. The next recorded step takes the note with it.
+    pub fn expect_snapshot_step(&mut self, expected: bool) {
+        self.snapshot_step = expected;
+    }
+
+    /// The snapshot that the state with id `id` stands on: a click on it made that state, and it is not gone
+    /// ([`History::keep_snapshots`]).
+    pub fn snapshot_of(&self, id: u64) -> Option<u64> {
+        self.snapshot_states.get(&id).copied().flatten()
+    }
+
+    /// Whether a click on a snapshot made the state with id `id`, also when that snapshot is gone since.
+    pub fn from_snapshot(&self, id: u64) -> bool {
+        self.snapshot_states.contains_key(&id)
+    }
+
+    /// The snapshots with the ids `kept` are the ones left. The states that stood on another stand on none any more,
+    /// and take their place in [`History::max_states`] again. They stay states that a click on a snapshot made
+    /// ([`History::from_snapshot`]).
+    pub fn keep_snapshots(&mut self, kept: &[u64]) {
+        let mut changed = false;
+        for on in self.snapshot_states.values_mut() {
+            if on.is_some_and(|snapshot| !kept.contains(&snapshot)) {
+                *on = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.changed();
+        }
     }
 
     /// Whether an earlier state or Clear History can be undone. Hidden steps are available in
@@ -1774,7 +1845,7 @@ impl History {
             stroke_ends: self.current_stroke_ends,
             id,
         });
-        self.evict_over_limit(&mut evicted, &mut merged_visibility_before);
+        self.evict_over_limit(false, &mut evicted, &mut merged_visibility_before);
         if let Some(held) = &mut self.last_record {
             held.evicted = evicted;
             held.merged_visibility_before = merged_visibility_before;

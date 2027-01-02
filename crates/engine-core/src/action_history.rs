@@ -214,6 +214,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         history.max_states = st.history.max_states;
         history.max_bytes = st.history.max_bytes;
         history.non_linear = st.history.non_linear;
+        // The states from before the action come back as they were then: one that stood on a snapshot which a step
+        // of the action took off the list stands on none (#30337).
+        history.keep_snapshots(&st.snapshots().iter().map(|snap| snap.id).collect::<Vec<_>>());
         // A step that changed only the symmetry (Symmetry Off from the work path) made a state of
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.

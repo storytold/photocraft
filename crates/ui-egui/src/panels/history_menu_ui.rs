@@ -74,13 +74,13 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
 #[derive(craft::ui::contract::MemoProps)]
 struct StatesFacts<'a> {
     rules: crate::menus::facts::RuleFacts<'a>,
-    #[memo_props(hash = "a plain model id, a snapshot id and the history spot: plain values")]
-    snapshot: &'a Option<(photocraft_doc::DocId, u64, crate::panels::history::HistorySpot)>,
+    #[memo_props(hash = "a snapshot id: a plain value")]
+    snapshot: Option<u64>,
 }
 
 /// [`command_states`], derived from [`StatesFacts`].
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
-    let facts = StatesFacts { rules: crate::menus::facts::RuleFacts::of(app), snapshot: &app.ui.history_snapshot };
+    let facts = StatesFacts { rules: crate::menus::facts::RuleFacts::of(app), snapshot: crate::panels::selected_snapshot(app) };
     crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
 
@@ -108,13 +108,9 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     let result = crate::history_options_ui::menu(app, cmd, &params)
         .or_else(|| crate::vector_ui::pen_history_step(app, cmd).map(|r| r.map(|_| Value::Null)))
         .unwrap_or_else(|| app.run(cmd, params));
-    match result {
-        Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
-        }
-        Ok(out) if cmd == "history.deleteSnapshot" => crate::panels::history::after_delete_snapshot(app, &out),
-        Ok(_) => {}
+    if let Err(e) = result {
+        app.ui.status = e;
+        app.ui.status_error = true;
     }
     true
 }
@@ -209,14 +205,14 @@ mod tests {
     /// Without one selected it removes the current state.
     #[test]
     fn delete_removes_the_selected_snapshot() {
-        use craft::ui::patterns::panels::{HistoryEvent, HistoryKey};
         let mut app = app();
         app.run("history.newSnapshot", json!({})).unwrap();
         let snaps = |app: &PhotocraftApp| app.session.active().unwrap().snapshots().len();
         let before = snaps(&app);
         let id = app.session.active().unwrap().snapshots().last().unwrap().id;
         let above = app.session.active().unwrap().snapshots().first().unwrap().id;
-        crate::panels::select_snapshot(&mut app, id);
+        // What a click on the snapshot's row runs: the document stands on the snapshot, which selects it (#30337).
+        app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
         let steps = states(&app);
         fire(&mut app, "history.deleteState");
         assert!(!app.ui.status_error, "{}", app.ui.status);
@@ -224,9 +220,8 @@ mod tests {
         // The states stay; the return to the snapshot above adds one, as a click on it does.
         assert_eq!(states(&app), (steps.0 + 1, steps.1), "and kept the states");
         assert_eq!(crate::panels::selected_snapshot(&app), Some(above), "the snapshot above is selected");
-        // A click on the current state deselects the snapshot.
-        let current = app.session.active().unwrap().history.current_id();
-        crate::panels::history::apply(&mut app, HistoryEvent::Select(HistoryKey::State(current)));
+        // An edit deselects the snapshot.
+        app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
         assert_eq!(crate::panels::selected_snapshot(&app), None);
         let steps = states(&app);
         fire(&mut app, "history.deleteState");
