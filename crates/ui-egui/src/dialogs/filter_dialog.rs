@@ -2120,6 +2120,7 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
     small_area_alert(app, command)?;
+    flame_path_length_alert(app, command, &Value::Null)?;
     if command == "type.warpText"
         && let Some(targets) = crate::type_tool::formatting_params(app)
     {
@@ -2174,6 +2175,31 @@ pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -
     open_as(app, "type.warpText", previews("type.warpText"), None, Some(params), &fixed)
 }
 
+/// The alert of [`flame_path_length_alert`] for a recorded step of `command`, played or recorded
+/// again. Asked before the engine's precheck, which refuses without an alert while a selection
+/// floats (#30275).
+pub(crate) fn refuse_recorded_flame(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<(), String> {
+    if command != photocraft_engine::render_cmds::FLAME {
+        return Ok(());
+    }
+    if crate::enable_rules::locked_dialog_refusal(app, command).is_some() {
+        return Ok(());
+    }
+    flame_path_length_alert(app, command, params)
+}
+
+/// Opens Flame for a recorded step, checking the path named by `params` (or the default path when
+/// none is recorded) instead of always checking the document's work path (#30275).
+pub(crate) fn open_recorded_flame(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
+    let command = photocraft_engine::render_cmds::FLAME;
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
+    flame_path_length_alert(app, command, params)?;
+    open_as(app, command, previews(command), None, None, &Map::new())
+}
+
 /// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
 /// `%` of that layer, which the step converts, rather than of the active one (#20578).
 pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
@@ -2185,6 +2211,7 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
     small_area_alert(app, command)?;
+    flame_path_length_alert(app, command, &Value::Null)?;
     open_as(app, command, previews(command), layer, None, &Map::new())
 }
 
@@ -2193,6 +2220,15 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
 fn small_area_alert(app: &mut PhotocraftApp, command: &str) -> Result<(), String> {
     use photocraft_engine::render_cmds::picture_frame_refusal;
     let Some(why) = (command == PICTURE_FRAME).then(|| picture_frame_refusal(&app.session)).flatten() else { return Ok(()) };
+    crate::dialogs::alerts::alert(app, tl!(why));
+    Err(why.into())
+}
+
+/// Flame on a path outside its length limits: an alert says so instead of opening the dialog (#30275). The error
+/// stays English for automation.
+fn flame_path_length_alert(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<(), String> {
+    use photocraft_engine::render_cmds::{FLAME, flame_path_length_refusal_for};
+    let Some(why) = (command == FLAME).then(|| flame_path_length_refusal_for(&app.session, params)).flatten() else { return Ok(()) };
     crate::dialogs::alerts::alert(app, tl!(why));
     Err(why.into())
 }
