@@ -2026,7 +2026,7 @@ fn legacy_on(workspace: &Workspace, panels: Option<&Value>, dock_tabs: Option<&V
         }
         let after = after.layout();
         // A legacy group's panels may sit in several dock groups (History and Layer Comps are separate ones), so each
-        // distinct dock group of the legacy group's remaining panels gets the setting. A dock group that also holds the
+        // distinct dock group (or accordion entry) of the legacy group's remaining panels gets the setting. A dock group that also holds the
         // first shown panel of another legacy group belongs to that group's own pass, and a place without a minimized
         // state (a tab frame beside the documents) is left as it is.
         let firsts: Vec<(&str, Option<String>)> = LEGACY_GROUPS.iter().map(|(key, members)| (*key, shown_member(after, members))).collect();
@@ -2038,14 +2038,16 @@ fn legacy_on(workspace: &Workspace, panels: Option<&Value>, dock_tabs: Option<&V
             let minimize = collapsed.contains(key);
             for panel in members.iter().map(|panel| (*panel).to_owned()) {
                 let Some(place) = after.place(&panel) else { continue };
-                let own_first = first.as_ref() == Some(&panel);
-                if !own_first && first_places.iter().any(|(other, at)| other != key && *at == place) {
-                    continue;
-                }
                 if !minimizable(after, &place) {
                     continue;
                 }
-                match wanted.iter_mut().find(|(at, ..)| *at == place) {
+                // An accordion's entries open and close one by one, each on its own: they share a place but no state.
+                let entry = after.group(&place).is_none();
+                let own_first = first.as_ref() == Some(&panel);
+                if !entry && !own_first && first_places.iter().any(|(other, at)| other != key && *at == place) {
+                    continue;
+                }
+                match wanted.iter_mut().find(|(at, owner, _)| *at == place && (!entry || *owner == panel)) {
                     Some((_, _, state)) => *state |= minimize,
                     None => wanted.push((place, panel, minimize)),
                 }
@@ -2071,13 +2073,14 @@ pub(crate) fn legacy_view(app: &PhotocraftApp) -> Value {
     for (key, members) in LEGACY_GROUPS {
         let laid_out: Vec<usize> = (0..members.len()).filter(|i| layout.contains(&members[*i].to_owned())).collect();
         panels.insert((*key).into(), json!(!laid_out.is_empty()));
-        // Plugins, Notes and Libraries have no legacy index. Preserve the old fallback for rearranged legacy tabs.
+        // A panel of the group that is in front of its dock group wins. Plugins, Notes and Libraries have no legacy
+        // index: with one in front and none of the group's panels in front, the entry is left out; otherwise the first
+        // panel stands for a rearranged group.
+        let front = laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned()));
         let unindexed_front = laid_out.iter().any(|i| {
             group_members(layout, &members[*i].to_owned()).iter().any(|panel| registry::UNINDEXED.contains(&panel.as_str()) && selected(layout, panel))
         });
-        if !unindexed_front
-            && let Some(index) = laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned())).or_else(|| laid_out.first().copied())
-        {
+        if let Some(index) = front.or_else(|| laid_out.first().copied().filter(|_| !unindexed_front)) {
             tabs.insert((*key).into(), json!(index));
         }
     }
