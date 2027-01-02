@@ -945,6 +945,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return scale_effects_row(p);
             }
             p = range_unit(command, p);
+            if command == photocraft_engine::lens_cmds::LENS {
+                p = match p.key.as_str() {
+                    "distortion" => p.decimals(2).typed_decimals(2).arrow_step(0.1),
+                    "angle" => p.decimals(2).typed_decimals(2).arrow_step(0.01),
+                    "redCyan" | "blueYellow" => p.decimals(2).typed_decimals(2).arrow_step(1.0),
+                    _ => p,
+                };
+            }
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
             filter_slider_scale(command, &mut p);
@@ -1847,7 +1855,7 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
             // Trace Contour's range alert goes under the filter's name, as in the reference application (#32272).
-            .alert_title(if words_range_alerts(&key) {
+            .alert_title(if words_range_alerts(&key) || key == photocraft_engine::lens_cmds::LENS {
                 title.clone()
             } else if key == "filter.stylize.traceContour" {
                 Label::from(tl!("Trace Contour"))
