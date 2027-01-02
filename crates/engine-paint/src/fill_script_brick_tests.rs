@@ -173,9 +173,10 @@ fn bad_values_are_errors_and_out_of_range_ones_are_clamped() {
 fn brick_fill_runs_in_every_mode_and_depth() {
     for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("cmyk", 8), ("lab", 8), ("gray", 8), ("gray", 16)] {
         let mut s = session_in(mode, depth);
-        s.execute("edit.fill", brick(json!({}))).unwrap_or_else(|e| panic!("{mode}/{depth}: {e}"));
+        s.execute("edit.fill", brick(json!({"spacing": 10}))).unwrap_or_else(|e| panic!("{mode}/{depth}: {e}"));
         // Row 1's first pixel shows the tile's right half, row 0's its left half.
-        let (row0, row1) = (pixel(&s, 5, 3), pixel(&s, 5, 33));
+        let (row0, row1) = (pixel(&s, 5, 3), pixel(&s, 5, 43));
+        assert_eq!(pixel(&s, 5, 35)[3], 0.0, "{mode}/{depth}: the gap between the rows");
         assert!(row0[3] > 0.99 && row1[3] > 0.99, "{mode}/{depth}: painted");
         assert_ne!(rgb8(row0), rgb8(row1), "{mode}/{depth}: row 1 is shifted");
         assert_eq!(undo_label(&s).as_deref(), Some("Fill"), "{mode}/{depth}");
