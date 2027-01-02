@@ -247,8 +247,13 @@ impl Affine {
             return None;
         }
         let [a, b, c, d, e, f] = self.m;
-        let inv = 1.0 / det;
-        let inverse = Affine { m: [d * inv, -b * inv, -c * inv, a * inv, (c * f - d * e) * inv, (b * e - a * f) * inv] };
+        let inverse = if b == 0.0 && c == 0.0 {
+            // A scale on the other axis must not round a sample across a pixel boundary.
+            Affine { m: [1.0 / a, 0.0, 0.0, 1.0 / d, -e / a, -f / d] }
+        } else {
+            let inv = 1.0 / det;
+            Affine { m: [d * inv, -b * inv, -c * inv, a * inv, (c * f - d * e) * inv, (b * e - a * f) * inv] }
+        };
         inverse.m.iter().all(|v| v.is_finite()).then_some(inverse)
     }
 }
@@ -304,6 +309,18 @@ mod tests {
         let q = inv.apply(t.apply(p));
         assert!((q.x - p.x).abs() < 1e-9 && (q.y - p.y).abs() < 1e-9);
         assert!(Affine::scale(0.0).inverse().is_none());
+    }
+
+    #[test]
+    fn inverse_axis_scales_keep_pixel_centres_independent() {
+        let p = Point::new(0.5, 0.5);
+        // At half scale the first pixel centre lands exactly on a source pixel boundary.
+        for other in [1.0, 0.95, 49.0 / 64.0] {
+            let x = Affine { m: [0.5, 0.0, 0.0, other, 0.0, 0.0] };
+            let y = Affine { m: [other, 0.0, 0.0, 0.5, 0.0, 0.0] };
+            assert_eq!(x.inverse().unwrap().apply(p).x, 1.0);
+            assert_eq!(y.inverse().unwrap().apply(p).y, 1.0);
+        }
     }
 
     #[test]
