@@ -244,6 +244,8 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if command == "type.warpText" {
         crate::filter_dialog::open_recorded_warp_text(app, values)
+    } else if command == "filter.render.flame" {
+        crate::filter_dialog::open_with_recorded(app, command, Some(values))
     } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
         // The step's own choice, not the one the dialog last used by hand (#30381).
         Ok(crate::equalize_ui::open_step(app, values))

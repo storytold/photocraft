@@ -219,7 +219,7 @@ fn exact_tiled_selected_outputs_and_cancellation() {
 }
 
 #[test]
-fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
+fn smart_sharpen_matches_the_reference_convolution_for_colour_and_coverage() {
     let area = Rect::new(-9, -3, 501, 20);
     let mut selection = Surface::new(PixelFormat::GRAY8);
     selection.fill_rect(Rect::new(-9, -3, 475, 20), &[0.4]);
@@ -238,10 +238,15 @@ fn smart_sharpen_keeps_selected_pixels_identical_to_the_original_kernel() {
                 if format.alpha && pixel[channels - 1] <= 0.0 {
                     continue;
                 }
-                for (original, blurred) in pixel.iter_mut().zip(blurred).take(format.mode.color_channels()) {
+                for (i, (original, blurred)) in pixel.iter_mut().zip(blurred).enumerate() {
+                    // Coverage above 1 is only rounding of the weights' sum.
+                    let blurred = if format.alpha && i == channels - 1 { blurred.min(1.0) } else { *blurred };
                     let delta = *original - blurred;
                     let keep = 1.0 - reduce_noise / 100.0 * (-(delta.abs() * 40.0)).exp();
                     *original += 5.0 * delta * keep;
+                }
+                if format.alpha {
+                    pixel[channels - 1] = pixel[channels - 1].clamp(0.0, 1.0);
                 }
             }
             same_bits(&smart(&original, area, &ctx, 500.0, radius, reduce_noise), &expected);
@@ -289,8 +294,8 @@ fn fast_smart_sharpen_keeps_full_resolution_detail_and_matches_the_exact_preview
         assert_ne!(fast, original);
         assert_eq!(fast.len(), exact.len());
         for ((fast, exact), original) in fast.as_chunks::<4>().0.iter().zip(exact.as_chunks::<4>().0).zip(original.as_chunks::<4>().0) {
-            assert_eq!(fast[3], exact[3]);
-            for channel in 0..3 {
+            // The preview interpolates blurred coverage on the same coarse grid as the colours.
+            for channel in 0..4 {
                 assert!(fast[channel].abs_diff(exact[channel]) <= 2, "radius {radius}: {fast:?} vs {exact:?}");
             }
             if exact[0].abs_diff(exact[1]) > original[0].abs_diff(original[1]) + 2 {

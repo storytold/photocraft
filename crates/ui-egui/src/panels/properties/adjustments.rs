@@ -206,6 +206,7 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
 /// The Properties menu's command states, derived together so the key includes the current mask and adjustment facts.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let mask = super::masks_flyout::mask_layer(app).is_some();
+    let vector = super::masks_flyout::vector_mask_layer(app).is_some();
     let levels = super::masks_flyout::levels_layer(app);
     let vibrance = vibrance_layer(app).map(|(id, adj)| (id.0, adj.label().to_string()));
     let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
@@ -214,12 +215,12 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     let posterize = posterize_layer(app).map(|(_, current)| differs_from_default(app, current));
     let threshold = threshold_layer(app).map(|(_, current)| differs_from_default(app, current));
     let auto = auto_select(app.ctx());
-    let mask_and_levels = (mask, levels.map(|facts| (facts.at_defaults, facts.auto)));
+    let mask_and_levels = (mask, vector, levels.map(|facts| (facts.at_defaults, facts.auto)));
     // `MemoProps` covers tuples of up to 8 elements, so the last facts are nested.
     let facts =
         (mask_and_levels, vibrance.clone(), vibrance_resettable, color_balance, photo_filter, posterize, (threshold, auto), crate::i18n::current().code());
     derived_states(app, name, &facts, || {
-        let mut states = super::masks_flyout::command_states(mask, levels);
+        let mut states = super::masks_flyout::command_states(mask, vector, levels);
         if vibrance.is_some() || color_balance.is_some() || photo_filter || posterize.is_some() || threshold.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
         }

@@ -296,6 +296,8 @@ pub struct Session {
     filtering_all_inks: bool,
     /// What each filter last ran with, by command id (#27720).
     pub(crate) last_runs: std::collections::HashMap<String, filters::LastRun>,
+    /// The dialog whose OK is being run (#30820).
+    pub(crate) dialog_run: filters::DialogRun,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
@@ -557,6 +559,8 @@ mod image_assets_extension_case_tests;
 mod image_assets_invalid_values_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
+#[cfg(test)]
+mod last_filter_dialog_values_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]

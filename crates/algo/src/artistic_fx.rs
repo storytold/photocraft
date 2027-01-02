@@ -614,7 +614,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::ColoredPencil => 2,
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
-        F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
+        F::DryBrush => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
+        F::Fresco => gs(fresco_sigma(e)) + 2,
         F::Grain if grain_streaks(e) => gs(STREAK_SIGMA),
         F::RoughPastels if g("relief") == 0.0 => 0,
         // Half a diagonal stroke, its stagger and the bilinear tap.
@@ -658,10 +659,11 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::ConteCrayon => 0,
         F::GraphicPen => (g("strokeLength") / 2.0) as i32 + 2,
         F::HalftonePattern => gs(halftone_cell(e) * 0.15),
-        F::NotePaper => gs(1.0) + gs(1.2) + 2,
+        F::NotePaper => 3,
         F::Photocopy => gs(photocopy_sigma(g("detail"))),
         F::Plaster => gs(0.5 + g("smoothness") * 0.8) + gs(1.5) + 2,
-        F::Stamp => gs(0.3 + g("smoothness") * 0.3),
+        // The blurs can read a hidden pixel whose colour came from another full spread away.
+        F::Stamp => 2 * stamp_spread(stamp_smoothing_sigma(g("smoothness"))),
         F::TornEdges => gs(torn_edges_sigma(g("smoothness"))),
         F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
         // Twice: hidden pixels within one spread take their colour from up to one spread further.
@@ -671,6 +673,17 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // The nearest cell point is at most 0.9 * sqrt(2) of the spacing away.
         F::StainedGlass => (glass_cell(e) * 1.3).ceil() as i32 + 2,
     }
+}
+
+const STAMP_EDGE_SIGMA: f32 = 3.8;
+
+fn stamp_smoothing_sigma(smoothness: f32) -> f32 {
+    2.15 + (smoothness - 1.0).max(0.0) * 0.075
+}
+
+/// How far Stamp carries tone through both blurs.
+fn stamp_spread(smoothing_sigma: f32) -> i32 {
+    gs(STAMP_EDGE_SIGMA) + gs(smoothing_sigma)
 }
 
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
@@ -852,6 +865,9 @@ fn watercolor_radius(e: &GalleryEffect) -> usize {
     // Half-width of the pigment rim, from one pixel at Detail 14 to five at 1.
     let radius = 2.0 + (9.0 - e.get("brushDetail")) * 0.375;
     (radius.max(1.0) + (e.get("texture") - 1.0) * 0.5).round() as usize
+}
+fn fresco_sigma(e: &GalleryEffect) -> f32 {
+    0.55 + e.get("brushSize").clamp(0.0, 10.0) * 0.25 + (10.0 - e.get("brushDetail").clamp(0.0, 10.0)) * 0.045
 }
 /// Water Paper's fiber length within its parameter range (3..=50): raw gallery values bypass the
 /// setter's clamp, and the reach estimate and the blur radius must agree on one bounded value.
@@ -1097,7 +1113,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
         apply_watercolor(e, win, hidden);
         return;
     }
-    let handled = apply_artistic(e, win)
+    let handled = apply_artistic(e, win, hidden)
         || apply_brush_strokes(e, win, hidden)
         || apply_distort(e, win, cover)
         || apply_sketch(e, win, hidden, ctx)
@@ -1106,7 +1122,7 @@ fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Op
 }
 
 /// Artistic filters: the painterly looks of the gallery.
-fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
+fn apply_artistic(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1128,21 +1144,55 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Cutout => win.c = cutout::trace(&win.c, cutout_rect(win.r), &cutout_settings(e)).render(cutout_rect(win.r)),
-        F::DryBrush | F::Fresco => {
-            let fresco = e.filter == F::Fresco;
+        F::DryBrush => {
             kuwahara(win, 1 + g("brushSize") as usize);
-            unsharp(win, 1.0, if fresco { 0.9 } else { 0.5 });
+            unsharp(win, 1.0, 0.5);
             let levels = 3.0 + g("brushDetail");
             let amp = 0.02 + (g("texture") - 1.0) * 0.05;
-            let l = if fresco { grad_mag(&win.lum(), w, h) } else { Vec::new() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let n = (hash01(x, y, 0, 21) - 0.5) * amp;
-                let mut p = map(win.c[i], |v| posterize(v, levels) * 0.6 + v * 0.4 + n);
-                if fresco {
-                    p = map(p, |v| clamp01((v - 0.5) * 1.3 + 0.45).powf(1.15) * (1.0 - clamp01(l[i] * 2.5) * 0.6));
+                win.c[i] = map(win.c[i], |v| posterize(v, levels) * 0.6 + v * 0.4 + n);
+            }
+        }
+        F::Fresco => {
+            // Fresco lays dark contour strokes along brightness edges while leaving flat areas
+            // and gentle gradients untouched (#28465).
+            let size = g("brushSize").clamp(0.0, 10.0);
+            let detail = g("brushDetail").clamp(0.0, 10.0);
+            let tex = ((g("texture").clamp(1.0, 3.0) - 1.0) * 0.5).clamp(0.0, 1.0);
+            let unit = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+            let b: Vec<f32> = win.c.iter().map(|p| unit(p[0]).max(unit(p[1])).max(unit(p[2]))).collect();
+            let mut edge = grad_mag(&b, w, h);
+            // The colour stored under full transparency is not part of the picture: an edge whose
+            // Sobel window touches such a pixel is no contour, so two layers that look alike render alike.
+            if hidden.contains(&true) {
+                let touches_hidden = |i: usize| {
+                    let (x, y) = (i % w, i / w);
+                    (y.saturating_sub(1)..(y + 2).min(h)).any(|ny| (x.saturating_sub(1)..(x + 2).min(w)).any(|nx| hidden.get(ny * w + nx) == Some(&true)))
+                };
+                for (i, v) in edge.iter_mut().enumerate() {
+                    if touches_hidden(i) {
+                        *v = 0.0;
+                    }
                 }
-                win.c[i] = p;
+            }
+            let thresh = 0.025 + detail * 0.004;
+            let mut spread: Vec<f32> = edge.iter().map(|&v| smoothstep(thresh, thresh + 0.06, v)).collect();
+            blur1(&mut spread, w, h, fresco_sigma(e));
+            let gain = 1.0 + size * 0.16 + (10.0 - detail) * 0.045;
+            let lo = 0.04 + tex * 0.42;
+            let hi = 1.08 - tex * 0.48;
+            for i in 0..win.c.len() {
+                let s = spread[i] * gain;
+                if s <= 0.0 {
+                    continue;
+                }
+                let (x, y) = win.xy(i);
+                let orn = fbm(x as f32 / 3.0, y as f32 / 3.0, 23) - 0.5;
+                let ink = smoothstep(lo, hi, s * (1.0 + orn * (0.15 + 1.05 * tex)));
+                let dark = 1.0 - ink * 0.9;
+                win.c[i] = map(win.c[i], |v| v * dark);
             }
         }
         F::FilmGrain => {
@@ -1854,6 +1904,81 @@ fn photocopy_tone(p: &Px) -> f32 {
     channel_mean(p)
 }
 
+/// Emboss grain, lift dark paper tone, and shade edges below light regions for Note Paper.
+fn sketch_note_paper(e: &GalleryEffect, win: &mut Win, hidden: &[bool], fg: Px, bg: Px) {
+    let g = |k: &str| e.get(k);
+    let w = win.w;
+    let (bal, gr, rel) = (g("imageBalance"), g("graininess") / 20.0, g("relief") / 25.0);
+    let thr = if bal <= 0.0 {
+        // Earlier effects can leave negative channel values in the working window.
+        f32::NEG_INFINITY
+    } else if bal <= 25.0 {
+        (126.0 / 255.0) * (bal / 25.0)
+    } else {
+        (126.0 + (253.0 - 126.0) * ((bal - 25.0) / 25.0)) / 255.0
+    };
+    let dark_mask: Vec<bool> = win.c.iter().map(|p| channel_mean(p) < thr).collect();
+    let is_visible_light = |i: usize| !dark_mask[i] && hidden.get(i) != Some(&true);
+    let fg_darker = match lum(&fg).total_cmp(&lum(&bg)) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => fg
+            .iter()
+            .zip(bg)
+            .find_map(|(a, b)| match a.total_cmp(&b) {
+                std::cmp::Ordering::Equal => None,
+                ord => Some(ord.is_lt()),
+            })
+            .unwrap_or(true),
+    };
+    let (darker, lighter) = if fg_darker { (fg, bg) } else { (bg, fg) };
+    let lift = (179.0 / 255.0) * lum(&lighter).clamp(0.0, 1.0);
+    let dark_max = darker[0].max(darker[1]).max(darker[2]);
+    let dark_paper = if dark_max < 1e-4 {
+        [lift, lift, lift]
+    } else if dark_max < lift {
+        // Blend the neutral lift (gray) into the hue-keeping scaled
+        // colour `v * lift / dark_max` by how close the dark colour
+        // already is to the lift target (`t`), so near-black colours
+        // stay gray and the lift is continuous. The blend reduces to
+        // `v + lift * (1 - t)`; its brightest channel is exactly `lift`.
+        let t = dark_max / lift;
+        map(darker, |v| v + lift * (1.0 - t))
+    } else {
+        darker
+    };
+    for i in 0..win.c.len() {
+        let is_dark = dark_mask[i];
+        let yi = i / w;
+        let edge_shade = if is_dark && rel > 0.0 {
+            if yi >= 1 && is_visible_light(i - w) {
+                1.0 - 0.85 * rel
+            } else if yi >= 2 && is_visible_light(i - 2 * w) {
+                1.0 - 0.50 * rel
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        let (x, y) = win.xy(i);
+        // Keep the lattice coordinates distinct even far from the document origin.
+        let fx = f64::from(x) / 3.5;
+        let ix = fx.floor() as i32;
+        let sx = smoothstep(0.0, 1.0, (fx - f64::from(ix)) as f32);
+        let row_noise = |row| {
+            let left = hash01(ix, row, 0, 162);
+            let right = hash01(ix + 1, row, 0, 162);
+            left + (right - left) * sx
+        };
+        let fine = (hash01(x, y, 0, 161) - 0.5) * 3.464;
+        let emboss = (row_noise(y) - row_noise(y.wrapping_sub(1))) * 3.0;
+        let delta = gr * (-0.035 + 0.060 * fine + 1.15 * rel * rel * emboss);
+        let base = if is_dark { dark_paper } else { lighter };
+        win.c[i] = map(base, |v| ((v + delta) * edge_shade).clamp(0.0, 1.0));
+    }
+}
+
 /// Sketch filters (foreground is ink, background is paper).
 fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1999,20 +2124,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
                 win.c[i] = mix(bg, fg, ink);
             }
         }
-        F::NotePaper => {
-            let (bal, gr, rel) = (g("imageBalance") / 50.0, g("graininess") / 20.0, g("relief") / 25.0);
-            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
-            blur1(&mut l, w, h, 1.0);
-            let mut m: Vec<f32> = l.iter().map(|&v| smoothstep(bal - 0.05, bal + 0.05, v)).collect();
-            blur1(&mut m, w, h, 1.2);
-            let (gx, gy) = sobel(&m, w, h);
-            for i in 0..win.c.len() {
-                let (x, y) = win.xy(i);
-                let n = (hash01(x, y, 0, 161) - 0.5) * gr * 0.3;
-                let f = shade(gx[i], gy[i], light_dir("topLeft"), rel * 6.0).clamp(0.0, 2.0);
-                win.c[i] = map(mix(fg, bg, m[i]), |v| (v + n) * f);
-            }
-        }
+        F::NotePaper => sketch_note_paper(e, win, hidden, fg, bg),
         F::Photocopy => {
             // Ink only along edges, on their darker side: how far a pixel lies below its blurred
             // surroundings. Flat areas stay paper whatever their tone.
@@ -2077,12 +2189,39 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             }
         }
         F::Stamp => {
-            let bal = g("lightDarkBalance") / 50.0;
-            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
-            blur1(&mut l, w, h, 0.3 + g("smoothness") * 0.3);
+            let sm = g("smoothness").max(1.0);
+            let t = ((sm - 1.0) / 49.0).clamp(0.0, 1.0);
+            let s_sm = stamp_smoothing_sigma(sm);
+            let k = 2.15 - 1.45 * t.powf(0.7);
+            let fl = -1.20;
+            let thr_mid = (79.5 - 9.5 * t) / 255.0;
+            let b = (g("lightDarkBalance") / 50.0).clamp(0.0, 1.0);
+            // Only Balance 0 sits below the score floor (all Background); any higher setting keeps
+            // the threshold just above 0 so flat black stays Foreground.
+            let thr = if b <= 0.0 {
+                fl - 0.05
+            } else if b <= 0.05 {
+                0.01
+            } else if b <= 0.5 {
+                0.01 + (thr_mid - 0.01) * ((b - 0.05) / 0.45)
+            } else {
+                thr_mid + (0.996 - thr_mid) * ((b - 0.5) / 0.5)
+            };
+            let l: Vec<f32> = if hidden.contains(&true) {
+                let mut src_c = win.c.clone();
+                bleed_into_hidden(&mut src_c, hidden, w, h, stamp_spread(s_sm));
+                src_c.iter().map(channel_mean).collect()
+            } else {
+                win.c.iter().map(channel_mean).collect()
+            };
+            let mut wide = l.clone();
+            blur1(&mut wide, w, h, STAMP_EDGE_SIGMA);
+            // Pull darker sides down along lighter neighbours so edges outline without shifting flat light areas.
+            let mut score: Vec<f32> = l.iter().zip(&wide).map(|(&v, &bw)| (v - k * (bw - v).max(0.0).sqrt()).max(fl)).collect();
+            blur1(&mut score, w, h, s_sm);
             for i in 0..win.c.len() {
                 // Smooth the shapes without introducing colors between the ink and paper.
-                win.c[i] = if l[i] < bal { fg } else { bg };
+                win.c[i] = if score[i] < thr { fg } else { bg };
             }
         }
         F::TornEdges => {
@@ -2496,7 +2635,7 @@ mod tests {
             let mut c = vec![[1.0; 3]; w * h];
             c[4 * w + 12] = [0.0; 3];
             let mut win = Win { r: Rect::new(0, 0, w as i32, h as i32), w, h, c };
-            assert!(apply_artistic(&e, &mut win));
+            assert!(apply_artistic(&e, &mut win, &vec![false; w * h]));
             assert!(win.c.iter().flatten().all(|v| (0.0..=1.0).contains(v)), "{coverage} {relief}");
         }
     }
