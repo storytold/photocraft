@@ -15,10 +15,11 @@ fn a_source_of_another_color_mode_is_refused() {
     // Tolerance 0 paints; 90 holds this small change back, which #12636 records as a state.
     // State 1 (RGB) is passed, or the History panel's default source is taken, the RGB Open state.
     let cases = [
-        (8, "image.mode.grayscale", 0, json!(1)),
-        (8, "image.mode.cmyk", 90, Value::Null),
-        (8, "image.mode.lab", 90, json!(1)),
-        (16, "image.mode.grayscale", 0, Value::Null),
+        (8, "image.mode.grayscale", 90, json!(1)),
+        (8, "image.mode.cmyk", 0, Value::Null),
+        (16, "image.mode.lab", 0, json!(1)),
+        (16, "image.mode.grayscale", 90, Value::Null),
+        (8, "image.mode.indexedColor", 0, Value::Null),
         (8, "image.mode.indexedColor", 90, json!(1)),
     ];
     for (depth, mode, tolerance, state) in cases {

@@ -166,6 +166,7 @@ fn a_stroke_on_a_pixel_layer_without_create_new_layer_still_fills_in_place() {
     let before = order(&s);
     let r = remove_stroke(&mut s, false);
     assert!(r.get("layer").is_none(), "{r}");
+    assert_eq!(s.active().unwrap().active_layer, Some(layer), "the painted layer stays active");
     assert_eq!(order(&s), before, "no new layer");
     assert_eq!(kind(&s, layer), "Pixel");
     assert!((s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(46, 30)[0] - 0.5).abs() < 0.03, "filled in place");

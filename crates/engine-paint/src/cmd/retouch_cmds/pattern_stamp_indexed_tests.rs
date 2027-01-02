@@ -147,7 +147,7 @@ fn a_pattern_defined_from_an_indexed_image_keeps_painting_in_an_indexed_document
 fn an_indexed_source_pattern_paints_in_other_documents_as_before() {
     let mut s = crate::session();
     let pat = indexed_doc_and_pattern(&mut s);
-    for mode in ["rgb", "cmyk"] {
+    for mode in ["rgb", "grayscale", "cmyk", "lab"] {
         new_doc(&mut s, mode, 8);
         let (pixels, steps) = state(&s);
         assert_eq!(press_refusal(&s, &stroke(&pat, false)), None, "{mode}");

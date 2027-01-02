@@ -1,5 +1,5 @@
 //! History step name of the Remove Tool (#12541): every applied removal adds exactly one step
-//! named "Remove Tool", whatever the strokes, options, colour mode or bit depth.
+//! named "Remove Tool". `tests.rs` counts the step in several colour modes and bit depths.
 
 use super::*;
 use crate::jobs::Started;

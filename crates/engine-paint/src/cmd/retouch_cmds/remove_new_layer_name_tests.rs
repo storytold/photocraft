@@ -1,6 +1,6 @@
 //! Name of the Remove Tool's result layer (#12542): with Create new layer on, the first is
 //! "Remove tool edits", the next "Remove tool edits 1", "Remove tool edits 2"…; placement, the
-//! active layer and the pixels are as before, and with it off no layer is added.
+//! active layer and the pixels are as before.
 
 use super::*;
 use photocraft_doc::Adjustment;
@@ -57,8 +57,12 @@ fn successive_strokes_name_remove_tool_edits_then_1_then_2_each_above_the_active
     let source = s.active().unwrap().active_layer.unwrap();
     let before = s.active().unwrap().doc.layer(source).unwrap().surface().unwrap().rgba(46, 30);
     let mut stack = vec![source];
-    for want in ["Remove tool edits", "Remove tool edits 1", "Remove tool edits 2"] {
-        let nid = remove_to_new_layer(&mut s);
+    for (want, sample_all) in [("Remove tool edits", true), ("Remove tool edits 1", false), ("Remove tool edits 2", true)] {
+        let steps = s.active().unwrap().history.past_len();
+        let r = s.execute("paint.remove", json!({"points": STROKE, "size": 12, "newLayer": true, "sampleAllLayers": sample_all})).unwrap();
+        let nid = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{want}: one step");
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Remove Tool"), "{want}");
         stack.push(nid);
         assert_eq!(name(&s, nid), want);
         assert_eq!(s.active().unwrap().active_layer, Some(nid), "{want}: the new layer is active");
@@ -202,6 +206,21 @@ fn a_new_layer_fill_that_would_be_fully_transparent_adds_no_layer() {
             assert_eq!(state(&s), before, "{depth}-bit, all layers {all_layers}");
         }
     }
+}
+
+#[test]
+fn undo_frees_the_name_for_the_next_stroke() {
+    let mut s = square_session();
+    let source = s.active().unwrap().active_layer.unwrap();
+    let nid = remove_to_new_layer(&mut s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.layer(nid).is_none(), "undo removes the layer");
+    assert_eq!(s.active().unwrap().active_layer, Some(source));
+    let again = remove_to_new_layer(&mut s);
+    assert_eq!(name(&s, again), "Remove tool edits");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(name(&s, again), "Remove tool edits", "redo brings the layer back with its name");
 }
 
 #[test]

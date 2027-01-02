@@ -2861,6 +2861,7 @@ fn remove_several_strokes_apply_as_one_job_and_one_undo_step() {
         assert!(near(rgba(&s, x, y), bg, 0.03), "({x}, {y}): {:?} vs {bg:?}", rgba(&s, x, y));
     }
     assert_eq!(s.active().unwrap().history.past_len(), past + 1, "one undo step for both strokes");
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Remove Tool"));
     for p in [
         json!({"strokes": [], "size": 16}),
         json!({"strokes": "x", "size": 16}),

@@ -29,7 +29,7 @@ fn block_erase_to_history_restores_what_the_plain_block_erases_at_any_smoothing(
     let off = json!({"enabled": true, "amount": 0.0, "pulledString": false});
     let erased = changed_by_drag("paint.pencil", &json!({"erase": true, "block": true}), off);
     assert!(at(&erased, 300, 200), "the plain block covers the release point");
-    for (amount, pulled_string) in [(0.5, false), (1.0, true)] {
+    for (amount, pulled_string) in [(0.0, false), (0.5, false), (1.0, true)] {
         let smoothing = json!({"enabled": true, "amount": amount, "pulledString": pulled_string});
         let restored = changed_by_drag("paint.historyBrush", &json!({"eraseToHistory": true, "block": true, "state": 1}), smoothing);
         assert!(restored == erased, "the same pixels at {amount}, pulled string {pulled_string}");
