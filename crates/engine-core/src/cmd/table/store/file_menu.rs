@@ -10,7 +10,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New…",
             ["File"],
             Some("Cmd+N"),
-            r##"{"width":1..300000=1920,"height":1..300000=1080 (pixel counts are rounded),"mode":"bitmap|rgb|gray|grayscale|cmyk|lab"="rgb","depth":8|16|32=8 (bitmap: 1, its only depth),"background":"white|black|backgroundColor|transparent|#rrggbb"="white" (bitmap: not transparent),"backgroundColor":[r,g,b]? (0..1; defaults to toolbox colour),"resolution":1..30000=72 (ppi),"name":str,"artboard":bool=false (one artboard over the canvas, its background the chosen one, holding an empty Layer 1; no Background layer),"profile":"working"|"none"|built-in id|path to an .icc file="working" (the colour profile it is tagged with; it must suit the mode; none is Don't Color Manage, an untagged document)}"##,
+            r##"{"width":1..300000=1920,"height":1..300000=1080 (pixel counts are rounded),"mode":"bitmap|rgb|gray|grayscale|cmyk|lab"="rgb","depth":8|16|32=8 (bitmap: 1, its only depth),"background":"white|black|backgroundColor|transparent|#rrggbb"="white" (bitmap: not transparent),"backgroundColor":[r,g,b]? (0..1; defaults to toolbox colour),"resolution":1..30000=72 (ppi),"name":str,"artboard":bool=false (one artboard over the canvas, its background the chosen one, holding an empty Layer 1; no Background layer),"profile":"working"|"none"|built-in id|path to an .icc file="working" (the colour profile it is tagged with; it must suit the mode; none is Don't Color Manage, an untagged document),"unit":"px|in|cm|mm|pt|pica"? (display unit of the Recent card only; default: the newest card's, else px),"resolutionUnit":"in|cm"? (display unit of the Recent card's resolution only; default: the newest card's, else in)}"##,
             always,
             |s, p| {
                 use crate::document_preset_cmds::{MAX_DIMENSION, MAX_RESOLUTION, background_color, color_mode, sample_type};
@@ -90,7 +90,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
                 doc.content_credentials = crate::file_cmds::new_document_credentials(s);
+                let recent = crate::document_preset_cmds::recent_settings(s, p, w, h)?;
                 let i = s.add_document(doc, None);
+                crate::document_preset_cmds::push_recent(s, recent);
                 // A new document's first History state is "New"; opened files keep "Open" (#14029).
                 if let Some(st) = s.active_mut() {
                     st.history.set_current_label("New");
