@@ -171,3 +171,22 @@ fn created_documents_fill_the_recent_category() {
     );
     assert_eq!(listed[1].background, BackgroundContents::Transparent);
 }
+
+/// A New Document script event whose steps make another document records its own card in front of the dialog's;
+/// the dialog's card still keeps the units picked in the dialog.
+#[test]
+fn a_new_document_script_event_leaves_the_dialogs_units_on_the_dialogs_card() {
+    let mut app = app();
+    let steps = json!([["file.new", {"width": 5, "height": 5}]]);
+    app.session.execute("file.scripts.scriptEventsManager", json!({"add": {"event": "newDocument", "steps": steps}})).unwrap();
+    let mut h = harness(app);
+    // The dialog inherits pixels and pixels per inch here, so other units can only come from the dialog's own choice.
+    create(&mut h, |o| {
+        o.size = PixelSize::new(10, 10);
+        o.unit = UnitKind::Millimetres;
+        o.resolution_unit = UnitKind::PixelsPerCentimetre;
+    });
+    let recent = &h.state().session.presets().recent_documents;
+    assert_eq!(recent.iter().map(|r| r.width).collect::<Vec<_>>(), [5, 10], "the script's card is newest");
+    assert_eq!((recent[1].unit.as_str(), recent[1].resolution_unit.as_str()), ("mm", "cm"), "the dialog's card has the dialog's units");
+}

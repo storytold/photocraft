@@ -18,9 +18,7 @@ fn gradient_harness(classic: bool, setup: impl FnOnce(&mut PhotocraftApp)) -> Ha
 
 /// The screen point of document point `doc`.
 fn screen_of(h: &Harness<'static, Box<PhotocraftApp>>, doc: [f32; 2]) -> Pos2 {
-    let app = h.state();
-    let v = &app.ui.views[0];
-    app.last_canvas_rect.center() + vec2(doc[0] - v.center[0], doc[1] - v.center[1]) * v.zoom
+    crate::canvas::testing::to_screen(h.state(), doc.map(f64::from))
 }
 
 /// A right-click at screen point `p` with `mods` held.

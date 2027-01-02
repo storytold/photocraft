@@ -51,3 +51,25 @@ fn a_failed_save_and_a_close_of_several_documents_ask_again() {
         assert!(question_open(&h) && docs_left(&h) == Some(2), "{command}");
     }
 }
+
+#[test]
+fn cancel_in_the_icc_question_ends_close_without_saving() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files, &Default::default());
+    app.services.write_unconfirmed = true;
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| panic!("Cancel must not write a file")));
+    app.run("file.new", json!({"width": 8, "height": 8, "profile": "display-p3"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.sync_views();
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
+    save_as(&mut h, &files, Picked::Paths(vec!["/pics/kept.psd".into()]));
+    assert!(crate::dialogs::save_as_icc_ui::pending(h.state()));
+    let (ctx, id) = (h.ctx.clone(), question_id(&h));
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    assert!(h.state().discard.is_none() && !question_open(&h));
+    let kept = h.state().session.active().unwrap();
+    assert!(kept.is_dirty() && Arc::ptr_eq(&kept.doc, &doc));
+    assert!(intercept(h.state_mut(), "file.close", &Value::Null));
+}
