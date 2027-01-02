@@ -207,3 +207,65 @@ fn a_named_missing_layer_reports_the_missing_id() {
     let e = s.execute(SLICE, call).unwrap_err();
     assert!(matches!(&e, EngineError::UnknownLayer { id, .. } if *id == LayerId(999_999)), "execute: {e:?}");
 }
+
+/// The missing id is reported also with a group or an artboard in the selection or active; only a
+/// locked slice set still greys it.
+#[test]
+fn a_named_missing_layer_reports_the_missing_id_with_a_group_selected() {
+    let mut s = session();
+    let a = raster(&mut s, "a", Rect::new(1, 2, 6, 8));
+    let b = raster(&mut s, "b", Rect::new(10, 4, 17, 12));
+    let c = raster(&mut s, "c", Rect::new(20, 4, 27, 12));
+    let g = group(&mut s, &[a, b]);
+    let call = json!({"layer": 999_999});
+    for sel in [vec![g], vec![c, g], vec![g, c]] {
+        select(&mut s, &sel);
+        assert!(s.is_enabled_with(SLICE, &call), "{sel:?}: {:?}", s.disabled_reason_with(SLICE, &call));
+        let Err(e) = s.start(SLICE, call.clone()) else { panic!("the layer is missing") };
+        assert!(matches!(&e, EngineError::UnknownLayer { id, .. } if *id == LayerId(999_999)), "start: {e:?}");
+        let e = s.execute(SLICE, call.clone()).unwrap_err();
+        assert!(matches!(&e, EngineError::UnknownLayer { id, .. } if *id == LayerId(999_999)), "execute: {e:?}");
+    }
+    s.execute("view.lockSlices", json!({"on": true})).unwrap();
+    assert!(!s.is_enabled_with(SLICE, &call), "slices locked");
+}
+
+/// `"layer": null` names the active layer, which the command then slices alone: a group elsewhere in
+/// the selection doesn't refuse it, and an active group does.
+#[test]
+fn a_null_layer_is_judged_on_the_active_layer_alone() {
+    let mut s = session();
+    let a = raster(&mut s, "a", Rect::new(1, 2, 6, 8));
+    let b = raster(&mut s, "b", Rect::new(10, 4, 17, 12));
+    let c = raster(&mut s, "c", Rect::new(20, 4, 27, 12));
+    let g = group(&mut s, &[a, b]);
+    let call = json!({"layer": null});
+    select(&mut s, &[g, c]);
+    assert!(s.is_enabled_with(SLICE, &call), "{:?}", s.disabled_reason_with(SLICE, &call));
+    s.execute(SLICE, call.clone()).unwrap();
+    let slices = &s.active().unwrap().doc.slices.list;
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0].layer, Some(c));
+    select(&mut s, &[c, g]);
+    assert!(!s.is_enabled_with(SLICE, &call), "the group is active");
+    assert!(matches!(s.execute(SLICE, call), Err(EngineError::Disabled(..))));
+}
+
+/// A Frame Tool container is stored as a group but isn't refused as one: it gets a slice from its
+/// content, by the menu and by a call naming it.
+#[test]
+fn a_frame_with_content_keeps_its_layer_based_slice() {
+    let mut s = session();
+    let shape = s.execute("shape.create", json!({"kind": "rectangle", "rect": [1, 1, 8, 8], "fill": "#123456"})).unwrap()["layer"].clone();
+    let frame = LayerId(s.execute("layer.new.frame", json!({"x": 0, "y": 0, "width": 12, "height": 12, "layer": shape})).unwrap()["layer"].as_u64().unwrap());
+    assert!(s.active().unwrap().doc.layer(frame).unwrap().frame.is_some());
+    select(&mut s, &[frame]);
+    assert!(s.is_enabled(SLICE), "{:?}", s.disabled_reason(SLICE));
+    let named = json!({"layer": frame.0});
+    assert!(s.is_enabled_with(SLICE, &named), "{:?}", s.disabled_reason_with(SLICE, &named));
+    s.execute(SLICE, named).unwrap();
+    let slices = &s.active().unwrap().doc.slices.list;
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0].layer, Some(frame));
+    assert!(!slices[0].rect.is_empty());
+}
