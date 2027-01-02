@@ -119,6 +119,8 @@ pub(crate) fn activate_shown(app: &mut PhotocraftApp, p: egui::Pos2) -> bool {
     };
     let Some(shown) = shown.filter(|shown| super::document_windows::active_key(app) != Some(*shown)) else { return false };
     super::document_windows::activate_view(app, shown);
+    // Finish the previous document's transform there before checking the new drop target.
+    crate::transform_tool::end_if_left(app);
     true
 }
 
