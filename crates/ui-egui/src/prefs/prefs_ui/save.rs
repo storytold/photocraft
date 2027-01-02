@@ -540,11 +540,13 @@ pub(crate) fn history_log_saved(app: &mut PhotocraftApp, doc: photocraft_doc::Do
 /// there, as a path being drawn follows a save's change of the name. `false` when the stored
 /// packet cannot take the text.
 fn append_logged(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, lines: &str) -> bool {
-    let weak = |app: &PhotocraftApp| app.session.active().map(|st| (st.doc.id, st.revision, std::sync::Arc::downgrade(&st.doc)));
-    let Some((_, _, before)) = weak(app).filter(|(active, ..)| *active == doc) else {
+    let weak = |app: &PhotocraftApp| {
+        app.session.active().map(|st| (st.doc.id, st.revision, std::sync::Arc::downgrade(&st.doc), app.session.document_serial(st.doc.id)))
+    };
+    let Some((_, _, before, _)) = weak(app).filter(|(active, ..)| *active == doc) else {
         return app.session.document_mut(doc).is_some_and(|st| st.append_logged_history(lines));
     };
-    let viewed = app.path_document.as_ref().is_some_and(|(id, _, source)| *id == doc && source.ptr_eq(&before));
+    let viewed = app.path_document.as_ref().is_some_and(|(id, _, source, _)| *id == doc && source.ptr_eq(&before));
     let mut taken = false;
     crate::direct_select::keeping_selection(app, |app| {
         crate::vector_ui::keeping_draft(app, |app| taken = app.session.active_mut().is_some_and(|st| st.append_logged_history(lines)));

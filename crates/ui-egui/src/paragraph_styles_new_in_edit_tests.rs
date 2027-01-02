@@ -42,7 +42,7 @@ fn edit(h: &mut AppHarness, layer: u64, anchor: usize, caret: usize) {
 }
 
 fn click_new(h: &mut AppHarness) {
-    h.get_by_label("Create new style (from the selected type)").click();
+    h.get_by_label("Create a paragraph style").click();
     h.run_steps(4);
 }
 

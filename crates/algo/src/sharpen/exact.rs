@@ -61,17 +61,44 @@ fn read_row(src: &Image, x0: i32, x1: i32, y: i32, dst: &mut [f32]) -> Option<()
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, threshold: f32, ctl: &Interrupt) -> Option<Vec<f32>> {
+    run_unsharp(src, out, ctx, (amount, radius, threshold), crate::blur::unsharp_kernel, ctl)
+}
+
+pub(crate) fn run_gaussian(src: &Image, out: Rect, ctx: &Ctx, (amount, radius, threshold): (f32, f32, f32), ctl: &Interrupt) -> Option<Vec<f32>> {
+    run_unsharp(src, out, ctx, (amount, radius, threshold), super::gaussian_kernel, ctl)
+}
+
+fn run_unsharp(
+    src: &Image,
+    out: Rect,
+    ctx: &Ctx,
+    (amount, radius, threshold): (f32, f32, f32),
+    kernel: fn(f32) -> Vec<f32>,
+    ctl: &Interrupt,
+) -> Option<Vec<f32>> {
     if !valid_params(amount, radius, threshold) {
         return None;
     }
     let (amount, threshold) = (amount / 100.0, threshold / 255.0);
-    run_with(src, out, ctx, radius, ctl, |original, blurred| {
+    run_with_kernel(src, out, ctx, radius, kernel, ctl, |original, blurred| {
         let difference = original - blurred;
         if difference.abs() + 1e-6 >= threshold { original + amount * difference } else { original }
     })
 }
 
 pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Interrupt, combine: impl Fn(f32, f32) -> f32) -> Option<Vec<f32>> {
+    run_with_kernel(src, out, ctx, radius, super::gaussian_kernel, ctl, combine)
+}
+
+fn run_with_kernel(
+    src: &Image,
+    out: Rect,
+    ctx: &Ctx,
+    radius: f32,
+    kernel: fn(f32) -> Vec<f32>,
+    ctl: &Interrupt,
+    combine: impl Fn(f32, f32) -> f32,
+) -> Option<Vec<f32>> {
     if ctl.cancelled() || radius.is_nan() || radius > MAX_RADIUS || !valid_area(out) || !valid_area(src.rect) {
         return None;
     }
@@ -85,7 +112,7 @@ pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Int
     if out.is_empty() {
         return Some(Vec::new());
     }
-    let kernel = super::gaussian_kernel(radius);
+    let kernel = kernel(radius);
     let r = kernel.len() / 2;
     let (ow, oh) = (out.width() as usize, out.height() as usize);
     let row_len = ow.checked_mul(n)?;
