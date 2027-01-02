@@ -81,3 +81,13 @@ fn the_button_is_disabled_while_a_transform_box_is_open() {
     h.run_steps(4);
     assert!((scale_x(&h) - 2.0).abs() < 1e-6, "a click does nothing");
 }
+
+#[test]
+fn the_button_is_reached_and_pressed_by_keyboard() {
+    let mut h = harness("smart");
+    h.get_by_label("Reset Transform").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!((scale_x(&h) - 1.0).abs() < 1e-6, "Enter on the focused button returns the object to 100 %");
+}
