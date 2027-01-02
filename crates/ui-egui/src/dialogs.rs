@@ -894,6 +894,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     restore_all_frames_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
+    flatten_layers_question::answer,
     convert_profile_smart_alert::answer,
     preset_group_prompt::answer,
     layer_style::pattern_field::answer_delete,
@@ -1471,6 +1472,9 @@ mod flame_color_default_tests;
 mod flame_quality_default_tests;
 #[cfg(test)]
 mod flame_type_order_tests;
+pub(crate) mod flatten_layers_question;
+#[cfg(test)]
+mod flatten_layers_question_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
 pub mod gallery_ui;

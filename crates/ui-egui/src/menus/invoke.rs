@@ -151,6 +151,14 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     {
         return prompt.map(dialog_reply).map_err(EngineError::Other);
     }
+    // Indexed Color, Multichannel and Bitmap ask before they flatten a layered document (#30423).
+    if crate::dialogs::flatten_layers_question::COMMANDS.contains(&id)
+        && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
+        && crate::enable_rules::refusal(app, id, &params).is_none()
+        && let Some(prompt) = crate::dialogs::flatten_layers_question::ask(app, id)
+    {
+        return prompt.map(dialog_reply).map_err(EngineError::Other);
+    }
     // Layer › Delete asks first (#30494), before a held Type box is applied, so that No changes nothing.
     if let Some(asked) = crate::delete_layer_prompt::before_menu_delete(app, id, &params, picked) {
         return asked.map_err(EngineError::Other);
