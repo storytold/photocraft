@@ -67,6 +67,10 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// without a mask target): the view and the wells change with the active document, away from the panel's focus
 /// (#27642). Said while the panel is drawn, which is when the view exists; a pick in the panel menu does not change it.
 fn announce_gray_view(ctx: &egui::Context, gray: bool) {
+    // A measuring run drops the announcement, so only a run that can say it records the change.
+    if craft::ui::runtime::measure::active(ctx) {
+        return;
+    }
     let key = egui::Id::unique("color-panel-gray-view");
     let before = ctx.data_mut(|data| data.get_temp::<bool>(key).unwrap_or(false));
     if before == gray {

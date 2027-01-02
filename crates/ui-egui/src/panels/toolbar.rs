@@ -856,19 +856,27 @@ pub(crate) fn working_gray_is_dot_gain_20(session: &photocraft_engine::Session) 
 }
 
 /// Whether `profile` is Dot Gain 20 %: the built-in, or a copy that describes the same colours (`same_colors`, so the
-/// profile another application embeds counts too). The colour comparison runs once per profile content.
+/// profile another application embeds counts too). The colour comparison runs once per profile content: the verdicts are
+/// kept per content hash beside the profile they were given for, and a hash hit counts only when the bytes are the same
+/// (the hash is 64 bits, so another profile can share it).
 pub(crate) fn is_dot_gain_20(profile: &craft::cms::Profile) -> bool {
-    static SAME: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, bool>>> = std::sync::OnceLock::new();
+    type Verdicts = std::collections::HashMap<u64, Vec<(craft::cms::Profile, bool)>>;
+    static SAME: std::sync::OnceLock<std::sync::Mutex<Verdicts>> = std::sync::OnceLock::new();
     let dot_gain = craft::cms::Builtin::DotGain20Compat.profile();
     if *profile == *dot_gain {
         return true;
     }
     let key = profile.content_hash();
     let mut seen = SAME.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    if seen.len() >= 256 {
+    if let Some((_, verdict)) = seen.get(&key).and_then(|judged| judged.iter().find(|(known, _)| known.same_bytes(profile))) {
+        return *verdict;
+    }
+    if seen.values().map(Vec::len).sum::<usize>() >= 256 {
         seen.clear();
     }
-    *seen.entry(key).or_insert_with(|| profile.same_colors(dot_gain))
+    let verdict = profile.same_colors(dot_gain);
+    seen.entry(key).or_default().push((profile.clone(), verdict));
+    verdict
 }
 
 /// An 8-bit grey level (0..=255) of a gray space (as [`gray_space`] gives it) in the sRGB the chips draw in.
