@@ -3577,6 +3577,7 @@ pub(super) fn finish(
             return Err(error);
         }
     };
+    let (cmd, params) = crate::panels::preset_browser::confirm_new_pattern(app, result.id, cmd, params);
     // Convert to Profile with a smart object asks whether to rasterize it before anything runs (#14265). A step of a
     // playing action keeps its recorded parameters and never asks.
     if cmd == CONVERT_PROFILE && token.is_none() && crate::dialogs::convert_profile_smart_alert::asks(app, &params) {
@@ -3607,6 +3608,7 @@ pub(super) fn finish(
     {
         restore_convert_flatten_memory(app, before);
     }
+    crate::panels::preset_browser::new_pattern_added(app, &cmd, &params, &outcome);
     if let Ok(r) = &outcome {
         if let Some(previous) = previous_brush {
             crate::paint_mouse::select_defined_brush(app, previous);

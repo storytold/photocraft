@@ -818,7 +818,72 @@ pub fn patterns_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A right-click below the patterns opens nothing, as in the reference application (#31575).
     let look = Look { row_menu_needs_row: true, ..Look::default() };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, PATTERNS, &source, look);
+    // The pattern the New button's dialog added is selected, in its folder, which may be closed (#31576).
+    reveal_new_pattern(app, &keys);
     apply(app, ui.ctx(), PATTERNS, &names, &keys, events);
+}
+
+/// Whether `event` is the Patterns panel's New button, which opens the name dialog instead of adding a pattern.
+fn new_pattern_asks_first(app: &mut PhotocraftApp, panel: PresetPanel, event: &PresetEvent<PresetKey>, selected: &Option<String>) -> bool {
+    let asks = panel.id == PATTERNS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New));
+    if asks {
+        open_new_pattern_dialog(app, selected.clone());
+    }
+    asks
+}
+
+/// Selects the pattern the New button's dialog added. A pattern placed after the selected one stands in that pattern's
+/// folder, which may be closed (#31578); one that ends the trailing folder leaves the folders as they are. `rows` are
+/// the browser's rows.
+fn reveal_new_pattern(app: &mut PhotocraftApp, rows: &[PresetKey]) {
+    let Some((id, placed_after)) = app.ui.presets_ui.pattern_reveal.take() else { return };
+    if placed_after {
+        open_pattern_folder(app, &json!({"pattern": id}), rows);
+    }
+    app.ui.presets_ui.selected.insert(PATTERNS.id.into(), id);
+}
+
+/// The Patterns panel's New button: the Define Pattern dialog asks for the name first, as Edit > Define Pattern does.
+/// OK adds the pattern right after the selected one (#31578) and Cancel adds nothing. `pattern.presets.new` still adds
+/// one at once for scripts.
+fn open_new_pattern_dialog(app: &mut PhotocraftApp, after: Option<String>) {
+    match crate::filter_dialog::open(app, "edit.definePattern") {
+        Ok(dialog) => {
+            // With a selection the suggested name is "Pattern N", not the document's.
+            if app.session.active().is_some_and(|st| st.doc.selection.is_some()) {
+                let taken = |name: &str| app.session.patterns.items.iter().any(|pattern| pattern.name == name);
+                let name = (1..).map(|n| format!("Pattern {n}")).find(|name| !taken(name)).unwrap_or_default();
+                let ctx = app.ctx().clone();
+                let _ = app.framework.dialogs.set_json_field(&ctx, dialog, "name", json!(name));
+            }
+            app.ui.presets_ui.pattern_new = Some((dialog, after));
+        }
+        Err(error) => crate::notices::error(app, error),
+    }
+}
+
+/// The command a confirmed Define Pattern dialog `dialog` runs: `pattern.presets.new` with the pattern the Patterns
+/// panel's New button had selected as `after` if the button opened it (#31576), else `cmd` with `params`.
+pub(crate) fn confirm_new_pattern(app: &mut PhotocraftApp, dialog: craft::ui::dialog::DialogId, cmd: String, mut params: Value) -> (String, Value) {
+    let Some((id, after)) = app.ui.presets_ui.pattern_new.take() else { return (cmd, params) };
+    if id != dialog || cmd != "edit.definePattern" {
+        app.ui.presets_ui.pattern_new = Some((id, after));
+        return (cmd, params);
+    }
+    if let (Some(after), Some(map)) = (after, params.as_object_mut()) {
+        map.insert("after".into(), json!(after));
+    }
+    ("pattern.presets.new".to_owned(), params)
+}
+
+/// After the dialog ran `cmd`: the Patterns panel selects the pattern it added on its next draw.
+pub(crate) fn new_pattern_added(app: &mut PhotocraftApp, cmd: &str, params: &Value, outcome: &Result<Value, String>) {
+    if cmd == "pattern.presets.new"
+        && let Ok(reply) = outcome
+        && let Some(id) = reply["pattern"].as_str()
+    {
+        app.ui.presets_ui.pattern_reveal = Some((id.to_owned(), params.get("after").is_some()));
+    }
 }
 
 // ------------------------------------------------------------------ Styles
@@ -2837,6 +2902,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         } else {
             app.ui.presets_ui.selected.get(panel.id).cloned()
         };
+        if new_pattern_asks_first(app, panel, &event, &selected) {
+            continue;
+        }
         // A second empty inline name used to close quietly. Check the full store, including rows hidden by Current Tool Only.
         if panel.id == TOOL_PRESETS.id
             && let PresetEvent::Rename { key: PresetKey::Item(key), text, .. } = &event
@@ -3817,3 +3885,7 @@ mod pattern_drop_tests;
 #[cfg(test)]
 #[path = "pattern_double_click_tests.rs"]
 mod pattern_double_click_tests;
+
+#[cfg(test)]
+#[path = "pattern_new_dialog_tests.rs"]
+mod pattern_new_dialog_tests;

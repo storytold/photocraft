@@ -48,6 +48,14 @@ pub struct PresetUi {
     /// The row the Tool Presets panel's right-click menu opened on, and [`tool_presets::rows_changes`] at that time.
     #[serde(skip)]
     pub(crate) tool_row_menu: Option<(String, u64)>,
+    /// The Define Pattern dialog the Patterns panel's New button opened, and the pattern selected then: OK adds the
+    /// pattern after it, as `pattern.presets.new` does (#31576).
+    #[serde(skip)]
+    pub(crate) pattern_new: Option<(craft::ui::dialog::DialogId, Option<String>)>,
+    /// The pattern that dialog added, and whether it was placed after a selected one: the panel selects it on its next
+    /// draw and, if it was placed after one, opens its folder.
+    #[serde(skip)]
+    pub(crate) pattern_reveal: Option<(String, bool)>,
     /// The live Gradients panel selection can contain items and folders.
     #[serde(skip)]
     pub(crate) gradient_selection: Option<craft::behavior::Selection<super::preset_browser::PresetKey>>,
