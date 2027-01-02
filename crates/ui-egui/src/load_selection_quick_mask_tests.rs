@@ -151,16 +151,17 @@ fn quick_mask_with_layer(masked: bool) -> Box<PhotocraftApp> {
 }
 
 /// The measured case had no entries of the active layer's own. With a normal or a masked layer active the issue
-/// asks to keep today's behaviour: no Quick Mask entry, and the dialog opens on the first alpha channel.
+/// asks to keep today's behaviour: no Quick Mask entry. The list is the layer's entries, then the alpha channels
+/// (#30737), and the dialog opens on the first entry.
 #[test]
-fn with_a_normal_or_masked_layer_active_the_list_and_default_stay_as_before() {
+fn with_a_normal_or_masked_layer_active_there_is_no_quick_mask_entry_and_the_layer_leads() {
     for masked in [false, true] {
         let mut app = quick_mask_with_layer(masked);
         assert!(app.session.active().unwrap().doc.quick_mask.is_some(), "in Quick Mask mode");
         let list = entries(&mut app);
         assert!(list.iter().all(|(id, _)| id != "quickMask"), "masked {masked}: {list:?}");
-        assert_eq!(list.last().map(|(id, _)| id.as_str()), Some("selection"), "masked {masked}: {list:?}");
+        assert_eq!(list.last().map(|(id, _)| id.as_str()), Some("Alpha 1"), "masked {masked}: {list:?}");
         let id = open(&mut app);
-        assert_eq!(channel(&app, id), json!("Alpha 1"), "masked {masked}");
+        assert_eq!(channel(&app, id), json!(if masked { "mask" } else { "transparency" }), "masked {masked}");
     }
 }

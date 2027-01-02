@@ -1173,6 +1173,8 @@ mod liquify_locked_transparency_tests;
 #[cfg(test)]
 mod load_selection_fresh_values_tests;
 #[cfg(test)]
+mod load_selection_operation_enable_tests;
+#[cfg(test)]
 mod load_selection_operation_labels_tests;
 #[cfg(test)]
 mod magic_eraser_options_fields_tests;
