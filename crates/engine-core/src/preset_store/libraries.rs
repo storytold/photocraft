@@ -48,6 +48,9 @@ const ITEM_FORMAT: &str = "photocraft-library-item";
 const RECORD: &str = "json";
 const DOCUMENT: &str = "pcraft";
 
+/// What a file says that is stored but that the session did not read (see [`PresetBackend::not_loaded`]).
+const NOT_LOADED: &str = "is stored but could not be loaded this time; reload to use or remove it";
+
 /// What an item of a library is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -272,6 +275,12 @@ impl Libraries<'_> {
         Ok(files.into_iter().filter_map(|(name, size)| Some((FileName::parse(&name)?, size))).collect())
     }
 
+    /// Whether the file is stored, but was not read into this session (it is listed empty). Its name is no longer free to be
+    /// taken for a missing or empty one, and it must not be removed.
+    fn not_loaded(&self, file: &FileName) -> bool {
+        self.files.not_loaded(&file.to_string())
+    }
+
     fn read(&self, file: &FileName) -> Outcome<Vec<u8>> {
         let max = if file.extension == DOCUMENT { MAX_LIBRARY_DOCUMENT_BYTES } else { MAX_LIBRARY_RECORD_BYTES };
         match (self.files.read(&file.to_string(), max), &self.waiting) {
@@ -342,6 +351,10 @@ impl Libraries<'_> {
         let mut listing = Listing { found: Vec::new(), problems: self.waiting.iter().map(|waiting| waiting.why.clone()).collect() };
         for file in files.keys().filter(|file| file.item.is_none()) {
             let items = items.remove(file.library.as_str()).unwrap_or_default();
+            if self.not_loaded(file) {
+                listing.problems.push(format!("Libraries: {file} skipped: it {NOT_LOADED}"));
+                continue;
+            }
             match self.read(file).and_then(|bytes| Record::decode(&bytes, LIBRARY_FORMAT)) {
                 Ok(Record { deleted: true, .. }) => {}
                 Ok(Record { name, created, modified, .. }) => listing.found.push(Library { id: file.library.clone(), name, created, modified, items }),
@@ -364,6 +377,10 @@ impl Libraries<'_> {
         for (file, size) in files.iter().filter(|(file, _)| file.library == library && file.extension == RECORD) {
             let Some(id) = &file.item else { continue };
             let document = files.get(&FileName::item(library, id, DOCUMENT)).filter(|size| **size > 0);
+            if self.not_loaded(file) {
+                listing.problems.push(format!("Libraries: {file} skipped: it {NOT_LOADED}"));
+                continue;
+            }
             let record = self.read(file).and_then(|bytes| Record::decode(&bytes, ITEM_FORMAT));
             if record.as_ref().is_ok_and(|record| record.deleted) {
                 self.finish_removing(library, id).ok();
@@ -371,7 +388,9 @@ impl Libraries<'_> {
             }
             match record.and_then(|r| Ok((asset(&r)?, r))) {
                 Ok((asset, _)) if asset.needs_document() && document.is_none() => {
-                    listing.problems.push(format!("Libraries: {file} skipped: {} is missing or empty", FileName::item(library, id, DOCUMENT)));
+                    let layers = FileName::item(library, id, DOCUMENT);
+                    let why = if self.not_loaded(&layers) { format!("{layers} {NOT_LOADED}") } else { format!("{layers} is missing or empty") };
+                    listing.problems.push(format!("Libraries: {file} skipped: {why}"));
                 }
                 Ok((asset, Record { name, created, modified, .. })) => {
                     let size = size + document.copied().unwrap_or_default();
@@ -505,6 +524,10 @@ impl Libraries<'_> {
         if !is_id(item) || !(files.contains_key(&record) || files.contains_key(&document)) {
             return Err(format!("there is no item `{item}` in this library"));
         }
+        // A file that is only listed empty is stored: removing it would delete what a reload shows.
+        if self.not_loaded(&record) || self.not_loaded(&document) {
+            return Err(format!("the item `{item}` is stored but was not loaded this time; reload to use or remove it"));
+        }
         // With two files to remove it is marked first, and then it is gone from the library whatever happens to them. A disk without
         // room for the mark removes them all the same.
         let mark = || self.write(&record, &Record { deleted: true, asset: Value::Null, ..self.item(library, item)? }.encode()?);
@@ -529,7 +552,14 @@ impl Libraries<'_> {
     pub fn document(&self, library: &str, item: &str) -> Outcome<Option<Vec<u8>>> {
         self.item(library, item)?;
         let file = FileName::item(library, item, DOCUMENT);
-        if self.names()?.get(&file).is_some_and(|size| *size > 0) { self.read(&file).map(Some) } else { Ok(None) }
+        let names = self.names()?;
+        if names.get(&file).is_some_and(|size| *size > 0) {
+            self.read(&file).map(Some)
+        } else if self.not_loaded(&file) {
+            Err(format!("the document of the item {NOT_LOADED}"))
+        } else {
+            Ok(None)
+        }
     }
 }
 
