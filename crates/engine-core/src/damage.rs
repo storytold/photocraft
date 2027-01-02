@@ -258,6 +258,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         last_applied_comp: _,
         layout_comp: _,
         last_document_state: _,
+        comp_group_visibility: _,
         measurement: _,
         notes: _,
         text_styles: _,
@@ -466,6 +467,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         first_ids,
         effects_hidden,
         // Session bookkeeping, not content.
+        comp_group_visibility: _,
         canvas_state: _,
     } = a;
     // The ignored fields above are the pixel ones `pixels_equal_with` already compares.

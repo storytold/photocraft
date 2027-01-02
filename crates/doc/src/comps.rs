@@ -11,7 +11,7 @@ use photocraft_color::{BlendMode, Color};
 use photocraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 
-use crate::{Document, Effects, Layer, LayerContent, LayerId};
+use crate::{CompGroupVisibility, Document, Effects, Layer, LayerContent, LayerId};
 
 /// One layer's state as captured by a comp. `None` = not recorded (PSD comps record only what
 /// their capture flags asked for).
@@ -81,6 +81,17 @@ pub fn position_bounds(l: &Layer) -> Rect {
 pub fn layer_position(l: &Layer) -> Option<(i32, i32)> {
     let r = position_bounds(l);
     (!r.is_empty()).then_some((r.x0, r.y0))
+}
+
+/// Whether applying a comp hides `layer` when the comp has no state for it: a layer or frame added after the capture is
+/// hidden, a group or artboard keeps its own visibility and only the layers inside it are hidden (#32322).
+pub fn hidden_when_uncaptured(layer: &Layer) -> bool {
+    !layer.is_group() || layer.frame.is_some()
+}
+
+/// The visibility of the groups and artboards, which a comp without a state for them leaves as it is.
+pub fn group_visibility(doc: &Document) -> CompGroupVisibility {
+    CompGroupVisibility(doc.walk().into_iter().filter(|(_, _, l)| !hidden_when_uncaptured(l)).map(|(_, _, l)| (l.id, l.visible)).collect())
 }
 
 /// Capture the full state of every layer.

@@ -1849,6 +1849,7 @@ fn finish_import(mut doc: Document, mut cx: Ctx<'_>, ctl: &photocraft_raster::In
     let raw_comps = doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == crate::comps_map::LAYER_COMPS).map(|(_, _, data)| data.clone());
     let (comps, applied, state, warnings) = crate::comps_map::decode_comps(raw_comps.as_deref().map(Vec::as_slice), &doc);
     (doc.layer_comps, doc.last_applied_comp, doc.last_document_state) = (comps, applied, state);
+    doc.comp_group_visibility = photocraft_doc::comps::group_visibility(&doc);
     cx.warnings.extend(warnings);
     crate::slices_map::import(&mut doc);
     cx.warnings.extend(crate::text_styles_map::import(&mut doc));

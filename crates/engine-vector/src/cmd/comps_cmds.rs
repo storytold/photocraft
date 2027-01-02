@@ -7,7 +7,9 @@
 //! `"comp": id | name` and default to the comp with the apply marker: the one applied, created or
 //! duplicated last.
 
-use photocraft_doc::comps::{capture_states, comp_matches, layer_position, next_comp_id, records_what, stands_in_for};
+use photocraft_doc::comps::{
+    capture_states, comp_matches, group_visibility, hidden_when_uncaptured, layer_position, next_comp_id, records_what, stands_in_for,
+};
 use photocraft_doc::{ColorMode, CompAppearance, CompLayerState, Document, LayerComp, LayerId};
 use photocraft_engine_core::artboard_cmds;
 use serde_json::{Value, json};
@@ -67,8 +69,8 @@ fn flag(p: &Value, key: &str, default: bool) -> bool {
 }
 
 /// Restores `comp`'s recorded state (only what its options select; `all` forces everything).
-/// Applying a comp that records visibility hides layers added since capture. Restoring the
-/// last document state only updates recorded layers. Layers deleted since capture are skipped.
+/// Applying any comp hides layers added since capture, not groups and artboards (#32322). Restoring
+/// the last document state only updates recorded layers. Layers deleted since capture are skipped.
 /// Position-locked layers still move because the comp is not a user drag.
 pub fn apply_comp(doc: &mut Document, comp: &LayerComp, all: bool) {
     let (vis, pos, app) = if all { (true, true, true) } else { (comp.apply_visibility, comp.apply_position, comp.apply_appearance) };
@@ -77,10 +79,7 @@ pub fn apply_comp(doc: &mut Document, comp: &LayerComp, all: bool) {
     let order: Vec<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     for id in order {
         let Some(st) = comp.state(id) else {
-            if vis
-                && !all
-                && let Some(layer) = doc.layer_mut(id)
-            {
+            if !all && let Some(layer) = doc.layer_mut(id).filter(|l| hidden_when_uncaptured(l)) {
                 layer.visible = false;
             }
             continue;
@@ -175,6 +174,9 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
                 })
                 .collect()
         };
+        // A group or artboard the comp has no state for is recorded as it is: applying the comp leaves it alone.
+        let groups: std::collections::HashMap<LayerId, bool> =
+            doc.walk().into_iter().filter(|(_, _, l)| !hidden_when_uncaptured(l)).map(|(_, _, l)| (l.id, l.visible)).collect();
         for id in &ids {
             let Some(c) = doc.layer_comps.iter_mut().find(|c| c.id == *id) else { continue };
             if what == "all" {
@@ -184,10 +186,15 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
             // One property: refresh it on every live layer, keep the others as recorded. A layer the comp
             // has no state for is recorded hidden only when the comp records visibility, as applying it hides
             // such a layer; otherwise the comp leaves its visibility alone (the PSD writer emits `enab` from it).
-            let hidden_when_new = c.apply_visibility.then_some(false);
+            let visible_when_new = |layer: LayerId| c.apply_visibility.then(|| groups.get(&layer).copied().unwrap_or(false));
             let mut states: Vec<CompLayerState> = Vec::with_capacity(now.len());
             for n in &now {
-                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState { layer: n.layer, visible: hidden_when_new, position: None, appearance: None });
+                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState {
+                    layer: n.layer,
+                    visible: visible_when_new(n.layer),
+                    position: None,
+                    appearance: None,
+                });
                 match what {
                     "visibility" => st.visible = n.visible,
                     "position" => st.position = n.position,
@@ -247,16 +254,19 @@ fn matches_comp(doc: &Document, comp: &LayerComp, now: &[CompLayerState]) -> boo
                     && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
                     && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance);
             }
-            // An earlier application can already have hidden this layer. Keep the backup that
-            // knows its original visibility while the properties the comp restores still match it.
-            // A layer missing from the backup, or moved or restyled since, is a new edit.
-            (!comp.apply_visibility || live.visible == Some(false))
+            // An earlier application can already have hidden this layer; a group or artboard keeps its
+            // visibility. Keep the backup that knows the original visibility while the properties the comp
+            // restores still match it (a PSD's backup has no appearance). A layer missing from the backup, or moved or
+            // restyled since, is a new edit.
+            let hidden = doc.layer(live.layer).is_none_or(hidden_when_uncaptured);
+            let as_left = if hidden { live.visible == Some(false) } else { group_as_left(doc, live) };
+            as_left
                 && doc.last_document_state.as_ref().is_some_and(|backup| {
                     let backups: &std::collections::HashMap<_, _> =
                         backup_layers.get_or_insert_with(|| backup.states.iter().map(|st| (st.layer, st)).collect());
                     backups.get(&live.layer).is_some_and(|kept| {
                         (!comp.apply_position || carried_position(doc, &saved, backups, live.layer, kept.position) == live.position)
-                            && (!comp.apply_appearance || kept.appearance == live.appearance)
+                            && (!comp.apply_appearance || kept.appearance.is_none() || kept.appearance == live.appearance)
                     })
                 })
         })
@@ -315,10 +325,11 @@ fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
     false
 }
 
-/// Whether the layers' visibility is still what applying the last applied comp left, when that comp records it:
-/// a layer it has a visibility for has it, and a layer it has no state for is hidden. A visibility change made
+/// Whether the layers' visibility is still what applying the last applied comp left: a layer it has a visibility for
+/// has it when the comp restores visibility, and a layer it has no state for is hidden. A visibility change made
 /// with History Options › Make Layer Visibility Changes Undoable off leaves no history step, so neither the
-/// label nor the stored states show it; the live layers do. A comp that does not record visibility says nothing.
+/// label nor the stored states show it; the live layers do. A group or artboard without a state still has the
+/// visibility the application left it.
 fn visibility_as_applied(doc: &Document, now: &[CompLayerState]) -> bool {
     // A duplicate holds the marker without having been applied: the comp the layers came from counts.
     let comp = match doc.layout_comp {
@@ -329,11 +340,16 @@ fn visibility_as_applied(doc: &Document, now: &[CompLayerState]) -> bool {
         },
     };
     let Some(comp) = comp else { return true };
-    !comp.apply_visibility
-        || now.iter().all(|live| match comp.state(live.layer) {
-            Some(st) => st.visible.is_none() || st.visible == live.visible,
-            None => live.visible == Some(false),
-        })
+    now.iter().all(|live| match comp.state(live.layer) {
+        Some(st) => !comp.apply_visibility || st.visible.is_none() || st.visible == live.visible,
+        None if doc.layer(live.layer).is_some_and(|l| !hidden_when_uncaptured(l)) => group_as_left(doc, live),
+        None => live.visible == Some(false),
+    })
+}
+
+/// Whether a group or artboard has the visibility the last applied comp left it.
+fn group_as_left(doc: &Document, live: &CompLayerState) -> bool {
+    doc.comp_group_visibility.0.iter().any(|(group, visible)| *group == live.layer && live.visible == Some(*visible))
 }
 
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
@@ -359,6 +375,7 @@ fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
             });
         }
         apply_comp(doc, &comp, false);
+        doc.comp_group_visibility = group_visibility(doc);
         doc.last_applied_comp = Some(id);
         doc.layout_comp = None;
         Ok(())

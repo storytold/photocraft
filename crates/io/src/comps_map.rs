@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
 use craft_psd::metadata::{MetadataItem, parse_shmd, write_shmd};
-use photocraft_doc::comps::{capture_states, comp_matches, layer_position, stands_in_for};
+use photocraft_doc::comps::{capture_states, comp_matches, hidden_when_uncaptured, layer_position, stands_in_for};
 use photocraft_doc::{Artboard, ArtboardBackground, CompLayerState, Document, Guides, Layer, LayerComp};
 use photocraft_geom::Rect;
 
@@ -252,7 +252,9 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
                 let target = if *id == 0 { Some(&mut last) } else { id_to_index.get(id).map(|&i| &mut comps[i]) };
                 let Some(c) = target else { continue };
                 let visible = if *id != 0 && c.apply_visibility { Some(resolved) } else { s.visible };
-                if visible.is_none() && s.offset.is_none() {
+                // A comp's entry without visibility and position still says that the comp knows the layer: applying
+                // the comp must not hide it as one added later. The Last Document State needs something to restore.
+                if *id == 0 && visible.is_none() && s.offset.is_none() {
                     continue;
                 }
                 c.states.push(CompLayerState { layer: l.id, visible, position, appearance: None });
@@ -312,6 +314,25 @@ pub fn write_comps_resource(doc: &Document) -> Option<Vec<u8>> {
     Some(VersionedDescriptor::new(d).to_bytes())
 }
 
+/// How [`write_cmls`] writes a comp that has no state for the layer.
+#[derive(Clone, Copy, PartialEq)]
+enum Uncaptured {
+    /// An entry that hides the layer, as applying the comp does.
+    Hidden,
+    /// No entry for the comp, so a reader sees that it does not know the layer.
+    Omitted,
+    /// An entry that records nothing: the layer exists only in the export.
+    Empty,
+}
+
+fn uncaptured(comp: &LayerComp, l: &Layer, in_document: bool) -> Uncaptured {
+    match in_document {
+        false => Uncaptured::Empty,
+        true if comp.apply_visibility && hidden_when_uncaptured(l) => Uncaptured::Hidden,
+        true => Uncaptured::Omitted,
+    }
+}
+
 fn setting_value(ids: &[u32], st: Option<&CompLayerState>, here: Option<(i32, i32)>, hide_uncaptured: bool) -> Value {
     let mut s = obj("null");
     if let Some(v) = st.map_or_else(|| hide_uncaptured.then_some(false), |state| state.visible) {
@@ -330,7 +351,8 @@ fn setting_value(ids: &[u32], st: Option<&CompLayerState>, here: Option<(i32, i3
 }
 
 /// The `cmls` item data for one layer (None when the document has no comps). A visibility comp
-/// with no state for a document layer writes it as hidden. `in_document` is false for a layer
+/// with no state for a document layer writes it as hidden; a group or artboard, and any layer in a
+/// comp without visibility, gets no entry instead (#32322). `in_document` is false for a layer
 /// only the export has (a frame's "Frame Image" group and "Frame Stroke" border): no comp can
 /// record it, and it shows and hides with the frame group above it.
 pub fn write_cmls(comps: &[LayerComp], last: Option<&LayerComp>, l: &Layer, psd_id: u32, in_document: bool) -> Option<Vec<u8>> {
@@ -338,7 +360,13 @@ pub fn write_cmls(comps: &[LayerComp], last: Option<&LayerComp>, l: &Layer, psd_
         return None;
     }
     let here = layer_position(l);
-    let mut settings: Vec<Value> = comps.iter().map(|c| setting_value(&[c.id], c.state(l.id), here, c.apply_visibility && in_document)).collect();
+    let mut settings: Vec<Value> = comps
+        .iter()
+        .filter_map(|c| match (c.state(l.id), uncaptured(c, l, in_document)) {
+            (None, Uncaptured::Omitted) => None,
+            (st, missing) => Some(setting_value(&[c.id], st, here, missing == Uncaptured::Hidden)),
+        })
+        .collect();
     settings.push(setting_value(&[0], last.and_then(|c| c.state(l.id)), here, false));
     let origin = obj("null").with("Hrzn", Value::Double(0.0)).with("Vrtc", Value::Double(0.0));
     let d = Descriptor::new("null")

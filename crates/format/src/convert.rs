@@ -911,6 +911,7 @@ impl Loader<'_> {
             last_applied_comp: if m.layout_comp.is_some() { m.marked_comp } else { m.last_applied_comp },
             layout_comp: m.layout_comp,
             last_document_state,
+            comp_group_visibility: Default::default(),
             measurement: m.measurement.clone(),
             notes: m.notes.clone(),
             text_styles: m.text_styles.clone(),
@@ -920,6 +921,7 @@ impl Loader<'_> {
             effects_hidden: false,
             canvas_state: Default::default(),
         };
+        doc.comp_group_visibility = photocraft_doc::comps::group_visibility(&doc);
         // A type layer saved before paragraphs kept their hyphenation limits, or their word spacing, letter spacing
         // and glyph scaling, holds the defaults in them; the values are in its kept type data and the document's shared
         // text block, which an unedited PSD export compares them with (#29151, #29156). One saved before they

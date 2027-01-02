@@ -1247,6 +1247,10 @@ pub struct Document {
     /// "Last Document State": layer state saved when a comp is applied over the document's own
     /// state, restored by `layerComp.restoreLastDocumentState`. Its id is 0.
     pub last_document_state: Option<LayerComp>,
+    /// The groups and artboards with the visibility the last applied comp left them, which it need not have a state for
+    /// ([`comps::group_visibility`]). A visibility that differs is an edit. Not saved: a file opens with the visibility
+    /// it was saved with.
+    pub comp_group_visibility: CompGroupVisibility,
     /// Image › Analysis: measurement scale, Count tool groups and the Ruler line.
     pub measurement: Measurement,
     /// Note tool annotations (PSD `Anno`).
@@ -1278,6 +1282,16 @@ pub struct Document {
     /// put it under, so the layer's age can still be told (ids only grow). Part of the document because another
     /// state of its history can hold a different layer under the same id. Not saved.
     pub first_ids: std::collections::HashMap<LayerId, LayerId>,
+}
+
+/// Groups and artboards with a visibility. Not saved, and not content: documents that differ only here are equal.
+#[derive(Clone, Debug, Default, craft_ui_macros::PlainData)]
+pub struct CompGroupVisibility(pub Vec<(LayerId, bool)>);
+
+impl PartialEq for CompGroupVisibility {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Names the canvas changes a document has had since it was opened, 0 for none; the session that has it open keeps what
@@ -1367,6 +1381,7 @@ impl Document {
             last_applied_comp: None,
             layout_comp: None,
             last_document_state: None,
+            comp_group_visibility: Default::default(),
             measurement: Measurement::default(),
             notes: Vec::new(),
             text_styles: TextStyles::default(),
