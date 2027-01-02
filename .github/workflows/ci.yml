@@ -234,7 +234,7 @@ jobs:
       # fmt, egui-fork, clippy, layers, panel-commands, scorecard, the wasm32 check and the
       # missing-translations report (`cargo xtask ci lint`, xtask/src/main.rs), and the CI scripts'
       # own tests.
-      lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-select-pr-legs.py && python3 scripts/test-ci-full-ci-on-request.py && python3 scripts/test-ci-reuse-tested.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-test-budget.py && python3 scripts/test-ci-toolchain-bump.py && python3 scripts/test-ci-clear-rolling-cache.py && cargo xtask ci lint
+      lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-select-pr-legs.py && python3 scripts/test-ci-full-ci-on-request.py && python3 scripts/test-ci-reuse-tested.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-test-budget.py && python3 scripts/test-ci-toolchain-bump.py && python3 scripts/test-ci-clear-rolling-cache.py && python3 scripts/test-ci-action-pins.py && cargo xtask ci lint
       archive-command: >-
         cargo run --locked -p xtask --no-default-features -- corpus --ci-stage-gimp &&
         cargo xtask-gate archive --gpu-shard
@@ -243,6 +243,13 @@ jobs:
       shard-archives: true
       # The tests and panic_hunt with `--locked --features heif` (TEST_TARGETS in xtask/src/main.rs).
       shard-command: bash scripts/ci-test-shard.sh --gpu-shard
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      # plus the hosts this app's build reached in the audit logs.
+      # The allow-list was measured on pushes and PRs. Collect the cold and
+      # manually dispatched paths in audit mode before enforcing it on those runs.
+      egress-policy: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'block' || 'audit' }}
+      allowed-endpoints: >
+        www.schaik.com:80
 
   # The Windows tests and Clippy, when `platforms` says the run needs them, in windows-xwin-gate.yml:
   # the `build` job cross-compiles the tests once on the Linux runner into one nextest archive (xwin

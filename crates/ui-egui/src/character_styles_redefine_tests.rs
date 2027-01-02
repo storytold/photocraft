@@ -15,7 +15,7 @@ use crate::input::shortcut_dispatch::tests::app_harness;
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// Redefine on the Character Styles panel and on the Paragraph Styles panel.
-const REDEFINE: [&str; 2] = ["Update the character style with the text's overrides", "Redefine style by current selection"];
+const REDEFINE: [&str; 2] = ["Update the character style with the text's overrides", "Update the paragraph style with the text's overrides"];
 
 /// A document with one type layer that uses the style "Loud" of `kind`, and the panel of `kind` in a window of its own.
 fn harness(kind: &str) -> (AppHarness, u64) {
