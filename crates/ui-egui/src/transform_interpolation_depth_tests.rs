@@ -24,6 +24,7 @@ fn harness_in(mode: &'static str, depth: u32, stored: Option<Interpolation>) -> 
     let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
         app.ui.tool_options.transform.interpolation = stored;
         new_document_in(&mut app, mode, depth);
         app
@@ -105,6 +106,22 @@ fn a_targeted_alpha_channel_under_a_shape_layer_follows_the_depth_rule() {
     assert!(h.state().ui.transform.as_ref().is_some_and(|t| t.target.is_some()), "the box is over the channel");
     assert_eq!(session_interpolation(&h), Interpolation::Bilinear, "the channel opens on Bilinear");
     assert!(entries_enabled(&mut h).iter().all(|(label, on)| *on == !["Bicubic", "Bicubic Smoother", "Bicubic Sharper"].contains(&label.as_str())));
+}
+
+#[test]
+fn new_photo_transform_uses_automatic_after_a_nearest_pick() {
+    let mut h = harness(8, Some(Interpolation::NearestNeighbor));
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("select.rect", json!({"x": 40, "y": 30, "width": 160, "height": 120})).unwrap();
+    h.state_mut().run("edit.fill", json!({"color": "#c03020"})).unwrap();
+    h.state_mut().run("select.deselect", json!({})).unwrap();
+    h.run_steps(4);
+    open(&mut h);
+    assert_eq!(session_interpolation(&h), Interpolation::BicubicAutomatic);
+    let _ = entries_enabled(&mut h);
+    h.get_by_role_and_label(Role::ListBoxOption, "Nearest Neighbor").click();
+    h.run_steps(4);
+    assert_eq!(session_interpolation(&h), Interpolation::NearestNeighbor);
 }
 
 #[test]
