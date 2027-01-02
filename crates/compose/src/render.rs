@@ -531,7 +531,7 @@ fn render_tile_in_pass<A: BufferAlloc>(
 /// Whether `t` is a whole tile of the [`RENDER_TILE`] grid, cut at the document's edge: the
 /// tiles a full refresh or a background redraw block draws. Others (a brush stroke's damage)
 /// would never hit again, and only fill the cache.
-fn on_grid(doc: &Document, t: Rect) -> bool {
+pub(super) fn on_grid(doc: &Document, t: Rect) -> bool {
     let (w, h) = (doc.size.width as i32, doc.size.height as i32);
     let edge = |v: i32, end: i32| v.rem_euclid(RENDER_TILE) == 0 || v == end;
     t.x0.rem_euclid(RENDER_TILE) == 0 && t.y0.rem_euclid(RENDER_TILE) == 0 && edge(t.x1, w) && edge(t.y1, h)
@@ -609,9 +609,9 @@ fn render_tiled_within<A: BufferAlloc + Sync>(
     // effect maps then cover the margins too.
     let margin = spatial_margin(doc);
     let limit = doc.bounds().union(&whole);
-    // An RGB prefix has already lost the original ink channels. Reuse the tile scheduler,
-    // but composite the whole stack on inks before converting to display RGB. (No spatial
-    // adjustment composites on inks, so there is no margin then.)
+    // Composite the stack on inks before converting to display RGB; the prefix cache holds ink
+    // tiles for such renders so top-layer edits resume from the cached ink composite below them.
+    // (No spatial adjustment composites on inks, so there is no margin then.)
     let inks = cx.mode == doc.mode && cmyk::blends_on_inks(doc);
     // What they read from the whole image is found once, before any tile.
     photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || prepare_haze(doc, doc.bounds(), cx, alloc)))?;
@@ -621,11 +621,11 @@ fn render_tiled_within<A: BufferAlloc + Sync>(
     // layer's effect maps are prepared below, not only those above a cached composite).
     // A filter layer at the top level reads the root layers beneath it past each tile, so it
     // recomposites them; resuming from a cached composite would leave the cached ones out.
-    let prefix = cache.filter(|_| !inks && margin == 0).and_then(|c| c.prepare(doc).map(|p| (c, p))).filter(|_| !super::filter_layer::root_filter(&doc.layers));
+    let prefix = cache.filter(|_| margin == 0).and_then(|c| c.prepare(doc, inks).map(|p| (c, p))).filter(|_| !super::filter_layer::root_filter(&doc.layers));
     let run = |t: Rect| {
         photocraft_color::convert::with_cmyk_space(cmyk, || {
             if inks {
-                cmyk::display_tile(doc, t, cx, alloc)
+                cmyk::display_tile(doc, t, cx, prefix, alloc)
             } else {
                 in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, margin, limit, cx, prefix, alloc))
             }

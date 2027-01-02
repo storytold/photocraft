@@ -23,9 +23,10 @@ use photocraft_doc::{DocId, Document, Layer};
 use photocraft_geom::Rect;
 
 use super::Buffer;
+use super::cmyk::{CmykBuffer, Cmyka};
 
-/// Most memory a [`PrefixCache`] may hold (f32 RGBA: 16 bytes a pixel, 32 MP); the canvas lowers
-/// it to what Memory Usage leaves.
+/// Most memory a [`PrefixCache`] may hold (f32 RGBA: 16 bytes a pixel, 32 MP; f32 CMYKA: 20 bytes
+/// a pixel); the canvas lowers it to what Memory Usage leaves.
 #[cfg(not(target_arch = "wasm32"))]
 pub const PREFIX_CACHE_BYTES: u64 = 512 << 20;
 /// Most memory a [`PrefixCache`] may hold in the web build's 4 GB address space (4 MP).
@@ -41,6 +42,12 @@ pub struct PrefixCache {
 struct Inner {
     /// The document of the last render without its layers: any other change clears the cache.
     context: Option<Document>,
+    /// Whether the cached tiles hold CMYK ink composites (`CmykBuffer`) rather than display RGBA.
+    inks: bool,
+    /// Bits of `psblend::text_gamma()` when the cached tiles were rendered.
+    text_gamma: u32,
+    /// Bits of `multichannel::spot_dot_gain()` when the cached tiles were rendered.
+    spot_dot_gain: u32,
     /// The root layers of the last render.
     layers: Vec<Layer>,
     /// Where renders capture: a root layer index, the tiles then holding layers `..checkpoint`.
@@ -68,13 +75,33 @@ pub(crate) struct Prepared {
     generation: u64,
     /// The scratch read-error generation when the render prepared.
     scratch: u64,
+    /// Whether this render caches CMYK ink composites rather than display RGBA.
+    inks: bool,
+    /// Bits of `psblend::text_gamma()` when the render prepared.
+    text_gamma: u32,
+    /// Bits of `multichannel::spot_dot_gain()` when the render prepared.
+    spot_dot_gain: u32,
+}
+
+enum CachedBuffer {
+    Rgba(Arc<Buffer>),
+    Cmyk(Arc<CmykBuffer>),
+}
+
+impl CachedBuffer {
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Rgba(buf) => bytes_of(buf.rect, false),
+            Self::Cmyk(buf) => bytes_of(buf.rect, true),
+        }
+    }
 }
 
 struct Entry {
     generation: u64,
     /// The tile holds the composite of root layers `..at`.
     at: usize,
-    buf: Arc<Buffer>,
+    buf: CachedBuffer,
 }
 
 impl Default for PrefixCache {
@@ -83,9 +110,10 @@ impl Default for PrefixCache {
     }
 }
 
-/// Bytes of a buffer of `rect`'s pixels.
-fn bytes_of(rect: Rect) -> u64 {
-    u64::from(rect.width()).saturating_mul(u64::from(rect.height())).saturating_mul(16)
+/// Bytes of a buffer of `rect`'s pixels (16 B/px for RGBA, 20 B/px for CMYKA).
+fn bytes_of(rect: Rect, inks: bool) -> u64 {
+    let pixel = if inks { std::mem::size_of::<Cmyka>() as u64 } else { std::mem::size_of::<[f32; 4]>() as u64 };
+    u64::from(rect.width()).saturating_mul(u64::from(rect.height())).saturating_mul(pixel)
 }
 
 /// Whether the root stack may be split before layer `k`: not inside a clipping group, whose
@@ -99,6 +127,9 @@ impl PrefixCache {
     pub fn with_budget(bytes: u64) -> Self {
         let inner = Inner {
             context: None,
+            inks: false,
+            text_gamma: super::psblend::text_gamma().to_bits(),
+            spot_dot_gain: super::multichannel::spot_dot_gain().to_bits(),
             layers: Vec::new(),
             checkpoint: None,
             tiles: HashMap::new(),
@@ -177,9 +208,10 @@ impl PrefixCache {
         }
     }
 
-    /// Readies the cache for a render of `doc`: drops the tiles an edit since the last render
-    /// invalidated and returns the root layer index this render captures at, if any.
-    pub(crate) fn prepare(&self, doc: &Document) -> Option<Prepared> {
+    /// Readies the cache for a render of `doc` (`inks` selects CMYK ink buffers instead of
+    /// display RGBA): drops the tiles an edit since the last render invalidated and returns the
+    /// root layer index this render captures at, if any.
+    pub(crate) fn prepare(&self, doc: &Document, inks: bool) -> Option<Prepared> {
         let mut inner = self.lock();
         if inner.released.contains(&doc.id) {
             return None;
@@ -206,7 +238,9 @@ impl PrefixCache {
         context.measurement = Default::default();
         context.name = String::new();
         let layers: Vec<Layer> = std::mem::take(&mut context.layers).into_iter().collect();
-        let same = inner.context.as_ref() == Some(&context);
+        let text_gamma = super::psblend::text_gamma().to_bits();
+        let spot_dot_gain = super::multichannel::spot_dot_gain().to_bits();
+        let same = inner.context.as_ref() == Some(&context) && inner.inks == inks && inner.text_gamma == text_gamma && inner.spot_dot_gain == spot_dot_gain;
         // The lowest root layer changed since the last render (a layer added or removed changes
         // the stack from where the counts part).
         let changed = inner
@@ -227,7 +261,7 @@ impl PrefixCache {
                 let keep = e.generation == current && changed.is_none_or(|ch| e.at <= ch) && boundary(&layers, e.at);
                 e.generation = next;
                 if !keep {
-                    freed = freed.saturating_add(bytes_of(e.buf.rect));
+                    freed = freed.saturating_add(e.buf.bytes());
                 }
                 keep
             });
@@ -245,16 +279,36 @@ impl PrefixCache {
             _ => below(layers.len()),
         });
         inner.context = Some(context);
+        inner.inks = inks;
+        inner.text_gamma = text_gamma;
+        inner.spot_dot_gain = spot_dot_gain;
         inner.layers = layers;
         inner.checkpoint = checkpoint;
-        checkpoint.map(|at| Prepared { at, generation: inner.generation, scratch })
+        checkpoint.map(|at| Prepared { at, generation: inner.generation, scratch, inks, text_gamma, spot_dot_gain })
     }
 
-    /// The cached composite of tile `t` for render `p` and the root layer index it holds the
+    /// The cached RGBA composite of tile `t` for render `p` and the root layer index it holds the
     /// stack up to.
     pub(crate) fn lookup(&self, t: Rect, p: Prepared) -> Option<(usize, Arc<Buffer>)> {
         let mut inner = self.lock();
-        let hit = inner.tiles.get(&t).filter(|e| e.generation == p.generation).map(|e| (e.at, Arc::clone(&e.buf)));
+        let hit = inner.tiles.get(&t).filter(|e| e.generation == p.generation).and_then(|e| match &e.buf {
+            CachedBuffer::Rgba(buf) => Some((e.at, Arc::clone(buf))),
+            CachedBuffer::Cmyk(_) => None,
+        });
+        if hit.is_some() {
+            inner.hits = inner.hits.saturating_add(1);
+        }
+        hit
+    }
+
+    /// The cached CMYK ink composite of tile `t` for render `p` and the root layer index it holds
+    /// the stack up to.
+    pub(crate) fn lookup_cmyk(&self, t: Rect, p: Prepared) -> Option<(usize, Arc<CmykBuffer>)> {
+        let mut inner = self.lock();
+        let hit = inner.tiles.get(&t).filter(|e| e.generation == p.generation).and_then(|e| match &e.buf {
+            CachedBuffer::Cmyk(buf) => Some((e.at, Arc::clone(buf))),
+            CachedBuffer::Rgba(_) => None,
+        });
         if hit.is_some() {
             inner.hits = inner.hits.saturating_add(1);
         }
@@ -272,19 +326,40 @@ impl PrefixCache {
     /// than the budget evict its own next hits). Not while a scratch tile is unreadable, or when
     /// one failed or recovered since `p` prepared: `buf` may hold its placeholder pixels.
     pub(crate) fn store(&self, t: Rect, p: Prepared, buf: &Buffer) {
-        let mut inner = self.lock();
-        if p.generation != inner.generation || photocraft_raster::spill::any_failed() || photocraft_raster::spill::read_error_generation() != p.scratch {
+        if p.inks {
             return;
         }
-        let size = bytes_of(t);
-        let old = inner.tiles.get(&t).map(|e| bytes_of(e.buf.rect));
+        self.store_entry(t, p, || buf.try_clone().ok().map(|copy| CachedBuffer::Rgba(Arc::new(copy))));
+    }
+
+    /// [`store`] for a CMYK ink composite.
+    pub(crate) fn store_cmyk(&self, t: Rect, p: Prepared, buf: &CmykBuffer) {
+        if !p.inks {
+            return;
+        }
+        self.store_entry(t, p, || buf.try_clone().ok().map(|copy| CachedBuffer::Cmyk(Arc::new(copy))));
+    }
+
+    fn store_entry(&self, t: Rect, p: Prepared, make: impl FnOnce() -> Option<CachedBuffer>) {
+        let mut inner = self.lock();
+        if p.generation != inner.generation
+            || p.inks != inner.inks
+            || p.text_gamma != super::psblend::text_gamma().to_bits()
+            || p.spot_dot_gain != super::multichannel::spot_dot_gain().to_bits()
+            || photocraft_raster::spill::any_failed()
+            || photocraft_raster::spill::read_error_generation() != p.scratch
+        {
+            return;
+        }
+        let size = bytes_of(t, p.inks);
+        let old = inner.tiles.get(&t).map(|e| e.buf.bytes());
         let after = inner.bytes.saturating_sub(old.unwrap_or(0)).saturating_add(size);
         if after > inner.budget {
             return;
         }
         // The cache is optional: without memory for the copy the tile is just not kept.
-        let Ok(copy) = buf.try_clone() else { return };
-        inner.tiles.insert(t, Entry { generation: p.generation, at: p.at, buf: Arc::new(copy) });
+        let Some(buf) = make() else { return };
+        inner.tiles.insert(t, Entry { generation: p.generation, at: p.at, buf });
         inner.bytes = after;
     }
 }
@@ -294,6 +369,7 @@ impl Inner {
     /// its tiles afterwards (they would outlive the document `forget` or `retain` dropped).
     fn clear(&mut self) {
         self.context = None;
+        self.inks = false;
         self.layers.clear();
         self.checkpoint = None;
         self.tiles.clear();

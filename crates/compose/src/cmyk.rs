@@ -50,6 +50,15 @@ impl CmykBuffer {
     pub fn transparent(rect: Rect) -> Self {
         Self { rect, px: vec![[0.0; 5]; rect.width() as usize * rect.height() as usize] }
     }
+
+    /// Fallibly clone the pixel storage while keeping the same rectangle.
+    pub fn try_clone(&self) -> Result<Self, photocraft_raster::AllocationError> {
+        let bytes = self.px.len().checked_mul(std::mem::size_of::<Cmyka>()).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+        let mut px = Vec::new();
+        px.try_reserve_exact(self.px.len()).map_err(|_| photocraft_raster::AllocationError::NotEnoughMemory { bytes })?;
+        px.extend_from_slice(&self.px);
+        Ok(Self { rect: self.rect, px })
+    }
 }
 
 /// Whether [`render_cmyk`] composites `doc` natively (a CMYK document made only of layers this
@@ -58,14 +67,31 @@ pub fn supports(doc: &Document) -> bool {
     doc.mode == ColorMode::Cmyk && stack_supported(&doc.layers, 0)
 }
 
+/// Whether `l` (with its `clipped` layers) is an opaque Normal raster layer without an alpha
+/// channel that replaces everything beneath it without mixing inks.
+fn occludes_inks(l: &Layer, clipped: &[Layer]) -> bool {
+    let LayerContent::Raster(s) = &l.content else { return false };
+    !s.format().alpha
+        && !l.clipped
+        && l.blend == BlendMode::Normal
+        && l.opacity >= 1.0
+        && l.fill_opacity >= 1.0
+        && !l.mask.as_ref().is_some_and(|m| m.enabled)
+        && !l.vector_mask.as_ref().is_some_and(|m| m.enabled)
+        && !clipped.iter().any(|c| c.visible)
+}
+
 /// A single source can go straight through the profile. Once layers mix, including Normal
 /// over a partially transparent backdrop, converting each source first changes the result.
 /// Use the same decision for the CPU display and the RGB-only GPU planner (#24858).
 pub fn blends_on_inks(doc: &Document) -> bool {
     fn mixes(layers: &[Layer]) -> bool {
-        let mut groups = clip_groups(layers).filter(|(base, _)| base.visible);
-        let Some((base, clipped)) = groups.next() else { return false };
-        groups.next().is_some() || clipped.iter().any(|l| l.visible) || base.children().is_some_and(mixes)
+        let visible: Vec<_> = clip_groups(layers).filter(|(base, _)| base.visible).collect();
+        // An opaque Normal raster layer without an alpha channel replaces everything below it
+        // without blending, so only the stack from the topmost such layer up can mix inks.
+        let start = visible.iter().rposition(|&(base, clipped)| occludes_inks(base, clipped)).unwrap_or(0);
+        let Some(&(base, clipped)) = visible.get(start) else { return false };
+        visible.len() > start + 1 || clipped.iter().any(|l| l.visible) || base.children().is_some_and(mixes)
     }
     supports(doc) && mixes(&doc.layers)
 }
@@ -728,14 +754,104 @@ fn ink_tile(doc: &Document, rect: Rect, cx: &Ctx) -> CmykBuffer {
     })
 }
 
+enum InkTile {
+    Owned(CmykBuffer),
+    Shared(Arc<CmykBuffer>),
+}
+
+impl InkTile {
+    fn px(&self) -> &[Cmyka] {
+        match self {
+            Self::Owned(b) => &b.px,
+            Self::Shared(b) => &b.px,
+        }
+    }
+}
+
+fn ink_tile_cached<A: super::BufferAlloc>(
+    doc: &Document,
+    rect: Rect,
+    cx: &Ctx,
+    prefix: Option<(&super::PrefixCache, super::prefix::Prepared)>,
+    alloc: &A,
+) -> Result<InkTile, A::Error> {
+    let Some((cache, p)) = prefix else {
+        return Ok(InkTile::Owned(ink_tile(doc, rect, cx)));
+    };
+    super::in_blend_space(false, false, false, || {
+        alloc.check()?;
+        let at = p.at.min(doc.layers.len());
+        if let Some((from, buf)) = cache.lookup_cmyk(rect, p)
+            && from <= doc.layers.len()
+        {
+            if from == doc.layers.len() {
+                return Ok(InkTile::Shared(buf));
+            }
+            let mut b = (*buf).clone();
+            if from < at {
+                composite_stack(&doc.layers[from..at], &mut b, cx);
+                alloc.check()?;
+                if super::render::on_grid(doc, rect) {
+                    cache.store_cmyk(rect, p, &b);
+                }
+            }
+            composite_stack(&doc.layers[from.max(at)..], &mut b, cx);
+            return Ok(InkTile::Owned(b));
+        }
+        // Cache miss: keep the opaque-top-layer shortcut when it covers the whole tile,
+        // and capture the prefix below it when translucent pixels need the layers below.
+        if let Some((top, below)) = doc.layers.split_last()
+            && !below.is_empty()
+            && top.visible
+            && !top.clipped
+            && top.blend == BlendMode::Normal
+            && top.opacity == 1.0
+            && top.fill_opacity == 1.0
+            && top.mask.is_none()
+            && top.vector_mask.is_none()
+            && matches!(top.content, LayerContent::Raster(_) | LayerContent::Smart(_))
+            && !empty_in(top, rect)
+        {
+            let photo = layer_content(top, rect, cx);
+            if photo.px.iter().all(|px| px[4] == 1.0) {
+                return Ok(InkTile::Owned(photo));
+            }
+            let mut b = CmykBuffer::transparent(rect);
+            let split = at.min(below.len());
+            composite_stack(&below[..split], &mut b, cx);
+            alloc.check()?;
+            if split == at && super::render::on_grid(doc, rect) {
+                cache.store_cmyk(rect, p, &b);
+            }
+            composite_stack(&below[split..], &mut b, cx);
+            blend_content(&mut b, photo, top, &[], cx);
+            return Ok(InkTile::Owned(b));
+        }
+        let mut b = CmykBuffer::transparent(rect);
+        composite_stack(&doc.layers[..at], &mut b, cx);
+        alloc.check()?;
+        if super::render::on_grid(doc, rect) {
+            cache.store_cmyk(rect, p, &b);
+        }
+        composite_stack(&doc.layers[at..], &mut b, cx);
+        Ok(InkTile::Owned(b))
+    })
+}
+
 /// The caller has entered the document's profile for this tile.
 /// Convert only covered pixels, leaving the display buffer transparent black elsewhere.
-pub(super) fn display_tile<A: super::BufferAlloc>(doc: &Document, rect: Rect, cx: &Ctx, alloc: &A) -> Result<super::Buffer, A::Error> {
+pub(super) fn display_tile<A: super::BufferAlloc>(
+    doc: &Document,
+    rect: Rect,
+    cx: &Ctx,
+    prefix: Option<(&super::PrefixCache, super::prefix::Prepared)>,
+    alloc: &A,
+) -> Result<super::Buffer, A::Error> {
     let mut out = alloc.filled(rect, [0.0; 4])?;
-    let inks = ink_tile(doc, rect, cx);
-    for (rgba, p) in out.px.iter_mut().zip(inks.px) {
+    let inks = ink_tile_cached(doc, rect, cx, prefix, alloc)?;
+    for (rgba, p) in out.px.iter_mut().zip(inks.px()) {
         if p[4] > 0.0 {
-            *rgba = display_pixel(p);
+            *rgba = display_pixel(*p);
         }
     }
     Ok(out)
