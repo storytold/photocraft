@@ -326,16 +326,6 @@ pub(super) fn live_json(l: &LiveShape) -> Value {
     serde_json::to_value(l).unwrap_or(Value::Null)
 }
 
-/// Stores the effective radii for the same star geometry used to draw the path.
-pub(super) fn clamp_star_radii(rect: [f64; 4], sides: u32, ratio: f64, fills_box: bool, outer: f64, inner: f64) -> (f64, f64) {
-    if !(0.0 < ratio && ratio < 1.0) || (outer == 0.0 && inner == 0.0) {
-        return (outer, 0.0);
-    }
-    let [x, y, w, h] = rect;
-    let sharp = photocraft_vector::shapes::regular_polygon(x, y, w, h, sides, ratio, fills_box);
-    photocraft_vector::shapes::star_corner_radii(&sharp.subpaths[0], outer, inner)
-}
-
 /// Builds a live shape from `kind` + geometry params.
 pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&LiveShape>) -> Result<LiveShape> {
     let prev_rect = match prev {
@@ -378,13 +368,15 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
             let sides = f64p(p, "sides").map_or(ps, |v| v.round().clamp(3.0, 100.0) as u32);
             let ratio = f64p(p, "starRatio").map_or(if kind == "star" && pr >= 1.0 { 0.5 } else { pr }, |v| v.clamp(0.01, 1.0));
             let star_ratio = if kind == "polygon" && f64p(p, "starRatio").is_none() { 1.0 } else { ratio };
-            let rect = rect()?;
             // The Polygon tool's geometry, which fills `rect` (#13298); off by default, so scripts and
             // edits of older polygons keep theirs.
             let fills_box = p.get("fillsBox").and_then(Value::as_bool).unwrap_or(pf);
-            let (corner_radius, inner_corner_radius) =
-                clamp_star_radii(rect, sides, star_ratio, fills_box, radius("cornerRadius", po), radius("innerCornerRadius", pi));
-            LiveShape::Polygon { rect, sides, star_ratio, corner_radius, inner_corner_radius, fills_box }
+            // The radii are stored as asked (0 to 1e6 px), not as the star's edges allow now: drawing caps them
+            // (`shapes::live_path`), so a later edit that gives the edges room brings the radius back. Only a star has
+            // an inner radius.
+            let is_star = 0.0 < star_ratio && star_ratio < 1.0;
+            let inner_corner_radius = if is_star { radius("innerCornerRadius", pi) } else { 0.0 };
+            LiveShape::Polygon { rect: rect()?, sides, star_ratio, corner_radius: radius("cornerRadius", po), inner_corner_radius, fills_box }
         }
         "line" => {
             let (pf, pto, pw) = match prev {

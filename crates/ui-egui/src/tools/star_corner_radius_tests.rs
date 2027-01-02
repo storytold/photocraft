@@ -66,6 +66,15 @@ fn radii(shape: &ShapeLayer) -> (f64, f64) {
     }
 }
 
+/// The radii the star is drawn with: the stored ones, each within what the star's edges allow.
+fn effective(shape: &ShapeLayer) -> (f64, f64) {
+    let LiveShape::Polygon { rect: [x, y, w, h], sides, star_ratio, corner_radius, inner_corner_radius, fills_box } = *shape.live.as_ref().unwrap() else {
+        panic!("a live star")
+    };
+    let sharp = photocraft_vector::shapes::regular_polygon(x, y, w, h, sides, star_ratio, fills_box);
+    photocraft_vector::shapes::star_corner_radii(&sharp.subpaths[0], corner_radius, inner_corner_radius)
+}
+
 #[test]
 fn star_radius_options_link_only_on_edit_and_round_the_next_drag() {
     let mut h = bar();
@@ -162,7 +171,8 @@ fn star_radii_use_the_measured_whole_edge_with_inner_first() {
         )
         .unwrap();
         let shape = active_shape(&app);
-        let (actual_outer, actual_inner) = radii(shape);
+        assert_eq!(radii(shape), (outer, inner), "the requested radii are stored as asked");
+        let (actual_outer, actual_inner) = effective(shape);
         assert!((actual_outer - expected_outer).abs() < 0.002, "outer {actual_outer}, expected {expected_outer}");
         assert!((actual_inner - expected_inner).abs() < 0.002, "inner {actual_inner}, expected {expected_inner}");
         assert_eq!(shape.path.subpaths[0].knots.len(), anchors, "requested {outer} / {inner}");
@@ -180,6 +190,7 @@ fn straight_inner_vertices_leave_outer_rounding_on_a_three_point_star() {
     .unwrap();
     let shape = active_shape(&app);
     assert_eq!(radii(shape), (20.0, 0.0));
+    assert_eq!(effective(shape), (20.0, 0.0));
     let knots = &shape.path.subpaths[0].knots;
     assert_eq!(knots.len(), 9);
     let sharp = photocraft_vector::shapes::polygon(0.0, 0.0, 200.0, 200.0, 3, 0.5);
@@ -191,8 +202,32 @@ fn straight_inner_vertices_leave_outer_rounding_on_a_three_point_star() {
     let layer = app.session.active().unwrap().active_layer.unwrap();
     app.run("shape.edit", json!({"layer": layer.0, "innerCornerRadius": 20.0})).unwrap();
     let shape = active_shape(&app);
-    assert_eq!(radii(shape), (20.0, 0.0));
+    assert_eq!(radii(shape), (20.0, 20.0), "the asked inner radius is kept");
+    assert_eq!(effective(shape), (20.0, 0.0), "but straight inner vertices draw none");
     assert_eq!(shape.path, before);
+}
+
+#[test]
+fn a_geometry_edit_does_not_shrink_the_stored_radii() {
+    let mut app = new_app();
+    app.run("shape.create", json!({"kind": "star", "rect": [0.0, 0.0, 200.0, 200.0], "sides": 5, "starRatio": 0.5, "cornerRadius": 20.0})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let original = active_shape(&app).path.clone();
+
+    // Many points make the edges too short for the radius; going back gives the room again.
+    app.run("shape.edit", json!({"layer": layer.0, "sides": 40})).unwrap();
+    assert!(effective(active_shape(&app)).0 < 20.0, "the short edges cap what is drawn");
+    assert_eq!(radii(active_shape(&app)), (20.0, 0.0));
+    app.run("shape.edit", json!({"layer": layer.0, "sides": 5})).unwrap();
+    assert_eq!(radii(active_shape(&app)), (20.0, 0.0));
+    assert_eq!(active_shape(&app).path, original);
+
+    // An inner radius that takes the whole edge leaves the outer none; lowering it gives the outer back.
+    app.run("shape.edit", json!({"layer": layer.0, "innerCornerRadius": 1000.0})).unwrap();
+    assert_eq!(effective(active_shape(&app)).0, 0.0);
+    app.run("shape.edit", json!({"layer": layer.0, "innerCornerRadius": 0.0})).unwrap();
+    assert_eq!(effective(active_shape(&app)), (20.0, 0.0));
+    assert_eq!(active_shape(&app).path, original);
 }
 
 #[test]
