@@ -472,6 +472,7 @@ fn screen_picker_completion_advances_options_bar_and_properties_versions() {
     assert_ne!(grad_done, grad_before, "completed gradientEditor version differs from before the pick");
     let canvas_done = crate::panels::region_versions::canvas(&app);
     assert_ne!(canvas_done, canvas_armed, "completing a pick moves the canvas version");
+    assert_ne!(canvas_done, canvas_before, "completed canvas version differs from before the pick");
     let taken = crate::screen_picker::take(&mut app, ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill));
     assert!(taken.is_some(), "the completed sample waits for its owner");
 }
