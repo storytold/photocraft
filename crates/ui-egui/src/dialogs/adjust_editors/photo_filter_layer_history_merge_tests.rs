@@ -8,7 +8,7 @@ use super::{app_harness, history_len, layer, open_picker, photo_filter_color, sh
 use crate::PhotocraftApp;
 
 fn type_density(h: &mut Harness<'_, Box<PhotocraftApp>>, value: &str) {
-    h.get_by_role_and_label(Role::SpinButton, "Density").click();
+    h.get_by_role_and_label(Role::SpinButton, "Density:").click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.event(Event::Text(value.to_owned()));
@@ -30,16 +30,16 @@ fn photo_filter_density_preset_pick_and_colour_ok_are_one_history_step() {
     assert_ne!(typed, original, "typing changed the density");
     assert_eq!(history_len(&h), history + 1, "typing is a History step");
 
-    h.get_by_role_and_label(Role::ComboBox, "Filter").click();
+    h.get_by_role_and_label(Role::ComboBox, "Filter:").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::ListBoxOption, "Cooling Filter (80)").click();
     h.run_steps(4);
     assert_ne!(layer(&h).1, typed, "the pick changed the filter");
     assert_eq!(history_len(&h), history + 1, "the pick joins the Density step");
 
-    h.get_by_role_and_label(Role::RadioButton, "Color").click();
+    h.get_by_role_and_label(Role::RadioButton, "Color:").click();
     h.run_steps(3);
-    let picker = open_picker(&mut h, "Filter Color");
+    let picker = open_picker(&mut h, "Photo Filter Color");
     show_in_picker(&mut h, picker, "#00ff00");
     let ctx = h.ctx.clone();
     crate::dialogs::confirm(h.state_mut(), &ctx, picker).expect("OK is enabled");
