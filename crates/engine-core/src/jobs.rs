@@ -2184,6 +2184,9 @@ impl Session {
             // too large to analyse.
             || id == "levels.presets.load"
             || id == "levels.auto"
+            // Convert to Linked refuses a file it can't write, or a document edit that fails, after the drop
+            // (the folder form also names its targets and layer names up front).
+            || id == "layer.smartObjects.convertToLinked"
         {
             self.active.and_then(|index| {
                 self.docs

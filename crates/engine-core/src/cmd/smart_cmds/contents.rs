@@ -261,6 +261,373 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
     Ok(json!({"layer": first.0, "instances": changed.iter().map(|(l, _)| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
+/// The longest file name component `convert_to_linked_folder` writes, leaving room within a
+/// 255-byte file name limit.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_LINKED_FILE_NAME_BYTES: usize = 240;
+
+/// Extension of an embedded smart object's file name (`.xcf.gz` counts as one extension).
+#[cfg(not(target_arch = "wasm32"))]
+fn embedded_extension(embedded_name: &str) -> Option<&str> {
+    let tail = embedded_name.len().checked_sub(".xcf.gz".len());
+    if tail.is_some_and(|at| embedded_name.as_bytes()[at..].eq_ignore_ascii_case(b".xcf.gz")) {
+        return Some(&embedded_name[embedded_name.len() - "xcf.gz".len()..]);
+    }
+    std::path::Path::new(embedded_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty() && !e.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)))
+}
+
+/// Validates that `layer_name` can be used as a file name inside a chosen folder without path
+/// traversal or invalid file-name characters.
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_linked_file_name(layer_name: &str) -> Result<()> {
+    let invalid = || other(format!("Cannot convert layer \"{layer_name}\" to linked: its name is not a valid file name"));
+    if layer_name.is_empty()
+        || layer_name.trim().is_empty()
+        || layer_name == "."
+        || layer_name == ".."
+        || layer_name.chars().all(|c| c == '.' || c.is_whitespace())
+        || layer_name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        || crate::file_cmds::is_windows_device_name(layer_name)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Validates a finished file-name component and verifies that joining it onto `folder_path` stays
+/// strictly inside `folder_path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn checked_folder_child(folder_path: &std::path::Path, layer_name: &str, candidate: &str) -> Result<std::path::PathBuf> {
+    let invalid = || other(format!("Cannot convert layer \"{layer_name}\" to linked: its name is not a valid file name"));
+    if candidate.is_empty()
+        || candidate.len() > MAX_LINKED_FILE_NAME_BYTES
+        || candidate.ends_with('.')
+        || candidate.ends_with(' ')
+        || crate::file_cmds::is_windows_device_name(candidate)
+    {
+        return Err(invalid());
+    }
+    let mut components = std::path::Path::new(candidate).components();
+    let single_normal = matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none();
+    if !single_normal {
+        return Err(invalid());
+    }
+    let full = folder_path.join(candidate);
+    if full.parent() != Some(folder_path) {
+        return Err(invalid());
+    }
+    Ok(full)
+}
+
+/// A selected embedded smart object ready to publish: the file name parts its layer name gives
+/// and its contents, borrowed from the document.
+#[cfg(not(target_arch = "wasm32"))]
+struct FolderTarget<'a> {
+    id: LayerId,
+    layer_name: &'a str,
+    stem: String,
+    ext: Option<String>,
+    bytes: &'a [u8],
+}
+
+/// The embedded file name and bytes of smart object `id`, borrowed from the document. Only the
+/// contents the document keeps are read: a PSD source whose declared payload is not all there is
+/// refused, and its identifier is never opened as a path on disk.
+#[cfg(not(target_arch = "wasm32"))]
+fn embedded_contents<'a>(doc: &'a Document, id: LayerId, layer_name: &str) -> Result<(String, &'a [u8])> {
+    let unavailable = || other(format!("Cannot convert layer \"{layer_name}\" to linked: its embedded contents are unavailable"));
+    match &smart(doc, id)?.source {
+        SmartSource::Embedded { file_name, bytes } => Ok((file_name.clone(), bytes.as_slice())),
+        SmartSource::Linked { path } => photocraft_io::linked::embedded_payload(&doc.metadata, path).ok_or_else(unavailable),
+    }
+}
+
+/// Validates every selected layer's name, reads nothing from disk and copies no contents: the
+/// targets borrow their bytes from `doc`, so copies sharing one embedded source cost nothing extra.
+#[cfg(not(target_arch = "wasm32"))]
+fn folder_targets<'a>(doc: &'a Document, ids: &[LayerId], folder_path: &std::path::Path) -> Result<Vec<FolderTarget<'a>>> {
+    let mut targets = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let layer_name = layer.name.as_str();
+        validate_linked_file_name(layer_name)?;
+        let (embedded_name, bytes) = embedded_contents(doc, id, layer_name)?;
+        let ext = embedded_extension(&embedded_name).map(str::to_owned);
+        let stem = match ext.as_deref() {
+            Some(ext) => {
+                let dot_ext = format!(".{ext}");
+                if layer_name.len() > dot_ext.len()
+                    && layer_name.is_char_boundary(layer_name.len() - dot_ext.len())
+                    && layer_name[layer_name.len() - dot_ext.len()..].eq_ignore_ascii_case(&dot_ext)
+                {
+                    &layer_name[..layer_name.len() - dot_ext.len()]
+                } else if ext.eq_ignore_ascii_case("xcf.gz")
+                    && layer_name.len() > ".xcf".len()
+                    && layer_name.is_char_boundary(layer_name.len() - ".xcf".len())
+                    && layer_name[layer_name.len() - ".xcf".len()..].eq_ignore_ascii_case(".xcf")
+                {
+                    &layer_name[..layer_name.len() - ".xcf".len()]
+                } else {
+                    layer_name
+                }
+            }
+            None => layer_name,
+        };
+        let base_candidate = match ext.as_deref() {
+            Some(ext) => format!("{stem}.{ext}"),
+            None => stem.to_string(),
+        };
+        checked_folder_child(folder_path, layer_name, &base_candidate)?;
+        targets.push(FolderTarget { id, layer_name, stem: stem.to_string(), ext, bytes });
+    }
+    Ok(targets)
+}
+
+/// The chosen folder as an absolute path, checked to be a folder. A relative request is taken
+/// from the working directory once, so the files written, the links stored and the paths returned
+/// all name the same files, whatever folder the document is in (or whether it has one). A folder
+/// whose absolute path is not valid Unicode (a relative request from such a working directory) is
+/// refused: the stored link is text, and would name a different path.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_output_folder(folder: &str) -> Result<std::path::PathBuf> {
+    let path = std::path::absolute(folder).map_err(|e| other(format!("cannot use folder \"{folder}\": {e}")))?;
+    require_unicode_folder(path, folder)
+}
+
+/// `path` itself when it is valid Unicode and a folder, else the error for `folder`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn require_unicode_folder(path: std::path::PathBuf, folder: &str) -> Result<std::path::PathBuf> {
+    if path.to_str().is_none() {
+        return Err(other(format!("cannot use folder \"{folder}\": its absolute path is not valid Unicode, so it cannot be stored in a link")));
+    }
+    let meta = std::fs::metadata(&path).map_err(|e| other(format!("cannot use folder \"{folder}\": {e}")))?;
+    if !meta.is_dir() {
+        return Err(other(format!("cannot use \"{folder}\": not a folder")));
+    }
+    Ok(path)
+}
+
+/// What identifies a file this conversion published, so rollback can tell it from a replacement.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    file: (u64, u64),
+}
+
+/// The stamp of the regular file at `path`, not following a link.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_stamp(path: &std::path::Path) -> std::io::Result<FileStamp> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    Ok(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        created: meta.created().ok(),
+        #[cfg(unix)]
+        file,
+    })
+}
+
+/// A file this conversion published. `stamp` is `None` when the file could not be identified right
+/// after it was published; rollback then leaves it alone and reports it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct PublishedFile {
+    path: std::path::PathBuf,
+    stamp: Option<FileStamp>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PublishedFile {
+    pub(super) fn new(path: std::path::PathBuf) -> Self {
+        let stamp = file_stamp(&path).ok();
+        Self { path, stamp }
+    }
+}
+
+/// Removes the files this conversion published that are still the ones it published and returns a
+/// description of each it left: a file another program replaced since, or one that could not be
+/// removed. The other files are still removed. (A replacement landing between the check and the
+/// removal of one file cannot be told apart without holding the file open.)
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn rollback_published(files: &[PublishedFile]) -> Vec<String> {
+    use std::io::ErrorKind;
+    let mut left = Vec::new();
+    for file in files {
+        let shown = file.path.display();
+        match (&file.stamp, file_stamp(&file.path)) {
+            (_, Err(err)) if err.kind() == ErrorKind::NotFound => {}
+            (_, Err(err)) => left.push(format!("{shown} ({err})")),
+            (None, Ok(_)) => left.push(format!("{shown} (could not be identified as written by this conversion)")),
+            (Some(written), Ok(now)) if *written != now => left.push(format!("{shown} (replaced by another program)")),
+            (Some(_), Ok(_)) => match std::fs::remove_file(&file.path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => left.push(format!("{shown} ({err})")),
+            },
+        }
+    }
+    left
+}
+
+/// Rolls back what was published and returns `err`, naming every file that could not be removed.
+#[cfg(not(target_arch = "wasm32"))]
+fn fail_and_roll_back(published: &[PublishedFile], err: EngineError) -> EngineError {
+    let left = rollback_published(published);
+    if left.is_empty() { err } else { other(format!("{err}; these exported files were left in place: {}", left.join("; "))) }
+}
+
+/// What Convert to Linked into `folder` checks before it writes anything: the folder, each layer's
+/// name and that each target's embedded contents are in the document. The dispatch checks it
+/// before a floating selection drops, so a refusal leaves the piece floating.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn check_folder_conversion(s: &Session, ids: &[LayerId], folder: &str) -> Result<()> {
+    let folder_path = resolve_output_folder(folder)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    folder_targets(doc, ids, &folder_path).map(|_| ())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn check_folder_conversion(s: &Session, ids: &[LayerId], folder: &str) -> Result<()> {
+    let _ = (s, ids);
+    Err(other(format!("cannot write to {folder}: no file system on the web")))
+}
+
+/// Convert to Linked for several embedded smart objects into `folder` in one history step (#26919).
+/// Validates the folder and every selected layer's name, and borrows all embedded contents from the
+/// document before writing any file (a PSD source whose contents are not in the document refuses
+/// the whole conversion, and is never read from disk); existing files are never overwritten: each
+/// file is staged, synced and published exclusively, with `-1`, `-2`, ... suffixes for collisions.
+/// A relative `folder` is resolved once, and the absolute paths are what is written and linked.
+/// When a write or the document edit fails, the files published so far are removed, except any
+/// another program has replaced since; the error names the files left.
+/// Each converted layer gets its own file and a fresh `contents_id`, even when copies previously
+/// shared contents.
+pub(super) fn convert_to_linked_folder(s: &mut Session, ids: &[LayerId], folder: &str) -> Result<Value> {
+    let first = *ids.first().ok_or_else(|| other("no embedded smart object selected"))?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, first);
+        return Err(other(format!("cannot write to {folder}: no file system on the web")));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::io::ErrorKind;
+
+        // Phase 1: resolve the folder, validate every layer name and borrow all embedded contents
+        // before touching disk.
+        let folder_path = resolve_output_folder(folder)?;
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let targets = folder_targets(doc, ids, &folder_path)?;
+
+        // Phase 2: publish each synced file without replacing an existing entry. Check for
+        // collisions before staging the bytes, and let exclusive publication settle races.
+        let mut used_names = std::collections::HashSet::<String>::new();
+        let mut published: Vec<PublishedFile> = Vec::with_capacity(targets.len());
+        let mut plan: Vec<(LayerId, String)> = Vec::with_capacity(targets.len());
+
+        for FolderTarget { id, layer_name, stem, ext, bytes } in targets {
+            let mut suffix: Option<usize> = None;
+            let (key, full_path) = loop {
+                let candidate = match (suffix, ext.as_deref()) {
+                    (None, Some(ext)) => format!("{stem}.{ext}"),
+                    (Some(n), Some(ext)) => format!("{stem}-{n}.{ext}"),
+                    (None, None) => stem.clone(),
+                    (Some(n), None) => format!("{stem}-{n}"),
+                };
+                let full_path = match checked_folder_child(&folder_path, layer_name, &candidate) {
+                    Ok(p) => p,
+                    Err(err) => return Err(fail_and_roll_back(&published, err)),
+                };
+                let key = candidate.to_lowercase();
+                if !used_names.contains(&key) {
+                    match std::fs::symlink_metadata(&full_path) {
+                        Ok(_) => {}
+                        Err(err) if err.kind() == ErrorKind::NotFound => match photocraft_format::write_export_noreplace(&full_path, bytes) {
+                            Ok(()) => break (key, full_path),
+                            Err(err) if !err.published && err.error.kind() == ErrorKind::AlreadyExists => {}
+                            Err(err) => {
+                                if err.published {
+                                    published.push(PublishedFile::new(full_path.clone()));
+                                }
+                                return Err(fail_and_roll_back(&published, other(format!("{}: {err}", full_path.display()))));
+                            }
+                        },
+                        Err(err) => return Err(fail_and_roll_back(&published, other(format!("{}: {err}", full_path.display())))),
+                    }
+                }
+                suffix = match suffix {
+                    None => Some(1),
+                    Some(n) => match n.checked_add(1) {
+                        Some(next) => Some(next),
+                        None => return Err(fail_and_roll_back(&published, other(format!("Cannot find a free file name for layer \"{layer_name}\"")))),
+                    },
+                };
+            };
+            published.push(PublishedFile::new(full_path.clone()));
+            used_names.insert(key);
+            plan.push((id, full_path.to_string_lossy().into_owned()));
+        }
+
+        let ctx = s.inline_edit_ctx();
+        let edit_result = s.edit("Convert Smart Object to Linked", |doc, _| {
+            let mut warnings = std::collections::BTreeSet::new();
+            let mut old_contents = Vec::with_capacity(plan.len());
+            for (id, path_str) in &plan {
+                let cid = smart(doc, *id)?.contents_id;
+                if !old_contents.contains(&cid) {
+                    old_contents.push(cid);
+                }
+                restate_psd_placement(doc, *id)?;
+                warnings.extend(unreadable_warp_note(doc, *id)?);
+                let sm = smart_mut(doc, *id)?;
+                sm.source = SmartSource::Linked { path: path_str.clone() };
+                sm.source_size = None;
+                sm.contents_id = SmartContentsId::fresh();
+                detach_psd(doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?);
+                warnings.extend(unapplied_filters(smart(doc, *id)?).iter().map(|name| unapplied_filter_warning(name)));
+                refresh_link_or_fail_in(doc, *id, false, &ctx)?;
+            }
+            let remaining: Vec<(SmartContentsId, Vec<LayerId>)> = old_contents.into_iter().map(|cid| (cid, instances(doc, cid))).collect();
+            Ok((doc.id, remaining, warnings))
+        });
+
+        let (parent, remaining, warnings) = match edit_result {
+            Ok(ok) => ok,
+            Err(err) => return Err(fail_and_roll_back(&published, err)),
+        };
+
+        let converted_layers: Vec<LayerId> = plan.iter().map(|(id, _)| *id).collect();
+        for (contents_id, left) in remaining {
+            if let Some(&keeper) = left.first() {
+                for l in s.smart_links.iter_mut().filter(|l| l.parent == parent && l.contents_id == contents_id && converted_layers.contains(&l.layer)) {
+                    l.layer = keeper;
+                }
+            } else {
+                s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
+            }
+        }
+
+        let instances: Vec<u64> = plan.iter().map(|(id, _)| id.0).collect();
+        let paths: Vec<String> = plan.iter().map(|(_, path_str)| crate::file_cmds::forward_slashes(path_str.clone())).collect();
+        Ok(json!({"layer": first.0, "instances": instances, "paths": paths, "warnings": warnings}))
+    }
+}
+
 /// How much a replacement's shape may differ from the frame's before the stretch is reported:
 /// a tenth of a percent of the aspect ratio.
 const SHAPE_SLACK: f64 = 1e-3;
