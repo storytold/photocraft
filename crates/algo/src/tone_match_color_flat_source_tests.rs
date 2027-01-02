@@ -193,6 +193,24 @@ fn high_contrast_near_gray_source_reduces_target_chroma() {
 }
 
 #[test]
+fn low_contrast_near_gray_source_reduces_target_chroma_when_widest_exceeds_half() {
+    let mut pixels: Vec<_> = (0..64_u32)
+        .map(|i| {
+            let level = (126 + 5 * i / 63) as u8;
+            pixel([level, level, level])
+        })
+        .collect();
+    pixels[63] = pixel([131, 132, 131]);
+    let source = lab_stats(&pixels, None).unwrap();
+    assert!(source.std[0] > 0.5 && source.std[0] < 1.0 && source.std[1] < 0.1 && source.std[2] < 0.1, "{:?}", source.std);
+    let mut target = COLOR_STRIPS.map(pixel).to_vec();
+    let target_stats = lab_stats(&target, None).unwrap();
+    match_color_unmeasured(&mut target, &target_stats, Some(&source), &MatchColor::default());
+    let result = lab_stats(&target, None).unwrap();
+    assert!(result.std[1] < 1.0 && result.std[2] < 1.0, "{:?}", result.std);
+}
+
+#[test]
 fn large_flat_rgb_source_has_exactly_zero_lab_deviation() {
     // A million ordinary 8-bit pixels exercises the cancellation in E[x²] - E[x]².
     let flat = pixel(FLAT);

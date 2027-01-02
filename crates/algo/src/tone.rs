@@ -394,7 +394,7 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
     // differing pixel or soft selection edge can reach a spread around 1e-3..0.5, so ramp the
     // ratio in over the first half Lab unit while preserving real low-contrast sources intact.
     const LOW_SPREAD: f32 = 1e-4;
-    const NEAR_FLAT_LAB_SOURCE: f32 = 1.0;
+    const NEAR_FLAT_LAB_SOURCE: f32 = 0.5;
     let spread_ratio = |target: f32, src: f32, source_guard: f32| {
         if target > LOW_SPREAD {
             let ratio = src / target;
@@ -423,16 +423,17 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
         }
         return;
     }
-    // A high-contrast near-gray source still passes on its low chroma spread, so the wide guard
-    // applies only when the source is near-flat overall. It fades from `NEAR_FLAT_LAB_SOURCE` for
-    // a flat source to `LOW_SPREAD` as the largest channel spread reaches `NEAR_FLAT_LAB_SOURCE`,
-    // which keeps the result continuous across that spread. A flat fill with a few strongly
-    // different pixels (spread below 0.5) therefore still keeps part of the target's detail. The
-    // widest channel has weight `spread / guard`, so it takes its exact ratio from 0.5, where the
-    // guard `1 - spread` equals the spread.
-    let flatness = (1.0 - src.std.iter().copied().fold(0.0, f32::max) / NEAR_FLAT_LAB_SOURCE).clamp(0.0, 1.0);
-    let source_guard = LOW_SPREAD + flatness * (NEAR_FLAT_LAB_SOURCE - LOW_SPREAD);
-    let scale = |k: usize| spread_ratio(target.std[k], src.std[k], source_guard);
+    // A high-contrast near-gray source still passes on its low chroma spread, so the near-flat
+    // fallback applies only when the source is near-flat overall. Its weight fades linearly from
+    // 1 for a flat source to 0 as the widest Lab spread reaches `NEAR_FLAT_LAB_SOURCE`, so every
+    // channel keeps its exact measured ratio from 0.5 upward and narrow channels of a low-contrast
+    // near-gray source are no longer blended with target color.
+    let widest = src.std.iter().copied().fold(0.0, f32::max);
+    let flatness = (1.0 - widest / NEAR_FLAT_LAB_SOURCE).clamp(0.0, 1.0);
+    let scale = |k: usize| {
+        let ratio = spread_ratio(target.std[k], src.std[k], LOW_SPREAD);
+        ratio + flatness * (1.0 - ratio)
+    };
     // With a source, Color Intensity adds to the colour contrast taken from the source.
     let chroma = |k: usize| if measured_source { intensity_gain(scale(k), o.intensity) } else { scale(k) };
     let mut dst_mean = src.mean;
