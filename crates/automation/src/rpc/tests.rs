@@ -7,18 +7,47 @@ fn session() -> Mutex<Headless> {
 /// Authenticate a TCP test client with the challenge handshake, never sending the token.
 fn authenticate_tcp(reader: &mut impl std::io::BufRead, writer: &mut impl std::io::Write, token: &str) -> Value {
     let client_nonce = crate::security::generate_nonce().unwrap();
-    writeln!(writer, "{}", json!({"id": 1, "method": crate::security::CHALLENGE_METHOD, "params": {"clientNonce": client_nonce}})).unwrap();
+    let challenge_request = format!("{}\n", json!({"id": 1, "method": crate::security::CHALLENGE_METHOD, "params": {"clientNonce": client_nonce}}));
+    writer.write_all(challenge_request.as_bytes()).unwrap();
     writer.flush().unwrap();
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let challenge: Value = serde_json::from_str(&line).unwrap();
     let server_nonce = challenge["result"]["serverNonce"].as_str().unwrap();
     let proof = crate::security::handshake_proof(token, crate::security::ProofRole::Client, &client_nonce, server_nonce).unwrap();
-    writeln!(writer, "{}", json!({"id": 2, "method": crate::security::AUTH_METHOD, "params": {"proof": proof}})).unwrap();
+    let auth_request = format!("{}\n", json!({"id": 2, "method": crate::security::AUTH_METHOD, "params": {"proof": proof}}));
+    writer.write_all(auth_request.as_bytes()).unwrap();
     writer.flush().unwrap();
     line.clear();
     reader.read_line(&mut line).unwrap();
     serde_json::from_str(&line).unwrap()
+}
+
+struct CountingWriter {
+    writes: usize,
+}
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn authenticate_tcp_writes_each_request_in_one_call() {
+    let input = concat!(r#"{"result":{"serverNonce":"0123456789abcdef0123456789abcdef"}}"#, "\n", r#"{"result":{"authenticated":true}}"#, "\n",);
+    let mut reader = std::io::BufReader::new(input.as_bytes());
+    let mut writer = CountingWriter { writes: 0 };
+
+    let auth = authenticate_tcp(&mut reader, &mut writer, "token");
+
+    assert_eq!(auth["result"]["authenticated"], true);
+    assert_eq!(writer.writes, 2, "each handshake request should use one write");
 }
 
 #[test]
