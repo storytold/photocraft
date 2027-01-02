@@ -370,7 +370,14 @@ pub fn scaled_rect(r: Rect, sx: f64, sy: f64) -> Rect {
     if r.is_empty() {
         return Rect::EMPTY;
     }
-    Rect::new((r.x0 as f64 * sx).floor() as i32, (r.y0 as f64 * sy).floor() as i32, (r.x1 as f64 * sx).ceil() as i32, (r.y1 as f64 * sy).ceil() as i32)
+    // Image Size passes a ratio of whole dimensions. Multiplying back can put an edge just
+    // past its pixel (100 × 1.1). Only snap when that pixel gives exactly the supplied ratio.
+    let edge = |pos: i32, scale: f64| {
+        let scaled = f64::from(pos) * scale;
+        let pixel = scaled.round();
+        if pos != 0 && pixel / f64::from(pos) == scale { pixel } else { scaled }
+    };
+    Rect::new(edge(r.x0, sx).floor() as i32, edge(r.y0, sy).floor() as i32, edge(r.x1, sx).ceil() as i32, edge(r.y1, sy).ceil() as i32)
 }
 
 /// The largest rectangle a resize of content at `r` by `(sx, sy)` with `filter` stores: the
