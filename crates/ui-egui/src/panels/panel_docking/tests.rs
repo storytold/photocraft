@@ -270,20 +270,37 @@ fn a_relocated_history_tab_keeps_the_legacy_color_fallback() {
     assert_eq!(legacy_view(&app)["dockTabs"]["color"], json!(0));
 }
 
-/// Plugins, Notes or Libraries in front of a group is no tab of the old words: the group's `dockTabs` entry is left out, not a tab that is not
-/// showing.
+/// Plugins, Notes or Libraries in front of a group is no tab of the old words: the group's `dockTabs` entry is left out,
+/// not a tab that is not showing, unless another panel of the group is in front of its own dock group (Notes fronts
+/// only the Layer Comps group, so History still reports its index).
 #[test]
 fn legacy_dock_tabs_leave_out_a_group_fronted_by_a_panel_without_an_index() {
-    for (panel, group, indexed) in [("plugins", "history", "history"), ("notes", "history", "history"), ("libraries", "properties", "properties")] {
+    // The panel, its old group, the tab that starts in front, the panels to close first, and the index still reported.
+    let cases = [
+        ("plugins", "history", "history", vec!["layerComps"], None),
+        ("notes", "history", "history", vec![], Some(0)),
+        ("libraries", "properties", "properties", vec![], None),
+    ];
+    for (panel, group, indexed, close, reported) in cases {
         let mut app = app();
         run(&mut app, vec![Action::activate(indexed.to_owned())]).unwrap();
         assert_eq!(legacy_view(&app)["dockTabs"][group], json!(0));
+        run(&mut app, close.iter().map(|panel| Action::close((*panel).to_owned())).collect()).unwrap();
         run(&mut app, vec![Action::open(panel.to_owned(), None), Action::activate(panel.to_owned())]).unwrap();
         let view = legacy_view(&app);
         assert_eq!(view["panels"][group], json!(true));
-        assert!(view["dockTabs"].get(group).is_none(), "{panel} has no index in the old tab order");
+        assert_eq!(view["dockTabs"].get(group), reported.map(|index| json!(index)).as_ref(), "{panel} has no index in the old tab order");
         assert_eq!(view["dockTabs"]["color"], json!(0), "other groups still report their tab");
     }
+}
+
+/// A group's panel in front of its own dock group is reported even when Libraries fronts another dock group of it.
+#[test]
+fn legacy_dock_tabs_report_a_front_panel_beside_another_dock_groups_unindexed_front() {
+    let mut app = app();
+    apply(&mut app, vec![Action::move_beside("swatches".to_owned(), "properties".to_owned(), DockPlacement::tab(None))]).unwrap();
+    run(&mut app, vec![Action::activate("libraries".to_owned())]).unwrap();
+    assert_eq!(legacy_view(&app)["dockTabs"]["color"], json!(0), "Color is in front of its own dock group");
 }
 
 /// `ui.set` maps the old panel and dock words onto workspace changes, all fields or none.
@@ -573,4 +590,28 @@ fn the_short_actions_panel_menu_opens_the_atn_picker() {
         h.run_steps(3);
     }
     panic!("Load Actions is outside the short window after scrolling");
+}
+
+#[test]
+fn an_accordion_entry_is_minimized_when_it_is_closed() {
+    use craft::behavior::dock::StackEntry;
+    let mut closed = StackEntry::new("layerComps".to_owned());
+    closed.open = false;
+    let layout = Layout::new(Some(Node::stack(vec![StackEntry::new("history".to_owned()), closed])), Vec::new());
+    assert!(super::minimizable(&layout, &layout.place(&"layerComps".to_owned()).unwrap()));
+    assert!(super::minimized(&layout, &"layerComps".to_owned()), "a closed entry reads as minimized");
+    assert!(!super::minimized(&layout, &"history".to_owned()), "an open entry does not");
+    assert!(!super::minimized(&layout, &"notes".to_owned()), "a panel that is not laid out does not");
+}
+
+#[test]
+fn legacy_collapse_treats_the_entries_of_one_accordion_one_by_one() {
+    use craft::behavior::dock::StackEntry;
+    let entries = ["color", "history"].map(|panel| StackEntry::new(panel.to_owned())).to_vec();
+    let workspace = Workspace::new(Layout::new(Some(Node::stack(entries)), Vec::new()));
+    let collapse = |names: Value| super::legacy_on(&workspace, None, None, Some(&json!({"collapsed": names}))).unwrap();
+    assert_eq!(collapse(json!(["history"])), [Action::set_minimized("history".to_owned(), true)], "Color stays open");
+    assert_eq!(collapse(json!(["color"])), [Action::set_minimized("color".to_owned(), true)], "History stays open");
+    assert_eq!(collapse(json!(["color", "history"])), [Action::set_minimized("color".to_owned(), true), Action::set_minimized("history".to_owned(), true)]);
+    assert!(collapse(json!([])).is_empty(), "open entries stay open");
 }

@@ -377,3 +377,6 @@ mod layers_vector_mask_drop_tests;
 
 #[cfg(test)]
 mod toolbar_reset_columns_tests;
+
+#[cfg(test)]
+mod notes_dock_group_tests;

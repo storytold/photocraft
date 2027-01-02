@@ -7,7 +7,7 @@
 
 use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, PanelPlace, PanelState, Permissions, SplitSize, Target, node_at};
 use craft::behavior::{DocKey, DockSide, EditEvent, EditEvents, IconId};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use craft::ui::contract::{Bind, BodyCx, PlainData, SizeLimits, Tracked};
@@ -127,6 +127,9 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         if show || app.ui.flyout.as_deref() == Some(panel) {
             app.ui.flyout = show.then_some(owned);
             app.dock_model.flyout_requested = true;
+            if show && let Some(group) = legacy_group_of(panel) {
+                app.dock_model.legacy_front.insert(group, panel.to_owned());
+            }
         }
         return Ok(show);
     }
@@ -154,7 +157,7 @@ fn hide(app: &mut PhotocraftApp, panel: String) -> Result<(), String> {
     if request_actions(app.ctx(), Vec::<Action<String>>::new()).is_ok() {
         app.dock_model.hides.push(panel);
     } else {
-        commit(app, next, &closed);
+        commit(app, next, &closed, &[]);
     }
     Ok(())
 }
@@ -191,10 +194,11 @@ fn apply_revealing(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, re
         app.ui.flyout = Some(panel);
         app.dock_model.flyout_requested = true;
     }
+    let front_picks = legacy_front_picks(&actions);
     if request_actions(app.ctx(), actions).is_ok() {
         return Ok(closed);
     }
-    commit(app, next, &closed);
+    commit(app, next, &closed, &front_picks);
     Ok(closed)
 }
 
@@ -202,8 +206,13 @@ fn apply_revealing(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, re
 /// window move runs, whoever asks for the change: the workspace then holds a step of the drag, and its end remembers the
 /// layout once ([`show`]). A drag that the dock never saw end (the Home screen drew no dock when the button went up)
 /// is over once no button is down, so the change is remembered then.
-fn commit(app: &mut PhotocraftApp, next: Workspace, closed: &[String]) {
+fn commit(app: &mut PhotocraftApp, next: Workspace, closed: &[String], front_picks: &[(&'static str, String)]) {
     let before = std::mem::replace(&mut app.ui.docking, Arc::new(next));
+    for (group, panel) in front_picks {
+        app.dock_model.legacy_front.insert(*group, panel.clone());
+    }
+    let layout = app.ui.docking.layout();
+    app.dock_model.legacy_front.retain(|_, panel| layout.contains(panel));
     keep_layers_name(app, before);
     stop_closed_timeline(app, closed);
     crate::tools::analysis::panels_closed(app, closed);
@@ -443,6 +452,9 @@ pub(crate) struct DockModel {
     pub(super) layers_name: LayersName,
     /// The panel whose group shows while Tab or Shift+Tab hides the others ([`show_over_hidden`]).
     over_hidden: Option<OverHidden>,
+    /// The last activated or opened member of each legacy group, so [`legacy_view`] keeps reporting a panel (like
+    /// Layer Comps) whose dock group split off from its legacy group's first tab while it stays in front of its group.
+    legacy_front: BTreeMap<&'static str, String>,
 }
 
 /// A panel shown while the others are hidden, and the panels of its group as the last pass kept them.
@@ -480,6 +492,7 @@ impl Default for DockModel {
             toolbar_extra: 0,
             over_hidden: None,
             layers_name: LayersName::default(),
+            legacy_front: BTreeMap::new(),
         }
     }
 }
@@ -1572,9 +1585,18 @@ fn one_panel(app: &mut PhotocraftApp, params: &Value, action: fn(String) -> Acti
     run(app, vec![action(panel)])
 }
 
-/// Whether the group holding `panel` is minimized.
+/// Whether the group holding `panel` is minimized, or its accordion entry is closed.
 fn minimized(layout: &Layout<String>, panel: &String) -> bool {
-    layout.place(panel).is_some_and(|place| layout.group(&place).is_some_and(|group| group.minimized))
+    let Some(place) = layout.place(panel) else { return false };
+    match layout.group(&place) {
+        Some(group) => group.minimized,
+        None => matches!(layout.node_of(&place), Some(Node::Stack { entries, .. }) if entries.iter().any(|entry| &entry.panel == panel && !entry.open)),
+    }
+}
+
+/// Whether the place has a minimized state: a group of a column or window, or an accordion entry.
+fn minimizable(layout: &Layout<String>, place: &PanelPlace) -> bool {
+    layout.group(place).is_some() || matches!(layout.node_of(place), Some(Node::Stack { .. }))
 }
 
 /// `window.panel.minimize {panel, minimized?}`: minimizes the panel's group to its tab strip or restores it; without
@@ -1741,10 +1763,13 @@ fn newer(docking: &Value) -> bool {
 /// shows the default; [`snapshot`] writes a newer one back unchanged until the arrangement changes. A save from
 /// before the workspace (`panels`, `dockTabs`, `dock`, `timelineOpen`) migrates once onto the default.
 pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
-    let workspace = loaded(app, saved);
+    let (workspace, legacy_front) = loaded(app, saved);
     let before = app.ui.docking.clone();
     Arc::make_mut(&mut app.ui.docking).replace(workspace);
     close_unoffered_agent(app);
+    app.dock_model.legacy_front = legacy_front;
+    let layout = app.ui.docking.layout();
+    app.dock_model.legacy_front.retain(|_, panel| layout.contains(panel));
     keep_layers_name(app, before);
 }
 
@@ -1765,29 +1790,36 @@ pub(crate) fn close_unoffered_agent(app: &mut PhotocraftApp) {
 /// [`load`] at launch: Brush Settings is a transient window, so a remembered workspace that holds it loads with it
 /// closed (its place kept for when it opens). A workspace switch loads it as saved.
 pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
-    let mut workspace = loaded(app, saved);
+    let (mut workspace, mut legacy_front) = loaded(app, saved);
     let transient = TRANSIENT_PANEL.to_owned();
     if workspace.layout().contains(&transient)
         && let Err(error) = workspace.apply(Action::close(transient), false, |panel: &String| permissions(panel))
     {
         app.ui.status = error.to_string();
     }
+    legacy_front.retain(|_, panel| workspace.layout().contains(panel));
+    app.dock_model.legacy_front = legacy_front;
     Arc::make_mut(&mut app.ui.docking).replace(workspace);
+}
+
+/// Drops remembered per-legacy-group front tabs, e.g. when switching or resetting workspaces.
+pub(crate) fn clear_legacy_front(app: &mut PhotocraftApp) {
+    app.dock_model.legacy_front.clear();
 }
 
 /// The workspace of a saved layout, fitted to the registry. A save that predates the toolbar panel brings the toolbar's
 /// old chrome flags over once ([`migrate_toolbar`]).
-fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
+fn loaded(app: &PhotocraftApp, saved: &Value) -> (Workspace, BTreeMap<&'static str, String>) {
     let default = registry::default_workspace();
     let toolbar = TOOLBAR.to_owned();
     let mut predates_toolbar = false;
-    let mut workspace = match saved.get("docking") {
+    let (mut workspace, mut legacy_front) = match saved.get("docking") {
         Some(docking) if docking.is_object() => match serde_json::from_value::<Workspace>(docking.clone()) {
             Ok(workspace) if workspace.validate().is_ok() => {
                 predates_toolbar = !workspace.layout().contains(&toolbar) && !workspace.hidden().iter().any(|(panel, _)| *panel == toolbar);
-                workspace
+                (workspace, BTreeMap::new())
             }
-            _ => default.clone(),
+            _ => (default.clone(), BTreeMap::new()),
         },
         _ => {
             predates_toolbar = true;
@@ -1800,7 +1832,8 @@ fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
         let rtl = crate::direction::for_language(language) == crate::direction::Dir::Rtl;
         migrate_toolbar(&mut workspace, saved.get("panels"), rtl);
     }
-    workspace
+    legacy_front.retain(|_, panel| workspace.layout().contains(panel));
+    (workspace, legacy_front)
 }
 
 /// The first panel of the end dock's outermost column other than `skip`: the anchor a column moves before to take the
@@ -1854,7 +1887,7 @@ fn migrate_toolbar(workspace: &mut Workspace, panels: Option<&Value>, rtl: bool)
 /// A save from before the workspace on the default workspace: its group flags, selected tabs, collapsed groups and
 /// closed tabs, and an open Timeline. The saved group order and heights do not carry over; anything that does not
 /// apply leaves the default.
-fn migrated(saved: &Value, default: &Workspace) -> Workspace {
+fn migrated(saved: &Value, default: &Workspace) -> (Workspace, BTreeMap<&'static str, String>) {
     let mut dock = saved.get("dock").cloned();
     // Every group keeps the one tab order and its built-in height.
     if let Some(dock) = dock.as_mut().and_then(Value::as_object_mut) {
@@ -1867,14 +1900,21 @@ fn migrated(saved: &Value, default: &Workspace) -> Workspace {
     if let Some(picks) = tabs.as_mut().and_then(Value::as_object_mut) {
         picks.retain(|key, _| panels.and_then(|panels| panels.get(key)).and_then(Value::as_bool) != Some(false));
     }
-    let Ok(mut actions) = legacy_on(default, panels, tabs.as_ref(), dock.as_ref()) else { return default.clone() };
+    let Ok(mut actions) = legacy_on(default, panels, tabs.as_ref(), dock.as_ref()) else { return (default.clone(), BTreeMap::new()) };
     if saved.get("timelineOpen").and_then(Value::as_bool) == Some(true) {
         actions.push(Action::open("timeline".to_owned(), None));
     }
+    let front_picks = legacy_front_picks(&actions);
     let mut workspace = default.clone();
     match workspace.apply_all(actions, false, |panel: &String| permissions(panel)) {
-        Ok(_) => workspace,
-        Err(_) => default.clone(),
+        Ok(_) => {
+            let mut legacy_front = BTreeMap::new();
+            for (group, panel) in front_picks {
+                legacy_front.insert(group, panel);
+            }
+            (workspace, legacy_front)
+        }
+        Err(_) => (default.clone(), BTreeMap::new()),
     }
 }
 
@@ -1956,7 +1996,7 @@ fn stands_with(workspace: &Workspace, members: &[&str], panel: &String) -> bool 
 fn legacy_on(workspace: &Workspace, panels: Option<&Value>, dock_tabs: Option<&Value>, dock: Option<&Value>) -> Result<Vec<Action<String>>, String> {
     let layout = workspace.layout();
     let mut actions = Vec::new();
-    // Each group's panels as they will be after the request's opens and closes, for the collapse step.
+    // Each group's first panel as it will be after the request's opens and closes.
     let mut shown: Vec<(&str, Option<String>)> = LEGACY_GROUPS.iter().map(|(key, members)| (*key, shown_member(layout, members))).collect();
     let flag = |key: &str| panels.and_then(|panels| panels.get(key)).and_then(Value::as_bool);
     for ((key, members), (_, first)) in LEGACY_GROUPS.iter().zip(shown.iter_mut()) {
@@ -2009,15 +2049,67 @@ fn legacy_on(workspace: &Workspace, panels: Option<&Value>, dock_tabs: Option<&V
         if let Some(unknown) = collapsed.iter().find(|name| !LEGACY_GROUPS.iter().any(|(key, _)| key == *name)) {
             return Err(format!("`dock.collapsed` names no panel group: `{unknown}`"));
         }
-        for (key, first) in &shown {
-            let Some(first) = first else { continue };
+        // The layout the steps above lead to, where a panel the request reopens sits at its remembered place. A request
+        // the workspace refuses is refused as a whole when it runs, so there is nothing to collapse then.
+        let mut after = workspace.clone();
+        if after.apply_all(actions.clone(), false, |panel: &String| permissions(panel)).is_err() {
+            return Ok(actions);
+        }
+        let after = after.layout();
+        // A legacy group's panels may sit in several dock groups (History and Layer Comps are separate ones), so each
+        // distinct dock group (or accordion entry) of the legacy group's remaining panels gets the setting. A dock group that also holds the
+        // first shown panel of another legacy group belongs to that group's own pass, and a place without a minimized
+        // state (a tab frame beside the documents) is left as it is.
+        let firsts: Vec<(&str, Option<String>)> = LEGACY_GROUPS.iter().map(|(key, members)| (*key, shown_member(after, members))).collect();
+        let first_places: Vec<(&str, PanelPlace)> = firsts.iter().filter_map(|(key, first)| Some((*key, after.place(first.as_ref()?)?))).collect();
+        // A dock group that several legacy groups claim (their first panels, or their other panels when no first panel
+        // is there) is minimized when any of them is collapsed, so the same request always leaves it in the same state.
+        let mut wanted: Vec<(PanelPlace, String, bool)> = Vec::new();
+        for ((key, members), (_, first)) in LEGACY_GROUPS.iter().zip(&firsts) {
             let minimize = collapsed.contains(key);
-            if minimize != minimized(layout, first) || !layout.contains(first) {
-                actions.push(Action::set_minimized(first.clone(), minimize));
+            for panel in members.iter().map(|panel| (*panel).to_owned()) {
+                let Some(place) = after.place(&panel) else { continue };
+                if !minimizable(after, &place) {
+                    continue;
+                }
+                // An accordion's entries open and close one by one, each on its own: they share a place but no state.
+                let entry = after.group(&place).is_none();
+                let own_first = first.as_ref() == Some(&panel);
+                if !entry && !own_first && first_places.iter().any(|(other, at)| other != key && *at == place) {
+                    continue;
+                }
+                match wanted.iter_mut().find(|(at, owner, _)| *at == place && (!entry || *owner == panel)) {
+                    Some((_, _, state)) => *state |= minimize,
+                    None => wanted.push((place, panel, minimize)),
+                }
             }
         }
+        actions.extend(
+            wanted
+                .into_iter()
+                .filter(|(_, panel, minimize)| *minimize != minimized(after, panel))
+                .map(|(_, panel, minimize)| Action::set_minimized(panel, minimize)),
+        );
     }
     Ok(actions)
+}
+
+/// The legacy group key (`LEGACY_GROUPS`) that `panel` belongs to, if any.
+fn legacy_group_of(panel: &str) -> Option<&'static str> {
+    LEGACY_GROUPS.iter().find(|(_, members)| members.contains(&panel)).map(|(key, _)| *key)
+}
+
+/// The `(legacy_group, panel)` activations and opens in `actions`, in order.
+fn legacy_front_picks(actions: &[Action<String>]) -> Vec<(&'static str, String)> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Activate { panel, .. } | Action::Open { panel, .. } | Action::OpenAt { panel, .. } => {
+                legacy_group_of(panel).map(|group| (group, panel.clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The old panel and dock words of the live workspace, for readers of `ui.inspect`: `panels.<group>` is whether any
@@ -2030,8 +2122,13 @@ pub(crate) fn legacy_view(app: &PhotocraftApp) -> Value {
     for (key, members) in LEGACY_GROUPS {
         let laid_out: Vec<usize> = (0..members.len()).filter(|i| layout.contains(&members[*i].to_owned())).collect();
         panels.insert((*key).into(), json!(!laid_out.is_empty()));
-        // Plugins, Notes and Libraries have no legacy index. Preserve the old fallback for rearranged legacy tabs.
-        let front = laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned()));
+        // A panel of the group that is in front of its dock group wins; when a legacy group's panels span multiple
+        // dock groups (History and Layer Comps), prefer the member last activated or opened while it remains in front
+        // of its own dock group. Plugins, Notes and Libraries have no legacy index: with one in front and none of the
+        // group's panels in front, the entry is left out; otherwise the first panel stands for a rearranged group.
+        let preferred =
+            app.dock_model.legacy_front.get(key).and_then(|panel| laid_out.iter().copied().find(|i| members[*i] == panel.as_str() && selected(layout, panel)));
+        let front = preferred.or_else(|| laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned())));
         let unindexed_front = laid_out.iter().any(|i| {
             group_members(layout, &members[*i].to_owned()).iter().any(|panel| registry::UNINDEXED.contains(&panel.as_str()) && selected(layout, panel))
         });

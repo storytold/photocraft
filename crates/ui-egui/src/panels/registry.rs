@@ -506,31 +506,35 @@ fn float_rect(id: &str, size: [f32; 2]) -> Rect {
     Rect::from_min_size(min, vec2(size[0], size[1]))
 }
 
-/// The old groups the default expanded column holds, top to bottom; the rest are the column of icons.
+/// The old groups the default expanded column holds, top to bottom.
 const EXPANDED_GROUPS: [&str; 4] = ["color", "properties", "character", "layers"];
+
+/// The groups the default column of icons holds, top to bottom, before [`STYLE_GROUP`] and Glyphs.
+const ICON_GROUPS: [&str; 4] = ["navigator", "history", "layerComps", "brushes"];
 
 /// The width of the Start dock's split: the toolbar's dock takes its column's own width.
 const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 
-/// The panels of the History group that start closed, in every built-in workspace, and are not among [`LEGACY_GROUPS`].
+/// The panels of the History and Layer Comps groups that start closed, in every built-in workspace, and are not among
+/// [`LEGACY_GROUPS`].
 pub(super) const STARTS_CLOSED: [&str; 2] = [PLUGINS, NOTES];
 
 /// The panels that share a group with [`LEGACY_GROUPS`] and have no index there.
 pub(super) const UNINDEXED: [&str; 3] = [PLUGINS, NOTES, LIBRARIES];
 
-/// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group, and Libraries (the last
-/// tab) the Properties group, without joining the legacy visibility settings.
+/// A built-in workspace group. Plugins shares the History group and Libraries (the last tab) the Properties group,
+/// without joining the legacy visibility settings, while Layer Comps and Notes form their own group below History
+/// (#31280).
 fn workspace_group(key: &str) -> Group<String> {
     let panels: &[&str] = match key {
         // Brush Settings is the first tab (#27467); `LEGACY_GROUPS` keeps the order the `dockTabs` indices count in.
         "brushes" => &["brushSettings", "brushes"],
+        // History and Actions stay together with Plugins; Layer Comps and Notes are a separate group (#31280).
+        "history" => &["history", "actions", PLUGINS],
+        "layerComps" => &["layerComps", NOTES],
         _ => LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels),
     };
     let mut panels: Vec<String> = panels.iter().copied().map(str::to_owned).collect();
-    if key == "history" {
-        panels.insert(panels.len().min(2), PLUGINS.to_owned());
-        panels.push(NOTES.to_owned());
-    }
     if key == "properties" {
         panels.push(LIBRARIES.to_owned());
     }
@@ -554,7 +558,7 @@ fn full_layout(glyphs_icon: bool) -> Layout<String> {
     let agent = Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0);
     let expanded = Column::new(EXPANDED_GROUPS.iter().map(|key| workspace_group(key)).chain(std::iter::once(agent)).collect());
     let styles = Group::new(STYLE_GROUP.map(str::to_owned).to_vec(), 0);
-    let icon_groups = LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group);
+    let icon_groups = ICON_GROUPS.into_iter().map(workspace_group);
     let mut glyphs = Group::new(vec!["glyphs".to_owned()], 0);
     [glyphs.flyout_width, glyphs.flyout_height] = GLYPHS_FLYOUT.map(Some);
     let icons = Column::new(icon_groups.chain(std::iter::once(styles)).chain(glyphs_icon.then_some(glyphs)).collect()).with_iconic(true);
@@ -623,7 +627,7 @@ fn build_preset(name: &str) -> Workspace<String> {
     let glyphs_icon = name == DEFAULT_PRESET;
     let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !STARTS_CLOSED.contains(id) && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
     let mut workspace = Workspace::new(full_layout(glyphs_icon));
-    // Close Plugins and Notes separately so restoring a preset's History group leaves them closed until requested.
+    // Close Plugins and Notes separately so restoring a preset's History or Layer Comps group leaves them closed until requested.
     let separate =
         STARTS_CLOSED.iter().try_for_each(|id| workspace.apply(Action::close((*id).to_owned()), false, |panel: &String| permissions(panel)).map(drop));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
