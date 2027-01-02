@@ -319,3 +319,57 @@ fn bad_params_are_errors_not_panics() {
     }
     assert!(crate::session().execute("swatches.apply", json!({"swatch": "RGB Red", "at": [1, 1]})).is_err(), "no document");
 }
+
+/// The drop's History state targets the layer it leaves active, whichever kind of drop it is: Undo then Redo does not
+/// bring back the layers that were selected with it.
+#[test]
+fn redo_of_a_shape_drop_keeps_only_the_shape_selected() {
+    let mut s = session();
+    let pixels = corner(&mut s);
+    let shape = made(&s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#00ff00"})).unwrap());
+    s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
+    s.execute("layer.select", json!({"layer": shape.0, "mode": "add"})).unwrap();
+    assert_eq!(active(&s), shape);
+    assert_eq!(s.active().unwrap().selected_layers().len(), 2, "both layers are selected");
+    drop_red(&mut s, json!({"layer": shape.0}), "Set Shape Layer Fill");
+    assert_eq!(s.active().unwrap().selected_layers(), [shape]);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!((active(&s), s.active().unwrap().selected_layers()), (shape, &[shape][..]));
+}
+
+/// A drop of the colour a Solid Color fill layer or a shape already has is no edit: no History state, no action step.
+#[test]
+fn a_drop_of_the_colour_a_layer_has_adds_no_history_state() {
+    let mut s = session();
+    let fill = made(&s.execute("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})).unwrap());
+    let shape = made(&s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000"})).unwrap());
+    for target in [fill, shape] {
+        s.execute("layer.select", json!({"layer": active(&s).0})).unwrap();
+        let steps = past(&s);
+        let reply = s.execute("swatches.apply", json!({"swatch": "RGB Red", "layer": target.0})).unwrap();
+        assert_eq!(made(&reply), target);
+        assert_eq!((past(&s), active(&s)), (steps, target), "no state; the layer is active");
+        assert_eq!(s.tools.foreground, [1.0, 0.0, 0.0, 1.0]);
+    }
+}
+
+/// A new fill layer in a Bitmap document is refused before the authorization hook is asked about it.
+#[test]
+fn a_new_fill_in_a_bitmap_document_is_refused_before_the_hook_is_asked() {
+    static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut s = session();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Bitmap);
+    // The dispatcher asks about `swatches.apply` itself; the edit's own command is what the drop asks about.
+    s.authorize = Some(|id, _| {
+        if id == "layer.newFillLayer.solidColor" {
+            ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    });
+    let steps = past(&s);
+    assert!(s.execute("swatches.apply", json!({"swatch": "RGB Red", "at": [5, 5]})).is_err());
+    assert_eq!((ASKED.load(std::sync::atomic::Ordering::SeqCst), past(&s)), (0, steps));
+}

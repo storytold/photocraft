@@ -806,16 +806,38 @@ fn doc_color(color: SwatchColor, rgb: [f32; 3], mode: photocraft_color::ColorMod
     }
 }
 
+/// Refuses a new fill layer in a Bitmap or Indexed Color document, as Layer › New Fill Layer › Solid Color does.
+fn refuse_new_fill(s: &Session) -> Result<()> {
+    let mode = s.active().ok_or(crate::EngineError::NoDocument)?.doc.mode;
+    if matches!(mode, photocraft_color::ColorMode::Bitmap | photocraft_color::ColorMode::Indexed) {
+        return Err(crate::EngineError::Disabled(APPLY.into(), "a new fill layer is not available in Bitmap or Indexed Color mode".into()));
+    }
+    Ok(())
+}
+
+/// Whether drop `d` gives a Solid Color fill layer or a shape the colour it already has, which is no edit (as the
+/// Solid Color set command makes none): the opacity is kept, so it is compared at the same alpha.
+fn gives_same_color(s: &Session, d: &SwatchApply, rgb: [f32; 3]) -> bool {
+    use photocraft_doc::{Fill, LayerContent};
+    let Some(st) = s.active() else { return false };
+    let old = match (d.effect, st.doc.layer(d.layer).map(|l| &l.content)) {
+        (SwatchDrop::Recolor, Some(LayerContent::Fill(Fill::Solid(old)))) => old,
+        (SwatchDrop::ShapeFill, Some(LayerContent::Shape(shape))) => match &shape.fill {
+            Some(Fill::Solid(old)) => old,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    doc_color(d.color, rgb, st.doc.mode, old.alpha) == *old
+}
+
 /// Makes the edit of drop `d` as one History state with the measured name; gives the layer it leaves active.
 fn apply_drop(s: &mut Session, d: &SwatchApply, rgb: [f32; 3]) -> Result<photocraft_doc::LayerId> {
     use photocraft_doc::{Fill, Layer, LayerContent};
     let (id, color) = (d.layer, d.color);
     match d.effect {
         SwatchDrop::NewFill { clipped } => {
-            let mode = s.active().ok_or(crate::EngineError::NoDocument)?.doc.mode;
-            if matches!(mode, photocraft_color::ColorMode::Bitmap | photocraft_color::ColorMode::Indexed) {
-                return Err(crate::EngineError::Disabled(APPLY.into(), "a new fill layer is not available in Bitmap or Indexed Color mode".into()));
-            }
+            refuse_new_fill(s)?;
             let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
             s.edit("New Color Fill Layer", |doc, active| {
                 let fill = Fill::Solid(doc_color(color, rgb, doc.mode, 1.0));
@@ -854,12 +876,8 @@ fn apply_drop(s: &mut Session, d: &SwatchApply, rgb: [f32; 3]) -> Result<photocr
             Ok(id)
         }),
         SwatchDrop::TypeColor => {
-            // The type command's own History state, "Set Character Style"; the layer is made active after it, and
-            // that state then targets it, so Redo makes it active again as the other drops' states do.
+            // The type command's own History state, "Set Character Style".
             crate::presets::call(s, "type.setStyle", json!({"layer": id.0, "color": hex(rgb)}))?;
-            s.select_layer(id)?;
-            let st = s.active_mut().ok_or(crate::EngineError::NoDocument)?;
-            st.history.set_current_layers(st.layer_target());
             Ok(id)
         }
     }
@@ -870,7 +888,19 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(d) => d,
         Err(reason) => return Ok(json!({"layer": null, "reason": reason})),
     };
+    // A new fill layer is refused in Bitmap and Indexed Color documents, before the hook is asked about an edit that
+    // cannot happen.
+    if matches!(d.effect, SwatchDrop::NewFill { .. }) {
+        refuse_new_fill(s)?;
+    }
     let rgb = SwatchConv::new(s).rgb(&d.color);
+    // The colour the layer already has makes no edit, no History state and no question to the hook; the layer still
+    // becomes the active one and the colour the foreground colour.
+    if gives_same_color(s, &d, rgb) {
+        s.select_layer(d.layer)?;
+        set_role(s, 0, d.color);
+        return Ok(json!({"layer": d.layer.0, "swatch": d.name, "hex": hex(rgb)}));
+    }
     // The drop answers to the session's authorization hook like the command that makes the same edit; the type drop
     // runs that command, which asks the hook itself.
     if d.effect != SwatchDrop::TypeColor
@@ -878,9 +908,16 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     {
         gate(d.effect.command(), &json!({"layer": d.layer.0, "color": hex(rgb)}))?;
     }
+    let before = s.active().ok_or(crate::EngineError::NoDocument)?.doc.clone();
     let layer = apply_drop(s, &d, rgb)?;
     // The target becomes the only selected layer, as a click on its row makes it.
     s.select_layer(layer)?;
+    // The History state the drop recorded targets that layer, so Redo makes it the only selected one again, not the
+    // layers that were selected with it. A drop that made no edit recorded no state, and leaves History alone.
+    let st = s.active_mut().ok_or(crate::EngineError::NoDocument)?;
+    if !std::sync::Arc::ptr_eq(&st.doc, &before) {
+        st.history.set_current_layers(st.layer_target());
+    }
     // The dropped colour becomes the foreground colour.
     set_role(s, 0, d.color);
     Ok(json!({"layer": layer.0, "swatch": d.name, "hex": hex(rgb)}))

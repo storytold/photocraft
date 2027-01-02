@@ -778,6 +778,10 @@ pub struct UiState {
     /// The Swatches panel's selection, open folders and view; kept for the session.
     #[serde(skip)]
     pub swatches: SwatchesState,
+    /// The names of the swatches without a colour, for the library revision noted with them: the Swatches panel
+    /// builds the set once per revision, not on each pass.
+    #[serde(skip)]
+    pub swatches_colourless: Option<(u64, std::sync::Arc<std::collections::HashSet<String>>)>,
     /// Histogram panel options (view, channel, statistics, colours, source) and the tonal range
     /// dragged across its graph. The options are kept with the preferences
     /// (`histogram_panel::persist_options`), not here.
@@ -1007,6 +1011,7 @@ impl Default for UiState {
             color_panel: Default::default(),
             color_panel_synced: None,
             swatches: SwatchesState::default(),
+            swatches_colourless: None,
             histogram: ScopePanelState::default(),
             history_snapshot: None,
             history_reveal: None,

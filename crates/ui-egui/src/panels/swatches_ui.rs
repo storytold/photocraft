@@ -98,18 +98,28 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let converter = cmyk_converter(app);
     let zone = super::preset_browser::canvas_zone(app);
     // A swatch without a colour goes onto no row: the swatch a name finds is the first one with it, as the command
-    // looks it up.
-    let mut seen = std::collections::HashSet::new();
-    let colourless: std::collections::HashSet<String> = app
-        .session
-        .presets()
-        .swatches
-        .iter()
-        .flat_map(|group| &group.entries)
-        .filter(|entry| seen.insert(entry.name.as_str()))
-        .filter(|entry| entry.color().is_none())
-        .map(|entry| entry.name.clone())
-        .collect();
+    // looks it up. The set depends only on the library, so it is built once per revision of it.
+    let revision = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        app.session.presets().revision().hash(&mut hasher);
+        hasher.finish()
+    };
+    if app.ui.swatches_colourless.as_ref().is_none_or(|(noted, _)| *noted != revision) {
+        let mut seen = std::collections::HashSet::new();
+        let colourless: std::collections::HashSet<String> = app
+            .session
+            .presets()
+            .swatches
+            .iter()
+            .flat_map(|group| &group.entries)
+            .filter(|entry| seen.insert(entry.name.as_str()))
+            .filter(|entry| entry.color().is_none())
+            .map(|entry| entry.name.clone())
+            .collect();
+        app.ui.swatches_colourless = Some((revision, std::sync::Arc::new(colourless)));
+    }
+    let colourless = app.ui.swatches_colourless.as_ref().map(|(_, set)| std::sync::Arc::clone(set)).unwrap_or_default();
     let out = {
         // New takes the Layers footer's glyph (#24128).
         let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground)
