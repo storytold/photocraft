@@ -2118,6 +2118,63 @@ fn many_layers_submit_inside_one_chunk_whole() {
     assert!(stats.flushes > 0, "{stats:?}");
 }
 
+/// #34376: a PSD with ~700 layers lost the device on Metal while the compositor was first built.
+/// Each layer's effect maps are render passes of their own, recorded for every layer before any
+/// page cell and not counted towards the submit limit, so a few hundred layers with effects put
+/// more than 4096 backend command buffers into one encoder. 1000 small layers with a drop shadow,
+/// a stroke and an outer glow each now submit in batches and still match the CPU.
+fn many_layers_with_effects_submit_their_effect_maps_in_batches() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(64, 48, SampleType::U8);
+    for i in 0..1000u32 {
+        let (x, y) = ((i % 8) as i32 * 8, (i / 8 % 6) as i32 * 8);
+        let mut l = noise_layer("l", PixelFormat::RGBA8, Rect::from_xywh(x + 2, y + 2, 4, 4), 7000 + i, 0.5);
+        l.effects.items = vec![
+            Effect::DropShadow(shadow(BlendMode::Multiply, 0.5, 120.0, 2.0, 2.0, 0.0)),
+            Effect::Stroke(stroke(1.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.9, 0.4, 0.1)))),
+            Effect::OuterGlow(glow(FxPaint::Color(Color::rgb(0.2, 0.9, 0.4)), GlowTechnique::Softer, 2.0, 0.0, GlowSource::Edge)),
+        ];
+        d.layers.push(l);
+    }
+    let stats = fx_check(&mut g, &d, "1000 layers with effects");
+    eprintln!("1000 layers with effects: {stats:?}");
+    assert!(stats.fx_programs >= 3000, "{stats:?}");
+    // Well over 2048 effect passes, the most one command buffer could hold at two backend
+    // command buffers a pass.
+    assert!(stats.fx_passes > 2048, "{stats:?}");
+    assert!(stats.peak_ops <= 2000, "{stats:?}");
+    assert!(stats.flushes > 0, "{stats:?}");
+}
+
+/// The same limit for effect maps built per page cell: the paged compositor builds a map of a
+/// region wider than [`PAGED_LIMIT`] once for each cell it crosses, between the cells' own draws.
+/// 300 layers as wide as the 300 px canvas, each with a drop shadow, a stroke and an outer glow,
+/// must submit in batches there too. The unpaged compositor keeps every region whole.
+fn many_wide_layers_with_effects_submit_their_cell_effect_maps_in_batches() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(300, 12, SampleType::U8);
+    for i in 0..300u32 {
+        let y = (i % 3) as i32 * 4;
+        let mut l = noise_layer("l", PixelFormat::RGBA8, Rect::from_xywh(0, y, 300, 4), 9000 + i, 0.5);
+        l.effects.items = vec![
+            Effect::DropShadow(shadow(BlendMode::Multiply, 0.5, 120.0, 2.0, 2.0, 0.0)),
+            Effect::Stroke(stroke(1.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.9, 0.4, 0.1)))),
+            Effect::OuterGlow(glow(FxPaint::Color(Color::rgb(0.2, 0.9, 0.4)), GlowTechnique::Softer, 2.0, 0.0, GlowSource::Edge)),
+        ];
+        d.layers.push(l);
+    }
+    let diff = check_full(&mut g, &d, "300 wide layers with effects");
+    eprintln!("300 wide layers with effects: whole {:?}, paged {:?}", diff.whole_stats, diff.paged_stats);
+    for (what, stats) in [("whole", &diff.whole_stats), ("paged", &diff.paged_stats)] {
+        assert!(stats.fx_passes > 2048, "{what}: {stats:?}");
+        assert!(stats.peak_ops <= 2000, "{what}: {stats:?}");
+        assert!(stats.flushes > 0, "{what}: {stats:?}");
+    }
+    // The paged compositor crossed a page border: the maps were built per cell.
+    assert!(diff.paged_stats.cells > 1, "{:?}", diff.paged_stats);
+    assert!(diff.paged_stats.fx_passes > diff.whole_stats.fx_passes, "{:?} vs {:?}", diff.paged_stats, diff.whole_stats);
+}
+
 fn runs_of_plain_layers_blend_in_one_pass() {
     // Consecutive plain layers are drawn several to a pass (`fs_layerbatch`). Every layer mode at
     // varied opacity and fill (the fill-special modes included), solid fills, layers that end
@@ -5770,6 +5827,8 @@ const EFFECT_MAPS_AND_LARGE_DOCUMENTS_UPDATE_IN_PLACE: &[(&str, fn())] = cases![
     the_focused_view_stays_resident_after_a_full_refresh,
     released_layer_pages_come_back_with_the_same_pixels,
     layer_pages_that_just_miss_borrow_the_effect_map_share,
+    many_layers_with_effects_submit_their_effect_maps_in_batches,
+    many_wide_layers_with_effects_submit_their_cell_effect_maps_in_batches,
 ];
 
 /// Every group of this file, for [`case_exists`].

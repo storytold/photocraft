@@ -58,6 +58,14 @@ pub struct Stats {
     pub passes_culled: usize,
     /// Passes a cell considered binding, from the checkpoint it resumes at, summed over cells.
     pub pass_bindings: usize,
+    /// Effect-map render passes recorded (each stage of a program is a pass of its own).
+    pub fx_passes: usize,
+    /// The most copies and render passes counted towards the submit limit (the layer, effect-map
+    /// and suffix passes and the layer copies) that one command buffer of the refresh held. wgpu
+    /// opens up to two backend command buffers for each render pass, and Metal treats more than
+    /// 4096 outstanding ones as a lost device (#34376). Cache copies, uploads and the sink's
+    /// passes aren't counted.
+    pub peak_ops: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

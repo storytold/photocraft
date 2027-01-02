@@ -416,6 +416,7 @@ impl Compositor {
             if self.recorded >= FLUSH_OPS
                 && let Some(last) = batch.as_deref_mut()
             {
+                stats.peak_ops = stats.peak_ops.max(self.recorded);
                 submit_batch(device, queue, encoder, self.health.as_ref(), self.timer.as_mut(), last);
                 self.staged = 0;
                 self.recorded = 0;
