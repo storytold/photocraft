@@ -55,4 +55,6 @@ fn the_column_of_an_empty_median_stays() {
     let column = csv.lines().next().unwrap().split(',').position(|name| name == "Gray Value (Median)").unwrap();
     assert!(csv.lines().skip(1).all(|row| matches!(row.split(',').nth(column), Some("" | "\"\""))), "{csv}");
     assert!(csv.lines().count() == 4 && !csv.lines().any(str::is_empty), "a blank line is no row: {csv}");
+    let text = super::log_text(log, points, '.').text;
+    assert!(text.lines().count() == 4 && !text.lines().any(str::is_empty), "a blank line is no row: {text}");
 }

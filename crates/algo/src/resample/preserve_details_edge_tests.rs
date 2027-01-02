@@ -133,7 +133,7 @@ fn transparent_surroundings_and_steps_match() {
 fn lanczos_and_unsharp_mask(s: &Surface, sx: f64, sy: f64) -> Surface {
     let out = resize_surface(s, sx, sy, Resample::Lanczos);
     let dst = out.content_bounds();
-    let p = crate::FilterParams::UnsharpMask { amount: 30.0, radius: 0.6 * sx.max(sy) as f32, threshold: 0.0 };
+    let p = crate::FilterParams::UnsharpMaskGaussian { amount: 30.0, radius: 0.6 * sx.max(sy) as f32, threshold: 0.0 };
     let area = crate::output_area(&p, dst, dst, None);
     let mut out = crate::apply(&out, &p, area, dst, None);
     out.prune();

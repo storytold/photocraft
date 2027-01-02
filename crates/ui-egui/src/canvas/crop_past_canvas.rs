@@ -1,6 +1,7 @@
 //! What the Crop tool's default mode shows past the canvas (#27079): the layers' pixels inside a frame that reaches
 //! out of it, as the commit leaves them. The document's own picture, on the GPU and on the CPU, stops at the canvas, so
-//! the ring between the canvas and the frame is composited here and drawn beside it.
+//! the ring between the canvas and the frame is composited here and drawn beside it. Round the frame every visible layer
+//! shows to its end (#35248), whatever Delete Cropped Pixels says; the crop shield dims it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -40,6 +41,8 @@ const SETTLE_S: f64 = 0.25;
 
 /// The kept pictures of every canvas.
 type Kept = HashMap<CanvasHost, PastCanvas>;
+/// The kept surroundings of every canvas.
+type AllSurroundings = HashMap<CanvasHost, Surroundings>;
 
 /// The ring's pictures, kept per canvas while the frame reaches past the document.
 #[derive(Clone)]
@@ -73,6 +76,19 @@ struct Look {
     draft: bool,
 }
 
+/// The visible layers' pixels past the canvas, all of them, kept per canvas while a crop is edited. They do not depend on
+/// the frame, so a drag never composites them again.
+#[derive(Clone)]
+struct Surroundings {
+    snapshot: Weak<Document>,
+    look: Look,
+    /// The canvas grown to every pixel the layers show; the canvas itself when none lies past it.
+    extent: DRect,
+    /// What `extent` was measured in, and the document pixels per texel: it is exact to that.
+    measured: (DRect, u32),
+    bands: Vec<Band>,
+}
+
 /// One side of the ring: the document area `rect` it shows, from a texture whose first texel starts at `origin`.
 #[derive(Clone)]
 struct Band {
@@ -83,6 +99,10 @@ struct Band {
 
 fn kept_id() -> egui::Id {
     egui::Id::unique("crop-past-canvas")
+}
+
+fn surroundings_id() -> egui::Id {
+    egui::Id::unique("crop-past-canvas-surroundings")
 }
 
 /// Drops the pictures no canvas draws any more: the Crop preview shows the active document as it is now, in the views
@@ -102,7 +122,313 @@ pub(crate) fn drop_stale(app: &PhotocraftApp) {
     app.ctx().data_mut(|d| {
         let kept = d.get_temp_mut_or_default::<Kept>(kept_id());
         kept.retain(|host, past| shown.as_ref().is_some_and(|(_, doc)| past.snapshot.ptr_eq(doc)) && drawn.contains(host));
+        let around = d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id());
+        around.retain(|host, kept| shown.as_ref().is_some_and(|(_, doc)| kept.snapshot.ptr_eq(doc)) && drawn.contains(host));
     });
+}
+
+/// Everything the visible layers of document `host.idx` show past its canvas, and the canvas grown to it (`None` when
+/// nothing lies there). What [`shapes`], called before, drew inside the Crop frame's area `region` is left out, so a
+/// translucent pixel is drawn once. Without a region it drops the pictures.
+pub(super) fn surroundings(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    host: CanvasHost,
+    output: Option<u32>,
+    view: &CanvasView,
+    region: Option<PixelRect>,
+) -> (Vec<Shape>, Option<PixelRect>) {
+    let committed = app.session.documents().get(host.idx).map(|st| Arc::clone(&st.doc));
+    let Some((region, committed)) = region.map(|r| DRect::new(r.x0, r.y0, r.x1, r.y1)).zip(committed) else {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).remove(&host));
+        return (Vec::new(), None);
+    };
+    let canvas = committed.bounds();
+    let (doc, preview_key) = display_doc(app, host.idx);
+    let (display, display_key) = canvas_display(app, &doc, output);
+    let overlay_key = Overlay::of(app, host.idx, &doc, output).map_or(0, |overlay| overlay.key.rotate_left(23));
+    let key = crate::scratch_reads::with(preview_key ^ display_key ^ overlay_key);
+    let snapshot = Arc::downgrade(&committed);
+    let cached = ctx
+        .data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).get(&host).cloned())
+        .filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look.key == key);
+    let texel = |area: DRect| factor(area, canvas, view.zoom * f64::from(ctx.pixels_per_point()), ctx.input(|i| i.max_texture_side));
+    let look = |factor: u32| Look {
+        key,
+        fill: crate::crop_ui::grown_fill(app, &committed),
+        delete: crate::crop_ui::preview_deletes(app, &committed),
+        factor,
+        sampled: app.ui.view.pixel_art_preview,
+        draft: false,
+    };
+    let kept = match cached {
+        Some(kept) if kept.look == look(texel(kept.extent)) && kept.measured.1 <= texel(kept.measured.0) => kept,
+        cached => {
+            let started = crate::gpu_canvas::now_ms();
+            // A new fill, or a view zoomed out, keeps the measured extent.
+            let known = cached.filter(|kept| kept.measured.1 <= texel(kept.measured.0)).map(|kept| (kept.extent, kept.measured));
+            let (extent, measured) = known.unwrap_or_else(|| {
+                let reach = layers_reach(&doc, canvas);
+                let factor = texel(reach);
+                (shown_extent(&doc, reach, canvas, look(factor)), (reach, factor))
+            });
+            let look = look(texel(extent));
+            let scratch = if extent == canvas { None } else { Scratch::new(&doc, extent, canvas, look) };
+            // Nothing to show there widens nothing.
+            let extent = if scratch.is_some() { extent } else { canvas };
+            let bands = scratch.map_or_else(Vec::new, |scratch| {
+                let overlay = Overlay::of(app, host.idx, &scratch.doc, output);
+                load(ctx, scratch.images(&ring(extent, canvas), look, |buf| display_image(display.as_deref(), buf), overlay.as_ref()), look)
+            });
+            app.perf.span("crop-surroundings", crate::gpu_canvas::now_ms() - started);
+            Surroundings { snapshot, look, extent, measured, bands }
+        }
+    };
+    // A slow drag's kept pictures may cover less than the frame, and a refused frame has none.
+    let drawn = ctx.data_mut(|d| {
+        let inside = d.get_temp_mut_or_default::<Kept>(kept_id()).get(&host).filter(|past| !past.bands.is_empty());
+        inside.map_or(DRect::EMPTY, |past| past.area.intersect(&region))
+    });
+    let parts = |band: &Band| ring(band.rect, drawn).into_iter().filter_map(|part| band.shape(view, part, kept.look.factor)).collect::<Vec<_>>();
+    let shapes = kept.bands.iter().flat_map(parts).collect();
+    let e = kept.extent;
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).insert(host, kept));
+    (shapes, (e != canvas).then(|| PixelRect::new(e.x0, e.y0, e.x1, e.y1)))
+}
+
+/// The canvas with everything the visible layers of `doc` may show past it, no larger than a crop can make a canvas.
+fn layers_reach(doc: &Document, canvas: DRect) -> DRect {
+    fn reach(layer: &Layer, canvas: DRect, doc: &Document) -> DRect {
+        let stored = || layer.surface().map_or(DRect::EMPTY, photocraft_compose::bounds::content_bounds);
+        let own = photocraft_compose::composite_bounds_uncropped(layer, canvas, &doc.global_light).unwrap_or_else(stored);
+        // What those bounds cut at the canvas.
+        let more = match &layer.content {
+            LayerContent::Group(group) if group.artboard.is_none() => {
+                group.children.iter().filter(|child| child.visible).fold(DRect::EMPTY, |all, child| all.union(&reach(child, canvas, doc)))
+            }
+            LayerContent::Fill(_) => fill_area(layer).unwrap_or(DRect::EMPTY),
+            LayerContent::Shape(shape) => shape_reach(shape),
+            _ => DRect::EMPTY,
+        };
+        own.union(&photocraft_compose::effects::output_bounds(layer, more))
+    }
+    let layers = doc.layers.iter().filter(|layer| layer.visible);
+    let all = layers.fold(canvas, |all, layer| all.union(&reach(layer, canvas, doc)));
+    let (x0, x1) = fit_axis((canvas.x0, canvas.x1), (all.x0, all.x1));
+    let (y0, y1) = fit_axis((canvas.y0, canvas.y1), (all.y0, all.y1));
+    DRect::new(x0, y0, x1, y1)
+}
+
+/// How far a shape layer may show: the compositor's conservative reach, which counts the joins of a stroke. A fill that
+/// shows through below full density, or inside out, has no end of its own: its path and stroke do.
+fn shape_reach(shape: &photocraft_doc::ShapeLayer) -> DRect {
+    photocraft_compose::shape_render_reach(shape).unwrap_or_else(|| {
+        let mut hard = shape.clone();
+        limit_to_path(&mut hard);
+        photocraft_compose::shape_render_reach(&hard).unwrap_or(DRect::EMPTY)
+    })
+}
+
+/// `shape` without the fill that goes on past its path: a density below 100 % or an inverted path.
+fn limit_to_path(shape: &mut photocraft_doc::ShapeLayer) {
+    shape.density = 1.0;
+    shape.path.inverted = false;
+    shape.cache = None;
+}
+
+/// The span `outer` of one axis, held to the longest side a crop makes. The room the canvas's span `inner` leaves goes to
+/// the two sides by how far each overhangs, none of it to a side that has no overhang.
+fn fit_axis(inner: (i32, i32), outer: (i32, i32)) -> (i32, i32) {
+    let side = i64::from(MAX_DIMENSION);
+    if i64::from(outer.1) - i64::from(outer.0) <= side {
+        return outer;
+    }
+    let room = (side - (i64::from(inner.1) - i64::from(inner.0))).max(0);
+    let (before, after) = (i64::from(inner.0) - i64::from(outer.0), i64::from(outer.1) - i64::from(inner.1));
+    // A side that needs less than half leaves the rest to the other.
+    let first = before.min(room - after.min(room / 2));
+    let last = after.min(room - first);
+    let at = |edge: i32, by: i64| i32::try_from(i64::from(edge) + by).unwrap_or(edge);
+    (at(inner.0, -first), at(inner.1, last))
+}
+
+/// Where a mask ends the fill layer `layer`; `None` for one that goes on past the canvas without an end.
+fn fill_area(layer: &Layer) -> Option<DRect> {
+    let hiding = layer.mask.as_ref().filter(|mask| mask.enabled && mask.density >= 1.0 && mask.surface.default_pixel().iter().all(|v| *v <= 0.0));
+    let masked = hiding.map(|mask| {
+        let shows = mask.surface.content_bounds();
+        if shows.is_empty() { shows } else { shows.inflate((mask.feather.max(0.0) * 3.0).ceil() as i32) }
+    });
+    masked.or_else(|| photocraft_compose::bounded_fill_mask_area(layer))
+}
+
+fn endless_fill(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Fill(_)) && fill_area(layer).is_none()
+}
+
+fn endless_shape(shape: &photocraft_doc::ShapeLayer) -> bool {
+    shape.fill.is_some() && (shape.path.inverted || (shape.density.is_finite() && shape.density < 1.0))
+}
+
+/// Which picture of the layers a measurement takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// What the layers paint with an end of their own.
+    Paint,
+    /// The layers clipped to an endless base that Blend If judges, with the base in place.
+    With,
+    /// The same without those clipped layers: where [`Pass::With`] differs, they show.
+    Without,
+}
+
+/// Keep a layer's bounded paint and recurse through its children for measurement. Whether Blend If judged a clipping
+/// base's layers inside.
+fn bound_layer(layer: &mut Layer, parent_visible: bool, pass: Pass) -> bool {
+    layer.visible &= !endless_fill(layer);
+    if let LayerContent::Shape(shape) = &mut layer.content
+        && endless_shape(shape)
+    {
+        limit_to_path(shape);
+    }
+    let visible = parent_visible && layer.visible;
+    layer.children_mut().is_some_and(|children| hide_endless_fills(children, visible, pass))
+}
+
+/// Blend If of the base or of a clipped layer decides by the base's colour, which the measurement does not paint.
+fn judged_by_base(base: &Layer, clipped: &[Layer]) -> bool {
+    !base.blend_if.is_default() || clipped.iter().any(|child| child.visible && !child.blend_if.is_default())
+}
+
+/// Keeps the bounded paint of shapes and the coverage that endless bases give their clipped layers. A base whose layers
+/// Blend If judges stays whole in [`Pass::With`] and [`Pass::Without`]; the result says whether there was one.
+fn hide_endless_fills(layers: &mut Vec<Layer>, parent_visible: bool, pass: Pass) -> bool {
+    let mut judged = false;
+    let mut remaining = std::mem::take(layers).into_iter().peekable();
+    while let Some(mut layer) = remaining.next() {
+        let visible = parent_visible && layer.visible;
+        let mut clipped = Vec::new();
+        if !layer.clipped {
+            while let Some(mut child) = remaining.next_if(|next| next.clipped) {
+                judged |= bound_layer(&mut child, visible, pass);
+                clipped.push(child);
+            }
+        }
+        let shape = matches!(&layer.content, LayerContent::Shape(shape) if endless_shape(shape));
+        if visible && clipped.iter().any(|child| child.visible) && (shape || endless_fill(&layer)) {
+            let by_base = judged_by_base(&layer, &clipped);
+            judged |= by_base;
+            if shape && (pass == Pass::Paint || !by_base) {
+                let mut bounded = layer.clone();
+                judged |= bound_layer(&mut bounded, parent_visible, pass);
+                layers.push(bounded);
+            }
+            if !by_base {
+                keep_clipped_paint(layer, clipped, layers);
+            } else if pass != Pass::Paint {
+                layers.push(layer);
+                if pass == Pass::With {
+                    layers.extend(clipped);
+                }
+            }
+        } else {
+            judged |= bound_layer(&mut layer, parent_visible, pass);
+            layers.push(layer);
+            layers.extend(clipped);
+        }
+    }
+    judged
+}
+
+/// Measure only what the clipped layers paint, through the original clipping base's coverage.
+fn keep_clipped_paint(mut layer: Layer, mut clipped: Vec<Layer>, out: &mut Vec<Layer>) {
+    let grouped = layer.advanced.blend_clipped;
+    if layer.opacity <= 0.0 || (grouped && layer.fill_opacity <= 0.0) {
+        return;
+    }
+    if grouped {
+        for child in &mut clipped {
+            child.clipped = false;
+        }
+        let mut group = Layer::group(layer.name.clone(), clipped);
+        group.blend = photocraft_doc::BlendMode::Normal;
+        group.opacity = layer.opacity;
+        group.fill_opacity = layer.fill_opacity;
+        group.clipped = true;
+        clipped = vec![group];
+    }
+    // Individual clipping uses the base's content alpha and opacity even at zero Fill. Put the
+    // original geometry in a group with zero Fill so it supplies that alpha without painting.
+    if grouped
+        && let LayerContent::Shape(shape) = &mut layer.content
+        && let Some(stroke) = &mut shape.stroke
+    {
+        // Only the interior clips. The stroke's geometry still determines how Align Edges fits the path.
+        stroke.paint = Fill::Solid(photocraft_doc::Color::TRANSPARENT);
+        shape.cache = None;
+    }
+    let mut coverage = Layer::new(layer.name.clone(), layer.content);
+    coverage.frame = layer.frame;
+    coverage.fill_cache = layer.fill_cache;
+    coverage.mask = layer.mask;
+    coverage.vector_mask = layer.vector_mask;
+    let mut base = Layer::group(layer.name, vec![coverage]);
+    base.blend = photocraft_doc::BlendMode::Normal;
+    base.opacity = if grouped { 1.0 } else { layer.opacity };
+    base.fill_opacity = 0.0;
+    base.advanced.blend_clipped = false;
+    out.push(base);
+    out.extend(clipped);
+}
+
+/// The canvas grown to the pixels the layers of `doc` show within `reach`, read from the layers alone: the colour the
+/// crop fills with, a channel view and a fill layer without an end would cover all of it. Layers clipped to such a base
+/// that Blend If judges are measured against the base itself: they count where the base alone differs.
+fn shown_extent(doc: &Document, reach: DRect, canvas: DRect, look: Look) -> DRect {
+    if canvas.contains_rect(&reach) {
+        return canvas;
+    }
+    let look = Look { fill: None, delete: false, sampled: false, ..look };
+    let pictures = |pass: Pass| {
+        let mut doc = doc.clone();
+        let judged = hide_endless_fills(&mut doc.layers, true, pass);
+        let scratch = Scratch::new(&doc, reach, canvas, look)?;
+        Some((scratch.images(&ring(reach, canvas), look, |buf| display_image(None, buf), None), judged))
+    };
+    let Some((paint, judged)) = pictures(Pass::Paint) else { return canvas };
+    let mut all = paint.iter().fold(canvas, |all, picture| all.union(&shown(picture, None, look.factor)));
+    if judged && let (Some((with, _)), Some((without, _))) = (pictures(Pass::With), pictures(Pass::Without)) {
+        // Blend If tests the base's colour, so the clipped layers show where the base alone differs.
+        all = with.iter().zip(&without).fold(all, |all, (with, without)| all.union(&shown(with, Some(&without.2), look.factor)));
+    }
+    all
+}
+
+/// The document area of the texels in a band's picture that show anything, or with `against` (the same band without
+/// the layers in question) that differ from it.
+fn shown((rect, origin, image): &(DRect, [i32; 2], ColorImage), against: Option<&ColorImage>, factor: u32) -> DRect {
+    let k = i32::try_from(factor).unwrap_or(i32::MAX);
+    let width = image.width().max(1);
+    let mut all = DRect::EMPTY;
+    for (row_no, row) in image.pixels.chunks_exact(width).enumerate() {
+        let y = i32::try_from(row_no).unwrap_or(i32::MAX);
+        let lit = |x: usize| match against {
+            None => row[x].a() > 0,
+            Some(other) => other.pixels.get(row_no * width + x) != Some(&row[x]),
+        };
+        let Some(first) = (0..row.len()).find(|&x| lit(x)) else { continue };
+        let last = (0..row.len()).rfind(|&x| lit(x)).unwrap_or(first);
+        let at = |texel: usize| i32::try_from(texel).unwrap_or(i32::MAX).saturating_mul(k).saturating_add(origin[0]);
+        let top = y.saturating_mul(k).saturating_add(origin[1]);
+        all = all.union(&DRect::new(at(first), top, at(last + 1), top.saturating_add(k)));
+    }
+    all.intersect(rect)
+}
+
+/// The textures of a ring's pictures.
+fn load(ctx: &egui::Context, images: Vec<(DRect, [i32; 2], ColorImage)>, look: Look) -> Vec<Band> {
+    let magnification = TextureFilter::Nearest;
+    let options = if look.sampled { TextureOptions::NEAREST } else { TextureOptions { magnification, ..TextureOptions::LINEAR } };
+    images.into_iter().map(|(rect, origin, image)| Band { rect, origin, texture: ctx.load_texture("crop-past-canvas", image, options) }).collect()
 }
 
 /// The layers' pixels of document `host.idx` between its canvas and `region`, the Crop frame's area, as shapes for the
@@ -170,9 +496,7 @@ pub(super) fn shapes(
         let bands = scratch.map_or_else(Vec::new, |(area, scratch)| {
             let overlay = Overlay::of(app, host.idx, &scratch.doc, output);
             let images = scratch.images(&ring(area, canvas), look, |buf| display_image(display.as_deref(), buf), overlay.as_ref());
-            let magnification = TextureFilter::Nearest;
-            let options = if look.sampled { TextureOptions::NEAREST } else { TextureOptions { magnification, ..TextureOptions::LINEAR } };
-            images.into_iter().map(|(rect, origin, image)| Band { rect, origin, texture: ctx.load_texture("crop-past-canvas", image, options) }).collect()
+            load(ctx, images, look)
         });
         let took = crate::gpu_canvas::now_ms() - started;
         app.perf.span("crop-past-canvas", took);
