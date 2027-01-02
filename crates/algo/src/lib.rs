@@ -1794,9 +1794,6 @@ fn gallery_selection_rect(params: &FilterParams, selection: Option<&Surface>, ct
     Some(Some(rect))
 }
 
-#[allow(clippy::too_many_arguments)]
-/// Dispatch checked whole-domain filters or bounded native tiles, publishing a result only after successful processing
-/// and cancellation checks.
 fn valid_sharpen_request(params: &FilterParams, area: Rect, bounds: Rect, extent: Option<Rect>) -> bool {
     let (FilterParams::UnsharpMask { amount, radius, threshold } | FilterParams::UnsharpMaskGaussian { amount, radius, threshold }) = *params else {
         return true;
@@ -1826,6 +1823,8 @@ fn prepare_shape_blur(params: &FilterParams, ctl: &photocraft_raster::Interrupt)
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Dispatch checked whole-domain filters or bounded native tiles, publishing a result only after successful processing
+/// and cancellation checks.
 fn apply_tiled_with_impl(
     surface: &Surface,
     params: &FilterParams,
