@@ -202,6 +202,8 @@ fn a_long_turned_tile_still_covers_pixels_far_from_its_centre() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 4000, "height": 4, "background": "white"})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("select.rect", json!({"x": 3999, "y": 3, "width": 1, "height": 1})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#fe0000"})).unwrap();
     s.execute("edit.definePattern", json!({"name": "bar", "rect": [0, 0, 4000, 4]})).unwrap();
     s.execute("file.new", json!({"width": 1200, "height": 400, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();

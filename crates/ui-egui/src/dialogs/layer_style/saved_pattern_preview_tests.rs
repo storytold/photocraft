@@ -21,6 +21,9 @@ fn app_with_saved_pattern() -> (Box<PhotocraftApp>, String) {
     let backend = MemBackend::default();
     let mut earlier = session_on(&backend);
     earlier.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
+    earlier.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    earlier.execute("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+    earlier.execute("select.deselect", json!({})).unwrap();
     earlier.execute("edit.definePattern", json!({"name": "Big"})).unwrap();
 
     let mut app = PhotocraftApp::new(session_on(&backend), crate::Services::default());
@@ -61,6 +64,9 @@ fn a_saved_pattern_named_after_another_ones_id_does_not_stand_in_for_it() {
     let backend = MemBackend::default();
     let mut other = session_on(&backend);
     other.execute("file.new", json!({"width": 260, "height": 180})).unwrap();
+    other.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    other.execute("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+    other.execute("select.deselect", json!({})).unwrap();
     other.execute("edit.definePattern", json!({"name": "Other"})).unwrap();
     let mut decoy = other.patterns.items.iter().find(|p| p.name == "Other").unwrap().clone();
     decoy.id = format!("{pattern}-decoy");

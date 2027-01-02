@@ -225,6 +225,8 @@ fn a_long_tile_packed_tightly_still_ends() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 4000, "height": 4, "background": "white"})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("select.rect", json!({"x": 3999, "y": 3, "width": 1, "height": 1})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#fe0000"})).unwrap();
     s.execute("edit.definePattern", json!({"name": "bar", "rect": [0, 0, 4000, 4]})).unwrap();
     s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
@@ -251,6 +253,8 @@ fn a_tile_larger_than_the_canvas_packed_tightest_still_covers_every_pixel() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 1024, "height": 1024, "background": "white"})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    s.execute("select.rect", json!({"x": 1023, "y": 1023, "width": 1, "height": 1})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#fe0000"})).unwrap();
     s.execute("edit.definePattern", json!({"name": "big", "rect": [0, 0, 1024, 1024]})).unwrap();
     for upright in [true, false] {
         s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"})).unwrap();

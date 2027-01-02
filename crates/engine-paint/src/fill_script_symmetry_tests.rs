@@ -214,6 +214,10 @@ fn a_small_selection_keeps_the_dilations_that_cover_it() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "background": "transparent"})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000", "opacity": 10})).unwrap();
+    // A second colour in the corner keeps the capture a full 40 x 30 tile; a uniform one is stored as one pixel.
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff", "opacity": 10})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
     s.execute("edit.definePattern", json!({"name": "probe", "rect": [0, 0, 40, 30]})).unwrap();
     s.execute("file.new", json!({"width": 600, "height": 400, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();

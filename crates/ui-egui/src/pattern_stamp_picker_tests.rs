@@ -106,6 +106,8 @@ fn the_swatch_aligned_and_impressionist_have_the_reference_tooltips() {
 #[test]
 fn a_defined_patterns_tooltip_names_its_size_and_mode() {
     let mut app = app();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 10})).unwrap();
     let made = app.run("edit.definePattern", json!({"name": "Quad", "rect": [0, 0, 20, 10]})).unwrap()["pattern"].clone();
     app.run("pattern.presets.select", json!({"pattern": made})).unwrap();
