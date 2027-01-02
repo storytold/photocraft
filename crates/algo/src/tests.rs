@@ -33,15 +33,16 @@ fn shape_blur_admission_counts_prefix_sums_and_the_retained_kernel() {
     // prefix sums and row accumulator.
     let windows = (area.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (window * window + tile * tile) * 16 * threads;
     let prefix = ((window + 1) * (window + 1) + tile) * 4 * 8 * threads;
-    assert_eq!(working_bytes(&plain, area, area, 4), windows + prefix);
+    // Unresolved, a custom shape holds no kernel yet.
+    assert_eq!(working_bytes(&FilterParams::CustomShapeBlur { radius, kernel: None }, area, area, 4), windows + prefix);
 
     let size = (2 * shape_blur::radius(radius).ceil() as usize + 1) as i32;
     let mask = Image { rect: Rect::new(0, 0, size, size), ch: 1, data: vec![1.0; (size * size) as usize] };
     let custom = FilterParams::CustomShapeBlur { radius, kernel: Some(std::sync::Arc::new(mask)) };
     let kernel = (size * size) as u64 * 4 + shape_blur::max_spans(size as usize) as u64 * 20;
-    assert_eq!(working_bytes(&custom, area, area, 4), working_bytes(&plain, area, area, 4) + kernel);
-    // Unresolved, it holds no kernel yet.
-    assert_eq!(working_bytes(&FilterParams::CustomShapeBlur { radius, kernel: None }, area, area, 4), working_bytes(&plain, area, area, 4));
+    assert_eq!(working_bytes(&custom, area, area, 4), windows + prefix + kernel);
+    // A built-in shape is drawn into such a mask first, from the corners of its pixels.
+    assert_eq!(working_bytes(&plain, area, area, 4), windows + prefix + built_in_kernel(radius));
 }
 
 /// Lens Flare holds four RGB light buffers of its tile beside the windows, even on a one-channel surface.
@@ -73,7 +74,7 @@ fn radius_filter_admission_counts_no_more_workers_than_tiles() {
     let window = tile + 2 * reach as u64;
     let windows = (area.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (window * window + tile * tile) * 16 * workers;
     let prefix = ((window + 1) * (window + 1) + tile) * 4 * 8 * workers;
-    assert_eq!(working_bytes(&plain, area, area, 4), windows + prefix);
+    assert_eq!(working_bytes(&plain, area, area, 4), windows + prefix + built_in_kernel(500.0));
     // One tile: one worker, whatever the thread count.
     let small = Rect::new(0, 0, 200, 200);
     let one = FilterParams::ShapeBlur { radius: 10.0, shape: BlurShape::Circle };
@@ -81,7 +82,7 @@ fn radius_filter_admission_counts_no_more_workers_than_tiles() {
     let t = auto_tile(&one, small) as u64;
     let w = t + 2 * r as u64;
     let single = (small.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (w * w + t * t) * 16 + ((w + 1) * (w + 1) + t) * 4 * 8;
-    assert_eq!(working_bytes(&one, small, small, 4), single);
+    assert_eq!(working_bytes(&one, small, small, 4), single + built_in_kernel(10.0));
 }
 
 /// Every radius filter but Shape Blur keeps three tile-sized float buffers per worker beside its
@@ -97,6 +98,13 @@ fn radius_filter_admission_counts_three_tile_buffers() {
     let window = tile + 2 * reach as u64;
     let windows = (area.size().area() * 16).min(RESULT_BUDGET as u64) * 3 + (window * window + 3 * tile * tile) * 16 * workers;
     assert_eq!(working_bytes(&blur, area, area, 4), windows);
+}
+
+/// What drawing a built-in Shape Blur shape holds: its mask and that mask's runs, as for a custom shape, and the corners
+/// of its pixels.
+fn built_in_kernel(radius: f32) -> u64 {
+    let size = 2 * shape_blur::radius(radius).ceil() as usize + 1;
+    (size * size * 4 + (size + 1) * (size + 1) + shape_blur::max_spans(size) * 20) as u64
 }
 
 /// Issue #11493: Shape Blur radius 500 on 6000 x 4000 peaked at 5.37 GB on a 32-thread machine
@@ -120,7 +128,7 @@ fn shape_blur_admission_counts_what_each_worker_holds() {
     let per_worker = source + output + prefix + row;
     let results = (RESULT_BUDGET as u64) * 3;
     let estimate = pool.install(|| working_bytes(&plain, area, area, 4));
-    assert_eq!(estimate, results + per_worker * 24);
+    assert_eq!(estimate, results + per_worker * 24 + built_in_kernel(500.0));
     assert!(estimate >= 5_370_000_000, "{estimate}");
     // Room under 8 GiB for the process itself (document, undo, the noise pass before it).
     assert!(estimate < 7 << 30, "{estimate}");
@@ -148,10 +156,10 @@ fn shape_blur_admission_counts_the_tiles_the_run_processes() {
     let per_worker = (window * window + tile * tile) * 16 + ((window + 1) * (window + 1) + tile) * 4 * 8;
     let results = (RESULT_BUDGET as u64) * 3;
     let estimate = pool.install(|| working_bytes_in(&plain, area, canvas, 4, canvas));
-    assert_eq!(estimate, results + per_worker * 24);
+    assert_eq!(estimate, results + per_worker * 24 + built_in_kernel(500.0));
     assert!(estimate < (8u64 << 30) - 416_000_000, "{estimate}");
     // Unclipped, the same run would be charged 35 workers and refused.
-    assert_eq!(pool.install(|| working_bytes(&plain, area, canvas, 4)), results + per_worker * 35);
+    assert_eq!(pool.install(|| working_bytes(&plain, area, canvas, 4)), results + per_worker * 35 + built_in_kernel(500.0));
     // Radius 1000 at 8 channels is still far over a 1 GiB policy.
     let wide = FilterParams::ShapeBlur { radius: 1000.0, shape: BlurShape::Circle };
     let wide_area = output_area(&wide, canvas, canvas, None);
@@ -207,13 +215,13 @@ fn custom_shape_blur_admission_counts_one_tile_buffer_at_the_largest_tile() {
     let per_worker = (window * window + tile * tile) * 16 + ((window + 1) * (window + 1) + tile) * 4 * 8;
     let results = (RESULT_BUDGET as u64) * 3;
     let area = output_area(&plain, canvas, canvas, None);
-    assert_eq!(pool.install(|| working_bytes_in(&plain, area, canvas, 4, canvas)), results + per_worker * 4);
 
     let size = (2 * shape_blur::radius(radius).ceil() as usize + 1) as i32;
     let mask = Image { rect: Rect::new(0, 0, size, size), ch: 1, data: vec![1.0; (size * size) as usize] };
     let custom = FilterParams::CustomShapeBlur { radius, kernel: Some(std::sync::Arc::new(mask)) };
     let kernel = (size * size) as u64 * 4 + shape_blur::max_spans(size as usize) as u64 * 20;
     assert_eq!(pool.install(|| working_bytes_in(&custom, area, canvas, 4, canvas)), results + per_worker * 4 + kernel);
+    assert_eq!(pool.install(|| working_bytes_in(&plain, area, canvas, 4, canvas)), results + per_worker * 4 + built_in_kernel(radius));
 }
 
 fn fmt(s: SampleType) -> PixelFormat {
@@ -637,12 +645,14 @@ fn minimum_roundness_disc_rows_match_reference() {
 #[test]
 fn minimum_maximum_roundness_match_brute_force() {
     // Exhaustive disc search on a textured image, both operators, a few radii (incl. fractional).
-    let s = pattern(SampleType::F32, R);
-    let img = s.read_region(R);
-    let at = |x: i32, y: i32, c: usize| -> Option<f32> { R.contains(x, y).then(|| img[((y * 40 + x) * 4) as usize + c]) };
-    for radius in [1.0f32, 1.5, 2.9, 4.0] {
-        let ri = radius.floor() as i32;
-        for max in [false, true] {
+    // In 32-bit Minimum uses the square for Roundness too (#30890), so check Minimum on 16-bit
+    // and Maximum on 32-bit.
+    for (max, depth) in [(false, SampleType::U16), (true, SampleType::F32)] {
+        let s = pattern(depth, R);
+        let img = s.read_region(R);
+        let at = |x: i32, y: i32, c: usize| -> Option<f32> { R.contains(x, y).then(|| img[((y * 40 + x) * 4) as usize + c]) };
+        for radius in [1.0f32, 1.5, 2.9, 4.0] {
+            let ri = radius.floor() as i32;
             let p = if max {
                 FilterParams::Maximum { radius, preserve: Preserve::Roundness }
             } else {
@@ -662,7 +672,7 @@ fn minimum_maximum_roundness_match_brute_force() {
                                 }
                             }
                         }
-                        assert!((got.pixel(x, y)[c] - want).abs() < 1e-6, "r {radius} max {max} at {x},{y} c{c}");
+                        assert!((got.pixel(x, y)[c] - want).abs() < 1e-6, "{depth:?} r {radius} max {max} at {x},{y} c{c}");
                     }
                 }
             }

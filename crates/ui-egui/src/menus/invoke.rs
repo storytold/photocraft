@@ -84,27 +84,46 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
 }
 
 pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
-    invoke_with_origin(app, ctx, id, params, false)
+    invoke_with_origin(app, ctx, id, params, Origin::Menu)
+}
+
+enum Origin {
+    Menu,
+    LayersPanel,
+    LockShortcut,
+}
+
+/// Ctrl+/ toggles immediately, through the same admission checks as picking Lock Layers.
+pub(crate) fn invoke_lock_shortcut(app: &mut PhotocraftApp, ctx: &egui::Context, params: Value) -> Result<Value, String> {
+    invoke_with_origin(app, ctx, crate::layers_panel_ui::LOCK_LAYERS, params, Origin::LockShortcut).map_err(|error| error.to_string())
 }
 
 /// The Layers panel footer opens fill controls directly while retaining the menu's admission checks.
 pub(crate) fn invoke_from_layers_panel(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    invoke_with_origin(app, ctx, id, params, true).map_err(|error| error.to_string())
+    invoke_with_origin(app, ctx, id, params, Origin::LayersPanel).map_err(|error| error.to_string())
 }
 
-fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value, from_layers_panel: bool) -> EngineResult<Value> {
-    let picked = crate::delete_layer_prompt::take_pick(&mut params);
-    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::discard_ui::kept_by_perspective_crop(app, id, &params) {
-        return Err(EngineError::Automation {
-            code: AutomationErrorCode::CommandDisabled,
-            message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
-        });
+fn perspective_crop_pending() -> String {
+    tl!("This command is unavailable while a Perspective Crop is pending.").into()
+}
+
+/// Why a mode that waits for its own end holds command `id`: a pending Perspective Crop, the comparison with the original or
+/// Remove strokes. For a control that does the work of a command without going through [`invoke`] too.
+pub(crate) fn held_by_mode(app: &PhotocraftApp, id: &str) -> Option<String> {
+    if crate::perspective_crop_ui::blocks_menu(app, id) {
+        return Some(perspective_crop_pending());
     }
     if crate::canvas::compare_split::blocks(app, id) {
-        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::canvas::compare_split::refusal() });
+        return Some(crate::canvas::compare_split::refusal());
     }
-    if crate::retouch_ui::wait::blocks(app, id) {
-        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
+    crate::retouch_ui::wait::blocks(app, id).then(|| tl!("Apply or reset the Remove strokes first").into())
+}
+
+fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value, origin: Origin) -> EngineResult<Value> {
+    let picked = crate::delete_layer_prompt::take_pick(&mut params);
+    let kept = crate::discard_ui::kept_by_perspective_crop(app, id, &params).then(perspective_crop_pending);
+    if let Some(message) = kept.or_else(|| held_by_mode(app, id)) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
@@ -128,6 +147,7 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
         && crate::enable_rules::refusal(app, id, &params).is_none()
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
             .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::grayscale_mode_prompt::ask(app)).flatten())
+            .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::bitmap_to_gray_dialog::ask(app)).flatten())
     {
         return prompt.map(dialog_reply).map_err(EngineError::Other);
     }
@@ -135,10 +155,17 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     if let Some(asked) = crate::delete_layer_prompt::before_menu_delete(app, id, &params, picked) {
         return asked.map_err(EngineError::Other);
     }
+    if let Some(asked) = crate::dialogs::create_layer_warning::ask(app, id, &params) {
+        return asked.map(dialog_reply).map_err(EngineError::Other);
+    }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
-    // Flatten Image's and Purge's questions come first, so that their Cancel leaves the box alone.
-    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) && crate::dialogs::purge_prompt::asks(app, id, &params).is_none() {
+    // Flatten Image's, Purge's and Restore All Frames' questions come first, so that their Cancel leaves the box alone.
+    if !keeps_box_drag(id)
+        && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params)
+        && crate::dialogs::purge_prompt::asks(app, id, &params).is_none()
+        && !crate::dialogs::restore_all_frames_prompt::asks(app, id, &params)
+    {
         crate::type_box_preview::end_drag(app);
     }
     // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
@@ -167,7 +194,10 @@ fn invoke_with_origin(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mu
     }
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
-    let result = invoke_unguarded_typed(app, ctx, id, params, from_layers_panel);
+    let result = match origin {
+        Origin::LockShortcut => app.run_typed(id, params),
+        Origin::Menu | Origin::LayersPanel => invoke_unguarded_typed(app, ctx, id, params, matches!(origin, Origin::LayersPanel)),
+    };
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
     let r = result?;
@@ -559,7 +589,12 @@ fn invoke_shell_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     // The four commands the framework's workspace set owns keep their menu ids on this path.
     let owned = photocraft_engine::prefs::theme_ids::command_id(id);
-    if owned != id
+    // #31115: the short ids (`workspace.new`, `workspace.delete`, `workspace.lock`,
+    // `workspace.reset`) answer the same result as their `window.workspace.*` names, so scripts
+    // and the control protocol see the outcome instead of `null`; the menu/shortcut source still
+    // runs them through `run_fired`, which keeps a refusal in the status bar.
+    let workspace_short = matches!(id, "workspace.new" | "workspace.delete" | "workspace.lock" | "workspace.reset");
+    if (owned != id || workspace_short)
         && let Some(result) = crate::workspace_ui::run_command(app, ctx, &CommandRef::with_params(owned, params.clone()))
     {
         return Some(result);
@@ -617,16 +652,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             }
         }
         "file.import.videoFramesToLayers" if params.get("path").and_then(Value::as_str).is_none() => {
-            app.ask_folder(|app, path| {
-                let r = app.run("file.import.videoFramesToLayers", json!({"path": &path}));
-                if let Ok(v) = &r {
-                    // #11113: a truncated GIF or WebP in the folder salvages its early frames;
-                    // the command's warning says the animation arrived shortened.
-                    let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
-                    crate::notices::footage_warnings(app, v, &what);
-                }
-                r.map_err(|e| e.to_string())
-            })
+            // Footage over the frame limit asks before it imports the first frames (#26747).
+            app.ask_folder(|app, path| import_video_frames(app, path, true))
         }
         // The menu opens the form. Parameterized scripts keep the existing picker/direct path.
         "file.import.variableDataSets" if params.is_null() || params.as_object().is_some_and(|params| params.is_empty()) => {
@@ -708,6 +735,8 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         Some((true, path, d)) => {
                             // Another app changed the file since it was opened or saved: ask first (#6596).
                             let doc = d.doc.id;
+                            // No file name is asked here either, so no ICC Profile box: the file keeps its profile (#26063).
+                            let choices = crate::FormatChoices { embed_profile: None, ..choices };
                             crate::disk_change_prompt::intercept(app, doc, &path, false, choices.clone()).unwrap_or_else(|| app.save_in_place(path, choices))
                         }
                         Some((false, path, d)) if photocraft_engine::file_cmds::saves_in_place(&path) => {
@@ -730,6 +759,10 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                             if app.save_options_open() {
                                 return Err(crate::SAVE_OPTIONS_OPEN.into());
                             }
+                            // No file name is asked, so there is no ICC Profile box: the file keeps its profile,
+                            // as a layered file written back does (#26063). A recorded plain Save that carries
+                            // the box plays through `replay_save`.
+                            let choices = crate::FormatChoices { embed_profile: None, ..choices };
                             crate::disk_change_prompt::intercept(app, doc, &path, false, choices.clone())
                                 .unwrap_or_else(|| app.save_flat_in_place(path, choices))
                         }
@@ -1051,6 +1084,15 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             };
             crate::smart_filter_dialog::open(app, layer, index).map(dialog_reply).map_err(EngineError::Other)
         }
+        crate::layers_panel_ui::LOCK_LAYERS
+            if (params.is_null() || params.as_object().is_some_and(|o| o.is_empty()))
+                && app.session.active().is_some_and(|st| st.selected_layers().iter().any(|id| st.doc.is_background(*id))) =>
+        {
+            if let Some(reason) = app.session.disabled_reason(id) {
+                return Err(disabled(reason));
+            }
+            Ok(dialog_reply(crate::layers_panel_ui::open_lock_layers(app)))
+        }
         "layer.layerStyle.blendingOptions" if params.as_object().is_none_or(|o| o.is_empty()) => {
             if let Some(reason) = app.session.disabled_reason(id) {
                 return Err(disabled(reason));
@@ -1060,8 +1102,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
         // so Cancel leaves neither an orphan layer nor an undo/redo history entry. Fill Behind (the cut-out bar's
         // bucket, #19674) works the same way. Explicit parameters continue straight to the engine.
-        "layer.newFillLayer.solidColor" | photocraft_engine::solid_fill_cmds::FILL_BEHIND if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::solid_fill_ui::open_interactive(app, id).ok_or_else(|| no_document("no document is open"))?;
+        // Layer › New Fill Layer › Solid Color… asks with the New Layer step first, whose OK opens the picker; the
+        // Layers panel's fill button asks for the picker at once (#26628).
+        "layer.newFillLayer.solidColor" | photocraft_engine::solid_fill_cmds::FILL_BEHIND if crate::solid_fill_ui::is_interactive(id, &params) => {
+            let dialog = crate::solid_fill_ui::open_interactive(app, id, &params).ok_or_else(|| no_document("no document is open"))?;
             Ok(dialog_reply(dialog))
         }
         // Solid Color fills and solid-colour shapes use the Color Picker, Pattern fills the Pattern
@@ -1239,6 +1283,11 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             let alert = craft::ui::dialog::Alert::new(tl!("PhotoCraft"), message).tone(craft::theme::variant::Tone::Bad, tl!("Error"));
             crate::dialogs::alerts::show(app, alert);
         }),
+        "layer.newLayerBasedSlice" => app.run_typed(id, params).inspect_err(|error| {
+            if matches!(error, EngineError::Disabled(_, why) if why == photocraft_engine::slice_cmds::SLICES_LOCKED) {
+                crate::slice_ui::locked_alert(app);
+            }
+        }),
         "layer.videoLayers.reloadFrame" => {
             let r = app.run_typed(id, params)?;
             // #11113: reloading a clip salvaged from a truncated GIF or WebP discloses the loss,
@@ -1400,6 +1449,53 @@ pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Contex
         Ok(_) if answer.skip => crate::dialogs::alerts::remember_skip(app, POINT_OVERFLOW_PREF),
         Ok(_) => {}
         Err(error) => crate::dialogs::alerts::report_error(app, error),
+    }
+    true
+}
+
+/// The tag of the Video Frames to Layers frame limit warning (#26747): the footage asked about.
+pub(crate) struct FrameLimitAsk {
+    path: String,
+}
+
+/// Runs Video Frames to Layers on `path` and shows the import's warnings. With `ask`, footage with more frames than
+/// the command imports opens nothing and opens the frame limit warning instead: Continue imports the first frames
+/// as a new document ([`answer_frame_limit`]), Cancel changes nothing (#26747).
+fn import_video_frames(app: &mut PhotocraftApp, path: String, ask: bool) -> Result<Value, String> {
+    let result = app.run("file.import.videoFramesToLayers", json!({"path": &path, "askOverLimit": ask}))?;
+    if result["overLimit"] == true {
+        use craft::behavior::IconId;
+        use craft::ui::dialog::{PromptChoice, StandardPrompt};
+        let limit = result["limit"].as_u64().unwrap_or_default().to_string();
+        let message = crate::i18n::fmt(
+            tl!("This will produce a large document and possibly take a long time. Frames will be limited to {limit}."),
+            &[("limit", limit.as_str())],
+        );
+        let prompt = StandardPrompt::custom(message)
+            .title(tl!("Import Video To Layers").to_owned())
+            .icon(IconId::new("warning"))
+            .button(PromptChoice::Proceed, tl!("Continue").to_owned())
+            .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+            .tag(FrameLimitAsk { path });
+        // Another open question keeps the warning closed, and nothing was imported: the call fails.
+        return crate::dialogs::alerts::open_prompt(app, prompt).map(dialog_reply).map_err(|_| "another question is already open".to_owned());
+    }
+    // #11113: a truncated GIF or WebP in the folder salvages its early frames; the command's warning says the
+    // animation arrived shortened.
+    let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
+    crate::notices::footage_warnings(app, &result, &what);
+    Ok(result)
+}
+
+/// `PROMPTS` row for the Video Frames to Layers frame limit warning (#26747): Continue imports the first frames
+/// as a new document, Cancel changes nothing.
+pub(crate) fn answer_frame_limit(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    let Some(ask) = answer.take_tag::<FrameLimitAsk>() else { return false };
+    if answer.choice == craft::ui::dialog::PromptChoice::Proceed {
+        let history = crate::panels::history::mark(app);
+        let result = import_video_frames(app, ask.path, false);
+        crate::panels::history::file(app, history);
+        crate::dialogs::alerts::report(app, result);
     }
     true
 }
@@ -1824,6 +1920,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             let command = crate::dialogs::purge_prompt::asks(app, id, params)?;
             Some(crate::dialogs::purge_prompt::open(app, command).map(dialog_reply))
         }
+        // Restore All Frames asks before it discards the paint on every frame (#30677).
+        restore if crate::dialogs::restore_all_frames_prompt::asks(app, restore, params) => {
+            crate::dialogs::restore_all_frames_prompt::open(app).map(|opened| opened.map(dialog_reply))
+        }
         // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
         "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {
             use crate::dialogs::convert_layers_filters_prompt::{Before, before};
@@ -1971,9 +2071,8 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     if app.brush_resize.active() {
         return Ok(json!({"layer": null}));
     }
-    let Some(view) = crate::canvas::document_display::active_view(app) else { return Ok(json!({"layer": null})) };
-    let Some(pointer) = ctx.pointer_hover_pos().filter(|p| view.rect.contains(*p)) else { return Ok(json!({"layer": null})) };
-    let doc = view.to_doc(pointer);
+    let under = ctx.pointer_hover_pos().and_then(|pointer| crate::canvas::document_display::doc_point_at(app, pointer));
+    let Some(doc) = under else { return Ok(json!({"layer": null})) };
     let (x, y) = (doc.x, doc.y);
     let inside = app
         .session

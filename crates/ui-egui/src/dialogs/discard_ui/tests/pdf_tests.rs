@@ -83,6 +83,16 @@ fn v2_working_cmyk(app: &mut PhotocraftApp, dir: &std::path::Path) {
 fn ask(h: &mut Prompted) {
     h.state_mut().save_as(None).unwrap();
     h.run_steps(3);
+    // A document with a profile is asked Save As's ICC Profile question first (#26063): OK leaves the box ticked.
+    let host = &h.state().framework.dialogs;
+    let question = host.stack().ids().find(|id| {
+        host.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(*id).and_then(craft::ui::dialog::StackDialog::key)
+            == Some(crate::save_as_icc_ui::KIND)
+    });
+    if let Some(id) = question {
+        crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+        h.run_steps(3);
+    }
     assert!(open(h), "Save as PDF asks");
 }
 

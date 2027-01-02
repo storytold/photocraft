@@ -248,6 +248,8 @@ struct Facts {
     spots: Vec<String>,
     /// The save was asked to keep the spot plates (`"pdfSpotPlates": true`).
     needs_plates: bool,
+    /// Save As's ICC Profile box was unticked: the file may not embed the document's profile (#26063).
+    without_profile: bool,
     /// The page in points, which the bleed has to leave a trim in.
     page_pt: (f64, f64),
     /// The artboards' sizes in millimetres: a plain PDF has a page for each.
@@ -329,6 +331,15 @@ impl Facts {
             return Some(crate::i18n::fmt(
                 tl!("The document's profile ({profile}) is ICC version {version}, which {standard} can't embed. Convert the colors, or save PDF/X-4."),
                 &[("profile", &self.source.description), ("version", &self.source.version.0.to_string()), ("standard", standard.name())],
+            ));
+        }
+        // Save As's ICC Profile box is off, and this choice tags the colour with the document's profile (#26063).
+        if self.without_profile && !Self::converts(work) && !self.keeps_numbers(work) {
+            return Some(crate::i18n::fmt(
+                tl!(
+                    "ICC Profile is off for this save, and a {standard} file that keeps the document's color embeds its profile. Convert the color to the destination, or save with ICC Profile on."
+                ),
+                &[("standard", standard.name())],
             ));
         }
         None
@@ -947,6 +958,8 @@ pub struct Parked {
     pub copy_of: Option<Arc<Document>>,
     /// The spot plate choice the caller gave.
     pub spot_plates: Option<bool>,
+    /// Save As's ICC Profile box was unticked (#26063): the dialog refuses a PDF/X that would embed the profile.
+    pub without_profile: bool,
 }
 
 /// The size in millimetres of the page a plain PDF gets for each artboard with an area.
@@ -956,7 +969,8 @@ fn artboard_pages(doc: &Document) -> Vec<(f64, f64)> {
 }
 
 /// The dialog for a save of `doc`, on the last answer.
-fn dialog(app: &PhotocraftApp, doc: &Document, spot_plates: Option<bool>) -> PdfOptionsDialog {
+fn dialog(app: &PhotocraftApp, doc: &Document, waiting: &Parked) -> PdfOptionsDialog {
+    let spot_plates = waiting.spot_plates;
     // A Multichannel PDF is its spot plates: there is nothing to write without them.
     let plain = pdf_saves(doc, false) && !(doc.mode == ColorMode::Multichannel && spot_plates == Some(false));
     let source = app.session.color().document_profile(doc);
@@ -971,6 +985,7 @@ fn dialog(app: &PhotocraftApp, doc: &Document, spot_plates: Option<bool>) -> Pdf
         saves: (plain, pdf_saves(doc, true)),
         spots: doc.channels.iter().filter(|ch| ch.spot.is_some()).map(|ch| ch.name.clone()).collect(),
         needs_plates: spot_plates == Some(true),
+        without_profile: waiting.without_profile,
         page_pt: pdf_page_size(doc),
         artboards_mm: artboard_pages(doc),
         replaces_own_file: false,
@@ -994,8 +1009,8 @@ pub fn park(app: &mut PhotocraftApp, path: String, record: &'static str, waiting
     let doc = app.active_doc_id()?;
     let copy = waiting.copy_of.is_some() || app.saves_copy(&path, None)?;
     let mut dialog = match &waiting.copy_of {
-        Some(copy) => dialog(app, copy, waiting.spot_plates),
-        None => dialog(app, &app.session.active().ok_or("no document")?.doc, waiting.spot_plates),
+        Some(copy) => dialog(app, copy, &waiting),
+        None => dialog(app, &app.session.active().ok_or("no document")?.doc, &waiting),
     };
     // Found now, so the dialog blocks Save PDF while the passwords are on; the write checks again.
     dialog.facts.replaces_own_file = app
@@ -1005,7 +1020,11 @@ pub fn park(app: &mut PhotocraftApp, path: String, record: &'static str, waiting
         .find(|d| d.doc.id == doc)
         .and_then(|d| d.path.as_deref())
         .is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own));
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Pdf(Box::new(waiting)) }, dialog)
+    format_prompts::park(
+        app,
+        ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Pdf(Box::new(waiting)), embed_profile: None },
+        dialog,
+    )
 }
 
 /// Whether `id` is the open Save as PDF dialog.
@@ -1039,8 +1058,8 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     // whose later Save would drop the password and whose Revert would fail on it.
     let protected = params.security.is_some();
     let copy = save.copy_now(app) || protected;
-    let ParkedSave { doc: id, path, record, format, .. } = save;
-    let Parked { copy_of, spot_plates } = match format {
+    let ParkedSave { doc: id, path, record, format, embed_profile, .. } = save;
+    let Parked { copy_of, spot_plates, .. } = match format {
         ParkedFormat::Pdf(waiting) => *waiting,
         _ => Parked::default(),
     };
@@ -1070,7 +1089,16 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
             request.and_then(|request| request.map(|r| r.options_for(&doc)).transpose()).map_err(|e| e.to_string())
         };
         match options {
-            Ok(Some(options)) => settings.pdf = options,
+            Ok(Some(options)) => {
+                settings.pdf = options;
+                // The dialog refuses this choice; an edit while it was open can still change what the file embeds.
+                if let Err(error) = crate::services::check_pdf_x_profile(embed_profile, &settings, doc.mode) {
+                    if copy_of.is_none() {
+                        crate::dialogs::save_all::failed(app, id, &error);
+                    }
+                    return failed(app, &error);
+                }
+            }
             Ok(None) => {}
             Err(error) => {
                 if copy_of.is_none() {
