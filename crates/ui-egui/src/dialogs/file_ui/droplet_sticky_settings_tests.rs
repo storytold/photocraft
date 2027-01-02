@@ -220,6 +220,66 @@ fn replacement_consent_is_cleared_when_path_changes_away_and_back() {
 }
 
 #[test]
+fn form_history_cannot_restore_replacement_consent_after_path_or_action_changes() {
+    use crate::canvas::testing::{frame, key};
+    use egui::{Key, Modifiers};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("saved.pcdroplet");
+    let other = dir.path().join("other.pcdroplet");
+    let values = saved_settings(&path, &dir.path().join("output"));
+    let mut app = app();
+
+    // Keep whole-form Undo/Redo for a fresh form with no replacement consent to restore.
+    let id = open(&mut app);
+    frame(&mut app);
+    assert_eq!(field(&app, id, "includeSubfolders"), json!(false));
+    set(&mut app, id, "includeSubfolders", json!(true));
+    frame(&mut app);
+    key(&mut app, Key::Z, Modifiers::COMMAND);
+    assert_eq!(field(&app, id, "includeSubfolders"), json!(false));
+    key(&mut app, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(field(&app, id, "includeSubfolders"), json!(true));
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+
+    save(&mut app, &values);
+    let original = std::fs::read(&path).unwrap();
+    let id = open(&mut app);
+    frame(&mut app);
+    set(&mut app, id, "replaceDroplet", json!(true));
+    frame(&mut app);
+    set(&mut app, id, "path", json!(other.to_string_lossy()));
+    frame(&mut app);
+    assert_ne!(field(&app, id, "replaceDroplet"), json!(true));
+    for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        key(&mut app, Key::Z, modifiers);
+        assert_eq!(field(&app, id, "path"), json!(other.to_string_lossy()));
+        assert_ne!(field(&app, id, "replaceDroplet"), json!(true));
+    }
+    set(&mut app, id, "path", json!(path.to_string_lossy()));
+    frame(&mut app);
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(!other.exists());
+
+    // An Undo/Redo attempt after changing the action cannot restore the old permission either.
+    set(&mut app, id, "replaceDroplet", json!(true));
+    frame(&mut app);
+    set(&mut app, id, "set", json!("Second set"));
+    frame(&mut app);
+    assert_eq!(field(&app, id, "action"), json!("Second action"));
+    for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        key(&mut app, Key::Z, modifiers);
+        assert_eq!(field(&app, id, "action"), json!("Second action"));
+        assert_ne!(field(&app, id, "replaceDroplet"), json!(true));
+    }
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    set(&mut app, id, "replaceDroplet", json!(true));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+}
+
+#[test]
 fn explicit_and_implicit_droplet_suffixes_require_the_same_replacement_consent() {
     let dir = tempfile::tempdir().unwrap();
     let bare = dir.path().join("example");
