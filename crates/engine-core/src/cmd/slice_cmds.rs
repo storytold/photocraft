@@ -98,7 +98,10 @@ pub fn layer_bounds(l: &Layer) -> Rect {
         LayerContent::Adjustment(_) | LayerContent::Fill(_) => Rect::EMPTY,
         _ => {
             let painted = l.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::painted_bounds);
-            photocraft_compose::with_effect_outline(l, painted)
+            // The outline's control bounds (handles of curves included) stand in only where no
+            // pixel is visible, e.g. a clear fill whose effects still follow the path. Where
+            // pixels paint, the slice is as big as they are, not as the path's handles.
+            if painted.is_empty() { photocraft_compose::with_effect_outline(l, painted) } else { painted }
         }
     };
     if own.is_empty() || !photocraft_compose::effects::has_effects(l) {
