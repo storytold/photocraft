@@ -6,7 +6,7 @@
 use craft_psd::layer::CHANNEL_REAL_USER_MASK;
 use craft_psd::{ChannelData, Compression, MaskData, PsdFile, RealMask, Version};
 use photocraft_color::{Color, ColorMode, SampleType};
-use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerMask, Path, ShapeLayer, Size, Subpath, VectorMask};
+use photocraft_doc::{Document, Fill, GradientStyle, Layer, LayerContent, LayerMask, Path, ShapeLayer, Size, Subpath, VectorMask};
 use photocraft_geom::Rect;
 use photocraft_io::*;
 
@@ -166,4 +166,62 @@ fn shape_without_pixels_and_full_initial_fill_covers_the_canvas() {
     }
     let f = photocraft_compose::flatten(&reimport(&file).document);
     assert!(f.get(0, 0)[0] < 0.01 && f.get(31, 31)[0] < 0.01, "covers everything: {:?}", f.get(0, 0));
+}
+
+/// A fill layer with a mask feathered by 4 that reveals 8..24, stored as Photoshop stores a fill
+/// made from a selection: only inside the layer's bounds, the mask's painted area, with
+/// `channel` as each colour channel.
+fn feathered_fill(fill: Fill, channel: impl Fn(i16) -> ChannelData) -> Document {
+    let mut d = doc(SampleType::U8);
+    let mut l = Layer::new("Fill", LayerContent::Fill(fill));
+    let mut m = LayerMask::hide_all();
+    m.surface.fill_rect(Rect::new(8, 8, 24, 24), &[1.0]);
+    m.feather = 4.0;
+    l.mask = Some(m);
+    d.layers.push(l);
+    let mut file = PsdFile::from_bytes(&export(&d, "x.psd", &ExportOptions::default()).unwrap().bytes).unwrap();
+    let rec = file.layers_mut().last_mut().unwrap();
+    rec.rect = craft_psd::Rect { top: 8, left: 8, bottom: 24, right: 24 };
+    for ch in &mut rec.channels {
+        if ch.id == -1 {
+            *ch = ChannelData::encode(-1, Compression::Raw, &[255; 16 * 16], 16, 16, 8, Version::Psd).unwrap();
+        } else if ch.id >= 0 {
+            *ch = channel(ch.id);
+        }
+    }
+    reimport(&file).document
+}
+
+fn stored(v: u8) -> impl Fn(i16) -> ChannelData {
+    move |id| ChannelData::encode(id, Compression::Raw, &[v; 16 * 16], 16, 16, 8, Version::Psd).unwrap()
+}
+
+/// psd-tools masks/mask-feather-fill-selection-21.psd: a feathered mask fades a solid colour fill
+/// in past its bounds, where the stored pixels stopped and left a hard edge; the colour is
+/// rendered there instead.
+#[test]
+fn a_feathered_fill_layer_fades_in_past_its_stored_pixels() {
+    let f = photocraft_compose::flatten(&feathered_fill(Fill::Solid(Color::BLACK), stored(0)));
+    let (inside, outside) = (f.get(9, 16)[0], f.get(6, 16)[0]);
+    assert!(outside < 0.95, "the feather reaches past the bounds: {:?}", f.get(6, 16));
+    assert!(inside < outside, "and darkens towards them: {inside} inside, {outside} outside");
+}
+
+/// A gradient fill's stored pixels can hold what its settings don't (a noise gradient's colours),
+/// so with a feathered mask they stay what is drawn.
+#[test]
+fn a_feathered_gradient_fill_keeps_its_stored_pixels() {
+    let ramp = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Linear, false);
+    let f = photocraft_compose::flatten(&feathered_fill(ramp, stored(200)));
+    // The ramp would be mid grey at the centre.
+    assert!((f.get(16, 16)[0] - 200.0 / 255.0).abs() < 0.02, "the stored grey: {:?}", f.get(16, 16));
+}
+
+/// A fill whose stored colour could not be decoded is left empty, as its warning says, also with
+/// a feathered mask.
+#[test]
+fn a_damaged_feathered_fill_stays_empty() {
+    let damaged = |id| ChannelData { id, compression: Some(Compression::Zip), data: vec![1, 2, 3], stored: None };
+    let f = photocraft_compose::flatten(&feathered_fill(Fill::Solid(Color::BLACK), damaged));
+    assert!(f.get(16, 16)[0] > 0.99, "the white background shows: {:?}", f.get(16, 16));
 }
