@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Paint inspection shared by unit and integration UI tests.
 
 /// Every text shape drawn this frame, including nested lists and retained paint chunks.
