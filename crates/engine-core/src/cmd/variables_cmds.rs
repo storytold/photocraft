@@ -410,8 +410,18 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
     // The resized copy is needed for a pixel layer, and for a smart object only when clipping may
     // cut it: an unclipped smart object embeds the file and its transform without resampling.
     let raster = matches!(doc.layer(layer).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    let resizes = (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9;
+    if (raster || clip) && resizes {
+        // Fill and Conform scale a thin image by the target's size over its own: the resized copy
+        // is checked before it is made, as it is far larger than the target the result is clipped
+        // to. It is stored in the document's own format, whole tiles, so the charge is those tiles
+        // over the largest image the resize stores, against the allowance Image Size resamples
+        // within. An image that is not resized is already decoded and adds nothing.
+        let stored = photocraft_algo::resample::largest_resize_rect(img.content_bounds(), sx, sy, Resample::Bicubic);
+        crate::allocation::check_dense_with(stored, 0, photocraft_raster::tile_storage_bytes(stored, &fmt), "Pixel Replacement")?;
+    }
     let placed = (raster || clip).then(|| {
-        let scaled = if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 { resize_surface(&img, sx, sy, Resample::Bicubic) } else { img };
+        let scaled = if resizes { resize_surface(&img, sx, sy, Resample::Bicubic) } else { img };
         translate_surface(&scaled, dx, dy)
     });
     let clipped = placed.as_ref().filter(|_| clip).map(|p| photocraft_algo::resample::crop_surface(p, target));
