@@ -10,6 +10,44 @@ use crate::stylus::PenSample;
 
 const Y: f64 = 20.0;
 
+/// #7819: releasing an unsmoothed brush or eraser only needs the last sample
+/// for the next Shift-click, even if a long stroke preceded it.
+#[test]
+fn unsmoothed_stroke_end_reads_only_the_release_sample() {
+    use crate::stylus::STROKE_POINT_READS;
+
+    let mut app = eraser();
+    for tool in [Tool::Brush, Tool::Eraser] {
+        let mut points = vec![[4.5, 10.5, 1.0]; 8192];
+        points.push([29.5, 15.5, 0.25]);
+        let d = super::PaintStroke::new(tool, [4.5, 10.5], points, craft::keymap::Mods::NONE, tool == Tool::Eraser);
+        for (enabled, amount) in [(true, 0.0), (false, 0.75)] {
+            let smoothing = photocraft_paint::Smoothing { enabled, amount, ..Default::default() };
+            STROKE_POINT_READS.set(0);
+            super::set_stroke_end(&mut app, &d, Some(&smoothing));
+            assert_eq!(STROKE_POINT_READS.get(), 1, "{tool:?}");
+            assert_eq!(app.last_stroke_end.unwrap().1, [29.5, 15.5, 0.25]);
+        }
+    }
+}
+
+#[test]
+fn streamed_stroke_end_matches_the_last_smoothed_point() {
+    let mut app = eraser();
+    let points = vec![[4.5, Y, 0.25], [110.5, Y, 0.5], [190.5, Y, 0.75], [190.5, Y, 1.0]];
+    let d = super::PaintStroke::new(Tool::Brush, [4.5, Y], points, craft::keymap::Mods::NONE, false);
+    app.stylus.begin_stroke();
+    for t in [16.0, 32.0, 32.0] {
+        app.stylus.repeat_point(t);
+    }
+    let raw: Vec<_> = d.points.iter().enumerate().map(|(i, p)| app.stylus.stroke_point(i, p)).collect();
+    for (pulled_string, catch_up_on_end) in [(false, false), (false, true), (true, true)] {
+        let smoothing = photocraft_paint::Smoothing { amount: 0.5, pulled_string, catch_up_on_end, ..Default::default() };
+        let expected = photocraft_paint::dynamics::smooth_points(&smoothing, app.point_zoom(), &raw);
+        assert_eq!(super::brush_end(&app, &d, Some(&smoothing)), expected.last().copied());
+    }
+}
+
 /// An Eraser that erases less the more the pen leans, on an opaque layer.
 fn eraser() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());

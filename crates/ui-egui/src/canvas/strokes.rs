@@ -1163,9 +1163,25 @@ fn brush_end(app: &PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft
     if d.line || !matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) || crate::eraser_ui::block_mode(app, d.tool) {
         return None;
     }
-    let points: Vec<_> = d.points.iter().enumerate().map(|(i, p)| app.stylus.stroke_point(i, p)).collect();
     let smoothing = smoothing.unwrap_or(&app.session.tools.brush.smoothing);
-    photocraft_paint::dynamics::smooth_points(smoothing, app.point_zoom(), &points).last().copied()
+    let mut points = d.points.iter().enumerate().map(|(i, p)| app.stylus.stroke_point(i, p));
+    // At release only the endpoint is needed (#7819). With smoothing off it is
+    // the last valid sample, as the smoother drops non-finite positions.
+    if !smoothing.enabled || smoothing.amount <= 0.0 {
+        return points.rfind(|p| p.x.is_finite() && p.y.is_finite());
+    }
+    // Reuse the space for one sample's catch-up steps instead of materialising
+    // both the input and output of the whole stroke on the UI thread.
+    let mut smoother = photocraft_paint::dynamics::Smoother::new(smoothing, app.point_zoom());
+    let mut steps = Vec::new();
+    let mut last = None;
+    for point in points {
+        smoother.push(point, &mut steps);
+        last = steps.last().copied().or(last);
+        steps.clear();
+    }
+    smoother.finish(&mut steps);
+    steps.last().copied().or(last)
 }
 
 /// The Mixer Brush's release: its live stroke's pixels are committed when the preview held, else
