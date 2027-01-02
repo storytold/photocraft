@@ -72,12 +72,14 @@ impl Look {
 }
 
 /// What the canvas does to composite values on their way to the screen: the sRGB encoding of
-/// linear composites, then the monitor transform (with the soft proof under View › Proof Colors).
-/// Spot inks printed over the composite go through it, so they match the canvas around them.
+/// linear composites, the monitor transform (with the soft proof under View › Proof Colors), and
+/// Desaturate Monitor Colors By. Spot inks printed over the composite go through it, so they match
+/// the canvas around them.
 #[derive(Clone, Default)]
 pub struct Screen {
     pub encode_srgb: bool,
     pub transform: Option<std::sync::Arc<craft::cms::Transform>>,
+    pub desaturate: f32,
 }
 
 impl Screen {
@@ -88,7 +90,7 @@ impl Screen {
         let Ok(d) = color.canvas_display_for(doc, display) else { return Screen::default() };
         let proof = color.proof_ref(doc.id).is_some_and(|p| p.enabled);
         let transform = if proof || d.transform.is_some() { color.display_transform_for(doc, display).ok() } else { None };
-        Screen { encode_srgb: d.encode_srgb, transform }
+        Screen { encode_srgb: d.encode_srgb, transform, desaturate: d.desaturate }
     }
 
     /// A key that changes with [`Screen::of`].
@@ -109,6 +111,16 @@ impl Screen {
         if let Some(t) = &self.transform {
             // The display transform is RGB → RGB; were it refused, the pixels stay unconverted.
             let _ = t.apply(px.as_flattened_mut(), 4);
+        }
+        if !self.desaturate.is_nan() && self.desaturate > 0.0 {
+            let k = self.desaturate.min(1.0);
+            for p in px.iter_mut() {
+                let [r, g, b] = [p[0], p[1], p[2]];
+                let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                for c in &mut p[..3] {
+                    *c += (y - *c) * k;
+                }
+            }
         }
     }
 }
