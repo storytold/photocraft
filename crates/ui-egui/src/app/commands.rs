@@ -209,6 +209,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
         }
+        if matches!(id, "paint.dodge" | "paint.burn" | "paint.sponge" | "paint.blur" | "paint.sharpen" | "paint.smudge")
+            && let Ok(reply) = result
+        {
+            notices::io_result_warnings(self, reply, tl!("Stroke cut short"));
+        }
         if id == crate::dialogs::image_processor_ui::COMMAND
             && let Ok(reply) = result
         {

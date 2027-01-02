@@ -2,12 +2,12 @@ use super::sampling::{AllLayers, sample_all_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, IntoParallelRefMutIterator, LayerId, ParallelIterator,
     ParallelSliceMut, PixelFormat, PointBounds, Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index,
-    apply_dab_stroke_at_press, bad, damage_json, dodge_burn, flag, from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed,
-    reject_huge_stroke, run_stroke, sponge, string, targets_pixels, to_rgba,
+    apply_dab_stroke_at_press_outcome_with_max_steps, bad, damage_json, dodge_burn, flag, from_rgba_into, has_pixel_layer, json, local_sharpen, num,
+    parse_blend, parse_brush_timed, reject_huge_stroke, run_stroke, sponge, string, targets_pixels, to_rgba,
 };
 // `smudge_mode_tests` builds a stroke through the entry point that takes no times.
 #[cfg(test)]
-use super::parse_brush;
+use super::{apply_dab_stroke_at_press, parse_brush};
 use photocraft_algo::retouch::{
     SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, dodge_burn_by_luma, dodge_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_dodge,
     single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb, sponge_single_channel, tone_curve,
@@ -1265,9 +1265,17 @@ fn timed_points(cmd: &str, brush: &BrushSettings) -> bool {
     airbrush_build_up(cmd, brush) || (cmd == "paint.smudge" && !brush.spacing_enabled)
 }
 
+/// Warning emitted in a sequential-dab retouch command result when the dab scheduler dropped
+/// dabs because the stroke hit its per-segment or per-stroke step budget (#26103).
+const DAB_BUDGET_WARNING: &str = "the stroke reached the dab budget, so later dabs were dropped and the stroke was only partly painted";
+
 /// Dodge, Burn, Sponge, Blur, Sharpen and Smudge: each dab edits a working copy in order
-/// (`apply_dab_stroke`). Blur, Sharpen and Smudge can sample all layers.
+/// (`apply_dab_stroke_outcome`). Blur, Sharpen and Smudge can sample all layers.
 pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    dab_cmd_with_max_steps(s, p, cmd, None)
+}
+
+fn dab_cmd_with_max_steps(s: &mut Session, p: &Value, cmd: &str, max_steps: Option<u64>) -> Result<Value> {
     mode_refusal(s, cmd)?;
     let airbrush = airbrush_build_up(cmd, &s.tools.brush);
     let timed = timed_points(cmd, &s.tools.brush);
@@ -1280,23 +1288,32 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // take its pixels instead of running every dab again (the hitch on release).
     let live = s.live_commit.take().filter(|l| l.matches(s, cmd, p, &stroke.points));
     let from_live = live.is_some();
+    let mut truncated = false;
     let dmg = run_stroke(s, label, id, p, |pre, surf, sel, lock| {
         if let Some(l) = live {
+            truncated = l.truncated;
             *surf = l.surface;
             return Ok(l.bounds);
         }
         let fmt = surf.format();
         let mut effect = on_target_tone(&tool, pre, p, tool.effect(fmt, stroke.brush.spacing, airbrush));
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
-        apply_dab_stroke_at_press(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
-            Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
-            None => effect(work, fp),
-        })
-        .map_err(|e| bad(cmd, e.to_string()))
+        let outcome =
+            apply_dab_stroke_at_press_outcome_with_max_steps(surf, &stroke, sel, lock, tool.neighborhood().halo(), max_steps, |work, fp| match &mut sampler {
+                Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
+                None => effect(work, fp),
+            })
+            .map_err(|e| bad(cmd, e.to_string()))?;
+        truncated = outcome.truncated;
+        Ok(outcome.bounds)
     })?;
     let mut r = json!({ "damage": damage_json(dmg) });
     if from_live {
         r["fromLive"] = json!(true);
+    }
+    if truncated {
+        r["truncated"] = json!(true);
+        r["warnings"] = json!([DAB_BUDGET_WARNING]);
     }
     Ok(r)
 }
@@ -1812,6 +1829,7 @@ impl LiveDab {
             points: self.points,
             surface,
             bounds: self.bounds,
+            truncated: self.generator.dabs_dropped(),
         })
     }
 }
@@ -1895,6 +1913,10 @@ mod sharpen_dab_kernel_tests;
 #[cfg(test)]
 #[path = "blur_32bit_linear_tests.rs"]
 mod blur_32bit_linear_tests;
+
+#[cfg(test)]
+#[path = "dab_budget_warning_tests.rs"]
+mod dab_budget_warning_tests;
 
 #[cfg(test)]
 #[path = "sharpen_mode_tests.rs"]

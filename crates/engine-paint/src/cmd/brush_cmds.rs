@@ -1769,6 +1769,7 @@ impl LiveStroke {
             points: self.points,
             surface: surf.clone(),
             bounds,
+            truncated: false,
         })
     }
 
