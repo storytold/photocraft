@@ -243,7 +243,8 @@ struct ViewToggle {
 
 impl ViewToggle {
     fn of(app: &PhotocraftApp, (id, icon, label): (&'static str, &'static str, &'static str)) -> Self {
-        let on = crate::menus::checked(app, id).unwrap_or(false);
+        // An item the View menu draws with a dash (on, but hidden by Extras) shows nothing, so its toggle shows released.
+        let on = crate::menus::checked(app, id).unwrap_or(false) && !crate::view_cmds::show_dashed(app, id);
         ViewToggle { id, icon, label, on }
     }
 }

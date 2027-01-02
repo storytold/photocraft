@@ -123,6 +123,33 @@ fn every_view_toggle_shows_its_commands_state() {
     }
 }
 
+/// With Extras off, Smart Guides are on but not drawn: the View menu shows a dash, and the toggle shows released.
+#[test]
+fn a_toggle_of_something_hidden_by_extras_shows_released() {
+    let mut h = app_harness();
+    assert!(h.state().ui.view.extras, "Extras is on by default");
+    assert!(pressed(&h, "Smart Guides"));
+    h.state_mut().ui.view.extras = false;
+    h.run_steps(4);
+    assert!(crate::view_cmds::show_dashed(h.state(), "view.show.smartGuides"), "the menu draws the dash");
+    assert!(!pressed(&h, "Smart Guides"), "it is on but Extras hides it");
+    h.state_mut().ui.view.extras = true;
+    h.run_steps(4);
+    assert!(pressed(&h, "Smart Guides"), "and it shows again with Extras");
+}
+
+/// A key press on the focused toggle runs the command as a click does.
+#[test]
+fn the_smart_guides_toggle_works_by_keyboard() {
+    let mut h = app_harness();
+    assert!(h.state().ui.view.show.smart_guides);
+    button(&h, "Smart Guides").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert!(!h.state().ui.view.show.smart_guides, "Space turns smart guides off");
+}
+
 /// The dropdown shows the stored style, also after Preferences changed it, and picking an entry sets only the canvas
 /// guide style, through `prefs.set`.
 #[test]
