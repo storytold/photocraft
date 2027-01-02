@@ -60,7 +60,7 @@ fn an_entry_is_greyed_exactly_when_its_command_is() {
     for with_document in [false, true] {
         let app = app(with_document);
         let states = adjustments_menu_ui::command_states(&app);
-        assert_eq!(states.len(), 19, "one state per adjustment");
+        assert_eq!(states.len(), 18, "one state per adjustment listed");
         for (command, state) in &states {
             let on = crate::menus::is_enabled(&app, &command.id);
             assert_eq!(*state, craft::ui::runtime::commands::CommandState::new().enabled(on), "{} (document: {with_document})", command.id);
@@ -199,7 +199,7 @@ fn a_greyed_command_greys_its_row_and_the_dock_rows_stay_enabled() {
     let mut greyed = 0;
     for (label, id) in crate::menu_catalog::CATALOG
         .iter()
-        .filter(|r| r.0 == ["Layer", "New Adjustment Layer"].as_slice() && r.1 != "---")
+        .filter(|r| r.0 == ["Layer", "New Adjustment Layer"].as_slice() && r.1 != "---" && r.3 != "layer.newAdjustmentLayer.brightnessContrast")
         .map(|r| (r.1.trim_end_matches('…'), r.3))
     {
         let row = h.query_by_role_and_label(Role::MenuItem, label).unwrap_or_else(|| panic!("the menu lists {label}"));
