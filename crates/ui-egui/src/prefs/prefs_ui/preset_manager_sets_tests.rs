@@ -11,8 +11,9 @@ use photocraft_engine::presets::tools::{ToolPreset, builtin, print_size_set, typ
 use serde_json::json;
 use std::sync::Arc;
 
-use super::{List, ManagerReplaceQuestion, ManagerSaveQuestion, menu_entries, open_manager, take};
+use super::{List, ManagerReplaceQuestion, ManagerSaveQuestion, SetSource, menu_entries, menu_is_stale, open_manager, take};
 use crate::dialogs::alerts;
+use crate::panels::preset_panels::tool_preset_sets;
 use crate::{PhotocraftApp, Services};
 
 /// An app with a held file service and a writer that really writes, its Preset Manager open on Contours.
@@ -301,4 +302,39 @@ fn an_empty_contour_export_does_not_install_the_replacement() {
     assert!(files.requests().is_empty());
     assert!(user_contours(&mut app).is_empty());
     assert!(List::Contours.changed(&app));
+}
+
+/// Writes the saved set `name` into the tool presets folder `dir`, as another program would, and has the menu's
+/// reading of the saved sets start again.
+fn add_set(app: &mut PhotocraftApp, dir: &std::path::Path, name: &str) {
+    app.run("tool.presets.save", json!({"path": dir.join(format!("{name}.pcpresets"))})).unwrap();
+    tool_preset_sets::read_again(app.ctx());
+}
+
+#[test]
+fn a_pick_resolves_against_the_menu_the_user_saw_and_the_menu_follows_the_saved_sets() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut app, id) = app(&files);
+    app.session.presets_mut().tool_presets_folder = Some(dir.path().to_path_buf());
+    show(&mut app, id, "tools");
+    let ctx = app.ctx().clone();
+
+    add_set(&mut app, dir.path(), "A set");
+    add_set(&mut app, dir.path(), "B set");
+    assert!(menu_is_stale(&app, "tools"), "the files came after the menu was given");
+    take(&mut app, &ctx);
+    assert!(!menu_is_stale(&app, "tools"), "the menu follows the files without any input in the manager");
+    let rows = labels(&app, "tools");
+    assert_eq!(rows[rows.len() - 3..], ["-", "A set", "B set"].map(String::from));
+    let at = rows.iter().position(|row| row == "A set").unwrap();
+
+    // The menu still shows A set when the user clicks it, though its file is gone and the saved sets read again.
+    std::fs::remove_file(dir.path().join("A set.pcpresets")).unwrap();
+    tool_preset_sets::read_again(&ctx);
+    app.framework.dialogs.set_json_field(&ctx, id, "menu", json!(at)).unwrap();
+    take(&mut app, &ctx);
+    let question = alerts::prompt_tag::<ManagerReplaceQuestion>(&app).expect("the question of the clicked set is open");
+    assert!(matches!(&question.1, SetSource::Saved(path) if path.ends_with("A set.pcpresets")), "the set clicked, not the row's new one: {:?}", question.1);
+    assert!(labels(&app, "tools").iter().all(|row| row != "A set"), "the next menu lacks the removed set");
 }

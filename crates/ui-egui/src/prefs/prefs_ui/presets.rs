@@ -7,6 +7,8 @@
 //! continues the requested replacement. Every change runs an engine command, so the control channel and MCP do the
 //! same without the questions.
 
+use std::sync::Arc;
+
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Entry};
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
@@ -232,11 +234,28 @@ pub(crate) struct ManagerReplaceQuestion(pub(crate) List, pub(crate) SetSource);
 /// The tag of the Yes / No / Cancel save question.
 pub(crate) struct ManagerSaveQuestion(List, Then, PresetSnapshot);
 
+/// The saved tool preset sets as (name, path), as the Tool Presets panel's menu lists them.
+type SavedSets = Vec<(String, String)>;
+
+/// The gear menu as it was given to the manager for a kind: each row's action, a separator as `None`, and the saved sets
+/// it listed. A pick resolves against these rows, the ones the user saw, and not against the saved sets of the moment,
+/// which a file added or removed since (or a slow disk that answered late) can have shifted.
+#[derive(Clone)]
+struct GivenMenu {
+    actions: Vec<Option<MenuAction>>,
+    saved: Arc<SavedSets>,
+}
+
+fn given_menu_id(kind: &str) -> egui::Id {
+    egui::Id::unique(("photocraft-preset-manager-menu", kind))
+}
+
 /// The gear menu's rows for `list`, a separator as `None`: Reset… and Replace…, then the named sets, then (tool presets)
-/// the saved sets by name when there are any.
-fn menu_rows(app: &PhotocraftApp, list: List) -> Vec<Option<(Label, MenuAction)>> {
+/// the saved sets by name when there are any. With the saved sets they were built from.
+fn menu_rows(app: &PhotocraftApp, list: List) -> (Vec<Option<(Label, MenuAction)>>, Arc<SavedSets>) {
     let item = |label: Label, action: MenuAction| Some((label, action));
-    match list {
+    let mut listed = Arc::default();
+    let rows = match list {
         List::Tools => {
             let mut rows = vec![
                 item(tl!("Reset Tool Presets…").into(), MenuAction::Ask(SetSource::Defaults)),
@@ -252,6 +271,7 @@ fn menu_rows(app: &PhotocraftApp, list: List) -> Vec<Option<(Label, MenuAction)>
                 rows.push(None);
             }
             rows.extend(saved.iter().cloned().map(|(name, path)| item(name.into(), MenuAction::Ask(SetSource::Saved(path)))));
+            listed = saved;
             rows
         }
         List::Contours => vec![
@@ -260,14 +280,18 @@ fn menu_rows(app: &PhotocraftApp, list: List) -> Vec<Option<(Label, MenuAction)>
             None,
             item(tl!("Contours").into(), MenuAction::Ask(SetSource::Named(CONTOUR_SET, tl!("Contours")))),
         ],
-    }
+    };
+    (rows, listed)
 }
 
-/// The gear menu of the manager's `kind`, each entry valued by its row in [`menu_rows`].
+/// The gear menu of the manager's `kind`, each entry valued by its row in [`menu_rows`]. The rows are kept for
+/// [`run_menu`], so give the entries to the manager as they are returned.
 pub(crate) fn menu_entries(app: &PhotocraftApp, kind: &str) -> Vec<Entry<usize>> {
     let Some(list) = List::of(kind) else { return Vec::new() };
-    menu_rows(app, list)
-        .into_iter()
+    let (rows, saved) = menu_rows(app, list);
+    let actions = rows.iter().map(|row| row.as_ref().map(|(_, action)| action.clone())).collect();
+    app.ctx().data_mut(|data| data.insert_temp(given_menu_id(kind), GivenMenu { actions, saved }));
+    rows.into_iter()
         .enumerate()
         .map(|(at, row)| match row {
             Some((label, _)) => Entry::new(at, label),
@@ -276,10 +300,23 @@ pub(crate) fn menu_entries(app: &PhotocraftApp, kind: &str) -> Vec<Entry<usize>>
         .collect()
 }
 
-/// Runs the gear menu entry at row `pick` of `kind`'s menu.
+/// Whether the saved sets that `kind`'s gear menu was built from are not those listed now: a set file was added or
+/// removed, or a slow first reading has since answered. Only the tool presets have saved sets.
+fn menu_is_stale(app: &PhotocraftApp, kind: &str) -> bool {
+    if kind != "tools" {
+        return false;
+    }
+    match app.ctx().data(|data| data.get_temp::<GivenMenu>(given_menu_id(kind))) {
+        Some(given) => *given.saved != *tool_preset_sets::listed(app),
+        None => true,
+    }
+}
+
+/// Runs the gear menu entry at row `pick` of the menu last given to the manager for `kind`.
 fn run_menu(app: &mut PhotocraftApp, kind: &str, pick: usize) {
     let Some(list) = List::of(kind) else { return };
-    let Some(Some((_, action))) = menu_rows(app, list).into_iter().nth(pick) else { return };
+    let given = app.ctx().data(|data| data.get_temp::<GivenMenu>(given_menu_id(kind)));
+    let Some(Some(action)) = given.and_then(|given| given.actions.into_iter().nth(pick)) else { return };
     match action {
         MenuAction::Ask(source) => ask_replace(app, list, source),
         MenuAction::Replace => replace(app, list, Then::LoadInstead),
@@ -553,6 +590,14 @@ fn take_manager(app: &mut PhotocraftApp) {
     let taken = manager.take();
     let shown = manager.kind().clone();
     if taken.kind.is_none() && taken.events.is_empty() && taken.actions.is_empty() && taken.menu.is_empty() {
+        // No input, but the saved sets can have changed under the menu: a file another window or program wrote, or a
+        // slow disk's first reading arriving late. The menu follows them, as the Tool Presets panel's does.
+        if menu_is_stale(app, &shown) {
+            let menu = menu_entries(app, &shown);
+            if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
+                manager.menu(menu);
+            }
+        }
         return;
     }
     let kind_changed = taken.kind.is_some();
