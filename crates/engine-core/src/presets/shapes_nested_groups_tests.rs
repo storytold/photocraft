@@ -98,8 +98,35 @@ fn a_top_level_group_stands_after_the_shape_it_was_added_after() {
     }
     edit(&mut s, json!({"action": "newGroup", "index": 2, "name": "Between"}));
     assert_eq!(shown(&s)[8..], ["First", "Second", "Between:", "Third"]);
+    // Without a place: after that group too, as it is the last one.
+    edit(&mut s, json!({"action": "newGroup", "name": "New"}));
+    assert_eq!(shown(&s)[8..], ["First", "Second", "Between:", "New:", "Third"]);
     edit(&mut s, json!({"action": "delete", "preset": "First"}));
-    assert_eq!(shown(&s)[8..], ["Second", "Between:", "Third"]);
+    assert_eq!(shown(&s)[8..], ["Second", "Between:", "New:", "Third"]);
+}
+
+/// A library group can be named like the group of the defined custom shapes, or like another one with spaces around it.
+#[test]
+fn a_group_is_found_by_its_exact_name_and_never_among_the_custom_shapes() {
+    let mut s = session();
+    let path = super::parse("M 0 0 L 90 0 L 90 90 Z").unwrap();
+    s.edit_state.custom_shapes.push(crate::edit_menu_cmds::CustomShape { name: "Twin".into(), path: path.clone() });
+    let twin = ShapePreset { name: "Twin".into(), path, id: None };
+    s.presets_mut().shapes.extend([super::CUSTOM_GROUP, "Set", " Set "].map(|name| Group::new(name, vec![twin.clone()])));
+    edit(&mut s, json!({"action": "newGroup", "parent": " Set ", "name": "In"}));
+    assert_eq!(s.presets().shapes.last().unwrap().subgroups.len(), 1);
+    edit(&mut s, json!({"action": "move", "preset": "Twin", "group": super::CUSTOM_GROUP, "to": "In"}));
+    assert_eq!(edit(&mut s, json!({"action": "delete", "preset": ["Twin"], "group": "In"}))["deleted"], 1);
+    assert_eq!(s.edit_state.custom_shapes.len(), 1, "the custom shape stays");
+}
+
+#[test]
+fn a_shape_moved_onto_its_own_place_leaves_the_group_beside_it() {
+    let mut s = session();
+    let before = shown(&s);
+    edit(&mut s, json!({"action": "move", "preset": "One", "to": "Outer", "index": 0}));
+    edit(&mut s, json!({"action": "move", "preset": "Four", "to": "Outer"}));
+    assert_eq!(shown(&s), before);
 }
 
 #[test]

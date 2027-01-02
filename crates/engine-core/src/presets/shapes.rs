@@ -722,10 +722,25 @@ fn free_group_name(s: &Session, name: &str) -> String {
     super::unique_group(name, |n| has_group(&s.presets().shapes, n))
 }
 
-/// The index in [`library`] of the group the param `key` names.
+/// The index in [`library`] of the group the param `key` names: as given when a group has exactly that name, else trimmed, as
+/// [`group_param`] reads it.
 fn named_group(groups: &[Group<ShapePreset>], p: &Value, key: &str, cmd: &str) -> Result<usize> {
     let name = req_str(p, key, cmd)?;
-    library(groups).iter().position(|g| g.name == name).ok_or_else(|| bad(cmd, format!("no group \"{name}\"")))
+    let given = p.get(key).and_then(Value::as_str).unwrap_or(name);
+    let at = |name: &str| library(groups).iter().position(|g| g.name == name);
+    at(given).or_else(|| at(name)).ok_or_else(|| bad(cmd, format!("no group \"{name}\"")))
+}
+
+/// The first shape `name` of the preset groups, in the group `p` names when it names one. A defined custom shape is none of
+/// them, also with a library group named like their group.
+fn library_shape(groups: &[Group<ShapePreset>], p: &Value, name: &str, cmd: &str) -> Option<(usize, usize)> {
+    let held = library(groups);
+    let only = match str_param(p, "group") {
+        Some(_) => Some(held.get(named_group(groups, p, "group", cmd).ok()?)?.name.as_str()),
+        None => None,
+    };
+    let of = |g: &Group<ShapePreset>| g.items.iter().position(|i| i.name == name);
+    held.iter().enumerate().filter(|(_, g)| only.is_none_or(|only| g.name == only)).find_map(|(gi, g)| Some((gi, of(g)?)))
 }
 
 /// Adds an empty group: in the group `parent`, or at the top level, right after the first `index` shapes there. Without
@@ -741,6 +756,8 @@ fn new_group(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     };
     let name = free_group_name(s, str_param(p, "name").unwrap_or("Group"));
     let defined = s.edit_state.custom_shapes.len();
+    // After the last group of the top level, which can stand between the defined custom shapes.
+    let last = s.presets().shapes.iter().map(|g| g.before.min(defined)).max().unwrap_or(0);
     let add = |list: &mut Vec<Group<ShapePreset>>, shapes: usize, last: usize| {
         let before = index.map_or(last, |i| i.min(shapes));
         // Right after the shape, so before the groups that stood there.
@@ -750,7 +767,7 @@ fn new_group(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let groups = &mut s.presets_mut().shapes;
     match parent {
         Some(parent) => drop(with_group(groups, parent, |g| add(&mut g.subgroups, g.items.len(), g.items.len()))),
-        None => add(groups, defined, 0),
+        None => add(groups, defined, last),
     }
     Ok(json!({"group": name}))
 }
@@ -766,9 +783,7 @@ fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Va
             // All or nothing: a missing name deletes none of the others.
             let mut found = Vec::new();
             for name in names.iter().filter_map(Value::as_str) {
-                let mut one = p.clone();
-                one["preset"] = json!(name);
-                found.push(locate(s, &one, cmd).ok().flatten().filter(|(gi, _)| *gi != stored).ok_or_else(|| none(name))?);
+                found.push(library_shape(&s.presets().shapes, p, name, cmd).ok_or_else(|| none(name))?);
             }
             found.sort_unstable();
             found.dedup();
@@ -780,13 +795,21 @@ fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Va
         "move" => {
             let name = req_str(p, "preset", cmd)?;
             let to = req_str(p, "to", cmd)?;
-            let (gi, ii) = locate(s, p, cmd)?.filter(|(gi, _)| *gi != stored).ok_or_else(|| none(name))?;
+            let place = p.get("position").is_some_and(|v| !v.is_null());
+            let source = if place { locate(s, p, cmd)?.filter(|(gi, _)| *gi != stored) } else { library_shape(&s.presets().shapes, p, name, cmd) };
+            let (gi, ii) = source.ok_or_else(|| none(name))?;
             let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
             let groups = &mut s.presets_mut().shapes;
-            if !has_group(groups, to) {
+            if named_group(groups, p, "to", cmd).is_err() {
                 groups.push(Group::new(to, Vec::new()));
             }
             let dest = named_group(groups, p, "to", cmd)?;
+            let reply = |at: usize| if place { json!({"group": to, "position": at}) } else { json!({"group": to}) };
+            // Onto its own place: taking it out and putting it back would move a group that stands beside it.
+            let last = library(groups).get(gi).map_or(0, |g| g.items.len().saturating_sub(1));
+            if gi == dest && index.map_or(last, |i| i.min(last)) == ii {
+                return Ok(reply(ii));
+            }
             let shape = take_shape(groups, gi, ii).ok_or_else(|| none(name))?;
             let at = with_group(groups, dest, |g| {
                 let at = index.map_or(g.items.len(), |i| i.min(g.items.len()));
@@ -794,7 +817,7 @@ fn edit_nested(s: &mut Session, action: &str, p: &Value, cmd: &str) -> Result<Va
                 g.subgroups.iter_mut().filter(|inner| inner.before > at).for_each(|inner| inner.before += 1);
                 at
             });
-            Ok(if p.get("position").is_some_and(|v| !v.is_null()) { json!({"group": to, "position": at}) } else { json!({"group": to}) })
+            Ok(reply(at.unwrap_or(0)))
         }
         "renameGroup" => {
             let groups = &mut s.presets_mut().shapes;
