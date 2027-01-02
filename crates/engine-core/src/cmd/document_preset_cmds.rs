@@ -98,6 +98,7 @@ pub(crate) fn validate_new_params(s: &Session, p: &Value) -> Result<()> {
             // Display-only: they change the Recent card this creation records, not the document.
             "unit" => (value.as_str().is_some_and(|v| UNITS.contains(&v)), "px, in, cm, mm, pt or pica".into()),
             "resolutionUnit" => (value.as_str().is_some_and(|v| RESOLUTION_UNITS.contains(&v)), "in or cm".into()),
+            "paper" => (serde_json::from_value(value.clone()).is_ok_and(is_page), "[width, height] in inches, both positive".into()),
             _ => return Err(bad(cmd, format!("unknown parameter `{key}`"))),
         };
         if !valid {
@@ -118,6 +119,11 @@ pub(crate) fn validate_new_params(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Whether `sides` are the width and height of a page.
+fn is_page(sides: [f64; 2]) -> bool {
+    sides.iter().all(|side| side.is_finite() && *side > 0.0)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSettings {
@@ -136,6 +142,10 @@ pub struct DocumentSettings {
     /// Display units only; width/height are always pixels and resolution is always ppi.
     pub unit: String,
     pub resolution_unit: String,
+    /// The page, `[width, height]` in inches, that the pixels were rounded from, so an A4 page still reads 210 x 297 mm
+    /// (#28337). Display only, like the units; absent when the size was given in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<[f64; 2]>,
 }
 
 impl DocumentSettings {
@@ -170,6 +180,9 @@ impl DocumentSettings {
         }
         if !UNITS.contains(&self.unit.as_str()) || !RESOLUTION_UNITS.contains(&self.resolution_unit.as_str()) {
             return Err("Unknown dimension or resolution display unit".into());
+        }
+        if self.paper.is_some_and(|sides| !is_page(sides)) {
+            return Err("A page's width and height must be positive numbers of inches".into());
         }
         Ok(())
     }
@@ -382,7 +395,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Document Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str (trimmed, ASCII case-insensitive unique, 1..255 characters),"settings":{"width":px,"height":px,"resolution":ppi=72,"mode":"bitmap|rgb|gray|cmyk|lab"="rgb","depth":8|16|32=8 (bitmap: 1),"background":"white|black|transparent|backgroundColor|#rrggbb"="white" (bitmap: not transparent),"backgroundColor":[r,g,b]?,"unit":"px|in|cm|mm|pt|pica"="px","resolutionUnit":"in|cm"="in"}}"##,
+            params: r##"{"name":str (trimmed, ASCII case-insensitive unique, 1..255 characters),"settings":{"width":px,"height":px,"resolution":ppi=72,"mode":"bitmap|rgb|gray|cmyk|lab"="rgb","depth":8|16|32=8 (bitmap: 1),"background":"white|black|transparent|backgroundColor|#rrggbb"="white" (bitmap: not transparent),"backgroundColor":[r,g,b]?,"unit":"px|in|cm|mm|pt|pica"="px","resolutionUnit":"in|cm"="in","paper":[width,height]? (inches: the page the pixels were rounded from, shown exactly)}}"##,
             enabled: always,
             run: save,
             journal: true,
@@ -412,7 +425,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "List Recent Document Settings",
             menu: &[],
             shortcut: None,
-            params: "{} -> {recent:[settings]} (newest first; each settings.command params minus unit/resolutionUnit go to file.new)",
+            params: "{} -> {recent:[settings]} (newest first; each settings.command params minus unit/resolutionUnit/paper go to file.new)",
             enabled: always,
             run: |s, _| Ok(json!({"recent":s.presets().recent_documents})),
             journal: false,

@@ -235,8 +235,8 @@ pub(crate) fn profiles(app: &PhotocraftApp) -> Vec<ColorProfiles> {
         .collect()
 }
 
-/// The params of `file.new` for what the dialog answered. The display units ride along, so the Recent card `file.new`
-/// records for this creation carries them.
+/// The params of `file.new` for what the dialog answered. The display units and the exact page ride along, so the Recent
+/// card `file.new` records for this creation carries them.
 pub(crate) fn create_params(options: &DocumentOptions) -> Value {
     let mode = MODES.iter().find(|(_, shown)| *shown == options.color_mode).map_or("rgb", |(mode, _)| mode_key(*mode));
     let mut params = json!({
@@ -265,6 +265,9 @@ pub(crate) fn create_params(options: &DocumentOptions) -> Value {
     if let Some(profile) = &options.profile {
         params["profile"] = json!(profile);
     }
+    if let Some(paper) = options.paper {
+        params["paper"] = json!(paper);
+    }
     params
 }
 
@@ -292,7 +295,7 @@ fn unit_key(unit: UnitKind) -> &'static str {
 }
 
 /// The settings as `document.presets.save` and `document.recent.add` take them: what `file.new` takes (but the name and
-/// the artboard, which the engine's settings do not hold) plus the display units.
+/// the artboard, which the engine's settings do not hold) plus the display units and the exact page.
 pub(crate) fn to_settings(options: &DocumentOptions) -> Value {
     let mut settings = create_params(options);
     if let Some(fields) = settings.as_object_mut() {
@@ -309,6 +312,7 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
     let mut options = DocumentOptions::default();
     options.size = PixelSize::new(settings.width, settings.height);
     options.pixels_per_inch = f64::from(settings.resolution);
+    options.paper = settings.paper;
     options.unit = match settings.unit.as_str() {
         "in" => UnitKind::Inches,
         "cm" => UnitKind::Centimetres,
@@ -360,3 +364,6 @@ mod tests;
 
 #[cfg(test)]
 mod saved_tab_tests;
+
+#[cfg(test)]
+mod saved_physical_size_tests;
