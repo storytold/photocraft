@@ -127,6 +127,8 @@ fn measured_mask(l: &Layer) -> Option<&LayerMask> {
 /// no feather, hidden by default, every painted pixel fully revealing, and something revealed. Any other mask (disabled, soft edges,
 /// density, feather, revealed by default), a layer that also has a vector mask, layer effects or clipping leave `bounds`
 /// as they are, and so does a mask tile whose scratch pixels can't be read. Tiles outside `bounds` are not read.
+/// The result is the area the mask reveals inside the layer's pixel bounds: the layer's own alpha is not read, so where
+/// its content does not fill those bounds the result can include transparent area.
 fn masked(l: &Layer, bounds: Rect) -> Rect {
     let Some(m) = measured_mask(l).filter(|_| !bounds.is_empty()) else { return bounds };
     let format = m.surface.format();
