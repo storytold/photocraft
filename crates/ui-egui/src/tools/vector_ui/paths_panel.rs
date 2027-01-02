@@ -277,6 +277,11 @@ pub(crate) fn command_params(app: &PhotocraftApp, command: PathsCommands, path: 
     }
 }
 
+/// Selects the layer `layer`'s own path as the Paths panel does on a click of its row.
+pub(crate) fn select_layer_path(app: &mut PhotocraftApp, layer: u64) {
+    apply(app, PathsEvent::Select(Some(PathRef::Layer(layer))));
+}
+
 /// The one mapping from the panel's events to commands. A row command takes its row from the event, and the selected
 /// row when the event has none.
 pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {

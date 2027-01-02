@@ -105,6 +105,10 @@ mod type_locked_alert_tests;
 #[path = "properties_type_size_typed_box_tests.rs"]
 mod type_size_typed_box_tests;
 
+#[cfg(test)]
+#[path = "shape_path_mask_page_tests.rs"]
+mod shape_path_mask_page_tests;
+
 /// The page a selection of several layers shows (#25385).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MixedPage {
@@ -180,6 +184,26 @@ impl DisplayOrder<usize> for InvertPages {
 }
 
 impl ItemSource<usize> for InvertPages {}
+
+/// The two pages of a live shape layer's Properties: Shape Properties and Masks (#31403).
+struct ShapePages;
+
+impl DisplayOrder<usize> for ShapePages {
+    fn len(&self) -> usize {
+        2
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < 2).then_some(*key)
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(shape_tab_face(at).0))
+    }
+}
+
+impl ItemSource<usize> for ShapePages {}
 
 /// The Properties title of an adjustment layer shown with Adjustment and Mask tabs, as in the reference application:
 /// the kind's name, never the layer's (Invert #25677, Posterize #25888). `None` for every other layer.
@@ -355,12 +379,18 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // An Invert layer's two pages: their tabs stand in the header row, beside the title (#25754). The page is kept
     // by the inspector's target, as the body's own state is: another target of the same layer opens on Adjustment.
     let page_id = layer.map_or(egui::Id::NULL, |l| tab_page_id(app, l.id));
+    // A live shape layer's two pages: Shape Properties and Masks (#31403), present even without a layer mask.
+    // Kept by the document and the shown layer, not the whole target: a page action on a shape shown beside another active
+    // layer makes the shape active, and its open page stays.
+    let shape_page_id = egui::Id::unique(("shape-properties-tabs", doc.id, layer.map(|l| l.id)));
     if shown == Body::Layer
         && let Some(l) = layer
         && matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))
     {
         let has_mask = l.mask.is_some() || l.vector_mask.is_some();
         inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| invert_tabs(ui, room, page_id, has_mask));
+    } else if shown == Body::Layer && layer.is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.live.is_some())) {
+        inspector = inspector.title_room(invert_tabs_room(ui)).title_control(move |ui, _, room| shape_tabs(ui, room, shape_page_id));
     }
     inspector.show(ui, |ui, _| {
         if combine && matches!(shown, Body::Document | Body::Layer) {
@@ -382,7 +412,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
             Body::Document => document_body(app, ui, selected),
             Body::Layer => {
                 let several = if page == MixedPage::Active { several_layers_box(app) } else { None };
-                layer_body(app, ui, layer, components, several, page_id);
+                layer_body(app, ui, layer, components, several, page_id, shape_page_id);
             }
         }
     });
@@ -486,7 +516,16 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
 /// The controls of the active layer by kind. A frame comes before the kind sections. `components`: the Transform
 /// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
 /// `invert_page`: where the header's tabs keep an Invert layer's page.
-fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>, invert_page: egui::Id) {
+/// `shape_page`: where the header's tabs keep a live shape layer's page (#31403).
+fn layer_body(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    layer: &Layer,
+    components: bool,
+    several: Option<[f64; 4]>,
+    invert_page: egui::Id,
+    shape_page: egui::Id,
+) {
     if let LayerContent::Adjustment(adj) = &layer.content {
         if matches!(adj, photocraft_doc::Adjustment::Invert) {
             invert_properties(app, ui, layer, adj, invert_page);
@@ -499,6 +538,16 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, compone
         crate::artboard_ui::properties(app, ui, layer);
     } else if layer.frame.is_some() {
         crate::frame_tool::properties(app, ui, layer);
+    } else if let LayerContent::Shape(sh) = &layer.content
+        && if sh.live.is_none() { app.session.active().is_none_or(|st| st.selected_layers().len() <= 1) } else { self::invert_page(ui.ctx(), shape_page) == 1 }
+    {
+        // A path-only shape alone has only the masks page (with several layers selected it keeps the Transform, Align
+        // and Distribute of the selection); a live shape shows it when the Masks tab is selected (#31403).
+        if layer.vector_mask.is_some() {
+            crate::mask_props_ui::vector_properties(app, ui, layer);
+        } else {
+            crate::mask_props_ui::shape_mask_page(app, ui, layer);
+        }
     } else {
         // Transform, Align, the kind's sections and Quick Actions.
         crate::layer_props_ui::properties(app, ui, layer, components, several);
@@ -519,6 +568,31 @@ fn invert_tabs_room(ui: &egui::Ui) -> f32 {
 /// The name and the icon of an Invert layer's tab for `page`: its adjustment page, or its mask page.
 fn invert_tab_face(page: usize) -> (&'static str, IconId) {
     if page == 0 { (tl!("Adjustment"), IconId::new("adjustments")) } else { (tl!("Mask"), IconId::new("layer_mask")) }
+}
+
+/// The name and the icon of a live shape layer's tab for `page`: its shape properties page, or its masks page (#31403).
+fn shape_tab_face(page: usize) -> (&'static str, IconId) {
+    if page == 0 { (tl!("Shape Properties"), IconId::new("vector-shape")) } else { (tl!("Masks"), IconId::new("layer_mask")) }
+}
+
+/// A live shape layer's Shape Properties and Masks tabs, as icon tabs in `room` beside the title (#31403).
+fn shape_tabs(ui: &mut egui::Ui, room: egui::Rect, page_id: egui::Id) {
+    let mut page = invert_page(ui.ctx(), page_id);
+    let height = StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| cx.control().height);
+    let rect = egui::Rect::from_center_size(room.center(), egui::vec2(room.width(), height));
+    let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt(page_id).max_rect(rect));
+    let strip = TabStrip::new(Label::from(tl!("Shape properties"))).kind(TabKind::Icon).shown(page).show_items(&mut strip_ui, &ShapePages, &mut |key, _| {
+        let (label, icon) = shape_tab_face(*key);
+        Tab::new(Label::from(label)).icon(icon)
+    });
+    for event in strip.response.events {
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+            && let Some(key) = keys.into_iter().last()
+        {
+            page = key.min(1);
+        }
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(page_id, page));
 }
 
 /// An Invert layer's Adjustment and Mask tabs, as icon tabs in `room`, the room the header's title row keeps beside

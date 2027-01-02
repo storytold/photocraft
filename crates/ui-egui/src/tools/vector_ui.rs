@@ -51,6 +51,7 @@ pub(crate) use path_ops::{
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
 pub(crate) use paths_panel::has_layer_row;
+pub(crate) use paths_panel::select_layer_path;
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
 use pen::pen_path_op;

@@ -11,11 +11,12 @@ use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::Row;
 use craft::ui::list::ThumbSize;
 use craft::ui::primitives::textures::Revision;
-use craft::ui::runtime::env::{UnitKind, with_env};
+use craft::ui::runtime::env::{ThemeScope, UnitKind, with_env};
 use craft::ui::sections::Section;
+use craft::ui::style::StyleCx;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
-use photocraft_doc::{Layer, LayerContent};
+use photocraft_doc::{Layer, LayerContent, VectorMask};
 use photocraft_engine::channel_cmds::ChannelTarget;
 use serde_json::{Value, json};
 
@@ -237,6 +238,100 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
     let section =
         MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: false, actions: None };
     mask_section(app, ui, layer, &section, None, sh.density, sh.feather);
+}
+
+/// The dedicated Masks page for a shape layer's path (#31403): thumbnail and `Shape Path` name,
+/// Add Layer Mask and Target Shape Path buttons (pressed while the shape's path is the target path, and targeting it
+/// when clicked), Density and Feather through `layer.vectorMask.edit`,
+/// greyed Refine buttons, and the four-button mask footer.
+pub fn shape_mask_page(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
+    let LayerContent::Shape(sh) = &layer.content else { return };
+    if layer.vector_mask.is_some() {
+        return;
+    }
+    let gap = StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| cx.tokens.space.gap.row);
+    // The button is pressed while this shape's own path is the one path commands act on: not while a saved path, the
+    // shown Work Path or another layer's path takes precedence, nor after a Path Selection click put the path away.
+    let shape_path_targeted = app.session.active().is_some_and(|st| st.active_layer == Some(layer.id))
+        && crate::vector_ui::active_path_name(app).as_deref() == Some("layer")
+        && !crate::vector_ui::active_path_is_saved(app);
+    let (add_mask, target_path) = {
+        let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
+        let preview = VectorMask { path: sh.path.clone(), enabled: true, linked: true, density: 1.0, feather: 0.0 };
+        let thumb_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (doc.id, layer.id, doc.size.width, doc.size.height, crate::mask_thumbs_ui::vector_fingerprint(&preview)).hash(&mut h);
+            h.finish()
+        };
+        ui.horizontal(|ui| {
+            Picture::new(tl!("Shape Path"), thumb_key, || crate::mask_thumbs_ui::vector_thumb_image(doc, &preview, 48))
+                .extent(PictureSize::Sample(ThumbSize::Small))
+                .checker(false)
+                .show(ui);
+            ui.label(tl!("Shape Path"));
+            let add = IconButton::new(IconId::new("layer_mask"))
+                .label(tl!("Add Layer Mask"))
+                .tooltip(tl!("Add Layer Mask"))
+                .enabled(layer.mask.is_none())
+                .show(ui)
+                .clicked();
+            let target = IconButton::new(IconId::new("vector-shape"))
+                .label(tl!("Target Shape Path"))
+                .tooltip(tl!("Target Shape Path"))
+                .selected(shape_path_targeted)
+                .show(ui)
+                .clicked();
+            (add, target)
+        })
+        .inner
+    };
+
+    // This page draws its own four-button footer below, so the section has no action row.
+    let section =
+        MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: false, actions: None };
+    mask_section(app, ui, layer, &section, None, sh.density, sh.feather);
+
+    ui.add_space(gap);
+    let load_selection = ui
+        .horizontal(|ui| {
+            let load =
+                IconButton::new(IconId::new("rect_dashed")).label(tl!("Load Selection from Mask")).tooltip(tl!("Load Selection from Mask")).show(ui).clicked();
+            IconButton::new(IconId::new("check")).label(tl!("Apply Mask")).tooltip(tl!("Apply Mask")).enabled(false).show(ui);
+            IconButton::new(IconId::new("eye")).label(tl!("Disable Mask")).tooltip(tl!("Disable Mask")).enabled(false).show(ui);
+            IconButton::new(IconId::new("trash")).label(tl!("Delete Mask")).tooltip(tl!("Delete Mask")).enabled(false).show(ui);
+            load
+        })
+        .inner;
+
+    // `app.run` reports a refusal in the status bar itself, in the interface language.
+    // A live shape selected beside another layer may be shown while that layer is active: the mask target and the
+    // path Make Selection reads both belong to the active layer, so the shown shape becomes the active one first, the
+    // selection kept.
+    let shown_is_active = !(add_mask || load_selection || target_path)
+        || app.session.active().is_none_or(|st| st.active_layer == Some(layer.id))
+        || app.run("layer.select", json!({"layer": layer.id.0, "mode": "add"})).is_ok();
+    if !shown_is_active {
+        return;
+    }
+    if target_path {
+        // As a click on the layer's row in the Paths panel: the shape's path is the target path commands act on, ahead
+        // of a saved path or the Work Path, and a Path Selection click no longer leaves it put away.
+        app.ui.unselected_shape_path = None;
+        crate::vector_ui::select_layer_path(app, layer.id.0);
+    }
+    if add_mask {
+        let _ = app.run("layer.layerMask.revealAll", json!({"layer": layer.id.0}));
+    }
+    if load_selection {
+        // The area of the shape's path, as Make Selection takes it, not the fill and stroke the shape paints (its
+        // transparency): a shape without a fill still selects its inside, and a stroke past the path adds nothing.
+        // Feather 0 and nothing remembered for the Make Selection dialog; the one step is named as its selections are.
+        let revision = app.session.active().map(|st| st.revision);
+        if app.run("path.toSelection", json!({"name": "layer", "feather": 0, "remember": false})).is_ok() {
+            crate::canvas_tool_menu::pen_dialogs::name_make_selection_step(app, revision);
+        }
+    }
 }
 
 fn feather_scale(key: &str) -> SliderScale {
