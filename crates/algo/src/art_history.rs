@@ -904,8 +904,9 @@ pub struct StampParams<'a> {
     pub lock_transparent: bool,
     pub alpha: Option<usize>,
     /// White in the destination's colour channels: a stroke also starts where the destination is
-    /// closer to it than Tolerance, and see-through pixels are compared as they look over it.
-    /// `None` leaves both out.
+    /// closer to it than Tolerance, see-through pixels are compared as they look over it, and a
+    /// see-through source gives a generated stroke its colour as it looks over this white (#31974).
+    /// `None` leaves all three out.
     pub white: Option<&'a [f32]>,
 }
 
