@@ -48,6 +48,9 @@ mod image_scroll_bounds_tests;
 #[cfg(test)]
 #[path = "layer_edges_drawing_tests.rs"]
 mod layer_edges_drawing_tests;
+#[cfg(test)]
+#[path = "quick_mask_proxy_preview_tests.rs"]
+mod quick_mask_proxy_preview_tests;
 
 #[cfg(test)]
 #[path = "line_border_color_tests.rs"]
@@ -896,7 +899,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         };
         let overlay = overlay.map(|prep| prep.source(app));
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
-        let mapping = (bounds != doc.bounds() || composite.as_ref().is_some_and(|c| c.is_part())).then(|| placement(bounds));
+        let mapping = (bounds != doc.bounds() || composite.as_ref().is_some_and(|c| c.is_part() || c.is_reduced())).then(|| placement(bounds));
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
         if let Some(picture) = &gpu {
             let under = cells.map(|(cell, [light, dark])| CheckerUnder {
@@ -919,7 +922,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let started = crate::gpu_canvas::now_ms();
             let display =
                 RasterDisplay::new(Label::Empty, overlay as &dyn RasterSource).id_salt("pc-channel-view").unfiltered(app.ui.view.pixel_art_preview).picture();
-            let display = match mapping {
+            let overlay_bounds = overlay.bounds();
+            let overlay_mapping = (overlay_bounds != doc.bounds() || overlay.is_reduced()).then(|| placement(overlay_bounds));
+            let display = match overlay_mapping {
                 Some(frame) => display.mapped(frame, 1),
                 None => display,
             };
