@@ -137,7 +137,7 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
     let compare = crate::canvas::compare_split::view(app);
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare);
-    let view = (bar_view(app), new_type_size(app));
+    let view = (bar_view(app), new_type_size(app), crate::screen_picker::version(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
 
@@ -347,6 +347,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                     crate::type_panels_ui::color_picker::pending_key(app),
                     // Its Align To drop-down shows the Move tool's option, which the options bar's Align To also sets.
                     app.ui.tool_options.move_align_to_canvas,
+                    // A completed screen pick from Fill/Stroke or Gradient popovers must re-run the panel to take the colour.
+                    crate::screen_picker::version(app),
                 ),
             ),
         ),
@@ -384,7 +386,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         // every pass that shows the panel, they also keep the frame scheduled in which they are read again.
         "toolPresets" => settings(app, (super::preset_browser::panel_key(app, id), super::preset_panels::tool_preset_sets::listed(app))),
         // With a gradient fill layer selected, the editor shows that layer's Properties.
-        "gradientEditor" => version(app, colours(app)),
+        "gradientEditor" => version(app, (colours(app), crate::screen_picker::version(app))),
         // Clicking a note on the canvas selects it without a command, and so does switching documents (#31271).
         "notes" => version(app, (app.session.active_generation(), crate::analysis::selected_note(app))),
         _ => version(app, ()),
@@ -692,7 +694,7 @@ where
 /// arranged panes); each view as stored, with the view commands queued for its next pass and its requested zoom motion (an ease or a direct jump); the
 /// document windows, the arrangement and its dividers, and the status item the arranged panes' status bars show; the View menu's options and the panels shown (the scroll bars
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
-/// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
+/// type caret, a picked guide, the samplers, slices, frames and artboards), and a screen pick's start, end and stored sample (the task bars' eyedroppers take them), whose drags and keys change them without a
 /// command; the canvas menu and where the Brush Preset picker is open; whether a dialog is open (it holds back the tools and the task bars); the Layers panel's hovered layer, which the Move tool outlines; the previews a dialog or a panel drag shows
 /// on the canvas (an adjustment's live values or its held previous state, a filter's or Levels' preview, Color Range's mask, the blend mode
 /// the Layers panel's list previews); the previews that follow a dialog's fields or a list's hover (Layer Style's
@@ -738,6 +740,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::crop_task_bar::eligible(app),
         crate::crop_ui::pending(app),
         app.canvas_tools.crop.tool.straighten_armed(),
+        // The shape task bar's eyedropper takes a finished pick inside the cached view (`shape_task_bar::show`).
+        crate::screen_picker::version(app),
     );
     // A Zoom tool held by its key zooms in whatever its direction; a tap's release ends that and changes no tool.
     let zoom_held = crate::spring_tools::holds(app, Tool::Zoom);

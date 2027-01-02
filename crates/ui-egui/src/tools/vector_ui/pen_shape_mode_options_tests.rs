@@ -403,3 +403,238 @@ fn the_stroke_width_and_type_stay_as_they_are_today() {
     assert_eq!(h.state().ui.tool_options.stroke_width, 5.0, "the width field still edits the tool option");
     assert!(h.query_by_role_and_label(Role::Button, "Stroke style").is_some(), "the stroke type button stays");
 }
+
+/// #35685: in Pen tool Shape mode, clicking the Fill popover's Eyedropper button starts a screen
+/// pick, invalidates the memoized options bar version when it starts and completes, and applies the
+/// sampled colour to the next Pen shape (and to a selected shape layer).
+#[test]
+fn pen_shape_mode_fill_eyedropper_samples_and_moves_options_bar_version() {
+    use craft::theme::Srgba;
+
+    let mut h = shape_bar();
+    h.state_mut().services.screen_capture =
+        Some(std::sync::Arc::new(|| Box::new(craft::color_ui::ui::StillCapture::color(Srgba::rgb(1.0, 136.0 / 255.0, 0.0)))));
+    let version_before = crate::panels::region_versions::options_bar(h.state());
+    chip(&h, "Fill:").click();
+    h.run_steps(3);
+    h.get_by_label("Sample color from the screen").click();
+    h.run_steps(1);
+    let version_during = crate::panels::region_versions::options_bar(h.state());
+    assert_ne!(version_during, version_before, "starting a screen pick moves the options bar version");
+    h.run_steps(6);
+    let [r, g, b, _] = h.state().ui.tool_options.shape_fill_color;
+    assert!((r - 1.0).abs() < 0.01 && (g - 136.0 / 255.0).abs() < 0.01 && b < 0.01, "sampled orange becomes the Pen fill default, got {r} {g} {b}");
+    square(&mut h);
+    let [sr, sg, sb, _] = color_of(the_shape(&h).fill.as_ref().expect("the Pen shape has a fill"));
+    assert!((sr - 1.0).abs() < 0.01 && (sg - 136.0 / 255.0).abs() < 0.01 && sb < 0.01, "the next Pen shape uses the sampled orange, got {sr} {sg} {sb}");
+}
+
+/// #35685: when a screen pick finishes in `screen_picker::tick`, the options bar, Properties and
+/// Gradient Editor panel versions all advance so `AppShell` re-runs them to consume the sampled colour.
+#[test]
+fn screen_picker_completion_advances_options_bar_and_properties_versions() {
+    use craft::color_ui::ui::ScreenPickGesture;
+    use craft::theme::Srgba;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
+    app.ui.tool = Tool::Pen;
+    app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Shape;
+    app.services.screen_capture = Some(std::sync::Arc::new(|| Box::new(craft::color_ui::ui::StillCapture::color(Srgba::rgb(0.25, 0.5, 0.75)))));
+    let ctx = app.ctx().clone();
+    let bar_before = crate::panels::region_versions::options_bar(&app);
+    let props_before = crate::panels::region_versions::panel(&app, "properties");
+    let grad_before = crate::panels::region_versions::panel(&app, "gradientEditor");
+    let canvas_before = crate::panels::region_versions::canvas(&app);
+
+    crate::screen_picker::hold(&mut app, &ctx, ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill), ScreenPickGesture::Clicked);
+    assert!(crate::screen_picker::busy(&app));
+    let bar_armed = crate::panels::region_versions::options_bar(&app);
+    let props_armed = crate::panels::region_versions::panel(&app, "properties");
+    let grad_armed = crate::panels::region_versions::panel(&app, "gradientEditor");
+    assert_ne!(bar_armed, bar_before, "starting a pick moves options_bar version");
+    assert_ne!(props_armed, props_before, "starting a pick moves properties version");
+    assert_ne!(grad_armed, grad_before, "starting a pick moves gradientEditor version");
+    let canvas_armed = crate::panels::region_versions::canvas(&app);
+    assert_ne!(canvas_armed, canvas_before, "starting a pick moves the canvas version (the task bars' eyedroppers run inside it)");
+
+    // Tick starts the StillCapture and settles its colour in the same pass.
+    let still_busy = crate::screen_picker::tick(&mut app, &ctx);
+    assert!(!still_busy, "StillCapture settles immediately");
+    let bar_done = crate::panels::region_versions::options_bar(&app);
+    let props_done = crate::panels::region_versions::panel(&app, "properties");
+    let grad_done = crate::panels::region_versions::panel(&app, "gradientEditor");
+    assert_ne!(bar_done, bar_armed, "completing a pick moves options_bar version");
+    assert_ne!(props_done, props_armed, "completing a pick moves properties version");
+    assert_ne!(grad_done, grad_armed, "completing a pick moves gradientEditor version");
+    assert_ne!(bar_done, bar_before, "completed options_bar version differs from before the pick");
+    assert_ne!(props_done, props_before, "completed properties version differs from before the pick");
+    assert_ne!(grad_done, grad_before, "completed gradientEditor version differs from before the pick");
+    let canvas_done = crate::panels::region_versions::canvas(&app);
+    assert_ne!(canvas_done, canvas_armed, "completing a pick moves the canvas version");
+    assert_ne!(canvas_done, canvas_before, "completed canvas version differs from before the pick");
+    let taken = crate::screen_picker::take(&mut app, ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill));
+    assert!(taken.is_some(), "the completed sample waits for its owner");
+}
+
+/// #35685: a held drag on the Fill popover's screen-pick button inside the app window returns the
+/// live sample without queueing a committed `take()` or bumping `screen_pick_revision`; only the
+/// release inside the window queues the sampled colour once and applies it.
+#[test]
+fn screen_picker_hold_queues_sample_only_on_in_window_release() {
+    use egui::{Color32, ColorImage, Event, PointerButton, ViewportCommand, ViewportId, pos2};
+
+    let mut h = shape_bar();
+    chip(&h, "Fill:").click();
+    h.run_steps(3);
+    let button = h.get_by_label("Sample color from the screen").rect().center();
+    let drag_a = button + vec2(40.0, 40.0);
+    let drag_b = drag_a + vec2(4.0, 0.0);
+    let ctx = h.ctx.clone();
+    let size = vec2(1800.0, 700.0);
+    let mut time = 10.0;
+    let mut step = |app: &mut PhotocraftApp, events: Vec<Event>| {
+        time += 0.25;
+        let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), size);
+        let mut raw = egui::RawInput { screen_rect: Some(rect), time: Some(time), events, ..Default::default() };
+        let vp = raw.viewports.entry(ViewportId::ROOT).or_default();
+        vp.inner_rect = Some(rect);
+        vp.native_pixels_per_point = Some(1.0);
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::screen_picker::tick(app, ui.ctx());
+                app.framework.windows.note_main(ui);
+                let tool = app.ui.tool;
+                ui.horizontal(|ui| super::options_bar(app, ui, tool));
+                crate::dialogs::run(app, ui);
+            });
+        });
+        out.textures_delta.clear();
+        out
+    };
+
+    // Press on the eyedropper button, then drag inside the window to trigger a viewport screenshot.
+    let _ = step(
+        h.state_mut(),
+        vec![Event::PointerMoved(button), Event::PointerButton { pos: button, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+    );
+    let out = step(h.state_mut(), vec![Event::PointerMoved(drag_a)]);
+    let mut completed = false;
+    if let Some(vp) = out.viewport_output.get(&ViewportId::ROOT) {
+        for cmd in &vp.commands {
+            if let ViewportCommand::Screenshot(cb) = cmd {
+                cb.clone().complete(std::sync::Arc::new(ColorImage::filled([1800, 700], Color32::from_rgb(20, 180, 90))));
+                completed = true;
+            }
+        }
+    }
+    assert!(completed, "Held drag inside the window issues a viewport screenshot");
+
+    // Second Held pass: samples the completed frame, but must NOT queue take() or bump revision or edit fill.
+    let rev_before = h.state().screen_pick_revision;
+    let fill_before = h.state().ui.tool_options.shape_fill_color;
+    let _ = step(h.state_mut(), vec![Event::PointerMoved(drag_b)]);
+    assert_eq!(h.state().screen_pick_revision, rev_before, "Held drag must not bump screen_pick_revision");
+    assert_eq!(h.state().ui.tool_options.shape_fill_color, fill_before, "Held drag must not commit the fill colour");
+    assert!(
+        crate::screen_picker::take(h.state_mut(), ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill)).is_none(),
+        "Held drag must not queue a committed take() sample"
+    );
+
+    // Release inside the window: queues the sampled colour once and bumps revision.
+    let _ = step(h.state_mut(), vec![Event::PointerButton { pos: drag_b, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    assert_ne!(h.state().screen_pick_revision, rev_before, "Release inside the window bumps screen_pick_revision");
+    // Next pass: options_bar takes the queued sample and applies it to the Pen fill colour.
+    let _ = step(h.state_mut(), Vec::new());
+    let [r, g, b, _] = h.state().ui.tool_options.shape_fill_color;
+    assert!(
+        (r - 20.0 / 255.0).abs() < 0.01 && (g - 180.0 / 255.0).abs() < 0.01 && (b - 90.0 / 255.0).abs() < 0.01,
+        "in-window release applies sampled green, got {r} {g} {b}"
+    );
+    assert!(crate::screen_picker::take(h.state_mut(), ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill)).is_none(), "queued sample is consumed once");
+}
+
+/// #35685: an in-window release queues its sample for the document/layer active at release; if
+/// another document becomes active before the owner takes it, the sample is dropped and does not
+/// edit the new document's selected shape.
+#[test]
+fn screen_picker_in_window_release_sample_is_dropped_when_document_changes() {
+    use egui::{Color32, ColorImage, Event, PointerButton, ViewportCommand, ViewportId, pos2};
+
+    let mut h = shape_bar();
+    // Create a second document B with its own shape layer, then switch back to document A.
+    h.state_mut().run("file.new", json!({"width": 200, "height": 150})).unwrap();
+    square(&mut h);
+    let doc_b_fill_before = color_of(the_shape(&h).fill.as_ref().expect("doc B shape has a fill"));
+    assert!(h.state_mut().session.set_active(0));
+
+    chip(&h, "Fill:").click();
+    h.run_steps(3);
+    let button = h.get_by_label("Sample color from the screen").rect().center();
+    let drag_a = button + vec2(40.0, 40.0);
+    let ctx = h.ctx.clone();
+    let size = vec2(1800.0, 700.0);
+    let mut time = 10.0;
+    let mut step = |app: &mut PhotocraftApp, events: Vec<Event>| {
+        time += 0.25;
+        let rect = egui::Rect::from_min_size(pos2(0.0, 0.0), size);
+        let mut raw = egui::RawInput { screen_rect: Some(rect), time: Some(time), events, ..Default::default() };
+        let vp = raw.viewports.entry(ViewportId::ROOT).or_default();
+        vp.inner_rect = Some(rect);
+        vp.native_pixels_per_point = Some(1.0);
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::screen_picker::tick(app, ui.ctx());
+                app.framework.windows.note_main(ui);
+                let tool = app.ui.tool;
+                ui.horizontal(|ui| super::options_bar(app, ui, tool));
+                crate::dialogs::run(app, ui);
+            });
+        });
+        out.textures_delta.clear();
+        out
+    };
+
+    // Press, drag inside the window to capture a green frame, then release over document A.
+    let _ = step(
+        h.state_mut(),
+        vec![Event::PointerMoved(button), Event::PointerButton { pos: button, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+    );
+    let out = step(h.state_mut(), vec![Event::PointerMoved(drag_a)]);
+    let mut completed = false;
+    if let Some(vp) = out.viewport_output.get(&ViewportId::ROOT) {
+        for cmd in &vp.commands {
+            if let ViewportCommand::Screenshot(cb) = cmd {
+                cb.clone().complete(std::sync::Arc::new(ColorImage::filled([1800, 700], Color32::from_rgb(20, 180, 90))));
+                completed = true;
+            }
+        }
+    }
+    assert!(completed, "Held drag inside the window issues a viewport screenshot");
+    let fill_default_before = h.state().ui.tool_options.shape_fill_color;
+    let _ = step(h.state_mut(), vec![Event::PointerButton { pos: drag_a, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+
+    // This sequence's release must have queued the green sample for the Fill owner (peeked, not taken).
+    let owner = craft::color_ui::ui::ScreenPick::key(("pen-bar", craft::draw::ui::shape::ShapePaint::Fill));
+    let (queued_owner, _, queued) = h.state().screen_pick_sample.expect("in-window release queued a sample");
+    assert_eq!(queued_owner, owner, "the queued sample belongs to the Fill popover");
+    let [r, g, b, _] = queued.to_array();
+    assert!(
+        (r - 20.0 / 255.0).abs() < 0.01 && (g - 180.0 / 255.0).abs() < 0.01 && (b - 90.0 / 255.0).abs() < 0.01,
+        "queued sample is the sampled green, got {r} {g} {b}"
+    );
+
+    // Switch to document B before the next pass consumes the queued sample.
+    assert!(h.state_mut().session.set_active(1));
+    let _ = step(h.state_mut(), Vec::new());
+
+    let doc_b_fill_after = color_of(the_shape(&h).fill.as_ref().expect("doc B shape still has a fill"));
+    assert_eq!(doc_b_fill_after, doc_b_fill_before, "in-window sample from doc A must not edit doc B's selected shape");
+    assert_eq!(h.state().ui.tool_options.shape_fill_color, fill_default_before, "dropped sample must not update the Pen fill default");
+    // Switching back to doc A must not resurrect the dropped sample.
+    assert!(h.state_mut().session.set_active(0));
+    assert!(
+        crate::screen_picker::take(h.state_mut(), ("pen-bar", craft::draw::ui::shape::ShapePaint::Fill)).is_none(),
+        "dropped sample stays gone after returning to doc A"
+    );
+}
