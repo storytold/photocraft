@@ -361,7 +361,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
             crate::dialogs::alerts::alert(app, tl!("Could not use Free Transform because the layer has no bounds to transform."));
             return Err("Could not use Free Transform because the layer has no bounds to transform.".into());
         }
-        return Err("Could not transform: the layer is empty".into());
+        return Err(tl!("Could not transform: the layer is empty").into());
     }
     let session = app.ui.alloc_id();
     if !frame_only {
@@ -379,7 +379,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
         ink = photocraft_engine::transform_cmds::content_frame(&doc, layer);
         overset = ink.is_empty() && crate::type_transform::paragraph_frame_without_ink(layer).is_some();
         if ink.is_empty() && !overset {
-            return Err("Could not transform: the layer is empty".into());
+            return Err(tl!("Could not transform: the layer is empty").into());
         }
     }
     // Use the same Free Transform frame as the multi-layer and rect-less engine routes.
@@ -391,10 +391,10 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
     let texture = b.union(&ink);
     if overset {
         if b.is_empty() {
-            return Err("Could not transform: the layer is empty".into());
+            return Err(tl!("Could not transform: the layer is empty").into());
         }
         let Some(revision) = app.session.active().filter(|st| Arc::ptr_eq(&st.doc, &doc) && st.active_layer == Some(id)).map(|st| st.revision) else {
-            return Err("Free Transform: the document changed while it was preparing".into());
+            return Err(tl!("Free Transform: the document changed while it was preparing").into());
         };
         let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
         app.ui.transform = Some(FreeTransform {
@@ -530,10 +530,10 @@ fn prepare_command(
     let selected = selected_now(app);
     let finish = move |app: &mut PhotocraftApp, prepared: Prepared| -> Result<(), String> {
         let Some(revision) = app.session.active().filter(|st| Arc::ptr_eq(&st.doc, &doc) && st.active_layer == Some(id)).map(|st| st.revision) else {
-            return Err("Free Transform: the document changed while it was preparing".into());
+            return Err(tl!("Free Transform: the document changed while it was preparing").into());
         };
         if selected_now(app) != selected {
-            return Err("Free Transform: the layer selection changed while it was preparing".into());
+            return Err(tl!("Free Transform: the layer selection changed while it was preparing").into());
         }
         if let Some(frame) = prepared.several_frame() {
             let typed = transform.layers.iter().any(|&id| doc.layer(LayerId(id)).is_some_and(photocraft_engine::transform_cmds::holds_type));
@@ -572,7 +572,7 @@ fn prepare_command(
         }
         // Ran inline after all (a session without workers).
         photocraft_engine::jobs::Started::Done(_) => {
-            let prepared = out.lock().ok().and_then(|mut o| o.take()).ok_or("Free Transform: nothing was prepared")?;
+            let prepared = out.lock().ok().and_then(|mut o| o.take()).ok_or(tl!("Free Transform: nothing was prepared"))?;
             finish(app, prepared)
         }
     }
@@ -697,7 +697,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         return Err("no layer".into());
     }
     if b.is_empty() && !filtered {
-        return Err("Could not transform: the layers are empty".into());
+        return Err(tl!("Could not transform: the layers are empty").into());
     }
     let session = app.ui.alloc_id();
     warn_smart_filters(app, ctx, &doc, &ids, session, active, false);
@@ -740,7 +740,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     }
     if b.is_empty() {
         let prepared = prepare(&|| false)?;
-        let frame = prepared.several_frame().ok_or("Could not transform: the layers are empty")?;
+        let frame = prepared.several_frame().ok_or(tl!("Could not transform: the layers are empty"))?;
         let mut transform = transform;
         transform.session = open_session(app, [frame.x0 as f64, frame.y0 as f64, frame.x1 as f64, frame.y1 as f64], type_allow(typed), false);
         return open_preview(app, ctx, entry, transform, doc, move |_| Ok(prepared));
@@ -881,9 +881,9 @@ pub(crate) fn begin_content_aware(
     let (doc, revision) = (st.doc.clone(), st.revision);
     let id = st.active_layer.ok_or("no active layer")?;
     let layer = doc.layer(id).ok_or("no layer")?;
-    let surf = layer.surface().ok_or("Content-Aware Scale needs a pixel layer")?;
+    let surf = layer.surface().ok_or(tl!("Content-Aware Scale needs a pixel layer"))?;
     if region.is_empty() {
-        return Err("Could not scale: the layer is empty".into());
+        return Err(tl!("Could not scale: the layer is empty").into());
     }
     crate::type_tool::commit(app);
     let rect = [region.x0 as f64, region.y0 as f64, region.x1 as f64, region.y1 as f64];
@@ -1266,16 +1266,16 @@ pub(crate) fn begin_layer_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> 
 
 fn begin_warp_on(app: &mut PhotocraftApp, ctx: &egui::Context, path: Option<(serde_json::Value, photocraft_doc::vector::Path)>) -> Result<(), String> {
     if app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()) {
-        return Err(CAS_ONLY_SCALES.into());
+        return Err(tl!(CAS_ONLY_SCALES).into());
     }
     if let Some(why) = warp_refusal(app) {
-        return Err(why.into());
+        return Err(tl!(why).into());
     }
     if app.ui.transform.is_none() {
         if path.is_none()
             && let Some(why) = opening_warp_refusal(app)
         {
-            return Err(why.into());
+            return Err(tl!(why).into());
         }
         begin_on(app, ctx, Entry::Warp, path)?;
         if let Some(preparing) = app.transform_preparing.as_mut() {
@@ -1284,7 +1284,7 @@ fn begin_warp_on(app: &mut PhotocraftApp, ctx: &egui::Context, path: Option<(ser
         }
         if let Some(why) = warp_refusal(app) {
             cancel(app);
-            return Err(why.into());
+            return Err(tl!(why).into());
         }
         return open_in_warp(app, ctx);
     }
@@ -1336,7 +1336,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         // A degenerate box carries the warp nowhere: Warp mode stays off and the warp stays held.
         let Some(warp) = held.carried(quad) else {
             pv.held = Some(held);
-            app.ui.status = DEGENERATE_BOX.into();
+            app.ui.status = tl!(DEGENERATE_BOX).into();
             app.ui.status_error = true;
             return Ok(());
         };
@@ -1403,7 +1403,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         None => (t.rect_array(), t.quad_array(), false),
         Some(frame) => {
             let Some(moved) = frame_in_box(t, frame) else {
-                app.ui.status = DEGENERATE_BOX.into();
+                app.ui.status = tl!(DEGENERATE_BOX).into();
                 app.ui.status_error = true;
                 return Ok(());
             };
@@ -1619,7 +1619,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         if app.ui.transform.is_some() {
             // The box stays as it was: the commit was refused (the status says why), or it runs in the background
             // and has not answered yet.
-            return Err(if committing(app).is_some() { STILL_APPLYING.into() } else { app.ui.status.clone() });
+            return Err(if committing(app).is_some() { tl!(STILL_APPLYING).into() } else { app.ui.status.clone() });
         }
         // The same type layer again, not the path selected in the Paths panel (#29673).
         if let Err(e) = begin_on(app, ctx, Entry::Warp, None) {
@@ -1642,7 +1642,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     // as in the reference (#28577). The box `begin` framed stays the session's outside Warp.
     let Some(ink) = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|b| !b.is_empty()) else {
         // Overset text paints nothing: the box is the paragraph frame, which has no type to warp.
-        app.ui.status = "Could not warp: the text has no visible type to warp".into();
+        app.ui.status = tl!("Could not warp: the text has no visible type to warp").into();
         return Err(app.ui.status.clone());
     };
     let b = photocraft_engine::warp_cmds::type_warp_box(&doc, text).map_or(ink, |b| b.doc);
@@ -1650,7 +1650,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     let cylinder = photocraft_engine::warp_cmds::type_cylinder_doc_space(&doc, text);
     if cylinder.is_none() && current.as_ref().is_some_and(photocraft_text::warp::is_cylinder) {
         // One Warp can't show (from a PSD: vertical, distorted, damaged). Opened as Arc 0, Enter would drop it.
-        app.ui.status = "Could not warp: this type has a cylinder that can't be edited. Type > Warp Text can replace it".into();
+        app.ui.status = tl!("Could not warp: this type has a cylinder that can't be edited. Type > Warp Text can replace it").into();
         return Err(app.ui.status.clone());
     }
     // Texels read over another area (a paragraph's box, letters outside it) are read again over `b`,

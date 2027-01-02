@@ -529,7 +529,7 @@ fn apply_to_layers_result(
     coalesce: Option<String>,
     takes: impl Fn(&TextLayer) -> bool,
 ) -> Result<(), String> {
-    let mut p = formatting_params(app).ok_or("No type to format")?;
+    let mut p = formatting_params(app).ok_or(tl!("No type to format"))?;
     if let (Some(ids), Some(st)) = (p.get_mut("layers").and_then(serde_json::Value::as_array_mut), app.session.active()) {
         ids.retain(|id| id.as_u64().and_then(|id| text_layer(&st.doc, LayerId(id))).is_some_and(&takes));
     }

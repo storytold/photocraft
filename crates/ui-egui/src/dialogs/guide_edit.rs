@@ -102,7 +102,7 @@ pub(crate) fn retryable(app: &PhotocraftApp) -> bool {
 /// Validate changed parameters on a COW document, retaining the last valid preview on error.
 fn prepare(app: &PhotocraftApp, draft: &mut Draft, values: &NewGuideValues) -> Result<(), String> {
     if stale(app, draft) {
-        return Err("The document or guide changed. Reopen Edit Selected Guides.".into());
+        return Err(tl!("The document or guide changed. Reopen Edit Selected Guides.").into());
     }
     let params = crate::new_guide_ui::params(values, Some(&draft.target));
     if draft.params.as_ref() == Some(&params) {
@@ -129,7 +129,7 @@ fn prepare(app: &PhotocraftApp, draft: &mut Draft, values: &NewGuideValues) -> R
 
 /// Keep the draft and its validation message available after either valid or invalid input.
 pub(crate) fn update(app: &mut PhotocraftApp, values: &NewGuideValues) -> Result<(), String> {
-    let mut draft = app.guide_edit.take().ok_or("Reopen Edit Selected Guides to start an edit.")?;
+    let mut draft = app.guide_edit.take().ok_or(tl!("Reopen Edit Selected Guides to start an edit."))?;
     let result = prepare(app, &mut draft, values);
     draft.error = result.as_ref().err().cloned();
     app.guide_edit = Some(draft);
@@ -142,7 +142,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, values: &NewGuideValues) -> Result
     update(app, values)?;
     let mut draft = app.guide_edit.take().ok_or("no guide draft")?;
     let (live, ctx) = current(app, &draft).ok_or("the guide is gone")?;
-    let change = draft.edit.finish(&live, &ctx).map_err(|_| "The document or guide changed. Reopen Edit Selected Guides.")?;
+    let change = draft.edit.finish(&live, &ctx).map_err(|_| tl!("The document or guide changed. Reopen Edit Selected Guides."))?;
     let Some(change) = change else { return Ok(None) };
     let params = draft.params.clone().ok_or("no guide parameters")?;
     match app.run("view.editGuide", params.clone()) {

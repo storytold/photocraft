@@ -188,7 +188,7 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
     let mut rules = session.box_rules(settings);
     rules.mode = session.current_mode();
     rules.allow = session.allows();
-    let shown = TransformBox::new("Free Transform", Bind::given(*session.state()), session.rect(), session.skew_v())
+    let shown = TransformBox::new(tl!("Free Transform"), Bind::given(*session.state()), session.rect(), session.skew_v())
         .rules(rules)
         .reference_point(session.reference_point())
         .reach(TransformReach::Box)
@@ -215,7 +215,7 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
     let words = Env::of(ui).words::<TransformMenuWords>();
     let entries = context_menu(session, &words);
     // Every row is greyed: a pick should not land, and if one did it would still be refused.
-    if let Some(choice) = Menu::context("Free Transform", &shown.edit.response).pick(ui, &entries).picked {
+    if let Some(choice) = Menu::context(tl!("Free Transform").to_owned(), &shown.edit.response).pick(ui, &entries).picked {
         match choice {
             TransformChoice::Mode(mode) => out.edits.push(TransformEdit::Mode(mode)),
             TransformChoice::Warp => out.edits.push(TransformEdit::WarpRequested),

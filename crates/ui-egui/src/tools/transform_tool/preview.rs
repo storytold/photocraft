@@ -381,7 +381,7 @@ pub(super) fn prepare_layer(
     let how = Texels { view, ..Texels::flat(flat) };
     let ((image, uv), bounds) = moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, how, &unfiltered);
     if bounds.is_empty() {
-        return Err("Could not transform: the layer is empty".into());
+        return Err(tl!("Could not transform: the layer is empty").into());
     }
     // An unfiltered smart object moves the texture off `texture`.
     let frame = if b.is_empty() && !sources.is_empty() { Some(sources) } else { (bounds != texture).then_some(bounds) };
@@ -483,7 +483,7 @@ pub(super) fn prepare_several(
         // bounds come from the document, not from what the view draws.
         several.frame = Several::unfiltered_bounds(&Several::shown(doc, &several.ids, &several.lifted, &mut Unfiltered::new()), &several.ids);
         if several.frame.is_empty() {
-            return Err("Could not transform: the layers are empty".into());
+            return Err(tl!("Could not transform: the layers are empty").into());
         }
     }
     let pixels = several.pixels();

@@ -262,7 +262,7 @@ fn curvature_delete(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2
         }
         // `curvature_delete_of` makes no other path whole.
         CurvatureDelete::Whole(_) => {}
-        CurvatureDelete::Refused(why) => fail(app, why.into()),
+        CurvatureDelete::Refused(why) => fail(app, tl!(why).into()),
     }
 }
 

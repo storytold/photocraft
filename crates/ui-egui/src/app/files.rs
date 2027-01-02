@@ -377,7 +377,7 @@ impl PhotocraftApp {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
         if self.save_options_open() {
-            return Err(SAVE_OPTIONS_OPEN.into());
+            return Err(tl!(SAVE_OPTIONS_OPEN).into());
         }
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
@@ -535,7 +535,7 @@ impl PhotocraftApp {
     /// its own).
     pub(crate) fn save_in_place(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
         if self.save_options_open() {
-            return Err(SAVE_OPTIONS_OPEN.into());
+            return Err(tl!(SAVE_OPTIONS_OPEN).into());
         }
         if let Some(pdf) = &choices.pdf {
             pdf.check_own_file(&path)?;
@@ -559,7 +559,7 @@ impl PhotocraftApp {
     /// plain `file.save` (#3531). Anything else is written straight back.
     pub(crate) fn save_flat_in_place(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
         if self.save_options_open() {
-            return Err(SAVE_OPTIONS_OPEN.into());
+            return Err(tl!(SAVE_OPTIONS_OPEN).into());
         }
         if choices.tga_bits.is_none() && targa_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
@@ -707,7 +707,7 @@ impl PhotocraftApp {
     /// in for its prompt.
     pub(crate) fn replay_save(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         if self.save_options_open() {
-            return Err(SAVE_OPTIONS_OPEN.into());
+            return Err(tl!(SAVE_OPTIONS_OPEN).into());
         }
         // Export As has its own settings, its TGA bits included (#7207). It is no save and leaves the drawing alone.
         if id == crate::export_dialog::COMMAND {
@@ -728,12 +728,12 @@ impl PhotocraftApp {
             // A shape being drawn becomes a layer, which a flat file can't keep: refused before it goes in.
             let adds_layer = crate::vector_ui::draft_adds_layer(self);
             if self.session.active().is_some_and(|st| replay_save_file(st).is_none() || (adds_layer && own_file_holding(st).is_none())) {
-                return Err(REPLAY_SAVE_OWN_FILE.into());
+                return Err(tl!(REPLAY_SAVE_OWN_FILE).into());
             }
             crate::vector_ui::save_draft(self)?;
             // Asked again with the path in: a flat file can't keep a shape being drawn.
             let st = self.session.active().ok_or("no document")?;
-            let path = replay_save_file(st).ok_or(REPLAY_SAVE_OWN_FILE)?;
+            let path = replay_save_file(st).ok_or(tl!(REPLAY_SAVE_OWN_FILE))?;
             return self.save_in_place(path, choices);
         }
         if id == "file.saveACopy" {

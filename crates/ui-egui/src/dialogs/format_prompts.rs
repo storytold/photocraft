@@ -80,7 +80,7 @@ impl ParkedSave {
 /// waits.
 pub fn park<D: StackDialog>(app: &mut PhotocraftApp, save: ParkedSave, dialog: D) -> Result<DialogId, String> {
     if app.parked_save.is_some() {
-        return Err(crate::SAVE_OPTIONS_OPEN.into());
+        return Err(tl!(crate::SAVE_OPTIONS_OPEN).into());
     }
     let id = app.framework.dialogs.open(dialog);
     app.parked_save = Some(save);
@@ -151,7 +151,7 @@ pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context, params: &Value) -> Re
     };
     // [`park`] refuses while another save waits: before the drawing goes in.
     if app.parked_save.is_some() {
-        return Err(crate::SAVE_OPTIONS_OPEN.into());
+        return Err(tl!(crate::SAVE_OPTIONS_OPEN).into());
     }
     crate::vector_ui::save_draft(app)?;
     park(app, path, false, record)

@@ -1022,7 +1022,9 @@ fn build(app: &PhotocraftApp) -> Built {
     let i18n = crate::i18n::framework_i18n();
     let words = Words::from_i18n(i18n.clone(), i18n.from_code(lang.code()).unwrap_or_else(|| i18n.system_lang()));
     let themes = |labels: &ThemeLabels| crate::prefs_ui::theme_submenu(app, labels);
-    put_in_window(&mut bar, with_english(themes(&words.set::<ThemeLabels>()), &themes(&Words::english().set::<ThemeLabels>())));
+    // The theme names follow the current language, so the English tree is built in English.
+    let english = crate::i18n::with_language(crate::i18n::Lang::EN, || themes(&Words::english().set::<ThemeLabels>()));
+    put_in_window(&mut bar, with_english(themes(&words.set::<ThemeLabels>()), &english));
     // Production shows Language only in the macOS app menu.
     let pref = &app.session.prefs().interface.language;
     let choice = if pref == "auto" { LanguageChoice::Automatic } else { LanguageChoice::Code(pref.clone()) };

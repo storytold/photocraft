@@ -487,7 +487,7 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         }
         let mut params = app.with_mask_target(&format!("{PREFIX}{kind}"), base.clone());
         let Some(object) = params.as_object_mut() else {
-            app.ui.status = "Invalid eyedropper parameters".into();
+            app.ui.status = tl!("Invalid eyedropper parameters").into();
             return true;
         };
         object.insert("eyedropper".into(), json!({"point": point, "at": at, "size": app.ui.tool_options.eyedropper.size.pixels()}));

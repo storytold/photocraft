@@ -158,7 +158,7 @@ impl PinSolver for PuppetPinSolver {
     fn remesh(&mut self, options: &PinWarpOptions) -> Result<(), String> {
         let mesh = build_mesh(&self.surface, self.bounds, density_of(options.density), options.expansion);
         if mesh.tris.is_empty() {
-            return Err(NO_PIXELS.into());
+            return Err(tl!(NO_PIXELS).into());
         }
         self.set_mesh(mesh);
         Ok(())

@@ -799,7 +799,7 @@ fn screen_mode(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Result
         return Err(if app.session.documents().is_empty() { "Full Screen Mode needs an open document".into() } else { format!("{id} is not available now") });
     }
     if id == "view.screenMode.fullScreen" && !crate::dialogs::alerts::dismissed(app, crate::dialogs::full_screen_notice::PREF) {
-        let dialog = crate::dialogs::full_screen_notice::ask(app).map_err(|_| "Another prompt is already open".to_string())?;
+        let dialog = crate::dialogs::full_screen_notice::ask(app).map_err(|_| tl!("Another prompt is already open").to_string())?;
         return Ok(json!({"dialog": dialog.value().to_string()}));
     }
     match crate::shortcut_dispatch::fire_bridged(ctx, id) {

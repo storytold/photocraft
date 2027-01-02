@@ -1165,8 +1165,8 @@ pub(crate) fn report_play(app: &mut PhotocraftApp, v: &Value) {
     app.ui.status_error = true;
 }
 
-/// A failed step's `error` in the UI language when the engine's message is one the shell spells out, otherwise as the
-/// engine gave it. Automation clients keep the engine's English.
+/// A failed step's `error` in the UI language when the message is one the shell spells out, otherwise as it was given.
+/// Automation clients keep the English.
 fn step_error(error: &str) -> std::borrow::Cow<'_, str> {
     if error.ends_with(photocraft_engine::atn_cmds::CAF_CUSTOM_AREA_NOT_REMEMBERED) {
         // The engine's text, as a literal the translation coverage report collects (#14254).
@@ -1174,6 +1174,16 @@ fn step_error(error: &str) -> std::borrow::Cow<'_, str> {
             "This step plays with the remembered Content-Aware Fill settings, and their Custom sampling area isn't remembered. Fill once with Auto or Rectangular sampling in Content-Aware Fill, then play it again."
         )
         .into();
+    }
+    // The steps whose dialog is already open, alone or after a nested playback's own words.
+    for (english, shown) in [
+        ("Perspective Crop is already open for another action", tl!("Perspective Crop is already open for another action")),
+        ("Check Spelling is already open for another action", tl!("Check Spelling is already open for another action")),
+        ("Check Spelling is already open", tl!("Check Spelling is already open")),
+    ] {
+        if let Some(before) = error.strip_suffix(english) {
+            return format!("{before}{shown}").into();
+        }
     }
     // Translate recognized command refusals without changing the action step prefix.
     crate::app::translated_refusal(error).map_or(error.into(), Into::into)

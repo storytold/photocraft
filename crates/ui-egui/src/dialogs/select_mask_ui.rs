@@ -360,7 +360,7 @@ fn open_with(app: &mut PhotocraftApp, needs_selection: bool, on_mask: bool) -> R
     // only when there is none (#31862). The entries that are about the mask keep it as the start.
     let target_mask = mask_targeted && (on_mask || st.doc.selection.is_none());
     let document = st.doc.id;
-    let layer = st.active_layer.filter(|id| st.doc.layer(*id).is_some()).ok_or("Select and Mask needs an active layer")?;
+    let layer = st.active_layer.filter(|id| st.doc.layer(*id).is_some()).ok_or(tl!("Select and Mask needs an active layer"))?;
     let size = [st.doc.size.width, st.doc.size.height];
     let subject = st.doc.name.clone();
     let mask_only = st.doc.selection.is_none() && st.doc.layer(layer).is_some_and(|l| l.mask.is_some());

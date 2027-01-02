@@ -64,10 +64,10 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 /// Edit Selected Guides: the dialog on the selected guide, with its orientation, position and colour (its own, or the
 /// preference colour it is drawn in).
 pub fn open_edit(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let (vertical, index) = crate::guide_select::selected(app).ok_or_else(|| "No guide is selected".to_string())?;
+    let (vertical, index) = crate::guide_select::selected(app).ok_or_else(|| tl!("No guide is selected").to_string())?;
     let guide = {
-        let g = &app.session.active().ok_or_else(|| "No guide is selected".to_string())?.doc.guides;
-        let position = *if vertical { &g.vertical } else { &g.horizontal }.get(index).ok_or_else(|| "No guide is selected".to_string())?;
+        let g = &app.session.active().ok_or_else(|| tl!("No guide is selected").to_string())?.doc.guides;
+        let position = *if vertical { &g.vertical } else { &g.horizontal }.get(index).ok_or_else(|| tl!("No guide is selected").to_string())?;
         let mut guide = Guide::new(crate::guide_select::key(vertical, index), if vertical { Axis::Y } else { Axis::X }, position);
         guide.color = g.color(vertical, position).map(|[r, g, b]| craft::theme::Rgba::rgb(r, g, b));
         guide

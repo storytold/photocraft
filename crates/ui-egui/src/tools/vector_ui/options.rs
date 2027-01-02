@@ -207,7 +207,7 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
 /// gear draws in the theme's overlay line colour, so the picker opens on that.
 fn pick_path_color(app: &mut PhotocraftApp, ui: &egui::Ui, color: Option<Srgba>) {
     let shown = color.unwrap_or_else(|| Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line));
-    crate::color_picker_ui::open_for(app, "Color Picker (Path Color)", shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
+    crate::color_picker_ui::open_for(app, tl!("Color Picker (Path Color)"), shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
 }
 
 /// The Path Selection bar, in the reference's order (#13808): the selected shape layer's cells (Fill, Stroke, stroke
@@ -259,7 +259,7 @@ fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, ta
     path_selection_cells(app, ui, tool, target, open);
     if target.is_none() && !direct {
         Divider::vertical().show(ui);
-        hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
+        hint(ui, if app.ui.vector_mask_target { tl!("Drag to move the targeted vector mask") } else { tl!("Drag to move the selected path") });
     }
 }
 

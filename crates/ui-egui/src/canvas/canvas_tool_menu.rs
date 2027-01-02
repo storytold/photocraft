@@ -3153,7 +3153,7 @@ fn choose_eyedropper(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMe
         app.ui.tool_options.eyedropper.size = size;
         return Ok(());
     }
-    let rgb = menu.color.ok_or("No colour under the pointer")?;
+    let rgb = menu.color.ok_or(tl!("No colour under the pointer"))?;
     use craft::color_ui::ui::{ColorPanelAction, ColorPanelCommand, ColorPanelMenu, ColorPanelState};
     let copy = if command == EYEDROPPER_COPY_HTML { ColorPanelCommand::CopyHtml } else { ColorPanelCommand::CopyHex };
     let color = craft::theme::Srgba::rgb(rgb[0], rgb[1], rgb[2]);
@@ -3401,12 +3401,12 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
     if pending && !crate::vector_ui::pen_commit(app, false) {
         return Err(app.ui.status.clone());
     }
-    let name =
-        if pending { Some(if pending_layer { "layer" } else { "work" }.to_string()) } else { menu.path_name.clone() }.ok_or_else(|| NO_PATH.to_string())?;
+    let name = if pending { Some(if pending_layer { "layer" } else { "work" }.to_string()) } else { menu.path_name.clone() }
+        .ok_or_else(|| tl!(NO_PATH).to_string())?;
     // Only a saved path can be the clipping path. The row is also enabled over a shape layer or vector mask with no
     // saved path selected (#27723), whose own path the dialog's OK could only refuse.
     if command == "path.clippingPath.set" && !targets_saved_path(menu) {
-        return Err(NO_PATH.to_string());
+        return Err(tl!(NO_PATH).to_string());
     }
     // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267); Fill
     // and Stroke also on the subpaths with selected anchors (#33081) and on the shape the Ellipse or the Line drew

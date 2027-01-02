@@ -324,7 +324,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if !created {
                 ui.set_invisible();
             }
-            Text::new(format!("{:.0} fps", tl.fps)).shade(Shade::Muted).show(ui);
+            Text::new(crate::i18n::fmt(tl!("{n} fps"), &[("n", &format!("{:.0}", tl.fps))])).shade(Shade::Muted).show(ui);
         });
     });
 
