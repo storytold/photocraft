@@ -94,6 +94,31 @@ fn preserve_details_keeps_more_of_a_channel() {
     assert!(left(0.0) < left(60.0) && left(60.0) < left(100.0));
 }
 
+/// On a partly selected pixel a channel's smoothing is weakened with the selection and stays in its channel.
+#[test]
+fn a_soft_selection_keeps_the_other_channels_out_of_it() {
+    let src = noisy(ColorMode::Rgb, false);
+    let mut half = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    half.write_region(AREA, &vec![0.5; (SIDE * SIDE) as usize]);
+    let mut channels = NoiseChannels::default();
+    channels.rgb[0] = TEN;
+    let params = settings(0.0, 0.0, channels);
+    let soft = apply(&src, &params, AREA, AREA, Some(&half));
+    let [before, full, soft] = [&src, &filtered(&src, &params), &soft].map(|surface| [0, 1, 2].map(|c| channel(surface, c)));
+    assert!(before[1..] == soft[1..], "green and blue are left as they were");
+    assert!(deviation(&full[0]) < deviation(&soft[0]) && deviation(&soft[0]) < deviation(&before[0]));
+}
+
+/// The square of the smallest Strengths is no number above 0 any more; a flat picture still comes out as it was.
+#[test]
+fn a_tiny_strength_leaves_a_flat_picture_alone() {
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, false));
+    src.write_region(AREA, &vec![0.5; (SIDE * SIDE * 3) as usize]);
+    let mut channels = NoiseChannels::default();
+    channels.rgb[0] = ChannelNoise { strength: 1e-21, preserve_details: 60.0 };
+    assert!(filtered(&src, &settings(0.0, 0.0, channels)).read_region(AREA) == src.read_region(AREA));
+}
+
 /// The colour a transparent pixel still stores does not reach the pixels beside it, and it stays itself.
 #[test]
 fn transparent_pixels_add_no_rim() {
@@ -120,6 +145,7 @@ fn tiles_give_the_same_pixels_as_the_whole_picture() {
         channels,
     };
     let [whole, tiled] = [256, 16].map(|tile| apply_tiled(&src, &params, AREA, AREA, None, tile, None).read_region(AREA));
+    assert!(whole != src.read_region(AREA), "the filter did something");
     let furthest = whole.iter().zip(&tiled).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
     assert!(furthest < 1.5 / 255.0, "rounding at most, not {furthest}");
 }

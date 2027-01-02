@@ -23,6 +23,24 @@ pub(crate) struct DenoiseSpec {
     pub channels: NoiseChannels,
 }
 
+impl DenoiseSpec {
+    /// The settings of Reduce Noise; `None` for another filter.
+    pub(crate) fn of(params: &crate::FilterParams) -> Option<Self> {
+        let crate::FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact, channels } = params
+        else {
+            return None;
+        };
+        Some(Self {
+            strength: *strength,
+            preserve: *preserve_details,
+            color: *reduce_color_noise,
+            sharpen: *sharpen_details,
+            jpeg: *remove_jpeg_artifact,
+            channels: *channels,
+        })
+    }
+}
+
 /// What Reduce Noise does to one colour channel on its own (#30161): Strength 0–10 and Preserve Details 0–100 %.
 /// Strength 0 leaves the channel alone.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -425,7 +443,8 @@ fn smooth_channel(plane: &mut [f32], alpha: Option<&[f32]>, (w, h): (usize, usiz
     let strength = noise.strength.clamp(0.0, 10.0);
     let s = strength / 10.0;
     let keep = noise.preserve_details.clamp(0.0, 100.0) / 100.0;
-    let eps = (CHANNEL_DEVIATION * s).powi(2) * (1.05 - keep) / DEFAULT_KEPT;
+    // Above 0 also for a Strength whose square is too small for a number: a flat window would divide 0 by 0.
+    let eps = ((CHANNEL_DEVIATION * s).powi(2) * (1.05 - keep) / DEFAULT_KEPT).max(f32::MIN_POSITIVE);
     let r = ((1.0 + strength * 0.4).round() as usize).min(MAX_LUMA_R);
     let cover = |at: usize| alpha.map_or(1.0, |a| if a[at] > 0.0 { a[at].min(1.0) } else { 0.0 });
     let mut moments = Vec::with_capacity(plane.len() * 3);
@@ -605,11 +624,14 @@ fn reduce_overall(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec) -> Vec<
 
 /// In RGB, weakens the colour part of Reduce Noise's change by the strength of the selection. The mix with the source
 /// that follows weakens all of it by the same strength, so along a soft edge the change of brightness follows the
-/// strength and the change of colour its square, as measured (#31786).
-pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: &Image, ctx: &Ctx) {
+/// strength and the change of colour its square, as measured (#31786). The smoothing of one channel is no change of colour in
+/// this sense: it follows the strength, and the other channels stay out of it (#30161).
+pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: &Image, ctx: &Ctx, spec: &DenoiseSpec) {
     if ctx.mode != ColorMode::Rgb {
         return;
     }
+    let smooths_channel = spec.channels.of(ctx.mode).iter().any(|channel| channel.strength > 0.0);
+    let overall = smooths_channel.then(|| reduce_overall(src, t, ctx, spec));
     let (w, mask, step) = (t.width() as usize, sel.read_region(t), sel.channels().max(1));
     for (i, px) in data.chunks_exact_mut(src.ch.max(1)).enumerate() {
         let k = mask.get(i * step).copied().unwrap_or(0.0);
@@ -618,7 +640,11 @@ pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: 
             continue;
         }
         let (x, y) = (t.x0 + (i % w) as i32, t.y0 + (i / w) as i32);
-        let change = [*r - src.get(x, y, 0), *g - src.get(x, y, 1), *b - src.get(x, y, 2)];
+        let [red, green, blue] = match overall.as_ref().and_then(|overall| overall.get(i * src.ch..)) {
+            Some([red, green, blue, ..]) => [*red, *green, *blue],
+            _ => [*r, *g, *b],
+        };
+        let change = [red - src.get(x, y, 0), green - src.get(x, y, 1), blue - src.get(x, y, 2)];
         let brightness = 0.299 * change[0] + 0.587 * change[1] + 0.114 * change[2];
         for (v, change) in [r, g, b].into_iter().zip(change) {
             let faded = *v - (change - brightness) * (1.0 - k);

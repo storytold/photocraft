@@ -1153,19 +1153,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             ctx,
             relight::Params { angle: *angle, elevation: *elevation, intensity: *intensity, ambient: *ambient, warmth: *warmth, softness: *softness },
         ),
-        FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact, channels } => denoise::reduce_noise(
-            src,
-            out,
-            ctx,
-            &denoise::DenoiseSpec {
-                strength: *strength,
-                preserve: *preserve_details,
-                color: *reduce_color_noise,
-                sharpen: *sharpen_details,
-                jpeg: *remove_jpeg_artifact,
-                channels: *channels,
-            },
-        ),
+        FilterParams::ReduceNoise { .. } => denoise::DenoiseSpec::of(params).map_or_else(|| src.crop(out), |spec| denoise::reduce_noise(src, out, ctx, &spec)),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
         // The context carries neither the sample depth nor the document's mode, so a direct call
         // keeps the earlier noise scaling that is right for every depth; `apply_tiled_with_impl`
@@ -1938,8 +1926,8 @@ fn apply_tiled_with_impl(
             if matches!(params, FilterParams::DustAndScratches { .. }) {
                 restore_unselected(&mut data, *t, sel, src);
             } else {
-                if matches!(params, FilterParams::ReduceNoise { .. }) {
-                    denoise::fade_colour_change(&mut data, *t, sel, src, &ctx);
+                if let Some(spec) = denoise::DenoiseSpec::of(params) {
+                    denoise::fade_colour_change(&mut data, *t, sel, src, &ctx, &spec);
                 }
                 mix_selection(&mut data, *t, sel, src, fmt.alpha);
             }

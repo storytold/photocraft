@@ -129,7 +129,7 @@ fn a_smart_filter_keeps_its_channels_until_they_are_switched_off() {
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#cc6644"})).unwrap();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    app.run(COMMAND, json!({"strength": 2, "blueStrength": 5, "bluePreserveDetails": 30})).unwrap();
+    app.run(COMMAND, json!({"strength": 2, "redStrength": 4, "blueStrength": 5, "bluePreserveDetails": 30})).unwrap();
     let stored = |h: &AppHarness| {
         let st = h.state().session.active().unwrap();
         let photocraft_doc::LayerContent::Smart(smart) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a smart object") };
@@ -151,4 +151,5 @@ fn a_smart_filter_keeps_its_channels_until_they_are_switched_off() {
     set(&mut h, id, "blueStrength", json!(0));
     ok(&mut h, id);
     assert!(stored(&h)["blueStrength"].as_f64().unwrap_or(0.0) == 0.0, "{}", stored(&h));
+    assert_eq!(["strength", "redStrength"].map(|key| stored(&h)[key].as_f64()), [Some(2.0), Some(4.0)], "the other settings stay");
 }
