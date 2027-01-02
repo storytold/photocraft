@@ -1,6 +1,6 @@
 //! Name of the Remove Tool's result layer (#12542): with Create new layer on, the first is
 //! "Remove tool edits", the next "Remove tool edits 1", "Remove tool edits 2"…; placement, the
-//! active layer and the pixels are as before, and with it off no layer is added.
+//! active layer and the pixels are as before.
 
 use super::*;
 use photocraft_doc::Adjustment;
@@ -49,8 +49,12 @@ fn successive_strokes_name_remove_tool_edits_then_1_then_2_each_above_the_active
     let source = s.active().unwrap().active_layer.unwrap();
     let before = s.active().unwrap().doc.layer(source).unwrap().surface().unwrap().rgba(24, 16);
     let mut stack = vec![source];
-    for want in ["Remove tool edits", "Remove tool edits 1", "Remove tool edits 2"] {
-        let nid = remove_to_new_layer(&mut s);
+    for (want, sample_all) in [("Remove tool edits", false), ("Remove tool edits 1", true), ("Remove tool edits 2", false)] {
+        let steps = s.active().unwrap().history.past_len();
+        let r = s.execute("paint.remove", json!({"points": STROKE, "size": 12, "newLayer": true, "sampleAllLayers": sample_all})).unwrap();
+        let nid = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{want}: one step");
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Remove Tool"), "{want}");
         stack.push(nid);
         assert_eq!(name(&s, nid), want);
         assert_eq!(s.active().unwrap().active_layer, Some(nid), "{want}: the new layer is active");
@@ -58,21 +62,6 @@ fn successive_strokes_name_remove_tool_edits_then_1_then_2_each_above_the_active
     }
     let d = s.active().unwrap();
     assert_eq!(d.doc.layer(source).unwrap().surface().unwrap().rgba(24, 16), before, "the source layer is unchanged");
-}
-
-#[test]
-fn two_strokes_without_sample_all_layers_name_remove_tool_edits_then_1() {
-    let mut s = square_session();
-    let source = s.active().unwrap().active_layer.unwrap();
-    let mut stack = vec![source];
-    for want in ["Remove tool edits", "Remove tool edits 1"] {
-        let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "newLayer": true})).unwrap();
-        let nid = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
-        stack.push(nid);
-        assert_eq!(name(&s, nid), want);
-        assert_eq!(s.active().unwrap().active_layer, Some(nid), "{want}: the new layer is active");
-        assert_eq!(order(&s), stack, "{want}: a new layer directly above the then active one");
-    }
 }
 
 /// #32979: the first stroke leaves its mostly transparent result layer active. The next stroke still
@@ -239,17 +228,4 @@ fn a_taken_name_gives_the_first_free_one() {
     // A gap left by a renamed or deleted result layer is filled first.
     assert_eq!(next(&["Remove tool edits", "Kept", "Remove tool edits 2"]), "Remove tool edits 1");
     assert_eq!(next(&["Other", "Remove tool edits 1"]), "Remove tool edits");
-}
-
-#[test]
-fn without_create_new_layer_the_fill_goes_into_the_active_layer() {
-    let mut s = square_session();
-    let source = s.active().unwrap().active_layer.unwrap();
-    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16})).unwrap();
-    assert!(r.get("layer").is_none(), "{r}");
-    assert_eq!(order(&s), vec![source], "no new layer");
-    let d = s.active().unwrap();
-    assert_eq!(d.active_layer, Some(source));
-    let px = d.doc.layer(source).unwrap().surface().unwrap().rgba(46, 30);
-    assert!((px[0] - 0.5).abs() < 0.03, "the square is removed in place: {px:?}");
 }

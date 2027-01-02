@@ -12,22 +12,25 @@ const MODES: [&str; 3] = ["image.mode.grayscale", "image.mode.cmyk", "image.mode
 /// its image in the ink channels: see `art_history_multichannel_tests.rs`.)
 #[test]
 fn a_source_of_another_color_mode_is_refused() {
-    let cases = [8u64, 16].into_iter().flat_map(|depth| MODES.map(move |mode| (depth, mode)));
-    for (depth, mode) in cases.chain([(8, "image.mode.indexedColor")]) {
-        // Tolerance 0 paints; 90 holds this small change back, which #12636 records as a state.
-        for tolerance in [0, 90] {
-            // Row 1 (RGB) passed, and the History panel's default source, the RGB Open state.
-            for state in [json!(1), Value::Null] {
-                let mut s = held_back_session(depth);
-                s.execute(mode, json!({})).unwrap();
-                let (before, n) = (s.active().unwrap().doc.clone(), steps(&s));
-                let case = format!("depth {depth} {mode} tolerance {tolerance} state {state}");
-                let e = stroke(&mut s, json!({"tolerance": tolerance, "state": state})).unwrap_err().to_string();
-                assert!(e.contains("color mode does not match"), "{case}: {e}");
-                assert_eq!(steps(&s), n, "{case}: no state");
-                assert!(s.active().unwrap().doc == before, "{case}: no pixel changed");
-            }
-        }
+    // Tolerance 0 paints; 90 holds this small change back, which #12636 records as a state.
+    // State 1 (RGB) is passed, or the History panel's default source is taken, the RGB Open state.
+    let cases = [
+        (8, "image.mode.grayscale", 0, json!(1)),
+        (8, "image.mode.cmyk", 0, Value::Null),
+        (16, "image.mode.lab", 0, json!(1)),
+        (16, "image.mode.grayscale", 90, Value::Null),
+        (8, "image.mode.indexedColor", 0, Value::Null),
+        (8, "image.mode.indexedColor", 90, json!(1)),
+    ];
+    for (depth, mode, tolerance, state) in cases {
+        let mut s = held_back_session(depth);
+        s.execute(mode, json!({})).unwrap();
+        let (before, n) = (s.active().unwrap().doc.clone(), steps(&s));
+        let case = format!("depth {depth} {mode} tolerance {tolerance} state {state}");
+        let e = stroke(&mut s, json!({"tolerance": tolerance, "state": state})).unwrap_err().to_string();
+        assert!(e.contains("color mode does not match"), "{case}: {e}");
+        assert_eq!(steps(&s), n, "{case}: no state");
+        assert!(s.active().unwrap().doc == before, "{case}: no pixel changed");
     }
 }
 

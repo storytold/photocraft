@@ -68,16 +68,17 @@ fn last_step(s: &Session) -> Option<String> {
     s.active().unwrap().history.undo_label().map(str::to_string)
 }
 
-/// The removal's new layer, checked with Create new layer as `new_layer`: the smart object keeps
+/// The removal's new layer, with Create new layer off: the smart object keeps
 /// its kind and its pixels, the new layer sits directly above it and carries the fill.
-fn check_edits_layer(new_layer: bool) {
+#[test]
+fn a_remove_stroke_on_a_smart_object_writes_to_remove_tool_edits_with_create_new_layer_off() {
     let mut s = smart_session();
     let smart = s.active().unwrap().active_layer.unwrap();
     let below = order(&s);
     let before = pixels(&s, smart);
-    let r = remove_stroke(&mut s, new_layer);
+    let r = remove_stroke(&mut s, false);
     let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
-    assert_eq!(name(&s, id), "Remove tool edits", "newLayer {new_layer}");
+    assert_eq!(name(&s, id), "Remove tool edits");
     assert_eq!(order(&s), [below, vec![id]].concat(), "the edits layer sits directly above the smart object");
     assert_eq!(kind(&s, id), "Pixel", "a normal pixel layer");
     assert_eq!(kind(&s, smart), "Smart Object", "the smart object stays a smart object");
@@ -87,16 +88,6 @@ fn check_edits_layer(new_layer: bool) {
     assert!((fill.rgba(24, 16)[0] - 0.5).abs() < 0.03, "the new layer carries the fill sampled from the smart object: {:?}", fill.rgba(24, 16));
     assert_eq!(fill.rgba(24, 16)[3], 1.0, "the fill is opaque where the hole was");
     assert_eq!(s.active().unwrap().active_layer, Some(id), "the new layer is the active one");
-}
-
-#[test]
-fn a_remove_stroke_on_a_smart_object_writes_to_remove_tool_edits_with_create_new_layer_off() {
-    check_edits_layer(false);
-}
-
-#[test]
-fn a_remove_stroke_on_a_smart_object_writes_to_remove_tool_edits_with_create_new_layer_on() {
-    check_edits_layer(true);
 }
 
 #[test]
@@ -111,6 +102,7 @@ fn the_removal_is_one_step_and_one_undo_takes_the_fill_and_the_layer_back() {
         let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("no new layer: {r}")));
         assert_eq!(past(&s), steps + 1, "newLayer {new_layer}: one history state");
         assert_eq!(last_step(&s).as_deref(), Some("Remove Tool"), "newLayer {new_layer}");
+        assert_eq!(order(&s), [below.clone(), vec![id]].concat(), "newLayer {new_layer}: one new layer on top");
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(past(&s), steps, "newLayer {new_layer}: one undo takes the step back");
         assert!(s.active().unwrap().doc.layer(id).is_none(), "newLayer {new_layer}: the fill left with its layer");
@@ -177,6 +169,7 @@ fn a_stroke_on_a_pixel_layer_without_create_new_layer_still_fills_in_place() {
     let before = order(&s);
     let r = remove_stroke(&mut s, false);
     assert!(r.get("layer").is_none(), "{r}");
+    assert_eq!(s.active().unwrap().active_layer, Some(layer), "the painted layer stays active");
     assert_eq!(order(&s), before, "no new layer");
     assert_eq!(kind(&s, layer), "Pixel");
     assert!((s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(24, 16)[0] - 0.5).abs() < 0.03, "filled in place");
