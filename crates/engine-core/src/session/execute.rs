@@ -160,6 +160,12 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // An adjustment of a video layer past the end of its clip likewise keeps a floating selection (#27131).
+        if crate::float_cmds::drops_for(self, id)
+            && let Some(why) = hidden_target::adjustment_past_clip_end(self, id, &run_params)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }

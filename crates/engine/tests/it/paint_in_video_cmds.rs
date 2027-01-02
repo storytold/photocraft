@@ -348,6 +348,14 @@ fn painting_a_clip_before_it_starts_is_refused() {
 
     s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
     let states = s.active().unwrap().history.entries().len();
+    // Past the end of the one-frame clip there is no frame either (#27131).
+    s.execute("timeline.setFrame", json!({"frame": 3})).unwrap();
+    for (command, params) in &paints {
+        let error = s.execute(command, params.clone()).unwrap_err().to_string();
+        assert!(error.contains(photocraft_engine::video_cmds::PAST_CLIP_END), "{command}: {error}");
+    }
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    assert_eq!(s.active().unwrap().history.entries().len(), states);
     let stray_option = ("paint.stroke", json!({"points": points, "newLayer": true}));
     for (command, params) in paints.iter().chain([&stray_option]) {
         let error = s.execute(command, params.clone()).unwrap_err().to_string();

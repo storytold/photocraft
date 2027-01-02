@@ -143,10 +143,9 @@ fn a_frame_erased_with_the_eraser_is_no_longer_painted() {
     assert_eq!(enabled(&mut s, &COLUMNS), ["insertBlankFrame", "deleteFrame"]);
 }
 
-/// Past the end of a layer its last frame is the one shown, so Delete Frame removes that one, as Duplicate Frame
-/// copies it.
+/// Past the end of a layer nothing shows (#27131). Delete Frame removes the last frame, as Duplicate Frame copies it.
 #[test]
-fn delete_frame_past_the_last_frame_removes_the_one_shown() {
+fn delete_frame_past_the_last_frame_removes_the_last_one() {
     let mut s = session();
     super::tests::short_blank(&mut s, 1);
     paint(&mut s);
@@ -157,17 +156,17 @@ fn delete_frame_past_the_last_frame_removes_the_one_shown() {
     let st = s.active().unwrap();
     let video = st.doc.layer(st.active_layer.unwrap()).unwrap().video.as_ref().unwrap();
     assert_eq!(video.frames.len(), 1);
-    assert!(video.frames[0].has_content(), "the blank frame shown is the one removed");
+    assert!(video.frames[0].has_content(), "the blank last frame is the one removed");
 }
 
-/// Past the end of a layer its last frame is shown and painted, so that is the one the commands act on.
+/// Past the end of a layer the commands act on its last frame, although it is not shown there (#27131).
 #[test]
-fn past_the_last_frame_the_commands_act_on_the_one_shown() {
+fn past_the_last_frame_the_commands_act_on_the_last_one() {
     let mut s = session();
     super::tests::short_blank(&mut s, 1);
     s.execute("timeline.setProps", json!({"duration": 3})).unwrap();
-    set_frame(&mut s, 2);
     paint(&mut s);
+    set_frame(&mut s, 2);
     let frames = |s: &Session| {
         let st = s.active().unwrap();
         st.doc.layer(st.active_layer.unwrap()).unwrap().video.as_ref().unwrap().frames.clone()

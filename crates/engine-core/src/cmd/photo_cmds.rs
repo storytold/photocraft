@@ -2110,7 +2110,8 @@ fn crop_ready(s: &Session) -> Result<()> {
     if !st.doc.shown_at(&path) {
         return Err(EngineError::Other("the selected layer is hidden".into()));
     }
-    crate::commands::check_pixels_unlocked(&st.doc, id)
+    // It reads the whole image and leaves the layer alone, so a video layer past the end of its clip is fine.
+    crate::commands::check_pixel_locks(&st.doc, id)
 }
 
 fn always(_: &Session) -> std::result::Result<(), String> {

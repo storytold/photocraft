@@ -2191,6 +2191,9 @@ impl Session {
             || id == "filter.distort.displace"
             || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
+            // Free Transform refuses a video layer past the end of its clip (#27131).
+            || (id == "edit.transform" || id.starts_with("edit.transform."))
+                && self.active().is_some_and(|st| st.doc.layers.iter().any(|l| crate::video_cmds::holds_ended_clip(&st.doc, l)))
             || id == "layer.videoLayers.newVideoLayerFromFile"
             // A Levels preset load or Levels Auto refuses a damaged preset file, an unknown algorithm or a canvas
             // too large to analyse.

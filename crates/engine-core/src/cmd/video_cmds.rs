@@ -46,11 +46,32 @@ fn check_gif_budget(w: u64, h: u64, frames: u64) -> std::result::Result<(), Stri
     Ok(())
 }
 
-/// Set every video layer's displayed content to its frame at the playhead: nothing before its clip starts, and its last
-/// frame after the end.
+/// Set every video layer's displayed content to its frame at the playhead: nothing before its clip starts or past its
+/// end.
 pub fn sync(doc: &mut Document) {
     let timeline = doc.timeline.clone();
     sync_layers(&mut doc.layers, timeline.as_ref());
+}
+
+/// Whether the playhead is past the end of the clip of `v`, which is as long as the layer's frames, as
+/// `photocraft_doc::layer_tracks` reports it. A layer with no frames has no clip that could end: it keeps the content it
+/// has.
+fn clip_ended(v: &VideoData, timeline: Option<&Timeline>) -> bool {
+    !v.frames.is_empty() && v.frame_at(timeline).is_some_and(|at| at >= v.frames.len())
+}
+
+/// The refusal of an edit to the pixels of a video layer while the playhead is past the end of its clip (#27131).
+pub const PAST_CLIP_END: &str = "Could not complete your request because the playhead is not over the target layer in the timeline.";
+
+/// Whether the playhead of `doc` is past the end of the clip of the video layer `layer`. The layer has no frame
+/// there, so nothing could keep an edit of its pixels.
+pub(crate) fn past_clip_end(doc: &Document, layer: &Layer) -> bool {
+    layer.video.as_ref().is_some_and(|v| clip_ended(v, doc.timeline.as_ref()))
+}
+
+/// [`past_clip_end`] for `layer` or any layer inside it.
+pub(crate) fn holds_ended_clip(doc: &Document, layer: &Layer) -> bool {
+    past_clip_end(doc, layer) || layer.children().is_some_and(|children| children.iter().any(|child| holds_ended_clip(doc, child)))
 }
 
 /// A blank video layer has no footage, so hiding its altered video leaves nothing to show (#30675).
@@ -67,7 +88,10 @@ fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
             }
             let visible = if v.show_altered { &v.frames } else { v.original_frames.as_ref().unwrap_or(&v.frames) };
             let last = visible.last()?;
-            Some(v.frame_at(timeline).map_or_else(|| blank_of(last.format()), |at| visible.get(at).unwrap_or(last).clone()))
+            // Past the end the layer does not hold its last frame (#27131). Inside the clip the footage stack can still
+            // be shorter than the frames.
+            let at = v.frame_at(timeline).filter(|_| !clip_ended(v, timeline));
+            Some(at.map_or_else(|| blank_of(last.format()), |at| visible.get(at).unwrap_or(last).clone()))
         });
         if let Some(f) = frame
             && let LayerContent::Raster(s) = &mut l.content
@@ -81,8 +105,8 @@ fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
 }
 
 /// Keep edits made to every video layer's displayed content (paint, fills, filters) by writing it
-/// back into its frame at the playhead. Before the clip starts there is none, so such an edit isn't kept. Call before
-/// moving the playhead or re-syncing.
+/// back into its frame at the playhead. Before the clip starts and past its end there is none, so such an edit isn't
+/// kept. Call before moving the playhead or re-syncing.
 pub fn store(doc: &mut Document) {
     let timeline = doc.timeline.clone();
     store_layers(&mut doc.layers, timeline.as_ref());
@@ -93,9 +117,9 @@ fn store_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
         if let (Some(v), LayerContent::Raster(s)) = (&mut l.video, &l.content)
             && let Some(at) = v.frame_at(timeline)
         {
-            let at = at.min(v.frames.len().saturating_sub(1));
             // When showing the original, the layer's displayed surface is a preview,
-            // not an edit to write over the altered frame (#3060).
+            // not an edit to write over the altered frame (#3060). The index is not limited to the last frame: past the
+            // end the layer shows nothing, and that empty picture would be written over it (#27131).
             if (v.show_altered || (v.original_frames.is_none() && !hides_everything(v)))
                 && let Some(f) = v.frames.get_mut(at)
             {
@@ -111,7 +135,8 @@ fn store_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
 /// Why painting is refused before a clip starts: no frame would keep it, so the next move of the playhead would drop it.
 pub const NOT_STARTED: &str = "the video layer's clip has not started at the playhead";
 
-/// [`NOT_STARTED`] when command `id` would paint or fill the pixels of a video layer whose clip starts later.
+/// Why command `id` must not paint or fill the pixels of a video layer that has no frame at the playhead: its clip starts
+/// later ([`NOT_STARTED`]) or has ended ([`PAST_CLIP_END`]).
 pub fn paint_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     use crate::channel_cmds::{Target, inject_target, target_of};
     if !paints_frame(id, params) {
@@ -130,7 +155,10 @@ pub fn paint_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static s
     }
     let doc = &s.active()?.doc;
     let video = doc.layer(crate::commands::layer_param(s, params).ok()?)?.video.as_ref()?;
-    video.frame_at(doc.timeline.as_ref()).is_none().then_some(NOT_STARTED)
+    if video.frame_at(doc.timeline.as_ref()).is_none() {
+        return Some(NOT_STARTED);
+    }
+    clip_ended(video, doc.timeline.as_ref()).then_some(PAST_CLIP_END)
 }
 
 /// Whether `id` puts new pixels on its target layer. The other filters and the adjustments leave a blank frame blank.
@@ -181,9 +209,11 @@ fn one_stack(s: &Session) -> std::result::Result<Stack<'_>, String> {
     // As in `store`: the layer's content is the frame at the playhead, with paint that is not in the stack yet.
     // The frame the playhead is at in the clip; before the clip starts the commands refuse, so the first one stands in.
     let at = video.frame_at(st.doc.timeline.as_ref());
-    // Before the clip starts the layer shows no frame of it, so the content is not one: the stack's frames are read.
+    // Before the clip starts and past its end the layer shows no frame of it, so the content is not one: the stack's
+    // frames are read.
+    let ended = clip_ended(video, st.doc.timeline.as_ref());
     let shown = match &layer.content {
-        LayerContent::Raster(content) if at.is_some() && (video.show_altered || video.original_frames.is_none()) => Some(content),
+        LayerContent::Raster(content) if at.is_some() && !ended && (video.show_altered || video.original_frames.is_none()) => Some(content),
         _ => None,
     };
     // Selected pixels moved over that frame float until they drop, so the content does not hold them yet: the frame is
@@ -199,7 +229,7 @@ struct Stack<'a> {
     shown: Option<&'a Surface>,
     /// The piece floating over the frame shown that would change it as it drops.
     floating: Option<&'a crate::float_cmds::Floating>,
-    /// The index of the frame at the playhead.
+    /// The index of the frame at the playhead; past the end of the clip its last frame.
     at: usize,
     /// Whether the clip has started at the playhead; if not, `at` is the first frame.
     started: bool,
@@ -310,10 +340,16 @@ fn reload_frame_enabled(s: &Session) -> std::result::Result<(), String> {
     if one_stack(s)?.is_footage() { Ok(()) } else { Err("this layer has no file source to reload".into()) }
 }
 
-/// Rasterize keeps the frame at the playhead, so the active video layer's clip must have started there.
+/// Rasterize keeps the frame at the playhead, so the active video layer's clip must have started there and not have
+/// ended: past the end there is no such frame, and every frame would be lost (#27131).
 fn rasterize_enabled(s: &Session) -> std::result::Result<(), String> {
     active_video(s)?;
-    let shown = s.active().and_then(|st| st.doc.layer(st.active_layer?)?.video.as_ref()?.frame_at(st.doc.timeline.as_ref()));
+    let st = s.active().ok_or("no document")?;
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("select a video layer")?;
+    if past_clip_end(&st.doc, layer) {
+        return Err(PAST_CLIP_END.into());
+    }
+    let shown = layer.video.as_ref().and_then(|v| v.frame_at(st.doc.timeline.as_ref()));
     shown.map(|_| ()).ok_or_else(|| NOT_STARTED.into())
 }
 
@@ -370,7 +406,8 @@ fn make_room_for_clip(t: &mut Timeline, start: usize, frames: usize, was_end: us
     Ok(())
 }
 
-/// The frame `v` shows at `at` frames into its clip, as [`sync`] picks it. Refused where the clip has not started.
+/// The frame of `v` the frame commands act on at `at` frames into its clip: the one it shows, or its last one past the end
+/// of the clip. Refused where the clip has not started.
 fn shown_frame(v: &VideoData, at: Option<usize>) -> Result<usize> {
     let at = at.ok_or_else(|| EngineError::Other(NOT_STARTED.into()))?;
     Ok(at.min(v.frames.len().saturating_sub(1)))
@@ -1435,6 +1472,8 @@ mod blank_length_tests;
 mod blank_modes_tests;
 #[cfg(test)]
 mod blank_rate_tests;
+#[cfg(test)]
+mod clip_end_tests;
 #[cfg(test)]
 mod enabled_states_tests;
 #[cfg(test)]

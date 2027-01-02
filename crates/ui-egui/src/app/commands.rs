@@ -1389,6 +1389,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::render_cmds::PICTURE_FRAME_TOO_SMALL;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     use photocraft_engine::type_extra_cmds::{WARP_TEXT_LOCKED, WARP_TEXT_ONE_LOCKED};
+    use photocraft_engine::video_cmds::PAST_CLIP_END;
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
         let mode = match mode {
             "CMYK Color" => tl!("CMYK Color"),
@@ -1415,6 +1416,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         SMART_CONTENTS_OPEN,
         COLOR_BALANCE_BITMAP_ALERT,
         HIDDEN,
+        PAST_CLIP_END,
         SELECTED_AREA_EMPTY,
         MOTION_BLUR_EMPTY,
         WARP_TEXT_LOCKED,
@@ -1438,6 +1440,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
             HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
+            PAST_CLIP_END => tl!("Could not complete your request because the playhead is not over the target layer in the timeline."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
             MOTION_BLUR_EMPTY => tl!("Could not complete the Motion Blur command because the selected area is empty."),
             EMPTY_AREA_COPY => tl!("Copy found no pixels: the selected area is empty."),

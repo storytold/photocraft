@@ -169,6 +169,44 @@ fn a_press_before_a_clip_starts_is_refused_in_the_status_bar() {
     assert_eq!(steps(&app), before + 1, "painted once the clip has started");
 }
 
+/// Past the end of a clip the press says so in an alert (#27131), not that the layer is hidden. Its mask still takes a
+/// stroke, and the ⌥-click that picks a colour goes on.
+#[test]
+fn a_press_past_the_end_of_a_clip_shows_the_playhead_alert() {
+    use photocraft_engine::video_cmds::PAST_CLIP_END;
+    for tool in [Tool::Brush, Tool::Eraser, Tool::Dodge, Tool::PatternStamp, Tool::Remove] {
+        let mut app = app_before_clip(tool);
+        app.ui.tool_options.remove_new_layer = false;
+        app.session
+            .edit("Shorten Clip", |doc, active| {
+                let video = doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap();
+                (video.start, _) = (0, video.frames.drain(2..));
+                Ok(())
+            })
+            .unwrap();
+        app.run("timeline.setFrame", json!({"frame": 2})).unwrap();
+        let before = steps(&app);
+        stroke(&mut app);
+        assert_eq!((alerts(&app), steps(&app)), (vec![PAST_CLIP_END.to_owned()], before), "{tool:?}");
+    }
+    let mut app = app_before_clip(Tool::Brush);
+    app.session
+        .edit("Shorten Clip", |doc, active| {
+            let video = doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap();
+            (video.start, _) = (0, video.frames.drain(2..));
+            Ok(())
+        })
+        .unwrap();
+    app.run("timeline.setFrame", json!({"frame": 2})).unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, Modifiers::ALT);
+    tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 32.0 }, Modifiers::ALT);
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert_eq!((alerts(&app).is_empty(), steps(&app)), (true, before + 1), "the stroke on the mask");
+}
+
 /// Before the clip starts, a press that leaves the layer's pixels alone goes on: a Remove stroke into a new layer, and
 /// the Alt-click that picks a colour, a source or the Mixer Brush's paint.
 #[test]

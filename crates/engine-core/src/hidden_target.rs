@@ -207,7 +207,7 @@ fn hidden_alpha(st: &DocState, index: usize) -> bool {
 }
 
 /// Why command `id` with `params` must not run: a hidden layer, a hidden ordinary alpha channel
-/// the Eraser targets, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
+/// the Eraser targets, an edit of a video layer past the end of its clip, or a Color Replacement target it can't recolour ([`color_replacement_target`]).
 pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if id == "path.stroke" {
         return path_stroke_hidden(s, params);
@@ -254,7 +254,12 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let layer = st.doc.layer(layer_of(s, id, &params)?)?;
     let visible = if edit { layer.visible } else { shown(&st.doc, layer.id) || (eraser && eraser_ignores_hidden_parents(layer, target)) };
     if visible || (DRAWS_OVER_NON_PIXELS.contains(&id) && !matches!(layer.content, LayerContent::Raster(_))) {
-        return None;
+        // Shown, but a video layer past the end of its clip has no pixels to change (#27131). Its masks have no frames
+        // and stay editable, by Stroke too, which only a channel target sends to the layer. The painting commands are
+        // refused by `video_cmds::paint_refusal`, and Move works: it shifts every frame of the clip.
+        let strokes_mask = id == "edit.stroke" && crate::commands::is_mask_target(&params);
+        let pixels = edit && !strokes_mask && (target == Target::Pixels || !uses_channel_target(id));
+        return (pixels && crate::video_cmds::past_clip_end(&st.doc, layer)).then_some(crate::video_cmds::PAST_CLIP_END);
     }
     // `altSwap`: a stroke of the other tool with ⌥ held, which was not measured.
     let tones = matches!(id, "paint.dodge" | "paint.burn") && params.get("altSwap").and_then(Value::as_bool) != Some(true);
@@ -302,6 +307,19 @@ fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
     }
     let layer = s.active()?.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
     (!layer.visible).then_some(HIDDEN)
+}
+
+/// Why the adjustment `id` with `params` (its target filled in) must not run: the pixels of a video layer past the end
+/// of its clip (#27131). The adjustment refuses them itself; `Session::admit` asks first while a selection floats, so
+/// that the refusal leaves it floating. HDR Toning takes the whole image.
+pub(crate) fn adjustment_past_clip_end(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let adjusts = id.starts_with("image.adjustments.") && id != "image.adjustments.hdrToning";
+    if !(adjusts || crate::edit_cmds::is_auto_item(id)) || target_of(params) != Target::Pixels {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    let layer = doc.layer(crate::commands::layer_param(s, params).ok()?)?;
+    crate::video_cmds::past_clip_end(doc, layer).then_some(crate::video_cmds::PAST_CLIP_END)
 }
 
 /// Whether the Art History Brush's measured mask texts (#18337) apply to `layer`'s raster mask: an enabled mask on a

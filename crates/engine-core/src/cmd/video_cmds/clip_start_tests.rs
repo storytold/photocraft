@@ -99,8 +99,8 @@ fn a_clip_that_fits_leaves_the_timeline_as_long_as_it_was() {
     let mut s = session(20, 2);
     let id = add(&mut s, &footage("fits"));
     assert_eq!((clip(&mut s, 0), duration(&s)), (json!({"start": 2, "length": 3}), 20));
-    // After its end the clip holds its last frame, as before.
-    assert_eq!(levels(&mut s, id, 4..6), [Some(204), Some(204)]);
+    // After its end the clip shows nothing (#27131).
+    assert_eq!(levels(&mut s, id, 4..6), [Some(204), None]);
 }
 
 /// The clip keeps its place, out of reach, until the timeline is long enough again.
@@ -198,8 +198,7 @@ fn frame_commands_act_on_the_frame_shown() {
     assert_eq!(frame_count(&s, id), 4);
 }
 
-/// After the clip's end its last frame shows, so the commands act on that one.
-/// Rasterize keeps the frame shown: none before the start, the last one after the end.
+/// Rasterize keeps the frame shown: there is none before the start or past the end (#27131).
 #[test]
 fn rasterize_is_refused_before_the_start() {
     for command in ["layer.videoLayers.rasterize", "layer.rasterize.video"] {
@@ -211,12 +210,16 @@ fn rasterize_is_refused_before_the_start() {
         assert_eq!(levels(&mut s, id, 2..5), [None, Some(51), Some(102)], "{command}");
 
         go_to(&mut s, 8);
+        let error = s.execute(command, json!({})).unwrap_err().to_string();
+        assert!(error.contains(PAST_CLIP_END), "{command}: {error}");
+        go_to(&mut s, 5);
         s.execute(command, json!({})).unwrap();
         assert!(s.active().unwrap().doc.layer(id).unwrap().video.is_none(), "{command}");
         assert_eq!(level(&s, id), Some(204), "{command}");
     }
 }
 
+/// After the clip's end nothing shows, and the frame commands act on its last frame.
 #[test]
 fn past_the_end_frame_commands_act_on_the_last_frame() {
     let mut s = session(9, 1);
@@ -224,7 +227,7 @@ fn past_the_end_frame_commands_act_on_the_last_frame() {
     set_source(&mut s, id, photocraft_doc::VideoSource::Blank);
     go_to(&mut s, 7);
     s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
-    assert_eq!(levels(&mut s, id, 0..5), [None, Some(51), Some(102), Some(102), Some(102)]);
+    assert_eq!(levels(&mut s, id, 0..5), [None, Some(51), Some(102), None, None]);
     s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
     assert_eq!((frame_count(&s, id), duration(&s), playhead(&s)), (3, 9, 3));
 }
