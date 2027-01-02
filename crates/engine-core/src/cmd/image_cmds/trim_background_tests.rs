@@ -149,8 +149,7 @@ fn a_locked_bottom_layer_is_judged_by_the_pixels_inside_the_canvas() {
     assert!(!super::trim_transparent_refused(&s.active().unwrap().doc), "pixels at two corners");
 }
 
-/// A large solid Background is judged tile by tile, not pixel by pixel, and a canvas over the render cap is left to
-/// the flatten limit: both answer at once.
+/// A large solid Background is judged tile by tile, not pixel by pixel, including past `MAX_RENDER_PIXELS` (#35277).
 #[test]
 fn a_large_background_is_judged_without_reading_every_pixel() {
     let mut s = crate::session();
@@ -158,9 +157,9 @@ fn a_large_background_is_judged_without_reading_every_pixel() {
     assert!(super::trim_transparent_refused(&s.active().unwrap().doc));
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40000, "height": 40000, "background": "white"})).unwrap();
-    assert!(!super::trim_transparent_refused(&s.active().unwrap().doc));
+    assert!(super::trim_transparent_refused(&s.active().unwrap().doc));
     let err = s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap_err().to_string();
-    assert!(err.contains("too large"), "{err}");
+    assert!(err.contains("the parameters are not valid at this time"), "{err}");
 }
 
 /// A floating copy can make the stored Background cover the canvas, which Trim then refuses: the refusal puts the
