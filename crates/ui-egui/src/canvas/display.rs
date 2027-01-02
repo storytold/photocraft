@@ -313,6 +313,9 @@ pub(crate) fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: Li
     if let Some(shown) = crate::pattern_fill_ui::display_doc(app, idx) {
         return shown;
     }
+    if let Some(shown) = crate::gradient_fill_ui::display_doc(app, idx) {
+        return shown;
+    }
     if let Some(shown) = crate::shape_fill_ui::display_doc(app, idx) {
         return shown;
     }

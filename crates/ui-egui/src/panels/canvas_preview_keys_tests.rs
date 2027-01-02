@@ -46,7 +46,7 @@ const CANVAS_DRIVEN: [(&str, &str); 10] = [
     ("adjustment_bottom_row::display_doc", "View previous state, held from the Properties panel while its button draws"),
 ];
 
-const TRIALS: [Trial; 14] = [
+const TRIALS: [Trial; 15] = [
     Trial {
         source: "layer_style::display_doc",
         name: "Layer Style effects",
@@ -115,6 +115,19 @@ const TRIALS: [Trial; 14] = [
             let id = app.framework.dialogs.stack().top().expect("the dialog is open");
             let ctx = app.ctx().clone();
             app.framework.dialogs.set_json_field(&ctx, id, "scale", json!(300.0)).unwrap();
+        },
+        shown: document_shown,
+    },
+    Trial {
+        source: "gradient_fill_ui::display_doc",
+        name: "Gradient Fill options",
+        open: |app| {
+            crate::gradient_fill_ui::open_new(app).expect("the Gradient Fill dialog opens");
+        },
+        change: |app| {
+            let id = app.framework.dialogs.stack().top().expect("the dialog is open");
+            let ctx = app.ctx().clone();
+            app.framework.dialogs.set_json_field(&ctx, id, "style", json!("radial")).unwrap();
         },
         shown: document_shown,
     },

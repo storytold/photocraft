@@ -232,6 +232,7 @@ pub use dialogs::filter_layer_dialog;
 use dialogs::filter_preview_ui;
 pub(crate) use dialogs::format_prompts;
 pub use dialogs::gallery_ui;
+pub(crate) use dialogs::gradient_fill_ui;
 use dialogs::guide_edit;
 pub use dialogs::guide_layout_ui;
 pub use dialogs::history_options_ui;
@@ -707,6 +708,8 @@ pub struct PhotocraftApp {
     pub(crate) pending_reveal: Option<(photocraft_doc::LayerId, craft::layers::ui::panel::Groups)>,
     /// The Pattern Fill dialog's preview and open state (`pattern_fill_ui`).
     pub(crate) pattern_fill: pattern_fill_ui::State,
+    /// The Gradient Fill dialog's preview and open state (`gradient_fill_ui`).
+    pub(crate) gradient_fill: gradient_fill_ui::State,
     #[cfg(not(target_arch = "wasm32"))]
     filter_preview_worker: crate::dialogs::filter_preview_worker::Worker,
     /// Full CPU canvas redraws running in the background, by document (#4024).
