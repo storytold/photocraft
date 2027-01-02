@@ -279,6 +279,10 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
         if !seeded {
             values = kept_canvas(app, values, has_background);
         }
+        // A relative step opens on its change, which `seed` types into the fields.
+        if params.get("relative").and_then(Value::as_bool) == Some(true) {
+            values = values.relative(true);
+        }
         if let Some(anchor) = params.get("anchor").and_then(Value::as_str).and_then(anchor_from_key) {
             values = values.anchor(anchor);
         }
@@ -301,14 +305,17 @@ fn recorded_percent(params: &Value) -> Option<&Value> {
 }
 
 /// A recorded step's size in the pixels the dialog opens on (#24997): Image Size's `pt` sides and a `percent` beside one
-/// side, and Canvas Size's `percent` and `relative` sizes, resolved against `d` as the commands resolve them, so an
-/// unchanged OK applies what the step plays without its dialog.
+/// side, and Canvas Size's `percent` sizes, resolved against `d` as the commands resolve them, so an unchanged OK
+/// applies what the step plays without its dialog. A `relative` Canvas Size stays relative: its sides become the
+/// change in pixels (`relative: true` kept), and the dialog opens with Relative on, so an unchanged OK records the
+/// change again and not the size it makes here.
 fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) -> Value {
     let Some(object) = params.as_object() else { return params.clone() };
     let mut p = object.clone();
     let side = |key: &str| p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
     let (ow, oh) = (f64::from(d.size.width), f64::from(d.size.height));
     let units = p.get("units").and_then(Value::as_str);
+    let relative = command != IMAGE_COMMAND && p.get("relative").and_then(Value::as_bool) == Some(true);
     let (w, h) = if command == IMAGE_COMMAND {
         let (mut w, mut h) = (side("width"), side("height"));
         // A side alone, a percentage alone or Keep Print Size stays as typed: the dialog opens on it in its own unit,
@@ -334,20 +341,26 @@ fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) 
             sides => sides,
         }
     } else {
-        let relative = p.get("relative").and_then(Value::as_bool).unwrap_or(false);
         let percent = units == Some("percent");
+        // A relative side stays the change in pixels, which the dialog opens on with Relative on; an absolute one is
+        // the size.
         let resolve = |v: Option<f64>, o: f64| {
             let v = if percent { v.map(|v| v * o / 100.0) } else { v };
-            if relative { Some(o + v.unwrap_or(0.0)) } else { v }
+            if relative { Some(v.unwrap_or(0.0)) } else { v }
         };
         (resolve(side("width"), ow), resolve(side("height"), oh))
     };
     for key in ["width", "height", "percent", "units", "relative"] {
         p.remove(key);
     }
+    if relative {
+        p.insert("relative".into(), json!(true));
+    }
     for (key, v) in [("width", w), ("height", h)] {
         if let Some(v) = v {
-            p.insert(key.into(), json!(v.round().clamp(1.0, 300_000.0)));
+            // The change is not rounded: the dialog rounds the size it makes, as the command does.
+            let v = if relative { v.clamp(-300_000.0, 300_000.0) } else { v.round().clamp(1.0, 300_000.0) };
+            p.insert(key.into(), json!(v));
         }
     }
     Value::Object(p)
