@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::{Alert, DialogId, HostedAlert, StackDialog, dialog_id};
+use craft::ui::form::{AfterSlider, FieldDecimals, SliderField, SliderFieldLayout};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
@@ -1433,6 +1434,194 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+const SPHERIZE: &str = "filter.distort.spherize";
+const SPHERIZE_AMOUNT: &str = "amount";
+
+/// Whether `command` is Spherize (or its New Filter Layer dialog).
+pub(crate) fn is_spherize(command: &str) -> bool {
+    filter_of(command) == SPHERIZE
+}
+
+/// An alert raised by Spherize's custom Amount row (#32051): an emptied field or an out-of-range value.
+/// Held while a pointer button is down so clicking Cancel over an emptied field closes cleanly, while clicking OK keeps
+/// the dialog open and shows the alert on pointer-up.
+#[derive(Clone)]
+struct SpherizeAlert {
+    env: Env,
+    emptied: bool,
+    ready: bool,
+}
+
+fn spherize_alert_id() -> egui::Id {
+    egui::Id::unique("pc-spherize-amount-alert")
+}
+
+/// Records or promotes Spherize's pending alert; returns whether an alert is active and should hold OK.
+/// An emptied-field alert is dropped when the row takes a new value (`value_taken`): the slider moved the value, so no
+/// previous value was put back.
+fn update_spherize_alert(ui: &egui::Ui, emptied_alert: bool, range_alert: bool, pointer_down: bool, value_taken: bool) -> bool {
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        return false;
+    }
+    let id = spherize_alert_id();
+    let env = Env::of(ui);
+    let emptied_alert = emptied_alert && !value_taken;
+    ui.ctx().data_mut(|data| {
+        if emptied_alert || range_alert {
+            data.insert_temp(id, Some(SpherizeAlert { env, emptied: emptied_alert, ready: !pointer_down }));
+            true
+        } else if let Some(Some(mut pending)) = data.get_temp::<Option<SpherizeAlert>>(id) {
+            if value_taken && pending.emptied {
+                data.remove_temp::<Option<SpherizeAlert>>(id);
+                return false;
+            }
+            if !pending.ready && !pointer_down {
+                pending.ready = true;
+                data.insert_temp(id, Some(pending));
+            }
+            true
+        } else {
+            false
+        }
+    })
+}
+
+/// Takes Spherize's ready Amount alert, worded with plain limits (`-100` and `100`) and titled "Spherize".
+pub(crate) fn take_spherize_alert(ctx: &egui::Context) -> Option<Alert<'static>> {
+    let id = spherize_alert_id();
+    let alert = ctx.data_mut(|data| {
+        let pending = data.get_temp::<Option<SpherizeAlert>>(id).flatten()?;
+        if !pending.ready {
+            return None;
+        }
+        data.remove_temp::<Option<SpherizeAlert>>(id).flatten()
+    })?;
+    let words = alert.env.words::<craft::ui::text::TextWords>();
+    let sentence = if alert.emptied { &words.invalid_value } else { &words.range_value };
+    let low = alert.env.units().number_ungrouped(-100.0, 0..=0);
+    let high = alert.env.units().number_ungrouped(100.0, 0..=0);
+    let message = sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string();
+    Some(Alert::new(tl!("Spherize"), message))
+}
+
+/// Discards any pending Spherize alert once no Spherize dialog is open.
+pub(crate) fn discard_spherize_alert(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove_temp::<Option<SpherizeAlert>>(spherize_alert_id());
+    });
+}
+
+/// The dialog's values as Spherize's Amount row last left them, and how often they changed outside it.
+#[derive(Clone, Default)]
+struct SpherizeTextSession {
+    left: Option<DialogFields>,
+    outside: u64,
+}
+
+fn spherize_session_id() -> egui::Id {
+    egui::Id::unique("pc-spherize-amount-session")
+}
+
+/// The Amount field's edit target: another one once the values changed outside the row, by the dialog's Undo or Redo
+/// too, so the field's own Undo can't step through text typed before that.
+fn spherize_text_session(ui: &egui::Ui, fields: &DialogFields) -> u64 {
+    ui.ctx().data_mut(|d| {
+        let session = d.get_temp_mut_or_default::<SpherizeTextSession>(spherize_session_id());
+        if session.left.as_ref() != Some(fields) {
+            session.left = Some(fields.clone());
+            session.outside += 1;
+        }
+        session.outside
+    })
+}
+
+/// Spherize's Amount row (#32051): a custom stacked `SliderField` over `-100..=100%` so leaving the field empty on Tab
+/// (or clicking OK over an emptied field) alerts with plain limits before restoring the previous value, while Enter in
+/// an empty field and `"-"` keep the shared form's behaviour.
+fn spherize_amount_row(p: Param) -> Param {
+    let ParamKind::Range { min, max, default, .. } = p.kind else {
+        return p;
+    };
+    let label = p.label.clone();
+    let caption = label.clone();
+    Param::custom(SPHERIZE_AMOUNT, label, move |ui, fields, cx| {
+        let stored = fields.number(SPHERIZE_AMOUNT).filter(|v| v.is_finite()).unwrap_or(default).round().clamp(min, max);
+        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let pointer_down = ui.input(|input| input.pointer.any_down());
+        let session = spherize_text_session(ui, fields);
+        let mut slider = SliderField::new(caption.clone(), Bind::given(stored), min..=max)
+            .id_salt(SPHERIZE_AMOUNT)
+            .edit_target(session)
+            .layout(SliderFieldLayout::Stacked)
+            .step(1.0)
+            .typed_decimals(0)
+            .unit_kind(UnitKind::Percent)
+            .field_decimals(FieldDecimals::AtMost(0))
+            .after_slider(AfterSlider::FocusNumber);
+        if let Some(key) = cx.part_key(SPHERIZE_AMOUNT) {
+            slider = slider.automation_key(key);
+        }
+        let shown = slider.show(ui);
+        cx.gesture(&shown.edit.events);
+        let emptied_alert = !enter && shown.emptied.is_some();
+        let range_alert = shown.out_of_range.is_some();
+        // The slider moved the value this pass; the field's own commit of an emptied entry also reports a value.
+        let value_taken = shown.slid_events > 0 && shown.edit.value().is_some();
+        let held_alert = update_spherize_alert(ui, emptied_alert, range_alert, pointer_down, value_taken);
+        cx.unparsed(shown.edit.unparsed || held_alert);
+        if let Some(v) = shown.edit.value().copied().filter(|v| v.is_finite()) {
+            fields.set(SPHERIZE_AMOUNT, v.round().clamp(min, max));
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<SpherizeTextSession>(spherize_session_id()).left = Some(fields.clone()));
+        }
+        shown.edit.response
+    })
+    .opens_with(FieldValue::Number(default))
+    .on_set(set_spherize_amount)
+    .full_width()
+}
+
+/// Replaces Spherize's Amount row with [`spherize_amount_row`] inside [`builder`] so [`params`] keeps its linear
+/// `ParamKind::Range` for slider-scale checks and scripted [`remember_run`].
+fn spherize_amount_rows(command: &str, params: Vec<Param>) -> Vec<Param> {
+    if !is_spherize(command) {
+        return params;
+    }
+    params.into_iter().map(|p| if p.key == SPHERIZE_AMOUNT { spherize_amount_row(p) } else { p }).collect()
+}
+
+/// Automation/scripted `set` for Spherize's Amount row: finite numbers in `-100..=100`, stored as whole numbers.
+fn set_spherize_amount(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let amount = value
+        .as_f64()
+        .filter(|v| v.is_finite() && (-100.0..=100.0).contains(v))
+        .ok_or_else(|| format!("field `{key}` takes a number from -100 to 100, got {value}"))?;
+    fields.set(key, amount.round());
+    Ok(())
+}
+
+/// Keeps the Amount of a confirmed Spherize dialog beside its other saved values: the framework's memory skips custom rows.
+fn remember_spherize_amount(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let Some(amount) = fields.number(SPHERIZE_AMOUNT) else { return };
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    saved.set(SPHERIZE_AMOUNT, amount.round());
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
+/// Restores the last confirmed or scripted Spherize Amount into `fields` when opening Spherize.
+fn restore_spherize_amount(ctx: &egui::Context, command: &str, fields: &mut DialogFields) {
+    if !is_spherize(command) {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    if let Some(amount) =
+        MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.number(SPHERIZE_AMOUNT)).filter(|v| (-100.0..=100.0).contains(v))
+    {
+        fields.set(SPHERIZE_AMOUNT, amount.round());
+    }
+}
+
 /// The angle between -90 and 90 degrees of the same line. A blur direction has no front or back, so half a turn changes
 /// nothing. Both ends stay as they are (#31150).
 fn line_angle(degrees: f64) -> f64 {
@@ -1493,6 +1682,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if filter_of(command) == emboss_angle::COMMAND {
         emboss_angle::remember(ctx, command, &result.fields);
+    }
+    if is_spherize(command) {
+        remember_spherize_amount(ctx, command, &result.fields);
     }
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
@@ -1833,6 +2025,7 @@ fn builder(
             warp_text_styles::COMMAND => warp_text_styles::cylinder_greying(params, fields),
             _ => params,
         };
+        params = spherize_amount_rows(&key, params);
         if key == MATCH_COLOR {
             rows::refresh_source_layer(&mut params, fields);
         }
@@ -2351,6 +2544,7 @@ fn open_as(
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);
     }
+    restore_spherize_amount(app.ctx(), command, &mut fields);
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
     let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
@@ -2664,6 +2858,16 @@ fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: 
     }
 }
 
+/// An Amount recorded or remembered with a fraction (or past the limits) runs as Spherize's row shows it: a whole
+/// percentage within `-100..=100`, also when the row is never edited (#32051).
+fn apply_shown_spherize_amount(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if is_spherize(command)
+        && let Some(amount) = fields.number(SPHERIZE_AMOUNT).filter(|v| v.is_finite())
+    {
+        params.insert(SPHERIZE_AMOUNT.into(), json!(amount.round().clamp(-100.0, 100.0)));
+    }
+}
+
 /// A size remembered with a fraction runs as the whole number Crystallize's field shows (#27711).
 fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == "filter.pixelate.crystallize"
@@ -2797,6 +3001,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("depthChannel".into(), json!(index));
     }
     apply_whole_radial_blur_amount(command, fields, &mut map);
+    apply_shown_spherize_amount(command, fields, &mut map);
     // Older Wave dialogs could remember fractions that the field now shows as a whole number.
     if command == "filter.distort.wave" {
         for key in WAVE_SLIDERS {

@@ -572,6 +572,7 @@ pub(crate) mod params {
         }
 
         settle_picks(app, ctx);
+        let has_spherize = hosted(app).into_iter().any(|id| key_of(app, id).as_deref().is_some_and(filter_dialog::is_spherize));
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
@@ -661,6 +662,7 @@ pub(crate) mod params {
             } else if let Some(alert) = range.take() {
                 range = cell_size_alert(app, ctx, id, key.as_deref(), alert);
             }
+            range = spherize_alert_over(ctx, key.as_deref(), range);
             // Defringe has only Width. The form has already clamped it, so no alert needs dismissing (#30574).
             if let Some(alert) = range.filter(|_| key.as_deref() != Some("layer.matting.defringe")) {
                 let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
@@ -702,6 +704,24 @@ pub(crate) mod params {
             if key.as_deref() == Some(image_processor_ui::COMMAND) {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
+        }
+        discard_spherize_alert_unless(ctx, has_spherize);
+    }
+
+    /// Spherize's custom Amount row alerts on both emptied and out-of-range entries (#32051): its alert replaces `range`.
+    fn spherize_alert_over<'a>(ctx: &egui::Context, key: Option<&str>, range: Option<craft::ui::dialog::Alert<'a>>) -> Option<craft::ui::dialog::Alert<'a>> {
+        if key.is_some_and(filter_dialog::is_spherize)
+            && let Some(alert) = filter_dialog::take_spherize_alert(ctx)
+        {
+            return Some(alert);
+        }
+        range
+    }
+
+    /// Discards any pending Spherize alert when no Spherize dialog was open.
+    fn discard_spherize_alert_unless(ctx: &egui::Context, open: bool) {
+        if !open {
+            filter_dialog::discard_spherize_alert(ctx);
         }
     }
 
