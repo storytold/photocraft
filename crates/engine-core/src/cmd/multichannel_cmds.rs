@@ -264,9 +264,10 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&st
             photocraft_compose::flatten(&d)
         });
         doc.mode = mode;
-        // A tag that is not of the new mode (the n-colour profile the inks were converted to, #27660) does not
-        // describe the new pixels: the document leaves untagged instead of carrying it into its files.
-        if doc.icc_profile.is_some() && crate::color_cmds::embedded_profile(doc).is_none() {
+        // The n-colour profile the inks were converted to (#27660) does not describe the new pixels: the
+        // document leaves untagged instead of carrying it into its files. Any other tag stays as it was.
+        if doc.icc_profile.as_ref().and_then(|b| crate::color_cmds::profile_from_bytes(b).ok()).is_some_and(|p| crate::color_cmds::n_colour_count(&p).is_some())
+        {
             doc.icc_profile = None;
         }
         let fmt = doc.pixel_format();

@@ -1107,6 +1107,20 @@ pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> 
     Ok(())
 }
 
+/// Whether `profile` describes `doc`'s pixels: the space of its mode, or, for a Multichannel document, an
+/// n-colour profile with one colorant per spot channel (what Convert to Profile gives it, #27660).
+pub fn profile_fits_document(doc: &Document, profile: &craft_cms::Profile) -> bool {
+    if matches!(profile.color_space, ColorSpace::Color(_)) {
+        return doc.mode == ColorMode::Multichannel && profile.channels() == doc.channels.iter().filter(|c| c.spot.is_some()).count();
+    }
+    profile.color_space == mode_space(doc.mode)
+}
+
+/// The colorant count of an n-colour (`2CLR` to `FCLR`) profile, None for any other (#27660).
+pub fn n_colour_count(profile: &craft_cms::Profile) -> Option<usize> {
+    matches!(profile.color_space, ColorSpace::Color(_)).then(|| profile.channels())
+}
+
 /// Parses ICC bytes, caching by allocation so repeated lookups for the same document are free.
 pub fn profile_from_bytes(bytes: &Arc<Vec<u8>>) -> std::result::Result<Arc<Profile>, craft_cms::CmsError> {
     type Cache = Mutex<Vec<(Weak<Vec<u8>>, Arc<Profile>)>>;

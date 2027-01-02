@@ -15,9 +15,11 @@ pub(crate) struct Spec {
     pub b2a: bool,
     /// A `clrt` colorant table naming the inks.
     pub ink_names: bool,
+    /// Lab to device gives ink `i` the value `(i + 1) / (colorants + 1)` of the full range, so each ink differs.
+    pub distinct_inks: bool,
 }
 
-pub(crate) const FIVE: Spec = Spec { class: b"prtr", colorants: 5, a2b: true, b2a: true, ink_names: false };
+pub(crate) const FIVE: Spec = Spec { class: b"prtr", colorants: 5, a2b: true, b2a: true, ink_names: false, distinct_inks: false };
 
 /// A `mft2` (lut16) tag: two grid points per input, straight two-entry curves, identity matrix.
 /// `node` gives the outputs at a grid node, from each input's grid position (0 or 1).
@@ -59,7 +61,20 @@ pub(crate) fn profile(spec: Spec, description: &str) -> Vec<u8> {
         vec![(f64::from(0xFF00u16) * (1.0 - f64::from(sum) / f64::from(n))).round() as u16, 0x8000, 0x8000]
     });
     // Lab to device: every ink = 1 - L, whatever a and b are.
-    let b2a = lut16(3, n, |lab| vec![if lab[0] == 0 { 0xFFFF } else { 0 }; usize::from(n)]);
+    let b2a = lut16(3, n, |lab| {
+        let dark = lab[0] == 0;
+        (0..n)
+            .map(|i| {
+                if !dark {
+                    0
+                } else if spec.distinct_inks {
+                    (0xFFFFu32 * (u32::from(i) + 1) / (u32::from(n) + 1)) as u16
+                } else {
+                    0xFFFF
+                }
+            })
+            .collect()
+    });
     let mut clrt = b"clrt\0\0\0\0".to_vec();
     clrt.extend(u32::from(n).to_be_bytes());
     for i in 0..n {
@@ -241,6 +256,26 @@ fn the_test_profile_gives_the_measured_inks() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Channel `i` is ink `i` of the profile: with a profile that gives each ink its own share of the darkness,
+/// the channels come out in that order, each with its own value.
+#[test]
+fn each_channel_holds_its_own_ink_in_the_profile_order() {
+    let (dir, path) = profile_file("order", &profile(Spec { distinct_inks: true, ..FIVE }, "PhotoCraft test 5CLR, distinct inks"));
+    let mut s = three_patches(8);
+    s.execute("edit.convertToProfile", json!({"profile": path, "intent": "relative", "bpc": true})).unwrap();
+    for patch in 0..3 {
+        let x = patch * 10 + 5;
+        // Ink amount as shown: 255 minus the channel's value; ink `i` is `(i + 1) / 5` of the last ink.
+        let amount: Vec<i32> = (0..5).map(|ink| 255 - shown(&s, ink, x)).collect();
+        assert!(amount.windows(2).all(|w| w[0] < w[1]), "patch {patch}: more ink in each later channel, {amount:?}");
+        for (i, a) in amount.iter().enumerate() {
+            let expected = f64::from(amount[4]) * (i as f64 + 1.0) / 5.0;
+            assert!((f64::from(*a) - expected).abs() <= 2.0, "patch {patch}, Colorant {}: {a}, expected about {expected:.1}, {amount:?}", i + 1);
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// An untagged document is taken in the RGB working space (sRGB by default), so it gives the same inks.
 #[test]
 fn an_untagged_document_converts_from_the_working_space() {
@@ -334,6 +369,45 @@ fn the_result_can_be_converted_back_to_rgb() {
     for (a, b) in after.iter().zip(&shown_before) {
         assert!((0..3).all(|c| (a[c] - b[c]).abs() <= 2.0 / 255.0), "{a:?} vs {b:?}");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Only the n-colour tag goes when a Multichannel document leaves that mode: a tag that is not one
+/// (here bytes that do not parse, as a PSD can carry) stays, as it did before #27660.
+#[test]
+fn leaving_multichannel_keeps_a_tag_that_is_not_an_n_colour_profile() {
+    let junk = Arc::new(b"not an icc profile".to_vec());
+    let mut s = three_patches(8);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.edit("tag", |doc, _| {
+        doc.icc_profile = Some(junk.clone());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    assert_eq!(doc(&s).icc_profile.as_deref(), Some(junk.as_ref()));
+}
+
+/// The status bar and Print name the tag of the result by its description, not "Invalid Multichannel profile":
+/// it fits a Multichannel document with one ink per colorant, and nothing else.
+#[test]
+fn the_tag_fits_its_multichannel_document_and_no_other() {
+    let (dir, path) = profile_file("fits", &five_colour_profile());
+    let mut s = three_patches(8);
+    s.execute("edit.convertToProfile", json!({"profile": path})).unwrap();
+    let tag = |s: &Session| crate::color_cmds::profile_from_bytes(doc(s).icc_profile.as_ref().unwrap()).unwrap();
+    assert!(crate::color_cmds::profile_fits_document(doc(&s), &tag(&s)));
+    s.edit("drop an ink", |doc, _| {
+        doc.channels.pop();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!crate::color_cmds::profile_fits_document(doc(&s), &tag(&s)), "four inks, five colorants");
+    let rgb = crate::color_cmds::profile_from_bytes(&Arc::new(Builtin::Srgb.profile().to_bytes().to_vec())).unwrap();
+    let mut plain = crate::session();
+    plain.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    assert!(crate::color_cmds::profile_fits_document(doc(&plain), &rgb));
+    assert!(!crate::color_cmds::profile_fits_document(doc(&plain), &tag(&s)), "an RGB document does not take an n-colour tag");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -436,10 +510,16 @@ fn unsupported_profiles_are_refused_unchanged() {
 fn a_refused_conversion_keeps_a_floating_selection() {
     let (dir, path) = profile_file("floating", &five_colour_profile());
     let mut s = three_patches(8);
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+    let before = state(&s);
+    let err = s.execute("edit.convertToProfile", json!({"profile": path, "dither": true})).unwrap_err().to_string();
+    assert!(err.contains("Use Dither"), "{err}");
+    assert!(s.active().unwrap().floating.is_some(), "the refusal left the piece floating");
+    assert_eq!(state(&s), before);
     let admit = |s: &Session, p: Value| crate::color_cmds::admit_profile_command(s, "edit.convertToProfile", &p);
     assert!(admit(&s, json!({"profile": path})).is_ok());
-    let err = admit(&s, json!({"profile": path, "dither": true})).unwrap_err().to_string();
-    assert!(err.contains("Use Dither"), "{err}");
     // Params the command refuses itself are left to it.
     assert!(admit(&s, json!({"profile": path, "dither": 3})).is_ok());
     assert!(s.execute("edit.convertToProfile", json!({"profile": path, "dither": 3})).is_err());
