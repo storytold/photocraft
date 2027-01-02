@@ -6159,6 +6159,20 @@ fn justified_lines_allow_for_positive_tracking_in_both_directions() {
             let (left, right) = letters_of(&plain, &text, 0);
             let (start, end) = letters_of(&filled, &text, 0);
             assert!(end - start >= right - left - 0.05, "word spaces shrank below their natural width");
+            // No single word space narrows, whatever another one gains.
+            let spaces = |l: &crate::TextLayout| {
+                l.clusters.iter().filter(|c| c.line == 0 && text.get(c.range.clone()) == Some(" ")).map(|c| (c.range.start, c.advance)).collect::<Vec<_>>()
+            };
+            let (mut natural, mut justified) = (spaces(&plain), spaces(&filled));
+            natural.sort_by_key(|s| s.0);
+            justified.sort_by_key(|s| s.0);
+            assert_eq!(natural.len(), justified.len());
+            // The line's last space, where it wrapped, hangs and takes no part in the fit.
+            let between = natural.len().saturating_sub(1);
+            assert!(between > 0);
+            for ((at, was), (_, now)) in natural.iter().zip(&justified).take(between) {
+                assert!(*now >= *was - 0.05, "{direction:?} tracking {tracking} kern {kern}: the space at {at} shrank from {was} to {now}");
+            }
             if right - left < width {
                 fits = true;
                 assert!(start.abs() < 0.05 && (end - width).abs() < 0.05, "{direction:?}: {start}..{end}");
@@ -6168,6 +6182,45 @@ fn justified_lines_allow_for_positive_tracking_in_both_directions() {
         }
         assert!(fits && overflows, "need examples on both sides of the available width");
     }
+}
+
+/// #29949: with fractional widths off, a justified line that positive kerning would push past its box stays inside
+/// it (to within the pixel that rounding the pen positions can cost), unless it is too long at natural spacing.
+#[test]
+fn whole_pixel_spacing_keeps_kerned_justified_lines_inside_their_box() {
+    let mut e = TextEngine::new();
+    let mut checked = 0;
+    for word_len in 6..30 {
+        let word = "a".repeat(word_len);
+        let text = format!("{word} {word} {word}");
+        for size_pt in (0..24).map(|i| 10.0 + i as f32 * 0.23) {
+            let mut lay = |width: f32, kern: f32, fractional_widths: bool| {
+                let style = CharStyle { font_family: "Inter".into(), size_pt, kern, ..Default::default() };
+                let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width, height: 1000.0 }, fractional_widths, ..styled(&text, style) };
+                e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0)
+            };
+            let two_words =
+                |l: &crate::TextLayout| l.clusters.iter().filter(|c| c.range.end <= 2 * word_len + 1).map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+            let plain = two_words(&lay(4000.0, 0.0, false));
+            let space = |l: &crate::TextLayout| l.clusters.iter().find(|c| c.range.start == word_len && c.line == 0).map_or(0.0, |c| c.advance);
+            let natural = space(&lay(4000.0, 0.0, false));
+            for (stretch, kern) in [(0.01, 10.0), (1.5, 25.0), (3.0, 25.0), (3.0, 60.0), (6.0, 60.0)] {
+                let width = plain + stretch;
+                let l = lay(width, kern, false);
+                if l.lines[0].range.end <= word_len + 1 {
+                    continue;
+                }
+                let (start, end) = letters_of(&l, &text, 0);
+                // A line that kerning makes too long even at natural spacing keeps that width (measured with exact widths).
+                if two_words(&lay(4000.0, kern, true)) <= width {
+                    checked += 1;
+                    assert!(start > -0.05 && end <= width + 1.0, "{word_len} letters at {size_pt}, kern {kern}: ink {start}..{end} in {width}");
+                    assert!(space(&l) >= natural - 1.0, "{word_len} letters at {size_pt}, kern {kern}: a {natural} px space shrank to {}", space(&l));
+                }
+            }
+        }
+    }
+    assert!(checked > 100, "{checked} lines checked");
 }
 
 /// #27106: justified right-to-left lines with scaled and kerned letters all end at the right edge.

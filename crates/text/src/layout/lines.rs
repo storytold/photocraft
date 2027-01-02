@@ -17,6 +17,15 @@ use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo,
 type Line<'a> = parley::Line<'a, RunBrush>;
 type GlyphRun<'a> = parley::GlyphRun<'a, RunBrush>;
 
+/// The kerning of a justified line that justification didn't count (#29949), for
+/// [`Para::fill_justified_line`] to take back from the word spaces.
+struct Kerned<'a> {
+    /// What it adds to the line's width, measured before whole-pixel spacing.
+    kerning: f32,
+    /// The line's kerning before whole-pixel spacing, if that ran.
+    exact: Option<&'a [f32]>,
+}
+
 /// A cluster of a line in visual order, for kerning.
 struct KernSlot {
     /// Index of the run in the paragraph layout.
@@ -742,8 +751,11 @@ impl Para<'_> {
     /// characters' pen positions instead (its word spaces included), so each stays within half a
     /// pixel of its exact place and the rounding never accumulates; its last character then ends
     /// at the line's exact extent, inside its box. [`Rounding::Positions`] does that for the whole
-    /// line, between its tabs.
-    fn whole_pixel_spacing(&self, slots: &[KernSlot], kern_px: &mut [f32], px: f32, rounding: Rounding) {
+    /// line, between its tabs. `recovery` is what [`Self::fill_justified_line`] will take from the
+    /// word spaces for kerning added after justification (#29949), out of the `stretch` Parley gave
+    /// each slot: the word spaces must keep half their width and their natural width after that
+    /// too, or the line rounds pen positions.
+    fn whole_pixel_spacing(&self, slots: &[KernSlot], kern_px: &mut [f32], px: f32, rounding: Rounding, recovery: f32, stretch: &[f32]) {
         let (Some(first_ink), Some(last_ink)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return };
         let ink_end = slots.iter().filter(|s| s.ink).map(|s| s.text_range.end).max().unwrap_or(0);
         let rounds = |s: &KernSlot| self.rounds(s, ink_end);
@@ -778,9 +790,14 @@ impl Para<'_> {
                 .sum();
             back = added / spaces as f32;
         }
-        let squeezed = slots.iter().zip(kern_px.iter()).zip(&word_space).any(|((s, kern), space)| {
+        let open = if spaces > 0 { back + recovery.max(0.0) / spaces as f32 } else { back };
+        // A space narrower than its natural width after the take-back and the recovery has too
+        // little stretch for both.
+        let share = if spaces > 0 { recovery.max(0.0) / spaces as f32 } else { 0.0 };
+        let squeezed = slots.iter().zip(kern_px.iter()).zip(&word_space).enumerate().any(|(j, ((s, kern), space))| {
             let exact = s.advance + kern;
-            *space && exact - back < exact.max(0.0) * 0.5
+            let short = share > 0.0 && stretch.get(j).is_some_and(|stretch| stretch - back - share < px);
+            *space && (exact - open < exact.max(0.0) * 0.5 || short)
         });
         // One word filling its width, or word spaces too narrow for the take-back: round pen
         // positions after the last tab, not each spacing.
@@ -909,19 +926,30 @@ impl Para<'_> {
         f.slot.map_or(self.line_origin, |s| s.x) + self.indent_start
     }
 
-    /// The stretch per word space and where Parley stopped adding it. It stretches as
-    /// many spaces as the line has between its words, in visual order. In right-to-left
-    /// text that can widen a hanging space on the left and leave the rightmost space at
-    /// its natural width. Count the hanging space in the total advance in either case.
-    fn stretched_spaces(line: &Line<'_>, slots: &[KernSlot], hangs: &[bool]) -> (f32, usize) {
-        let space = |s: &KernSlot| s.space || s.tab;
-        let count = slots.iter().zip(hangs).filter(|(s, hang)| space(s) && !**hang).count();
-        if count == 0 {
-            return (0.0, 0);
-        }
+    /// What Parley added to each word space of the line, by slot (px). It widens the first spaces of
+    /// the line in reading order and leaves the rest at their natural width: the last one, which
+    /// wraps the line, and in right-to-left text, where the order runs against the slots, the ones
+    /// at the left. Count the hanging space in the total advance. A space is taken as stretched by
+    /// how much it exceeds the narrowest space of the same character, size and scale; when they are
+    /// all alike the line has no natural one to compare with, and all of them took an equal share.
+    fn stretched_spaces(&self, line: &Line<'_>, slots: &[KernSlot]) -> Vec<f32> {
+        let mut stretch = vec![0.0; slots.len()];
+        let spaces: Vec<usize> = (0..slots.len()).filter(|&j| slots[j].space).collect();
         let added = slots.iter().map(|s| s.advance - s.growth).sum::<f32>() - line.metrics().advance;
-        let end = slots.iter().enumerate().filter(|(_, s)| space(s)).nth(count).map_or(slots.len(), |(j, _)| j);
-        ((added / count as f32).max(0.0), end)
+        if spaces.is_empty() || !added.is_finite() || added <= 0.0 {
+            return stretch;
+        }
+        let kind = |s: &KernSlot| (self.text_of(s.text_range.clone()), s.size.to_bits(), s.scale.to_bits());
+        let narrowest = |s: &KernSlot| spaces.iter().map(|&j| &slots[j]).filter(|o| kind(o) == kind(s)).map(|o| o.advance).fold(f32::MAX, f32::min);
+        for &j in &spaces {
+            stretch[j] = (slots[j].advance - narrowest(&slots[j])).max(0.0);
+        }
+        if stretch.iter().sum::<f32>() <= 1e-3 {
+            for &j in &spaces {
+                stretch[j] = added / spaces.len() as f32 * slots[j].scale;
+            }
+        }
+        stretch
     }
 
     /// Sizes the spaces between the words of a justified line so that it fills its room. Parley
@@ -930,7 +958,8 @@ impl Para<'_> {
     /// have widened the hanging space too. Kerning added after justification can instead push
     /// the text past the edge. A tab before the text's end keeps its stop: only the spaces after
     /// it change.
-    fn fill_justified_line(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool], kerning: f32) {
+    fn fill_justified_line(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool], kerned: Kerned<'_>) {
+        let Kerned { kerning, exact } = kerned;
         if f.last || matches!(line.break_reason(), parley::BreakReason::None | parley::BreakReason::Explicit) {
             return;
         }
@@ -949,10 +978,14 @@ impl Para<'_> {
         // Take back only the stretch that kerning displaced (#29949). Share it in
         // proportion to what each space gained, also when the scales differ.
         let excess = (change - rest).min(kerning);
-        let (added, end) = if excess > 0.0 { Self::stretched_spaces(line, slots, hangs) } else { (0.0, 0) };
-        let spare = |j: usize, k: f32| if j < end { (added * slots[j].scale + step).min(slots[j].advance + k + step).max(0.0) } else { 0.0 };
-        let total = if added > 0.0 { spaces.iter().map(|&j| spare(j, kern_px[j])).sum() } else { 0.0 };
-        let take = if total > 0.0 && total.is_finite() { (excess / total).min(1.0) } else { 0.0 };
+        let stretch = if excess > 0.0 { self.stretched_spaces(line, slots) } else { Vec::new() };
+        // What is left of a space's stretch: whole-pixel spacing may have taken some back already.
+        let spare = |j: usize, k: f32| {
+            let rounded = exact.and_then(|e| e.get(j)).map_or(0.0, |e| k - e);
+            (stretch.get(j).copied().unwrap_or(0.0) + rounded + step).min(slots[j].advance + k + step).max(0.0)
+        };
+        let total: f32 = spaces.iter().map(|&j| spare(j, kern_px[j])).sum();
+        let take = if excess > 0.0 && total > 0.0 && total.is_finite() { (excess / total).min(1.0) } else { 0.0 };
         for j in spaces {
             if let Some(k) = kern_px.get_mut(j) {
                 *k += if take > 0.0 { step - take * spare(j, *k) } else { step };
@@ -1208,7 +1241,10 @@ impl Para<'_> {
                 (true, false) => Rounding::FillsWidth,
                 (false, false) => Rounding::Spacing,
             };
-            self.whole_pixel_spacing(&slots, &mut kern_px, px, rounding);
+            // Only the stretch the word spaces received can be taken back from them.
+            let stretch = if kerning > 0.0 { self.stretched_spaces(line, &slots) } else { Vec::new() };
+            let recoverable = kerning.min(stretch.iter().zip(&hangs).filter(|(_, hang)| !**hang).map(|(stretch, _)| stretch).sum());
+            self.whole_pixel_spacing(&slots, &mut kern_px, px, rounding, recoverable, &stretch);
             self.hold_list_indent(&slots, &mut kern_px);
         }
         let (trailing_tabs, trailing_growth) = self.apply_tab_stops(&slots, &mut kern_px, exact_kern.as_deref(), f.index);
@@ -1219,7 +1255,7 @@ impl Para<'_> {
             let rounded = LineFrame { hang: self.punctuation_hang(line, f, &slots, &kern_px, &hangs), ..*f };
             if LineSpan::new(&slots, &kern_px, &hangs).width > self.justify_avail(&rounded) + 1e-3 {
                 kern_px.clone_from(&exact);
-                self.whole_pixel_spacing(&slots, &mut kern_px, px, Rounding::Positions);
+                self.whole_pixel_spacing(&slots, &mut kern_px, px, Rounding::Positions, 0.0, &[]);
                 // Rounding the pen after the marker would take its width off the item's indent.
                 self.hold_list_indent(&slots, &mut kern_px);
                 self.apply_tab_stops(&slots, &mut kern_px, Some(&exact), f.index);
@@ -1228,7 +1264,7 @@ impl Para<'_> {
         // Rounding the spacing changed what a mark takes up.
         let f = &LineFrame { hang: self.punctuation_hang(line, f, &slots, &kern_px, &hangs), ..*f };
         if env.wraps && justified {
-            self.fill_justified_line(line, f, &slots, &mut kern_px, &hangs, kerning);
+            self.fill_justified_line(line, f, &slots, &mut kern_px, &hangs, Kerned { kerning, exact: exact_kern.as_deref() });
         }
         let span = LineSpan::new(&slots, &kern_px, &hangs);
         // Text on a path keeps parley's measure of its trailing whitespace, and without an end to
