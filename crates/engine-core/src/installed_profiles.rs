@@ -273,7 +273,7 @@ pub fn installed() -> Vec<InstalledProfile> {
 
 /// Copy `bytes` into [`user_dir`] under a single-component `.icc` name and return the listing
 /// entry. Bytes already in one of the [`profile_dirs`] are not written again. A file that does
-/// not parse, or is not an RGB, CMYK or Gray input, display, output or colour-space profile, is
+/// not parse, or is neither an RGB, CMYK or Gray input, display, output or colour-space profile nor an n-colour output one, is
 /// refused and nothing is written.
 pub fn import_bytes(bytes: &[u8], name: Option<&str>) -> Result<InstalledProfile> {
     if cfg!(target_arch = "wasm32") {
@@ -287,9 +287,9 @@ pub fn import_bytes(bytes: &[u8], name: Option<&str>) -> Result<InstalledProfile
     }
     let parsed = Profile::parse(bytes).map_err(|e| import_err(e.to_string()))?;
     let listed = InstalledProfile { path: String::new(), description: String::new(), class: parsed.class, color_space: parsed.color_space };
-    if !listed.is_destination() {
+    if !listed.is_destination() && !listed.is_n_colour_output() {
         return Err(import_err(format!(
-            "only RGB, CMYK and Gray input, display, output or color-space profiles can be imported (this one is {} {})",
+            "only RGB, CMYK and Gray input, display, output or color-space profiles and n-colour output profiles can be imported (this one is {} {})",
             class_id(parsed.class),
             space_id(parsed.color_space)
         )));
@@ -520,7 +520,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Installed Profiles",
             menu: &[],
             shortcut: None,
-            params: r##"{"class":"any|input|display|output|deviceLink|colorSpace|abstract|namedColor"="any","colorSpace":"any|rgb|cmyk|gray|ncolor"="any","output":"any|rgb|cmyk|gray|lab"="any"} → {profiles: [{path, description, class, colorSpace, output}], dirs} (`output` is the colour space a device link ends in, and only device links have one: `{"class":"deviceLink","colorSpace":"rgb","output":"rgb"}` lists the links of Convert to Profile's Device Link row for an RGB document; `ncolor` is every n-colour data space, 2CLR to FCLR; with `"class":"output"` these are the profiles of Convert to Profile's Multichannel row; the OS profile folders and the app's Profiles folder; pass a path as any command's "profile")"##,
+            params: r##"{"class":"any|input|display|output|deviceLink|colorSpace|abstract|namedColor"="any","colorSpace":"any|rgb|cmyk|gray|ncolor"="any","output":"any|rgb|cmyk|gray|lab"="any"} → {profiles: [{path, description, class, colorSpace, output}], dirs} (`output` is the colour space a device link ends in, and only device links have one: `{"class":"deviceLink","colorSpace":"rgb","output":"rgb"}` lists the links of Convert to Profile's Device Link row for an RGB document; `ncolor` is every n-colour data space, 2CLR to FCLR; with `"class":"output"` these are the profiles of Convert to Profile's Multichannel row, and also n-colour profiles it refuses for now (a colorant count other than five, ink names, tables in one direction only); the OS profile folders and the app's Profiles folder; pass a path as any command's "profile")"##,
             enabled: |_| Ok(()),
             run: list,
             journal: false,
@@ -530,7 +530,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Import Profile",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":"<file.icc>","data":"<base64>","name":"<file name>"} → {path, description, class, colorSpace} (`data` wins when both are set). Copies an RGB, CMYK or Gray input, display, output or color-space .icc/.icm into the app's Profiles folder (the settings directory, or PHOTOCRAFT_CONFIG_DIR/Profiles). Proof and print menus then list it, and a display or colour-space profile is also offered as a working space; a bad file is refused and nothing is written."##,
+            params: r##"{"path":"<file.icc>","data":"<base64>","name":"<file name>"} → {path, description, class, colorSpace} (`data` wins when both are set). Copies an RGB, CMYK or Gray input, display, output or color-space .icc/.icm, or an n-colour (2CLR to FCLR) output one (listed by edit.installedProfiles with colorSpace ncolor, reported as color(5) and so on), into the app's Profiles folder (the settings directory, or PHOTOCRAFT_CONFIG_DIR/Profiles). Proof and print menus then list an RGB, CMYK or Gray one, and a display or colour-space profile is also offered as a working space; an n-colour profile is only listed by edit.installedProfiles, and Convert to Profile takes only a five-colour output profile with tables in both directions and no ink names for now; a bad file is refused and nothing is written."##,
             enabled: |_| Ok(()),
             run: import_cmd,
             journal: false,
@@ -731,6 +731,22 @@ pub(crate) mod tests {
             s.execute("edit.colorSettings", json!({"workingRgb": screen_path, "monitorProfile": screen_path})).unwrap();
             assert_eq!(s.color().settings.working_rgb, screen_path);
             assert_eq!(s.color().settings.monitor_profile, screen_path);
+        });
+    }
+
+    /// #27660: the list of n-colour output profiles can be filled through the app's own import; other n-colour classes stay refused.
+    #[test]
+    fn import_takes_an_n_colour_output_profile_and_the_list_shows_it() {
+        use crate::color_cmds::convert_profile_multichannel_tests::{FIVE, Spec, five_colour_profile, profile};
+        with_user_dir("import-ncolor", |dir| {
+            let mut s = crate::session();
+            let imported = s.execute("edit.importProfile", json!({"data": b64(&five_colour_profile())})).unwrap();
+            assert_eq!((imported["class"].as_str(), imported["colorSpace"].as_str()), (Some("output"), Some("color(5)")));
+            assert!(Path::new(imported["path"].as_str().unwrap()).starts_with(dir));
+            let listed = s.execute("edit.installedProfiles", json!({"class": "output", "colorSpace": "ncolor"})).unwrap();
+            assert!(listed["profiles"].as_array().unwrap().iter().any(|p| p["path"] == imported["path"]), "{listed}");
+            let space = profile(Spec { class: b"spac", ..FIVE }, "A five-colour space");
+            assert!(s.execute("edit.importProfile", json!({"data": b64(&space)})).is_err(), "only output n-colour profiles");
         });
     }
 

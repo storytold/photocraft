@@ -693,6 +693,9 @@ impl ColorState {
     /// is opened as sRGB, as in Photoshop; `ignore_exif` (Preferences › File Handling › Ignore
     /// EXIF Profile Tag) treats it as untagged instead. The report then has `exif: true`.
     pub fn open_policy(&self, doc: &mut Document, ignore_exif: bool) -> Value {
+        if let Some(tag) = n_colour_tag(doc) {
+            return json!({"action": "kept", "embedded": tag.description, "policy": self.settings.policy(doc.mode).id()});
+        }
         let space = mode_space(doc.mode);
         if !matches!(space, ColorSpace::Rgb | ColorSpace::Cmyk | ColorSpace::Gray) {
             return json!({"action": "kept"});
@@ -793,6 +796,9 @@ impl ColorState {
     /// would give, with `ask: true` and `action` the answer the policy suggests. Nothing is
     /// changed: the answer is applied with [`Self::resolve_open`] before the document opens.
     pub fn open_question(&self, doc: &Document) -> Option<Value> {
+        if n_colour_tag(doc).is_some() {
+            return None;
+        }
         let space = mode_space(doc.mode);
         if !matches!(space, ColorSpace::Rgb | ColorSpace::Cmyk | ColorSpace::Gray) {
             return None;
@@ -1111,6 +1117,31 @@ pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> 
         export_working_profile(s, doc.mode)?;
     }
     Ok(())
+}
+
+/// Whether `profile` describes `doc`'s pixels: the space of its mode, or, for a Multichannel document, an
+/// n-colour output profile with one colorant per spot channel (what Convert to Profile gives it, #27660).
+pub fn profile_fits_document(doc: &Document, profile: &craft_cms::Profile) -> bool {
+    if matches!(profile.color_space, ColorSpace::Color(_)) {
+        return doc.mode == ColorMode::Multichannel
+            && profile.class == craft_cms::ProfileClass::Output
+            && profile.channels() == doc.channels.iter().filter(|c| c.spot.is_some()).count();
+    }
+    profile.color_space == mode_space(doc.mode)
+}
+
+/// The n-colour profile a Multichannel document carries, fitting its inks or not: the policy for RGB, CMYK and Gray
+/// files has nothing to say about it, so it is neither replaced by the working profile nor asked about (#27660).
+fn n_colour_tag(doc: &Document) -> Option<Arc<Profile>> {
+    if doc.mode != ColorMode::Multichannel {
+        return None;
+    }
+    doc.icc_profile.as_ref().and_then(|b| profile_from_bytes(b).ok()).filter(|p| n_colour_count(p).is_some())
+}
+
+/// The colorant count of an n-colour (`2CLR` to `FCLR`) profile, None for any other (#27660).
+pub fn n_colour_count(profile: &craft_cms::Profile) -> Option<usize> {
+    matches!(profile.color_space, ColorSpace::Color(_)).then(|| profile.channels())
 }
 
 /// Parses ICC bytes, caching by allocation so repeated lookups for the same document are free.
