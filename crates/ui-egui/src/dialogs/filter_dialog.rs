@@ -3172,10 +3172,15 @@ fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, mut params: 
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, mut result: ParamResult) -> Result<Value, String> {
     // A screen still asked for by an earlier Bitmap dialog ends first (whatever method this one has): the dialog ids repeat, so
     // this one would otherwise be taken for that one's Record Again editor or playing action (#28996).
-    // A dialog the command refuses anyway (its mode check) ends nothing and is refused here, its preview with it.
+    // A dialog the command's mode check refuses ends nothing and is refused here, its preview with it.
     if command == crate::bitmap_dialog::COMMAND {
         if let Err(error) = crate::bitmap_dialog::halftone_screen::refused(app) {
             app.filter_preview = None;
+            // A playing action stops at its step; while a screen waits, the token is that conversion's and stays.
+            if crate::bitmap_dialog::halftone_screen::waiting(app).is_none() {
+                let token = crate::actions::token_of(app, result.id);
+                abandon(app, token);
+            }
             return Err(error);
         }
         crate::bitmap_dialog::halftone_screen::supersede(app, ctx);
@@ -3454,13 +3459,9 @@ pub(super) fn finish(
     {
         super::conditional_mode_change_dialog::remember(app, &params, r);
     }
-    // Halftone Screen… keeps its screen once the conversion ran, before the playing action resumes and can fail after it;
-    // a conversion running as a background job may still be cancelled, so it keeps nothing.
-    if let Ok(reply) = &outcome
-        && cmd == crate::bitmap_dialog::COMMAND
-        && crate::jobs_ui::pending_job(reply).is_none()
-        && crate::bitmap_dialog::halftone_screen::asks(&cmd, &params)
-    {
+    // Halftone Screen… keeps its screen once the conversion ran (or started as a background job), before the playing action
+    // resumes and can fail after it.
+    if outcome.is_ok() && cmd == crate::bitmap_dialog::COMMAND && crate::bitmap_dialog::halftone_screen::asks(&cmd, &params) {
         crate::bitmap_dialog::halftone_screen::remember(ctx, &result.fields);
     }
     // A droplet saved without a drop launcher that works says why (#25039); scripts read `shimWarning`.

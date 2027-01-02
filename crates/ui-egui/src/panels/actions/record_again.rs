@@ -51,7 +51,6 @@ fn unchanged(app: &PhotocraftApp, held: &Held) -> Result<(), String> {
 /// Open the existing command editor and seed its controls from step `step` of `action`'s recorded values.
 pub(crate) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Result<Value, String> {
     // The editor's open state is the signal: an editor closed without a result no longer holds anything.
-    // It still holds the step while the Halftone Screen dialog, which the editor's OK opened, waits for its answer.
     if app.held_record_again.as_ref().is_some_and(|held| app.framework.dialogs.stack().contains(held.dialog)) {
         return Err(tl!("Confirm or cancel the pending Record Again editor first.").into());
     }

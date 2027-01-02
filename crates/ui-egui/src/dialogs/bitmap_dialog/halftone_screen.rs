@@ -128,10 +128,13 @@ pub(crate) fn waiting(app: &PhotocraftApp) -> Option<craft::ui::dialog::DialogId
 /// same for every opening, so the later dialog would otherwise take over the earlier one's action or editor.
 pub(crate) fn supersede(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(parked) = take_parked(ctx) else { return };
+    // The later Bitmap dialog's live preview is on the canvas: ending the earlier conversion leaves it alone.
+    let preview = app.filter_preview.take();
     release(app, &parked);
     if let Some(open) = waiting(app) {
         let _ = crate::dialogs::cancel(app, ctx, open);
     }
+    app.filter_preview = preview;
 }
 
 /// Keeps the screen of a conversion that ran: for every document, and the next opening's.
