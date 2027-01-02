@@ -339,6 +339,15 @@ fn reveal(ctx: &egui::Context, st: &photocraft_engine::DocState, rows: &[Channel
     if deleted || renumbered { None } else { now.active }
 }
 
+/// The current index for an original alpha index in a Delete batch, or `None` when that original channel was
+/// already successfully removed in this pass. A refused deletion is not recorded, so a repeat still tries.
+fn remapped_delete(original: usize, deleted: &[usize]) -> Option<usize> {
+    if deleted.contains(&original) {
+        return None;
+    }
+    Some(original - deleted.iter().filter(|&&gone| gone < original).count())
+}
+
 /// The Channels panel body.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -372,8 +381,29 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         panel.show(ui).events
     };
+    // A Delete batch from one key press carries every active row's index from before the first deletion. Each
+    // successful alpha deletion shifts the rows below it, so remap later alpha Deletes in this batch by the
+    // deletions already made; a deletion the engine refuses (its last-channel guard) shifts nothing.
+    let mut deleted: Vec<usize> = Vec::new();
     for event in events {
-        apply(app, &ctx, event);
+        let original = match &event {
+            ChannelsEvent::Command { command: ChannelsCommands::Delete, key: Some(Row::Alpha(index)), .. } => Some(*index),
+            _ => None,
+        };
+        let Some(original) = original else {
+            apply(app, &ctx, event);
+            continue;
+        };
+        let Some(adjusted) = remapped_delete(original, &deleted) else {
+            // Already removed this pass: a repeat of the same original index (keyboard Delete plus a context-menu
+            // Delete for the same row) must not resolve to the channel that shifted into its place.
+            continue;
+        };
+        let before = app.session.active().map_or(0, |st| st.doc.channels.len());
+        run_command(app, &ctx, ChannelsCommands::Delete, Some(Row::Alpha(adjusted)));
+        if app.session.active().is_some_and(|st| st.doc.channels.len() < before) {
+            deleted.push(original);
+        }
     }
 }
 

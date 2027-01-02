@@ -70,3 +70,87 @@ fn a_single_channel_and_the_quick_mask_answer_to_the_keys_they_show() {
         assert_eq!(targeted_row(harness.state()), Some(row), "{key:?}");
     }
 }
+
+use egui::PointerButton;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{Queryable, by};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+fn click_row(h: &mut H, name: &str) {
+    let panel = crate::panel_docking::probe::group_rect(h, "channels").expect("the Channels panel is drawn");
+    let at = h
+        .query_all(by().label(name))
+        .map(|node| node.rect())
+        .find(|rect| panel.contains(rect.center()))
+        .unwrap_or_else(|| panic!("the Channels panel lists {name}"))
+        .center();
+    let before = h.ctx.memory(|m| m.focused());
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+    let focused = h.ctx.memory(|m| m.focused());
+    assert!(focused.is_some() && focused != before, "the click on {name} gives the list the focus");
+}
+
+fn channel_names(h: &H) -> Vec<String> {
+    h.state().session.active().unwrap().doc.channels.iter().map(|channel| channel.name.clone()).collect()
+}
+
+/// Delete with several inks active removes exactly those inks and keeps the untargeted Saved alpha.
+#[test]
+fn delete_with_three_active_inks_keeps_the_untargeted_saved_alpha() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 200, "height": 100, "mode": "rgb"})).unwrap();
+    app.run("channel.new", json!({"name": "Saved"})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.run("window.panel.channels", json!({"show": true})).unwrap();
+    let mut h = app_harness(app);
+    click_row(&mut h, "Cyan");
+    tap(&mut h, Key::Num2, Modifiers::COMMAND);
+    assert_eq!(
+        rows(h.state()).iter().filter(|row| row.targeted).map(|row| row.key).collect::<Vec<_>>(),
+        [Row::Alpha(0), Row::Alpha(1), Row::Alpha(2)],
+        "all three inks are active and Saved is not",
+    );
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(channel_names(&h), ["Saved"], "Delete removes the three active inks only");
+}
+
+#[test]
+fn delete_with_two_active_inks_keeps_the_untargeted_saved_alpha() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 200, "height": 100, "mode": "rgb"})).unwrap();
+    app.run("channel.new", json!({"name": "Saved"})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.run("channel.delete", json!({"channel": "Magenta"})).unwrap();
+    app.run("window.panel.channels", json!({"show": true})).unwrap();
+    let mut h = app_harness(app);
+    click_row(&mut h, "Cyan");
+    tap(&mut h, Key::Num2, Modifiers::COMMAND);
+    assert_eq!(
+        rows(h.state()).iter().filter(|row| row.targeted).map(|row| row.key).collect::<Vec<_>>(),
+        [Row::Alpha(0), Row::Alpha(1)],
+        "both remaining inks are active and Saved is not",
+    );
+    tap(&mut h, Key::Delete, Modifiers::NONE);
+    assert_eq!(channel_names(&h), ["Saved"], "Delete removes the two active inks only");
+}
+
+#[test]
+fn a_same_pass_duplicate_delete_of_a_removed_original_index_is_a_no_op() {
+    // Original channels: Cyan 0, Magenta 1, Yellow 2, Saved 3 (untargeted). After Cyan and Magenta are
+    // removed, Yellow is at current index 0 and Saved at 1: a repeat Delete for original 1 must not
+    // resolve to Yellow, and a repeat for original 0 must not resolve to Saved.
+    assert_eq!(super::remapped_delete(0, &[0, 1]), None);
+    assert_eq!(super::remapped_delete(1, &[0, 1]), None);
+    // A distinct original still remaps past the successful deletions.
+    assert_eq!(super::remapped_delete(2, &[0, 1]), Some(0));
+    assert_eq!(super::remapped_delete(3, &[0, 1]), Some(1));
+    // A refused deletion is not recorded, so its repeat is tried again rather than skipped.
+    assert_eq!(super::remapped_delete(1, &[0]), Some(0));
+    assert_eq!(super::remapped_delete(1, &[]), Some(1));
+}
