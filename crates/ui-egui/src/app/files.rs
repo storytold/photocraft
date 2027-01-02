@@ -29,6 +29,8 @@ impl PhotocraftApp {
     /// (#4400), so the time is that of the last open or save, which keeps the column in the
     /// list's order.
     pub fn push_recent(&mut self, path: &str) {
+        // This file is the last one used now, also when the list keeps no files.
+        self.smart_object_opens = Default::default();
         let cap = self.recent_cap();
         let opened = chrono::Utc::now().timestamp();
         let mut r = self.session.prefs().file_handling.recent_files.clone();

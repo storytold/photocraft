@@ -302,6 +302,7 @@ impl PhotocraftApp {
             save_all: None,
             parked_save: None,
             save_dirs: HashMap::new(),
+            smart_object_opens: Default::default(),
             disk_stamps: HashMap::new(),
             other_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]

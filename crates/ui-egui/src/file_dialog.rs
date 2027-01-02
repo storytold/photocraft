@@ -468,7 +468,9 @@ impl PhotocraftApp {
             // document's export folder is independent of where Save As starts.
             let (remembered, fallback) = match kind {
                 SaveKind::Export | SaveKind::DeferredLegacyExport => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
-                SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
+                SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => {
+                    (self.smart_object_source_folder().or_else(|| last_used_dir(&self.ui.recent_files)), None)
+                }
                 _ => (None, document_dir),
             };
             if let Some(dir) = export_start_dir(remembered.as_deref(), fallback, folder_exists) {
@@ -817,14 +819,19 @@ impl PhotocraftApp {
     /// chosen file opens as its own document holding one embedded smart object, in the order the
     /// dialog hands them over, reporting each failure as File › Open does.
     pub fn open_dialog_as_smart_object(&mut self) -> Result<Value, String> {
-        let request = self.open_many_request();
+        let mut request = self.open_many_request();
+        if let Some(dir) = self.smart_object_opens.last_folder().filter(|dir| folder_exists(dir)) {
+            request = request.directory(dir);
+        }
         self.ask_file(request, |app, picked| {
             let Picked::Paths(_) = picked else { return Err(UNEXPECTED.into()) };
             // Each file is a tracked open job like File › Open's, in the order the dialog hands them over, the last one
             // active (#28779, as File › Open since #14056). No `show_if_open`: the file opens as another document even
             // when it is already open.
             let paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
+            app.smart_object_opens.files.extend_from_slice(&paths);
             let batch = crate::jobs_ui::begin_batch(app);
+            app.smart_object_opens.batches.push(batch);
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
                 if let Err(e) = crate::jobs_ui::start_open_as_smart_object(app, path, Some(order)) {
@@ -835,6 +842,31 @@ impl PhotocraftApp {
             app.sync_views();
             Ok(Value::Null)
         })
+    }
+
+    /// Notes `document` as made by Open as Smart Object. Save As suggests its own name ("layered-1") with the extension of
+    /// the source, whose name would offer to replace the source file (#28407). `order` is its place in the files chosen: one
+    /// that finishes after another file was opened or saved no longer starts in its source's folder.
+    pub(crate) fn opened_as_smart_object(&mut self, document: photocraft_doc::DocId, order: Option<crate::jobs_ui::OpenOrder>) {
+        let opens = &mut self.smart_object_opens;
+        if order.is_some_and(|order| opens.batches.contains(&order.batch)) {
+            opens.documents.push(document);
+        }
+        if let Some(st) = self.session.document_mut(document)
+            && let Some(ext) = st.source_filename.as_deref().and_then(|source| Path::new(source).extension())
+        {
+            st.source_filename = Some(format!("{}.{}", st.doc.name, ext.to_string_lossy()));
+        }
+    }
+
+    /// The folder of the file the active document was opened from as a smart object, unless another file was opened or
+    /// saved since or the folder is gone.
+    fn smart_object_source_folder(&self) -> Option<String> {
+        let doc = self.session.active()?.doc.id;
+        let opens = &self.smart_object_opens;
+        let origin = self.session.smart_origins.iter().find(|(d, _, origin, _)| *d == doc && opens.files.contains(origin))?;
+        let dir = Path::new(&origin.2).parent().filter(|dir| opens.documents.contains(&doc) && folder_exists(dir))?;
+        Some(dir.to_string_lossy().into_owned())
     }
 
     /// The File › Open picker: every supported type, several files, starting in the folder of the
@@ -1039,6 +1071,22 @@ pub(crate) fn export_start_dir(remembered: Option<&str>, document_dir: Option<Pa
     remembered.filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| exists(d)).or(document_dir)
 }
 
+/// The files chosen in Open as Smart Object's dialog, their sets and the documents the command made of them, since a file was last opened or
+/// saved another way: the command adds no Open Recent entry itself (#28407).
+#[derive(Default)]
+pub(crate) struct SmartObjectOpens {
+    files: Vec<String>,
+    /// The sets of the files chosen ([`crate::jobs_ui::OpenOrder::batch`]).
+    batches: Vec<u64>,
+    documents: Vec<photocraft_doc::DocId>,
+}
+
+impl SmartObjectOpens {
+    fn last_folder(&self) -> Option<PathBuf> {
+        self.files.last().and_then(|file| Path::new(file).parent()).map(Path::to_path_buf)
+    }
+}
+
 /// The folder an open dialog starts in: the directory of the most recent file (UI-217-3).
 pub(crate) fn last_used_dir(recent: &[String]) -> Option<String> {
     let dir = Path::new(recent.first()?).parent()?;
@@ -1099,6 +1147,10 @@ mod tests;
 
 #[cfg(test)]
 mod new_video_layer_filter_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/open_as_smart_object_folder_tests.rs"]
+mod open_as_smart_object_folder_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/open_as_single_file_tests.rs"]
