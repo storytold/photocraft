@@ -295,3 +295,22 @@ fn a_line_scaled_to_under_half_a_pixel_keeps_a_faint_column() {
         }
     }
 }
+
+/// #34372: the faint column's alpha is the line's width in pixels, wherever inside the pixel the
+/// line falls, and a scale far below any real one does not overflow the sampler's tap arithmetic.
+#[test]
+fn a_thin_line_keeps_its_width_as_alpha_wherever_it_falls_and_a_tiny_scale_does_not_panic() {
+    let line = Rect::new(101, 75, 102, 225);
+    let mut src = Surface::new(PixelFormat::RGBA8);
+    src.fill_rect(line, &[0.5, 0.5, 0.5, 1.0]);
+    for shift in [0.0, 0.2] {
+        let h = Homography([0.02, 0.0, 98.98 + shift, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        let warped = warp_surface(&src, line, &h, Interp::Bilinear).unwrap();
+        let alpha = warped.sample_channel(101, 150, 3);
+        assert!((alpha - 0.02).abs() < 0.002, "shifted by {shift}: alpha {alpha}");
+    }
+    let tiny = Homography([1e-10, 0.0, 101.0 * (1.0 - 1e-10), 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    for interp in [Interp::Bilinear, Interp::Bicubic, Interp::BicubicSmoother, Interp::BicubicSharper, Interp::BicubicAutomatic] {
+        assert!(warp_surface(&src, line, &tiny, interp).is_ok(), "{interp:?}");
+    }
+}

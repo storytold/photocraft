@@ -1367,6 +1367,11 @@ fn warp(
                 }
                 let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
                 let (u, v) = (u - 0.5, v - 0.5);
+                // A thin box reaches samples far outside the source (half a destination footprint,
+                // which a tiny scale makes huge). Every tap that far out repeats the same edge pixel,
+                // so the tap position is held a few pixels outside the source: the weights and the
+                // colour are the same, and the integer tap arithmetic cannot overflow.
+                let (su, sv) = (u.clamp(src_rect.x0 as f64 - 4.0, src_rect.x1 as f64 + 4.0), v.clamp(src_rect.y0 as f64 - 4.0, src_rect.y1 as f64 + 4.0));
                 let crop = if crop_bilinear { crop_bilinear_plan(&inv, x, y, src_rect)? } else { None };
                 let overlaps = match crop_keys {
                     Some(keys) => crop_keys_overlap(keys, [u, v], [sx, sy], src_rect),
@@ -1395,8 +1400,8 @@ fn warp(
                         if let Some(plan) = crop {
                             sample_crop_bilinear(plan, &at, &mut acc[..n])?;
                         } else {
-                            let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                            let (fx, fy) = (u - ix as f64, v - iy as f64);
+                            let (ix, iy) = (su.floor() as i32, sv.floor() as i32);
+                            let (fx, fy) = (su - ix as f64, sv - iy as f64);
                             for (dy, wy) in [(0, 1.0 - fy), (1, fy)] {
                                 for (dx, wx) in [(0, 1.0 - fx), (1, fx)] {
                                     for (c, s) in acc.iter_mut().enumerate().take(n) {
@@ -1407,13 +1412,13 @@ fn warp(
                         }
                     }
                     Interp::BicubicSmoother | Interp::BicubicSharper | Interp::BicubicAutomatic => {
-                        sample_keys([u, v], [kernel_x, kernel_y], &clamped, &mut acc[..n]);
+                        sample_keys([su, sv], [kernel_x, kernel_y], &clamped, &mut acc[..n]);
                     }
                     Interp::Bicubic => {
                         if let Some(keys) = crop_keys {
                             sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes)?;
                         } else {
-                            sample_bicubic([u, v], &px, foot, &clamped, &mut acc[..n]);
+                            sample_bicubic([su, sv], &px, foot, &clamped, &mut acc[..n]);
                         }
                     }
                 }
@@ -1423,8 +1428,19 @@ fn warp(
                     // Canvas-aware Keys weights include interior transparency, so their coverage uses
                     // only the outer edge. Other direct samplers retain their content-edge coverage.
                     let (uc, vc) = (u + 0.5, v + 0.5);
-                    let cu = ((uc - edge.x0 as f64).min(edge.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0);
-                    let cv = ((vc - edge.y0 as f64).min(edge.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0);
+                    let (cu, cv) = if thin {
+                        // A box that rounds to no pixel: the destination pixel's footprint may hold
+                        // the whole source, so the coverage is the part of the footprint the source
+                        // fills, whatever the placement.
+                        let share =
+                            |c: f64, foot: f64, lo: i32, hi: i32| ((c + foot / 2.0).min(f64::from(hi)) - (c - foot / 2.0).max(f64::from(lo))).max(0.0) / foot;
+                        (share(uc, foot_u, edge.x0, edge.x1).clamp(0.0, 1.0), share(vc, foot_v, edge.y0, edge.y1).clamp(0.0, 1.0))
+                    } else {
+                        (
+                            ((uc - edge.x0 as f64).min(edge.x1 as f64 - uc) / foot_u + 0.5).clamp(0.0, 1.0),
+                            ((vc - edge.y0 as f64).min(edge.y1 as f64 - vc) / foot_v + 0.5).clamp(0.0, 1.0),
+                        )
+                    };
                     for s in acc.iter_mut().take(n) {
                         *s *= cu * cv;
                     }
