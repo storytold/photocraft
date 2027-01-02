@@ -295,12 +295,24 @@ fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other(why.into()));
     }
     let mut m = normalized(p, &["vineColor", "flowerColor", "leafColor"]);
+    // A misspelt design is refused; `index_param` alone would draw design 1 and report success.
+    if let Some(Value::String(n)) = m.get("frame") {
+        let key = |s: &str| s.to_ascii_lowercase().replace([' ', '-', '_'], "");
+        if !render2::FRAME_STYLES.iter().any(|d| key(d) == key(n)) {
+            return Err(EngineError::Other(format!("unknown frame design \"{n}\"")));
+        }
+    }
     index_param(&mut m, "frame", &render2::FRAME_STYLES);
     whole_numbers(&mut m, &["frame", "lines", "seed"]);
     let spec: FrameSpec = spec_from(m)?;
     let prims = render2::picture_frame(&spec, canvas(s)?);
     let name = render2::FRAME_STYLES[(spec.frame.clamp(1, render2::FRAME_STYLES.len() as u32) - 1) as usize];
-    draw(s, "Picture Frame", p, prims, json!({ "frame": name }))
+    // Fade is accepted for every design; say so where it has nothing to act on (no row is greyed for it yet).
+    let mut result = json!({ "frame": name });
+    if spec.fade > 0.0 && render2::is_whole_frame(name) {
+        result["note"] = json!("Fade does not apply to bevelled frames and line boxes");
+    }
+    draw(s, "Picture Frame", p, prims, result)
 }
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -325,7 +337,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Picture Frame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":1..100=14,"size":1..100=20,"arrangement":1..200=1,"lines":1..30=15,"thickness":1..200=5,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
+            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts|bevelStraight|bevelRounded|bevelNotched|bevelDoubled|lineBoxStraight|lineBoxRounded|lineBoxNotched|lineBoxDoubled|leafPairs|dotTrail|twinVines|cornerBlooms|leafSprays|beadedLine|dashes|flowersAndLeaves"|1..32="bevelNotched","margin":1..100=14,"size":1..100=20,"arrangement":1..200=1,"lines":1..30=15,"thickness":1..200=5,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"angle":0..360=0,"invert":bool,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
             enabled: has_doc,
             run: run_frame,
             journal: true,
@@ -362,6 +374,67 @@ mod tests {
 
     fn opaque(s: &Session) -> usize {
         pixels(s).as_chunks::<4>().0.iter().filter(|p| p[3] > 0.05).count()
+    }
+
+    /// #31595 and #31598: the old names and numbers keep their designs, a call without `frame` draws the notched bevel,
+    /// and Angle and Invert are part of the command.
+    #[test]
+    fn picture_frame_keeps_old_designs_and_takes_the_new_default_angle_and_invert() {
+        let text = crate::commands::find(PICTURE_FRAME).unwrap().params;
+        assert!(text.contains(r#"|1..32="bevelNotched","#), "{text}");
+        assert!(text.contains(r#""angle":0..360=0,"invert":bool,"#), "{text}");
+        for name in render2::FRAME_STYLES {
+            assert!(text.contains(&format!("|{name}|")) || text.contains(&format!("\"{name}|")) || text.contains(&format!("|{name}\"")), "{name} in {text}");
+        }
+        for depth in [8, 16, 32] {
+            let run = |p: Value| {
+                let mut s = session(depth);
+                let r = s.execute(PICTURE_FRAME, p.clone()).unwrap_or_else(|e| panic!("{p}@{depth}: {e}"));
+                (r["frame"].clone(), pixels(&s))
+            };
+            for (p, name) in [
+                (json!({}), "bevelNotched"),
+                (json!({"frame": "roses"}), "roses"),
+                (json!({"frame": 4}), "roses"),
+                (json!({"frame": 1}), "vineWithFlowers"),
+                (json!({"frame": 16}), "hearts"),
+                (json!({"frame": 19}), "bevelNotched"),
+                (json!({"frame": "lineBoxDoubled"}), "lineBoxDoubled"),
+                (json!({"frame": 32}), "flowersAndLeaves"),
+            ] {
+                assert_eq!(run(p.clone()).0, json!(name), "{p}@{depth}");
+            }
+            assert_eq!(run(json!({})).1, run(json!({"frame": "bevelNotched"})).1, "a call without `frame` draws the default @{depth}");
+            // A missing Angle turns nothing, 360 is 0, and 45 turns the stars.
+            let stars = run(json!({"frame": "stars"})).1;
+            assert_eq!(stars, run(json!({"frame": "stars", "angle": 0})).1, "@{depth}");
+            assert_eq!(stars, run(json!({"frame": "stars", "angle": 360})).1, "@{depth}");
+            assert_ne!(stars, run(json!({"frame": "stars", "angle": 45})).1, "@{depth}");
+            // Invert changes a bevel and is off when left out.
+            let bevel = run(json!({})).1;
+            assert_eq!(bevel, run(json!({"invert": false})).1, "@{depth}");
+            // Fade does nothing on a bevel and the result says so; on an ornament design it does not.
+            let mut s = session(depth);
+            let faded = s.execute(PICTURE_FRAME, json!({"fade": 50})).unwrap();
+            assert_eq!(pixels(&s), bevel, "@{depth}");
+            assert!(faded["note"].as_str().is_some_and(|n| n.contains("Fade")), "{faded}");
+            assert!(s.execute("edit.undo", json!({})).is_ok());
+            let ornament = s.execute(PICTURE_FRAME, json!({"frame": "roses", "fade": 50})).unwrap();
+            assert!(ornament.get("note").is_none(), "{ornament}");
+            assert_ne!(bevel, run(json!({"invert": true})).1, "@{depth}");
+        }
+        let mut s = session(8);
+        for p in [
+            json!({"angle": 361}),
+            json!({"angle": -1}),
+            json!({"angle": "ten"}),
+            json!({"invert": "yes"}),
+            json!({"frame": 33}),
+            json!({"frame": 0}),
+            json!({"frame": "bevelNotchd"}),
+        ] {
+            assert!(s.execute(PICTURE_FRAME, p.clone()).is_err(), "{p} is refused");
+        }
     }
 
     #[test]

@@ -127,8 +127,10 @@ fn raising_each_field_to_its_upper_limit_changes_the_result() {
     let (x0, y0, x1, y1) = (bounds[0].as_i64().unwrap(), bounds[1].as_i64().unwrap(), bounds[2].as_i64().unwrap(), bounds[3].as_i64().unwrap());
     assert!(x0 > 0 && y0 > 0 && x1 < 400 && y1 < 300 && x1 - x0 > 40 && y1 - y0 > 40, "margin 100 still draws a frame inside the document: {bounds:?}");
 
-    let (_, arr100) = run_frame(400, 300, json!({"arrangement": 100}));
-    let (_, arr200) = run_frame(400, 300, json!({"arrangement": 200}));
+    // The default design is a bevelled frame, which has no ornaments to arrange or line to thicken: these two use a
+    // vine.
+    let (_, arr100) = run_frame(400, 300, json!({"frame": "vineWithFlowers", "arrangement": 100}));
+    let (_, arr200) = run_frame(400, 300, json!({"frame": "vineWithFlowers", "arrangement": 200}));
     assert_ne!(arr100, arr200, "arrangement 200 differs from 100");
 
     let (_, lines5) = run_frame(400, 300, json!({"frame": "waves", "lines": 5}));
@@ -137,8 +139,8 @@ fn raising_each_field_to_its_upper_limit_changes_the_result() {
     assert_ne!(lines5, lines15, "lines 15 differs from 5");
     assert_ne!(lines15, lines30, "lines 30 differs from 15");
 
-    let (_, thick100) = run_frame(400, 300, json!({"thickness": 100}));
-    let (_, thick200) = run_frame(400, 300, json!({"thickness": 200}));
+    let (_, thick100) = run_frame(400, 300, json!({"frame": "vineWithFlowers", "thickness": 100}));
+    let (_, thick200) = run_frame(400, 300, json!({"frame": "vineWithFlowers", "thickness": 200}));
     assert_ne!(thick100, thick200, "thickness 200 differs from 100");
 }
 

@@ -2514,6 +2514,10 @@ mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
 #[cfg(test)]
+mod picture_frame_angle_invert_tests;
+#[cfg(test)]
+mod picture_frame_designs_tests;
+#[cfg(test)]
 mod pinch_profile_tests;
 #[cfg(test)]
 mod polar_non_square_tests;

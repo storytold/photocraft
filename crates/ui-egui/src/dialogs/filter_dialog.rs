@@ -42,6 +42,7 @@ pub(crate) use color_settings_presets::{
     text_gamma_rows as color_settings_text_gamma_rows,
 };
 pub(crate) use rows::{REPLACE_COLOR, SAMPLE_TOOL, installed_choices as installed_profile_choices, replace_color_sample};
+mod frame_pictures;
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
@@ -53,6 +54,8 @@ const MEDIAN: &str = "filter.noise.median";
 const MOTION_BLUR: &str = "filter.blur.motionBlur";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
+/// The Angle Picture Frame's dialog opens at, in degrees.
+const PICTURE_FRAME_ANGLE: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
@@ -71,6 +74,16 @@ fn round_corners_default(command: &str, p: &mut Param) {
         && let ParamKind::Range { default, .. } = &mut p.kind
     {
         *default = ROUND_CORNERS_RADIUS;
+    }
+}
+
+/// A Picture Frame step without `angle` turns nothing, so the command's text says 0; the dialog opens at 10 (#31598).
+fn picture_frame_angle_default(command: &str, p: &mut Param) {
+    if command == photocraft_engine::render_cmds::PICTURE_FRAME
+        && p.key == "angle"
+        && let ParamKind::Range { default, .. } = &mut p.kind
+    {
+        *default = PICTURE_FRAME_ANGLE;
     }
 }
 
@@ -914,6 +927,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 options.extend(names.iter().enumerate().map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
                 return Param::new(p.key, p.label, ParamKind::choice(options, Some("-1".into()))).not_remembered();
             }
+            p = frame_pictures::design_row(command, p);
             p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
@@ -948,6 +962,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = range_unit(command, p);
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
+            picture_frame_angle_default(command, &mut p);
             filter_slider_scale(command, &mut p);
             color_halftone_angle_range(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
@@ -2590,6 +2605,16 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     // A Smart Blur filter recorded without a quality renders as High, not the dialog's Low (#31994); `reset` stays Low.
     if command == "filter.blur.smartBlur" && !recorded.contains_key("quality") {
         opening.set("quality", FieldValue::Text("high".into()));
+    }
+    // A Picture Frame filter recorded without an angle turns nothing, so its editor opens at 0, not the dialog's 10;
+    // one recorded without Invert opens with it off, not at a remembered Invert.
+    if command == photocraft_engine::render_cmds::PICTURE_FRAME {
+        if !recorded.contains_key("angle") {
+            opening.set("angle", FieldValue::Number(0.0));
+        }
+        if !recorded.contains_key("invert") {
+            opening.set("invert", FieldValue::Bool(false));
+        }
     }
     overlay(&params, recorded, &mut opening);
     if command == COLOR_HALFTONE {

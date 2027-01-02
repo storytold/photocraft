@@ -33,6 +33,31 @@ A filter that stands in the layer stack on its own, applied to the layers beneat
 layer** (Layer › New Filter Layer, `docs/filter-layers.md`). The name describes the feature in
 plain words and uses no other product's name for it.
 
+## Picture Frame designs (filter.render.pictureFrame)
+
+Filter › Render › Picture Frame lists sixteen designs added after the first sixteen. Their names say
+what is drawn, in the pattern "family, then corner" for the frames, and are our own:
+
+- **Bevel Straight**, **Bevel Rounded**, **Bevel Notched**, **Bevel Doubled**: a solid frame, dark on
+  its top and left sides and light on its right and bottom sides. Its corners are square, rounded,
+  cut out by a quarter circle, or the frame is drawn twice, one inside the other.
+- **Line Box Straight**, **Line Box Rounded**, **Line Box Notched**, **Line Box Doubled**: a thin line
+  with the same four corners.
+- **Leaf Pairs**: two leaves side by side, pointing forwards and backwards in turn.
+- **Dot Trail**: dots in three sizes on a swaying path.
+- **Twin Vines**: two stems that cross each other, with a leaf on each crest.
+- **Corner Blooms**: a thin line with a flower on each corner and a bud on each side.
+- **Leaf Sprays**: fans of five leaves, opening outwards and inwards in turn.
+- **Beaded Line**: a line with one large and two small beads in turn.
+- **Dashes**: short strokes with gaps between them.
+- **Flowers And Leaves**: flowers and pairs of leaves in turn, with no stem.
+
+Every design is generated from geometry in `crates/algo/src/render2/frame_designs.rs`. No artwork
+or name list of another product was used, so the names were not compared with one. Nobody has
+searched trademark registers for these sixteen names yet.
+
+This is a naming record, not a legal determination.
+
 ## Agent (window.panel.agent)
 
 Window › Agent is the panel where the person's own command-line agent works on the open document
