@@ -82,16 +82,21 @@ fn number(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> f64 {
         .unwrap_or_else(|| panic!("the {label} field"))
 }
 
-/// Types `text` into the spin field named `label`, then Enter.
-fn type_into_enter(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str) {
+/// Types `text` into the spin field named `label`, then presses `key` (Enter, or Tab to lose the focus).
+fn type_into_then(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str, key: egui::Key) {
     let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().as_deref() == Some(label));
     field.unwrap_or_else(|| panic!("the {label} field")).click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
     h.event(Event::Text(text.into()));
     h.run_steps(1);
-    h.key_press(egui::Key::Enter);
+    h.key_press(key);
     h.run_steps(3);
+}
+
+/// Types `text` into the spin field named `label`, then Enter.
+fn type_into_enter(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str) {
+    type_into_then(h, label, text, egui::Key::Enter);
 }
 
 /// Whether the spin field named `label` shows, so the popup is open.
@@ -152,22 +157,33 @@ type BrushField = fn(&photocraft_engine::BrushSettings) -> f32;
 
 #[test]
 fn enter_on_a_value_out_of_range_takes_the_closest_and_keeps_the_picker_open_under_the_alert() {
-    let on_canvas: [(&str, &str, BrushField, f32); 2] = [("Spacing", "0", |b| b.spacing, 0.01), ("Angle", "9999", |b| b.angle, 180.0)];
-    let in_field: [(&str, &str, BrushField, f32); 2] = [("Spacing", "2000", |b| b.spacing, 10.0), ("Roundness", "500", |b| b.roundness, 1.0)];
+    use egui::Key::{Enter, Tab};
+    // The last column is the key that commits: Enter, or Tab (focus loss) for one case of each form.
+    type Case = (&'static str, &'static str, BrushField, f32, egui::Key);
+    let on_canvas: [Case; 2] = [("Spacing", "0", |b| b.spacing, 0.01, Tab), ("Angle", "9999", |b| b.angle, 180.0, Enter)];
+    let in_field: [Case; 2] = [("Spacing", "2000", |b| b.spacing, 10.0, Enter), ("Roundness", "500", |b| b.roundness, 1.0, Tab)];
     for (how, cases) in [(Opened::Canvas, on_canvas), (Opened::Field, in_field)] {
         let mut h = harness(Tool::ColorReplacement);
         // A roundness other than the closest value, so taking it shows.
         h.state_mut().run("tools.setBrush", json!({"brush": {"roundness": 0.5}})).unwrap();
+        let steps = h.state().session.active().unwrap().history.past_len();
         open(&mut h, how);
-        for (label, typed, read, want) in cases {
-            type_into_enter(&mut h, label, typed);
-            assert!((read(&h.state().session.tools.brush) - want).abs() < 1e-4, "{how:?} {label} {typed}: the closest value");
-            assert_eq!(alerts(&h), 1, "{how:?} {label} {typed}: one range alert");
+        for (label, typed, read, want, key) in cases {
+            type_into_then(&mut h, label, typed, key);
+            assert!((read(&h.state().session.tools.brush) - want).abs() < 1e-4, "{how:?} {label} {typed} {key:?}: the closest value");
+            assert_eq!(alerts(&h), 1, "{how:?} {label} {typed} {key:?}: one range alert");
             assert!(shows_field(&h, label), "{how:?}: {label} stays open under the alert");
             h.get_by_label("OK").click();
             h.run_steps(4);
             assert_eq!(alerts(&h), 0, "{how:?} {label}: OK closes the alert");
         }
+        if matches!(how, Opened::Canvas) {
+            // Escape closes the canvas popup; opening it and typing into it made no history step.
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert!(h.state().ui.brush_picker.is_none(), "Escape closes the canvas popup");
+        }
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "{how:?}: no history step");
     }
 }
 
