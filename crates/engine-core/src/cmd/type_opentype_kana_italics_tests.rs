@@ -118,6 +118,26 @@ fn kana_and_roman_italics_follow_the_other_opentype_target_rules() {
 }
 
 #[test]
+fn japanese_toggles_leave_runs_without_the_feature_unchanged() {
+    for (command, tag) in [("type.openType.kana", "hkna"), ("type.openType.romanItalics", "ital")] {
+        let mut s = session();
+        let id = text_layer(&mut s, "abcd", "ja");
+        s.execute("type.setStyle", json!({"layer": id.0, "range": [0, 2], "font": "Inter"})).unwrap();
+        s.execute(command, json!({"on": true})).unwrap();
+        assert!(!on_at(&s, id, 0, tag), "{command}: a font without {tag} must not gain the flag");
+        assert!(on_at(&s, id, 2, tag), "{command}: the supported run should gain the flag");
+
+        // An existing flag can survive a font change; toggling another run must not clear it.
+        s.execute("type.setStyle", json!({"layer": id.0, "range": [0, 2], "font": KANA_ITALICS_FONT})).unwrap();
+        s.execute(command, json!({"on": true})).unwrap();
+        s.execute("type.setStyle", json!({"layer": id.0, "range": [0, 2], "font": "Inter"})).unwrap();
+        s.execute(command, json!({"on": false})).unwrap();
+        assert!(on_at(&s, id, 0, tag), "{command}: the unsupported run's existing flag must stay unchanged");
+        assert!(!on_at(&s, id, 2, tag), "{command}: the supported run should turn off");
+    }
+}
+
+#[test]
 fn the_three_rows_are_registered_after_the_opentype_toggles() {
     let rows = open_type_rows();
     let kana = ("type.openType.kana", "Kana");
