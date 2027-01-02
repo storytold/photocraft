@@ -1576,6 +1576,11 @@ fn minimized(layout: &Layout<String>, panel: &String) -> bool {
     layout.place(panel).is_some_and(|place| layout.group(&place).is_some_and(|group| group.minimized))
 }
 
+/// Whether the place has a minimized state: a group of a column or window, or an accordion entry.
+fn minimizable(layout: &Layout<String>, place: &PanelPlace) -> bool {
+    layout.group(place).is_some() || matches!(layout.node_of(place), Some(Node::Stack { .. }))
+}
+
 /// `window.panel.minimize {panel, minimized?}`: minimizes the panel's group to its tab strip or restores it; without
 /// `minimized`, toggles.
 fn minimize_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
@@ -1987,7 +1992,10 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
             return Err(format!("`dock.collapsed` names no panel group: `{unknown}`"));
         }
         // A legacy group's panels may sit in several dock groups (History and Layer Comps are separate ones), so each
-        // distinct dock group of the legacy group's remaining panels gets the setting.
+        // distinct dock group of the legacy group's remaining panels gets the setting. A dock group that also holds the
+        // first shown panel of another legacy group belongs to that group's own pass, and a place without a minimized
+        // state (a tab frame beside the documents) is left as it is.
+        let firsts: Vec<(&str, PanelPlace)> = shown.iter().filter_map(|(key, first)| Some((*key, layout.place(first.as_ref()?)?))).collect();
         for ((key, members), (_, first)) in LEGACY_GROUPS.iter().zip(&shown) {
             if first.is_none() {
                 continue;
@@ -1999,9 +2007,12 @@ fn legacy_on(layout: &Layout<String>, panels: Option<&Value>, dock_tabs: Option<
                 if !(layout.contains(&panel) || opened) || actions.contains(&Action::close(panel.clone())) {
                     continue;
                 }
-                if layout.contains(&panel) {
-                    let place = layout.place(&panel);
-                    if seen.contains(&place) {
+                if let Some(place) = layout.place(&panel) {
+                    let own_first = first.as_ref() == Some(&panel);
+                    if !own_first && firsts.iter().any(|(other, at)| other != key && *at == place) {
+                        continue;
+                    }
+                    if !minimizable(layout, &place) || seen.contains(&place) {
                         continue;
                     }
                     seen.push(place);

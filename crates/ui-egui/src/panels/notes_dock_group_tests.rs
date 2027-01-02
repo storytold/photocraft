@@ -1,6 +1,7 @@
 //! #31280: Window › Notes opens a two-tab group with Layer Comps and Notes (Notes active), keeping History and
 //! Actions in their own group while preserving saved and legacy layouts.
 
+use craft::behavior::DockSide;
 use craft::behavior::dock::{Action, DockPlacement, PanelPlace};
 use egui::accesskit::Role;
 use egui::vec2;
@@ -127,6 +128,17 @@ fn saved_and_legacy_layouts_load_unchanged() {
     let mut migrated = app();
     crate::dock::apply(&mut migrated, &old);
     assert!(is_shown(&migrated, "layerComps"), "legacy history group keeps Layer Comps open");
+    // Layer Comps starts as the active tab of its own group, so index 2 is seen in the actions it makes; index 1
+    // makes Actions the active tab of the History group, which starts on History.
+    let index_2 = crate::panel_docking::legacy_actions(&migrated, None, old.get("dockTabs"), None).unwrap();
+    assert!(index_2.contains(&Action::activate("layerComps".to_owned())), "`dockTabs.history: 2` selects Layer Comps");
+    let mut old_index_1 = old.clone();
+    old_index_1["dockTabs"]["history"] = json!(1);
+    let mut second = app();
+    crate::dock::apply(&mut second, &old_index_1);
+    let layout = second.ui.docking.layout();
+    let place = layout.place(&"history".to_owned()).expect("History is docked");
+    assert_eq!(layout.group(&place).expect("History is in a dock group").active_panel(), Some(&"actions".to_owned()), "`dockTabs.history: 1` selects Actions");
     assert_eq!(legacy_view(&migrated)["panels"]["history"], json!(true));
 }
 
@@ -144,4 +156,36 @@ fn legacy_collapse_minimizes_every_dock_group_of_the_legacy_group() {
     assert!(minimized("history"), "History group is minimized");
     assert!(minimized("layerComps"), "Layer Comps group is minimized with it");
     assert!(!minimized("navigator"), "other groups stay as they were");
+}
+
+#[test]
+fn legacy_collapse_leaves_a_dock_group_shared_with_another_legacy_group_to_that_group() {
+    let mut app = app();
+    crate::panel_docking::apply(&mut app, vec![Action::move_beside("layerComps".to_owned(), "layers".to_owned(), DockPlacement::tab(None))]).unwrap();
+    let dock = json!({"collapsed": ["history"]});
+    let actions = crate::panel_docking::legacy_actions(&app, None, None, Some(&dock)).unwrap();
+    crate::panel_docking::apply(&mut app, actions).unwrap();
+    let minimized = |panel: &str| {
+        let layout = app.ui.docking.layout();
+        let place = layout.place(&panel.to_owned()).expect("panel is docked");
+        layout.group(&place).expect("panel is in a dock group").minimized
+    };
+    assert!(minimized("history"), "History group is minimized");
+    assert!(!minimized("layers"), "Layers is not named, so its group (now holding Layer Comps) stays expanded");
+}
+
+#[test]
+fn legacy_collapse_skips_a_panel_in_a_tab_frame_without_a_minimized_state() {
+    let mut app = app();
+    crate::panel_docking::apply(&mut app, vec![Action::move_beside("layerComps".to_owned(), "canvas".to_owned(), DockPlacement::Split(DockSide::Bottom))])
+        .unwrap();
+    let layout = app.ui.docking.layout();
+    let place = layout.place(&"layerComps".to_owned()).expect("Layer Comps is docked");
+    assert!(layout.group(&place).is_none(), "Layer Comps sits in a tab frame, not a column group");
+    let dock = json!({"collapsed": ["history"]});
+    let actions = crate::panel_docking::legacy_actions(&app, None, None, Some(&dock)).unwrap();
+    crate::panel_docking::apply(&mut app, actions).unwrap();
+    let layout = app.ui.docking.layout();
+    let place = layout.place(&"history".to_owned()).expect("History is docked");
+    assert!(layout.group(&place).expect("History is in a dock group").minimized, "History group is minimized");
 }
