@@ -38,6 +38,12 @@ pub(super) struct CopyBudget {
     bytes: usize,
 }
 
+impl Default for CopyBudget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CopyBudget {
     pub(super) fn new() -> Self {
         Self { nodes: MAX_COPIED_NODES, bytes: MAX_COPIED_BYTES }
@@ -46,13 +52,14 @@ impl CopyBudget {
     /// Whether `copies` copies of `v` (see [`copies_fit_plus`]) fit what is left, which they then take. A refusal
     /// takes nothing.
     pub(super) fn take(&mut self, v: &E, copies: usize, extra_nodes: usize, extra_bytes: usize) -> bool {
-        let (mut nodes, mut bytes) = (MAX_COPIED_NODES, MAX_COPIED_BYTES);
+        let (mut nodes, mut bytes) = (self.nodes, self.bytes);
         if !fits_budget(v, &mut nodes, &mut bytes) {
             return false;
         }
-        let (n, b) = (MAX_COPIED_NODES - nodes, MAX_COPIED_BYTES - bytes);
-        let (Some(n), Some(b)) = (n.saturating_add(extra_nodes).checked_mul(copies), b.saturating_add(extra_bytes).checked_mul(copies)) else { return false };
-        let (Some(nodes), Some(bytes)) = (self.nodes.checked_sub(n), self.bytes.checked_sub(b)) else { return false };
+        let total = |one: usize, extra: usize| one.saturating_add(extra).checked_mul(copies);
+        let nodes = total(self.nodes - nodes, extra_nodes).and_then(|t| self.nodes.checked_sub(t));
+        let bytes = total(self.bytes - bytes, extra_bytes).and_then(|t| self.bytes.checked_sub(t));
+        let (Some(nodes), Some(bytes)) = (nodes, bytes) else { return false };
         (self.nodes, self.bytes) = (nodes, bytes);
         true
     }

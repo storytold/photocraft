@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
 use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
-use crate::brush_preset_cmds::{addressed, occurrence_of, occurrence_param, preserve_selection};
+use crate::brush_preset_cmds::{addressed, folder_end, folder_param, group_param, occurrence_of, occurrence_param, preserve_selection};
 use crate::channel_cmds::{InkTone, mask_rgb_gray, mask_rgb_gray_deep};
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
@@ -633,6 +633,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let canvas = doc.bounds();
             let mode = doc.mode;
             let paints_locked = paints_locked_index(cmd, &brush, doc, id, table.as_ref());
+            let opaque_background = opaque_background_target(doc, id, table.as_ref(), brush.erase);
             let ink = crate::channel_cmds::is_spot_target(doc, p);
             let (stored, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let lock = lock && !paints_locked;
@@ -649,7 +650,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if let Some(c) = bitmap_fg {
                 brush.color = c;
             }
-            threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
+            threshold_indexed_erase(mode, table.as_ref(), opaque_background, lock, &mut brush);
             if bitmap_eraser {
                 brush.aliased = true;
             }
@@ -1637,6 +1638,7 @@ impl LiveStroke {
         let canvas = doc.bounds();
         let mode = doc.mode;
         let paints_locked = paints_locked_index(cmd, &brush, &doc, layer, table.as_ref());
+        let opaque_background = opaque_background_target(&doc, layer, table.as_ref(), brush.erase);
         let ink = crate::channel_cmds::is_spot_target(&doc, p);
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let lock = lock && !paints_locked;
@@ -1666,7 +1668,7 @@ impl LiveStroke {
         if let Some(c) = bitmap_fg {
             brush.color = c;
         }
-        threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
+        threshold_indexed_erase(mode, table.as_ref(), opaque_background, lock, &mut brush);
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
         let cmyk = doc_cmyk_space(s);
         let auto_erase_background = if pencil && flag(p, "autoErase", false) {
@@ -2192,13 +2194,55 @@ fn name_param<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
     p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))
 }
 
-/// Replace the first preset of that name, or append it at the end of the list.
-fn upsert(s: &mut Session, preset: BrushPreset) {
-    match std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name.eq_ignore_ascii_case(&preset.name)) {
-        Some(x) => *x = preset,
-        None => std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset),
+/// Replace the first preset of that name, or with `new` or a free name add it at library index `at` (without one at
+/// the end). Returns which of the presets of its name it now is.
+fn upsert(s: &mut Session, preset: BrushPreset, new: bool, at: Option<usize>) -> usize {
+    if !new && let Some(x) = std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name.eq_ignore_ascii_case(&preset.name)) {
+        *x = preset;
+        s.brush_presets_changed();
+        return 0;
     }
-    s.brush_presets_changed();
+    // Added before a preset of the same name, it changes which one of the name that is.
+    preserve_selection(s, |s| {
+        let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+        let at = at.map_or(lib.len(), |at| at.min(lib.len()));
+        lib.insert(at, preset);
+        let occurrence = occurrence_of(lib, at);
+        // A name no other preset had is not tracked by tip source, so the references to a preset of that name that now
+        // comes after the new one move up with it. The ones tracked by source are set again afterwards.
+        let name = lib[at].name.clone();
+        for (_, _, nth) in s.tools.tool_presets.iter_mut().filter(|(_, n, nth)| n.eq_ignore_ascii_case(&name) && *nth >= occurrence) {
+            *nth += 1;
+        }
+        for (_, nth) in
+            s.tools.followed_presets.iter_mut().filter_map(|f| f.now.as_mut()).filter(|(n, nth)| n.eq_ignore_ascii_case(&name) && *nth >= occurrence)
+        {
+            *nth += 1;
+        }
+        s.brush_presets_changed();
+        occurrence
+    })
+}
+
+/// Where `brush.presets.save` puts a preset it adds: the library index, group and folder that `after` or `group` and
+/// `folder` say (#28236). `None` without any of them: the end of the list, outside every group.
+fn new_preset_place(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, String, Vec<String>)>> {
+    let (group, folder) = (group_param(p, "group", cmd)?, folder_param(p, cmd)?);
+    if p.get("after").is_some_and(|v| !v.is_null()) {
+        if group.is_some() || folder.is_some() {
+            return Err(bad(cmd, "`after` already says the group and folder"));
+        }
+        let i = addressed(s, p, "after", "afterOccurrence", cmd)?;
+        return Ok(s.tools.presets.get(i).map(|x| (i + 1, x.group.clone(), x.folder.clone())));
+    }
+    match (group, folder) {
+        (Some(group), folder) => {
+            let folder = folder.unwrap_or_default();
+            Ok(Some((folder_end(&s.tools.presets, &group, &folder), group, folder)))
+        }
+        (None, Some(_)) => Err(bad(cmd, "`folder` needs `group`")),
+        (None, None) => Ok(None),
+    }
 }
 
 /// The library pattern `pattern` names, by id or name, for a preset to keep. A document's own pattern is refused: the
@@ -2225,6 +2269,13 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`newPreset` must be true or false"))?,
     };
+    // The place is for a preset the save adds; a save that replaces one leaves it where it is and ignores the place.
+    let adds = new_preset || !s.tools.presets.iter().any(|x| x.name.eq_ignore_ascii_case(&name));
+    let place = if adds { new_preset_place(s, p, cmd)? } else { None };
+    let (at, group, folder) = match place {
+        Some((at, group, folder)) => (Some(at), group, folder),
+        None => (None, String::new(), Vec::new()),
+    };
     let mut brush = match p.get("brush").filter(|v| v.is_object()) {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
@@ -2244,17 +2295,9 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     if captures.color {
         brush.color = s.tools.foreground;
     }
-    let preset = BrushPreset { name: name.clone(), brush, builtin: false, group: String::new(), folder: Vec::new(), captures };
-    let occurrence = if new_preset {
-        // Added after the presets that have its name already, which stay as they are (#28233).
-        let same_name = s.tools.presets.iter().filter(|x| x.name.eq_ignore_ascii_case(&name)).count();
-        std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
-        s.brush_presets_changed();
-        same_name
-    } else {
-        upsert(s, preset);
-        0
-    };
+    let preset = BrushPreset { name: name.clone(), brush, builtin: false, group, folder, captures };
+    // An added one leaves the presets that have its name as they are (#28233).
+    let occurrence = upsert(s, preset, new_preset, at);
     // The saved brush is the current brush now (Photoshop selects the brush it just saved). When the save
     // named the tool's own sampled tip (a `tipName` in the patch), the tool's brush keeps that name too:
     // `brush.presets.update` saves the tool's brush over the preset and must not clear the name.
@@ -3227,7 +3270,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.save",
             "Save Brush Preset",
-            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"pattern":string? (id or name of a library pattern; picking it with the Pattern Stamp makes that the tool's pattern; default: the tool keeps its own),"eraserMode":"brush"|"pencil"? (only with toolSettings; picking it with the Eraser sets that mode; default: the tool keeps its own),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one)}"##,
+            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"pattern":string? (id or name of a library pattern; picking it with the Pattern Stamp makes that the tool's pattern; default: the tool keeps its own),"eraserMode":"brush"|"pencil"? (only with toolSettings; picking it with the Eraser sets that mode; default: the tool keeps its own),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one),"after":string? (an added preset goes right after this one, in its group and folder),"afterOccurrence":number=0 (which of the presets named `after`),"group":string? (instead of `after`: an added preset goes to the end of this group),"folder":[name]? (nested folder names in `group`, outermost first)} (without a place an added preset goes to the end of the list; a save that replaces a preset ignores `after`, `afterOccurrence`, `group` and `folder`)"##,
             always,
             presets_save,
             true
@@ -3335,14 +3378,36 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
     [bw, bw, bw, c[3]]
 }
 
+/// Whether an Eraser stroke on `id` is on the opaque Background of an Indexed document whose table has a
+/// transparent entry: the Background that is not the Index layer (`is_transparent_index`, the test the engine and
+/// the Layers panel use too). The pixel scan behind that test runs only for an erasing stroke on the Background.
+fn opaque_background_target(
+    doc: &photocraft_doc::Document,
+    id: Option<photocraft_doc::LayerId>,
+    table: Option<&photocraft_doc::ColorTable>,
+    erase: bool,
+) -> bool {
+    erase
+        && table.is_some_and(|t| t.transparent.is_some())
+        && doc.background().is_some_and(|l| Some(l.id) == id)
+        && !photocraft_engine_core::extra_cmds::is_transparent_index(doc)
+}
+
 /// Indexed Color Eraser uses a 50 % opacity threshold: at or above, full paint of the nearest
 /// background palette entry with a hard tip; below, nothing. Soft edges become a hard disc (#17683).
 /// A selection level counts into the threshold: the renderer tests opacity × selection (#27097).
 /// Only where the Eraser paints the background colour (`lock`: the Background or a layer that
-/// cannot take transparency) on layer pixels (`table`). A transparent palette entry, masks and
+/// cannot take transparency) on layer pixels (`table`). With a transparent palette entry it applies only
+/// on the opaque Background (`opaque_background`); the Index layer and other layers, masks and
 /// channels, RGB/CMYK/Lab/Grayscale and Flow below 100 % (*not measured*) keep today's behaviour.
-fn threshold_indexed_erase(mode: photocraft_color::ColorMode, table: Option<&photocraft_doc::ColorTable>, lock: bool, brush: &mut BrushSettings) {
-    let opaque_table = table.is_some_and(|t| t.transparent.is_none());
+fn threshold_indexed_erase(
+    mode: photocraft_color::ColorMode,
+    table: Option<&photocraft_doc::ColorTable>,
+    opaque_background: bool,
+    lock: bool,
+    brush: &mut BrushSettings,
+) {
+    let opaque_table = table.is_some_and(|t| t.transparent.is_none() || opaque_background);
     if mode != photocraft_color::ColorMode::Indexed || !brush.erase || !lock || !opaque_table || brush.flow < 1.0 {
         return;
     }
@@ -3602,6 +3667,9 @@ mod define_brush_working_gray_tests;
 #[cfg(test)]
 mod filter_mask_stroke_tests;
 
+#[cfg(test)]
+#[path = "brush_preset_position_tests.rs"]
+mod brush_preset_position_tests;
 #[cfg(test)]
 #[path = "brush_preset_same_name_tests.rs"]
 mod brush_preset_same_name_tests;

@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use craft::behavior::EditEvent;
 use craft::behavior::kurbo::{Rect as DocRect, Size};
-use craft::draw::ui::artboard::{ArtboardBackground as BoardBackground, ArtboardItem, ArtboardPreset, ArtboardProperties};
+use craft::draw::ui::artboard::{ArtboardBackground as BoardBackground, ArtboardItem, ArtboardPreset, ArtboardProperties, ArtboardWords};
 use craft::theme::Srgba;
 use craft::ui::canvas::PageFrame;
+use craft::ui::runtime::env::Env;
 use photocraft_color::BlendMode;
-use photocraft_doc::{ArtboardBackground, Document, Layer, LayerContent};
+use photocraft_doc::{ArtboardBackground, Document, Layer, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -288,36 +289,155 @@ fn origin(app: &PhotocraftApp) -> [f64; 2] {
     app.session.active().map_or([0.0; 2], |st| st.doc.artboard_origin.map(f64::from))
 }
 
-/// Properties panel for an artboard.
+/// Selected artboards in bottom-to-top layer stack order when the selection consists solely of
+/// two or more artboards including `layer` (#31354). The first element is the lowest selected board.
+fn selected_artboards(app: &PhotocraftApp, layer: &Layer) -> Option<Vec<Layer>> {
+    let st = app.session.active()?;
+    let sel = st.selected_layers();
+    if sel.len() <= 1 || !sel.contains(&layer.id) || !sel.iter().all(|id| st.doc.layer(*id).is_some_and(|l| l.artboard().is_some())) {
+        return None;
+    }
+    let boards: Vec<Layer> = st.doc.layers.iter().filter(|l| l.artboard().is_some() && sel.contains(&l.id)).cloned().collect();
+    // Selections where any selected artboard is locked keep single-board behaviour so multi-board edits never bypass locks (#31354).
+    if boards.iter().any(|l| l.locks.all || l.locks.position || l.locks.artboard) {
+        return None;
+    }
+    (boards.len() > 1).then_some(boards)
+}
+
+/// Which single rect field (`"width"`, `"height"`, `"x"`, or `"y"`) an `ArtboardProperties` edit
+/// event came from, matching its resolved label against [`ArtboardWords`].
+fn rect_axis_from_label(ui: &egui::Ui, label: &str) -> Option<&'static str> {
+    let env = Env::of(ui);
+    let view = env.view();
+    let words = view.words::<ArtboardWords>();
+    if label == view.resolve(&words.width_name).as_str() {
+        Some("width")
+    } else if label == view.resolve(&words.height_name).as_str() {
+        Some("height")
+    } else if label == view.resolve(&words.x).as_str() {
+        Some("x")
+    } else if label == view.resolve(&words.y).as_str() {
+        Some("y")
+    } else {
+        None
+    }
+}
+
+fn rect_axis_fallback(before: DocRect, after: DocRect) -> Option<&'static str> {
+    if (after.width() - before.width()).abs() > 0.5 {
+        Some("width")
+    } else if (after.height() - before.height()).abs() > 0.5 {
+        Some("height")
+    } else if (after.x0 - before.x0).abs() > 0.5 {
+        Some("x")
+    } else if (after.y0 - before.y0).abs() > 0.5 {
+        Some("y")
+    } else {
+        None
+    }
+}
+
+fn rect_axis_param(layer_ids: &[u64], axis: &'static str, rect: DocRect, coalesce: Option<u64>) -> Value {
+    let mut p = match axis {
+        "width" => json!({"layers": layer_ids, "resizeLayers": true, "width": rect.width().round()}),
+        "height" => json!({"layers": layer_ids, "resizeLayers": true, "height": rect.height().round()}),
+        "x" => json!({"layers": layer_ids, "x": rect.x0.round()}),
+        _ => json!({"layers": layer_ids, "y": rect.y0.round()}),
+    };
+    if let Some(g) = coalesce {
+        p["coalesce"] = json!(format!("artboards-rect-{g}"));
+    }
+    p
+}
+
+/// Runs a `layer.artboard.set` the Properties section asked for: a field edit, or the OK of its custom background
+/// colour. One that changes the board switches the Move tool to the Artboard tool; one that leaves the board as it was
+/// (a typed width of 180.1 rounds back to 180) keeps the tool. An edit of several boards (`layers`) counts as a change
+/// when any listed board's rect, background or preset differs, or the canvas origin or size moved.
+pub(crate) fn set_from_properties(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
+    let id = params.get("layer").and_then(Value::as_u64).map(LayerId);
+    let board = |app: &PhotocraftApp| app.session.active()?.doc.layer(id?)?.artboard().cloned();
+    let several: Vec<LayerId> =
+        params.get("layers").and_then(Value::as_array).map_or_else(Vec::new, |ids| ids.iter().filter_map(Value::as_u64).map(LayerId).collect());
+    // The listed boards, with the canvas origin and size: a board moved past the left or top edge of the canvas shifts
+    // the document, and can be stored at the numbers it had.
+    let boards = |app: &PhotocraftApp| {
+        app.session
+            .active()
+            .map(|st| (several.iter().map(|id| st.doc.layer(*id).and_then(Layer::artboard).cloned()).collect::<Vec<_>>(), st.doc.artboard_origin, st.doc.size))
+    };
+    let before = board(app);
+    let before_several = boards(app);
+    let result = app.run("layer.artboard.set", params)?;
+    let changed_one = before.zip(board(app)).is_some_and(|(old, new)| {
+        // The rect the command was asked for, not the stored one: a board moved past the left or top edge of the
+        // canvas shifts the document, and can be stored at the numbers it had.
+        let r = old.rect;
+        result["rect"] != json!([r.x0, r.y0, r.width(), r.height()]) || new.background != old.background || new.preset != old.preset
+    });
+    let changed_several = !several.is_empty() && before_several != boards(app);
+    let changed = changed_one || changed_several;
+    if changed && crate::panels::layers_events::move_is_current(app) {
+        crate::tool_memory::select(app, crate::state::Tool::Artboard);
+    }
+    Ok(result)
+}
+
+/// Properties panel for an artboard (or several selected artboards, showing the lowest selected
+/// board in the layer stack and applying each edited property to all of them, #31354).
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
-    let Some(a) = layer.artboard() else { return };
-    let mut item = board_item(layer, a);
+    let multi = selected_artboards(app, layer);
+    let shown = multi.as_ref().map_or(layer, |boards| &boards[0]);
+    let Some(a) = shown.artboard() else { return };
+    let layer_ids: Option<Vec<u64>> = multi.as_ref().map(|boards| boards.iter().map(|b| b.id.0).collect());
+    let mut item = board_item(shown, a);
     let [ox, oy] = origin(app);
     item.rect = DocRect::new(item.rect.x0 - ox, item.rect.y0 - oy, item.rect.x1 - ox, item.rect.y1 - oy);
     let presets = presets();
     let out = ArtboardProperties::new(&item, &presets).show(ui);
-    let id = layer.id.0;
+    let id = shown.id.0;
     let mut edits: Vec<Value> = Vec::new();
     if let Some(i) = out.preset {
         // The engine resizes from the preset's name; the rect events of the same pick are not sent.
         if let Some(preset) = presets.get(i) {
-            edits.push(json!({"layer": id, "preset": preset.name}));
+            edits.push(match &layer_ids {
+                Some(ids) => json!({"layers": ids, "preset": preset.name}),
+                None => json!({"layer": id, "preset": preset.name}),
+            });
         }
     } else {
         for event in out.rect.iter() {
-            // A scrub's updates and its commit are one undo step under the gesture's key; a lone
-            // `Set` is a step of its own.
-            let (rect, coalesce) = match event {
-                EditEvent::Update { id: g, value, .. } => (value, Some(g.0)),
-                EditEvent::Commit { id: g, after, .. } => (after, Some(g.0)),
-                EditEvent::Set { after, .. } => (after, None),
-                _ => continue,
-            };
-            let mut p = json!({"layer": id, "x": rect.x0.round(), "y": rect.y0.round(), "width": rect.width().round(), "height": rect.height().round()});
-            if let Some(g) = coalesce {
-                p["coalesce"] = json!(format!("artboard-{id}-rect-{g}"));
+            let axis_key = |g: u64| egui::Id::unique(("artboard-prop-axis", g));
+            match event {
+                EditEvent::Begin { id: g, label, .. } => {
+                    if let Some(axis) = rect_axis_from_label(ui, label.as_ref()) {
+                        ui.ctx().data_mut(|d| d.insert_temp(axis_key(g.0), axis));
+                    }
+                }
+                EditEvent::Cancel { id: g, .. } => {
+                    ui.ctx().data_mut(|d| d.remove_temp::<&'static str>(axis_key(g.0)));
+                }
+                EditEvent::Update { id: g, value, .. } => {
+                    let axis = ui.ctx().data(|d| d.get_temp::<&'static str>(axis_key(g.0))).or_else(|| rect_axis_fallback(item.rect, *value));
+                    if let Some(p) = build_rect_edit(id, layer_ids.as_deref(), *value, Some(g.0), axis) {
+                        edits.push(p);
+                    }
+                }
+                EditEvent::Commit { id: g, after, .. } => {
+                    let axis = ui.ctx().data_mut(|d| d.remove_temp::<&'static str>(axis_key(g.0))).or_else(|| rect_axis_fallback(item.rect, *after));
+                    if let Some(p) = build_rect_edit(id, layer_ids.as_deref(), *after, Some(g.0), axis) {
+                        edits.push(p);
+                    }
+                }
+                EditEvent::Set { after, label, .. } => {
+                    let axis = rect_axis_from_label(ui, label.as_ref()).or_else(|| rect_axis_fallback(item.rect, *after));
+                    if let Some(p) = build_rect_edit(id, layer_ids.as_deref(), *after, None, axis) {
+                        edits.push(p);
+                    }
+                }
+                _ => {}
             }
-            edits.push(p);
         }
     }
     if let Some(bg) = out.background {
@@ -327,7 +447,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             BoardBackground::Transparent => "transparent",
             _ => "custom",
         };
-        edits.push(json!({"layer": id, "background": name}));
+        edits.push(match &layer_ids {
+            Some(ids) => json!({"layers": ids, "background": name}),
+            None => json!({"layer": id, "background": name}),
+        });
     }
     for mut p in edits {
         // The command takes canvas coordinates. An edit before this one may have moved the zero point.
@@ -336,7 +459,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
                 p[key] = json!(shown + origin);
             }
         }
-        if let Err(e) = app.run("layer.artboard.set", p) {
+        if let Err(e) = set_from_properties(app, p) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
@@ -344,13 +467,32 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     if let Some(request) = out.pick_color {
         let title = request.title.as_ref().map_or_else(|| crate::color_picker_ui::title_for(tl!("Color")), |t| t.as_str().to_string());
         let rgb = if matches!(item.background, BoardBackground::Black) { [0.0; 3] } else { request.color.map_or([1.0; 3], Srgba::to_rgb_array) };
-        crate::color_picker_ui::open_for_command(app, &title, rgb, "layer.artboard.set", json!({"layer": id, "background": "custom"}));
+        let base = match &layer_ids {
+            Some(ids) => json!({"layers": ids, "background": "custom"}),
+            None => json!({"layer": id, "background": "custom"}),
+        };
+        crate::color_picker_ui::open_for_command(app, &title, rgb, "layer.artboard.set", base);
     }
+}
+
+fn build_rect_edit(id: u64, layer_ids: Option<&[u64]>, rect: DocRect, coalesce: Option<u64>, axis: Option<&'static str>) -> Option<Value> {
+    if let Some(ids) = layer_ids {
+        return axis.map(|axis| rect_axis_param(ids, axis, rect, coalesce));
+    }
+    let mut p = json!({"layer": id, "x": rect.x0.round(), "y": rect.y0.round(), "width": rect.width().round(), "height": rect.height().round()});
+    if let Some(g) = coalesce {
+        p["coalesce"] = json!(format!("artboard-{id}-rect-{g}"));
+    }
+    Some(p)
 }
 
 #[cfg(test)]
 #[path = "artboard_properties_picker_start_tests.rs"]
 mod artboard_properties_picker_start_tests;
+
+#[cfg(test)]
+#[path = "artboard_properties_several_tests.rs"]
+mod artboard_properties_several_tests;
 
 #[cfg(test)]
 mod tests {
@@ -458,5 +600,13 @@ mod artboard_outside_layers_tests;
 mod artboard_properties_origin_tests;
 
 #[cfg(test)]
+#[path = "artboard_properties_show_on_creation_tests.rs"]
+mod artboard_properties_show_on_creation_tests;
+
+#[cfg(test)]
 #[path = "artboard_canvas_wide_tests.rs"]
 mod artboard_canvas_wide_tests;
+
+#[cfg(test)]
+#[path = "artboard_properties_tool_switch_tests.rs"]
+mod artboard_properties_tool_switch_tests;
