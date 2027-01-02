@@ -260,6 +260,28 @@ mod native {
         wait_for(path);
         assert!(answers(path).0);
     }
+
+    #[test]
+    fn a_silent_working_cmyk_file_is_not_opened() {
+        use craft_cms::Builtin;
+
+        use crate::color_cmds::ColorExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("working.icc");
+        std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+        let path = file.to_str().unwrap();
+        let (_answer, server) = std::sync::mpsc::channel::<()>();
+        let server = Mutex::new(server);
+        let (answered, _hold) = answers_within(path, Duration::from_millis(20), Duration::ZERO, move || server.lock().unwrap().recv().is_ok());
+        assert!(!answered);
+        let mut s = crate::session();
+        s.color_mut().settings.working_cmyk = path.to_owned();
+        assert_eq!(s.color().working_cmyk_converter().profile().description, Builtin::CoatedCmyk.profile().description);
+        assert!(s.color().read_working_cmyk().is_none(), "nothing is read or kept");
+        wait_for(path);
+        assert_eq!(s.color().working_cmyk_converter().profile().description, Builtin::CoatedFogra39.profile().description);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -157,21 +157,31 @@ pub(crate) fn shape_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, shape: 
     crate::shape_blur::Prepared::new(radius, shape).run(src, out, ctx)
 }
 
+/// `kernel` run by run and pixel by pixel.
 #[cfg(test)]
-fn conv_spans(src: &Image, out: Rect, ctx: &Ctx, spans: &Spans) -> Vec<f32> {
+fn conv_spans(src: &Image, out: Rect, ctx: &Ctx, kernel: &crate::shape_blur::Prepared) -> Vec<f32> {
     let n = src.ch;
     let win = src.rect;
     let (ww, wh) = (win.width() as usize, win.height() as usize);
     let p = premul_window(src, win, ctx.alpha);
     let pre = Prefix::new(&p, ww, wh, n);
-    let mut acc = [0.0f64; MAXC];
+    let (runs, weights) = kernel.runs();
+    let mut part = [0.0f64; MAXC];
     let mut px = [0.0f32; MAXC];
+    let mut run = Spans { rows: vec![(0, 0, 0)], count: 1.0 };
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
-            pre.mean(spans, x - win.x0, y - win.y0, &mut acc);
+            let mut acc = [0.0f64; MAXC];
+            for (span, weight) in runs.rows.iter().zip(&weights) {
+                run.rows[0] = *span;
+                pre.mean(&run, x - win.x0, y - win.y0, &mut part);
+                for (a, v) in acc.iter_mut().zip(&part).take(n) {
+                    *a += v * weight;
+                }
+            }
             for (p, a) in px.iter_mut().zip(&acc).take(n) {
-                *p = *a as f32;
+                *p = (*a / runs.count) as f32;
             }
             unpremul_px(&mut px[..n], ctx.alpha);
             res.extend_from_slice(&px[..n]);
@@ -424,6 +434,9 @@ pub(crate) struct LensSpec<'a> {
     pub mono: bool,
     pub seed: u32,
     pub depth_map: Option<&'a Image>,
+    /// Keep the earlier noise scaling (a quarter of the amount, Gaussian halved again) for
+    /// documents whose full-range noise was not measured: all but 8-bit RGB.
+    pub legacy_noise: bool,
 }
 
 /// Depth levels the per-pixel iris radius is interpolated between.
@@ -441,10 +454,17 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
     let rmax = spec.radius.clamp(0.0, 100.0);
     let blades = spec.blades.clamp(3, 8);
     let curv = spec.curvature.clamp(0.0, 100.0) / 100.0;
-    let rot = spec.rotation.to_radians();
+    // A point spreads opposite the offsets we gather, so a left-facing corner needs a
+    // right-facing sample. Image y increases downwards, hence the negative rotation.
+    let rot = if (0.0..=360.0).contains(&spec.rotation) {
+        -spec.rotation.to_radians()
+    } else {
+        // Preserve the previous interpretation of out-of-range scripted angles.
+        spec.rotation.to_radians() - PI / 2.0
+    };
     let iris = move |u: f32, v: f32| {
         let rho = (u * u + v * v).sqrt();
-        let pr = polygon_radius(v.atan2(u), blades, rot - PI / 2.0);
+        let pr = polygon_radius(v.atan2(u), blades, rot);
         rho <= pr + (1.0 - pr) * curv
     };
     let levels: Vec<Spans> = (0..=LENS_LEVELS).map(|k| Spans::new(rmax * k as f32 / LENS_LEVELS as f32, iris)).collect();
@@ -485,7 +505,8 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
         Some(if spec.invert { 1.0 - d } else { d })
     };
     let focal = spec.focal.clamp(0.0, 255.0) / 255.0;
-    let amount = spec.noise.clamp(0.0, 100.0) / 100.0 * 0.25;
+    let (amount_scale, gaussian_scale) = if spec.legacy_noise { (0.25, 0.5) } else { (1.0, 1.0) };
+    let amount = spec.noise.clamp(0.0, 100.0) / 100.0 * amount_scale;
     let mut acc = [0.0f64; MAXC];
     let mut acc2 = [0.0f64; MAXC];
     let mut px = [0.0f32; MAXC];
@@ -518,7 +539,7 @@ pub(crate) fn lens_blur(src: &Image, out: Rect, ctx: &Ctx, spec: &LensSpec) -> V
                         Distribution::Gaussian => {
                             let u1 = hash01(x, y, ch * 2 + 301, spec.seed).max(1e-7);
                             let u2 = hash01(x, y, ch * 2 + 302, spec.seed);
-                            (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos() * amount * 0.5
+                            (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos() * amount * gaussian_scale
                         }
                     };
                 }

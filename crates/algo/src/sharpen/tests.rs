@@ -38,7 +38,11 @@ pub(super) fn apply_reference(
     extent: Option<Rect>,
     tile: i32,
 ) -> Surface {
-    let crate::FilterParams::UnsharpMask { amount, radius, threshold } = *p else { panic!("unsharp params") };
+    let (amount, radius, threshold, gaussian) = match *p {
+        crate::FilterParams::UnsharpMask { amount, radius, threshold } => (amount, radius, threshold, false),
+        crate::FilterParams::UnsharpMaskGaussian { amount, radius, threshold } => (amount, radius, threshold, true),
+        _ => panic!("unsharp params"),
+    };
     let crate::Halo::Radius(halo) = p.halo_for(bounds) else { panic!("radius halo") };
     let fmt = s.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
@@ -54,7 +58,11 @@ pub(super) fn apply_reference(
             Some(e) => Image::read_clamped(s, t.inflate(halo), e),
             None => Image::read(s, t.inflate(halo)),
         };
-        let mut data = reference::unsharp(&src, *t, &ctx, amount, radius, threshold);
+        let mut data = if gaussian {
+            reference::unsharp_gaussian(&src, *t, &ctx, amount, radius, threshold)
+        } else {
+            reference::unsharp(&src, *t, &ctx, amount, radius, threshold)
+        };
         if let Some(sel) = sel {
             crate::mix_selection(&mut data, *t, sel, &src, fmt.alpha);
         }
@@ -161,7 +169,7 @@ fn exact_threshold_boundary_and_degenerate_images() {
         let ctx = Ctx { bounds: out, mode: ColorMode::Rgb, alpha: n % 2 == 0 };
         let src = Image { rect: out, ch: n, data: (0..w * h * n as i32).map(|i| if i % 7 == 0 { -0.0 } else { (i % 17) as f32 / 16.0 }).collect() };
         for radius in [0.0, 0.1, 0.75, 8.5, 64.0] {
-            let k = reference::gaussian_kernel(radius);
+            let k = crate::blur::unsharp_kernel(radius);
             let blurred = reference::conv_sep(&src, out, &k, &k, ctx.alpha);
             for (&o, &b) in src.data.iter().zip(&blurred).take(8) {
                 let boundary = ((o - b).abs() + 1e-6) * 255.0;
@@ -319,7 +327,7 @@ fn preserve_details_resampling_keeps_the_same_sharpening() {
         for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
             let s = source(src, PixelFormat::new(mode, depth, true));
             let resized = resize_surface(&s, sx, sy, Resample::Lanczos);
-            let p = crate::FilterParams::UnsharpMask { amount: 30.0, radius: 0.6 * sx.max(sy) as f32, threshold: 0.0 };
+            let p = crate::FilterParams::UnsharpMaskGaussian { amount: 30.0, radius: 0.6 * sx.max(sy) as f32, threshold: 0.0 };
             let area = crate::output_area(&p, resized.content_bounds(), dst, None);
             let expected = apply_reference(&resized, &p, area, dst, None, None, crate::auto_tile(&p, dst));
             let actual = resize_surface(&s, sx, sy, Resample::PreserveDetails);

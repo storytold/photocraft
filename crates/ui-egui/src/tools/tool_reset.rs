@@ -121,11 +121,11 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         // The session brush is the options bar's tool's: make sure it is `tool`'s before resetting.
         crate::paint_mouse::sync_tool_brush(app);
         app.ui.tool_brushes.retain(|(t, _)| *t != tool);
-        // Reset the tip but keep Pressure for Size and Pressure for Opacity for the Eraser
-        // (#17700), Pencil (#17768), Art History Brush (#18335) and History Brush (#17825).
+        // Reset the tip but keep Pressure for Size and Pressure for Opacity for the Brush (#25429),
+        // Eraser (#17700), Pencil (#17768), Art History Brush (#18335) and History Brush (#17825).
         // Background Eraser keeps only Size (#18058).
         let brush = &app.session.tools.brush;
-        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil | Tool::HistoryBrush);
+        let keep_opacity = matches!(tool, Tool::Brush | Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil | Tool::HistoryBrush);
         let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
         let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
@@ -270,6 +270,11 @@ pub(crate) fn reset_options_except(o: &mut ToolOptions, tool: Tool, kept: &[&str
     // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
     if keys.iter().all(|k| kept.contains(k)) {
         reset_sample_all(o, tool);
+        return;
+    }
+    // Direct Selection's one flag goes back without the round trip below (#13214).
+    if tool == Tool::DirectSelection {
+        o.path_constrain_dragging = false;
         return;
     }
     let (Ok(Value::Object(mut cur)), Ok(Value::Object(d))) = (serde_json::to_value(&*o), serde_json::to_value(ToolOptions::default())) else {
@@ -587,12 +592,12 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         }
         Tool::MixerBrush => reset!(mixer_combination),
         Tool::PathSelection => reset!(path_select_all_layers, path_constrain_dragging),
+        Tool::DirectSelection => reset!(path_constrain_dragging),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
         | Tool::Count
         | Tool::HistoryBrush
-        | Tool::DirectSelection
         | Tool::SliceSelect
         | Tool::AddAnchorPoint
         | Tool::DeleteAnchorPoint
@@ -802,6 +807,10 @@ mod patch_sample_all_default_tests;
 #[cfg(test)]
 #[path = "eraser_reset_keeps_pressure_tests.rs"]
 mod eraser_reset_keeps_pressure_tests;
+
+#[cfg(test)]
+#[path = "tool_reset_brush_pressure_tests.rs"]
+mod tool_reset_brush_pressure_tests;
 
 #[cfg(test)]
 #[path = "art_history_reset_keeps_pressure_tests.rs"]

@@ -185,6 +185,10 @@ impl InkTone {
     /// Turns over the stored tiles under `areas` that are not yet. A tile that can't be read back or allocated is an
     /// error, not invented pixels; the tiles before it stay turned over, and the call can be repeated.
     pub fn reach(&mut self, areas: impl IntoIterator<Item = Rect>) -> Result<()> {
+        self.reach_with(areas, || Ok(()))
+    }
+
+    pub(crate) fn reach_with(&mut self, areas: impl IntoIterator<Item = Rect>, check: impl Fn() -> Result<()>) -> Result<()> {
         for area in areas {
             // The smaller of the two: the tiles of `area`, or the stored ones it reaches.
             let coords: Vec<_> = if area.tile_count() <= self.ink.tile_count() as u64 {
@@ -193,6 +197,7 @@ impl InkTone {
                 self.ink.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&area).is_empty()).collect()
             };
             for c in coords {
+                check()?;
                 if let (Some(tile), None) = (self.ink.tile(c), self.before.tile(c)) {
                     let tile = self.turned.of(&self.before, tile)?;
                     self.before.put_tiles([(c, tile.clone())]);
@@ -221,6 +226,10 @@ impl InkTone {
     /// touched. A 32-bit sample it left alone goes back as it was stored: turning it over twice can move it by a
     /// rounding step.
     pub fn store(&self, to: &mut Surface, area: Rect) -> Result<()> {
+        self.store_with(to, area, || Ok(()))
+    }
+
+    pub(crate) fn store_with(&self, to: &mut Surface, area: Rect, check: impl Fn() -> Result<()>) -> Result<()> {
         // Only tiles of `area`: its own tiles when it holds fewer than the channel stores, else the stored ones it reaches,
         // so the cost of a push follows the smaller of the two.
         let stored = self.painted.tile_count() + self.before.tile_count();
@@ -231,6 +240,7 @@ impl InkTone {
         };
         let mut turned = TurnedTiles::default();
         for c in coords {
+            check()?;
             let r = c.rect().intersect(&area);
             let (now, was) = (self.painted.tile(c), self.before.tile(c));
             if r.is_empty() || now.map(std::sync::Arc::as_ptr) == was.map(std::sync::Arc::as_ptr) {
@@ -447,6 +457,11 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    if id == crate::adjust_cmds::PHOTO_FILTER_ID
+        && let Some(r) = crate::adjust_cmds::photo_filter_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Hue/Saturation refuses a targeted layer mask (#14749).
     if id == crate::adjust_cmds::HUE_SATURATION_ID
         && let Some(r) = crate::adjust_cmds::hue_saturation_enabled_with(s, p)
@@ -504,6 +519,11 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     }
     // Auto Tone and Auto Contrast take any mask or channel, Auto Color none (#30420).
     if let Some(r) = crate::edit_cmds::auto_target_enabled(s, id, p) {
+        return Some(r);
+    }
+    if id == crate::adjust_cmds::VIBRANCE_ID
+        && let Some(r) = crate::adjust_cmds::vibrance_enabled_with(s, p)
+    {
         return Some(r);
     }
     // Threshold greys a 32-bit document and a hidden pixel layer; masks and channels keep their
@@ -567,8 +587,13 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => None,
             }
         }
-        // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag, Facet, Fragment, Trace Contour).
-        Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
+        // The all-ink filters outside the plain filter table, and the 8-bit Invert and Equalize. Tiles can work without a selected layer (#32178).
+        Target::Alpha(i)
+            if (is_ink_filter(id) && ink_filter_layer_ready(s, id, p) || ink_adjustment(id) && fans_out_over_inks(s, id, p))
+                && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) =>
+        {
+            Some(Ok(()))
+        }
         _ => None,
     }
 }
@@ -670,6 +695,7 @@ pub(crate) fn routed(id: &str) -> bool {
         || FILL_KEY_IDS.contains(&id)
         || PAINT_IDS.contains(&id)
         // Pasting into a targeted mask or channel (#1035); Copy takes a targeted mask (#2928).
+        // Whole layers pass it by ([`whole_layers_pass_mask`]).
         || id == "edit.copy"
         || PASTE_IDS.contains(&id)
         // Edit › Transform › Rotate/Flip turn a targeted mask or channel (#2835).
@@ -690,6 +716,21 @@ pub(crate) fn routed(id: &str) -> bool {
 pub fn remove_fills_pixels(s: &Session, params: &Value) -> bool {
     s.active().is_some_and(|st| crate::mask_view_cmds::current(st).is_none())
         && addressed_layer(s, params).is_ok_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)))
+}
+
+/// Whether Copy or Paste acts on whole layers although the active layer's mask is targeted (#22344): Copy without a
+/// selection takes the layer with its mask, and Paste and Paste in Place add a clip of whole layers as layers.
+/// A new adjustment layer targets its mask, so Copy and Paste there made a white pixel layer. A mask in the mask view
+/// (⌥-click, or as an overlay) stays the target, and so does any mask in a document without ordinary layers. The UI
+/// also keeps a mask that is the picture only because every colour channel is off as the target (`with_mask_target`).
+pub fn whole_layers_pass_mask(s: &Session, id: &str) -> bool {
+    let whole_layers = |st: &&crate::DocState| crate::layer_copy_cmds::layered(st.doc.mode) && crate::mask_view_cmds::current(st).is_none();
+    let Some(st) = s.active().filter(whole_layers) else { return false };
+    match id {
+        "edit.copy" => crate::edit_cmds::copies_whole_layers(st),
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" => s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()),
+        _ => false,
+    }
 }
 
 /// Fill in `"target"` from the targeted channel (or Quick Mask mode) when the caller gave none.
@@ -720,6 +761,7 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
         ChannelTarget::Composite if st.channel_view.quick_mask_takes_composite(&st.doc) => json!("quickMask"),
         ChannelTarget::LayerMask if id == "paint.remove" && remove_fills_pixels(s, &params) => return params,
+        ChannelTarget::LayerMask if whole_layers_pass_mask(s, id) => return params,
         ChannelTarget::LayerMask => json!("mask"),
         ChannelTarget::Color(_) if crate::mask_view_cmds::current(st).is_some_and(|v| v.filter) => {
             if !follows_filter_mask(id) {
@@ -753,23 +795,31 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     }
 }
 
+pub(crate) fn ink_adjustment(id: &str) -> bool {
+    matches!(id, "image.adjustments.invert" | "image.adjustments.equalize")
+}
+
 /// The commands that run once per ink plate while every ink of a Multichannel document is
 /// targeted (#19850): the brush-style paint tools, which have no composite behaviour there (the Art History Brush keeps its own refusal),
-/// and the filters of [`INK_FILTERS`]. Every
+/// the filters of [`INK_FILTERS`] and two 8-bit adjustments. Every
 /// other command keeps treating that target as the composite: Edit › Fill writes its grey into
-/// every ink itself (#17479, and refuses 16- and 32-bit), and the other filters, the adjustments and Clear
+/// every ink itself (#17479, and refuses 16- and 32-bit), and the other filters, other adjustments and Clear
 /// stay refused on the empty Background row until a channel is picked
 /// (`pixel_edits_of_the_background_are_refused_and_the_inks_stay`).
 fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
     // The Art History Brush paints only into one channel or all default channels and answers with its own alert while every ink is targeted (#18510).
-    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params) || filters_every_ink(s, id, params)
+    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params)
+        || filters_every_ink(s, id, params)
+        || ink_adjustment(id) && s.active().is_some_and(|st| st.doc.depth == photocraft_color::SampleType::U8 && st.doc.is_multichannel_inks_only())
 }
 
 /// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
 /// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
-/// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
-/// #30823 #29597; Wind #32467).
-pub const INK_FILTERS: [&str; 26] = [
+/// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Pointillize #31670; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
+/// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235; Tiles #32178; Diffuse and Fibers #29491 #29863;
+/// Mezzotint #30882).
+/// For membership including tone filters, use [`is_ink_filter`].
+pub const INK_FILTERS: [&str; 33] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -787,9 +837,16 @@ pub const INK_FILTERS: [&str; 26] = [
     "filter.other.offset",
     "filter.pixelate.facet",
     "filter.pixelate.fragment",
+    "filter.pixelate.mezzotint",
     "filter.pixelate.mosaic",
+    "filter.pixelate.pointillize",
+    "filter.render.clouds",
+    "filter.render.differenceClouds",
+    "filter.render.fibers",
     "filter.sharpen.unsharpMask",
+    "filter.stylize.diffuse",
     "filter.stylize.emboss",
+    "filter.stylize.tiles",
     "filter.stylize.traceContour",
     "filter.stylize.wind",
     "filter.noise.dustAndScratches",
@@ -798,20 +855,39 @@ pub const INK_FILTERS: [&str; 26] = [
     "filter.other.minimum",
 ];
 
-/// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
-/// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
-/// Displace with the document as its own map, which each ink would change for the next.
+/// These filters use the tone of even a lone ink when the composite is targeted (#30266).
+pub fn ink_tone_filter(id: &str) -> bool {
+    matches!(id, "filter.stylize.findEdges" | "filter.stylize.solarize")
+}
+
+/// Membership shared by dispatch and previews. Keep the original public array type.
+pub fn is_ink_filter(id: &str) -> bool {
+    ink_tone_filter(id) || INK_FILTERS.contains(&id)
+}
+
+fn targets_all_inks(s: &Session, id: &str) -> bool {
+    is_ink_filter(id)
+        && s.active().is_some_and(|st| {
+            st.channel_view.all_inks && st.doc.is_multichannel_inks_only() && (st.doc.depth == photocraft_color::SampleType::U8 || !ink_tone_filter(id))
+        })
+}
+
+/// Tiles edits each plate without a layer unless the call addresses one explicitly (#32178).
+fn ink_filter_layer_ready(s: &Session, id: &str, params: &Value) -> bool {
+    id == "filter.stylize.tiles" && params.get("layer").is_none_or(Value::is_null) || addressed_layer(s, params).is_ok()
+}
+
+/// Whether filter `id` runs on every ink of the active document. The target must be every ink,
+/// the image must be in the inks alone, and any required layer must exist. Displace also needs
+/// a map other than the active document, which each ink would change for the next.
 pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
-    INK_FILTERS.contains(&id)
-        && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only())
-        && !crate::filters_ext::maps_by_active_document(s, params)
+    targets_all_inks(s, id) && ink_filter_layer_ready(s, id, params) && !crate::filters_ext::maps_by_active_document(s, params)
 }
 
 /// Why one of [`INK_FILTERS`] is refused while every ink is targeted, for its preview, which would
 /// otherwise show the first ink alone.
 pub fn ink_filter_refusal(s: &Session, id: &str, params: &Value) -> Option<String> {
-    let inks = INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only());
-    if inks && !filters_every_ink(s, id, params) { s.disabled_reason_with(id, params) } else { None }
+    if targets_all_inks(s, id) && !filters_every_ink(s, id, params) { s.disabled_reason_with(id, params) } else { None }
 }
 
 /// An Eraser stroke (`paint.stroke` or `paint.pencil` with `"erase": true`): with every ink targeted it
@@ -848,12 +924,12 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
     let ChannelTarget::Alpha(first) = st.channel_view.target else { return None };
     match params.get("target") {
         None | Some(Value::Null) => {}
-        // Nothing sends that for a filter, so a filter that names the first ink means it alone.
-        Some(t) if !INK_FILTERS.contains(&id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
+        // Filters and adjustments that explicitly name the first ink mean it alone.
+        Some(t) if !is_ink_filter(id) && !ink_adjustment(id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
         Some(_) => return None,
     }
     let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
-    (inks.len() > 1).then_some(inks)
+    (inks.len() > 1 || inks.len() == 1 && ink_tone_filter(id)).then_some(inks)
 }
 
 /// The alpha channel a stroke with `params` paints besides the colour channels (#28560): the one targeted

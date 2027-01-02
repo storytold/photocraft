@@ -81,7 +81,14 @@ fn preset_sets_size_resolution_and_create_params_drop_ui_keys() {
     ];
     for (settings, expected) in table {
         let params = create_params(&settings);
-        assert_eq!(params, expected);
+        // The display units ride along for the Recent card; the rest is what `file.new` creates from.
+        let mut creating = params.clone();
+        let units = [creating.as_object_mut().unwrap().remove("unit"), creating.as_object_mut().unwrap().remove("resolutionUnit")];
+        assert_eq!(creating, expected);
+        assert_eq!(
+            units,
+            [Some(json!(unit_key(settings.unit))), Some(json!(if settings.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" }))]
+        );
         let mut s = photocraft_engine::Session::new();
         s.execute("file.new", params).unwrap_or_else(|e| panic!("{expected}: {e}"));
         let d = &s.active().unwrap().doc;
@@ -107,6 +114,21 @@ fn preset_sets_size_resolution_and_create_params_drop_ui_keys() {
     assert_eq!(to_options(&captured).background, BackgroundContents::Custom([0.1, 0.2, 0.3]));
     let following = DocumentSettings { background: "backgroundColor".into(), background_color: None, ..read };
     assert_eq!(to_options(&following).background, BackgroundContents::BackgroundColor);
+}
+
+/// `file.new` accepts `#rrggbbaa`, so a scripted creation can leave such a card in Recent: it opens on that colour's RGB, not White.
+#[test]
+fn a_recent_card_with_an_eight_digit_background_keeps_its_rgb() {
+    let base: DocumentSettings = serde_json::from_value(to_settings(&DocumentOptions::default())).unwrap();
+    let card = |background: &str| DocumentSettings { background: background.into(), ..base.clone() };
+    let custom = |background: &str| to_options(&card(background)).background;
+    let red = BackgroundContents::Custom([1.0, 0.0, 0.0]);
+    assert_eq!(custom("#ff0000"), red);
+    assert_eq!(custom("#ff000080"), red);
+    assert_eq!(custom("ff000080"), red);
+    assert_eq!(custom("#ff00008"), BackgroundContents::White, "seven digits are no colour");
+    assert_eq!(custom("#ff0000+0"), BackgroundContents::White, "a sign is no hex digit");
+    assert_eq!(custom("#ff0000é"), BackgroundContents::White, "a split character is no colour");
 }
 
 /// #4789: the swatch beside Background Contents opens the Color Picker; its colour becomes the new document's
@@ -289,4 +311,29 @@ fn advanced_options_follows_background_contents_and_the_float_depth_reads_32_bit
     h.run_steps(3);
     assert!(h.query_by_label("32 bit").is_some(), "the float depth reads 32 bit");
     assert!(h.query_by_label("32 bit (float)").is_none());
+}
+
+/// The hosted controls show English metric names for the existing serialized units (#31078).
+#[test]
+fn metric_unit_names_follow_the_units_set_through_the_host() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness(app());
+    let id = open(&mut h);
+    let heights = [(UnitKind::Centimetres, "Centimeters"), (UnitKind::Millimetres, "Millimeters")].map(|(unit, name)| {
+        let options = options(|o| {
+            o.unit = unit;
+            o.resolution_unit = UnitKind::PixelsPerCentimetre;
+        });
+        crate::new_doc_remember_tests::set_options(&mut h, id, &options);
+        h.run_steps(2);
+        for (label, expected) in [("Width Unit", name), ("Resolution Unit", "Pixels/Centimeter")] {
+            let shown = h.get_by_role_and_label(Role::ComboBox, label).accesskit_node().value();
+            assert_eq!(shown.as_deref(), Some(expected), "{label}");
+        }
+        h.get_by_role_and_label(Role::SpinButton, "Height").accesskit_node().numeric_value().unwrap()
+    });
+    // The width selector sets the unit of both dimensions.
+    assert!((heights[0] * 10.0 - heights[1]).abs() < 0.1, "{heights:?}");
 }

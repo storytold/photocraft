@@ -283,3 +283,6 @@ fn threshold_live_preview_shows_what_is_committed() {
         }
     }
 }
+
+#[path = "history_eraser_indexed_threshold_tests.rs"]
+mod history_eraser_indexed_threshold_tests;

@@ -126,16 +126,25 @@ pub fn step_key(s: &Session, what: &str) -> String {
 /// canvas is rewritten: `f` still gets the selection coverage, and every pixel takes its result
 /// in full.
 fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl FnOnce(Rect, &mut [[f32; 4]], &[f32])) -> Result<Value> {
-    let id = layer_param(s, p)?;
-    let channel = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
+    let target = crate::channel_cmds::target_of(p);
+    // An ink is a document channel, even when the empty Background is deselected.
+    let id = if matches!(target, crate::channel_cmds::Target::Alpha(_))
+        && p.get("layer").is_none_or(Value::is_null)
+        && s.active().is_some_and(|d| d.doc.is_multichannel_inks_only() && d.doc.depth == photocraft_color::SampleType::U8)
+    {
+        None
+    } else {
+        Some(layer_param(s, p)?)
+    };
     s.edit(label, |doc, _| {
         let canvas = doc.bounds();
         let selection = doc.selection.clone();
         let area = if whole { canvas } else { selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas)) };
-        let (surf, lock_alpha) = if channel {
-            let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(id), p)? else { return Ok(()) };
+        let (surf, lock_alpha) = if target != crate::channel_cmds::Target::Pixels {
+            let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, p)? else { return Ok(()) };
             (surf, false)
         } else {
+            let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
             let locks = doc.effective_locks(id);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             if locks.pixels || locks.all {
@@ -965,7 +974,7 @@ pub(crate) fn unlock_background(l: &mut Layer) {
 
 /// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only
 /// Background trait, so it goes with them (an RGB Background keeps one it was given itself).
-fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
+pub(crate) fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
     doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
 }
 
@@ -1170,8 +1179,8 @@ pub fn can_delete_hidden_layers(s: &Session) -> std::result::Result<(), String> 
 
 /// The layers Delete Hidden Layers removes: those whose own eye is off, and those clipped to one of them, which don't
 /// show either (#30499). A visible clipped layer with Lock All on it, around it or inside it stays, and `delete_where`
-/// releases it.
-fn hidden_layers(doc: &Document) -> Vec<LayerId> {
+/// releases it. The menu reads this list to grey Hidden Layers when it would take every top-level layer.
+pub fn hidden_layers(doc: &Document) -> Vec<LayerId> {
     // A hidden layer goes even when locked, so it keeps nothing around it.
     fn holds_lock(l: &Layer) -> bool {
         l.visible && (l.locks.all || l.children().is_some_and(|c| c.iter().any(holds_lock)))
