@@ -563,7 +563,13 @@ fn shape_locked(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> bool {
 /// kept, scaled from the box's top-left corner (the reference point Properties' Transform scales W and H from).
 /// `None` for a value that is not a size (not finite, zero or negative), a box with no extent on that axis, or no
 /// change.
+#[cfg(test)]
 pub(crate) fn box_axis_scale(bb: [f64; 4], axis: &str, value: f64) -> Option<[f64; 6]> {
+    box_scale(bb, axis, value, false)
+}
+
+/// Like [`box_axis_scale`], scaling both axes by the same factor when `linked` is true.
+fn box_scale(bb: [f64; 4], axis: &str, value: f64, linked: bool) -> Option<[f64; 6]> {
     if !value.is_finite() || value <= 0.0 {
         return None;
     }
@@ -572,7 +578,13 @@ pub(crate) fn box_axis_scale(bb: [f64; 4], axis: &str, value: f64) -> Option<[f6
         return None;
     }
     let k = value / extent;
-    let (sx, sy) = if axis == "w" { (k, 1.0) } else { (1.0, k) };
+    let (sx, sy) = if linked {
+        (k, k)
+    } else if axis == "w" {
+        (k, 1.0)
+    } else {
+        (1.0, k)
+    };
     let m = [sx, 0.0, 0.0, sy, bb[0] - sx * bb[0], bb[1] - sy * bb[1]];
     (m.iter().all(|v| v.is_finite()) && m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).then_some(m)
 }
@@ -628,16 +640,15 @@ fn resize_keeping_picked(
     applied
 }
 
-/// The Path Selection and Direct Selection bars' W, link and H for the selected live shape (#22745): the size of the
-/// shape's box. A typed W or H scales the shape from the box's top-left corner (`shape.edit`, one step per
-/// gesture), as the Line tool's W and H do (#13250). What the link does was not measured: it shows off and changes
-/// nothing, as the Line tool's. Each takes 1 to 300000 px; a value past that becomes the closest end and the range
-/// alert shows. A field keeps showing a unit of the bar's menus typed into it, as the Line tool's (#28400). On Path
-/// Selection's bar nothing is drawn for a shape layer that is not a live shape (not measured: no W and H, as before). Direct Selection keeps the cells there: moving one anchor turns a live shape into a plain path
-/// (#33507).
+/// The Path Selection and Direct Selection bars' W, link and H for the selected shape layer (#22745, #29273): the size
+/// of the shape's box. A typed W or H scales the shape from the box's top-left corner (`shape.edit` with
+/// `stepName: "Scale Paths"`, one step per gesture), as the Line tool's W and H do (#13250). When the link between W
+/// and H is on, both sides scale by the same factor. Each takes 1 to 300000 px; a value past that becomes the closest
+/// end and the range alert shows. A field keeps showing a unit of the bar's menus typed into it, as the Line tool's
+/// (#28400). Non-live shape layers show their path's box on both Path Selection and Direct Selection (#29273, #33507).
 /// Returns whether the cells were drawn.
 pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bool {
-    let Some(target) = selected_shape(&app.session).filter(|s| s.live.is_some() || tool == Tool::DirectSelection) else { return false };
+    let Some(target) = selected_shape(&app.session) else { return false };
     let Some(bb) = shape_box(app, target.layer) else { return false };
     let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
     Divider::vertical().show(ui);
@@ -646,9 +657,12 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
     // `shape.edit` would leave a plain path. Greyed too, still showing its size.
     // So is an inverted path: the box is that of its hole.
     let fixed = shape_locked(app, target.layer) || shape_path(app, target.layer).is_some_and(|path| path.inverted);
+    let link_id = egui::Id::unique("path-selection-size-link");
+    let was_linked = ui.ctx().data(|d| d.get_temp::<bool>(link_id)).unwrap_or(false);
+    let mut linked = was_linked;
     // Each side by itself: a flat path has a width to scale and no height.
     let sizable = |axis: &str, extent: f64| {
-        !fixed && box_axis_scale(bb, axis, 2.0 * extent).is_some_and(|m| target.live.as_ref().is_none_or(|live| scale_keeps_live(live, m)))
+        !fixed && box_scale(bb, axis, 2.0 * extent, linked).is_some_and(|m| target.live.as_ref().is_none_or(|live| scale_keeps_live(live, m)))
     };
     let (w_on, h_on) = (sizable("w", w), sizable("h", h));
     let ppi = app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi));
@@ -656,8 +670,11 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
     let unit = LineField::PathW.unit(ui.ctx());
     let (w_events, w_range, w_invalid, w_unit, _) = ui.add_enabled_ui(w_on, |ui| size_field(ui, "path-selection-w", edited, tl!("W:"), w, unit, ppi)).inner;
     ui.add_enabled_ui(w_on || h_on, |ui| {
-        let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::given(false)).show(ui);
+        let _ = craft::ui::text::link_toggle(Label::from(tl!("Maintain aspect ratio").to_owned()), Bind::bound(&mut linked)).show(ui);
     });
+    if linked != was_linked {
+        ui.ctx().data_mut(|d| d.insert_temp(link_id, linked));
+    }
     let unit = LineField::PathH.unit(ui.ctx());
     let (h_events, h_range, h_invalid, h_unit, _) = ui.add_enabled_ui(h_on, |ui| size_field(ui, "path-selection-h", edited, tl!("H:"), h, unit, ppi)).inner;
     if let Some(entry) = w_invalid.or(h_invalid) {
@@ -671,7 +688,7 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
         let (mut refused, mut applied) = (false, false);
         for event in &events {
             let Some(value) = number_proposal(event) else { continue };
-            let Some(m) = box_axis_scale(bb, axis, value) else { continue };
+            let Some(m) = box_scale(bb, axis, value, linked) else { continue };
             // The fields are live for an arrow line that takes a scale; this size may still be too small for its head.
             if target.live.as_ref().is_some_and(|live| !scale_keeps_live(live, m)) {
                 app.ui.status = tl!("This size is too small for the line's arrowheads.").into();
@@ -691,15 +708,21 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
             let (edit, redraws) = match rounded {
                 Some(([x, y, rw, rh], redraws)) => {
                     // A live rect may have a negative side, which extends left of or up from its origin.
-                    let (new_w, new_h) = if axis == "w" { (value, rh.abs()) } else { (rw.abs(), value) };
-                    let mut edit = json!({"layer": target.layer.0, "rect": [x.min(x + rw), y.min(y + rh), new_w, new_h], "coalesce": key});
+                    let (origin_x, origin_y) = (x.min(x + rw), y.min(y + rh));
+                    let (rw, rh) = (rw.abs(), rh.abs());
+                    let (new_w, new_h) = if axis == "w" {
+                        (value, if linked && rw > 1e-9 { rh * (value / rw) } else { rh })
+                    } else {
+                        (if linked && rh > 1e-9 { rw * (value / rh) } else { rw }, value)
+                    };
+                    let mut edit = json!({"layer": target.layer.0, "rect": [origin_x, origin_y, new_w, new_h], "coalesce": key, "stepName": "Scale Paths"});
                     // A redrawn path has the default fill rule: keep the layer's.
                     if shape_path(app, target.layer).is_some_and(|path| path.fill_rule == photocraft_doc::FillRule::EvenOdd) {
                         edit["fillRule"] = json!("evenodd");
                     }
                     (edit, Some(redraws))
                 }
-                None => (json!({"layer": target.layer.0, "transform": m, "coalesce": key}), None),
+                None => (json!({"layer": target.layer.0, "transform": m, "coalesce": key, "stepName": "Scale Paths"}), None),
             };
             if let Err(e) = resize_keeping_picked(app, tool, target.layer, edit, redraws) {
                 app.ui.status = e;

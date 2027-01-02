@@ -381,7 +381,53 @@ fn direct_selection_scales_the_live_shape_too() {
 fn with_nothing_selected_w_and_h_are_greyed_and_empty() {
     let h = harness(Tool::PathSelection);
     assert_greyed_size_cells(&h, "nothing selected");
-    assert!(!on_bar(&h, LINK), "no link without a shape (not measured)");
+    let link = bar_node(&h, LINK);
+    assert!(link.accesskit_node().is_disabled(), "link greyed without a shape");
+    assert!(
+        bar_field(&h, W).rect().right() <= link.rect().left() && link.rect().right() <= bar_field(&h, HT).rect().left(),
+        "greyed link sits between greyed W and H"
+    );
+}
+
+#[test]
+fn link_scales_both_sides_proportionally_and_names_history_scale_paths() {
+    let mut h = harness(Tool::PathSelection);
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [200, 100, 150, 100], "fill": "#2050c0"})).unwrap();
+    h.run_steps(4);
+    let undo_label = |h: &H| h.state().session.active().unwrap().history.undo_label().map(str::to_owned);
+    let steps = |h: &H| h.state().session.active().unwrap().history.past_len();
+    let before = steps(&h);
+    bar_node(&h, LINK).click();
+    h.run_steps(2);
+    type_into(&mut h, W, "300");
+    assert_eq!(live_rect(&h), [200.0, 100.0, 300.0, 200.0], "link on scales H proportionally from top-left");
+    assert_eq!(steps(&h), before + 1, "one history step");
+    assert_eq!(undo_label(&h).as_deref(), Some("Scale Paths"));
+    // Unlink and scale only H.
+    bar_node(&h, LINK).click();
+    h.run_steps(2);
+    type_into(&mut h, HT, "150");
+    assert_eq!(live_rect(&h), [200.0, 100.0, 300.0, 150.0], "link off keeps W");
+    assert_eq!(undo_label(&h).as_deref(), Some("Scale Paths"));
+}
+
+#[test]
+fn path_selection_shows_and_scales_non_live_shape_with_scale_paths_history() {
+    let mut h = harness(Tool::PathSelection);
+    let triangle = json!({"subpaths": [{"closed": true, "knots": [[100, 350], [300, 350], [200, 500]]}]});
+    h.state_mut().run("shape.create", json!({"kind": "path", "path": triangle, "fill": "#2050c0"})).unwrap();
+    h.run_steps(4);
+    assert!(live_shape(&h).is_none(), "non-live shape layer");
+    assert!(!bar_field(&h, W).accesskit_node().is_disabled() && !bar_field(&h, HT).accesskit_node().is_disabled(), "W and H enabled");
+    assert!(!bar_node(&h, LINK).accesskit_node().is_disabled(), "link enabled");
+    assert_eq!((shown(&h, W), shown(&h, HT)), (200.0, 150.0), "triangle size");
+    let before = h.state().session.active().unwrap().history.past_len();
+    type_into(&mut h, W, "100");
+    assert_eq!((shown(&h, W), shown(&h, HT)), (100.0, 150.0), "W scales triangle with link off, H kept");
+    let bb = crate::dialogs::shape_dialog::outline_box(&shape_path(&h)).unwrap();
+    assert!((bb.x0 - 100.0).abs() < 1e-6 && (bb.y0 - 350.0).abs() < 1e-6, "top-left kept: {bb:?}");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), before + 1, "one history step");
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Scale Paths"));
 }
 
 #[test]
