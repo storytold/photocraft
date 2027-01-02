@@ -3244,6 +3244,19 @@ pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document
 
 /// [`write_copy`] with the export settings worked out.
 pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, settings: &crate::ExportSettings) -> Result<Value, String> {
+    // A protected PDF can't replace the document's own file, whatever `overwrite` says: PhotoCraft can't read it back,
+    // so the document would keep a file Revert fails on. An unprotected copy may, with `overwrite`.
+    if settings.pdf_security.is_some()
+        && app
+            .session
+            .documents()
+            .iter()
+            .find(|d| d.doc.id == doc.id)
+            .and_then(|d| d.path.as_deref())
+            .is_some_and(|own| photocraft_engine::file_cmds::same_file(path, own))
+    {
+        return Err("a password-protected PDF can't replace the document's own file: choose another path".into());
+    }
     app.check_mockup_export(doc, path, false)?;
     crate::app::ensure_memory_to_save(doc, path, settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;

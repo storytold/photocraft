@@ -496,11 +496,13 @@ impl PhotocraftApp {
     ) -> Result<ExportSettings, String> {
         use photocraft_engine::file_cmds::PdfRequest;
         let resolve = if automated { PdfRequest::resolve_automated } else { PdfRequest::resolve };
-        if let Some(pdf) = choices.pdf.as_ref().filter(|_| pdf_options_ui::is_pdf_path(path))
-            && let Some(request) = resolve(self.session.color(), pdf).map_err(|e| e.to_string())?
-        {
-            settings.pdf = request.options_for(doc).map_err(|e| e.to_string())?;
-            crate::services::check_pdf_x_profile(choices.embed_profile, &settings, doc.mode)?;
+        if let Some(pdf) = choices.pdf.as_ref().filter(|_| pdf_options_ui::is_pdf_path(path)) {
+            // The passwords of this save only: a recorded step never holds them.
+            settings.pdf_security = pdf.security.clone();
+            if let Some(request) = resolve(self.session.color(), pdf).map_err(|e| e.to_string())? {
+                settings.pdf = request.options_for(doc).map_err(|e| e.to_string())?;
+                crate::services::check_pdf_x_profile(choices.embed_profile, &settings, doc.mode)?;
+            }
         }
         Ok(settings)
     }
@@ -912,9 +914,25 @@ impl PhotocraftApp {
         let copy = self.saves_copy(&path, tiff_layers)?;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
         let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings, false)?;
-        match self.write_document(path.clone(), &settings, copy)? {
-            Some((path, warnings)) => Ok(serde_json::json!({"path": path, "warnings": warnings})),
-            None => Ok(serde_json::json!({"path": path, "warnings": [], "pending": true, "job": self.jobs.last_started.map(|j| j.0)})),
+        // A protected PDF is a copy (PhotoCraft can't open it again, so it never becomes the document's file), and its
+        // passwords are not recorded, as `file.saveACopy` warns (#31009).
+        let protected = settings.pdf_security.is_some();
+        // The encrypted file could not be read back as the document's own file.
+        if protected && self.session.active().and_then(|st| st.path.as_deref()).is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own)) {
+            return Err("a password-protected PDF can't replace the document's own file: choose another path".into());
+        }
+        // An untitled document has no file to keep.
+        let note = copy_note(self.session.active().is_some_and(|st| st.path.is_some()));
+        let notes: Vec<String> =
+            if protected { vec![photocraft_engine::file_cmds::pdf_security::NOT_RECORDED.to_string(), note.to_string()] } else { Vec::new() };
+        match self.write_document_noted(path.clone(), &settings, copy || protected, notes.clone())? {
+            Some((path, mut warnings)) => {
+                warnings.extend(notes);
+                Ok(serde_json::json!({"path": path, "warnings": warnings, "copy": copy || protected}))
+            }
+            None => {
+                Ok(serde_json::json!({"path": path, "warnings": notes, "copy": copy || protected, "pending": true, "job": self.jobs.last_started.map(|j| j.0)}))
+            }
         }
     }
 
@@ -941,6 +959,18 @@ impl PhotocraftApp {
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        self.write_document_noted(path, settings, copy, Vec::new())
+    }
+
+    /// [`Self::write_document`] whose background job also tells `notes` in its result, for a caller that waits for
+    /// it. The warnings returned never include them.
+    pub(crate) fn write_document_noted(
+        &mut self,
+        path: String,
+        settings: &ExportSettings,
+        copy: bool,
+        notes: Vec<String>,
+    ) -> Result<Option<(String, Vec<String>)>, String> {
         // The file holds the committed text and its name, not the layer's provisional "Layer N"
         // (#12047).
         crate::type_tool::commit_before_reading(self);
@@ -959,7 +989,7 @@ impl PhotocraftApp {
             && let Some(save) = self.services.save_file.clone()
         {
             // `start_save` checks the memory itself: other callers reach it directly.
-            return jobs_ui::start_save(self, path, None, settings.clone(), copy, save, false);
+            return jobs_ui::start_save_noted(self, path, settings.clone(), copy, save, notes);
         }
         if let Some(message) = jobs_ui::save_running_to(self, &path, None, false) {
             return Err(message);
@@ -1415,7 +1445,6 @@ impl PhotocraftApp {
         self.check_mockup_export(&state.doc, &target, true)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
         let copy = mockup_export_loses_editability(&state.doc, &target) || loses_content_credentials(&state.doc, &target);
-        let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
         // recorded path itself, and a root-relative one names a file in the working directory (#21863).
         // Read now, so a write root changed or removed while a background save runs doesn't move it.
@@ -1432,6 +1461,29 @@ impl PhotocraftApp {
         }
         let settings = ExportSettings { read_linked_files: false, document_save, ..choices.apply(self.save_settings()) };
         let mut settings = self.with_pdf_choice(&choices, &state.doc, &target, settings, true).map_err(invalid)?;
+        // A protected PDF is a copy, as from the dialog: PhotoCraft can't open it again, so it never becomes the
+        // document's file, and it may not replace that file (Revert would fail on it). Its passwords are not recorded.
+        let protected = settings.pdf_security.is_some();
+        // Judged where the write lands: the document records the resolved location, and a write root resolves a
+        // relative request path under itself, not in the working directory.
+        let replaces_own = |own: &str| {
+            photocraft_engine::file_cmds::same_file(&target, own)
+                || location.as_deref().is_some_and(|written| photocraft_engine::file_cmds::same_file(written, own))
+                || self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(&target, own))
+        };
+        if protected && state.path.as_deref().is_some_and(replaces_own) {
+            return Err(invalid("a password-protected PDF can't replace the document's own file: choose another path".into()));
+        }
+        let copy = copy || protected;
+        let notes: Vec<String> = if protected {
+            vec![photocraft_engine::file_cmds::pdf_security::NOT_RECORDED.to_string(), copy_note(state.path.is_some()).to_string()]
+        } else {
+            Vec::new()
+        };
+        let reply = |path: &str, warnings: &[String]| {
+            let all = [warnings, notes.as_slice()].concat();
+            json!({"path": path, "warnings": all})
+        };
         if let Some(quality) = quality_percent {
             settings.jpeg_quality = Some(quality);
             settings.webp_quality = Some(quality);
@@ -1441,9 +1493,9 @@ impl PhotocraftApp {
         if self.background_jobs
             && let Some(save) = self.services.automation_save.clone()
         {
-            return match jobs_ui::start_automation_save(self, target.clone(), location, settings, copy, save)? {
+            return match jobs_ui::start_automation_save(self, target.clone(), location, settings, copy, save, notes.clone())? {
                 Some((path, warnings)) => Ok(reply(&path, &warnings)),
-                None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": []})),
+                None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": notes})),
             };
         }
         if let Some(message) = jobs_ui::save_running_to(self, &target, location.as_deref(), true) {
@@ -1529,13 +1581,28 @@ fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path:
     photocraft_engine::file_cmds::mockup_export_loses_editability(doc, photocraft_engine::file_cmds::extension(path).as_deref())
 }
 
+/// What a protected save says besides that nothing is recorded: the document did not take the file.
+const COPY_KEPT_OWN_FILE: &str = "A password-protected PDF is written as a copy: the document keeps its own file and is not marked as saved";
+
+/// The same for a document with no file yet: it has none to keep.
+const COPY_NOT_MARKED_SAVED: &str = "A password-protected PDF is written as a copy: the document is not marked as saved";
+
+/// What a protected save says about the document: `has_file` when it has a file of its own to keep.
+fn copy_note(has_file: bool) -> &'static str {
+    if has_file { COPY_KEPT_OWN_FILE } else { COPY_NOT_MARKED_SAVED }
+}
+
 /// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a
 /// failed allocation aborts the module and the unsaved document is lost with it. The document
 /// stays open and unchanged, and the message says how to free memory. `settings` are the ones the
 /// save writes with: a TIFF saved without its layers is charged as the flat file it is (#17243).
 pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str, settings: &ExportSettings) -> Result<(), String> {
     let name = file_open::display_name(path);
-    let need = photocraft_io::estimate_export_bytes_with(doc, path, settings.tiff_layers);
+    let mut need = photocraft_io::estimate_export_bytes_with(doc, path, settings.tiff_layers);
+    // Encrypting a PDF reads the finished file into a second document and writes it out again.
+    if settings.pdf_security.is_some() && path.to_ascii_lowercase().ends_with(".pdf") {
+        need = need.saturating_mul(2);
+    }
     photocraft_engine::memory_gate::ensure_for_save(&format!("save \u{201c}{name}\u{201d}"), need).map_err(|e| e.to_string())
 }
 

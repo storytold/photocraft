@@ -214,6 +214,7 @@ pub use crate::prefs::{ScriptBinding, ScriptEvents};
 fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.scripts.scriptEventsManager";
     let mut ev = s.prefs().script_events.clone();
+    let mut dropped_passwords = false;
     if let Some(b) = p.get("enabled").and_then(Value::as_bool) {
         ev.enabled = b;
     }
@@ -238,7 +239,11 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, format!("unknown event `{event}` ({})", EVENTS.map(|e| e.0).join("|"))));
         }
         let script = a.get("script").and_then(Value::as_str).map(str::to_string);
-        let steps = a.get("steps").cloned();
+        // The preferences never hold PDF passwords (#31009): a bound save runs without protection.
+        let steps = a.get("steps").cloned().map(|mut steps| {
+            dropped_passwords |= crate::file_cmds::pdf_security::strip_nested(&mut steps);
+            steps
+        });
         if script.is_none() && steps.is_none() {
             return Err(bad(cmd, "add needs \"script\" (a file) or \"steps\" (an action)"));
         }
@@ -272,7 +277,11 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit_prefs(|pr| pr.script_events = ev.clone());
     }
     let events: Vec<Value> = EVENTS.iter().map(|(id, label)| json!({"id": id, "label": label})).collect();
-    Ok(json!({"enabled": ev.enabled, "bindings": ev.bindings, "events": events}))
+    let mut reply = json!({"enabled": ev.enabled, "bindings": ev.bindings, "events": events});
+    if dropped_passwords {
+        reply["warnings"] = json!([crate::file_cmds::pdf_security::NOT_RECORDED]);
+    }
+    Ok(reply)
 }
 
 /// The bindings [`fire_event`] runs for `event`: none while Script Events are off.
@@ -387,11 +396,18 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // As in batch, the droplet's output folder replaces recorded saves, which are kept to mark the
     // result, and view steps don't apply.
     steps.retain(|(id, _)| crate::file_cmds::batch_keeps_step(id));
+    // A droplet file never holds PDF passwords (#31009): its saves run without protection.
+    let dropped_passwords = steps.iter_mut().fold(false, |dropped, (_, pr)| crate::file_cmds::pdf_security::strip_nested(pr) | dropped);
     let commands: Vec<_> = steps.iter().filter(|(id, _)| !crate::file_cmds::batch_save_point(id)).cloned().collect();
     check_known(&commands, cmd)?;
     // Play Action steps need their actions when the droplet runs on its own (#2794). Not under
     // `actions`: the CLI reads that key as an action set.
-    let called = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
+    let mut called = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
+    // An action loaded from a file may hold passwords in its steps; the droplet keeps none.
+    let dropped_passwords = called
+        .iter_mut()
+        .flat_map(|a| a.steps.iter_mut())
+        .fold(dropped_passwords, |dropped, st| crate::file_cmds::pdf_security::strip_nested(&mut st.params) | dropped);
     // The extension is taken as it is spelled: Browse can pick an existing `Photo.PCDROPLET`.
     let lower = path.to_ascii_lowercase();
     let path = if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_string() } else { format!("{path}.pcdroplet") };
@@ -482,6 +498,9 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     let asked = p.get("shim").and_then(Value::as_bool);
     let shim = dest_choice != Some("none") && asked.unwrap_or(cfg!(unix) || cfg!(windows));
     let mut out = json!({"path": path, "shim": null, "steps": steps.len()});
+    if dropped_passwords {
+        out["warnings"] = json!([crate::file_cmds::pdf_security::NOT_RECORDED]);
+    }
     if shim {
         match write_shim(&path) {
             Ok((shim_path, warning)) => {

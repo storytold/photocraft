@@ -7427,6 +7427,7 @@ dependencies = [
  "craft-xml",
  "crc32fast",
  "flate2",
+ "getrandom 0.4.3",
  "jpeg-encoder",
  "kurbo 0.13.1",
  "lopdf",
@@ -7452,6 +7453,7 @@ dependencies = [
  "ttf-parser",
  "web-time",
  "winapi-util",
+ "zeroize",
  "zune-core",
  "zune-jpegxl",
 ]

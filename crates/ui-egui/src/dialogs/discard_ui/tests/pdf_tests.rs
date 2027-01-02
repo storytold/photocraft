@@ -650,6 +650,23 @@ fn replayed_copies_and_automation_saves_write_pdf_x() {
     }
 }
 
+/// A replayed Save a Copy step that carries passwords (a loaded action may) never writes a protected PDF over the
+/// document's own file, also with `overwrite`; an unprotected copy still may.
+#[test]
+fn a_replayed_protected_copy_never_replaces_the_documents_own_file() {
+    let (mut h, writes) = pdf_app("unused.pdf");
+    h.state_mut().session.active_mut().unwrap().path = Some("own.pdf".into());
+    let protected = json!({"path": "own.pdf", "overwrite": true, "pdfOpenPassword": "hunter2"});
+    let e = h.state_mut().replay_save("file.saveACopy", &protected).unwrap_err();
+    assert!(e.contains("own file") && !e.contains("hunter2"), "{e}");
+    assert!(writes.borrow().is_empty(), "nothing was written");
+    h.state_mut().replay_save("file.saveACopy", &json!({"path": "own.pdf", "overwrite": true})).unwrap();
+    assert_eq!(writes.borrow().len(), 1, "an unprotected copy may replace it with overwrite");
+    let other = json!({"path": "copy.pdf", "pdfOpenPassword": "hunter2"});
+    h.state_mut().replay_save("file.saveACopy", &other).unwrap();
+    assert_eq!(writes.borrow().len(), 2);
+}
+
 /// The sections are reached by keyboard: arrows in the section list move between them.
 #[test]
 fn the_section_list_is_worked_by_keyboard() {

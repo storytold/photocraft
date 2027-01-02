@@ -5685,7 +5685,7 @@ fn pdf_x_keeps_numbers_only_for_the_same_profile_data() {
     let mut d = doc(&s).clone();
     let color = s.color();
     let x = |d: &Document, dest: &Profile, convert: bool| {
-        let params = PdfParams { standard: Some(PdfXStandard::X4), profile: None, bleed_mm: 0.0, convert };
+        let params = PdfParams { standard: Some(PdfXStandard::X4), profile: None, bleed_mm: 0.0, convert, security: None };
         let request = PdfRequest::resolve(color, &params).unwrap().unwrap().with_output(&dest.to_bytes()).unwrap();
         request.options_for(d).unwrap().x.unwrap()
     };
@@ -5705,7 +5705,7 @@ fn pdf_x_keeps_numbers_only_for_the_same_profile_data() {
 
 /// The PDF/X-4 params that convert to `profile`.
 fn x4_to(profile: Option<&str>) -> PdfParams {
-    PdfParams { standard: Some(photocraft_io::PdfXStandard::X4), profile: profile.map(str::to_owned), bleed_mm: 0.0, convert: true }
+    PdfParams { standard: Some(photocraft_io::PdfXStandard::X4), profile: profile.map(str::to_owned), bleed_mm: 0.0, convert: true, security: None }
 }
 
 /// An untagged RGB document goes into a PDF/X in the working RGB the session shows it in, not in
@@ -5785,7 +5785,7 @@ fn recording_a_pdf_choice_replaces_the_old_one() {
     PdfParams::PLAIN.record(&mut step);
     assert_eq!(step, json!({"path": "a.pdf", "pdfStandard": "none"}));
     assert!(pdf_params(&step, "file.saveACopy").is_ok(), "the step replays");
-    let x1a = PdfParams { standard: Some(photocraft_io::PdfXStandard::X1a2001), profile: None, bleed_mm: 0.0, convert: true };
+    let x1a = PdfParams { standard: Some(photocraft_io::PdfXStandard::X1a2001), profile: None, bleed_mm: 0.0, convert: true, security: None };
     let mut step = json!({"pdfStandard": "x4-2008", "pdfBleedMm": 3.0, "pdfConvert": false});
     x1a.record(&mut step);
     assert_eq!(step, json!({"pdfStandard": "x1a2001"}));

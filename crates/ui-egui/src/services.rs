@@ -10,7 +10,8 @@ pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
 /// `"tiffLayers"`), the PDF standard, output condition and bleed (`"pdfStandard"`,
-/// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`), PSD/PSB Maximize Compatibility (`"maximizeCompatibility"`),
+/// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`; a plain PDF's passwords and limits, see
+/// `photocraft_engine::file_cmds::pdf_security`, which are never recorded), PSD/PSB Maximize Compatibility (`"maximizeCompatibility"`),
 /// and the Save As ICC Profile option (`"embedProfile"` on `file.saveAs` and `file.save`).
 /// With `None`, Save As asks. Automation uses the defaults. A plain Save keeps the PSD compatibility setting
 /// from the file. Other saves use the File Handling preference. The default embeds the ICC profile.
@@ -212,6 +213,8 @@ pub struct ExportSettings {
     pub pdf_spot_plates: bool,
     /// PDF: the PDF/X standard with its output condition and bleed; a plain PDF without one.
     pub pdf: photocraft_io::PdfOptions,
+    /// PDF: the passwords and limits chosen for this save (#31009); never remembered or recorded.
+    pub pdf_security: Option<photocraft_io::PdfSecurity>,
     /// `.pcraft`: also write the full-size composite (Preferences › File Handling › Save Full-Size
     /// Composite in .pcraft Files; see [`PhotocraftApp::save_settings`]). Off by default.
     pub pcraft_full_composite: bool,
@@ -261,6 +264,7 @@ impl Default for ExportSettings {
             psd_disable_compression: false,
             pdf_spot_plates: true,
             pdf: photocraft_io::PdfOptions::default(),
+            pdf_security: None,
             pcraft_full_composite: false,
             embed_icc: true,
             embed_metadata: true,
@@ -306,6 +310,7 @@ impl ExportSettings {
         opts.psd_disable_compression = self.psd_disable_compression;
         opts.pdf_spot_plates = self.pdf_spot_plates;
         opts.pdf = self.pdf.clone();
+        opts.pdf_security = self.pdf_security.clone();
         opts.pcraft_full_composite = self.pcraft_full_composite;
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();

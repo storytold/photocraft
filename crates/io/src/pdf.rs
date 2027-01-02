@@ -15,6 +15,7 @@ use crate::{ExportResult, IoError};
 const ARTBOARD_EXPORT_BUDGET: u64 = 1 << 30;
 
 pub(crate) mod pdfx;
+pub mod security;
 mod shapes;
 mod text;
 

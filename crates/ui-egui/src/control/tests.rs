@@ -2239,6 +2239,50 @@ fn app_save_runs_as_a_background_job_and_the_final_reply_carries_the_path() {
     assert_eq!(app.session.active().unwrap().doc.layer_count(), 2, "the binding runs for an interactive save");
 }
 
+/// #31009: a protected save that runs as a background job tells a caller that waits for it, and one that does not,
+/// that its passwords are not recorded and that the document keeps out of it; the warnings it records stay the
+/// worker's.
+#[test]
+fn a_waited_for_protected_save_reports_the_notes_in_its_final_reply() {
+    use photocraft_engine::file_cmds::pdf_security::NOT_RECORDED;
+    let services = crate::Services {
+        automation_save: Some(std::sync::Arc::new(|_, _, _, _| Ok(vec!["Worker warning".to_string()]))),
+        save_file: Some(std::sync::Arc::new(|_, _, _, _| Ok(vec!["Worker warning".to_string()]))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = true;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = app.with_control(rx);
+    for (method, params, path) in [
+        ("app.save", json!({"path": "p.pdf", "pdfOpenPassword": "hunter2"}), "p.pdf"),
+        ("engine.execute", json!({"command": "file.saveAs", "params": {"path": "q.pdf", "pdfOpenPassword": "hunter2"}}), "q.pdf"),
+    ] {
+        let (mut req, reply) = ControlRequest::new(method, params);
+        req.deadline = None;
+        tx.send(req).unwrap();
+        app.drain_control(&ctx);
+        assert!(reply.try_recv().is_err(), "{method}: the reply waits for the save job");
+        for _ in 0..100 {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            if !app.saving() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app.saving(), "{method}: the save finished");
+        let r = reply.recv().unwrap();
+        let warnings = r["result"]["warnings"].as_array().unwrap_or_else(|| panic!("{method}: {r}"));
+        assert_eq!(warnings.first(), Some(&json!("Worker warning")), "{method}: {r}");
+        assert!(warnings.iter().any(|w| w == NOT_RECORDED), "{method}: the notes reach the final reply: {r}");
+        assert_eq!(r["result"]["path"], path, "{r}");
+        assert!(!r.to_string().contains("hunter2"), "{r}");
+        assert!(app.session.active().unwrap().path.is_none(), "{method}: a protected PDF never becomes the document's file");
+    }
+}
+
 #[test]
 fn background_automation_save_reports_the_typed_write_refusal() {
     use photocraft_engine::EngineError;

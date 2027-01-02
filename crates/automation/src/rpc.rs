@@ -226,6 +226,8 @@ impl Headless {
                 let pdf_target = format.map(Into::into).or_else(extension).is_some_and(|f| photocraft_io::extension(&f) == "pdf");
                 if pdf_target && let Some(params) = photocraft_engine::file_cmds::pdf_params(&p, "doc.save").map_err(|e| bad(e.to_string()))? {
                     opts.pdf = self.pdf_options(index, &params)?;
+                    // The passwords and limits of this save (#31009), as `file.saveACopy` writes them.
+                    opts.pdf_security = params.security.clone();
                 }
                 if path.is_none()
                     && let Some(own) = self.session.documents().get(self.doc_index(index)?).and_then(|d| d.path.as_deref())
@@ -233,7 +235,15 @@ impl Headless {
                 {
                     params.check_own_file(own).map_err(bad)?;
                 }
-                self.save(index, path.as_deref(), format, &opts)
+                let protected = opts.pdf_security.is_some();
+                // A protected PDF over the document's own file is refused by the save itself, which knows where the
+                // write lands.
+                let mut reply = self.save(index, path.as_deref(), format, &opts)?;
+                // The passwords are not recorded, as `file.saveACopy` warns (#31009).
+                if protected && let Some(warnings) = reply.get_mut("warnings").and_then(serde_json::Value::as_array_mut) {
+                    warnings.push(photocraft_engine::file_cmds::pdf_security::NOT_RECORDED.into());
+                }
+                Ok(reply)
             }
             "doc.exportLayers" | "doc.exportDataSets" => {
                 let dir = str_of(&p, "dir").ok_or_else(|| bad(format!("{method} needs `dir`")))?;

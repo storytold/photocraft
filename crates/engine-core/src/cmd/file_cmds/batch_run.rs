@@ -1080,6 +1080,18 @@ pub(crate) fn batch_save_point(id: &str) -> bool {
     matches!(id, "file.save" | "file.saveAs" | "file.saveACopy")
 }
 
+/// Batch writes its outputs with its own options, never with a save step's PDF passwords: a step that
+/// holds one is refused, for a folder's files and for the open documents alike.
+fn refuse_step_passwords(params: &Value) -> std::result::Result<(), EngineError> {
+    if crate::file_cmds::pdf_security::strip_nested(&mut params.clone()) {
+        return Err(EngineError::BadParams {
+            cmd: "file.automate.batch".into(),
+            msg: "a save step's PDF passwords are not used: Batch writes its outputs without protection".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Whether Batch and droplets keep a recorded step: save points mark the result, while other
 /// shell-only saves and view steps (zoom, fit) don't change the output (#2752).
 pub(crate) fn batch_keeps_step(id: &str) -> bool {
@@ -1584,6 +1596,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                         // A recorded Save is a step too: Batch writes the output for it.
                         charge_script_step(scratch)?;
                         if batch_save_point(id) {
+                            refuse_step_passwords(params)?;
                             // The scratch session never executes a save point, so the gate would not see it.
                             if let Some(gate) = scratch.authorize {
                                 gate(id, params)?;
@@ -1997,6 +2010,7 @@ impl OpenedBatch {
                 // A recorded Save is a step too: Batch writes the output for it.
                 charge_script_step(s)?;
                 if batch_save_point(command) {
+                    refuse_step_passwords(params)?;
                     // A save point isn't executed, so the gate wouldn't see it: ask it here, as the
                     // folder source does, before the output is written.
                     if let Some(gate) = s.authorize {
