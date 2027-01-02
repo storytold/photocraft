@@ -30,7 +30,7 @@ fn document_to_psd_with_pattern_limit(doc: &Document, limit: u64) -> Result<PsdF
 /// anything that could not be represented. The merged composite is rendered
 /// with `photocraft_compose::flatten`, unless `keep_opened_merged` is on and the document still
 /// shows what the PSD it was opened from showed: then that file's stored merged image is written
-/// back as it was, whatever `merged_matte` and `merged_compression` say.
+/// back as it was (raw when `uncompressed_channels` is on), whatever `merged_matte` and `merged_compression` say.
 pub fn document_to_psd_with(doc: &Document, opts: &PsdExportOptions) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     document_to_psd_sized(doc, opts, 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE)
 }
@@ -133,10 +133,10 @@ fn document_to_psd_by_mode(
 ) -> Result<(PsdFile, Vec<String>, bool), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
     if doc.mode == ColorMode::Multichannel {
-        let (file, warnings) = crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)?;
+        let (file, warnings) = crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns, opts.uncompressed_channels)?;
         return Ok((file, warnings, false));
     }
-    if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)? {
+    if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns, opts.uncompressed_channels)? {
         // An Indexed document's RGB profile is written there too; Include ICC Profile off leaves it out.
         if !opts.embed_icc {
             file.0.resources.retain(|r| r.id != ids::ICC_PROFILE);
@@ -197,6 +197,7 @@ fn export_supported_document(
         cc,
         cmyk: fmt.mode == ColorMode::Cmyk,
         version,
+        uncompressed: opts.uncompressed_channels,
         next_id: 0,
         used_ids: Default::default(),
         layer_ids: Default::default(),
@@ -284,7 +285,8 @@ fn export_supported_document(
     let preserved = ex.smart.finish(crate::annotations_map::export_blocks(doc, patterns)?);
     // The type layers' `Txt2` is regenerated (the auto-kern modes live there, and a preserved
     // block goes stale as text is edited): one object per `TextIndex`, at the slot each layer's
-    // `TySh` names (unused slots stay empty; see `photocraft_text::psd::build_txt2`). The block
+    // `TySh` names (an unused slot of a block of our own holds an empty text, up to a bound, past which the export warns; see
+    // `photocraft_text::psd::build_txt2`). The block
     // it replaces is handed over so a kept object keeps everything the file held beyond its text
     // and style runs (Photoshop's `/21 /1` glyph pen positions, …).
     let text_layers: Vec<(i32, &photocraft_doc::TextLayer)> = doc
@@ -299,8 +301,8 @@ fn export_supported_document(
     // A fresh document of ordinary (Metrics) text with no Txt2-only OpenType settings has nothing
     // to put in `Txt2`, and Photoshop never writes its empty `<< /0 << >> >>` stub — readers such
     // as Photopea reject it (#3514). Keep the block when the file had one (round-trip its pen
-    // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
-    // Txt2-only features (#10308).
+    // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets, a kinsoku
+    // set (#31542) or other Txt2-only features (#10308).
     // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
     // was, with the hyphenation settings brought up to date, and the export says so.
     // A layer whose hyphenation settings the block cannot take (its paragraph runs are too large or
@@ -310,19 +312,46 @@ fn export_supported_document(
             "the hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen"
         )
     };
+    // A custom set whose name a PSD reads as no set or a built-in set (or not at all) cannot come back as itself, whatever the
+    // block holds; a command refuses such a name, but a project file or a sampled paragraph can carry one.
+    let unreadable_sets = text_layers.iter().filter(|(_, layer)| photocraft_text::psd::has_unreadable_set_name(layer)).count();
+    if unreadable_sets > 0 {
+        ex.warnings.push(format!(
+            "the kinsoku or mojikumi of {unreadable_sets} type layer(s) name a custom set that a PSD reads back as another set or none: it is not kept on reopen"
+        ));
+    }
+    // A paragraph run too large to split between paragraphs of different kinsoku or mojikumi, or past what a save may copy,
+    // keeps no set in the block: Photoshop reads them from the block when the file has one.
+    let sets_warning = |lost: usize| {
+        format!(
+            "the kinsoku or mojikumi of {lost} type layer(s) were not written to the file's text block (a paragraph run is too large or too many to split between paragraphs with different choices): Photoshop may open those paragraphs without them"
+        )
+    };
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
-        match photocraft_text::psd::build_txt2_counting(&text_layers, previous.as_deref(), ex.dpi) {
-            Ok((block, refused)) => {
-                if refused > 0 {
-                    ex.warnings.push(hyphenation_warning(refused));
+        match photocraft_text::psd::build_txt2_full(&text_layers, previous.as_deref(), ex.dpi) {
+            Ok((block, counts)) => {
+                if counts.refused > 0 {
+                    ex.warnings.push(hyphenation_warning(counts.refused));
+                }
+                if counts.sets_lost > 0 {
+                    ex.warnings.push(sets_warning(counts.sets_lost));
+                }
+                if counts.unfilled > 0 {
+                    let unfilled = counts.unfilled;
+                    ex.warnings.push(format!(
+                        "the file's text block has {unfilled} empty place(s) (the text layers are numbered far apart): Photoshop may refuse to open the file"
+                    ));
                 }
                 block
             }
             Err(e) => {
                 ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
-                let (block, refused) = photocraft_text::psd::keep_txt2_counting(&text_layers, previous.as_deref());
-                if refused > 0 {
-                    ex.warnings.push(hyphenation_warning(refused));
+                let (block, counts) = photocraft_text::psd::keep_txt2_full(&text_layers, previous.as_deref());
+                if counts.refused > 0 {
+                    ex.warnings.push(hyphenation_warning(counts.refused));
+                }
+                if counts.sets_lost > 0 {
+                    ex.warnings.push(sets_warning(counts.sets_lost));
                 }
                 block
             }
@@ -499,7 +528,16 @@ fn prepare_merged_planes<'a>(
     let channels = (cc + usize::from(has_alpha) + extra.len()) as u16;
     let mode = if duotone { PsdMode::Duotone } else { psd_mode(fmt.mode) };
     let header = Header::new(ex.version, doc.size.width, doc.size.height, channels, psd_depth(sample), mode);
-    let compression = if sample == SampleType::F32 { Compression::Raw } else { opts.merged_compression };
+    // With Maximize Compatibility off the merged image is the white placeholder: it keeps today's compression
+    // (not measured with the setting on, #25917), as a full-canvas white plane stores almost nothing as RLE. A block
+    // that also holds real planes (alpha, spot or Quick Mask channels) is written raw.
+    let compression = if sample == SampleType::F32 {
+        Compression::Raw
+    } else if ex.uncompressed && !real_merged && !has_alpha && extra.is_empty() {
+        PsdExportOptions::default().merged_compression
+    } else {
+        opts.merged_compression
+    };
     let image_data = ImageData::encode(compression, &planes, &header).or_else(|_| ImageData::encode(Compression::Raw, &planes, &header)).unwrap_or(ImageData {
         compression: Compression::Raw,
         data: planes,
@@ -526,8 +564,9 @@ fn kept_merged_image<'a>(doc: &'a Document, ex: &mut Ex<'_>, fmt: PixelFormat) -
     if fmt.mode != doc.mode || kept.version != ex.version.as_u16() || kept.depth != depth || kept.mode != mode.as_u16() {
         return None;
     }
-    // A 32-bit merged image is written raw only, as the render does.
-    if fmt.sample == SampleType::F32 && Compression::from_u16(kept.compression) != Compression::Raw {
+    // With compression on, a 32-bit merged image is written raw only, as the render does. With it off, a compressed
+    // one is decoded below and written raw, so it can be kept.
+    if fmt.sample == SampleType::F32 && !ex.uncompressed && Compression::from_u16(kept.compression) != Compression::Raw {
         return None;
     }
     let has_alpha = kept.has_alpha;
@@ -536,15 +575,18 @@ fn kept_merged_image<'a>(doc: &'a Document, ex: &mut Ex<'_>, fmt: PixelFormat) -
     let (extra, quick_mask_id) = append_extra_channels(doc, ex, &mut extra_planes, has_alpha, fmt.sample);
     let channels = ex.cc + usize::from(has_alpha) + extra.len();
     let image_data = ImageData::new(Compression::from_u16(kept.compression), kept.data.to_vec());
-    let header = u16::try_from(channels)
-        .ok()
-        .filter(|&n| n == kept.channels)
-        .map(|n| Header::new(ex.version, doc.size.width, doc.size.height, n, depth, mode))
-        .filter(|header| image_data.decode(header).is_ok_and(|planes| planes.ends_with(&extra_planes)));
-    let Some(header) = header else {
+    // Decoded once: the same planes check the kept image and, with the setting on, become the raw one.
+    let decoded = u16::try_from(channels).ok().filter(|&n| n == kept.channels).and_then(|n| {
+        let header = Header::new(ex.version, doc.size.width, doc.size.height, n, depth, mode);
+        let planes = image_data.decode(&header).ok()?;
+        planes.ends_with(&extra_planes).then_some((header, planes))
+    });
+    let Some((header, planes)) = decoded else {
         ex.warnings.truncate(warnings);
         return None;
     };
+    // Disable Compression of PSD and PSB Files (#25917): the stored pixels, written raw.
+    let image_data = if ex.uncompressed && image_data.compression != Compression::Raw { ImageData::new(Compression::Raw, planes) } else { image_data };
     let image_data = match &ex.stage {
         Some(stage) => stage.image(image_data),
         None => image_data,

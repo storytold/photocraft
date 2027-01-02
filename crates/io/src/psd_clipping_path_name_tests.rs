@@ -59,7 +59,8 @@ fn renaming_or_clearing_the_clipping_path_replaces_the_resource() {
     doc.paths[0].name = "Pf\u{f6}d".into();
     doc.clipping_path.as_mut().unwrap().name = "Pf\u{f6}d".into();
     let saved = export(&doc, "b.psd", &ExportOptions::default()).unwrap().bytes;
-    assert!(resource(&saved).unwrap().starts_with(b"\x04Pf?d"));
+    // The clipping name is written in the same MacRoman as the saved path's header.
+    assert!(resource(&saved).unwrap().starts_with(b"\x04Pf\x9ad"));
     assert_eq!(import("b.psd", &saved).unwrap().document.clipping_path.unwrap().name, "Pf\u{f6}d");
 
     doc.clipping_path = None;
