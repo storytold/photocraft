@@ -100,8 +100,11 @@ pub struct ReplaceSmartObjectParams {
     /// The Smart Object layer: an id or a name (default: the active layer).
     #[serde(default)]
     pub layer: Option<Value>,
-    /// How the new contents are placed against the frame they replace: `contents` (the default),
-    /// `cover`, `contain` or `none`, as in `layer.smartObjects.replaceContents`.
+    /// How the new contents are placed against the frame they replace: `contents` (fills it), `cover`, `contain` or
+    /// `none`, as in `layer.smartObjects.replaceContents`. Without it they are scaled by their physical size against the
+    /// old contents' when the two files are scaled differently for the document's resolution (a file above it is scaled down
+    /// to its physical size, any other keeps its pixels). They fill the frame when both are scaled alike, when either file
+    /// is a vector one, when the old contents can't be read, and in a warped, perspective or framed layer.
     #[serde(default)]
     pub fit: Option<String>,
 }
@@ -954,7 +957,7 @@ impl PhotocraftMcp {
     }
 
     #[tool(
-        description = "Replace a Smart Object's contents with the file at `path` beneath the read root, keeping its filters (the capability-scoped Replace Contents). `layer` is the Smart Object's id or name (default: the active layer). `fit` places the new contents against the frame they replace: `contents` (default, fills it), `cover`, `contain` or `none` (keeps the transform as it is)."
+        description = "Replace a Smart Object's contents with the file at `path` beneath the read root, keeping its filters (the capability-scoped Replace Contents). `layer` is the Smart Object's id or name (default: the active layer). `fit` places the new contents against the frame they replace: `contents` (fills it), `cover`, `contain` or `none` (keeps the transform as it is); without it they are scaled by their physical size against the old contents' when the two files are scaled differently for the document's resolution (a file above it is scaled down to its physical size, any other keeps its pixels); they fill the frame when both are scaled alike, when either file is a vector one, when the old contents can't be read, and in a warped, perspective or framed layer."
     )]
     async fn doc_replace_smart_object(&self, Parameters(p): Parameters<ReplaceSmartObjectParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();

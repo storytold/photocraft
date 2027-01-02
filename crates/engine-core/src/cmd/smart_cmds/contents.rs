@@ -9,6 +9,7 @@ use super::{
     SmartObject, SmartSource, Value, affine_homography, bad, base_name, decode_source, decode_source_with_warnings, encode_source, json, layer_param, other,
     placement, set_placement,
 };
+use crate::file_cmds::physical_scale;
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 pub(super) fn path_param<'a>(cmd: &str, p: &'a Value) -> Result<&'a str> {
@@ -35,14 +36,27 @@ pub enum Fit {
     /// Keep the placement as it is: the new contents are mapped by the old transform, at their
     /// own pixel size from the source origin.
     None,
+    /// No `fit` was given: as placing the file does, a resolution above the document's makes the
+    /// contents smaller, with the scale and rotation the user set on top and around the old
+    /// centre (#31770). [`Fit::Contents`] where the resolution makes no difference
+    /// ([`resolution_ratio`]).
+    Physical,
+}
+
+/// How one Replace Contents run places the new contents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Placing {
+    Fit(Fit),
+    /// At this many of the replaced contents' pixels per new pixel, around the old centre.
+    Scale(f64),
 }
 
 impl Fit {
-    /// The `fit` parameter: absent or null means [`Fit::Contents`]; anything else but the four
+    /// The `fit` parameter: absent or null means [`Fit::Physical`]; anything else but the four
     /// names is refused, before the document changes.
     pub fn from_params(cmd: &str, p: &Value) -> Result<Fit> {
         match p.get("fit") {
-            None | Some(Value::Null) => Ok(Fit::Contents),
+            None | Some(Value::Null) => Ok(Fit::Physical),
             Some(v) => match v.as_str() {
                 Some("contents") => Ok(Fit::Contents),
                 Some("cover") => Ok(Fit::Cover),
@@ -55,8 +69,8 @@ impl Fit {
 }
 
 /// Swaps shared contents, keeping each instance's transform and filters, and re-renders.
-/// `fit` places the new contents against the frame they replace ([`Fit`]); the commands that only
-/// re-point at the *same* artwork pass `None`. `alone` changes only the layer `p` names and gives it
+/// `placing` places the new contents against the frame they replace ([`Placing`]); the commands that
+/// only re-point at the *same* artwork pass `None`. `alone` changes only the layer `p` names and gives it
 /// contents of its own, so the copies it shared contents with keep theirs, and so does an open
 /// contents editor for them (#26917).
 pub(super) fn set_source(
@@ -96,15 +110,15 @@ fn source_stem(meta: &Metadata, source: &SmartSource, relinking: bool) -> Option
 }
 
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
-fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
+fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, placing: Option<Placing>, alone: bool) -> Result<Value> {
     // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
     // left on the replaced contents' box.
-    let keep_placement = fit == Some(Fit::None);
-    // Only Replace Contents supplies a fit, including the keep-placement option.
-    let replacing = fit.is_some();
+    let keep_placement = placing == Some(Placing::Fit(Fit::None));
+    // Only Replace Contents says how to place, including the keep-placement option.
+    let replacing = placing.is_some();
     // Relink changes the shared link. Convert to Linked makes an independent instance.
     let relinking = !alone && matches!(new, SmartSource::Linked { .. });
-    let fit = fit.filter(|f| *f != Fit::None);
+    let placing = placing.filter(|_| !keep_placement);
     let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
@@ -127,7 +141,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             });
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // The frame the replaced contents filled, measured while they are still the source.
-            let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
+            let frame = if placing.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
             warnings.extend(unreadable_warp_note(doc, instance)?);
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
@@ -138,8 +152,11 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             if !keep_psd {
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
-            if let Some(fit) = fit {
-                warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?);
+            match placing {
+                Some(Placing::Scale(k)) if scale_replaced_contents(doc, instance, frame, k)? => {}
+                Some(Placing::Scale(_)) => warnings.extend(fit_replaced_contents(doc, instance, frame, Fit::Contents)?),
+                Some(Placing::Fit(fit)) => warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?),
+                None => {}
             }
             if kept_warp {
                 warnings.extend(kept_warp_warning(doc, instance, frame)?);
@@ -307,7 +324,7 @@ fn fit_map(old: [f64; 4], new: [f64; 4], fit: Fit) -> Option<Affine> {
         return None;
     }
     let (kx, ky) = match fit {
-        Fit::Contents => (kx, ky),
+        Fit::Contents | Fit::Physical => (kx, ky),
         Fit::Cover => (kx.max(ky), kx.max(ky)),
         Fit::Contain => (kx.min(ky), kx.min(ky)),
         Fit::None => return Some(Affine::IDENTITY),
@@ -399,6 +416,40 @@ fn fit_warp(w: &Warp, inv: &Affine, rebase: &Affine, box_new: [f64; 4], units_on
 /// The most the axis ratios of a units-only fit may differ ([`fit_warp`]) and still count as rounding.
 const MAX_ROUNDING_SLACK: f64 = 0.05;
 
+/// How much larger one pixel of the new contents (`file_name`, `bytes`, decoded at `new_ppi`) is than one of `sm`'s
+/// present contents, when both are placed at their physical size in `doc` ([`physical_scale`]). `None` when it is the
+/// same, when the present contents can't be read, or when either is a vector file, whose resolution is only the one it
+/// is drawn at: the resolution then says nothing about the placement.
+fn resolution_ratio(doc: &Document, sm: &SmartObject, (file_name, bytes, new_ppi): (&str, &[u8], f32)) -> Option<f64> {
+    let vector = |name: &str, bytes: &[u8]| photocraft_io::vector_preview::is_native_source(bytes) || photocraft_io::is_svg_input(name, bytes);
+    let (old_name, old_bytes) = source_bytes(&doc.metadata, &sm.source)?;
+    if vector(file_name, bytes) || vector(&old_name, &old_bytes) {
+        return None;
+    }
+    let old_ppi = decode_source(&old_name, &old_bytes).ok()?.resolution_dpi;
+    let scale = |ppi: f32| physical_scale(f64::from(ppi), f64::from(doc.resolution_dpi));
+    let ratio = scale(new_ppi) / scale(old_ppi);
+    (ratio.is_finite() && ratio > 0.0 && (ratio - 1.0).abs() > 1e-9).then_some(ratio)
+}
+
+/// Places smart object `id`'s new contents around the centre of `frame`, the box its old contents filled, with `k` old
+/// pixels per new pixel ([`resolution_ratio`]). Returns false, with nothing changed, where that was not measured and the
+/// caller fills the frame instead: a warp, a perspective, an image that its frame sizes, or a box that can't be measured.
+fn scale_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]>, k: f64) -> Result<bool> {
+    let framed = doc.walk().iter().any(|(_, _, l)| l.frame.is_some() && l.children().is_some_and(|c| c.iter().any(|c| c.id == id)));
+    let sm = smart(doc, id)?;
+    if framed || sm.perspective.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
+        return Ok(false);
+    }
+    let (Some([x0, y0, x1, y1]), Some([u0, v0, u1, v1])) = (frame, contents_frame(doc, sm)) else { return Ok(false) };
+    let m = Affine { m: [k, 0.0, 0.0, k, (x0 + x1 - k * (u0 + u1)) / 2.0, (y0 + y1 - k * (v0 + v1)) / 2.0] };
+    if m.m.iter().any(|v| !v.is_finite()) || m.inverse().is_none() {
+        return Ok(false);
+    }
+    compose_fit(smart_mut(doc, id)?, &m, None, [u0, v0, u1, v1], false);
+    Ok(true)
+}
+
 /// Places smart object `id`'s new contents against the frame its old contents filled, as `fit` says
 /// ([`fit_map`]), and its warp with them ([`fit_warp`]). [`Fit::Contents`] fills the frame, keeping
 /// its position, rotation and size: Photoshop's Replace Contents puts the new art where the old art
@@ -428,7 +479,7 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
     // The frame onto the new contents' box, per axis: what a mesh's or a cylinder's output points
     // are carried by ([`fit_warp`]). `None` for `Contents`, where it is the fit's inverse itself.
     let rebase = match fit {
-        Fit::Contents => None,
+        Fit::Contents | Fit::Physical => None,
         _ => match fit_map(old, new, Fit::Contents).and_then(|c| c.inverse()) {
             Some(r) => Some(r),
             None => {
@@ -676,14 +727,26 @@ pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, 
 
 /// Replace Contents from a file's name and bytes: what the desktop and web file pickers hand over.
 pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
-    replace_contents_fit(s, id, file_name, bytes, Fit::Contents)
+    replace_contents_fit(s, id, file_name, bytes, Fit::Physical)
 }
 
 /// [`replace_contents_bytes`] with the new contents placed as `fit` says.
 pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
     super::lock_all(s, &replace_targets_of(s, id)?)?;
-    decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit), false)
+    let new_ppi = decode_source(file_name, &bytes)?.resolution_dpi; // fail before touching the document
+    let placing = if fit == Fit::Physical {
+        let state = s.active().ok_or(EngineError::NoDocument)?;
+        // The old contents can be a linked file: read it as the edit below does, with the session's authority and its
+        // path taken from the document's folder. A link that can't be read leaves the frame to fill.
+        let _authorization = crate::jobs::render_authorization_scope(s.authorize);
+        let _document = crate::doc_path::scope(state.link_path().map(std::path::Path::new));
+        let doc = &state.doc;
+        resolution_ratio(doc, smart(doc, id)?, (file_name, &bytes, new_ppi)).map_or(Placing::Fit(Fit::Contents), Placing::Scale)
+    } else {
+        Placing::Fit(fit)
+    };
+    let new = SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) };
+    set_shared_source(s, id, "Replace Contents", false, new, Some(placing), false)
 }
 
 /// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its
