@@ -2026,3 +2026,86 @@ async fn indexed_document_resources_read_an_inactive_document_without_selecting_
     assert_eq!(json_of(&call(&client, "session_list", json!({})).await), before);
     client.cancel().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_render_preview_region_and_scale() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    json_of(&call(&client, "doc_new", json!({"width": 3000, "height": 2400, "background": "white"})).await);
+    json_of(&call(&client, "command_run", json!({"id": "select.rect", "params": {"x": 2600, "y": 1900, "width": 4, "height": 4}})).await);
+    json_of(&call(&client, "command_run", json!({"id": "edit.fill", "params": {"color": "#ff0000"}})).await);
+    json_of(&call(&client, "command_run", json!({"id": "select.deselect", "params": {}})).await);
+
+    // 1:1 crop preserves exact pixels on a document larger than 2048 px.
+    let crop_args = json!({"region": {"x": 2596, "y": 1896, "w": 16, "h": 16}, "scale": 1.0});
+    let reply = call(&client, "render_preview", crop_args.clone()).await;
+    assert_ne!(reply.is_error, Some(true), "{}", text(&reply));
+    let image = reply.content.iter().find_map(|c| c.as_image()).expect("crop preview image");
+    let alias = call(&client, "doc_render_preview", crop_args).await;
+    assert_eq!(alias.is_error, reply.is_error);
+    assert_eq!(alias.content.iter().find_map(|c| c.as_image()).expect("alias crop preview").data, image.data);
+    let png = base64::engine::general_purpose::STANDARD.decode(&image.data).unwrap();
+    let decoded = photocraft_codecs::decode(&png).unwrap();
+    assert_eq!(decoded.dimensions(), (16, 16));
+    let rgba = decoded.to_rgba8();
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let i = (y * 16 + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    assert_eq!(px(0, 0), [255, 255, 255, 255]);
+    assert_eq!(px(4, 4), [255, 0, 0, 255]);
+    assert_eq!(px(7, 7), [255, 0, 0, 255]);
+    assert_eq!(px(8, 8), [255, 255, 255, 255]);
+
+    // Scale < 1.0 downscales, scale > 1.0 upscales, and edge crops clamp to document bounds.
+    let half = call(&client, "render_preview", json!({"region": {"x": 2596, "y": 1896, "w": 16, "h": 16}, "scale": 0.5})).await;
+    assert_ne!(half.is_error, Some(true), "{}", text(&half));
+    let half_png = base64::engine::general_purpose::STANDARD.decode(&half.content.iter().find_map(|c| c.as_image()).unwrap().data).unwrap();
+    assert_eq!(photocraft_codecs::decode(&half_png).unwrap().dimensions(), (8, 8));
+
+    let edge = call(&client, "render_preview", json!({"region": {"x": 2990, "y": 2390, "w": 32, "h": 32}, "scale": 1.0})).await;
+    assert_ne!(edge.is_error, Some(true), "{}", text(&edge));
+    let edge_png = base64::engine::general_purpose::STANDARD.decode(&edge.content.iter().find_map(|c| c.as_image()).unwrap().data).unwrap();
+    assert_eq!(photocraft_codecs::decode(&edge_png).unwrap().dimensions(), (10, 10));
+
+    // Invalid region/scale combinations and oversized outputs fail cleanly.
+    for bad_args in [
+        json!({"region": {"x": 0, "y": 0, "w": 0, "h": 16}}),
+        json!({"region": {"x": 5000, "y": 0, "w": 16, "h": 16}}),
+        json!({"scale": 0.0}),
+        json!({"scale": -1.0}),
+        json!({"scale": 1.0, "max_side": 512}),
+        json!({"scale": 1.0}),
+        json!({"region": {"x": 0, "y": 0, "w": 1500, "h": 1500}, "scale": 2.0}),
+    ] {
+        let err = call(&client, "render_preview", bad_args.clone()).await;
+        assert_eq!(err.is_error, Some(true), "expected error for {bad_args}, got {}", text(&err));
+    }
+
+    // Schema exposes region and scale without $ref/$defs.
+    let tools = client.list_all_tools().await.unwrap();
+    let schema = &tools.iter().find(|tool| tool.name == "render_preview").unwrap().input_schema;
+    assert!(schema["properties"].get("region").is_some(), "{schema:?}");
+    assert!(schema["properties"].get("scale").is_some(), "{schema:?}");
+    assert!(schema.get("$defs").is_none(), "{schema:?}");
+
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_previews_reject_region_and_scale() {
+    let (addr, app) = fake_app().await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    for tool in ["render_preview", "doc_render_preview"] {
+        for args in [json!({"region": {"x": 0, "y": 0, "w": 16, "h": 16}}), json!({"scale": 1.0})] {
+            let reply = call(&client, tool, args.clone()).await;
+            assert_eq!(reply.is_error, Some(true), "{tool} {args}: {}", text(&reply));
+            assert!(text(&reply).contains("headless"), "{tool} {args}: {}", text(&reply));
+        }
+    }
+    // Verify a valid bridge call still works after the rejections.
+    let ok = call(&client, "render_preview", json!({"max_side": 20})).await;
+    assert_ne!(ok.is_error, Some(true), "{}", text(&ok));
+    client.cancel().await.unwrap();
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(5), app).await.unwrap().unwrap();
+    assert_eq!(seen.iter().filter(|request| request["method"] == "ui.screenshot").count(), 1, "rejected region/scale calls must not reach the app");
+}

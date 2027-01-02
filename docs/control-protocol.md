@@ -237,6 +237,9 @@ store expose and persist the same setting; scripts keep using canonical command 
 | `layer.setExpanded` | `{"layer":id?,"expanded":bool?,"all":bool?}`: open/close a group in the Layers panel (no `expanded`: toggle; `all`: every group). A view change saved with the document (PSD open/closed folder), not an undo step; `document.inspect` reports `expanded` on groups |
 | `layer.newAdjustmentLayer.hueSaturation` | `{"hue":30,"saturation":10}` |
 | `paint.stroke` | `{"points":[[x,y,pressure],…],"size":20,"color":"#ff0000"}` |
+| `paint.cloneStamp` | Brush stroke params (`points`, `size`, `hardness`, `opacity`, `flow`, `layer`, `target`, …) plus `"source":[sx,sy]` or `"offset":[dx,dy]`, `"aligned":bool=true`, `"sampleLayer":"current\|currentAndBelow\|all"="current"`, `"sourceLayer":id?`, `"mode":"normal\|multiply\|…\|behind"="normal"`, `"wrap":bool=false` → `{"damage","offset","aligned","nextSource"}` |
+| `paint.healingBrush` | Brush stroke params plus `"source":[sx,sy]` or `"offset":[dx,dy]`, `"sourceMode":"sampled\|pattern"="sampled"`, `"pattern":id\|name?`, `"aligned":bool=false`, `"sampleLayer":"current\|currentAndBelow\|all"="current"`, `"ignoreAdjustments":bool=false`, `"mode":"normal\|…"="normal"`, `"wrap":bool=false` → `{"damage","offset","aligned","nextSource"}` |
+| `paint.spotHealing` | Brush stroke params plus `"type":"contentAware\|createTexture\|proximityMatch"="contentAware"`, `"mode":"normal\|replace\|multiply\|screen\|darken\|lighten\|color\|luminosity"="normal"`, `"sampleAllLayers":bool=false` |
 | `select.rect` | `{"x":0,"y":0,"width":100,"height":50,"mode":"add","ellipse":false}` |
 | `document.inspect` | `{}`: layer tree, history, snapshots (`[{id, name}]`, for `history.selectSnapshot`; id 0 is the document as opened, unless `history.options` `automaticallyCreateFirstSnapshot` is off; with `automaticallyCreateNewSnapshotWhenSaving` on, each save of a changed document adds one named `HH:MM:SS`, or `Snapshot N` in the browser; every snapshot keeps its copy of the document for the session: its tiles count against the History & Cache budget by dropping the oldest history states, but snapshots are never dropped themselves), selection bounds |
 | `layer.list` | `{"document":index?,"flat":bool?}`: just the layers, top-down: `id`, `name`, `kind`, `visible`, `bounds` (`[x,y,w,h]` or null), `selected`, `active`; groups list their `children`, or with `flat` every layer is one row with its `depth` and `parent` group id |
@@ -553,9 +556,11 @@ list after tabs are reordered or closed. Resource reads are live. PhotoCraft doe
 resource subscriptions because tab indices can be reused and the desktop bridge does not provide
 document-change notifications. Read the resource again for an updated snapshot.
 
-Bridge previews capture the app window. Passing `index` is an error. Headless `render_preview`
-supports `index` without changing the active document. MCP lists only `render_preview`, and
-direct calls using the older `doc_render_preview` name still work.
+Bridge previews capture the app window. Passing `index`, `region` or `scale` is an error (use `ui_set`
+with `zoom`/`center` and `ui_screenshot` in bridge mode). Headless `render_preview` supports `index`
+without changing the active document, plus optional `region` (`{"x", "y", "w", "h"}`) and `scale`
+(e.g. `1.0` for 1:1 output). MCP lists only `render_preview`, and direct calls using the older
+`doc_render_preview` name still work.
 
 Desktop saves use the active document and select the format from the output path.
 The MCP `quality` option reaches `app.save` as an exact JPEG or lossy WebP `qualityPercent`.
@@ -753,11 +758,12 @@ the text content, so the reply still lists `completed`, `failed` and every resul
 with the budget error.
 
 Headless automation previews (`doc.render` / MCP `render_preview`) allow a maximum requested
-edge of 2048 pixels and a source document of at most 67,108,864 pixels. `maxSide: 0` (MCP
-`max_side: 0`) still means full size, but fails if the document's longest edge exceeds 2048.
-PNG results are capped at 5 MiB before base64 encoding or writing a rendered file. Preview
-dimension/source checks run before compositing; the encoded-PNG check runs after encoding.
-Explicit trusted-local CLI rendering keeps its existing behavior.
+edge of 2048 pixels and a rendered source area (the whole document, or the clamped `region`) of at
+most 67,108,864 pixels. `maxSide: 0` (MCP `max_side: 0`) still means full size, but fails if the
+rendered source area's longest edge exceeds 2048; an explicit `scale` fails if the scaled output
+exceeds 2048 pixels on either side. PNG results are capped at 5 MiB before base64 encoding or
+writing a rendered file. Preview dimension/source checks run before compositing; the encoded-PNG
+check runs after encoding. Explicit trusted-local CLI rendering keeps its existing behavior.
 
 Batch replies have an aggregate byte budget with space reserved for the outer reply and ID.
 Exhausting it stops later steps even when `stopOnError` is false. A result can exceed the reply

@@ -287,9 +287,20 @@ pub struct PreviewParams {
     #[serde(default)]
     pub index: Option<usize>,
     /// Longest side of a headless preview (default 1024, maximum 2048).
-    /// Zero requests full size within that ceiling. Bridge mode returns the window screenshot.
+    /// Zero requests full size within that ceiling. Cannot be combined with `scale`.
+    /// Bridge mode returns the window screenshot.
     #[serde(default)]
     pub max_side: Option<u32>,
+    /// Headless mode only: document-pixel crop rectangle `{"x", "y", "w", "h"}` to render
+    /// instead of the whole document (clamped to the document bounds).
+    /// Bridge previews capture the app window and reject `region`.
+    #[serde(default)]
+    pub region: Option<files::PreviewRegion>,
+    /// Headless mode only: explicit output scale relative to document pixels (e.g. `1.0` for 1:1
+    /// pixel output, `0.5` for half size). Cannot be combined with `max_side`.
+    /// Bridge previews capture the app window and reject `scale`.
+    #[serde(default)]
+    pub scale: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -1104,12 +1115,16 @@ impl PhotocraftMcp {
         to_result(b.call_read("engine.execute", json!({"command": "document.inspect", "params": params})).await)
     }
 
-    #[tool(description = "Render the flattened document and return it as a PNG image (bridge mode: window screenshot).")]
+    #[tool(
+        description = "Render the flattened document (or a cropped `region` at an optional `scale`, e.g. `1.0` for 1:1) and return it as a PNG image (bridge mode: window screenshot; `index`, `region` and `scale` require headless mode)."
+    )]
     async fn render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
-        let max = p.max_side.unwrap_or(1024);
+        let opts = files::PreviewOptions { max_side: p.max_side, region: p.region, scale: p.scale };
+        let has_crop_or_scale = p.region.is_some() || p.scale.is_some();
+        let fallback_max = p.max_side.unwrap_or(1024);
         if let Some(r) = self
             .headless_op(move |h| {
-                let res = h.render_png(p.index, max);
+                let res = h.render_preview(p.index, opts);
                 for d in h.drain_diagnostics() {
                     // Ignore a failed stderr write: the completed render must still be returned.
                     let _ = writeln!(std::io::stderr(), "warning: {d}");
@@ -1119,7 +1134,22 @@ impl PhotocraftMcp {
             .await
         {
             return Ok(match r {
-                Ok(png) => png_result(&png, format!("flattened preview (max side {max})")),
+                Ok(preview) => {
+                    let note = if has_crop_or_scale {
+                        format!(
+                            "flattened preview (region {},{} {}x{}, output {}x{})",
+                            preview.source.x0,
+                            preview.source.y0,
+                            preview.source.width(),
+                            preview.source.height(),
+                            preview.width,
+                            preview.height,
+                        )
+                    } else {
+                        format!("flattened preview (max side {fallback_max})")
+                    };
+                    png_result(&preview.png, note)
+                }
                 Err(e) => fail_coded(&e, e.code()),
             });
         }
@@ -1129,7 +1159,12 @@ impl PhotocraftMcp {
         if p.index.is_some() {
             return Ok(invalid_parameters("`index` is only supported in headless mode; bridge previews capture the app window"));
         }
-        self.screenshot(&b, Some(max)).await
+        if p.region.is_some() || p.scale.is_some() {
+            return Ok(invalid_parameters(
+                "`region` and `scale` are only supported in headless mode; in bridge mode use `ui_set` (`zoom`, `center`) with `ui_screenshot`",
+            ));
+        }
+        self.screenshot(&b, Some(fallback_max)).await
     }
 
     #[tool(description = "Make the document at `index` active.")]
