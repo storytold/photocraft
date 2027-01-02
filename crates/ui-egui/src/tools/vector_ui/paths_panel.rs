@@ -241,13 +241,17 @@ fn delete_command(app: &PhotocraftApp, key: &PathRef, shape_deletes_layer: bool)
     }
 }
 
+/// The History step of the panel's Duplicate Path (`path.set` `historyName`), as the reference application names it
+/// (#31588).
+const DUPLICATE_PATH: &str = "Duplicate Path";
+
 /// The engine command a row command of the panel runs on `path`. Stroke Path is the engine command here; `apply`
 /// asks for its tool first. Rename Path has no command: the panel opens its in-place field itself.
 pub(crate) fn command_params(app: &PhotocraftApp, command: PathsCommands, path: &PathRef) -> Option<(&'static str, Value)> {
     let st = app.session.active()?;
     let _ = name_of(&st.doc, path)?;
     match command {
-        PathsCommands::MakeSelection => Some(("path.toSelection", target(&st.doc, path, json!({}))?)),
+        PathsCommands::MakeSelection => Some(("path.toSelection", target(&st.doc, path, json!({"remember": false}))?)),
         PathsCommands::FillPath => Some(("path.fill", target(&st.doc, path, json!({}))?)),
         PathsCommands::StrokePath => Some(("path.stroke", target(&st.doc, path, json!({}))?)),
         PathsCommands::SavePath => (*path == PathRef::Work).then(|| ("path.rename", json!({"name": "work", "to": free_path_name(&st.doc)}))),
@@ -256,15 +260,17 @@ pub(crate) fn command_params(app: &PhotocraftApp, command: PathsCommands, path: 
             if entry.kind == PathRow::Work {
                 return None;
             }
-            let mut n = 1usize;
-            while st.doc.paths.iter().any(|p| p.name == format!("{} copy {n}", entry.name)) {
-                n = n.saturating_add(1);
-                if n == usize::MAX {
-                    break;
-                }
+            // "Path 1 copy" as in the reference application (#31588); a name already taken numbers on from 2, since
+            // `path.set` would replace a saved path of the same name.
+            let taken = |name: &str| st.doc.paths.iter().any(|p| p.name == name);
+            let mut copy = format!("{} copy", entry.name);
+            let mut n = 2usize;
+            while taken(&copy) && n < usize::MAX {
+                copy = format!("{} copy {n}", entry.name);
+                n += 1;
             }
-            let copy = format!("{} copy {n}", entry.name);
-            Some(("path.set", json!({"name": copy, "path": photocraft_engine::vector_cmds::path_json(&entry.path)})))
+            let path = photocraft_engine::vector_cmds::path_json(&entry.path);
+            Some(("path.set", json!({"name": copy, "path": path, "historyName": DUPLICATE_PATH})))
         }
         PathsCommands::DeletePath => delete_command(app, path, true),
         _ => None,
@@ -293,6 +299,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             app.ui.selected_path = selected;
             // A selection made here is no ↩ right after a Freeform Pen stroke (#12833).
             app.ui.freeform_enter_ready = None;
+            app.ui.direct_selection.escape_work = None;
             crate::direct_select::clear_stale_escape(app);
         }
         PathsEvent::LoadSelection { key, operation, .. } => {
@@ -302,7 +309,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 SelectionOperation::Intersect => "intersect",
                 _ => "replace",
             };
-            let Some(params) = target(&doc, &key, json!({"mode": mode})) else { return };
+            let Some(params) = target(&doc, &key, json!({"mode": mode, "remember": false})) else { return };
             run(app, "path.toSelection", params);
         }
         PathsEvent::Rename { key, text, .. } => {
@@ -315,20 +322,52 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             }
         }
         PathsEvent::Command { command, key, .. } => {
-            let target = key.or_else(|| app.ui.selected_path.as_deref().and_then(|n| key_of_name(&doc, n, active)));
+            let target = key.or_else(|| {
+                app.ui.selected_path.as_deref().and_then(|n| {
+                    if super::active_path_is_saved(app) { doc.paths.iter().position(|p| p.name == n).map(PathRef::Saved) } else { key_of_name(&doc, n, active) }
+                })
+            });
             let Some(target) = target else { return };
-            if command == PathsCommands::StrokePath {
-                // Stroke Path… asks for the tool first, as in Photoshop (#2978).
-                if let Some(name) = name_of(&doc, &target) {
-                    open_stroke_dialog(app, &name, is_saved_layer(&doc, &target));
+            match command {
+                PathsCommands::StrokePath => {
+                    // Stroke Path… asks for the tool first, as in Photoshop (#2978).
+                    if let Some(name) = name_of(&doc, &target) {
+                        open_stroke_dialog(app, &name, is_saved_layer(&doc, &target));
+                    }
                 }
-            } else if let Some((cmd, params)) = command_params(app, command, &target) {
-                run(app, cmd, params);
+                PathsCommands::FillPath => {
+                    if let Some(name) = name_of(&doc, &target) {
+                        crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.fill", &name, is_saved_layer(&doc, &target));
+                    }
+                }
+                PathsCommands::MakeSelection => {
+                    if let Some(name) = name_of(&doc, &target) {
+                        crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.toSelection", &name, is_saved_layer(&doc, &target));
+                    }
+                }
+                _ => {
+                    if let Some((cmd, params)) = command_params(app, command, &target) {
+                        // The copy becomes the panel's target, as in the reference application (#31588).
+                        let copy = (command == PathsCommands::DuplicatePath).then(|| params["name"].as_str().map(str::to_owned)).flatten();
+                        if run(app, cmd, params).is_some()
+                            && let Some(copy) = copy
+                        {
+                            app.ui.selected_path_saved = false;
+                            app.ui.selected_path = Some(copy);
+                            app.ui.direct_selection.escape_hidden = None;
+                        }
+                    }
+                }
             }
         }
         PathsEvent::Menu { key, command, .. } => {
             let params = match command.as_str() {
-                MAKE_SYMMETRY_PATH => name_of(&doc, &key).map(|name| json!({"name": name})),
+                MAKE_SYMMETRY_PATH => {
+                    if let Some(name) = name_of(&doc, &key) {
+                        crate::symmetry_ui::make_from_panel(app, &name);
+                    }
+                    None
+                }
                 DISABLE_SYMMETRY_PATH => Some(json!({})),
                 _ => None,
             };
@@ -337,11 +376,25 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             }
         }
         PathsEvent::Footer { button, rows, mods, .. } => {
-            let selected =
-                rows.first().cloned().or_else(|| app.ui.selected_path.as_deref().and_then(|n| key_of_name(&doc, n, active))).unwrap_or(PathRef::Work);
+            let selected = rows
+                .first()
+                .cloned()
+                .or_else(|| {
+                    app.ui.selected_path.as_deref().and_then(|n| {
+                        if super::active_path_is_saved(app) {
+                            doc.paths.iter().position(|p| p.name == n).map(PathRef::Saved)
+                        } else {
+                            key_of_name(&doc, n, active)
+                        }
+                    })
+                })
+                .unwrap_or(PathRef::Work);
             let name = name_of(&doc, &selected).unwrap_or_else(|| "work".into());
             let base = target(&doc, &selected, json!({})).unwrap_or_else(|| json!({"name": "work"}));
             match button {
+                PathsFooterButton::Fill if mods.alt => {
+                    crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.fill", &name, is_saved_layer(&doc, &selected));
+                }
                 PathsFooterButton::Fill => {
                     // The button ignores the Fill Path dialog's settings and resets them (#29250).
                     crate::canvas_tool_menu::pen_dialogs::forget_fill(app.ctx());
@@ -352,7 +405,21 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     open_stroke_dialog(app, &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
-                    let mut params = with_params(base, json!({"tool": "brush"}));
+                    use craft::ui::patterns::form_dialogs::DialogFields;
+                    use craft::ui::runtime::memory::{SaveKey, saved_value};
+
+                    // #29327: a plain click strokes with the active tool when it is one of the
+                    // dialog's Tool list; any other tool strokes with the tool confirmed last in
+                    // the dialog (#31554), the Brush when none was. The remembered Simulate
+                    // Pressure applies in both cases, and neither the active tool nor the
+                    // dialog's remembered tool changes.
+                    let key = SaveKey::named(crate::dialogs::params::memory_scope("path.stroke"));
+                    let remembered = saved_value::<Option<DialogFields>>(app.ctx(), &key);
+                    let tool = crate::canvas_tool_menu::pen_dialogs::stroke_tool_name(app.ui.tool)
+                        .or_else(|| remembered.as_ref().and_then(|fields| fields.text("tool")))
+                        .unwrap_or("brush");
+                    let pressure = crate::canvas_tool_menu::pen_dialogs::remembered_simulate_pressure(app.ctx());
+                    let mut params = with_params(base, json!({"tool": tool, "simulatePressure": pressure}));
                     if let Some(subpaths) = crate::canvas_tool_menu::subpaths_selected_on(app, &name, is_saved_layer(&doc, &selected)) {
                         params["subpaths"] = json!(subpaths);
                     }
@@ -361,17 +428,34 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                         app.ui.status_error = true;
                     }
                 }
+                // Alt opens Make Selection on Subtract, Shift+Alt on Intersect (#29278).
+                PathsFooterButton::Load if mods.alt && !(mods.shift && (mods.cmd || mods.ctrl)) => {
+                    let operation = if mods.shift { "intersect" } else { "subtract" };
+                    crate::canvas_tool_menu::pen_dialogs::open_make_selection(app, &name, is_saved_layer(&doc, &selected), operation);
+                }
                 PathsFooterButton::Load => {
-                    run(app, "path.toSelection", base);
+                    let (feather, anti_alias) = photocraft_engine::vector_cmds::make_selection_values(&app.session);
+                    run(app, "path.toSelection", with_params(base, json!({"feather": feather, "antiAlias": anti_alias})));
+                }
+                PathsFooterButton::WorkPath if mods.alt => {
+                    crate::canvas_tool_menu::pen_dialogs::open(app, "select.toWorkPath", "");
                 }
                 PathsFooterButton::WorkPath => {
-                    run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
+                    let tolerance = crate::canvas_tool_menu::pen_dialogs::work_path_tolerance(app.ctx());
+                    run(app, "select.toWorkPath", json!({"tolerance": tolerance}));
                 }
                 PathsFooterButton::VectorMask => {
                     run(app, "layer.vectorMask.fromPath", base);
                 }
+                PathsFooterButton::New if mods.alt => {
+                    crate::canvas_tool_menu::pen_dialogs::open(app, "path.set", &free_path_name(&doc));
+                }
                 PathsFooterButton::New => {
-                    run(app, "path.set", json!({"name": free_path_name(&doc), "path": {"subpaths": []}}));
+                    let params = json!({"name": free_path_name(&doc), "path": {"subpaths": []}, "historyName": "New Path"});
+                    if run(app, "path.set", params).is_some() {
+                        // A fresh name appends a saved row after the existing ones.
+                        apply(app, PathsEvent::Select(Some(PathRef::Saved(doc.paths.len()))));
+                    }
                 }
                 PathsFooterButton::Delete => {
                     let targets = if rows.is_empty() { vec![selected] } else { rows };
@@ -383,7 +467,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
         PathsEvent::FooterDrop { button, rows, .. } => match button {
             PathsFooterButton::Delete => delete_rows(app, &rows),
             PathsFooterButton::Load => {
-                if let Some(params) = rows.first().and_then(|k| target(&doc, k, json!({}))) {
+                if let Some(params) = rows.first().and_then(|k| target(&doc, k, json!({"remember": false}))) {
                     run(app, "path.toSelection", params);
                 }
             }
@@ -432,10 +516,26 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .collect();
     let size = kurbo::Size::new(doc.size.width.max(1) as f64, doc.size.height.max(1) as f64);
 
+    // Whether the panel's list (the id `PathsPanel` gives it) has the keyboard, read before the panel shows: the Enter
+    // that commits a rename gives it back to the list in this pass.
+    let list = ui.scope_id().with("paths-rows");
+    let on_list = craft::ui::runtime::focus::is_focused(ui.ctx(), list);
     let menu_app: &PhotocraftApp = app;
     let events =
         PathsPanel::new(&rows, size).can_fill(can_fill).work_name(free_path_name(&doc)).row_menu(|key| symmetry_entries(menu_app, key)).show(ui).events;
     for event in events {
         apply(app, event);
+    }
+    // The list has no use for a bare Enter, so with Delete Anchor Point it is the tool's (#33466).
+    let enter =
+        |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none());
+    if on_list
+        && app.ui.tool == crate::state::Tool::DeleteAnchorPoint
+        && !crate::canvas::tools::in_gesture(app)
+        && craft::ui::runtime::keys::pass_events(ui.ctx()).iter().any(|(_, event)| enter(event))
+        && super::host::put_targeted_path_away(app)
+    {
+        // The rows were laid out with the path still selected.
+        ui.ctx().request_repaint();
     }
 }

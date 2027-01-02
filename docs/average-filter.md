@@ -21,15 +21,24 @@ neither a weight in this colour average nor a channel to replace with its mean.
 PhotoCraft previously alpha-weighted the RGB mean and replaced alpha with its
 mean. On the first case that predicts translucent red throughout, rather than
 purple pixels with their original transparency. The fix uses selection coverage
-for the existing mean and leaves each pixel's alpha alone. Selection mixing and
-the existing colour conversion path are unchanged. In particular, this does not
-establish Photoshop parity for feathered selection weighting or CMYK/Lab means.
+for the existing mean and leaves each pixel's alpha alone. Selection mixing is
+unchanged. RGB and Grayscale still convert through RGB, which is their own
+channels. On a layer's own pixels, CMYK and Lab average their own stored channels
+with no conversion to RGB (a Lab pixel with no alpha and the default stored zeros
+counts as white, as a stored 0 in a or b is -128, not neutral; a CMYK pixel keeps
+its stored inks). A Smart Object's render keeps the mean of the RGB conversion in
+these modes: it was not measured. Measured in Photoshop on an 8-bit
+40 x 20 document, black with 202 of 800 pixels white: Lab gives L 25.10 with a
+and b at 0, and CMYK gives every ink times 598/800 (C 68.2, M 58.8, Y 46.3,
+K 72.9). CMYK and Lab at 16 bits, with transparency and with feathered selections
+were not measured; they follow the same rule here.
 
 The engine tests construct their own pixels; no Photoshop binary, proprietary
 code, or reference image is included. They cover transparent and partially
 transparent pixels, selection boundaries, one history step, undo and redo at
 8/16/32-bit storage. The higher-depth tests establish PhotoCraft invariants;
-the external reference measurements above are RGB8 only.
+the external reference measurements of transparency above are RGB8 only; the
+CMYK and Lab measurements are 8-bit, without transparency or a selection.
 
 Run the focused regressions with:
 

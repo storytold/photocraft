@@ -26,13 +26,17 @@ fn sized_document(width: u32, height: u32, dpi: u32) -> Session {
 }
 
 /// Replay saved bytes, so the geometry witness covers import, export and execution together.
-fn replay_saved(s: &mut Session, action: &Action) {
+fn play_saved(s: &mut Session, action: &Action) -> serde_json::Value {
     let (bytes, _) = atn_cmds::export("Identifiers", &[action], &[], false).unwrap();
     let imported = atn_cmds::import(&bytes).unwrap();
     assert!(imported.unsupported.is_empty());
     assert_eq!(imported.actions[0].steps, action.steps);
     s.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
-    let result = s.execute("actions.play", json!({"action":"Recorded"})).unwrap();
+    s.execute("actions.play", json!({"action":"Recorded"})).unwrap()
+}
+
+fn replay_saved(s: &mut Session, action: &Action) {
+    let result = play_saved(s, action);
     assert_eq!(result["ran"], 1);
     assert!(result.get("failed").is_none(), "{result}");
 }
@@ -356,8 +360,8 @@ fn unrepresented_units_and_mode_choices_stay_verbatim() {
     let mode = || Descriptor::new("null").with("T   ", D::Class(class("Grys")));
     let canvas = || Descriptor::new("null").with("Wdth", D::UnitFloat { unit: *b"#Prc", value: 200.0 });
     for (event, d) in [
-        // Grayscale's Flatten maps since #23494; no other mode command flattens.
-        (*b"CnvM", Descriptor::new("null").with("T   ", D::Class(class("CMYM"))).with("Fltt", D::Boolean(true))),
+        // Flatten maps for Grayscale (#23494), CMYK and Lab (#28453); no other mode command flattens.
+        (*b"CnvM", Descriptor::new("null").with("T   ", D::Class(class("RGBM"))).with("Fltt", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Boolean(true))),
         (*b"CnvM", mode().with("Rstr", D::Integer(0))),
         (*b"CnvS", canvas().with("Hght", D::UnitFloat { unit: *b"#Pxl", value: 40.0 })),
@@ -621,9 +625,21 @@ fn recorded_vibrance_uses_the_string_event_and_keeps_legacy_playback() {
                 s
             };
             let mut actual = create();
-            replay_saved(&mut actual, &action);
             let mut expected = create();
-            expected.execute("image.adjustments.vibrance", action.steps[0].params.clone()).unwrap();
+            let params = action.steps[0].params.clone();
+            if depth == 32 {
+                let st = actual.active().unwrap();
+                let (doc, steps) = (st.doc.clone(), st.history.past_len());
+                let result = play_saved(&mut actual, &action);
+                assert_eq!(result["ran"], 0);
+                assert!(result.get("failed").is_some(), "{result}");
+                assert!(expected.execute("image.adjustments.vibrance", params).is_err());
+                assert_eq!(*actual.active().unwrap().doc, *doc);
+                assert_eq!(actual.active().unwrap().history.past_len(), steps);
+            } else {
+                replay_saved(&mut actual, &action);
+                expected.execute("image.adjustments.vibrance", params).unwrap();
+            }
             for channel in 0..4 {
                 assert_eq!(
                     actual.active().unwrap().doc.layers[0].surface().unwrap().sample_channel(1, 1, channel),
@@ -653,7 +669,8 @@ fn recorded_adjustment_opacity_keeps_gradient_settings_and_defaults() {
         let Some(D::Descriptor(using)) = written.get("Usng") else { panic!("missing adjustment metadata") };
         // The recorded 70 % saves back as 70 %, not as the 8-bit level 179/255 (70.196 %).
         assert!(matches!(using.get("Opct"), Some(D::UnitFloat { unit, value }) if unit == b"#Prc" && *value == 70.0), "{:?}", using.get("Opct"));
-        for depth in [8, 16, 32] {
+        // Gradient Map layers are refused in 32-bit RGB documents (#25658).
+        for depth in [8, 16] {
             let mut s = Session::new();
             s.execute("file.new", json!({"width":4,"height":3,"depth":depth})).unwrap();
             let base = s.active().unwrap().active_layer.unwrap();

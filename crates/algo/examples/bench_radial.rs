@@ -1,4 +1,4 @@
-//! Paired, end-to-end Radial Blur benchmark against the current upstream sampler.
+//! Paired, end-to-end Radial Blur benchmark comparing prepared tables with direct sampling.
 //! cargo run --release -j 12 -p photocraft-algo --example bench_radial
 //! Defaults: 6000x4000 RGBA8, Good, amount 100, 12 Rayon workers, three runs.
 //! Optional positional arguments: width height amount repeats.
@@ -12,8 +12,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use rayon::prelude::*;
     use std::time::Instant;
 
-    // Match apply_tiled_with's current upstream pipeline for this benchmark's
-    // full-canvas, unselected global filter. kernel retains the upstream sampler.
+    // Match apply_in's pipeline for this benchmark's full-canvas, unselected
+    // global filter. kernel uses the direct sampler without prepared tables.
     // Both paths read one normalized source, batch the same 256px tiles within
     // the same 256MiB result budget, write the same surface depth, and prune.
     fn upstream(source: &Surface, params: &FilterParams, rect: Rect) -> Surface {
