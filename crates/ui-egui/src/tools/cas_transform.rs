@@ -393,7 +393,11 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
     let mut amount = o.amount;
     // Whole percents 0-100 (#30926): a fraction rounds, a value past the range takes the closest one and says so.
     // The cell draws its own caption.
-    let shown = option_cells::number(tl!("Amount"), Bind::bound(&mut amount), 0.0..=100.0).unit_kind(UnitKind::Percent).whole_alerting_fractions().show(ui);
+    let shown = option_cells::number(tl!("Amount"), Bind::bound(&mut amount), 0.0..=100.0)
+        .unit_kind(UnitKind::Percent)
+        .whole_alerting_fractions()
+        .popup_slider()
+        .show(ui);
     let alert = shown.out_of_range;
     if amount != o.amount {
         next.amount = amount;
@@ -436,6 +440,10 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
         app.ui.tool_options.content_aware_protect = protect;
     }
 }
+
+#[cfg(test)]
+#[path = "cas_amount_slider_tests.rs"]
+mod cas_amount_slider_tests;
 
 #[cfg(test)]
 #[path = "cas_options_remembered_tests.rs"]
