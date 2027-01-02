@@ -1237,6 +1237,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
         probe::record_columns(&ctx, &output.columns);
     }
+    super::libraries_panel::tick(app);
     let DockAreaOutput { mut actions, requested, events, error, edit, window_files, .. } = output;
     if let Some(live) = live {
         app.ui.docking = live;
@@ -1906,6 +1907,11 @@ fn shown_member(layout: &Layout<String>, panels: &[&str]) -> Option<String> {
     panels.iter().map(|panel| (*panel).to_owned()).find(|panel| layout.contains(panel))
 }
 
+/// The Libraries tab comes and goes with the Properties group, though the old words have no index for it.
+fn unindexed_member(key: &str) -> Option<String> {
+    (key == "properties").then(|| super::libraries_panel::PANEL.to_owned())
+}
+
 /// Whether `panel` is the selected tab of the group or tab node holding it (an accordion entry always is).
 fn selected(layout: &Layout<String>, panel: &String) -> bool {
     let Some(place) = layout.place(panel) else { return false };
@@ -1943,6 +1949,18 @@ pub(crate) fn legacy_actions(
     legacy_on(&app.ui.docking, panels, dock_tabs, dock)
 }
 
+/// Whether `panel` is in a group with one of `members`, the panels of one old group. When all of them are closed, whether the first
+/// would open beside it.
+fn stands_with(workspace: &Workspace, members: &[&str], panel: &String) -> bool {
+    let mut opened = workspace.clone();
+    if shown_member(workspace.layout(), members).is_none() {
+        let first = members.first().map(|first| Action::open((*first).to_owned(), None));
+        // Refused, it would open nowhere.
+        let _ = opened.apply_all(first, false, |panel: &String| permissions(panel));
+    }
+    group_members(opened.layout(), panel).iter().any(|other| members.contains(&other.as_str()))
+}
+
 /// [`legacy_actions`] on `workspace`, without the order and heights refusal.
 fn legacy_on(workspace: &Workspace, panels: Option<&Value>, dock_tabs: Option<&Value>, dock: Option<&Value>) -> Result<Vec<Action<String>>, String> {
     let layout = workspace.layout();
@@ -1956,11 +1974,15 @@ fn legacy_on(workspace: &Workspace, panels: Option<&Value>, dock_tabs: Option<&V
             // front. Each open shows the panel it opens, so the first is shown again after the others.
             Some(true) if first.is_none() => {
                 actions.extend(members.iter().map(|panel| Action::open((*panel).to_owned(), None)));
+                actions.extend(unindexed_member(key).filter(|panel| !layout.contains(panel)).map(|panel| Action::open(panel, None)));
                 actions.extend(members.first().map(|panel| Action::activate((*panel).to_owned())));
                 *first = members.first().map(|panel| (*panel).to_owned());
             }
             Some(false) => {
-                actions.extend(members.iter().map(|panel| (*panel).to_owned()).filter(|panel| layout.contains(panel)).map(Action::close));
+                // Libraries not when the user put it elsewhere.
+                let beside = unindexed_member(key).filter(|panel| layout.contains(panel) && stands_with(workspace, members, panel));
+                let members = members.iter().map(|panel| (*panel).to_owned()).filter(|panel| layout.contains(panel));
+                actions.extend(members.chain(beside).map(Action::close));
                 *first = None;
             }
             _ => {}
@@ -2049,9 +2071,9 @@ pub(crate) fn legacy_view(app: &PhotocraftApp) -> Value {
     for (key, members) in LEGACY_GROUPS {
         let laid_out: Vec<usize> = (0..members.len()).filter(|i| layout.contains(&members[*i].to_owned())).collect();
         panels.insert((*key).into(), json!(!laid_out.is_empty()));
-        // Plugins and Notes have no legacy index. Preserve the old fallback for rearranged legacy tabs.
+        // Plugins, Notes and Libraries have no legacy index. Preserve the old fallback for rearranged legacy tabs.
         let unindexed_front = laid_out.iter().any(|i| {
-            group_members(layout, &members[*i].to_owned()).iter().any(|panel| registry::STARTS_CLOSED.contains(&panel.as_str()) && selected(layout, panel))
+            group_members(layout, &members[*i].to_owned()).iter().any(|panel| registry::UNINDEXED.contains(&panel.as_str()) && selected(layout, panel))
         });
         if !unindexed_front
             && let Some(index) = laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned())).or_else(|| laid_out.first().copied())

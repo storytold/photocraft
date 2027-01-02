@@ -34,7 +34,7 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app
 }
 
-/// Drags from `PRESS` to `END` and gives the top-left corner of what the tool drew.
+/// Drags from `PRESS` to `END` and gives the top-left corner of what the tool drew, or where a line starts.
 fn drawn_start(app: &mut PhotocraftApp) -> [f64; 2] {
     let m = egui::Modifiers::NONE;
     tool_event(app, ToolEvent::Down { x: PRESS[0], y: PRESS[1], pressure: 1.0 }, m);
@@ -42,11 +42,11 @@ fn drawn_start(app: &mut PhotocraftApp) -> [f64; 2] {
     tool_event(app, ToolEvent::Move { x: END[0], y: END[1], pressure: 1.0 }, m);
     tool_event(app, ToolEvent::Up { x: END[0], y: END[1] }, m);
     match app.ui.tool {
-        Tool::RectMarquee | Tool::EllipseMarquee => {
+        Tool::RectMarquee => {
             let b = app.session.active().unwrap().doc.selection.as_ref().expect("the drag selects").content_bounds();
             [f64::from(b.x0), f64::from(b.y0)]
         }
-        Tool::Rectangle | Tool::EllipseShape => {
+        Tool::Rectangle => {
             let id = app.session.active().unwrap().active_layer.unwrap();
             let info = app.session.execute("shape.info", json!({"layer": id.0})).unwrap();
             let [x, y, _, _]: [f64; 4] = serde_json::from_value(info["live"]["rect"].clone()).expect("a live rectangle");
@@ -66,42 +66,35 @@ fn drawn_start(app: &mut PhotocraftApp) -> [f64; 2] {
     }
 }
 
-const TOOLS: [Tool; 3] = [Tool::RectMarquee, Tool::Rectangle, Tool::Crop];
-
-/// The crop frame is rounded to whole pixels as it is applied, so a corner may be up to a pixel off.
-fn at(got: [f64; 2], want: [f64; 2]) -> bool {
-    got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1.0)
-}
-
 #[test]
 fn a_drawn_box_starts_on_the_slice_corner_within_reach() {
-    for tool in TOOLS.into_iter().chain([Tool::EllipseMarquee, Tool::EllipseShape, Tool::Line]) {
+    for tool in [Tool::RectMarquee, Tool::Rectangle, Tool::Line, Tool::Crop] {
         let start = drawn_start(&mut app(tool));
-        assert!(at(start, CORNER), "{tool:?} starts at {start:?}");
+        // The crop frame is rounded to whole pixels as it is applied, so a corner may be up to a pixel off.
+        assert!(start.iter().zip(CORNER).all(|(got, want)| (got - want).abs() <= 1.0), "{tool:?} starts at {start:?}");
     }
 }
 
+/// The slice's right edge is a target of the drawing tools' own drags while the slices show, but not of a guide dragged
+/// from the ruler.
 #[test]
-fn hidden_slices_do_not_pull_a_drawn_box() {
-    for tool in TOOLS {
-        let mut no_slices = app(tool);
-        no_slices.ui.view.show.slices = false;
-        let start = drawn_start(&mut no_slices);
-        assert!(at(start, PRESS), "{tool:?} with slices hidden starts at {start:?}");
-        let mut no_extras = app(tool);
-        no_extras.ui.view.extras = false;
-        let start = drawn_start(&mut no_extras);
-        assert!(at(start, PRESS), "{tool:?} with Extras off starts at {start:?}");
-    }
-}
-
-/// A guide dragged from the ruler is no drag of the active tool, so the tool's slice targets stay out of it.
-#[test]
-fn a_dragged_guide_gets_no_slice_targets_from_a_drawing_tool() {
-    for tool in TOOLS {
-        let mut app = app(tool);
+fn the_slice_is_a_target_of_the_drawing_tools_while_slices_show() {
+    let mut app = app(Tool::RectMarquee);
+    let pulls = |app: &PhotocraftApp| targets(app, 0, &[]).nearest(Axis::Y, PRESS[0], 7.0).is_some();
+    for tool in [Tool::RectMarquee, Tool::EllipseMarquee, Tool::Rectangle, Tool::EllipseShape, Tool::Line, Tool::Crop] {
+        app.ui.tool = tool;
+        assert!(pulls(&app), "{tool:?}");
         app.guide_dragging = true;
-        let found = targets(&app, 0, &[]).nearest(Axis::Y, PRESS[0], 7.0);
-        assert!(found.is_none(), "{tool:?}: {found:?}");
+        assert!(!pulls(&app), "{tool:?}, a dragged guide");
+        app.guide_dragging = false;
+        app.ui.view.show.slices = false;
+        assert!(!pulls(&app), "{tool:?}, slices hidden");
+        app.ui.view.show.slices = true;
+        app.ui.view.extras = false;
+        assert!(!pulls(&app), "{tool:?}, Extras off");
+        app.ui.view.extras = true;
     }
+    app.ui.tool = Tool::RectMarquee;
+    app.ui.view.show.slices = false;
+    assert_eq!(drawn_start(&mut app), PRESS, "a marquee drawn with slices hidden");
 }
