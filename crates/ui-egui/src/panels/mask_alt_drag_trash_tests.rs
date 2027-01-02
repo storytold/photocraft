@@ -10,7 +10,7 @@ use photocraft_engine::Session;
 use serde_json::json;
 
 use crate::dialogs::alerts;
-use crate::layers_panel_nodes::{H, drag, harness, layer_id, thumb};
+use crate::layers_panel_nodes::{H, drag, layer_id, panel_harness, thumb};
 use crate::mask_trash_prompt::MaskTrash;
 
 /// "Masked": a filled pixel layer whose layer mask hides its left half, with a vector mask.
@@ -61,7 +61,7 @@ fn asked(h: &H) -> bool {
 
 #[test]
 fn alt_drag_deletes_the_vector_mask_without_asking() {
-    let mut h = harness(masked());
+    let mut h = panel_harness(masked());
     let n = steps(&h);
     drop_on_trash(&mut h, LayerPart::VectorMask, Modifiers::ALT);
     assert!(!asked(&h) && !h.state().dialog_open(), "no prompt");
@@ -73,7 +73,7 @@ fn alt_drag_deletes_the_vector_mask_without_asking() {
 
 #[test]
 fn alt_drag_deletes_the_layer_mask_without_applying_it() {
-    let mut h = harness(masked());
+    let mut h = panel_harness(masked());
     let (before, n) = (layer(&h).content, steps(&h));
     drop_on_trash(&mut h, LayerPart::LayerMask, Modifiers::ALT);
     assert!(!asked(&h) && !h.state().dialog_open(), "no prompt");
@@ -87,7 +87,7 @@ fn alt_drag_deletes_the_layer_mask_without_applying_it() {
 #[test]
 fn a_plain_drag_still_asks() {
     for part in [LayerPart::VectorMask, LayerPart::LayerMask] {
-        let mut h = harness(masked());
+        let mut h = panel_harness(masked());
         let n = steps(&h);
         drop_on_trash(&mut h, part, Modifiers::NONE);
         assert!(asked(&h), "{part:?}: the drop asks");

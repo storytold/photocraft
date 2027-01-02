@@ -126,8 +126,9 @@ fn no_background_or_delete_cropped_pixels_off_lists_crop_preview_alone() {
     assert_eq!(listed(&CropRows::of(h.state()).unwrap()), ["Crop Preview"], "no Background");
 
     let mut h = harness(document(true));
-    h.state_mut().ui.tool_options.crop.delete_pixels = false;
     pend(&mut h);
+    assert_eq!(listed(&CropRows::of(h.state()).unwrap()).len(), 2, "CONTROL: both rows with the option on");
+    h.state_mut().ui.tool_options.crop.delete_pixels = false;
     assert_eq!(listed(&CropRows::of(h.state()).unwrap()), ["Crop Preview"], "Delete Cropped Pixels off");
 }
 
@@ -141,8 +142,8 @@ fn classic_mode_the_default_frame_and_other_tools_list_the_layers() {
     assert!(crate::crop_ui::pending(h.state()) && CropRows::of(h.state()).is_none(), "Classic Mode");
     assert!(row_drawn(&h, "Square"), "Classic Mode lists the layers");
 
-    let mut h = harness(document(true));
-    pend(&mut h);
+    h.state_mut().ui.tool_options.crop.shield.classic_mode = false;
+    assert!(CropRows::of(h.state()).is_some(), "the default mode lists the session's rows again");
     h.state_mut().ui.tool = Tool::Move;
     assert_eq!(CropRows::of(h.state()), None, "another tool");
 }

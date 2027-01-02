@@ -20,15 +20,18 @@ use crate::layers_panel_nodes::{drag, layer_id, name_point, thumb};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
+/// The Layers panel alone with the dialogs it opens.
 pub(super) fn harness(s: Session) -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
-    });
-    let ctx = h.ctx.clone();
-    let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color", "properties", "history", "navigator"]}}));
-    crate::control::handle(h.state_mut(), &ctx, &r);
-    h.run_steps(8);
+    let app = PhotocraftApp::new(s, crate::Services::default());
+    PhotocraftApp::setup_context(app.ctx(), Default::default());
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(800.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            crate::panels::region_versions::show_panel(app, ui, "layers");
+            crate::dialogs::run(app, ui);
+        },
+        app,
+    );
+    h.run_steps(4);
     h
 }
 

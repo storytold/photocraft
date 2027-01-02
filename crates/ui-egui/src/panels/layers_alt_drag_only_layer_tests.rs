@@ -7,7 +7,7 @@ use photocraft_doc::LayerId;
 use photocraft_engine::Session;
 use serde_json::json;
 
-use crate::layers_panel_nodes::{H, drag, harness, name_point, row};
+use crate::layers_panel_nodes::{H, drag, name_point, panel_harness, row};
 
 /// The one top-level layer of the document.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,7 +40,7 @@ fn panel(only: Only) -> (H, LayerId, String, String) {
         Some(inside) if only == Only::OpenGroup => inside.name.clone(),
         _ => name.clone(),
     };
-    (harness(s), id, name, last)
+    (panel_harness(s), id, name, last)
 }
 
 /// The top-level layers, bottom first, and the number of history steps.

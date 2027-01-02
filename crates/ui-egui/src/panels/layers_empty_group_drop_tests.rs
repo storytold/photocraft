@@ -9,7 +9,7 @@ use photocraft_doc::{Document, LayerId};
 use photocraft_engine::Session;
 use serde_json::json;
 
-use crate::layers_panel_nodes::{H, click, drag, harness, layer_id, name_point, row};
+use crate::layers_panel_nodes::{H, click, drag, layer_id, name_point, panel_harness, row};
 
 fn doc(h: &H) -> &Document {
     &h.state().session.active().expect("a document").doc
@@ -21,7 +21,7 @@ fn with_new_group() -> (H, LayerId, String) {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Dragged"})).unwrap();
-    let mut h = harness(s);
+    let mut h = panel_harness(s);
     let at = h.get_by_label("Create a new group").rect().center();
     click(&mut h, at, Modifiers::NONE);
     h.run_steps(2);

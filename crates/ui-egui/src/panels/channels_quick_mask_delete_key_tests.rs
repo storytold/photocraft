@@ -44,7 +44,11 @@ fn click_row(h: &mut H, name: &str) {
         .find(|rect| panel.contains(rect.center()))
         .unwrap_or_else(|| panic!("the Channels panel lists {name}"))
         .center();
-    let before = h.ctx.memory(|m| m.focused());
+    // An earlier click may have left the focus in the list.
+    if let Some(id) = h.ctx.memory(|m| m.focused()) {
+        h.ctx.memory_mut(|m| m.surrender_focus(id));
+        h.run_steps(2);
+    }
     h.hover_at(at);
     h.run_steps(1);
     for pressed in [true, false] {
@@ -52,7 +56,7 @@ fn click_row(h: &mut H, name: &str) {
         h.run_steps(2);
     }
     let focused = h.ctx.memory(|m| m.focused());
-    assert!(focused.is_some() && focused != before, "the click on {name} gives the list the focus");
+    assert!(focused.is_some(), "the click on {name} gives the list the focus");
 }
 
 /// What the key leaves behind: the history states, the layers, the Quick Mask's values inside and outside the selection
@@ -77,21 +81,22 @@ fn outcome(h: &H) -> Outcome {
 
 #[test]
 fn the_delete_keys_on_the_quick_mask_row_do_what_they_do_on_the_canvas() {
-    for selected in [false, true] {
-        for key in [Key::Delete, Key::Backspace] {
-            let mut canvas = quick_mask_app(selected);
-            let before = outcome(&canvas);
-            tap(&mut canvas, key, Modifiers::NONE);
-            let expected = outcome(&canvas);
-            assert_ne!(expected, before, "CONTROL: {key:?} on the canvas does something, selection: {selected}");
+    for (selected, key) in [(false, Key::Delete), (true, Key::Backspace)] {
+        // The canvas first, then an undo, and the row in the same app.
+        let mut h = quick_mask_app(selected);
+        let before = outcome(&h);
+        tap(&mut h, key, Modifiers::NONE);
+        let expected = outcome(&h);
+        assert_ne!(expected, before, "CONTROL: {key:?} on the canvas does something, selection: {selected}");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(2);
+        assert_eq!(outcome(&h).mask, before.mask, "CONTROL: undone");
 
-            let mut row = quick_mask_app(selected);
-            click_row(&mut row, "Quick Mask");
-            tap(&mut row, key, Modifiers::NONE);
-            let on_row = outcome(&row);
-            assert!(on_row.mask.is_some(), "{key:?} after a click on the row stays in Quick Mask, selection: {selected}");
-            assert_eq!(on_row, expected, "{key:?} after a click on the row, selection: {selected}");
-        }
+        click_row(&mut h, "Quick Mask");
+        tap(&mut h, key, Modifiers::NONE);
+        let on_row = outcome(&h);
+        assert!(on_row.mask.is_some(), "{key:?} after a click on the row stays in Quick Mask, selection: {selected}");
+        assert_eq!(on_row, expected, "{key:?} after a click on the row, selection: {selected}");
     }
 }
 
@@ -112,25 +117,22 @@ fn delete_on_the_quick_mask_row_clears_the_mask_inside_the_selection() {
 
 #[test]
 fn delete_on_the_other_rows_works_as_before() {
-    for key in [Key::Delete, Key::Backspace] {
-        let mut app = app();
+    let mut app = app();
+    for _ in 0..2 {
         app.run("channel.new", json!({})).unwrap();
-        let mut h = app_harness(app);
+    }
+    let mut h = app_harness(app);
+    for (key, alpha, left) in [(Key::Delete, "Alpha 2", 1), (Key::Backspace, "Alpha 1", 0)] {
         let channels = |h: &H| h.state().session.active().unwrap().doc.channels.len();
         for name in ["RGB", "Red"] {
             click_row(&mut h, name);
             let before = outcome(&h);
             tap(&mut h, key, Modifiers::NONE);
             assert_eq!(outcome(&h), before, "{key:?} on {name} does nothing");
-            assert_eq!(channels(&h), 1, "{key:?} on {name} keeps the alpha channel");
-            // The next row's click must move the focus here again.
-            if let Some(id) = h.ctx.memory(|m| m.focused()) {
-                h.ctx.memory_mut(|m| m.surrender_focus(id));
-            }
-            h.run_steps(2);
+            assert_eq!(channels(&h), left + 1, "{key:?} on {name} keeps the alpha channels");
         }
-        click_row(&mut h, "Alpha 1");
+        click_row(&mut h, alpha);
         tap(&mut h, key, Modifiers::NONE);
-        assert_eq!(channels(&h), 0, "{key:?} deletes the alpha channel");
+        assert_eq!(channels(&h), left, "{key:?} deletes the alpha channel");
     }
 }

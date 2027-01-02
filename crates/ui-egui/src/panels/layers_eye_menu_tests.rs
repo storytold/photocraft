@@ -15,7 +15,7 @@ fn harness() -> H {
     s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Middle"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
-    crate::layers_panel_nodes::harness(s)
+    crate::layers_panel_nodes::panel_harness(s)
 }
 
 fn visible(h: &H, name: &str) -> bool {
