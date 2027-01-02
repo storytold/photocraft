@@ -1553,8 +1553,8 @@ fn record_again_on_an_equalize_step_without_a_selection_keeps_its_setting() {
     }
 }
 
-/// A step the engine refuses (the entire image on a smart object) ends its Action at OK, and its choice is not
-/// remembered.
+/// A step the engine refuses (Equalize on a smart object, greyed there since #30386) ends its Action without waiting on
+/// its dialog, and the choice it recorded is not remembered.
 #[test]
 fn a_refused_equalize_step_ends_its_action() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -1575,8 +1575,9 @@ fn a_refused_equalize_step_ends_its_action() {
     add_action(&mut app, action);
     let layer = app.session.active().unwrap().active_layer;
     let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
-    let _ = answer_ok(&mut app, result["paused"]["dialog"].as_u64().unwrap());
-    assert!(app.ui.status_error, "the refusal is reported: {}", app.ui.status);
+    assert!(result["paused"].is_null(), "the refused step opens no dialog: {result}");
+    assert_eq!(result["failed"]["step"], 0, "the refusal is reported: {result}");
+    assert!(result["failed"]["error"].as_str().is_some_and(|e| e.contains("smart object")), "{result}");
     assert!(app.paused_playbacks.paused.is_empty(), "nothing waits after the refusal");
     assert_eq!(app.session.active().unwrap().active_layer, layer, "the next step did not run");
     app.run("layer.new.layer", json!({})).unwrap();
