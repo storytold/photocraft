@@ -133,18 +133,25 @@ pub fn shape_mask_page(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer
         .inner;
 
     // `app.run` reports a refusal in the status bar itself, in the interface language.
+    // A live shape selected beside another layer may be shown while that layer is active: the mask target and the
+    // path Make Selection reads both belong to the active layer, so the shown shape becomes the active one first, the
+    // selection kept.
+    let shown_is_active = !(add_mask || load_selection)
+        || app.session.active().is_none_or(|st| st.active_layer == Some(layer.id))
+        || app.run("layer.select", json!({"layer": layer.id.0, "mode": "add"})).is_ok();
+    if !shown_is_active {
+        return;
+    }
     if add_mask {
-        // A live shape selected beside another layer may be shown while that layer is active: the mask target is read
-        // against the active layer, so the shown shape becomes the active one first, the selection kept.
-        if app.session.active().is_some_and(|st| st.active_layer != Some(layer.id)) {
-            let _ = app.run("layer.select", json!({"layer": layer.id.0, "mode": "add"}));
-        }
         let _ = app.run("layer.layerMask.revealAll", json!({"layer": layer.id.0}));
     }
-    if load_selection && let Ok(reply) = app.run("select.loadSelection", json!({"channel": "transparency", "layer": layer.id.0})) {
-        match crate::jobs_ui::pending_job(&reply) {
-            Some(job) => app.jobs.panel_channel_loads.push(job),
-            None => crate::shortcut_dispatch::warn_weak_load(app, &reply),
+    if load_selection {
+        // The area of the shape's path, as Make Selection takes it, not the fill and stroke the shape paints (its
+        // transparency): a shape without a fill still selects its inside, and a stroke past the path adds nothing.
+        // Feather 0 and nothing remembered for the Make Selection dialog; the one step is named as its selections are.
+        let revision = app.session.active().map(|st| st.revision);
+        if app.run("path.toSelection", json!({"name": "layer", "feather": 0, "remember": false})).is_ok() {
+            crate::canvas_tool_menu::pen_dialogs::name_make_selection_step(app, revision);
         }
     }
 }
