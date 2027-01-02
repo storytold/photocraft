@@ -268,6 +268,113 @@ fn group_with_sampled_8_and_16_bit_tips_round_trips() {
     assert_eq!(DirBackend::new(&dir.0).list().unwrap(), before);
 }
 
+/// #28359: a bristle tip is computed from its settings, so it is saved in them and loads back as it was, for the
+/// brush's own tip and (as the file format allows) for no bitmap beside it.
+#[test]
+fn a_bristle_tip_is_saved_in_the_group_and_loads_back() {
+    let dir = TempDir::new("bristle");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let tip = photocraft_paint::BristleTip { shape: photocraft_paint::BristleShape::RoundFan, density: 0.4, length: 2.0, thickness: 0.5, stiffness: 0.2 };
+    let mut a = sampled("Fan", "Bristles", tip8(8, 8, 1));
+    a.brush.tip = TipShape::Bristle(tip).into();
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(a);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_eq!(user(&s)[0].brush.tip.bristles(), Some(&tip), "the live preset keeps its tip");
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(user(&t), user(&s));
+    assert_eq!(user(&t)[0].brush.tip.bristles(), Some(&tip), "the saved preset keeps its tip");
+}
+
+/// #28359: a bristle preset whose Angle is out of range or past what a number holds is imported at the closest angle,
+/// so the saved group stays readable and its other presets are still there after a restart.
+#[test]
+fn a_group_with_an_overflowing_bristle_angle_is_saved_and_reopened_whole() {
+    use craft_psd::abr::write_v6;
+    use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
+    let unit = |unit: &[u8; 4], value: f64| Value::UnitFloat { unit: *unit, value };
+    let named = |name: &str, tip: Descriptor| {
+        Descriptor::new("brushPreset").with("Nm  ", Value::Text(UnicodeString::new_nul(name))).with("Brsh", Value::Descriptor(tip))
+    };
+    let round = Descriptor::new("computedBrush").with("Dmtr", unit(b"#Pxl", 19.0)).with("Hrdn", unit(b"#Prc", 100.0)).with("Spcn", unit(b"#Prc", 25.0));
+    let bristle = |angle: f64| {
+        Descriptor::new("dBrush")
+            .with("Shp ", Value::Integer(0))
+            .with("Dmtr", unit(b"#Pxl", 25.0))
+            .with("Angl", unit(b"#Ang", angle))
+            .with("Dnst", unit(b"#Prc", 31.0))
+            .with("Lngt", unit(b"#Prc", 137.0))
+            .with("thickness", unit(b"#Prc", 1.0))
+            .with("stiffness", unit(b"#Prc", 85.0))
+            .with("Spcn", unit(b"#Prc", 2.0))
+    };
+    let presets = [named("Round", round), named("Huge", bristle(1e100)), named("Tiny", bristle(-1e100))];
+    let bytes = write_v6(2, &[], &[], &presets, true).unwrap();
+    let dir = TempDir::new("bristle-angle");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let out = s.execute("brush.presets.importAbr", json!({"data": photocraft_paint::tile::b64_encode(&bytes), "group": "Mixed"})).unwrap();
+    assert_eq!(out["count"], 3, "{out}");
+    s.sync_preset_store();
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let angle = |s: &Session, name: &str| user(s).iter().find(|p| p.name == name).map(|p| p.brush.angle);
+    assert_eq!(user(&t), user(&s), "the group is read back whole");
+    assert!(angle(&t, "Round").is_some(), "the round preset is still there");
+    assert_eq!((angle(&t, "Huge"), angle(&t, "Tiny")), (Some(180.0), Some(-180.0)), "the closest ends of the range");
+}
+
+/// #28359: a preset whose dynamics, Scatter and dual tip Angle overflow a number is imported at the closest value (1 for
+/// a jitter, the Scatter maximum for Scatter, ±180 for an angle), so the saved group stays readable and its other
+/// presets are still there after a restart.
+#[test]
+fn a_group_with_overflowing_dynamics_is_saved_and_reopened_whole() {
+    use craft_psd::abr::write_v6;
+    use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
+    let unit = |unit: &[u8; 4], value: f64| Value::UnitFloat { unit: *unit, value };
+    let on = Value::Boolean(true);
+    let round = Descriptor::new("computedBrush").with("Dmtr", unit(b"#Pxl", 19.0)).with("Hrdn", unit(b"#Prc", 100.0)).with("Spcn", unit(b"#Prc", 25.0));
+    let bristle = Descriptor::new("dBrush").with("Shp ", Value::Integer(0)).with("Dmtr", unit(b"#Pxl", 25.0)).with("Spcn", unit(b"#Prc", 2.0));
+    let jitter = |v: f64| Value::Descriptor(Descriptor::new("null").with("bVTy", Value::Integer(0)).with("jitter", unit(b"#Prc", v)));
+    let dual = Descriptor::new("null")
+        .with("useDualBrush", on.clone())
+        .with("Brsh", Value::Descriptor(Descriptor::new("computedBrush").with("Dmtr", unit(b"#Pxl", 9.0)).with("Angl", unit(b"#Ang", 1e100))))
+        .with("scatterDynamics", jitter(1e100));
+    let named = |name: &str, tip: Descriptor| {
+        Descriptor::new("brushPreset").with("Nm  ", Value::Text(UnicodeString::new_nul(name))).with("Brsh", Value::Descriptor(tip))
+    };
+    let wild = named("Wild", bristle)
+        .with("useTipDynamics", on.clone())
+        .with("szVr", jitter(1e100))
+        .with("angleDynamics", jitter(-1e100))
+        .with("useScatter", on)
+        .with("scatterDynamics", jitter(1e100))
+        .with("dualBrush", Value::Descriptor(dual.clone()));
+    let wild_round = named("Wild round", Descriptor::new("computedBrush").with("Dmtr", unit(b"#Pxl", 19.0))).with("dualBrush", Value::Descriptor(dual));
+    let presets = [named("Round", round), wild, wild_round];
+    let bytes = write_v6(2, &[], &[], &presets, true).unwrap();
+    let dir = TempDir::new("overflowing-dynamics");
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    let out = s.execute("brush.presets.importAbr", json!({"data": photocraft_paint::tile::b64_encode(&bytes), "group": "Mixed"})).unwrap();
+    assert_eq!(out["count"], 3, "{out}");
+    s.sync_preset_store();
+    let (t, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(user(&t), user(&s), "the group is read back whole");
+    let find = |name: &str| user(&t).into_iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is still there"));
+    let wild = find("Wild").brush;
+    assert_eq!(wild.shape_dynamics.size.jitter, 1.0);
+    assert_eq!(wild.shape_dynamics.angle.jitter, 0.0);
+    assert_eq!(wild.scattering.scatter.jitter, photocraft_paint::MAX_SCATTER);
+    assert_eq!((wild.dual_brush.angle, wild.dual_brush.scatter), (180.0, photocraft_paint::MAX_SCATTER));
+    let wild_round = find("Wild round").brush;
+    assert_eq!((wild_round.dual_brush.angle, wild_round.dual_brush.scatter), (180.0, photocraft_paint::MAX_SCATTER));
+    find("Round");
+}
+
 #[test]
 fn startup_with_many_groups_loads_them_all() {
     let mem = MemBackend::default();
@@ -1922,4 +2029,25 @@ fn tip_adapter_matches_shared_codec_and_keeps_preview_limit() {
         assert!(decode_tip_max(&shared, t.width - 1).is_err());
         assert_eq!(decode_tip_max(&shared, t.width).unwrap(), t);
     }
+}
+
+/// #28359: a version without bristle tips must still read a group that holds one, or it would skip the group's other
+/// presets too: the settings it parses hold a tip it knows, and the tip files of every preset stay referenced.
+#[test]
+fn a_group_with_a_bristle_tip_stays_readable_without_that_tip_kind() {
+    let dir = TempDir::new("bristle-rollback");
+    let (mut s, _) = session(&dir);
+    let mut fan = sampled("Fan", "Mixed", tip8(8, 8, 1));
+    fan.brush.tip = TipShape::Bristle(Default::default()).into();
+    fan.brush.texture.pattern = Pattern::Tile(tip8(8, 8, 1));
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([fan, sampled("Stamp", "Mixed", tip8(8, 8, 1))]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let bytes = DirBackend::new(&dir.0).read(&group_file_name("Mixed"), MAX_GROUP_BYTES).unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let presets = file["presets"].as_array().unwrap();
+    for p in presets {
+        assert_eq!(p["brush"]["tip"], serde_json::to_value(TipShape::Round).unwrap(), "{}", p["name"]);
+    }
+    assert_eq!(presets[0]["tips"]["texture"], presets[1]["tips"]["tip"], "the shared bitmap is referenced by both");
 }
