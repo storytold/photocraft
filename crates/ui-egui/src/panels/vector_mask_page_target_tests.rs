@@ -92,6 +92,8 @@ fn untargeting_the_vector_mask_shows_no_mask_selected() {
     assert_eq!(targets(&h), (false, false), "the second click un-targets it (#16783)");
     assert_eq!(buttons(&h), [(LAYER.to_owned(), false), (MASKS.to_owned(), true)], "the mask page stays");
     assert_no_mask_selected(&h, "after the un-targeting click");
+    // The announcement of the change leaves the tree after a moment.
+    frames(&mut h, 30);
     press(&mut h, LAYER);
     assert_layer_page(&h, "the layer page");
     press(&mut h, MASKS);
@@ -179,10 +181,9 @@ fn a_vector_mask_targeted_and_untargeted_while_properties_is_hidden_says_no_mask
     assert_no_mask_selected(&h, "after the un-targeting click behind another tab");
 }
 
-/// A type layer has no measured mask page: the mask button on a type layer with only a vector mask says that no mask
-/// is selected, as the page of a type layer does after a selection change.
+/// Type layers were not measured: they get no page buttons and keep the page of their target.
 #[test]
-fn a_type_layers_mask_button_does_not_show_live_vector_controls() {
+fn a_type_layer_gets_no_page_buttons() {
     let (mut h, [masked, ..]) = panel();
     let path: serde_json::Value = serde_json::from_str(TRIANGLE).unwrap();
     h.state_mut().run("type.create", json!({"text": "Type", "x": 4, "y": 30, "size": 12})).unwrap();
@@ -190,9 +191,36 @@ fn a_type_layers_mask_button_does_not_show_live_vector_controls() {
     h.state_mut().run("layer.vectorMask.add", json!({"layer": text, "path": path})).unwrap();
     layers_click(&mut h, masked, None);
     layers_click(&mut h, text, None);
-    assert_eq!(targets(&h), (false, false));
+    frames(&mut h, 4);
+    assert!(h.query_all_by_role(Role::Tab).all(|n| n.accesskit_node().label().as_deref() != Some(MASKS)), "no mask button on a type layer");
+    assert!(!super::page_buttons_tests::shows(&h, super::page_buttons_tests::NO_MASK));
+}
+
+/// Deleting the targeted vector mask of a layer that keeps its layer mask leaves the layer page, as a deleted layer mask does.
+#[test]
+fn deleting_the_targeted_vector_mask_shows_the_layer_page() {
+    let (mut h, [_, _, both]) = panel();
+    layers_click(&mut h, both, None);
     press(&mut h, MASKS);
-    assert_no_mask_selected(&h, "a type layer's mask page");
+    layers_click(&mut h, both, Some(LayerPart::VectorMask));
+    assert_eq!(targets(&h), (false, true));
+    h.state_mut().run("layer.vectorMask.delete", json!({})).unwrap();
+    frames(&mut h, 30);
+    assert_layer_page(&h, "after the vector mask was deleted");
+}
+
+/// Pressing a page button by keyboard keeps the focus on it, so Space can be pressed again.
+#[test]
+fn a_page_button_pressed_by_keyboard_keeps_the_focus() {
+    let (mut h, _) = panel();
+    let tab = |h: &H| h.query_all_by_role(Role::Tab).find(|n| n.accesskit_node().label().as_deref() == Some(MASKS)).map(|n| n.accesskit_node().is_focused());
+    h.query_all_by_role(Role::Tab).find(|n| n.accesskit_node().label().as_deref() == Some(MASKS)).unwrap().focus();
+    frames(&mut h, 3);
+    assert_eq!(tab(&h), Some(true), "the button takes the focus");
+    h.key_press(Key::Space);
+    frames(&mut h, 4);
+    assert_eq!(buttons(&h).last().map(|b| b.1), Some(true), "the mask page is chosen");
+    assert_eq!(tab(&h), Some(true), "the button still has the focus");
 }
 
 /// A pixel layer and a type layer selected together show no Properties at all; that hands no page on, as selecting a

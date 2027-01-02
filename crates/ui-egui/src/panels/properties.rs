@@ -304,6 +304,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     if let Some(listed) = crate::pattern_fill_ui::listed(app).filter(|l| l.doc.id == st.doc.id)
         && let Some(l) = listed.doc.layer(listed.layer)
     {
+        // The page memory goes on following the targets while the dialog shows its own layer.
+        track_pages(app, ui.ctx());
         let target = (st.doc.id, Some(l.id), app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, Some(l.id));
         inspector.target(target).header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()).show(ui, |_, _| {});
         return false;
@@ -325,12 +327,14 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let combine = selected > 1 && st.selected_layers().iter().any(|id| doc.layer(*id).is_none_or(|l| !is_plain_kind(&l.content)));
     // The shown layer keys the inspector too: it is not the active one on a live shape's page, and a value typed there must not carry over to another shape.
     let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, layer.map(|l| l.id));
-    // The page the header's buttons chose keys the inspector as well, so no body is replayed for the other page.
+    // The page the header's buttons chose does not key the inspector: the buttons sit in its header, and a new key gives them
+    // new widget ids, which drops the keyboard focus from the button just pressed. The bodies of the pages draw different
+    // widgets, so none is replayed for the other page.
     let pages = layer.filter(|l| page_buttons_for(&doc, l, selected)).map(|l| page_of(app, ui.ctx(), doc.id, l));
     if pages.is_none() {
         forget_pages(ui.ctx());
     }
-    let target = (target, pages);
+    let target = (target, pages.map(|p| p.fresh));
     // Photoshop shows the Document properties when nothing or the Background layer is selected,
     // with Align and Distribute above them when the Background is one of several (#4608).
     let shown = match layer {
@@ -649,11 +653,11 @@ fn page_memory_id() -> egui::Id {
     egui::Id::unique("properties-page-memory")
 }
 
-/// Whether `layer`'s Properties have the page buttons: one selected pixel, type or smart object layer that is no frame.
-/// Adjustment and fill layers, groups, artboards, shapes and several selected layers were not measured and keep the
-/// page of their target.
+/// Whether `layer`'s Properties have the page buttons: one selected pixel layer that is no frame. Type and smart object
+/// layers, adjustment and fill layers, groups, artboards, shapes and several selected layers were not measured and keep
+/// the page of their target.
 fn page_buttons_for(doc: &photocraft_doc::Document, layer: &Layer, selected: usize) -> bool {
-    selected <= 1 && is_plain_kind(&layer.content) && layer.frame.is_none() && !crate::doc_props_ui::shows_document(doc, Some(layer.id))
+    selected <= 1 && matches!(layer.content, LayerContent::Raster(_)) && layer.frame.is_none() && !crate::doc_props_ui::shows_document(doc, Some(layer.id))
 }
 
 /// The page of `layer`, a layer with page buttons, after what happened since the panel last ran:
@@ -675,7 +679,14 @@ fn page_of(app: &PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId,
             Pages { page: if stays { Page::Mask } else { follows }, fresh: true }
         }
         Some(m) if (pixel && !m.pixel) || (vector && !m.vector) => Pages { page: Page::Mask, fresh: m.pages.fresh },
-        Some(m) if m.vector && !vector && !pixel => Pages { page: m.pages.page, fresh: false },
+        // The vector mask is gone (deleted or applied): the layer page, as for a pixel mask that is gone.
+        Some(m) if m.vector && !vector && !pixel && layer.vector_mask.is_none() => Pages { page: Page::Layer, fresh: m.pages.fresh },
+        Some(m) if m.vector && !vector && !pixel => {
+            if m.pages.fresh && m.pages.page == Page::Mask {
+                craft::ui::runtime::access::announce(ctx, tl!("No mask selected"), craft::ui::runtime::access::Politeness::Polite);
+            }
+            Pages { page: m.pages.page, fresh: false }
+        }
         Some(m) if m.pixel && !pixel && !vector => Pages { page: Page::Layer, fresh: m.pages.fresh },
         Some(m) => m.pages,
     };
