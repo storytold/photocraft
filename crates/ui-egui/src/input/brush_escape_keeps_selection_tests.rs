@@ -3,104 +3,108 @@
 //! view and leaves Full Screen Mode first; tools not in `keeps_selection` (`shortcuts.rs`) keep the idle
 //! Escape deselect (#2674).
 
-use egui::{Key, vec2};
-use egui_kittest::Harness;
+use egui::{Key, Modifiers};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::testing;
 use crate::state::Tool;
 
-/// A 600x500 document with a selection of 100,100 - 500,400 and `tool` active.
-fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+/// A 60x50 document with a selection of 10,10 - 50,40 and `tool` active, its canvas shown.
+pub(super) fn selected(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 600, "height": 500})).unwrap();
-    app.run("select.rect", json!({"x": 100, "y": 100, "width": 400, "height": 300})).unwrap();
+    app.run("file.new", json!({"width": 60, "height": 50})).unwrap();
+    select(&mut app);
     app.ui.tool = tool;
-    app.sync_views();
-    let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_context(ctx).with_max_steps(64).build_eframe(move |_cc| app);
-    h.run_steps(4);
-    h
+    testing::shown(&mut app);
+    app
 }
 
-fn selection_bounds(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<photocraft_geom::Rect> {
-    h.state().session.active().unwrap().doc.selection.as_ref().map(|m| m.content_bounds())
+fn select(app: &mut PhotocraftApp) {
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 30})).unwrap();
 }
 
-fn history(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
-    h.state().session.active().unwrap().history.entries().len()
+pub(super) fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
+    app.session.active().unwrap().doc.selection.as_ref().map(|m| m.content_bounds())
 }
 
-fn escape(h: &mut Harness<'static, Box<PhotocraftApp>>) {
-    h.key_press(Key::Escape);
-    h.run_steps(2);
+pub(super) fn history(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.entries().len()
 }
 
-const SELECTED: photocraft_geom::Rect = photocraft_geom::Rect { x0: 100, y0: 100, x1: 500, y1: 400 };
+pub(super) fn escape(app: &mut PhotocraftApp) {
+    testing::key(app, Key::Escape, Modifiers::NONE);
+}
+
+pub(super) const SELECTED: photocraft_geom::Rect = photocraft_geom::Rect { x0: 10, y0: 10, x1: 50, y1: 40 };
 
 #[test]
 fn brush_escape_keeps_the_selection_and_adds_no_history_state() {
-    let mut h = harness(Tool::Brush);
-    let steps = history(&h);
-    escape(&mut h);
-    assert_eq!(selection_bounds(&h), Some(SELECTED), "the selection stays");
-    assert_eq!(history(&h), steps, "no Deselect state");
-    escape(&mut h);
-    assert_eq!(selection_bounds(&h), Some(SELECTED), "a second Escape changes nothing either");
+    let mut app = selected(Tool::Brush);
+    let steps = history(&app);
+    escape(&mut app);
+    assert_eq!(selection_bounds(&app), Some(SELECTED), "the selection stays");
+    assert_eq!(history(&app), steps, "no Deselect state");
+    escape(&mut app);
+    assert_eq!(selection_bounds(&app), Some(SELECTED), "a second Escape changes nothing either");
     // #33404: the Blur tool too.
-    h.state_mut().ui.tool = Tool::Blur;
-    h.run_steps(2);
-    escape(&mut h);
-    assert_eq!(selection_bounds(&h), Some(SELECTED), "Blur keeps the selection");
-    assert_eq!(history(&h), steps, "Blur adds no Deselect state");
+    app.ui.tool = Tool::Blur;
+    testing::frame(&mut app);
+    escape(&mut app);
+    assert_eq!(selection_bounds(&app), Some(SELECTED), "Blur keeps the selection");
+    assert_eq!(history(&app), steps, "Blur adds no Deselect state");
     // #33338: the Content-Aware Move tool too.
-    h.state_mut().ui.tool = Tool::ContentAwareMove;
-    h.run_steps(2);
-    escape(&mut h);
-    assert_eq!(selection_bounds(&h), Some(SELECTED), "Content-Aware Move keeps the selection");
-    assert_eq!(history(&h), steps, "Content-Aware Move adds no Deselect state");
-    assert!(!h.state().ui.status_error, "no error: {}", h.state().ui.status);
+    app.ui.tool = Tool::ContentAwareMove;
+    testing::frame(&mut app);
+    escape(&mut app);
+    assert_eq!(selection_bounds(&app), Some(SELECTED), "Content-Aware Move keeps the selection");
+    assert_eq!(history(&app), steps, "Content-Aware Move adds no Deselect state");
+    assert!(!app.ui.status_error, "no error: {}", app.ui.status);
     // #33502: the Dodge tool too.
-    h.state_mut().ui.tool = Tool::Dodge;
-    h.run_steps(2);
-    escape(&mut h);
-    assert_eq!(selection_bounds(&h), Some(SELECTED), "Dodge keeps the selection");
-    assert_eq!(history(&h), steps, "Dodge adds no Deselect state");
+    app.ui.tool = Tool::Dodge;
+    testing::frame(&mut app);
+    escape(&mut app);
+    assert_eq!(selection_bounds(&app), Some(SELECTED), "Dodge keeps the selection");
+    assert_eq!(history(&app), steps, "Dodge adds no Deselect state");
 }
 
 #[test]
 fn brush_escape_still_resets_a_rotated_view_and_leaves_full_screen() {
-    let mut h = harness(Tool::Brush);
-    h.state_mut().ui.views[0].rotation = 40.0;
-    escape(&mut h);
-    assert_eq!(h.state().ui.views[0].rotation, 0.0, "the rotated view is reset");
-    h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
-    h.run_steps(2);
-    escape(&mut h);
-    assert_eq!(h.state().ui.view.screen_mode, craft::ui::shell::ScreenMode::Standard, "full screen is left");
-    assert_eq!(selection_bounds(&h), Some(SELECTED), "the selection stays");
+    let mut app = selected(Tool::Brush);
+    app.ui.views[0].rotation = 40.0;
+    escape(&mut app);
+    assert_eq!(app.ui.views[0].rotation, 0.0, "the rotated view is reset");
+    app.ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
+    testing::frame(&mut app);
+    escape(&mut app);
+    assert_eq!(app.ui.view.screen_mode, craft::ui::shell::ScreenMode::Standard, "full screen is left");
+    assert_eq!(selection_bounds(&app), Some(SELECTED), "the selection stays");
 }
 
 /// #33060, #34073: an idle Escape with a marquee tool or the Lasso changes nothing.
 #[test]
 fn marquee_and_lasso_escape_keeps_the_selection_and_adds_no_history_state() {
-    let mut h = harness(Tool::RectMarquee);
-    let steps = history(&h);
+    let mut app = selected(Tool::RectMarquee);
+    let steps = history(&app);
     for tool in [Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee, Tool::Lasso] {
-        h.state_mut().ui.tool = tool;
-        h.run_steps(2);
-        escape(&mut h);
-        assert_eq!(selection_bounds(&h), Some(SELECTED), "{tool:?}: the selection stays");
-        assert_eq!(history(&h), steps, "{tool:?}: no Deselect state");
+        app.ui.tool = tool;
+        testing::frame(&mut app);
+        escape(&mut app);
+        assert_eq!(selection_bounds(&app), Some(SELECTED), "{tool:?}: the selection stays");
+        assert_eq!(history(&app), steps, "{tool:?}: no Deselect state");
     }
 }
 
 #[test]
 fn other_tools_still_deselect_on_escape() {
     // The Polygonal and the Magnetic Lasso are not on the list: only the Lasso was measured (#34073).
+    let mut app = selected(Tool::Eyedropper);
     for tool in [Tool::Eyedropper, Tool::PolygonLasso, Tool::MagneticLasso] {
-        let mut h = harness(tool);
-        escape(&mut h);
-        assert_eq!(selection_bounds(&h), None, "{tool:?}: Escape deselects as before");
+        select(&mut app);
+        app.ui.tool = tool;
+        testing::frame(&mut app);
+        assert_eq!(selection_bounds(&app), Some(SELECTED), "{tool:?}: selected before Escape");
+        escape(&mut app);
+        assert_eq!(selection_bounds(&app), None, "{tool:?}: Escape deselects as before");
     }
 }

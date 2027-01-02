@@ -2,8 +2,7 @@
 //! toolbar order, and a held letter springs, as with the default letters.
 
 use super::{Key, Modifiers, PhotocraftApp, Tool};
-use crate::shortcut_dispatch::tests::{app_harness, tap};
-use egui_kittest::Harness;
+use crate::canvas::testing;
 use serde_json::json;
 
 /// Gives `key` to each tool of `tools`, as Edit › Keyboard Shortcuts saves it.
@@ -14,86 +13,94 @@ fn assign(app: &mut PhotocraftApp, key: &str, tools: &[Tool]) {
 }
 
 /// An app whose three lassos share Q, which Quick Mask gave up (what OK in the dialog leaves).
-fn lassos_on_q(shift_switch: bool) -> Harness<'static, Box<PhotocraftApp>> {
+fn lassos_on_q(shift_switch: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
     assign(&mut app, "Q", &[Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso]);
     app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift_switch);
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Brush;
-    h
+    app.ui.tool = Tool::Brush;
+    app
+}
+
+/// Q goes down or comes up, then `frames` frames in all.
+fn q_key(app: &mut PhotocraftApp, pressed: bool, frames: usize) {
+    testing::raw_frame(app, vec![egui::Event::Key { key: Key::Q, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
+    for _ in 1..frames {
+        testing::frame(app);
+    }
 }
 
 #[test]
 fn shift_and_a_shared_letter_cycle_its_tools_in_toolbar_order() {
-    let mut h = lassos_on_q(true);
-    tap(&mut h, Key::Q, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    let mut app = lassos_on_q(true);
+    testing::key(&mut app, Key::Q, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Lasso);
     for want in [Tool::PolygonLasso, Tool::MagneticLasso, Tool::Lasso, Tool::PolygonLasso] {
-        tap(&mut h, Key::Q, Modifiers::SHIFT);
-        assert_eq!(h.state().ui.tool, want);
+        testing::key(&mut app, Key::Q, Modifiers::SHIFT);
+        assert_eq!(app.ui.tool, want);
     }
     // With the Shift preference on, the plain letter keeps the group's tool.
-    tap(&mut h, Key::Q, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::PolygonLasso);
+    testing::key(&mut app, Key::Q, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::PolygonLasso);
     // From another tool, the letter comes back to the group's last tool.
-    tap(&mut h, Key::B, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Brush);
-    tap(&mut h, Key::Q, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::PolygonLasso);
+    testing::key(&mut app, Key::B, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Brush);
+    testing::key(&mut app, Key::Q, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::PolygonLasso);
     // The lassos' default L / Shift+L are gone with the reassignment; the defaults elsewhere still cycle.
-    tap(&mut h, Key::W, Modifiers::NONE);
-    tap(&mut h, Key::W, Modifiers::SHIFT);
-    assert_eq!(h.state().ui.tool, Tool::QuickSelection);
+    testing::key(&mut app, Key::W, Modifiers::NONE);
+    testing::key(&mut app, Key::W, Modifiers::SHIFT);
+    assert_eq!(app.ui.tool, Tool::QuickSelection);
 }
 
 #[test]
 fn without_the_shift_preference_the_shared_letter_cycles() {
-    let mut h = lassos_on_q(false);
-    tap(&mut h, Key::Q, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    let mut app = lassos_on_q(false);
+    testing::key(&mut app, Key::Q, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Lasso);
     for want in [Tool::PolygonLasso, Tool::MagneticLasso, Tool::Lasso] {
-        tap(&mut h, Key::Q, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, want);
+        testing::key(&mut app, Key::Q, Modifiers::NONE);
+        assert_eq!(app.ui.tool, want);
     }
 }
 
 #[test]
 fn a_held_shared_letter_springs_back() {
-    let mut h = lassos_on_q(true);
-    h.event(egui::Event::Key { key: Key::Q, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    h.run_steps(2);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
-    assert!(h.state().ui.spring.is_some());
-    h.run_steps(30);
-    h.event(egui::Event::Key { key: Key::Q, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
-    h.run_steps(4);
-    assert_eq!(h.state().ui.tool, Tool::Brush);
-    assert_eq!(h.state().ui.spring, None);
+    let mut app = lassos_on_q(true);
+    q_key(&mut app, true, 2);
+    assert_eq!(app.ui.tool, Tool::Lasso);
+    assert!(app.ui.spring.is_some());
+    for _ in 0..30 {
+        testing::frame(&mut app);
+    }
+    q_key(&mut app, false, 4);
+    assert_eq!(app.ui.tool, Tool::Brush);
+    assert_eq!(app.ui.spring, None);
 }
 
 /// Q given to the lassos after the app has run frames (what OK in the dialog does): Shift+Q cycles them at once, the
 /// dialog lists the row, and the row goes when the letter is no longer shared.
 #[test]
 fn a_letter_shared_while_the_app_runs_gets_its_row_at_once() {
-    let mut h = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
-    h.state_mut().ui.tool = Tool::Brush;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    testing::frame(&mut app);
+    app.ui.tool = Tool::Brush;
     let id = crate::shortcut_dispatch::next_in_group_id('Q');
     let listed = |app: &PhotocraftApp| crate::prefs_ui::shortcuts::draft_keymap(app).catalog().iter().any(|row| row.command.id == id);
-    assert!(!listed(h.state()));
+    assert!(!listed(&app));
 
-    h.state_mut().run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
-    assign(h.state_mut(), "Q", &[Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso]);
-    h.run_steps(2);
-    assert!(listed(h.state()), "the dialog lists the new row");
-    tap(&mut h, Key::Q, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
-    tap(&mut h, Key::Q, Modifiers::SHIFT);
-    assert_eq!(h.state().ui.tool, Tool::PolygonLasso);
+    app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    assign(&mut app, "Q", &[Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso]);
+    testing::frame(&mut app);
+    assert!(listed(&app), "the dialog lists the new row");
+    testing::key(&mut app, Key::Q, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Lasso);
+    testing::key(&mut app, Key::Q, Modifiers::SHIFT);
+    assert_eq!(app.ui.tool, Tool::PolygonLasso);
 
-    assign(h.state_mut(), "", &[Tool::PolygonLasso, Tool::MagneticLasso]);
-    h.run_steps(2);
-    assert!(!listed(h.state()), "the row goes with the shared letter");
+    assign(&mut app, "", &[Tool::PolygonLasso, Tool::MagneticLasso]);
+    testing::frame(&mut app);
+    assert!(!listed(&app), "the row goes with the shared letter");
 }
 
 /// A key only one tool has selects just that tool (#4086), and its default letter skips it.
@@ -101,17 +108,16 @@ fn a_letter_shared_while_the_app_runs_gets_its_row_at_once() {
 fn a_letter_one_tool_has_selects_only_it() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     assign(&mut app, "N", &[Tool::PolygonLasso]);
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Brush;
-    tap(&mut h, Key::N, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::PolygonLasso);
-    tap(&mut h, Key::N, Modifiers::SHIFT);
-    assert_eq!(h.state().ui.tool, Tool::PolygonLasso);
-    tap(&mut h, Key::L, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::SelectionBrush);
+    app.ui.tool = Tool::Brush;
+    testing::key(&mut app, Key::N, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::PolygonLasso);
+    testing::key(&mut app, Key::N, Modifiers::SHIFT);
+    assert_eq!(app.ui.tool, Tool::PolygonLasso);
+    testing::key(&mut app, Key::L, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::SelectionBrush);
     for want in [Tool::Lasso, Tool::MagneticLasso, Tool::SelectionBrush] {
-        tap(&mut h, Key::L, Modifiers::SHIFT);
-        assert_eq!(h.state().ui.tool, want);
+        testing::key(&mut app, Key::L, Modifiers::SHIFT);
+        assert_eq!(app.ui.tool, want);
     }
 }
 
@@ -120,13 +126,12 @@ fn a_letter_one_tool_has_selects_only_it() {
 fn a_group_default_letter_assigned_explicitly_keeps_cycling() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     assign(&mut app, "L", &[Tool::PolygonLasso]);
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Brush;
-    tap(&mut h, Key::L, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::SelectionBrush);
+    app.ui.tool = Tool::Brush;
+    testing::key(&mut app, Key::L, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::SelectionBrush);
     for want in [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::SelectionBrush] {
-        tap(&mut h, Key::L, Modifiers::SHIFT);
-        assert_eq!(h.state().ui.tool, want);
+        testing::key(&mut app, Key::L, Modifiers::SHIFT);
+        assert_eq!(app.ui.tool, want);
     }
 }
 
@@ -134,17 +139,17 @@ fn a_group_default_letter_assigned_explicitly_keeps_cycling() {
 /// stored, so the spring gives the previous tool back.
 #[test]
 fn a_binding_change_while_held_still_releases_the_letter() {
-    let mut h = lassos_on_q(true);
-    h.event(egui::Event::Key { key: Key::Q, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    h.run_steps(2);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
-    assert_eq!(h.state().ui.spring.as_ref().map(|s| s.keys.clone()), Some(vec!['Q']));
-    assign(h.state_mut(), "N", &[Tool::Lasso]);
-    h.run_steps(30);
-    h.event(egui::Event::Key { key: Key::Q, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
-    h.run_steps(4);
-    assert_eq!(h.state().ui.spring, None);
-    assert_eq!(h.state().ui.tool, Tool::Brush);
+    let mut app = lassos_on_q(true);
+    q_key(&mut app, true, 2);
+    assert_eq!(app.ui.tool, Tool::Lasso);
+    assert_eq!(app.ui.spring.as_ref().map(|s| s.keys.clone()), Some(vec!['Q']));
+    assign(&mut app, "N", &[Tool::Lasso]);
+    for _ in 0..30 {
+        testing::frame(&mut app);
+    }
+    q_key(&mut app, false, 4);
+    assert_eq!(app.ui.spring, None);
+    assert_eq!(app.ui.tool, Tool::Brush);
 }
 
 /// The Shift+letter row of a default letter names the tools that letter cycles now.
@@ -167,12 +172,11 @@ fn a_reassigned_default_letter_names_the_tools_it_cycles() {
     let row = crate::shortcut_dispatch::command_rows(&app).into_iter().find(|r| r.command.id == id).unwrap();
     assert_eq!(row.defaults, craft::keymap::Binding::parse("Shift+B").into_iter().collect::<Vec<_>>());
     assert_eq!(next_in_group_label(&app, 'W').as_deref(), Some("Next Object Selection Tool"));
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Move;
-    tap(&mut h, Key::B, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
-    tap(&mut h, Key::B, Modifiers::SHIFT);
-    assert_eq!(h.state().ui.tool, Tool::PolygonLasso);
+    app.ui.tool = Tool::Move;
+    testing::key(&mut app, Key::B, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Lasso);
+    testing::key(&mut app, Key::B, Modifiers::SHIFT);
+    assert_eq!(app.ui.tool, Tool::PolygonLasso);
 }
 
 /// The default keys of the row `id` among the app's catalog rows.
@@ -192,12 +196,11 @@ fn a_shared_letter_row_leaves_a_shift_letter_another_command_has() {
     let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
     let holders: Vec<String> = keymap.holders(&craft::keymap::Chord::parse("Shift+F").unwrap()).into_iter().map(|c| c.id).collect();
     assert_eq!(holders, ["view.screenMode.cycleBack"], "no clash on Shift+F");
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Brush;
-    tap(&mut h, Key::F, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
-    tap(&mut h, Key::F, Modifiers::SHIFT);
-    assert_eq!(h.state().ui.tool, Tool::Lasso, "Shift+F does not step the tools");
+    app.ui.tool = Tool::Brush;
+    testing::key(&mut app, Key::F, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Lasso);
+    testing::key(&mut app, Key::F, Modifiers::SHIFT);
+    assert_eq!(app.ui.tool, Tool::Lasso, "Shift+F does not step the tools");
 }
 
 /// A Shift+letter the user gave another command (the bindings of the shortcut set in use) stays that command's; once
@@ -228,20 +231,19 @@ fn a_further_key_joins_its_letters_group_and_the_main_key_selects_the_tool() {
     app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
     assign(&mut app, "Q", &[Tool::Blur]);
     assign_further(&mut app, "B", Tool::Blur);
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Move;
-    tap(&mut h, Key::B, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Brush);
+    app.ui.tool = Tool::Move;
+    testing::key(&mut app, Key::B, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Brush);
     let brushes = Tool::ALL.into_iter().filter(|t| t.key() == 'B').count();
     let mut seen = Vec::new();
     for _ in 0..=brushes {
-        tap(&mut h, Key::B, Modifiers::SHIFT);
-        seen.push(h.state().ui.tool);
+        testing::key(&mut app, Key::B, Modifiers::SHIFT);
+        seen.push(app.ui.tool);
     }
     assert!(seen.contains(&Tool::Blur), "Shift+B reaches Blur: {seen:?}");
     assert_eq!(seen.last(), Some(&Tool::Brush), "and wraps: {seen:?}");
-    tap(&mut h, Key::Q, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Blur);
+    testing::key(&mut app, Key::Q, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Blur);
 }
 
 /// Blur shares B with the brushes and has Q for itself: Q selects Blur, not the group's last tool (#21295).
@@ -251,12 +253,11 @@ fn a_further_key_of_its_own_selects_the_tool_that_shares_its_main_letter() {
     app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
     assign(&mut app, "B", &[Tool::Blur]);
     assign_further(&mut app, "Q", Tool::Blur);
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Move;
-    tap(&mut h, Key::B, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Brush);
-    tap(&mut h, Key::Q, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Blur);
+    app.ui.tool = Tool::Move;
+    testing::key(&mut app, Key::B, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Brush);
+    testing::key(&mut app, Key::Q, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Blur);
 }
 
 /// The dialog marks the toolbar's Hand Tool as alone on H, although the workspaces' hand tools have H too, and a
@@ -276,16 +277,15 @@ fn the_toolbars_shared_group_leaves_the_workspace_tools_out() {
 fn a_further_key_picks_within_its_own_letters_group() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     assign_further(&mut app, "K", Tool::Move);
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Move;
-    tap(&mut h, Key::K, Modifiers::SHIFT);
-    assert_eq!(h.state().ui.tool, Tool::Frame);
-    tap(&mut h, Key::B, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Brush);
-    tap(&mut h, Key::K, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Frame, "K comes back to its group's last tool");
-    tap(&mut h, Key::K, Modifiers::SHIFT);
-    assert_eq!(h.state().ui.tool, Tool::Move);
+    app.ui.tool = Tool::Move;
+    testing::key(&mut app, Key::K, Modifiers::SHIFT);
+    assert_eq!(app.ui.tool, Tool::Frame);
+    testing::key(&mut app, Key::B, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Brush);
+    testing::key(&mut app, Key::K, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Frame, "K comes back to its group's last tool");
+    testing::key(&mut app, Key::K, Modifiers::SHIFT);
+    assert_eq!(app.ui.tool, Tool::Move);
 }
 
 /// Q is a further key of Blur and Sharpen and no tool's main key: Q picks within the two, whatever their main keys, and
@@ -300,17 +300,16 @@ fn a_letter_tools_have_only_as_a_further_key_picks_within_them() {
         assign_further(&mut app, "Q", Tool::Blur);
         assign_further(&mut app, "Q", Tool::Sharpen);
         app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift_switch);
-        let mut h = app_harness(app);
-        h.state_mut().ui.tool = Tool::Move;
-        tap(&mut h, Key::Q, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, Tool::Blur);
-        tap(&mut h, Key::Q, if shift_switch { Modifiers::SHIFT } else { Modifiers::NONE });
-        assert_eq!(h.state().ui.tool, Tool::Sharpen);
-        tap(&mut h, Key::V, Modifiers::NONE);
-        tap(&mut h, Key::Q, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, Tool::Sharpen, "Q comes back to its group's last tool");
-        tap(&mut h, Key::N, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, Tool::Blur);
+        app.ui.tool = Tool::Move;
+        testing::key(&mut app, Key::Q, Modifiers::NONE);
+        assert_eq!(app.ui.tool, Tool::Blur);
+        testing::key(&mut app, Key::Q, if shift_switch { Modifiers::SHIFT } else { Modifiers::NONE });
+        assert_eq!(app.ui.tool, Tool::Sharpen);
+        testing::key(&mut app, Key::V, Modifiers::NONE);
+        testing::key(&mut app, Key::Q, Modifiers::NONE);
+        assert_eq!(app.ui.tool, Tool::Sharpen, "Q comes back to its group's last tool");
+        testing::key(&mut app, Key::N, Modifiers::NONE);
+        assert_eq!(app.ui.tool, Tool::Blur);
     }
 }
 
@@ -326,17 +325,16 @@ fn a_further_key_that_is_no_letter_selects_just_its_tool() {
         let alternates = json!({crate::tool_shortcuts::id(Tool::Blur): ["F10"]});
         app.run("edit.keyboardShortcuts", json!({"alternates": alternates, "checkMenuKeys": false})).unwrap();
         app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift_switch);
-        let mut h = app_harness(app);
-        h.state_mut().ui.tool = Tool::Blur;
+        app.ui.tool = Tool::Blur;
         for _ in 0..2 {
-            tap(&mut h, Key::F10, Modifiers::NONE);
-            assert_eq!(h.state().ui.tool, Tool::Blur);
+            testing::key(&mut app, Key::F10, Modifiers::NONE);
+            assert_eq!(app.ui.tool, Tool::Blur);
         }
-        tap(&mut h, Key::N, if shift_switch { Modifiers::SHIFT } else { Modifiers::NONE });
-        assert_eq!(h.state().ui.tool, Tool::Sharpen);
-        tap(&mut h, Key::V, Modifiers::NONE);
-        tap(&mut h, Key::F10, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, Tool::Blur);
+        testing::key(&mut app, Key::N, if shift_switch { Modifiers::SHIFT } else { Modifiers::NONE });
+        assert_eq!(app.ui.tool, Tool::Sharpen);
+        testing::key(&mut app, Key::V, Modifiers::NONE);
+        testing::key(&mut app, Key::F10, Modifiers::NONE);
+        assert_eq!(app.ui.tool, Tool::Blur);
     }
 }
 
@@ -350,10 +348,9 @@ fn a_further_letter_wins_over_another_commands_default() {
             app.run("edit.keyboardShortcuts", json!({"set": {crate::tool_shortcuts::id(Tool::Blur): main}})).unwrap();
         }
         assign_further(&mut app, "N", Tool::Blur);
-        let mut h = app_harness(app);
-        h.state_mut().ui.tool = Tool::Move;
-        tap(&mut h, Key::N, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, Tool::Blur, "main key {main:?}");
+        app.ui.tool = Tool::Move;
+        testing::key(&mut app, Key::N, Modifiers::NONE);
+        assert_eq!(app.ui.tool, Tool::Blur, "main key {main:?}");
     }
 }
 
@@ -363,11 +360,10 @@ fn a_further_key_cycles_with_the_one_tool_that_has_it_as_its_main_letter() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     assign_further(&mut app, "K", Tool::Move);
     app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = false);
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Frame;
+    app.ui.tool = Tool::Frame;
     for want in [Tool::Move, Tool::Frame] {
-        tap(&mut h, Key::K, Modifiers::NONE);
-        assert_eq!(h.state().ui.tool, want);
+        testing::key(&mut app, Key::K, Modifiers::NONE);
+        assert_eq!(app.ui.tool, want);
     }
 }
 
@@ -389,16 +385,12 @@ fn a_held_letter_tools_have_only_as_a_further_key_springs_back() {
     app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
     assign_further(&mut app, "Q", Tool::Lasso);
     assign_further(&mut app, "Q", Tool::PolygonLasso);
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Brush;
-    let q = |pressed| egui::Event::Key { key: Key::Q, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-    h.event(q(true));
-    h.run_steps(30);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
-    h.event(q(false));
-    h.run_steps(4);
-    assert_eq!(h.state().ui.tool, Tool::Brush);
-    assert_eq!(h.state().ui.spring, None);
+    app.ui.tool = Tool::Brush;
+    q_key(&mut app, true, 30);
+    assert_eq!(app.ui.tool, Tool::Lasso);
+    q_key(&mut app, false, 4);
+    assert_eq!(app.ui.tool, Tool::Brush);
+    assert_eq!(app.ui.spring, None);
 }
 
 /// Brush keeps B with its group and has Q for itself: Q selects Brush also when B's last tool is another (#21295).
@@ -407,10 +399,9 @@ fn a_further_key_of_the_groups_first_tool_selects_it() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
     assign_further(&mut app, "Q", Tool::Brush);
-    let mut h = app_harness(app);
-    h.state_mut().ui.tool = Tool::Brush;
-    tap(&mut h, Key::B, Modifiers::SHIFT);
-    assert_ne!(h.state().ui.tool, Tool::Brush);
-    tap(&mut h, Key::Q, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::Brush);
+    app.ui.tool = Tool::Brush;
+    testing::key(&mut app, Key::B, Modifiers::SHIFT);
+    assert_ne!(app.ui.tool, Tool::Brush);
+    testing::key(&mut app, Key::Q, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Brush);
 }

@@ -13,9 +13,8 @@ fn a_tool_key_passes_over_a_remapped_tool_to_the_last_one_it_picks() {
     app.run("prefs.set", json!({"path": "shortcuts.tools.select.polygonLasso", "value": "F6"})).unwrap();
     app.ui.remember_group_tool(Tool::MagneticLasso);
     app.ui.remember_group_tool(Tool::PolygonLasso);
-    let mut h = app_harness(app);
-    tap(&mut h, Key::L, Modifiers::NONE);
-    assert_eq!(h.state().ui.tool, Tool::MagneticLasso);
+    testing::key(&mut app, Key::L, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::MagneticLasso);
 }
 
 /// The Pen's unfinished points: the draft in `ui.pen`, as the tool host keeps it.
@@ -188,7 +187,9 @@ fn web_paste_key_and_paste_event_are_one_press() {
 /// shortcut for it (C picks no Crop tool after a copy, V no Move tool after a paste).
 #[test]
 fn a_clipboard_shortcut_leaves_its_letter_free() {
-    let mut h = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    crate::panel_docking::probe::only_documents(&mut app);
+    let mut h = app_harness(app);
     for (event, key, tool) in [(egui::Event::Copy, Key::C, Tool::Crop), (egui::Event::Paste("x".into()), Key::V, Tool::Move)] {
         h.state_mut().ui.tool = Tool::Brush;
         h.run_steps(2);

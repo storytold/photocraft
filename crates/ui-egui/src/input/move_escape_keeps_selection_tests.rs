@@ -4,6 +4,7 @@
 use egui::{Key, Modifiers};
 use serde_json::json;
 
+use super::brush_escape_keeps_selection_tests as canvas_only;
 use crate::layers_panel_nodes::{H, click, harness, name_point};
 use crate::state::Tool;
 
@@ -34,17 +35,6 @@ fn escape(h: &mut H) {
 
 const SELECTED: photocraft_geom::Rect = photocraft_geom::Rect { x0: 100, y0: 100, x1: 300, y1: 300 };
 
-#[test]
-fn move_escape_keeps_the_selection_and_adds_no_history_state() {
-    let mut h = window();
-    let steps = history(&h);
-    for nth in ["first", "second"] {
-        escape(&mut h);
-        assert_eq!(selection_bounds(&h), Some(SELECTED), "the {nth} Escape keeps the selection");
-        assert_eq!(history(&h), steps, "the {nth} Escape adds no Deselect state");
-    }
-}
-
 /// Two Escapes, so one reaches the canvas whether or not the clicked row takes the first (#28386).
 #[test]
 fn move_escape_after_a_layer_row_click_keeps_the_selection() {
@@ -57,17 +47,33 @@ fn move_escape_after_a_layer_row_click_keeps_the_selection() {
         assert_eq!(selection_bounds(&h), Some(SELECTED), "the {nth} Escape keeps the selection");
         assert_eq!(history(&h), steps, "the {nth} Escape adds no history state");
     }
+    // The window hands an idle Escape on: a tool that deselects still does.
+    h.state_mut().ui.tool = Tool::Eyedropper;
+    h.run_steps(2);
+    escape(&mut h);
+    assert_eq!(selection_bounds(&h), None, "the Eyedropper's Escape deselects");
+}
+
+#[test]
+fn move_escape_keeps_the_selection_and_adds_no_history_state() {
+    let mut app = canvas_only::selected(Tool::Move);
+    let steps = canvas_only::history(&app);
+    for nth in ["first", "second"] {
+        canvas_only::escape(&mut app);
+        assert_eq!(canvas_only::selection_bounds(&app), Some(canvas_only::SELECTED), "the {nth} Escape keeps the selection");
+        assert_eq!(canvas_only::history(&app), steps, "the {nth} Escape adds no Deselect state");
+    }
 }
 
 #[test]
 fn move_escape_still_resets_a_rotated_view_and_leaves_full_screen() {
-    let mut h = window();
-    h.state_mut().ui.views[0].rotation = 40.0;
-    escape(&mut h);
-    assert_eq!(h.state().ui.views[0].rotation, 0.0, "the rotated view is reset");
-    h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
-    h.run_steps(2);
-    escape(&mut h);
-    assert_eq!(h.state().ui.view.screen_mode, craft::ui::shell::ScreenMode::Standard, "full screen is left");
-    assert_eq!(selection_bounds(&h), Some(SELECTED), "the selection stays");
+    let mut app = canvas_only::selected(Tool::Move);
+    app.ui.views[0].rotation = 40.0;
+    canvas_only::escape(&mut app);
+    assert_eq!(app.ui.views[0].rotation, 0.0, "the rotated view is reset");
+    app.ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
+    crate::canvas::testing::frame(&mut app);
+    canvas_only::escape(&mut app);
+    assert_eq!(app.ui.view.screen_mode, craft::ui::shell::ScreenMode::Standard, "full screen is left");
+    assert_eq!(canvas_only::selection_bounds(&app), Some(canvas_only::SELECTED), "the selection stays");
 }
