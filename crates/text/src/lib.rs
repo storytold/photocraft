@@ -66,7 +66,7 @@ use photocraft_doc::TextLayer;
 
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
 pub use cut_text::CutText;
-pub use fit_size::{FitSize, FitTo};
+pub use fit_size::{FitSize, FitTo, Misfit};
 pub use font_class::{FamilyTraits, FontClass, FontFormat};
 pub use fonts::{FaceInfo, FontDb, ResolvedFont};
 pub use layout::{

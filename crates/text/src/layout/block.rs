@@ -794,6 +794,7 @@ fn append(out: &mut TextLayout, l: TextLayout, paragraph: usize, offset: usize, 
         i.empty_caret_x = i.empty_caret_x.map(|c| c + dx);
         i
     }));
+    out.hangs.extend(l.hangs);
     out.faces.extend(l.faces);
     out.glyph_ranges.extend(l.glyph_ranges.into_iter().map(shifted));
     out.styles.extend(l.styles);

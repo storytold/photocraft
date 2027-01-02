@@ -212,9 +212,10 @@ fn a_size_that_fits_is_found_when_the_smallest_does_not() {
     let plain = s.execute("type.create", json!({"text": "A", "box": [20, 20, 500, 100], "fitBox": true})).unwrap();
     assert_eq!(lifted["fit"], plain["fit"]);
     assert_eq!(lifted["fit"]["fits"], true);
-    // Limits closer together than the sizes tried: 12.01 pt would fit, but is above the largest allowed.
+    // Limits closer together than the sizes tried: 12.01 pt would fit, but is above the largest allowed. Only
+    // the letter stands out, so the lines keep the largest size.
     let narrow = json!({"text": "A", "box": [20, 20, 500, 100], "fitBox": true, "baselineShift": 4.2028, "minSize": 12.001, "maxSize": 12.006});
-    assert_eq!(s.execute("type.create", narrow).unwrap()["fit"], json!({"size": 12.001, "fits": false}));
+    assert_eq!(s.execute("type.create", narrow).unwrap()["fit"], json!({"size": 12.006, "fits": false}));
 }
 
 #[test]
@@ -257,4 +258,87 @@ fn limits_a_scaled_layer_cannot_show_are_refused() {
     let error = s.execute("type.setStyle", json!({"metricsAsShown": true, "minSize": 800, "maxSize": 1000, "fitWidth": 5000})).unwrap_err().to_string();
     assert!(error.contains("50 %"), "{error}");
     assert_eq!(undo_steps(&s), steps);
+}
+
+/// A large vertical scale or an upward warp carries letters out of the box at every size: the text keeps the
+/// largest size at which its lines fit, not minSize, and the warning says what stands out.
+#[test]
+fn letters_out_of_the_box_at_every_size_keep_the_largest_size_whose_lines_fit() {
+    let mut s = session();
+    let scaled = s.execute("type.create", json!({"text": "Ågj", "box": [20, 20, 500, 100], "fitBox": true, "verticalScale": 1000})).unwrap();
+    s.execute("type.create", json!({"text": HEADLINE, "box": [20, 20, 500, 120], "size": 12})).unwrap();
+    s.execute("type.warpText", json!({"style": "arcUpper", "bend": 100})).unwrap();
+    let warped = s.execute("type.setStyle", json!({"fitBox": true})).unwrap();
+    for made in [scaled, warped] {
+        assert_eq!(made["fit"]["fits"], false, "{made}");
+        assert!(made.get("textCut").is_none(), "{made}");
+        let size = made["fit"]["size"].as_f64().unwrap();
+        assert!(size > 1.0, "{made}");
+        let warning = made["warnings"][0].as_str().unwrap();
+        assert!(warning.contains("letters outside") && !warning.contains("minSize"), "{warning}");
+        // A little larger, and the lines no longer fit either.
+        let larger = s.execute("type.setStyle", json!({"layer": made["layer"], "fitBox": true, "minSize": size + 0.5, "maxSize": size + 0.5})).unwrap();
+        let warning = larger["warnings"].as_array().unwrap().last().unwrap().as_str().unwrap();
+        assert!(warning.contains("at minSize") && !warning.contains("letters outside"), "{warning}");
+    }
+}
+
+/// Hanging punctuation stands outside the box on purpose: a quoted line fits with its marks outside.
+#[test]
+fn hanging_punctuation_is_not_text_outside_the_box() {
+    let mut s = session();
+    let quoted = "\u{201C}Summer concerts in the harbour.\u{201D}";
+    let fit = |s: &mut Session, hanging: bool| {
+        s.execute("type.create", json!({"text": quoted, "box": [20, 20, 500, 120], "fitBox": true, "hangingPunctuation": hanging})).unwrap()
+    };
+    let inside = fit(&mut s, false);
+    let hanging = fit(&mut s, true);
+    assert_eq!(hanging["fit"]["fits"], true, "{hanging}");
+    assert!(hanging.get("warnings").is_none() && hanging.get("textCut").is_none(), "{hanging}");
+    // The opening mark is drawn left of the box, and the marks take no room from the letters.
+    assert!(hanging["bounds"][0].as_i64().unwrap() < 20, "{hanging}");
+    assert!(hanging["fit"]["size"].as_f64() >= inside["fit"]["size"].as_f64(), "{hanging} {inside}");
+}
+
+/// Limits as shown are checked in the points the layer holds: twice as large on a layer shown at 200 %, and half on one at 50 %.
+#[test]
+fn limits_as_shown_are_checked_after_the_layers_scale() {
+    let mut s = session();
+    s.execute("type.create", json!({"text": "A", "x": 40, "y": 400, "size": 20})).unwrap();
+    s.execute("edit.transform", json!({"scaleX": 200, "scaleY": 200})).unwrap();
+    let large = s.execute("type.setStyle", json!({"metricsAsShown": true, "fitWidth": 100000, "minSize": 1500, "maxSize": 2000})).unwrap();
+    assert_eq!(large["fit"], json!({"size": 2000.0, "width": width(&large), "fits": true}), "{large}");
+
+    s.execute("type.create", json!({"text": "A", "x": 40, "y": 200, "size": 20})).unwrap();
+    s.execute("edit.transform", json!({"scaleX": 50, "scaleY": 50})).unwrap();
+    let before = s.execute("type.info", json!({})).unwrap();
+    let steps = undo_steps(&s);
+    for params in [json!({"maxSize": 1000}), json!({"minSize": 700, "maxSize": 900}), json!({"minSize": 0.001})] {
+        let mut params = params;
+        params.as_object_mut().unwrap().extend([("metricsAsShown".into(), json!(true)), ("fitWidth".into(), json!(5000))]);
+        let error = s.execute("type.setStyle", params.clone()).unwrap_err().to_string();
+        assert!(error.contains("as shown on this layer") && error.contains("50 %"), "{params}: {error}");
+    }
+    assert_eq!(undo_steps(&s), steps);
+    assert_eq!(s.execute("type.info", json!({})).unwrap()["runs"], before["runs"]);
+}
+
+/// Empty or blank text has no size to choose: the fit is refused and nothing changes.
+#[test]
+fn a_fit_on_blank_text_is_refused() {
+    let mut s = session();
+    let steps = undo_steps(&s);
+    for text in ["", "   ", "\n\t "] {
+        for params in [json!({"text": text, "x": 40, "y": 200, "fitWidth": 300}), json!({"text": text, "box": [20, 20, 300, 100], "fitBox": true})] {
+            let error = s.execute("type.create", params.clone()).unwrap_err().to_string();
+            assert!(error.contains("no text to fit"), "{params}: {error}");
+        }
+    }
+    assert_eq!(undo_steps(&s), steps);
+    s.execute("type.create", json!({"text": "  ", "x": 40, "y": 200, "size": 20})).unwrap();
+    let (before, steps) = (s.execute("type.info", json!({})).unwrap(), undo_steps(&s));
+    let error = s.execute("type.setStyle", json!({"fitWidth": 300, "color": "#ff0000"})).unwrap_err().to_string();
+    assert!(error.contains("no text to fit"), "{error}");
+    assert_eq!(undo_steps(&s), steps);
+    assert_eq!(s.execute("type.info", json!({})).unwrap()["runs"], before["runs"]);
 }

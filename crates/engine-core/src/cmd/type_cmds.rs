@@ -197,7 +197,7 @@ fn check_antialias(p: &Value) -> std::result::Result<(), String> {
 
 /// The `check_params` hook: an `autoLeading`, a hyphenation limit or a spacing outside its range, a `hyphenateCapitalized`
 /// or `hangingPunctuation` that is no boolean, a `kinsoku` or `mojikumi` it cannot take, a `type.edit` `antialias` that names no
-/// method, or a `paragraph` to paste that cannot be applied, is refused before a floating selection drops, so a refused
+/// method, a `paragraph` to paste that cannot be applied, fit keys that cannot be met, or any fit key on `type.createSelection`, is refused before a floating selection drops, so a refused
 /// call changes nothing and adds no History step. The commands check it again when they run (direct callers).
 pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id == "type.pasteTextAttributes" {
@@ -215,7 +215,9 @@ pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
             None => Ok(()),
         };
     }
-    if id != "type.createSelection" {
+    if id == "type.createSelection" {
+        fit::refuse_fit(p).map_err(|m| bad(id, m))?;
+    } else {
         fit::parse(p).map_err(|m| bad(id, m))?;
     }
     check_paragraph_values(p).map_err(|m| bad(id, m))
@@ -1894,7 +1896,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"hangingPunctuation":bool?,"kinsoku":"none|jisWeak|jisMaximum"?,"mojikumi":"none|set1|set2|set3|set4"? (both kept and saved, no effect on the layout yet),"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), "fitWidth":px? (point text, instead of "size": as large as fits, the drawn letters at most this wide) or "fitBox":bool? (paragraph text, instead of "size": as large as fits the box with no word broken), "maxSize":pt=1296 and "minSize":pt=1 (limits of either), …character keys: "font","size":pt=12,"color",…} → layer, bounds, "fit":{"size":pt chosen,"width":px (fitWidth),"fits":bool (false: too large even at minSize, the size it then has)}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"hangingPunctuation":bool?,"kinsoku":"none|jisWeak|jisMaximum"?,"mojikumi":"none|set1|set2|set3|set4"? (both kept and saved, no effect on the layout yet),"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), "fitWidth":px? (point text, instead of "size": as large as fits, the drawn letters at most this wide) or "fitBox":bool? (paragraph text, instead of "size": as large as fits the box with no word broken), "maxSize":pt=1296 and "minSize":pt=1 (limits of either; a fit on empty or blank text is refused), …character keys: "font","size":pt=12,"color",…} → layer, bounds, "fit":{"size":pt chosen,"width":px (fitWidth),"fits":bool (false, with a warning that says why: it fits at no size allowed and is set in minSize, or, where only letters stand out of the box at every size, in the largest size at which its lines fit)}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1903,9 +1905,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     t.antialias = antialias_named(a);
                 }
                 let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-                let (dpi, sample) = (doc.resolution_dpi, doc.pixel_format().sample);
+                let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
                 let fitted = match fit::parse(p).map_err(|m| bad("type.create", m))? {
-                    Some(fit) => Some(fit.apply(&mut t, dpi, sample).map_err(|m| bad("type.create", m))?),
+                    Some(fit) => Some(fit.apply(&mut t, dpi, format).map_err(|m| bad("type.create", m))?),
                     None => None,
                 };
                 let given = p.get("name").and_then(Value::as_str).map(str::to_string);
@@ -2234,7 +2236,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-                let (dpi, sample) = (doc.resolution_dpi, doc.pixel_format().sample);
+                let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
                 let mut fitted = None;
                 let ids = with_text_targets(s, p, style_label(p), |t, (a, b)| {
                     let props = shown_style_params(t, p)?;
@@ -2253,7 +2255,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         });
                     }
                     if let Some(fit) = &fit {
-                        fitted = Some(fit.apply(t, dpi, sample).map_err(|m| bad("type.setStyle", m))?);
+                        fitted = Some(fit.apply(t, dpi, format).map_err(|m| bad("type.setStyle", m))?);
                     }
                     Ok(())
                 })?;
@@ -2729,6 +2731,7 @@ mod cut_text_tests;
 mod edit_antialias_values_tests;
 #[path = "type_fit.rs"]
 pub(crate) mod fit;
+pub use fit::refuse_fit;
 #[cfg(test)]
 #[path = "type_fit_tests.rs"]
 mod fit_tests;
