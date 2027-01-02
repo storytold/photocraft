@@ -2024,14 +2024,21 @@ fn import_flattened(
     }
     match flat_composite(file, merged.as_ref(), craft_psd::compression::MAX_DECODED_BYTES) {
         Ok(mut img) => {
+            // A marker left over from a layered file can make the composite reader use
+            // the Quick Mask as alpha. Resource 1022 identifies the mask unambiguously.
+            // A transparent palette entry still wins, even inside the selection.
+            let mask_as_alpha = h.color_mode == PsdMode::Indexed && indexed_quick_mask_index(file) == Some(1) && file.merged_has_alpha();
+            let transparent = doc.color_table.as_ref().and_then(|t| t.transparent);
             if h.color_mode == PsdMode::Indexed
-                && let Some(t) = doc.color_table.as_ref().and_then(|t| t.transparent)
+                && (mask_as_alpha || transparent.is_some())
                 && let Some(Ok(all)) = merged
                 && let Some(indices) = sizes.and_then(|(_, plane)| merged_plane(all, 0, plane))
             {
                 for (px, &i) in img.data.as_chunks_mut::<4>().0.iter_mut().zip(indices) {
-                    if i == t {
+                    if Some(i) == transparent {
                         px[3] = 0;
+                    } else if mask_as_alpha {
+                        px[3] = 255;
                     }
                 }
             }
@@ -2060,6 +2067,13 @@ fn import_flattened(
     }
 }
 
+fn indexed_quick_mask_index(file: &PsdFile) -> Option<usize> {
+    let r = file.resource(crate::channel_map::QUICK_MASK_INFO)?;
+    let &[hi, lo] = r.data.get(..2)? else { return None };
+    let idx = u16::from_be_bytes([hi, lo]);
+    (file.header.depth == 8 && (1..file.header.channels).contains(&idx)).then_some(usize::from(idx))
+}
+
 /// The Quick Mask of an Indexed file: the extra channel resource 1022 names, past the index
 /// plane, with its DisplayInfo record (colour, opacity, kind). Other extra channels of these
 /// files are not read.
@@ -2071,12 +2085,7 @@ fn import_indexed_quick_mask(
     doc: &mut Document,
     cx: &mut Ctx<'_>,
 ) {
-    let (Some(r), Some(Ok(all)), Some((_, plane))) = (file.resource(crate::channel_map::QUICK_MASK_INFO), merged, sizes) else { return };
-    let Some(&[hi, lo]) = r.data.get(..2) else { return };
-    let idx = usize::from(u16::from_be_bytes([hi, lo]));
-    if idx < 1 || idx >= usize::from(file.header.channels) || file.header.depth != 8 {
-        return;
-    }
+    let (Some(idx), Some(Ok(all)), Some((_, plane))) = (indexed_quick_mask_index(file), merged, sizes) else { return };
     let Some(p) = merged_plane(all, idx, plane) else {
         return cx.warn_unreadable_data(format!("merged extra channel {idx} is incomplete and was not imported"));
     };
