@@ -36,6 +36,137 @@ fn names_keep_spaces_replace_illegal_characters_and_number_duplicates_downwards(
 }
 
 #[test]
+fn repeated_layers_probe_each_numbered_candidate_only_once() {
+    let docs = vec![named("Dup"); 1024];
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(probes, docs.len() * 2 - 1, "one plain probe per layer and one per numbered file");
+    for (i, name) in names.iter().rev().enumerate() {
+        assert_eq!(*name, if i == 0 { "Dup.png".to_owned() } else { format!("Dup-{i}.png") });
+    }
+}
+
+#[test]
+fn distinct_long_stems_share_numbered_probes_after_truncation() {
+    let prefix = "é".repeat(100);
+    let docs: Vec<_> = (0..1024).map(|i| named(&format!("{prefix}{i}"))).collect();
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(probes, docs.len() * 2 - 1);
+    for (i, name) in names.iter().rev().enumerate() {
+        assert_eq!(*name, generated_export_name(&prefix, "png", (i > 0).then_some(i as u64)));
+    }
+}
+
+#[test]
+fn distinct_stems_share_probes_when_wider_suffixes_drop_their_last_character() {
+    let prefix = "x".repeat(191);
+    let groups = 128;
+    let mut docs = vec![named(&format!("{prefix}-10"))];
+    let mut expected = vec![format!("{prefix}-10.png")];
+    for i in 0..groups {
+        let tail = char::from_u32(0x4e00 + i).unwrap();
+        let stem = format!("{prefix}{tail}");
+        docs.extend((0..11).map(|_| named(&stem)));
+        expected.push(format!("{stem}.png"));
+        expected.extend((1..10).map(|n| format!("{stem}-{n}.png")));
+        expected.push(format!("{prefix}-{}.png", 11 + i));
+    }
+    docs.reverse();
+    expected.reverse();
+
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(names, expected);
+    // Every layer gets a plain probe, ten per group also need a suffix, and literal -10 is tried once.
+    assert_eq!(probes, docs.len() + 10 * groups as usize + 1);
+}
+
+#[test]
+fn ascii_case_variants_share_probes_and_keep_their_spelling() {
+    let docs: Vec<_> = (0..1024)
+        .map(|mask| {
+            let spelling: String = b"exportname"
+                .iter()
+                .enumerate()
+                .map(|(bit, &byte)| char::from(if mask & (1 << bit) == 0 { byte } else { byte.to_ascii_uppercase() }))
+                .collect();
+            named(&spelling)
+        })
+        .collect();
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(probes, docs.len() * 2 - 1);
+    for (i, (name, doc)) in names.iter().zip(&docs).rev().enumerate() {
+        assert_eq!(*name, if i == 0 { format!("{}.png", doc.name) } else { format!("{}-{i}.png", doc.name) });
+    }
+}
+
+#[test]
+fn canonically_equivalent_short_stems_share_numbered_probes() {
+    let docs: Vec<_> = (0..1024)
+        .map(|mask| {
+            let spelling: String = (0..10).map(|bit| if mask & (1 << bit) == 0 { "é" } else { "e\u{301}" }).collect();
+            named(&spelling)
+        })
+        .collect();
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(probes, docs.len() * 2 - 1);
+    for (i, (doc, name)) in docs.iter().zip(names).rev().enumerate() {
+        assert_eq!(name, generated_export_name(&doc.name, "png", (i > 0).then_some(i as u64)));
+    }
+}
+
+#[test]
+fn remembered_suffixes_keep_the_first_available_name_across_literal_gaps_and_aliases() {
+    // Top first. The slash and colon produce the same stem; literals take 1 and 3, then 5 after 2 was chosen.
+    let layers = ["a/b", "A_B-1", "a_b-3", "a:b", "a_b-5", "a/b", "a:b", "CON", "CON_", "CON", "...", "layer", " . ", "ς", "σ", "ς", "K", "K", "K"];
+    let mut docs: Vec<_> = layers.into_iter().map(named).collect();
+    // At two digits a 193-byte cut keeps the composed é but separates the combining mark from e.
+    let prefix = "x".repeat(191);
+    let composed = named(&format!("{prefix}é"));
+    docs.extend(vec![composed; 12]);
+    docs.push(named(&format!("{prefix}e\u{301}")));
+    docs.reverse();
+
+    // The original first-free search, restarting at 1 for each layer.
+    let mut used = std::collections::HashSet::new();
+    let mut expected = Vec::new();
+    for doc in docs.iter().rev() {
+        let stem = layer_file_stem(&doc.name);
+        let mut name = generated_export_name(&stem, "png", None);
+        let mut n = 1;
+        while export_name_keys(&name).iter().any(|key| used.contains(key)) {
+            name = generated_export_name(&stem, "png", Some(n));
+            n += 1;
+        }
+        used.extend(export_name_keys(&name));
+        expected.push(name);
+    }
+    expected.reverse();
+    let names = layer_file_names(&docs, "png");
+    assert_eq!(names, expected);
+    assert_eq!(&names[names.len() - 7..], ["a_b-6.png", "a_b-4.png", "a_b-5.png", "a_b-2.png", "a_b-3.png", "A_B-1.png", "a_b.png"]);
+    assert_eq!(names[0], format!("{prefix}e-10.png"));
+}
+
+#[test]
 fn equivalent_unicode_layer_names_are_numbered_without_changing_their_spelling() {
     let docs = [named("Café"), named("Cafe\u{301}"), named("CAFE\u{301}-1"), named("Cafè")];
     assert_eq!(layer_file_names(&docs, "png"), ["Café-2.png", "Cafe\u{301}.png", "CAFE\u{301}-1.png", "Cafè.png"]);

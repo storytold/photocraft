@@ -1963,21 +1963,75 @@ fn export_name_keys(name: &str) -> [String; 2] {
 /// as a case-insensitive destination (a default Windows or macOS volume) treats `Logo` and `logo`
 /// as one file, which a second write would silently replace.
 fn layer_file_names(docs: &[Document], ext: &str) -> Vec<String> {
+    layer_file_names_with(docs, ext, generated_export_name)
+}
+
+fn layer_file_names_with(docs: &[Document], ext: &str, mut generate: impl FnMut(&str, &str, Option<u64>) -> String) -> Vec<String> {
+    use std::borrow::Cow;
+
     // A name is taken when its upper-cased or its lower-cased form is: upper-casing joins `σ` and `ς`
     // (Windows folds that way), lower-casing joins `K` and the Kelvin sign `K` (which APFS treats as
     // one name). Neither folding alone catches both.
-    let taken = |used: &std::collections::HashSet<String>, name: &str| export_name_keys(name).iter().any(|key| used.contains(key));
     let mut used = std::collections::HashSet::new();
+    // Suffixes of different widths leave different byte budgets for the stem. Keep one
+    // cursor per truncated prefix at each width so newly coalescing stems share progress.
+    let mut next_suffix = Vec::<std::collections::HashMap<String, u64>>::new();
+    let numbered_stem_limit = MAX_GENERATED_EXPORT_NAME_BYTES.saturating_sub(ext.len()).saturating_sub("-1.".len());
+    let canonical_stem_limit = numbered_stem_limit.saturating_sub(u64::MAX.ilog10() as usize);
     let mut names = vec![String::new(); docs.len()];
     for (i, doc) in docs.iter().enumerate().rev() {
         let stem = layer_file_stem(&doc.name);
-        let mut name = generated_export_name(&stem, ext, None);
-        let mut n = 1u64;
-        while taken(&used, &name) {
-            name = generated_export_name(&stem, ext, Some(n));
-            n = n.saturating_add(1);
+        let mut name = generate(&stem, ext, None);
+        let mut keys = export_name_keys(&name);
+        if keys.iter().any(|key| used.contains(key)) {
+            let mut n = 1u64;
+            loop {
+                let extra_digits = n.ilog10() as usize;
+                let limit = numbered_stem_limit.saturating_sub(extra_digits);
+                let prefix = &stem[..stem.floor_char_boundary(limit)];
+                let prefix = if prefix.is_ascii() {
+                    if prefix.bytes().any(|byte| byte.is_ascii_uppercase()) { Cow::Owned(prefix.to_ascii_lowercase()) } else { Cow::Borrowed(prefix) }
+                } else if stem.len() <= canonical_stem_limit && !unicode_normalization::is_nfc(prefix) {
+                    // Share the canonical stem only when both spellings fit at every suffix width.
+                    let mut normalized: String = prefix.nfc().collect();
+                    if normalized.len() <= canonical_stem_limit {
+                        if normalized.is_ascii() {
+                            normalized.make_ascii_lowercase();
+                        }
+                        Cow::Owned(normalized)
+                    } else {
+                        Cow::Borrowed(prefix)
+                    }
+                } else {
+                    Cow::Borrowed(prefix)
+                };
+                if next_suffix.len() == extra_digits {
+                    next_suffix.push(std::collections::HashMap::new());
+                }
+                let cursors = &mut next_suffix[extra_digits];
+                let cursor = cursors.get_mut(prefix.as_ref());
+                n = cursor.as_deref().copied().unwrap_or(n);
+                let mut found = false;
+                while n.ilog10() as usize == extra_digits {
+                    name = generate(&stem, ext, Some(n));
+                    keys = export_name_keys(&name);
+                    n = n.saturating_add(1);
+                    if !keys.iter().any(|key| used.contains(key)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if let Some(cursor) = cursor {
+                    *cursor = n;
+                } else {
+                    cursors.insert(prefix.into_owned(), n);
+                }
+                if found {
+                    break;
+                }
+            }
         }
-        used.extend(export_name_keys(&name));
+        used.extend(keys);
         names[i] = name;
     }
     names
