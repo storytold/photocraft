@@ -466,6 +466,21 @@ fn a_hidden_type_layer_greys_the_filters_and_asks_nothing() {
     assert_eq!(active_content(&app), "Type");
 }
 
+/// #30785: Liquify is refused for the depth on a type layer in a 32-bit RGB document, so its item
+/// stays grey and no prompt opens: the text is not rasterized for a Liquify that is then refused.
+#[test]
+fn liquify_on_a_type_layer_in_32_bit_rgb_stays_grey_and_asks_nothing() {
+    let mut app = app_with(Kind::Type);
+    app.run("image.mode.bits32", json!({})).unwrap();
+    let before = past(&app);
+    assert!(filter_needs(&app, "filter.liquify").is_none(), "no rasterize prompt");
+    assert!(!crate::menus::is_enabled(&app, "filter.liquify"), "Filter > Liquify stays grey");
+    assert!(menu(&mut app, "filter.liquify").is_err());
+    assert!(prompt(&app).is_none());
+    assert_eq!(past(&app), before, "nothing was rasterized");
+    assert_eq!(active_content(&app), "Type");
+}
+
 /// The filter prompt offers Convert to Smart Object only where the filter runs as a smart filter
 /// (Vanishing Point edits pixels only), and Rasterize opens the filter on the rasterized layer.
 #[test]
