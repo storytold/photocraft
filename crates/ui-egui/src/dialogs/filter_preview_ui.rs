@@ -155,7 +155,10 @@ pub(crate) fn take_light_click(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return };
     let (Some(st), Some(subject)) = (app.session.active(), subject(app, dialog)) else { return };
     let point = document_point(click, picture_scale(app, ctx, id, dialog, &st.doc, &subject));
-    let Some(moved) = placed_light(&subject.params, light_coordinates(&st.doc, measured_by_canvas(app, &st.doc, &subject), point)) else { return };
+    // The route only matters with a selection: without one both measure the canvas, so a linked source is not read then.
+    let selected = st.doc.selection.as_ref().is_some_and(|selection| !selection.content_bounds().is_empty());
+    let by_canvas = selected && measured_by_canvas(app, &st.doc, &subject);
+    let Some(moved) = placed_light(&subject.params, light_coordinates(&st.doc, by_canvas, point)) else { return };
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
         for (key, value) in moved {
             dialog.set_field(key, FieldValue::Number(value));
