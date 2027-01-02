@@ -1,0 +1,10 @@
+# `cargo xtask design-lint`: sizes, colours and spacing in the UI come from the theme (AGENTS.md rule 14).
+# The rules and the `// design: allow[rule](reason)` marker: crates/design-lint/README.md in storytold/craft-libs.
+# Findings that were there when the check was added are counted in design-lint-baseline.toml; only a rise fails.
+[lint]
+paths = ["crates/ui-egui/src"]
+
+[[exempt]]
+path = "crates/ui-egui/src/theme.rs"
+rules = ["literal-size", "raw-colour", "style-mutation"]
+reason = "defines the app's own theme values and installs them"

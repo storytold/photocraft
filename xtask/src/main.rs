@@ -9,6 +9,8 @@ mod changed_test_candidates;
 mod corpus;
 mod corpus_pins;
 #[cfg(feature = "framework-checks")]
+mod design_lint;
+#[cfg(feature = "framework-checks")]
 mod i18n_report;
 mod ico;
 mod layers;
@@ -36,6 +38,10 @@ commands:
   egui-fork       fail unless Cargo.lock takes every egui package from the craft framework's egui fork
   panel-commands  fail on a shell click handler that changes the document or session directly instead of
                   dispatching a command id (allowlist: xtask/src/panel_commands.rs)
+  design-lint [--all | --write-baseline]
+                  fail on a new hard-coded size, colour or style change in the UI sources (design-lint.toml; the ones
+                  that were there are counted in design-lint-baseline.toml). --all lists every finding, --write-baseline
+                  records the counts again after some were removed
   test-binaries   fail on a single-file test binary (crates/*/tests/*.rs): integration tests are modules of tests/it/main.rs
                   (allowlist: xtask/src/test_binaries.rs)
   script-hosts    fail on app code that starts PowerShell, osascript or another script host, or compiles code with
@@ -44,7 +50,7 @@ commands:
                   one per optional web feature)
   test            workspace tests (cargo nextest when installed, else cargo test), then doctests
   ci [lint | archive [--gpu-shard] | build | tests [--from <dir> [--shard <k>]] [--gpu | --no-gpu] | <step>]
-                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, script-hosts, scorecard (a stale file warns),
+                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, design-lint, script-hosts, scorecard (a stale file warns),
                   tests (nextest --profile ci), panic_hunt, doctests, wasm and the i18n-report, with --locked
                   --features heif (stops at first failure). The gate splits it over its jobs: `lint` runs the
                   steps that need no test build; `archive` builds the tests into the nextest archive at
@@ -94,6 +100,7 @@ fn main() -> ExitCode {
         Some("layers") => cmd_layers(),
         Some("egui-fork") => cmd_egui_fork(),
         Some("panel-commands") => panel_commands::run(&root()),
+        Some("design-lint") => cmd_design_lint(&rest),
         Some("test-binaries") => test_binaries::run(&root()),
         Some("script-hosts") => script_hosts::run(&root()),
         Some("wasm") => cmd_wasm(),
@@ -178,26 +185,36 @@ fn cmd_egui_fork() -> Result<(), String> {
 }
 
 #[cfg(feature = "framework-checks")]
+fn cmd_design_lint(args: &[&str]) -> Result<(), String> {
+    design_lint::run(&root(), args)
+}
+
+#[cfg(feature = "framework-checks")]
 fn cmd_i18n_report() -> Result<(), String> {
     i18n_report::run(&root())
 }
 
 // An explicitly minimal xtask can still run either check when asked for it.
 #[cfg(not(feature = "framework-checks"))]
-fn run_framework_check(name: &str) -> Result<(), String> {
+fn run_framework_check(name: &str, args: &[&str]) -> Result<(), String> {
     let mut c = cargo();
-    c.args(["run", "--locked", "-p", "xtask", "--features", "framework-checks", "--", name]);
+    c.args(["run", "--locked", "-p", "xtask", "--features", "framework-checks", "--", name]).args(args);
     run(c, name)
 }
 
 #[cfg(not(feature = "framework-checks"))]
 fn cmd_egui_fork() -> Result<(), String> {
-    run_framework_check("egui-fork")
+    run_framework_check("egui-fork", &[])
+}
+
+#[cfg(not(feature = "framework-checks"))]
+fn cmd_design_lint(args: &[&str]) -> Result<(), String> {
+    run_framework_check("design-lint", args)
 }
 
 #[cfg(not(feature = "framework-checks"))]
 fn cmd_i18n_report() -> Result<(), String> {
-    run_framework_check("i18n-report")
+    run_framework_check("i18n-report", &[])
 }
 
 fn cmd_layers() -> Result<(), String> {
@@ -364,12 +381,13 @@ type StepFn = fn(&CiOptions) -> Result<(), String>;
 type CiPlan = Vec<(&'static str, StepFn)>;
 
 /// The CI gate's steps, in the order `cargo xtask ci` runs them.
-const CI_STEPS: [(&str, Part, StepFn); 13] = [
+const CI_STEPS: [(&str, Part, StepFn); 14] = [
     ("fmt", Part::Lint, step_fmt),
     ("egui-fork", Part::Lint, |_| cmd_egui_fork()),
     ("clippy", Part::Lint, step_clippy),
     ("layers", Part::Lint, |_| cmd_layers()),
     ("panel-commands", Part::Lint, |_| panel_commands::run(&root())),
+    ("design-lint", Part::Lint, |_| cmd_design_lint(&[])),
     ("test-binaries", Part::Lint, |_| test_binaries::run(&root())),
     ("script-hosts", Part::Lint, |_| script_hosts::run(&root())),
     ("scorecard", Part::Lint, |_| scorecard::ci_step(&root())),

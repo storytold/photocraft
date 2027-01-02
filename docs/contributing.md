@@ -98,6 +98,7 @@ cargo test -p <crates you touched>
 cargo clippy -p <crates> --all-targets -- -D warnings
 cargo xtask layers
 cargo xtask panel-commands  # if you touched ui-egui: click handlers dispatch command ids (AGENTS.md rule 14)
+cargo xtask design-lint     # if you touched ui-egui: sizes and colours come from theme tokens (AGENTS.md rule 14)
 cargo xtask wasm            # if you touched L0–L6
 cargo xtask parity          # if you added commands; commit the regenerated docs/parity-checklist.md
 cargo test -p photocraft-engine --test panic_hunt -- --ignored   # hostile-input sweep over every command

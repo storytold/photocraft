@@ -1,0 +1,183 @@
+# Hard-coded sizes and colours in the UI, counted per file and rule. `cargo xtask design-lint` fails when a
+# count rises. After removing some, record the lower counts with `cargo xtask design-lint --write-baseline`;
+# do not raise a count by hand.
+
+["crates/ui-egui/src/app.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/brush_picker_memo_trials.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/brush_picker_test_rig.rs"]
+"literal-size/vec2" = 2
+
+["crates/ui-egui/src/canvas/canvas_settle_trials.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/canvas/compare_split.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/canvas/crop_past_canvas.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/canvas/cursor_policy.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/canvas/document_display.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/canvas/move_ui.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/canvas/rulers.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/canvas/sampling.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/chrome_settle_trials.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/command_state_trials.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/control/dispatch.rs"]
+style-mutation = 1
+
+["crates/ui-egui/src/dialogs/auto_align_ui.rs"]
+"literal-size/stroke" = 2
+"literal-size/vec2" = 19
+
+["crates/ui-egui/src/dialogs/auto_blend_ui.rs"]
+"literal-size/stroke" = 3
+"literal-size/vec2" = 2
+
+["crates/ui-egui/src/dialogs/brush_preset_dialog.rs"]
+"literal-size/font-id" = 1
+"literal-size/vec2" = 1
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/dialogs/define_brush_dialog.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/dialogs/define_pattern_dialog.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/dialogs/filter_dialog.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/dialogs/find_replace_ui.rs"]
+"literal-size/add-space" = 6
+"literal-size/font-id" = 2
+"literal-size/margin" = 3
+"literal-size/stroke" = 1
+"literal-size/vec2" = 3
+
+["crates/ui-egui/src/dialogs/hdr_manual_ev.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/dialogs/match_font_ui.rs"]
+"literal-size/add-space" = 7
+"literal-size/margin" = 1
+"literal-size/stroke" = 3
+"literal-size/vec2" = 5
+"tooltip/stock" = 1
+
+["crates/ui-egui/src/doc_revision_trials.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/doc_tracked_trials.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/drag_settle_trials.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/file_info_ui.rs"]
+"marker/invalid" = 1
+
+["crates/ui-egui/src/gpu_tests/full_res_preview.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/layers_panel_nodes.rs"]
+"literal-size/vec2" = 4
+
+["crates/ui-egui/src/levels_clipping.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/menu_floor_trials.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/menus/view_cmds/dialogs.rs"]
+"tooltip/stock" = 1
+
+["crates/ui-egui/src/panels/channels_panel.rs"]
+"literal-size/add-space" = 1
+
+["crates/ui-egui/src/panels/color_hud.rs"]
+"literal-size/vec2" = 7
+
+["crates/ui-egui/src/panels/layer_transfer.rs"]
+"literal-size/font-id" = 1
+"literal-size/stroke" = 1
+"literal-size/vec2" = 3
+
+["crates/ui-egui/src/panels/options_bar/selection.rs"]
+"literal-size/corner-radius" = 1
+style-mutation = 1
+
+["crates/ui-egui/src/panels/properties.rs"]
+"literal-size/add-space" = 3
+
+["crates/ui-egui/src/panels/timeline_ui.rs"]
+"literal-size/stroke" = 2
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/panels/variables_ui.rs"]
+"literal-size/stroke" = 3
+"literal-size/vec2" = 3
+
+["crates/ui-egui/src/prefs/prefs_ui/appearance.rs"]
+"raw-colour/const" = 2
+style-mutation = 1
+
+["crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs"]
+"literal-size/vec2" = 4
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/prefs/prefs_ui/customize_toolbar.rs"]
+"literal-size/add-space" = 3
+"tooltip/stock" = 1
+
+["crates/ui-egui/src/prefs/prefs_ui/fields.rs"]
+"literal-size/font-id" = 1
+
+["crates/ui-egui/src/prefs/prefs_ui/save.rs"]
+style-mutation = 1
+
+["crates/ui-egui/src/tools/analysis/canvas.rs"]
+"literal-size/vec2" = 3
+
+["crates/ui-egui/src/tools/frame_tool.rs"]
+"literal-size/stroke" = 5
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/tools/gradient_ui/canvas_testing.rs"]
+"literal-size/vec2" = 1
+
+["crates/ui-egui/src/tools/gradient_ui/tool.rs"]
+"raw-colour/const" = 2
+
+["crates/ui-egui/src/tools/retouch_ui/bar/select.rs"]
+"literal-size/corner-radius" = 1
+
+["crates/ui-egui/src/tools/shape_stroke_ui.rs"]
+"raw-colour/const" = 1
+
+["crates/ui-egui/src/tools/transform_tool/draw.rs"]
+"raw-colour/const" = 2
+
+["crates/ui-egui/src/tools/type_tool/pointer.rs"]
+"raw-colour/const" = 2
+
+["crates/ui-egui/src/tools/vector_ui/test_input.rs"]
+"literal-size/vec2" = 1

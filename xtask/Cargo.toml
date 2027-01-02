@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 default = ["framework-checks"]
-framework-checks = ["dep:craft", "dep:craft-i18n"]
+framework-checks = ["dep:craft", "dep:craft-design-lint", "dep:craft-i18n"]
 
 [dependencies]
 serde_json = { workspace = true }
@@ -22,6 +22,8 @@ toml = "1"
 craft-i18n = { workspace = true, optional = true }
 # `egui-fork` checks Cargo.lock against `craft::egui_fork`.
 craft = { workspace = true, optional = true }
+# `design-lint` checks the UI sources for sizes and colours that are not theme tokens.
+craft-design-lint = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = "3"
