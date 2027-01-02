@@ -13,14 +13,16 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::shortcut_dispatch::tests::app_harness;
 
-/// A document with a marquee selection over painted pixels.
+/// A document with a marquee selection over painted pixels, and no panels around it.
 fn painted() -> Box<PhotocraftApp> {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
     s.execute("layer.new.layer", json!({"name": "paint"})).unwrap();
     s.execute("select.rect", json!({"x": 8, "y": 8, "width": 20, "height": 16})).unwrap();
     s.execute("edit.fill", json!({"color": "#3070c0"})).unwrap();
-    PhotocraftApp::new(s, crate::Services::default())
+    let mut app = PhotocraftApp::new(s, crate::Services::default());
+    crate::panel_docking::probe::only_documents(&mut app);
+    app
 }
 
 fn layers(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
