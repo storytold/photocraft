@@ -1,15 +1,19 @@
 //! Non-destructive layer-mask controls (pixel and vector), shown in the Properties panel.
 
+use craft::behavior::IconId;
 use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Props as _, Show, ShowContainer};
+use craft::ui::display::{Picture, PictureSize};
 use craft::ui::form::SliderField;
-use craft::ui::runtime::env::{UnitKind, with_env};
+use craft::ui::list::ThumbSize;
+use craft::ui::runtime::env::{ThemeScope, UnitKind, with_env};
 use craft::ui::sections::Section;
+use craft::ui::style::StyleCx;
 use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
-use photocraft_doc::{Layer, LayerContent};
+use photocraft_doc::{Layer, LayerContent, VectorMask};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -66,15 +70,73 @@ pub fn vector_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Lay
     mask_section(app, ui, layer, &section, vm.density, vm.feather);
 }
 
-/// A shape layer's path is its vector mask (Photoshop's Properties › Masks): its Density and
-/// Feather soften the fill through `layer.vectorMask.edit`, the shape staying editable.
+/// A shape layer's path is its vector mask (Properties › Masks, #31403): thumbnail and `Shape Path` name,
+/// Add Layer Mask and Target Shape Path buttons, Density and Feather through `layer.vectorMask.edit`,
+/// greyed Refine buttons, and the four-button mask footer.
 pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let LayerContent::Shape(sh) = &layer.content else { return };
     if layer.vector_mask.is_some() {
         return;
     }
+    let gap = StyleCx::with_scoped(ui, &ThemeScope::new(), |cx| cx.tokens.space.gap.row);
+    let add_mask = {
+        let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
+        let preview = VectorMask { path: sh.path.clone(), enabled: true, linked: true, density: 1.0, feather: 0.0 };
+        let thumb_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (doc.id, layer.id, doc.size.width, doc.size.height, crate::mask_thumbs_ui::vector_fingerprint(&preview)).hash(&mut h);
+            h.finish()
+        };
+        ui.horizontal(|ui| {
+            Picture::new(tl!("Shape Path"), thumb_key, || crate::mask_thumbs_ui::vector_thumb_image(doc, &preview, 48))
+                .extent(PictureSize::Sample(ThumbSize::Small))
+                .checker(false)
+                .show(ui);
+            ui.label(tl!("Shape Path"));
+            let add = IconButton::new(IconId::new("layer_mask"))
+                .label(tl!("Add Layer Mask"))
+                .tooltip(tl!("Add Layer Mask"))
+                .enabled(layer.mask.is_none())
+                .show(ui)
+                .clicked();
+            IconButton::new(IconId::new("vector-shape")).label(tl!("Target Shape Path")).tooltip(tl!("Target Shape Path")).selected(true).show(ui);
+            add
+        })
+        .inner
+    };
+
     let section = MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: false };
     mask_section(app, ui, layer, &section, sh.density, sh.feather);
+
+    ui.add_space(gap);
+    let load_selection = ui
+        .horizontal(|ui| {
+            let load =
+                IconButton::new(IconId::new("rect_dashed")).label(tl!("Load Selection from Mask")).tooltip(tl!("Load Selection from Mask")).show(ui).clicked();
+            IconButton::new(IconId::new("check")).label(tl!("Apply Mask")).tooltip(tl!("Apply Mask")).enabled(false).show(ui);
+            IconButton::new(IconId::new("eye")).label(tl!("Disable Mask")).tooltip(tl!("Disable Mask")).enabled(false).show(ui);
+            IconButton::new(IconId::new("trash")).label(tl!("Delete Mask")).tooltip(tl!("Delete Mask")).enabled(false).show(ui);
+            load
+        })
+        .inner;
+
+    if add_mask && let Err(error) = app.run("layer.layerMask.revealAll", json!({"layer": layer.id.0})) {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+    if load_selection {
+        match app.run("select.loadSelection", json!({"channel": "transparency", "layer": layer.id.0})) {
+            Ok(reply) => match crate::jobs_ui::pending_job(&reply) {
+                Some(job) => app.jobs.panel_channel_loads.push(job),
+                None => crate::shortcut_dispatch::warn_weak_load(app, &reply),
+            },
+            Err(error) => {
+                app.ui.status = error;
+                app.ui.status_error = true;
+            }
+        }
+    }
 }
 
 fn feather_scale(key: &str) -> SliderScale {
