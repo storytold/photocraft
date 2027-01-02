@@ -223,9 +223,7 @@ pub(crate) fn row(command: &str) -> Param {
             true => crate::i18n::fmt(tl!("{name} (saved preset)"), &[("name", name)]),
             false => name.to_owned(),
         };
-        let listed = presets.iter().map(|preset| {
-            entry(&format!("{USER}{}", preset.name), Label::from(label(&preset.name))).description(saved_preset.clone())
-        });
+        let listed = presets.iter().map(|preset| entry(&format!("{USER}{}", preset.name), Label::from(label(&preset.name))).description(saved_preset.clone()));
         let (mut entries, bound, deletable) = match style {
             Style::Render => {
                 // The first entry repeats the current one's label; its description tells the two apart.
