@@ -127,7 +127,7 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     ));
     rows.push(Param::new("overrideSaveAs", tl!("Override Action \"Save As\" Commands"), ParamKind::bool(false)).enabled_when("destination", "folder"));
     rows.push(droplet_output_row());
-    rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
+    rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tif", "tiff"]), Some("same".into()))));
     // Errors (#13713), worded as the reference application words its two entries and in its order,
     // opening on Stop for Errors. The ids are the words `create_droplet` turns into Batch's own
     // `stopOnError` and `errorLog`, so a droplet saved without this key keeps today's behaviour.

@@ -297,3 +297,39 @@ fn script_events_manager_reopens_on_the_saved_enabled_state() {
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     assert!(app.session.prefs().script_events.enabled, "an unchanged OK leaves them on");
 }
+
+/// #35961: Create Droplet offers `tif` alongside `tiff`, stores it in the saved droplet, and
+/// running that droplet writes a `.tif` file encoded as TIFF instead of `.tiff`.
+#[test]
+fn create_droplet_offers_tif_format_and_runs_to_tif() {
+    let mut app = droplet_app();
+    let ctx = app.ctx().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.png").to_string_lossy().into_owned();
+    let output = dir.path().join("out").to_string_lossy().into_owned();
+    let path = dir.path().join("to_tif.pcdroplet").to_string_lossy().into_owned();
+    app.run("file.new", json!({"width": 2, "height": 1})).unwrap();
+    app.run("file.saveACopy", json!({"path": input})).unwrap();
+
+    let id = open_create_droplet(&mut app).unwrap();
+    set(&mut app, &ctx, id, "format", json!("tiff"));
+    set(&mut app, &ctx, id, "format", json!("tif"));
+    set(&mut app, &ctx, id, "path", json!(path));
+    set(&mut app, &ctx, id, "destination", json!("folder"));
+    set(&mut app, &ctx, id, "output", json!(output));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["options"]["format"], json!("tif"));
+
+    let result = photocraft_engine::Session::new().execute("file.automate.runDroplet", json!({"droplet": path, "input": [input]})).unwrap();
+    assert_eq!(result["errors"], json!([]));
+    let files = result["files"].as_array().expect("files array");
+    assert_eq!(files.len(), 1, "droplet writes one file: {files:?}");
+    let written = files[0].as_str().expect("written file path");
+    assert_eq!(std::path::Path::new(written).file_name(), Some(std::ffi::OsStr::new("source.tif")), "expected source.tif, got {written}");
+    let bytes = std::fs::read(written).unwrap();
+    assert_eq!(photocraft_formats::detect("", &bytes), Some(photocraft_formats::Format::Tiff), "output bytes must be TIFF");
+    let decoded = photocraft_io::import("source.tif", &bytes).unwrap().document;
+    assert_eq!((decoded.size.width, decoded.size.height), (2, 1));
+}
