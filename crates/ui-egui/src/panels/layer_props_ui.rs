@@ -438,7 +438,8 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// pass that reruns inside the frame gets no input events, so it applies nothing a second time.
 ///
 /// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
-/// and resolution, the disclosure, the link and the language. A command that changes none of them (a layer's opacity, its blend
+/// and resolution, the disclosure, the link, the language and a smart object's Reset Transform state (whether its
+/// button is enabled). A command that changes none of them (a layer's opacity, its blend
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
 /// The key also holds whether the type fields are disabled by a position lock, a full lock, hiding the layer,
 /// or editing that layer in the active document.
@@ -461,6 +462,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
+    // A smart object's Reset Transform button is greyed where its command is (Lock All, several layers selected).
+    key.feed_hash(&reset_transform_enabled(app, layer));
     let type_disabled = matches!(layer.content, LayerContent::Text(_))
         && (layer.locks.position
             || layer.locks.all
@@ -490,13 +493,33 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     }
 }
 
+/// The command a smart object's Reset Transform button runs (#31366).
+const RESET_TRANSFORM: &str = "layer.smartObjects.resetTransform";
+
+/// Whether the Transform section's Reset Transform button is enabled: `None` for a layer that has none (only a smart
+/// object gets it), else whether its command can run (#31366).
+fn reset_transform_enabled(app: &PhotocraftApp, layer: &Layer) -> Option<bool> {
+    matches!(layer.content, LayerContent::Smart(_)).then(|| crate::menus::is_enabled(app, RESET_TRANSFORM))
+}
+
+/// The active layer's Reset Transform button state, for the Properties panel's version: waiting Remove strokes and the
+/// compare mode grey the command without a command run or a document edit, so the panel would replay its old look
+/// (#31366).
+pub(crate) fn reset_transform_key(app: &PhotocraftApp) -> Option<bool> {
+    let st = app.session.active()?;
+    reset_transform_enabled(app, st.doc.layer(st.active_layer?)?)
+}
+
 /// The Transform section's props: its key and what it reads, which the key stands for.
 #[derive(MemoProps)]
 struct TransformBody<'a> {
     key: u128,
     // Another layer can change the shared disclosure while this layer's view is cached.
     open: bool,
-    #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document, the link and whether a transform box is open")]
+    #[memo_props(
+        covered_by = "key",
+        reason = "the key holds the layer, its box, the unit, the document, the link, whether a transform box is open and a smart object's Reset Transform state"
+    )]
     app: &'a mut PhotocraftApp,
     #[memo_props(covered_by = "key", reason = "the key holds the layer's id and the tolerance its kind sets")]
     layer: &'a Layer,
@@ -543,11 +566,25 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let entries = field_unit_entries(boxed);
     let greyed = boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)));
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
-    // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
+    // box is open, and a smart object's Reset Transform button there greys with its command. One nesting with or
+    // without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
     let key = egui::Id::unique("properties.transform.open");
     let mut open = *open;
-    let shown = Section::new(tl!("Transform")).open(Bind::bound(&mut open)).show(ui, |ui, _| {
+    // A smart object's title row ends in the Reset Transform button, which runs the Layer menu's command; it is greyed
+    // where the command is. The command fires through the frame's queue, as the Quick Actions' buttons do.
+    let reset = reset_transform_enabled(app, layer);
+    let mut section = Section::new(tl!("Transform")).open(Bind::bound(&mut open));
+    if let Some(enabled) = reset {
+        section = section.controls(move |ui, _| {
+            IconButton::command(IconId::new("reset"), CommandRef::new(RESET_TRANSFORM))
+                .enabled(enabled)
+                .label(tl!("Reset Transform"))
+                .tooltip(craft::ui::contract::TooltipSpec::new(tl!("Reset Transform").to_string()))
+                .show(ui);
+        });
+    }
+    let shown = section.show(ui, |ui, _| {
         let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
         let (fields, flip) = craft::ui::runtime::env::with_env(
             ui,
