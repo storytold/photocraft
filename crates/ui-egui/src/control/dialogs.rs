@@ -768,13 +768,13 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     let asks_styles = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app) == Some(id);
     // Justification's OK runs `type.setStyle` after the dialog closed: an error of the engine that the dialog's checks
     // could not foresee (a value it rejects) is the reply's error, as for the styles question.
-    // Select › Subject's OK reports what the command refused in the same way.
-    let asks_subject = crate::dialogs::alerts::prompt_tagged::<crate::menus::invoke::SubjectAsk>(app) == Some(id);
-    let reports = asks_styles || asks_subject || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key));
+    let reports = asks_styles || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key));
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
     // Yes on the replace or the delete question was judged above (`command_of`), so its answer is not judged again as
     // synthetic input.
-    let already_judged = (is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace) || (asks_delete && !declines_delete);
+    // OK on Select › Subject's question was judged there too.
+    let asks_subject = crate::menus::invoke::subject_command_of(app, id).is_some() && !answers_cancel(app, id);
+    let already_judged = (is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace) || (asks_delete && !declines_delete) || asks_subject;
     // Convert to Profile's smart object question: a confirm that opens it, answers it or is refused replies with that.
     let asking = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk>(app);
     app.convert_smart_reply = None;
