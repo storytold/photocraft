@@ -11,24 +11,19 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The app with a new document per name in `names`, the last one active, after `arrange` ran on it.
-fn harness(names: &[&str], arrange: &[&str]) -> H {
-    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        for name in names {
-            app.run("file.new", json!({"width": 400, "height": 300, "name": name})).unwrap();
-        }
-        app.sync_views();
-        app
-    });
-    h.run_steps(4);
-    for id in arrange {
-        let ctx = h.ctx.clone();
-        crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).unwrap();
-        h.run_steps(6);
+/// The documents alone, one per name in `names`, the last one active.
+fn harness(names: &[&str]) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for name in names {
+        app.run("file.new", json!({"width": 400, "height": 300, "name": name})).unwrap();
     }
-    h
+    crate::canvas::testing::documents_window(app, vec2(1200.0, 800.0))
+}
+
+fn arrange(h: &mut H, id: &str) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).unwrap();
+    h.run_steps(6);
 }
 
 /// The title and place of the one document tab whose title starts with `name`.
@@ -82,50 +77,44 @@ fn painted_whole(h: &H, text: &str) -> bool {
 }
 
 #[test]
-fn a_document_tab_shows_its_title_active_or_not_and_no_path() {
-    let mut h = harness(&["First", "Second"], &[]);
-    h.state_mut().session.active_mut().unwrap().path = Some("folder-of-the-file/Second.psd".into());
+fn every_document_tab_shows_its_title_and_no_path_in_one_bar_in_panes_and_in_a_floating_window() {
+    let mut h = harness(&["First", "Second", "Third"]);
+    h.state_mut().session.active_mut().unwrap().path = Some("folder-of-the-file/Third.psd".into());
     h.run_steps(2);
-    for name in ["First", "Second"] {
+    for name in ["First", "Second", "Third"] {
         let (title, shown) = rest_on(&mut h, name);
         assert!(title.contains("(RGB/8)"), "the tab shows the whole title: {title}");
         assert_eq!(shown, [title], "{name}: the tooltip is the tab's title, without the file's path");
     }
-}
 
-#[test]
-fn tabs_of_arranged_panes_and_of_a_floating_window_show_their_titles() {
-    for arrange in [&["window.arrange.twoUpVertical"][..], &["window.arrange.floatAllInWindows"][..]] {
-        let mut h = harness(&["First", "Second", "Third"], arrange);
-        let floats = arrange[0].contains("float");
-        if floats {
-            // A document opened while the active one floats joins its window, which then has a tab row.
-            h.state_mut().run("file.new", json!({"width": 400, "height": 300, "name": "Joined"})).unwrap();
-            h.run_steps(6);
-        } else {
-            assert!(h.state().ui.document_windows.docked.len() > 1, "the documents are laid out in panes");
-        }
-        let names: &[&str] = if floats { &["Third", "Joined"] } else { &["First", "Second", "Third"] };
-        for name in names {
-            let (title, shown) = rest_on(&mut h, name);
-            assert_eq!(shown, [title], "{arrange:?}: {name}");
-        }
+    arrange(&mut h, "window.arrange.twoUpVertical");
+    assert!(h.state().ui.document_windows.docked.len() > 1, "the documents are laid out in panes");
+    for name in ["First", "Second", "Third"] {
+        let (title, shown) = rest_on(&mut h, name);
+        assert_eq!(shown, [title], "{name} in a pane");
+    }
+
+    arrange(&mut h, "window.arrange.floatAllInWindows");
+    // A document opened while the active one floats joins its window, which then has a tab row.
+    h.state_mut().run("file.new", json!({"width": 400, "height": 300, "name": "Joined"})).unwrap();
+    h.run_steps(6);
+    let floating = &h.state().ui.document_windows.floating;
+    assert!(floating.iter().any(|(group, _)| group.documents.len() == 2), "a window holds the two documents: {floating:?}");
+    for name in ["Third", "Joined"] {
+        let (title, shown) = rest_on(&mut h, name);
+        assert_eq!(shown, [title], "{name} in a floating window");
     }
 }
 
 #[test]
-fn a_cut_title_shows_once_in_the_tooltip() {
+fn a_cut_title_shows_once_in_the_tooltip_and_tooltips_switched_off_hide_it() {
     let long = "Quarterly report for the board of directors, final revision with every appendix ".repeat(4);
-    let mut h = harness(&[long.trim()], &[]);
+    let mut h = harness(&[long.trim()]);
     let (title, _) = tab(&h, "Quarterly");
     assert!(!painted_whole(&h, &title), "the strip cuts the title");
     assert_eq!(rest_on(&mut h, "Quarterly").1, [title]);
-}
 
-#[test]
-fn tooltips_switched_off_hide_the_tabs_tooltip() {
-    let mut h = harness(&["First"], &[]);
     h.state_mut().run("prefs.set", json!({"values": {"interface.showTooltips": false}})).unwrap();
     h.run_steps(2);
-    assert!(rest_on(&mut h, "First").1.is_empty(), "no tooltip with Tooltips off");
+    assert!(rest_on(&mut h, "Quarterly").1.is_empty(), "no tooltip with Tooltips off");
 }

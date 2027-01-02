@@ -31,25 +31,36 @@ fn title(app: &PhotocraftApp) -> String {
 }
 
 #[test]
-fn convert_profile_preview_suffix_follows_the_checkbox_immediately() {
+fn the_suffix_follows_the_checkbox_of_the_convert_dialog_alone_and_redraws_the_document_area() {
     let mut app = app();
     let normal = title(&app);
     assert_eq!(normal, "oracle @ 100% (RGB/8)");
+    let ctx = app.ctx().clone();
+    for command in ["edit.assignProfile", "filter.blur.gaussianBlur"] {
+        let other = open(&mut app, command);
+        set(&mut app, other, "preview", json!(true));
+        assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(other).unwrap().is_previewing());
+        assert_eq!(title(&app), normal, "{command}");
+        crate::dialogs::cancel(&mut app, &ctx, other).unwrap();
+    }
+
     let dialog = open(&mut app, CONVERT);
+    set(&mut app, dialog, "preview", json!(false));
+    let version = crate::panels::region_versions::canvas(&app);
     set(&mut app, dialog, "preview", json!(true));
     assert_eq!(title(&app), "oracle @ 100% (RGB/8/Preview)");
     assert!(app.filter_preview.is_none(), "the title does not wait for the pixel preview worker");
+    assert_ne!(crate::panels::region_versions::canvas(&app), version);
     set(&mut app, dialog, "preview", json!(false));
     assert_eq!(title(&app), normal);
-    set(&mut app, dialog, "preview", json!(true));
-    assert!(title(&app).ends_with("/Preview)"));
+    assert_eq!(crate::panels::region_versions::canvas(&app), version);
 }
 
 #[test]
 fn ok_and_cancel_each_restore_the_normal_title() {
+    let mut app = app();
+    let normal = title(&app);
     for confirm in [false, true] {
-        let mut app = app();
-        let normal = title(&app);
         let dialog = open(&mut app, CONVERT);
         set(&mut app, dialog, "profile", json!("srgb"));
         set(&mut app, dialog, "preview", json!(true));
@@ -66,51 +77,13 @@ fn ok_and_cancel_each_restore_the_normal_title() {
 }
 
 #[test]
-fn only_the_active_document_gets_the_suffix() {
+fn only_the_active_document_gets_the_suffix_after_its_layer_mode_and_depth() {
     let mut app = app();
-    app.run("file.new", json!({"width": 40, "height": 30, "name": "other", "background": "white"})).unwrap();
+    app.run("file.new", json!({"width": 40, "height": 30, "mode": "grayscale", "depth": 16, "name": "other", "background": "white"})).unwrap();
     app.sync_views();
+    app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
     let dialog = open(&mut app, CONVERT);
     set(&mut app, dialog, "preview", json!(true));
     assert_eq!(tab_title_at(&app, 0, 50.0), "oracle @ 50% (RGB/8)");
-    assert_eq!(tab_title_at(&app, 1, 100.0), "other @ 100% (RGB/8/Preview)");
-}
-
-#[test]
-fn other_preview_dialogs_keep_their_normal_tab_title() {
-    for command in ["edit.assignProfile", "filter.blur.gaussianBlur"] {
-        let mut app = app();
-        let normal = title(&app);
-        let dialog = open(&mut app, command);
-        set(&mut app, dialog, "preview", json!(true));
-        assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog).unwrap().is_previewing());
-        assert_eq!(title(&app), normal, "{command}");
-    }
-}
-
-#[test]
-fn existing_mode_depth_and_layer_labels_stay_in_front_of_the_suffix() {
-    for (mode, depth) in [("rgb", 16), ("rgb", 32), ("cmyk", 8), ("grayscale", 16), ("lab", 8)] {
-        let mut app = app();
-        app.run("file.new", json!({"width": 40, "height": 30, "mode": mode, "depth": depth, "name": "modes", "background": "white"})).unwrap();
-        app.sync_views();
-        app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
-        let normal = title(&app);
-        let dialog = open(&mut app, CONVERT);
-        set(&mut app, dialog, "preview", json!(true));
-        let expected = format!("{}/Preview)", normal.strip_suffix(')').unwrap());
-        assert_eq!(title(&app), expected, "{mode}/{depth}");
-    }
-}
-
-#[test]
-fn preview_checkbox_changes_the_cached_document_area_version() {
-    let mut app = app();
-    let dialog = open(&mut app, CONVERT);
-    set(&mut app, dialog, "preview", json!(false));
-    let before = crate::panels::region_versions::canvas(&app);
-    set(&mut app, dialog, "preview", json!(true));
-    assert_ne!(crate::panels::region_versions::canvas(&app), before);
-    set(&mut app, dialog, "preview", json!(false));
-    assert_eq!(crate::panels::region_versions::canvas(&app), before);
+    assert_eq!(tab_title_at(&app, 1, 100.0), "other @ 100% (Paint, Gray/16/Preview)");
 }

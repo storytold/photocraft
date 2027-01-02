@@ -7,22 +7,14 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::theme::AppTheme;
 
 use super::tab_title_at;
 
-/// A real app window with one new document.
+/// The document area with one new document.
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_max_steps(64).build_eframe(|cc| {
-        let theme = AppTheme::pro();
-        PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.save_theme(&theme).unwrap();
-        app.run("file.new", json!({"width": 400, "height": 300, "name": "spacing"})).unwrap();
-        app
-    });
-    h.run_steps(4);
-    h
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300, "name": "spacing"})).unwrap();
+    crate::canvas::testing::documents_window(app, vec2(800.0, 600.0))
 }
 
 /// Every text the last frame painted.
