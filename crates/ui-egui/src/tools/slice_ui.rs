@@ -45,12 +45,22 @@ pub struct SliceUi {
     /// The primary press owns the gesture until release, even if Ctrl or Command changes.
     #[serde(skip)]
     pub press_command: Option<bool>,
+    /// A new slice the tool has begun and not yet finished or cancelled.
+    #[serde(skip)]
+    pub drawing: bool,
     /// The open Slice Options dialog, the slice it is for and the options it opened with.
     #[serde(skip)]
     pub options: Option<(DialogId, SliceTarget, SliceOptions)>,
     /// The open Divide Slice dialog and the slice it is for.
     #[serde(skip)]
     pub divide: Option<(DialogId, SliceTarget)>,
+}
+
+impl SliceUi {
+    /// Whether a new slice or a Move or Resize is under way: the tool or the overlay can still get its release.
+    fn gesture_open(&self) -> bool {
+        self.drawing || self.preview.is_some()
+    }
 }
 
 /// What a dialog's command addresses: a stored slice by id, or an auto slice by its number (the
@@ -165,10 +175,12 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 /// tool's cursor and presses in the same mode through the release pass.
 fn canvas_mode(app: &mut PhotocraftApp, ctx: &egui::Context) -> SliceMode {
     let frame = craft::ui::runtime::pointer::frame(ctx);
+    let open = app.ui.slices.gesture_open();
     let command = &mut app.ui.slices.press_command;
     if frame.press.is_some_and(|press| press.button == PointerButton::Primary) {
         *command = Some(frame.press_mods.unwrap_or(frame.mods).cmd);
-    } else if !frame.buttons.contains(Buttons::PRIMARY) && frame.release != Some(PointerButton::Primary) {
+    } else if !frame.buttons.contains(Buttons::PRIMARY) && frame.release != Some(PointerButton::Primary) && !open {
+        // The tool or the overlay can get the release a pass after the button came up: an open gesture still owns the mode.
         *command = None;
     }
     if (app.ui.tool == Tool::SliceSelect) != command.unwrap_or(frame.mods.cmd) { SliceMode::Select } else { SliceMode::Slice }
@@ -572,7 +584,12 @@ fn select_cursor(ui: &egui::Ui, overlay: egui::Id, selected: Option<usize>, prec
 /// Carries out one event of the tool or the overlay.
 pub(crate) fn apply(app: &mut PhotocraftApp, event: SliceEvent) {
     match event {
-        SliceEvent::Draw(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => draw(app, after),
+        SliceEvent::Draw(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
+            app.ui.slices.drawing = false;
+            draw(app, after);
+        }
+        SliceEvent::Draw(EditEvent::Begin { .. }) => app.ui.slices.drawing = true,
+        SliceEvent::Draw(EditEvent::Cancel { .. }) => app.ui.slices.drawing = false,
         SliceEvent::Draw(_) => {}
         SliceEvent::Move { number, event, .. } | SliceEvent::Resize { number, event, .. } => edit_slice(app, number, event),
         SliceEvent::Select { number, .. } => app.ui.slices.selected = number,

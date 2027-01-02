@@ -73,3 +73,24 @@ fn pressing_command_during_a_slice_select_drag_does_not_lose_the_move() {
 fn a_locked_press_in_borrowed_slice_reports_refusal_and_clears_the_selection() {
     super::ctrl_select_tests::locked_press(Tool::SliceSelect, false);
 }
+
+#[test]
+fn a_release_that_reaches_the_tool_a_pass_late_keeps_the_temporary_draw() {
+    let mut app = canvas(Tool::SliceSelect, &[]);
+    app.ui.tool_options.slice_style = "fixedSize".into();
+    app.ui.tool_options.slice_width = 30.0;
+    app.ui.tool_options.slice_height = 25.0;
+    let (from, to) = ([300.0, 200.0], [340.0, 250.0]);
+    testing::move_to(&mut app, from, Modifiers::COMMAND);
+    testing::press(&mut app, from, Modifiers::COMMAND);
+    testing::modifiers(&mut app, Modifiers::NONE);
+    let end = testing::to_screen(&app, to);
+    let button = egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE };
+    testing::raw_frame(&mut app, vec![egui::Event::PointerMoved(end), button]);
+    testing::frame(&mut app);
+    testing::frame(&mut app);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.slices.list.len(), 1);
+    assert_eq!(st.doc.slices.list[0].rect, Rect::new(300, 200, 340, 250));
+    assert_eq!(app.ui.slices.press_command, None);
+}
