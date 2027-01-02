@@ -288,10 +288,10 @@ impl Session {
     }
 
     /// Take back the step a compound command just recorded, after its later part failed: the
-    /// document before the command is current again, nothing is left to redo, and in non-linear
-    /// history the later states that step moved stay where they were (an undo would land on the
-    /// last of them). Falls back to Undo plus forgetting the redo states when the history
-    /// changed since that step. Returns whether a step was taken back.
+    /// document before the command is current again, any redo states that step discarded (linear)
+    /// or moved (non-linear) are back where they were, and nothing from the rolled-back step is
+    /// left to redo. Falls back to Undo plus forgetting the redo states when the history changed
+    /// since that step. Returns whether a step was taken back.
     pub fn rollback(&mut self) -> bool {
         let before = self.active_layer_stamp();
         let taken = self.rollback_step();
@@ -552,5 +552,48 @@ mod color_sampler_step_tests {
             assert!(samplers(&s).is_empty());
             assert_eq!(s.active().unwrap().symmetry, vertical, "sampler step: {sampler_step}");
         }
+    }
+
+    /// In linear history, rolling back a recorded step (including multiple coalesced edits under
+    /// one key, as Variables Apply or Find and Replace Text use) restores the redo states that the
+    /// first edit discarded (#34841).
+    #[test]
+    fn linear_rollback_restores_redo_states_across_coalesced_edits() {
+        let mut s = session();
+        s.execute("layer.new.layer", json!({"name": "One"})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Two"})).unwrap();
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc.layers.len(), 2);
+        assert!(s.active().unwrap().history.can_redo());
+
+        // Two coalesced edits share one history step; the first discards the redo tail.
+        s.execute("layer.new.layer", json!({"name": "Preview1", "coalesce": "dialog-session"})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Preview2", "coalesce": "dialog-session"})).unwrap();
+        assert_eq!(s.active().unwrap().doc.layers.len(), 4);
+        assert!(!s.active().unwrap().history.can_redo());
+
+        assert!(s.rollback());
+        assert_eq!(s.active().unwrap().doc.layers.len(), 2);
+        assert!(s.active().unwrap().history.can_redo(), "rollback restores the discarded redo state");
+        assert!(s.redo());
+        assert_eq!(s.active().unwrap().doc.layers.len(), 3);
+        assert_eq!(s.active().unwrap().doc.layers.last().map(|l| l.name.as_str()), Some("Two"));
+    }
+
+    /// A state a rollback brings back into the redo list keeps the channel view its step saved: redoing it
+    /// targets the alpha channel it made again, although the step that was rolled back recorded in between.
+    #[test]
+    fn linear_rollback_keeps_the_saved_view_of_restored_redo_states() {
+        let mut s = session();
+        s.execute("channel.new", json!({"name": "B"})).unwrap();
+        assert!(s.undo());
+        s.execute("channel.new", json!({"name": "D"})).unwrap();
+        assert!(s.rollback());
+        assert!(s.active().unwrap().history.can_redo(), "rollback restores the discarded redo state");
+        assert!(s.redo());
+        let st = s.active().unwrap();
+        assert_eq!(st.doc.channels.len(), 1);
+        assert_eq!(st.doc.channels[0].name, "B");
+        assert_eq!(st.channel_view.target, crate::channel_cmds::ChannelTarget::Alpha(0), "redo targets the channel again");
     }
 }

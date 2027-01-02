@@ -244,6 +244,11 @@ struct LastRecord {
     /// Their tiles are no longer counted; they are only held until the next change to the
     /// list, so a rollback can put them back where they were.
     evicted: Vec<EvictedState>,
+    /// The redo states a linear record discarded (including any History Brush source kept in
+    /// `redo`, before its visibility and sampler metadata were rewritten), in `redo` order
+    /// (farthest first, next redo last). Their tiles are not counted while held here; a rollback
+    /// puts them back and recounts them.
+    discarded_redo: Vec<HistoryState>,
     /// Original `visibility` of any state (by state id) whose `visibility` had an evicted
     /// intermediate state merged into it during this record or its trim, so [`History::rollback`]
     /// restores each touched state's exact pre-merge visibility.
@@ -413,6 +418,7 @@ impl History {
         let mut moved = 0;
         let kept_source_before = self.kept_source;
         let mut skipped_samplers = None;
+        let mut discarded_redo = Vec::new();
         if self.non_linear {
             // `redo` holds the next state last; the list order is oldest first. Their tiles stay
             // counted: they only move from the redo side to the undo side.
@@ -428,7 +434,7 @@ impl History {
             // would be skipped by Step Forward once an Undo puts it back on the redo side.
             self.kept_source = None;
         } else {
-            self.discard_later_states(color_samplers.as_ref());
+            discarded_redo = self.discard_later_states(color_samplers.as_ref());
         }
         // A non-linear step was made from an older state but appears after the skipped
         // states. Its edge first reverses their sampler edits, then applies this step's own.
@@ -441,6 +447,7 @@ impl History {
             color_samplers,
             moved,
             evicted,
+            discarded_redo,
             merged_visibility_before,
             visibility_capture_before: self.visibility_capture.clone(),
             kept_source_before,
@@ -491,32 +498,37 @@ impl History {
     /// Brush's source: that state stays and stays the source, so the next click paints from it
     /// again (#12844). It stays the farthest later state, which the History panel lists last and
     /// draws dimmed, and [`History::can_redo`] never offers it as a state to step forward to.
-    /// `step` is the new step's own sampler edit.
-    fn discard_later_states(&mut self, step: Option<&ColorSamplerChange>) {
-        let kept = self.brush_source.filter(|id| self.redo.iter().any(|state| state.id == *id));
+    /// `step` is the new step's own sampler edit. Returns the pre-discard `redo` list so
+    /// [`History::rollback`] can restore it exactly (#34841).
+    fn discard_later_states(&mut self, step: Option<&ColorSamplerChange>) -> Vec<HistoryState> {
+        let discarded = std::mem::take(&mut self.redo);
+        let kept = self.brush_source.filter(|id| discarded.iter().any(|state| state.id == *id));
         // The kept state now follows the current one directly, so it covers the visibility changes
         // of the states between them, as removing a state merges them into its successor. Only
         // those: `redo` runs farthest first, so a state the step drops that comes after the kept
         // one stays beyond it.
         let mut spanned: Vec<LayerId> = Vec::new();
         let mut samplers = None;
-        for state in self.redo.iter().rev().take_while(|state| Some(state.id) != kept) {
+        for state in discarded.iter().rev().take_while(|state| Some(state.id) != kept) {
             merge_ids(&mut spanned, &state.visibility);
             samplers = combine_sampler_changes(samplers, state.color_samplers.clone());
         }
         if let Some(tiles) = &mut self.tiles {
-            for state in self.redo.iter().filter(|state| Some(state.id) != kept) {
+            for state in discarded.iter().filter(|state| Some(state.id) != kept) {
                 tiles.remove(&state.doc);
             }
         }
-        self.redo.retain(|state| Some(state.id) == kept);
-        if let Some(state) = self.redo.first_mut() {
+        if let Some(id) = kept
+            && let Some(mut state) = discarded.iter().find(|state| state.id == id).cloned()
+        {
             merge_ids(&mut state.visibility, &spanned);
             // Stepping to it from the new state first takes back the new step's sampler edit.
             let samplers = combine_sampler_changes(samplers, state.color_samplers.take());
             state.color_samplers = combine_sampler_changes(step.cloned().map(ColorSamplerChange::reversed), samplers);
+            self.redo.push(state);
         }
         self.kept_source = kept;
+        discarded
     }
 
     /// Whether the state with id `id` is the source a step kept past its time (#12844): the History
@@ -937,12 +949,16 @@ impl History {
     }
 
     /// The ids of every state that can still come back: the rows, the states Clear History took
-    /// off while it can be undone, the states the latest record evicted while a rollback can put
-    /// them back, and the state legacy ⌘Z took off the list ([`Self::hold_current`]).
+    /// off while it can be undone, the states the latest record evicted or discarded while a
+    /// rollback can put them back, and the state legacy ⌘Z took off the list ([`Self::hold_current`]).
     pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
-        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|held| &held.state));
-        self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id))
+        let kept_source = self.kept_source;
+        let last = self
+            .last_record
+            .iter()
+            .flat_map(move |r| r.evicted.iter().map(|held| &held.state).chain(r.discarded_redo.iter().filter(move |state| Some(state.id) != kept_source)));
+        self.row_ids().chain(cleared.chain(last).chain(self.held_undone.iter()).map(|state| state.id))
     }
 
     /// The History panel row of the state with id `id`, if it is still held.
@@ -1211,12 +1227,12 @@ impl History {
     }
 
     /// Take back the most recent [`History::record`] exactly, for a compound command whose later
-    /// part failed: the document it replaced becomes current again, the current document is
-    /// dropped (nothing to redo), and in non-linear history the states that record moved from
-    /// the redo side go back there, so the list reads as before the command, with the oldest
-    /// states the state limit or the byte budget dropped for it back too. Returns `None`
-    /// (changing nothing) when something else changed the list since that record, e.g. an undo;
-    /// the caller then falls back to [`History::undo`].
+    /// part failed or a dialog whose previewed apply was cancelled: the document it replaced
+    /// becomes current again, the current document is dropped, any redo states that record
+    /// discarded (linear) or moved onto the undo side (non-linear) go back to the redo side, and
+    /// any oldest states the state limit or the byte budget dropped for it come back too. Returns
+    /// `None` (changing nothing) when something else changed the list since that record, e.g. an
+    /// undo; the caller then falls back to [`History::undo`].
     pub fn rollback(&mut self) -> Option<(Arc<Document>, LayerTarget)> {
         self.changed();
         let held = self.last_record.as_ref()?;
@@ -1227,6 +1243,7 @@ impl History {
             before,
             moved,
             evicted,
+            discarded_redo,
             merged_visibility_before,
             visibility_capture_before,
             kept_source_before,
@@ -1249,11 +1266,29 @@ impl History {
         self.undo_or_redo_last = undo_or_redo_before;
         self.visibility_capture = visibility_capture_before;
         self.note_color_sampler_change(color_samplers.is_some());
-        // The state a linear record kept as the source follows the state before the record again.
-        if self.kept_source.is_some()
-            && let Some(kept) = self.redo.last_mut()
-        {
-            kept.color_samplers = combine_sampler_changes(color_samplers, kept.color_samplers.take());
+        // Restore the linear redo tail discarded by this record (including any kept History Brush
+        // source, with its pre-record visibility and sampler metadata).
+        if !discarded_redo.is_empty() {
+            if let Some(tiles) = &mut self.tiles {
+                for state in &self.redo {
+                    tiles.remove(&state.doc);
+                }
+            }
+            self.redo = discarded_redo;
+            // A state that was only kept as the History Brush's source before this record stays
+            // only if it is still the source; otherwise drop it so it does not become redoable.
+            self.kept_source = kept_source_before.filter(|id| self.redo.iter().any(|state| state.id == *id));
+            if let Some(kept) = self.kept_source
+                && self.brush_source != Some(kept)
+            {
+                self.redo.retain(|state| state.id != kept);
+                self.kept_source = None;
+            }
+            if let Some(tiles) = &mut self.tiles {
+                for state in &self.redo {
+                    tiles.add(&state.doc);
+                }
+            }
         }
         // Put each back where it was taken off, the last one taken off first. One dropped after its document was
         // rewritten gets its own back first.
@@ -1330,6 +1365,8 @@ impl History {
         self.end_legacy();
         if !self.redo.is_empty() {
             self.last_record = None;
+        } else if let Some(held) = &mut self.last_record {
+            held.discarded_redo.clear();
         }
         if let Some(tiles) = &mut self.tiles {
             for state in &self.redo {
@@ -1454,7 +1491,14 @@ impl History {
     pub fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
         let listed = self.undo.iter().chain(&self.redo).chain(&self.held_undone);
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(&c.redo));
-        let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]).chain(r.replaced.iter().map(|(_, doc)| doc)));
+        let last = self.last_record.iter().flat_map(|r| {
+            r.evicted
+                .iter()
+                .map(|e| &e.state.doc)
+                .chain(r.discarded_redo.iter().map(|s| &s.doc))
+                .chain([&r.before])
+                .chain(r.replaced.iter().map(|(_, doc)| doc))
+        });
         listed.chain(cleared).map(|s| &s.doc).chain(last)
     }
 
@@ -1466,7 +1510,7 @@ impl History {
         let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
         let last = self.last_record.iter_mut().flat_map(|r| {
             let (before, replaced) = (&mut r.before, r.replaced.iter_mut().map(|(_, doc)| doc));
-            r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([before]).chain(replaced)
+            r.evicted.iter_mut().map(|e| &mut e.state.doc).chain(r.discarded_redo.iter_mut().map(|s| &mut s.doc)).chain([before]).chain(replaced)
         });
         for doc in listed.chain(cleared).map(|s| &mut s.doc).chain(last) {
             if let Some(new) = replacement(doc) {
