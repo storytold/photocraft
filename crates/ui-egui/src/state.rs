@@ -681,6 +681,9 @@ pub struct UiState {
     /// Panel Options. Kept with the preferences, not here.
     #[serde(skip)]
     pub layers_settings: LayersSettings,
+    /// The Info panel Status Information options (`panels::info::persist_options`), kept with the preferences.
+    #[serde(skip)]
+    pub info_options: crate::panels::info::InfoPanelOptions,
     /// The Actions panel state, of which only Button Mode and the collapsed sets are saved. The
     /// list lives on the session.
     #[serde(default)]
@@ -980,6 +983,7 @@ impl Default for UiState {
             layer_filter_off: false,
             layer_filters: Default::default(),
             layers_settings: LayersSettings::default(),
+            info_options: crate::panels::info::InfoPanelOptions::default(),
             pen: None,
             pen_doc: None,
             shape_stroke_open: false,

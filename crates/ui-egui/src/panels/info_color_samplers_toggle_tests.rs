@@ -30,9 +30,13 @@ fn add_sampler(app: &mut PhotocraftApp) {
 
 fn command(app: &PhotocraftApp) -> CommandRef {
     let info = registry::entry("info").unwrap();
-    let rows = (info.rows)(app);
-    let [PanelRow::Command(command)] = rows.as_slice() else { panic!("one Info command") };
-    command.clone()
+    (info.rows)(app)
+        .into_iter()
+        .find_map(|row| match row {
+            PanelRow::Command(command) if command.id.as_str() == "info.color_samplers" => Some(command),
+            _ => None,
+        })
+        .expect("Color Samplers command in Info panel menu")
 }
 
 fn menu_state(app: &PhotocraftApp) -> CommandState {

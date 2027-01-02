@@ -309,7 +309,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             );
             // A drag that carries a colour sampler moves its row without a document edit.
             let samplers: Vec<_> = crate::analysis::canvas::live_samplers(app).iter().flatten().map(|v| v.to_bits()).collect();
-            version(app, (pointer, sample, crop, layer_box, gradient, (app.ui.analysis.hide_color_samplers, samplers), hints))
+            version(app, (pointer, sample, crop, layer_box, gradient, (app.ui.analysis.hide_color_samplers, samplers), hints, app.ui.info_options))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => settings(app, app.ui.shell.latched),

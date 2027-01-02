@@ -986,6 +986,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::prefs_ui::take_scratch_launch,
     crate::prefs_ui::take_customize_toolbar,
     crate::layers_panel_ui::take,
+    crate::panels::info::take_options,
     crate::slice_ui::take,
     crate::crop_presets::take,
     crate::panels::apply_data_set_ui::take,
@@ -1210,8 +1211,9 @@ const ENGINE_READ: &[&str] = &[
     photocraft_engine::vector_cmds::MAKE_SELECTION,
 ];
 
-/// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).
-const PANEL_VIEWS: &[&str] = &[crate::brush_panel::brushes::VIEW_PREF];
+/// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603) and the Info panel's
+/// Status Information options (#35239).
+const PANEL_VIEWS: &[&str] = &[crate::brush_panel::brushes::VIEW_PREF, crate::panels::info::OPTIONS_PREF];
 
 /// Preference entries a dialog reads back itself from `Preferences.dialogs`, by key: the Auto Color Correction Options
 /// saved defaults (#25743). Moved, they would land in a memory scope nothing reads.

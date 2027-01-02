@@ -1,6 +1,7 @@
 use craft::behavior::{ColumnWidth, IconId};
 use craft::color_ui::ui::{InfoColor, InfoDocumentSizes, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
 use craft::theme::variant::Tone;
+use craft::ui::bars::{BarWords, StatusValues};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::{Entry, Gap, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::{Divider, Elide, Icon, Shade, Text};
@@ -21,6 +22,12 @@ use crate::canvas::document_display::CanvasHost;
 #[path = "info_cmyk_values_tests.rs"]
 mod info_cmyk_values_tests;
 
+mod options;
+#[cfg(test)]
+pub(crate) use options::persist_options;
+pub use options::{InfoPanelOptions, restore_options};
+pub(crate) use options::{OPTIONS_PREF, open_options, take as take_options};
+
 mod samplers;
 #[cfg(test)]
 pub(crate) use samplers::sampler_rows;
@@ -40,6 +47,10 @@ mod info_move_marquee_tests;
 #[cfg(test)]
 #[path = "info_units_menu_tests.rs"]
 mod info_units_menu_tests;
+
+#[cfg(test)]
+#[path = "info_status_items_tests.rs"]
+mod info_status_items_tests;
 
 /// A missing Info readout value, as craft's Info panel draws it.
 const DASH: &str = "–";
@@ -464,6 +475,43 @@ fn document_size_text(units: &Units, bytes: u64) -> String {
     if bytes == 0 { units.file_size(bytes) } else { super::chrome_ui::fmt_bytes(bytes) }
 }
 
+/// Enabled Status Information lines shown below Document Sizes in the Info panel (#35239):
+/// Document Profile, Document Dimensions (in the active ruler unit with ppi) and Layer Count.
+fn status_lines(options: InfoPanelOptions, values: &StatusValues, units_prefs: &UnitsAndRulers, env: &Env) -> Vec<String> {
+    let mut lines = Vec::new();
+    let bar_words = env.words::<BarWords>();
+    if options.document_profile
+        && let Some(profile) = &values.document_profile
+    {
+        lines.push(profile.clone());
+    }
+    if options.document_dimensions
+        && let Some(size) = values.document_dimensions
+    {
+        let units = env.units();
+        let unit = units_prefs.rulers;
+        let dpi = values.document_resolution.unwrap_or(72.0);
+        let ppi_points = units_prefs.point_size.per_inch();
+        let (w_px, h_px) = (f64::from(size.width), f64::from(size.height));
+        let kind = crate::prefs::unit_kind(unit);
+        let width = units.show(kind, unit.from_px(w_px, dpi, w_px, ppi_points));
+        let height = units.show(kind, unit.from_px(h_px, dpi, h_px, ppi_points));
+        let text = match values.document_resolution {
+            Some(ppi) => {
+                bar_words.readout_dimensions_resolution_text.fill(&[("width", &width), ("height", &height), ("resolution", &units.number(ppi, 0..=2))])
+            }
+            None => bar_words.readout_dimensions_text.fill(&[("width", &width), ("height", &height)]),
+        };
+        lines.push(text);
+    }
+    if options.layer_count
+        && let Some(count) = values.layer_count
+    {
+        lines.push(bar_words.readout_layers.text(count as u64, &env.format().integer(count as u64)));
+    }
+    lines
+}
+
 /// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
 /// and the hint line.
 pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -473,7 +521,8 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let readings = readings(app, &[]);
     let has_document = readings.document.is_some();
     let format = Env::of(ui).units();
-    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(|bytes| document_size_text(&format, bytes)));
+    let status = super::chrome_ui::status_values(app);
+    let sizes = status.document_sizes.map(|(flat, layered)| [flat, layered].map(|bytes| document_size_text(&format, bytes)));
     let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
     let current = app.session.prefs().units_and_rulers.rulers;
     // Use the reference application's English spellings only in the Info panel.
@@ -501,6 +550,12 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => show(ui),
     };
     apply_ruler_unit(app, picked, current);
+    if has_document {
+        let env = Env::of(ui);
+        for line in status_lines(app.ui.info_options, &status, &app.session.prefs().units_and_rulers, &env) {
+            Text::new(Label::from(line)).elide(Elide::End).show(ui);
+        }
+    }
     samplers::show(app, ui, &samplers);
     if let Some(hint) = hint(app) {
         Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
