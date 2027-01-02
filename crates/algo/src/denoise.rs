@@ -8,6 +8,7 @@
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
+use serde::{Deserialize, Serialize};
 
 use crate::Ctx;
 use crate::fxutil::{MAXC, box_blur_n, rgba, set_rgba};
@@ -19,6 +20,75 @@ pub(crate) struct DenoiseSpec {
     pub color: f32,
     pub sharpen: f32,
     pub jpeg: bool,
+    pub channels: NoiseChannels,
+}
+
+impl DenoiseSpec {
+    /// The settings of Reduce Noise; `None` for another filter.
+    pub(crate) fn of(params: &crate::FilterParams) -> Option<Self> {
+        let crate::FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact, channels } = params
+        else {
+            return None;
+        };
+        Some(Self {
+            strength: *strength,
+            preserve: *preserve_details,
+            color: *reduce_color_noise,
+            sharpen: *sharpen_details,
+            jpeg: *remove_jpeg_artifact,
+            channels: *channels,
+        })
+    }
+}
+
+/// What Reduce Noise does to one colour channel on its own (#30161): Strength 0–10 and Preserve Details 0–100 %.
+/// Strength 0 leaves the channel alone.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelNoise {
+    pub strength: f32,
+    pub preserve_details: f32,
+}
+
+impl ChannelNoise {
+    const OFF: Self = Self { strength: 0.0, preserve_details: 60.0 };
+}
+
+impl Default for ChannelNoise {
+    fn default() -> Self {
+        Self::OFF
+    }
+}
+
+/// [`ChannelNoise`] for the channels of each colour mode, in the document's order. A document uses those of its own mode;
+/// the other modes have none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NoiseChannels {
+    /// Red, green, blue.
+    pub rgb: [ChannelNoise; 3],
+    /// Lightness, a, b.
+    pub lab: [ChannelNoise; 3],
+    /// Cyan, magenta, yellow, black.
+    pub cmyk: [ChannelNoise; 4],
+}
+
+impl NoiseChannels {
+    /// No channel is smoothed on its own.
+    pub const NONE: Self = Self { rgb: [ChannelNoise::OFF; 3], lab: [ChannelNoise::OFF; 3], cmyk: [ChannelNoise::OFF; 4] };
+
+    fn of(&self, mode: ColorMode) -> &[ChannelNoise] {
+        match mode {
+            ColorMode::Rgb => &self.rgb,
+            ColorMode::Lab => &self.lab,
+            ColorMode::Cmyk => &self.cmyk,
+            _ => &[],
+        }
+    }
+
+    /// Whether a channel of any mode is smoothed on its own.
+    pub(crate) fn any(&self) -> bool {
+        self.rgb.iter().chain(&self.lab).chain(&self.cmyk).any(|channel| channel.strength > 0.0)
+    }
 }
 
 const MAX_LUMA_R: usize = 5;
@@ -41,8 +111,10 @@ const SAME_AREA: f32 = 45.0 / 255.0;
 
 /// Pixels read beyond an output tile (two box passes per guided filter, the neighbours that [`quietest_steps`] and
 /// [`cross_gradients`] look at, sharpening and the borders of blocks).
-pub(crate) fn reach() -> f32 {
-    (2 * MAX_LUMA_R + 1 + 2 * MAX_CHROMA_R + SHARPEN_PASSES + BLOCKS_R) as f32
+/// The channels smoothed on their own read the result of the other settings around them as well.
+pub(crate) fn reach(channels: &NoiseChannels) -> f32 {
+    let alone = if channels.any() { 2 * MAX_LUMA_R } else { 0 };
+    (2 * MAX_LUMA_R + 1 + 2 * MAX_CHROMA_R + SHARPEN_PASSES + BLOCKS_R + alone) as f32
 }
 
 /// Whether the step between two pixels beside each other is an edge of the picture: twice [`BLOCK_STEP`] or more. The
@@ -358,7 +430,79 @@ fn guided_chroma(g: &[f32], planes: [&mut [f32]; 2], w: usize, h: usize, r: usiz
     }
 }
 
+/// The noise, as a deviation between 0 and 1, that Strength 10 takes out of a channel at the default Preserve Details.
+/// Measured for #30161: with Red alone at 10 the brightness noise of a test image drops from 17.5 to 15.7 levels, about what is
+/// left of it with no noise in red at all, while a dark speck keeps more than half of its contrast.
+const CHANNEL_DEVIATION: f32 = 0.2;
+/// What the default Preserve Details (60 %) leaves of the smoothing, as [`reduce_overall`] counts it.
+const DEFAULT_KEPT: f32 = 1.05 - 0.6;
+
+/// Smooths one colour channel on its own, edge-preserving as the luminance is. Pixels count by their `alpha`, so the hidden
+/// colour of transparent ones adds no rim, and those stay as they are.
+fn smooth_channel(plane: &mut [f32], alpha: Option<&[f32]>, (w, h): (usize, usize), noise: ChannelNoise) {
+    let strength = noise.strength.clamp(0.0, 10.0);
+    let s = strength / 10.0;
+    let keep = noise.preserve_details.clamp(0.0, 100.0) / 100.0;
+    // Above 0 also for a Strength whose square is too small for a number: a flat window would divide 0 by 0.
+    let eps = ((CHANNEL_DEVIATION * s).powi(2) * (1.05 - keep) / DEFAULT_KEPT).max(f32::MIN_POSITIVE);
+    let r = ((1.0 + strength * 0.4).round() as usize).min(MAX_LUMA_R);
+    let cover = |at: usize| alpha.map_or(1.0, |a| if a[at] > 0.0 { a[at].min(1.0) } else { 0.0 });
+    let mut moments = Vec::with_capacity(plane.len() * 3);
+    for (i, &v) in plane.iter().enumerate() {
+        let k = cover(i);
+        moments.extend_from_slice(&[k, k * v, k * v * v]);
+    }
+    box_blur_n(&mut moments, w, h, 3, r);
+    let mut ab = Vec::with_capacity(plane.len() * 2);
+    for &[k, sum, squares] in moments.as_chunks::<3>().0 {
+        // A window without coverage keeps the pixel.
+        ab.extend_from_slice(&if k > 1e-6 {
+            let mean = sum / k;
+            luma_fit(mean, (squares / k - mean * mean).max(0.0), eps, 0.0)
+        } else {
+            [1.0, 0.0]
+        });
+    }
+    box_blur_n(&mut ab, w, h, 2, r);
+    let mix = s.sqrt();
+    for (i, (v, pair)) in plane.iter_mut().zip(ab.as_chunks::<2>().0).enumerate() {
+        if cover(i) > 0.0 {
+            *v += (pair[0] * *v + pair[1] - *v) * mix;
+        }
+    }
+}
+
+/// Reduce Noise: the settings for the whole image, then each colour channel of the document's mode that has a Strength of its
+/// own, from the result. Which comes first was not measured (#30161).
 pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec) -> Vec<f32> {
+    let channels = spec.channels.of(ctx.mode);
+    if channels.iter().all(|channel| channel.strength <= 0.0) {
+        return reduce_overall(src, out, ctx, spec);
+    }
+    let n = src.ch;
+    let around = out.inflate(2 * MAX_LUMA_R as i32).intersect(&src.rect);
+    let (w, h) = (around.width() as usize, around.height() as usize);
+    let cleaned = reduce_overall(src, around, ctx, spec);
+    let plane = |c: usize| -> Vec<f32> { cleaned.chunks_exact(n).filter_map(|px| px.get(c).copied()).collect() };
+    let alpha = ctx.alpha.then(|| plane(n - 1)).filter(|alpha| alpha.iter().any(|&a| a < 1.0));
+    let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
+    for y in out.y0..out.y1 {
+        let from = ((y - around.y0) as usize * w + (out.x0 - around.x0) as usize) * n;
+        res.extend_from_slice(&cleaned[from..from + out.width() as usize * n]);
+    }
+    for (c, noise) in channels.iter().enumerate().filter(|(_, noise)| noise.strength > 0.0) {
+        let mut plane = plane(c);
+        smooth_channel(&mut plane, alpha.as_deref(), (w, h), *noise);
+        for (i, px) in res.chunks_exact_mut(n).enumerate() {
+            let (x, y) = crate::fxutil::xy(out, i);
+            px[c] = plane[(y - around.y0) as usize * w + (x - around.x0) as usize];
+        }
+    }
+    res
+}
+
+/// Reduce Noise's settings for the whole image.
+fn reduce_overall(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec) -> Vec<f32> {
     let n = src.ch;
     let win = src.rect;
     let (ww, wh) = (win.width() as usize, win.height() as usize);
@@ -480,12 +624,18 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
 
 /// In RGB, weakens the colour part of Reduce Noise's change by the strength of the selection. The mix with the source
 /// that follows weakens all of it by the same strength, so along a soft edge the change of brightness follows the
-/// strength and the change of colour its square, as measured (#31786).
-pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: &Image, ctx: &Ctx) {
+/// strength and the change of colour its square, as measured (#31786). The smoothing of one channel is no change of colour in
+/// this sense: it follows the strength, and the other channels stay out of it (#30161).
+pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: &Image, ctx: &Ctx, spec: &DenoiseSpec) {
     if ctx.mode != ColorMode::Rgb {
         return;
     }
     let (w, mask, step) = (t.width() as usize, sel.read_region(t), sel.channels().max(1));
+    if !mask.iter().step_by(step).any(|&k| k > 0.0 && k < 1.0) {
+        return;
+    }
+    let smooths_channel = spec.channels.of(ctx.mode).iter().any(|channel| channel.strength > 0.0);
+    let overall = smooths_channel.then(|| reduce_overall(src, t, ctx, spec));
     for (i, px) in data.chunks_exact_mut(src.ch.max(1)).enumerate() {
         let k = mask.get(i * step).copied().unwrap_or(0.0);
         let [r, g, b, ..] = px else { return };
@@ -493,7 +643,11 @@ pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: 
             continue;
         }
         let (x, y) = (t.x0 + (i % w) as i32, t.y0 + (i / w) as i32);
-        let change = [*r - src.get(x, y, 0), *g - src.get(x, y, 1), *b - src.get(x, y, 2)];
+        let [red, green, blue] = match overall.as_ref().and_then(|overall| overall.get(i * src.ch..)) {
+            Some([red, green, blue, ..]) => [*red, *green, *blue],
+            _ => [*r, *g, *b],
+        };
+        let change = [red - src.get(x, y, 0), green - src.get(x, y, 1), blue - src.get(x, y, 2)];
         let brightness = 0.299 * change[0] + 0.587 * change[1] + 0.114 * change[2];
         for (v, change) in [r, g, b].into_iter().zip(change) {
             let faded = *v - (change - brightness) * (1.0 - k);
@@ -575,7 +729,7 @@ mod tests {
             px[2] = (i * 29 % 83) as f32 / 41.0 - 1.0;
         }
         let ctx = Ctx { bounds: rect, mode: ColorMode::Lab, alpha: false };
-        let spec = DenoiseSpec { strength: 6.0, preserve: 30.0, color: 50.0, sharpen: 0.0, jpeg: false };
+        let spec = DenoiseSpec { strength: 6.0, preserve: 30.0, color: 50.0, sharpen: 0.0, jpeg: false, channels: NoiseChannels::NONE };
         let out = reduce_noise(&src, rect, &ctx, &spec);
 
         let plane = |c: usize| -> Vec<f32> { src.data.as_chunks::<3>().0.iter().map(|px| px[c]).collect() };

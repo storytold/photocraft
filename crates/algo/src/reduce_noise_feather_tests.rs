@@ -10,7 +10,14 @@ use crate::{FilterParams, apply};
 const AREA: Rect = Rect { x0: 0, y0: 0, x1: 102, y1: 40 };
 
 fn reduce_noise(colour: f32) -> FilterParams {
-    FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: colour, sharpen_details: 0.0, remove_jpeg_artifact: false }
+    FilterParams::ReduceNoise {
+        strength: 10.0,
+        preserve_details: 0.0,
+        reduce_color_noise: colour,
+        sharpen_details: 0.0,
+        remove_jpeg_artifact: false,
+        channels: Default::default(),
+    }
 }
 
 /// A mid-grey layer with strong noise in every channel, and an alpha that differs from pixel to pixel.

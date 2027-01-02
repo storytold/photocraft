@@ -16,14 +16,16 @@ pub(crate) fn is_target(captured: &Value) -> bool {
 /// The command a filter layer editor's preview and OK run on the captured layer: `layer.setFilterLayer`
 /// with the dialog's `params`. Refused when the active document is no longer the one the editor
 /// opened on, or the layer is gone or no longer a filter layer.
-pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, params: Value) -> Result<(String, Value), String> {
+pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, mut params: Value) -> Result<(String, Value), String> {
     let invalid = || tl!("The filter layer's dialog lost its target. Reopen its dialog.").to_string();
     let layer = target.get("filterLayer").and_then(Value::as_u64).ok_or_else(invalid)?;
     let doc = target.get("doc").and_then(Value::as_u64).ok_or_else(invalid)?;
     let st = app.session.active().ok_or_else(|| tl!("No document is open.").to_string())?;
-    let current = st.doc.id.0 == doc && matches!(st.doc.layer(LayerId(layer)).map(|l| &l.content), Some(LayerContent::Filter(_)));
-    if !current {
+    let Some(LayerContent::Filter(filter)) = st.doc.layer(LayerId(layer)).map(|l| &l.content).filter(|_| st.doc.id.0 == doc) else {
         return Err(tl!("The document or filter layer changed. Reopen its dialog.").into());
+    };
+    if filter.command == crate::filter_dialog::reduce_noise_rows::COMMAND {
+        crate::filter_dialog::reduce_noise_rows::switch_off_left_out(&filter.params, &mut params);
     }
     Ok((photocraft_engine::filter_layer::SET.into(), json!({"layer": layer, "params": params})))
 }

@@ -98,6 +98,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
+        super::reduce_noise_rows::COMMAND => super::reduce_noise_rows::rows(app, params),
         photocraft_engine::render_cmds::PICTURE_FRAME => picture_frame(params),
         _ => {}
     }

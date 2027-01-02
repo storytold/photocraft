@@ -186,6 +186,7 @@ pub mod warp;
 pub mod wideangle;
 
 pub use artistic::{GALLERY_CATEGORIES, GalleryEffect, GalleryFilter, GalleryParam, GalleryParamKind};
+pub use denoise::{ChannelNoise, NoiseChannels};
 pub use distort::{MAX_WAVE_GENERATORS, twirl_point};
 pub use image::{Edge, Image};
 pub use params_ext::*;
@@ -581,13 +582,15 @@ pub enum FilterParams {
     },
 
     // ---- Noise ----
-    /// Strength 0–10, the rest 0–100 %.
+    /// Strength 0–10, the rest 0–100 %; `channels` are the settings of single colour channels, which come after the others.
     ReduceNoise {
         strength: f32,
         preserve_details: f32,
         reduce_color_noise: f32,
         sharpen_details: f32,
         remove_jpeg_artifact: bool,
+        #[serde(default)]
+        channels: NoiseChannels,
     },
 
     // ---- Blur ----
@@ -981,7 +984,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::LightingEffects { .. } => r(1.0),
         FilterParams::Relight { intensity, .. } if *intensity == 0.0 => Halo::Radius(0),
         FilterParams::Relight { .. } => Halo::Radius(relight::halo_radius_max()),
-        FilterParams::ReduceNoise { .. } => r(denoise::reach()),
+        FilterParams::ReduceNoise { channels, .. } => r(denoise::reach(channels)),
         // The kernels clamp the radius to 100 px: size the source window by what they use.
         FilterParams::SmartBlur { radius, .. } => r(radius.min(100.0)),
         FilterParams::LensBlur { radius, .. } => r(radius.min(100.0)),
@@ -1204,18 +1207,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             ctx,
             relight::Params { angle: *angle, elevation: *elevation, intensity: *intensity, ambient: *ambient, warmth: *warmth, softness: *softness },
         ),
-        FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact } => denoise::reduce_noise(
-            src,
-            out,
-            ctx,
-            &denoise::DenoiseSpec {
-                strength: *strength,
-                preserve: *preserve_details,
-                color: *reduce_color_noise,
-                sharpen: *sharpen_details,
-                jpeg: *remove_jpeg_artifact,
-            },
-        ),
+        FilterParams::ReduceNoise { .. } => denoise::DenoiseSpec::of(params).map_or_else(|| src.crop(out), |spec| denoise::reduce_noise(src, out, ctx, &spec)),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
         // The context carries neither the sample depth nor the document's mode, so a direct call
         // keeps the earlier noise scaling that is right for every depth; `apply_tiled_with_impl`
@@ -2055,8 +2047,8 @@ fn apply_tiled_with_impl(
             if matches!(params, FilterParams::DustAndScratches { .. }) {
                 restore_unselected(&mut data, *t, sel, src);
             } else {
-                if matches!(params, FilterParams::ReduceNoise { .. }) {
-                    denoise::fade_colour_change(&mut data, *t, sel, src, &ctx);
+                if let Some(spec) = denoise::DenoiseSpec::of(params) {
+                    denoise::fade_colour_change(&mut data, *t, sel, src, &ctx, &spec);
                 }
                 restore_alpha(alpha_kept, &mut data, *t, src);
                 mix_selection(&mut data, *t, sel, src, fmt.alpha);
@@ -2546,6 +2538,8 @@ mod radial_blur_zoom_extent_tests;
 mod reduce_noise_feather_tests;
 #[cfg(test)]
 mod reduce_noise_jpeg_tests;
+#[cfg(test)]
+mod reduce_noise_per_channel_tests;
 #[cfg(test)]
 mod reduce_noise_sharpen_tests;
 #[cfg(test)]

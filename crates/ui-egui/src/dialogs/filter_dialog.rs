@@ -35,6 +35,7 @@ pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) mod emboss_angle;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
+pub(crate) mod reduce_noise_rows;
 pub(crate) mod rows;
 pub(crate) mod warp_text_styles;
 pub(crate) use color_settings_presets::{
@@ -1827,6 +1828,9 @@ fn builder(
     // Bitmap's Custom Pattern row picks from the pattern library, as Edit > Fill's does (#29013).
     let patterns = (command == crate::bitmap_dialog::COMMAND).then(|| crate::panels::preset_browser::pattern_swatches(app));
     move |fields: &mut DialogFields| {
+        if key == reduce_noise_rows::COMMAND {
+            reduce_noise_rows::settle(fields);
+        }
         let reset = match &fade_opened {
             Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
             None => reset.clone(),
@@ -2614,6 +2618,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
                 opening.set(key, value.round());
             }
         }
+        reduce_noise_rows::whole(&mut opening);
     }
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
@@ -2815,6 +2820,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     warp_text_params(command, &mut map);
     rows::library_shape_params(command, &mut map);
+    reduce_noise_rows::sent(command, &mut map);
     apply_whole_expand_radius(command, fields, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);
     // Replace Color's Selection / Image choice is the thumbnail's view, not a command param (#6281); no other

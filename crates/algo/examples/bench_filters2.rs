@@ -42,7 +42,14 @@ fn main() {
     s.write_interleaved(r, &bytes);
     let cases = vec![
         FilterParams::OilPaint { stylization: 4.0, cleanliness: 5.0, scale: 1.0, bristle_detail: 5.0, lighting: true, angle: -60.0, shine: 1.0 },
-        FilterParams::ReduceNoise { strength: 6.0, preserve_details: 60.0, reduce_color_noise: 45.0, sharpen_details: 25.0, remove_jpeg_artifact: false },
+        FilterParams::ReduceNoise {
+            strength: 6.0,
+            preserve_details: 60.0,
+            reduce_color_noise: 45.0,
+            sharpen_details: 25.0,
+            remove_jpeg_artifact: false,
+            channels: Default::default(),
+        },
         FilterParams::LensBlur {
             radius: 15.0,
             blades: 6,

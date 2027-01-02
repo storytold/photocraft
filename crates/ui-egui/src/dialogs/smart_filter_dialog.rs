@@ -206,7 +206,8 @@ pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, command: &str,
             }),
         ));
     }
-    let replace = command.starts_with("image.adjustments.");
+    // So does Reduce Noise's, which leaves out a channel without Strength (#30161).
+    let replace = command.starts_with("image.adjustments.") || command == crate::filter_dialog::reduce_noise_rows::COMMAND;
     // A plug-in filter records `{"id", "params"}` while its dialog holds the plug-in's parameters at the top level:
     // nest them as a run records them, all of them, so they replace the recorded ones.
     // Nested explicitly, so a plug-in parameter named `params` is not read as the nested object.
