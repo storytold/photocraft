@@ -44,11 +44,21 @@ fn not_bitmap_enabled(s: &Session) -> std::result::Result<(), String> {
 
 /// Runs an `image.mode.*` command for the engine itself (batch, export, print) on a document that may be Bitmap,
 /// where RGB, CMYK and Lab are greyed: a Bitmap document goes through Grayscale first, as the menu does (#30415).
+/// The two steps are one history state, and a refused target leaves the document and its history as they were.
 pub(crate) fn execute_mode(s: &mut Session, id: &str) -> Result<Value> {
-    if id != "image.mode.grayscale" && s.active().is_some_and(|d| d.doc.mode == ColorMode::Bitmap) {
-        s.execute("image.mode.grayscale", json!({}))?;
+    if id == "image.mode.grayscale" || !s.active().is_some_and(|d| d.doc.mode == ColorMode::Bitmap) {
+        return s.execute(id, json!({}));
     }
-    s.execute(id, json!({}))
+    let label = match id {
+        "image.mode.rgb" => crate::color_cmds::mode_step_label(ColorMode::Rgb),
+        "image.mode.cmyk" => crate::color_cmds::mode_step_label(ColorMode::Cmyk),
+        "image.mode.lab" => crate::color_cmds::mode_step_label(ColorMode::Lab),
+        _ => "Mode",
+    };
+    crate::analysis_cmds::compound(s, label, |s| {
+        s.execute("image.mode.grayscale", json!({}))?;
+        s.execute(id, json!({}))
+    })
 }
 
 /// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document, and in Bitmap mode.

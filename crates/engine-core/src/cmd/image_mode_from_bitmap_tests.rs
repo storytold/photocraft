@@ -65,3 +65,30 @@ fn conditional_mode_change_takes_bitmap_to_rgb() {
     assert_eq!(r["changed"], json!(true), "{r}");
     assert_eq!(s.active().unwrap().doc.mode, ColorMode::Rgb);
 }
+
+/// The two steps through Grayscale are one history state: one Undo brings the Bitmap document back.
+#[test]
+fn conditional_mode_change_from_bitmap_is_one_history_state() {
+    let mut s = bitmap();
+    let past = s.active().unwrap().history.past_len();
+    s.execute("file.automate.conditionalModeChange", json!({"from": "bitmap", "to": "rgb"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Bitmap);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+}
+
+/// A target that is refused after Grayscale ran leaves the Bitmap document and its history as they were.
+#[test]
+fn conditional_mode_change_refused_after_grayscale_leaves_the_bitmap_document() {
+    let mut s = bitmap();
+    let past = s.active().unwrap().history.past_len();
+    s.authorize = Some(|id, _| if id == "image.mode.rgb" { Err(EngineError::Other("refused".into())) } else { Ok(()) });
+    assert!(s.execute("file.automate.conditionalModeChange", json!({"from": "bitmap", "to": "rgb"})).is_err());
+    s.authorize = None;
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.mode, ColorMode::Bitmap);
+    assert_eq!(st.history.past_len(), past);
+    let r = s.execute("file.automate.conditionalModeChange", json!({"from": "bitmap", "to": "rgb"})).unwrap();
+    assert_eq!(r["changed"], json!(true), "a retry still converts: {r}");
+}
