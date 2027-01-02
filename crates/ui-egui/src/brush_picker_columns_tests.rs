@@ -52,15 +52,10 @@ fn widen(h: &mut Rig, width: f32) {
 }
 
 #[test]
-fn the_default_picker_shows_one_column() {
-    let h = canvas(Tool::Brush);
-    assert_eq!(columns(&h), 1, "the default picker at the default thumbnail size");
-}
-
-#[test]
 fn a_wider_picker_shows_more_columns_and_smaller_thumbnails_more_still() {
     let mut h = canvas(Tool::Brush);
     let default = popover(&h).width();
+    assert_eq!(columns(&h), 1, "the default picker at the default thumbnail size");
     widen(&mut h, 580.0);
     assert_eq!(columns(&h), 2, "a picker about 580 pt wide at the default thumbnail size");
     widen(&mut h, default);
@@ -68,26 +63,17 @@ fn a_wider_picker_shows_more_columns_and_smaller_thumbnails_more_still() {
     widen(&mut h, 580.0);
     thumbnails(&mut h, false);
     assert_eq!(columns(&h), 4, "the smallest thumbnails");
+
+    // The columns flow: the next line starts where the first one does.
+    let cells = preset_cells(&h);
+    let top = cells.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+    let left = |line: &[&Rect]| line.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
+    let (first, rest): (Vec<&Rect>, Vec<&Rect>) = cells.iter().partition(|r| (r.top() - top).abs() < 1.0);
+    let next_top = rest.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+    let next: Vec<&Rect> = rest.into_iter().filter(|r| (r.top() - next_top).abs() < 1.0).collect();
+    assert!(!next.is_empty(), "the presets fill more than one line: {cells:?}");
+    assert!((left(&first) - left(&next)).abs() < 1.0, "each line starts at the start edge: {cells:?}");
+
     thumbnails(&mut h, true);
     assert_eq!(columns(&h), 1, "the largest thumbnails keep one column");
-}
-
-#[test]
-fn the_columns_flow_under_each_group() {
-    let mut h = canvas(Tool::Brush);
-    widen(&mut h, 580.0);
-    thumbnails(&mut h, false);
-    let cells = preset_cells(&h);
-    let lines = {
-        let mut tops: Vec<f32> = cells.iter().map(|r| r.top()).collect();
-        tops.sort_by(f32::total_cmp);
-        tops.dedup_by(|a, b| (*a - *b).abs() < 1.0);
-        tops
-    };
-    assert!(lines.len() >= 2, "the presets fill more than one line: {cells:?}");
-    let on_first = cells.iter().filter(|r| (r.top() - lines[0]).abs() < 1.0).count();
-    assert!(on_first > 1, "a line holds several presets: {cells:?}");
-    let first = cells.iter().filter(|r| (r.top() - lines[0]).abs() < 1.0).map(|r| r.left()).fold(f32::INFINITY, f32::min);
-    let next = cells.iter().filter(|r| (r.top() - lines[1]).abs() < 1.0).map(|r| r.left()).fold(f32::INFINITY, f32::min);
-    assert!((first - next).abs() < 1.0, "each line starts at the start edge: {first} vs {next}");
 }

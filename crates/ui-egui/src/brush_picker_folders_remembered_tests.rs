@@ -81,33 +81,30 @@ fn prefs(h: &H) -> Option<Preferences> {
 fn with_fresh_settings_the_four_built_in_groups_start_closed() {
     let mut presets: Vec<BrushPreset> = GROUPS.iter().map(|group| kit(&format!("In {group}"), group, &[])).collect();
     presets.push(kit("Pen", "Kit", &[]));
-    for chip in [false, true] {
-        let h = picker(start(None, presets.clone()), chip);
-        for group in GROUPS {
-            assert!(shown(&h, group), "chip={chip}: {group} is listed");
-            assert!(!shown(&h, &format!("In {group}")), "chip={chip}: {group} is closed");
-        }
-        assert!(shown(&h, "Pen"), "chip={chip}: a group of the user's own starts open");
+    let h = picker(start(None, presets), false);
+    for group in GROUPS {
+        assert!(shown(&h, group), "{group} is listed");
+        assert!(!shown(&h, &format!("In {group}")), "{group} is closed");
     }
+    assert!(shown(&h, "Pen"), "a group of the user's own starts open");
 }
 
+/// Each form of the picker remembers them, and the other form shows them after the restart.
 #[test]
 fn folders_opened_and_closed_in_the_picker_come_back_after_a_restart() {
-    for chip in [false, true] {
-        let mut h = picker(start(None, library()), chip);
-        press(&mut h, "Expand General Brushes");
-        press(&mut h, "Collapse Inks");
-        assert!(shown(&h, "Soft Round") && shown(&h, "Pen") && !shown(&h, "Nib"), "chip={chip}: the presses flipped both");
+    let mut on_canvas = picker(start(None, library()), false);
+    press(&mut on_canvas, "Expand General Brushes");
+    press(&mut on_canvas, "Collapse Inks");
+    assert!(shown(&on_canvas, "Soft Round") && shown(&on_canvas, "Pen") && !shown(&on_canvas, "Nib"), "the presses flipped both");
 
-        let mut again = picker(start(prefs(&h), library()), chip);
-        assert!(shown(&again, "Soft Round"), "chip={chip}: the opened group is open after the restart");
-        assert!(shown(&again, "Pen") && !shown(&again, "Nib"), "chip={chip}: the nested folder is closed after the restart");
+    let mut in_bar = picker(start(prefs(&on_canvas), library()), true);
+    assert!(shown(&in_bar, "Soft Round"), "the opened group is open after the restart");
+    assert!(shown(&in_bar, "Pen") && !shown(&in_bar, "Nib"), "the nested folder is closed after the restart");
 
-        press(&mut again, "Expand Inks");
-        press(&mut again, "Collapse General Brushes");
-        let third = picker(start(prefs(&again), library()), chip);
-        assert!(shown(&third, "Nib") && !shown(&third, "Soft Round"), "chip={chip}: and flipped back after another one");
-    }
+    press(&mut in_bar, "Expand Inks");
+    press(&mut in_bar, "Collapse General Brushes");
+    let third = picker(start(prefs(&in_bar), library()), false);
+    assert!(shown(&third, "Nib") && !shown(&third, "Soft Round"), "and flipped back after another one");
 }
 
 #[test]

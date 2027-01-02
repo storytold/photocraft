@@ -25,8 +25,11 @@ fn own_size(h: &Rig) -> f32 {
 }
 
 #[test]
-fn a_sampled_tip_greys_hardness_in_place() {
+fn a_sampled_tip_greys_hardness_in_place_and_a_round_tip_has_no_restore_button() {
     let round = with_preset("Hard Round");
+    assert!(rect_of(&round, Role::Button, RESTORE).is_none(), "no restore button for a computed tip");
+    let hardness = round.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Hardness")));
+    assert!(hardness.is_some_and(|n| !n.accesskit_node().is_disabled()), "a round tip's Hardness is editable");
     let sampled = with_preset("Chalk");
     let field = sampled.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Hardness")));
     let field = field.expect("the Hardness field stays");
@@ -56,12 +59,4 @@ fn restore_to_original_size_sets_the_sampled_size_and_dims() {
     assert_eq!(h.state().session.tools.brush.size, own, "the tip's own size, not the preset's");
     let dim = h.query_all_by_role(Role::Button).find(|n| n.accesskit_node().label().as_deref() == Some(RESTORE)).expect("the button stays");
     assert!(dim.accesskit_node().is_disabled(), "the button dims once the size is the tip's own");
-}
-
-#[test]
-fn a_round_tip_has_no_restore_button() {
-    let h = with_preset("Hard Round");
-    assert!(rect_of(&h, Role::Button, RESTORE).is_none(), "no restore button for a computed tip");
-    let hardness = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Hardness")));
-    assert!(hardness.is_some_and(|n| !n.accesskit_node().is_disabled()), "a round tip's Hardness is editable");
 }
