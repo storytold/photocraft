@@ -106,10 +106,9 @@ fn psd_and_tiff_roundtrip_restore_moved_layers_and_ignore_later_paint() {
     s.execute("layer.translate", json!({"layer": red.0, "dx": 12, "dy": -5})).unwrap();
     assert_eq!(red_bounds(&s, red), Rect::new(32, 15, 112, 95));
 
-    for (name, opts) in [
-        ("comps.psd", photocraft_io::ExportOptions::default()),
-        ("comps.tif", photocraft_io::ExportOptions { tiff_layers: true, ..Default::default() }),
-    ] {
+    for (name, opts) in
+        [("comps.psd", photocraft_io::ExportOptions::default()), ("comps.tif", photocraft_io::ExportOptions { tiff_layers: true, ..Default::default() })]
+    {
         let bytes = photocraft_io::export(doc(&s), name, &opts).unwrap().bytes;
         let mut loaded = photocraft_io::import(name, &bytes).unwrap().document;
         let lid = loaded.layers.iter().find(|l| l.name == "Red").unwrap().id;
