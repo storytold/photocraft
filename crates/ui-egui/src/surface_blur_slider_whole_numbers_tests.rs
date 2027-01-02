@@ -143,3 +143,26 @@ fn command_params_leaves_other_filters_fractions_alone() {
         assert_eq!(command_params(command, &saved)["radius"], json!(50.5), "{command}");
     }
 }
+
+#[test]
+fn a_reopened_surface_blur_filter_layer_previews_and_confirms_its_fractions() {
+    use craft::ui::dialog::StackDialog;
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    use photocraft_doc::LayerId;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    let layer = app.run(NEW_FILTER_LAYER_SURFACE_BLUR, json!({"radius": 50.5, "threshold": 97.43})).unwrap()["layer"].as_u64().unwrap();
+    let id = crate::filter_layer_dialog::open(&mut app, LayerId(layer)).unwrap().expect("the filter layer's dialog");
+    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+    let key = dialog.key().expect("the dialog's command").to_owned();
+    assert_eq!(key, SURFACE_BLUR);
+    let target = crate::dialogs::params::captured(&app, &key);
+    assert!(crate::filter_layer_dialog::is_target(&target), "the editor captured the filter layer: {target}");
+    let kept = crate::filter_dialog::command_params_for(&key, dialog.fields(), &target);
+    assert_eq!((kept["radius"].as_f64(), kept["threshold"].as_f64()), (Some(50.5), Some(97.43)), "the layer's own values, unchanged");
+    // The direct filter, and a smart filter's editor (another target), still run the whole numbers their fields show.
+    let direct = crate::filter_dialog::command_params(&key, dialog.fields());
+    assert_eq!((direct["radius"].as_f64(), direct["threshold"].as_f64()), (Some(50.0), Some(97.0)));
+}
