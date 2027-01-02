@@ -50,7 +50,7 @@ fn a_run_drops_the_selection_in_one_undoable_step() {
     assert_eq!(*source.doc, Document { selection: None, ..(*before).clone() }, "nothing else changed");
     for copy in &s.documents()[1..] {
         assert!(copy.doc.selection.is_none());
-        assert_eq!(copy.history.past_len(), 0, "the step belongs to the scan, not to {}", copy.doc.name);
+        assert_eq!(copy.history.entries(), vec!["Duplicate Image", "Crop"], "the step belongs to the scan, not to {}", copy.doc.name);
     }
 
     s.set_active(0);

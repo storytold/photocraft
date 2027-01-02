@@ -145,7 +145,15 @@ fn a_file_still_opening_keeps_its_name_in_the_list() {
         )
         .unwrap();
     let Started::Job(job) = started else { panic!("the job runs in the background") };
-    app.jobs.opens.push(crate::jobs_ui::OpenTab { job, name: "Doc-opening.psd".into(), path: None, error_source: None, slot: None, order: None });
+    app.jobs.opens.push(crate::jobs_ui::OpenTab {
+        job,
+        name: "Doc-opening.psd".into(),
+        path: None,
+        error_source: None,
+        slot: None,
+        order: None,
+        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
+    });
     h.run_steps(4);
 
     let window = h.ctx.content_rect();

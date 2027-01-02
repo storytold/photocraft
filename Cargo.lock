@@ -7249,6 +7249,7 @@ dependencies = [
  "craft-file-formats",
  "craft-font-manager",
  "craft-image-codecs",
+ "craft-metadata",
  "craft-pcraft-format",
  "craft-print",
  "craft-psd",
@@ -7259,6 +7260,7 @@ dependencies = [
  "encoding_rs",
  "exr",
  "flate2",
+ "percent-encoding",
  "photocraft-algo",
  "photocraft-color",
  "photocraft-compose",
@@ -7559,6 +7561,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-plist",
  "craft-psd",
+ "craft-svg",
  "flate2",
  "icu_properties",
  "parley",
@@ -7567,6 +7570,7 @@ dependencies = [
  "photocraft-geom",
  "photocraft-raster",
  "rayon",
+ "serde_json",
  "skrifa 0.47.0",
 ]
 
