@@ -1321,8 +1321,6 @@ fn content_options(s: &mut Session, _: &Value) -> Result<Value> {
 
 // ---------- export just the active layer ----------
 
-/// The layer rendered alone (visible, its blend mode ignored) and trimmed to its pixels, as a
-/// one-layer document — what Export As does for a layer.
 /// The error [`layer_document`] gives for a layer with nothing on the canvas: an empty pixel
 /// layer, an adjustment layer, a layer entirely off the canvas.
 const EMPTY_LAYER: &str = "the layer is empty";
@@ -1393,6 +1391,18 @@ fn export_bounds(l: &Layer, canvas: Rect) -> Option<Rect> {
     Some(b)
 }
 
+/// Whether the export of `l` keeps the whole canvas around it: its enabled layer mask reveals everything it doesn't hide,
+/// so the mask reaches to the canvas edges. A mask that hides by default ends at what it reveals ([`export_bounds`]). An
+/// artboard has a frame of its own, and a canvas larger than one render can't be written as one image.
+fn keeps_canvas(l: &Layer, canvas: Rect) -> bool {
+    l.artboard().is_none()
+        && l.mask.as_ref().is_some_and(|m| m.enabled && m.surface.default_pixel().first().is_some_and(|v| *v > 0.0))
+        && u64::from(canvas.width()) * u64::from(canvas.height()) <= photocraft_compose::MAX_RENDER_PIXELS
+}
+
+/// The layer rendered alone (visible, its blend mode ignored) as a one-layer document: what Export As does for a layer.
+/// It is trimmed to its pixels, unless its layer mask reaches to the canvas edges ([`keeps_canvas`]): then it is the
+/// canvas, with the layer where it sits.
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     // A layer drawn alone is the one the group whitening below reads; a clipping stack paints
@@ -1401,6 +1411,7 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     let alone = clip.is_none().then(|| export_base(l));
     let layers = clip.unwrap_or_else(|| alone.iter().cloned().collect());
     let canvas = doc.bounds();
+    let whole_canvas = keeps_canvas(&layers[0], canvas);
     // Only where the layer can draw (a clipping group: where its base draws). The whole canvas of a
     // storyboard over 2^30 px is more than one render holds: it came back empty, and the layer was
     // reported empty.
@@ -1442,14 +1453,13 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     // stays: that is what keeps the fully clear outer corner of a 5 px outside stroke its black
     // (#14816). Only an RGB document at 8 bits was measured, so a grayscale or CMYK document and a
     // 16- or 32-bit depth keep the colours they have, as elsewhere in #14816.
-    if let Some(alone) = alone.as_ref().filter(|a| a.is_group())
-        && doc.mode == ColorMode::Rgb
-        && doc.depth == SampleType::U8
-    {
+    let white_unpainted = alone.as_ref().filter(|a| a.is_group() && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8);
+    if let Some(alone) = white_unpainted {
         never_painted_to_white(&mut buf.px, w, area, b, alone);
     }
     let fmt = doc.pixel_format();
-    let mut out = Document::new(l.name.clone(), photocraft_doc::Size::new(b.width(), b.height()), doc.mode, doc.depth);
+    let frame = if whole_canvas { canvas } else { b };
+    let mut out = Document::new(l.name.clone(), photocraft_doc::Size::new(frame.width(), frame.height()), doc.mode, doc.depth);
     out.resolution_dpi = doc.resolution_dpi;
     out.icc_profile = doc.icc_profile.clone();
     let mut surf = Surface::new(fmt);
@@ -1460,7 +1470,23 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
             (b.x0..b.x1).flat_map(move |x| photocraft_raster::from_rgba(&fmt, px[row + (x - area.x0) as usize]))
         })
         .collect();
-    surf.write_region(Rect::from_xywh(0, 0, b.width(), b.height()), &rows);
+    if whole_canvas && white_unpainted.is_some() {
+        let all = Rect::from_xywh(0, 0, frame.width(), frame.height());
+        let white = photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 0.0]);
+        // Tiles the canvas edge cuts to the same size share one, as whole tiles do: every tile of a narrow canvas is cut.
+        let mut filled = std::collections::HashMap::new();
+        for at in all.tiles() {
+            let part = at.rect().intersect(&all);
+            let size = (part.width(), part.height());
+            if let Some(tile) = filled.get(&size) {
+                surf.put_tiles([(at, std::sync::Arc::clone(tile))]);
+            } else {
+                surf.fill_rect(part, &white);
+                filled.extend(surf.tile(at).map(|tile| (size, tile.clone())));
+            }
+        }
+    }
+    surf.write_region(Rect::from_xywh(b.x0 - frame.x0, b.y0 - frame.y0, b.width(), b.height()), &rows);
     out.layers.push(Layer::new(l.name.clone(), LayerContent::Raster(surf)));
     Ok(out)
 }
@@ -1761,6 +1787,10 @@ mod layer_mask_from_transparency_pixels_tests;
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
 mod export_clipping_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_cmds/export_masked_canvas_tests.rs"]
+mod export_masked_canvas_tests;
 #[cfg(test)]
 mod global_light_background_only_tests;
 #[cfg(test)]
