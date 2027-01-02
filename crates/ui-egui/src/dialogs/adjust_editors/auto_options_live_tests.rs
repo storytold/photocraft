@@ -298,6 +298,7 @@ fn the_options_run_again_when_a_retarget_replaced_their_rows() {
     assert_eq!(rows(&h, id), MONOCHROMATIC_ROWS);
     adjust_dialog::apply_params(h.state_mut(), id, &json!({"layer": 987_654}));
     h.run_steps(4);
+    assert_ne!(rows(&h, id), MONOCHROMATIC_ROWS, "the retarget replaced the rows Auto wrote");
     adjust_dialog::apply_params(h.state_mut(), id, &json!({"layer": layer}));
     h.run_steps(4);
     assert_eq!(rows(&h, id), MONOCHROMATIC_ROWS, "the options still shown ran again over the restored target");
@@ -308,6 +309,7 @@ fn the_options_run_again_when_a_retarget_replaced_their_rows() {
 #[test]
 fn cancel_after_a_round_trip_through_gray_puts_back_the_rows_seeded_for_rgb() {
     let (mut h, id) = levels_dialog(None);
+    let opened_with = hand_set(&mut h, id);
     open_options(&mut h);
     pick(&mut h, MONOCHROMATIC);
     h.state_mut().session.execute("image.mode.grayscale", json!({})).unwrap();
@@ -320,6 +322,38 @@ fn cancel_after_a_round_trip_through_gray_puts_back_the_rows_seeded_for_rgb() {
     press(&mut h, Key::Escape);
     assert!(!options_open(&h));
     assert_eq!(rows(&h, id), [IDENTITY; 4], "Cancel puts back the rows seeded for RGB");
+    assert_ne!(levels(&h, id), opened_with, "not the rows the dialog had before the conversion");
+}
+
+/// Rows set together with the address of the same target stay: the options are not run again over them.
+#[test]
+fn rows_set_with_the_address_of_the_same_target_stay() {
+    let (mut h, id) = levels_dialog(None);
+    let layer = h.state().session.active().and_then(|st| st.active_layer).expect("a layer").0;
+    open_options(&mut h);
+    pick(&mut h, MONOCHROMATIC);
+    assert!(adjust_dialog::apply_params(h.state_mut(), id, &json!({"layer": layer, "inBlack": 77})));
+    h.run_steps(4);
+    assert_eq!(rows(&h, id)[0].0, 77.0, "Auto did not run over the rows that were set");
+}
+
+/// A retarget under the open options dialog replaces the rows; Cancel puts back the rows it left, not those of the
+/// target before.
+#[test]
+fn cancel_after_a_retarget_puts_back_the_rows_the_retarget_left() {
+    let (mut h, id) = levels_dialog(None);
+    let layer = h.state().session.active().and_then(|st| st.active_layer).expect("a layer").0;
+    let before = hand_set(&mut h, id);
+    open_options(&mut h);
+    pick(&mut h, MONOCHROMATIC);
+    adjust_dialog::apply_params(h.state_mut(), id, &json!({"layer": 987_654}));
+    h.run_steps(4);
+    adjust_dialog::apply_params(h.state_mut(), id, &json!({"layer": layer}));
+    h.run_steps(4);
+    press(&mut h, Key::Escape);
+    assert!(!options_open(&h));
+    assert_eq!(rows(&h, id), [IDENTITY; 4], "Cancel puts back the rows the retarget left");
+    assert_ne!(levels(&h, id), before, "not the rows from before the retarget");
 }
 
 /// OK of the options dialog with the Levels dialog's target gone reports it, as before.

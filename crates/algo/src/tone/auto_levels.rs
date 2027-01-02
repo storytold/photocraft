@@ -352,7 +352,7 @@ const AUTO_COLOR_MIDTONE_RADIUS: usize = 12;
 pub fn auto_color(surface: &Surface, area: Rect, clip: [f64; 2], ctl: &Interrupt<'_>) -> Result<[[f32; 3]; 3], Error> {
     let histogram = histograms(surface, area, ctl)?;
     let mut ends = dark_light(surface, area, &histogram, clip, ctl)?;
-    let measured = histogram.map(|channel| clip_bins(&channel).is_some());
+    let measured = histogram.map(|channel| clip_bins_at(&channel, clip).is_some());
     let (mut w_min, mut w_max) = (f32::INFINITY, 0.0f32);
     for ((_, white), has_span) in ends.into_iter().zip(measured) {
         if has_span {

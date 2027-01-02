@@ -443,9 +443,22 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
     }
     let done = taken || (retargeted && open.unresolved);
     // Rows replaced by a retarget, or kept for another target, are no result of the options that ran last (#28031). A
-    // call that sets rows on the same target keeps them until the options change.
+    // call that sets rows on the same target keeps them until the options change, and so does one that sets them and
+    // retargets in the same call. Cancel puts back the rows the retarget left, not those of the target before.
     if retargeted {
-        super::auto_color_options::live_reset(app, id);
+        let sets_rows = params.as_object().is_some_and(|p| p.keys().any(|key| !matches!(key.as_str(), "target" | "layer" | "document")));
+        if !sets_rows {
+            super::auto_color_options::live_reset(app, id);
+        }
+        if super::auto_color_options::is_open_for(app, id) {
+            let rows = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id).and_then(|dialog| match &dialog.value().value {
+                AdjustValue::Levels { levels } => Some(levels.clone()),
+                _ => None,
+            });
+            if let Some(open) = app.adjust_open.as_mut().filter(|open| open.id == id) {
+                open.auto_before = rows;
+            }
+        }
     }
     done
 }
