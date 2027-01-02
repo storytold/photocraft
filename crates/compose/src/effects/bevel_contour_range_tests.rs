@@ -32,7 +32,7 @@ const CONE: &[Pt] = &[
     (0.859, 0.398, true),
     (0.914, 0.266, true),
     (0.945, 0.156, true),
-    (0.977, 0.078, true),
+    (0.974, 0.078, true),
     (1.0, 0.0, false),
 ];
 
@@ -47,7 +47,7 @@ const COVE_DEEP: &[Pt] = &[
     (0.664, 0.57, true),
     (0.703, 0.711, true),
     (0.742, 0.906, true),
-    (0.773, 1.0, true),
+    (0.75, 1.0, true),
     (1.0, 1.0, false),
 ];
 
@@ -157,8 +157,8 @@ fn cone_range_100_keeps_measured_profile() {
     assert_outside_grey(&buf, "Cone 100%");
     let top = [[143, 72, 0], [127, 64, 0], [127, 64, 0], [127, 64, 0], [127, 64, 0], [132, 66, 0], [212, 106, 0]];
     let bot = [[255, 166, 38], [255, 211, 83], [255, 227, 99], [255, 230, 102], [255, 231, 103], [255, 230, 102], [255, 207, 79]];
-    assert_band(&buf, 75, &top, 7, "Cone 100% top");
-    assert_band(&buf, 218, &bot, 4, "Cone 100% bottom");
+    assert_band(&buf, 75, &top, 3, "Cone 100% top");
+    assert_band(&buf, 218, &bot, 3, "Cone 100% bottom");
 }
 
 #[test]
@@ -174,27 +174,13 @@ fn cone_range_50_flips_outer_edge_to_highlight_and_matches_profile() {
 
 #[test]
 fn cove_deep_range_50_matches_measured_ramp_and_flat_interior() {
-    // Built-in Cove - Deep reaches its 1.0 plateau at 0.773 (thinned from 38 Satin samples),
-    // while the reference preset reaches 1.0 at 0.75; test both the shipped preset's ramp pixels
-    // and the exact 0.75-plateau profile.
     let doc = measured_doc(custom_contour("Cove - Deep", COVE_DEEP), 0.5);
     let buf = crate::render(&doc, doc.bounds());
     assert_outside_grey(&buf, "Cove - Deep 50%");
-    let top = [[255, 164, 36], [255, 212, 84], [255, 226, 98], [255, 229, 101]];
-    assert_band(&buf, 75, &top, 3, "Cove - Deep 50% top ramp");
-    assert_band(&buf, 80, &[[255, 128, 0], [255, 128, 0]], 0, "Cove - Deep 50% top interior");
-    let bot = [[127, 64, 0], [127, 64, 0], [132, 66, 0], [215, 108, 0]];
-    assert_band(&buf, 221, &bot, 3, "Cove - Deep 50% bottom ramp");
-    assert_band(&buf, 218, &[[255, 128, 0], [255, 128, 0]], 0, "Cove - Deep 50% bottom interior");
-
-    let mut exact_pts = COVE_DEEP.to_vec();
-    exact_pts[9] = (0.75, 1.0, true);
-    let doc_exact = measured_doc(custom_contour("Cove - Deep", &exact_pts), 0.5);
-    let buf_exact = crate::render(&doc_exact, doc_exact.bounds());
-    let full_top = [[255, 164, 36], [255, 212, 84], [255, 226, 98], [255, 229, 101], [255, 128, 0], [255, 128, 0], [255, 128, 0]];
-    let full_bot = [[255, 128, 0], [255, 128, 0], [255, 128, 0], [127, 64, 0], [127, 64, 0], [132, 66, 0], [215, 108, 0]];
-    assert_band(&buf_exact, 75, &full_top, 3, "Cove - Deep (0.75 knot) 50% top");
-    assert_band(&buf_exact, 218, &full_bot, 3, "Cove - Deep (0.75 knot) 50% bottom");
+    let top = [[255, 164, 36], [255, 212, 84], [255, 226, 98], [255, 229, 101], [255, 128, 0], [255, 128, 0], [255, 128, 0]];
+    let bot = [[255, 128, 0], [255, 128, 0], [255, 128, 0], [127, 64, 0], [127, 64, 0], [132, 66, 0], [215, 108, 0]];
+    assert_band(&buf, 75, &top, 3, "Cove - Deep 50% top");
+    assert_band(&buf, 218, &bot, 3, "Cove - Deep 50% bottom");
 }
 
 #[test]

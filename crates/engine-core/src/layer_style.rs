@@ -308,7 +308,8 @@ pub type ContourPoint = (f32, f32, bool);
 /// own curve as measured in Photoshop 27.11 (a Satin of each preset against a Linear one, 38
 /// levels per curve, read back through Satin's mirrored lookup — see
 /// `photocraft_compose::effects::satin_lut` — and thinned to within 1 %, except Ring's point at
-/// 0.914, which is adjusted to fit the measured Anti-aliased Satin column), joined by straight
+/// 0.914, which is adjusted to fit the measured Anti-aliased Satin column, and Cone's point at 0.974
+/// and Cove - Deep's at 0.75, which fit measured bevel edges (#26898)), joined by straight
 /// segments (every inner point a corner). Imported PSD contours keep their own points.
 pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
     ("Linear", &[(0.0, 0.0, false), (1.0, 1.0, false)]),
@@ -331,7 +332,7 @@ pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
             (0.859, 0.398, true),
             (0.914, 0.266, true),
             (0.945, 0.156, true),
-            (0.977, 0.078, true),
+            (0.974, 0.078, true),
             (1.0, 0.0, false),
         ],
     ),
@@ -372,7 +373,7 @@ pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
             (0.664, 0.57, true),
             (0.703, 0.711, true),
             (0.742, 0.906, true),
-            (0.773, 1.0, true),
+            (0.75, 1.0, true),
             (1.0, 1.0, false),
         ],
     ),
@@ -1768,6 +1769,8 @@ mod inner_glow_defaults_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod bevel_contour_presets_tests;
 #[cfg(test)]
 mod stroke_max_ten_tests;
 
