@@ -173,3 +173,26 @@ fn undoing_a_revert_restores_the_files_own_history_and_only_adds_what_was_logged
     assert!(s.redo());
     assert_eq!(history(&s), "B\nLogged\n");
 }
+
+#[test]
+fn undo_keeps_the_logged_lines_when_the_restored_packet_cannot_take_them() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    s.edit("Packet without RDF", |doc, _| {
+        doc.metadata.xmp = Some("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"></x:xmpmeta>".into());
+        Ok(())
+    })
+    .unwrap();
+    s.edit("Packet with RDF", |doc, _| {
+        doc.metadata.xmp = super::with_history(None, "Earlier\n").map(Into::into);
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.active_mut().unwrap().append_logged_history("Logged\n"));
+    let history = |s: &crate::Session| super::file_history(s.active().unwrap().doc.metadata.xmp.as_deref());
+    assert_eq!(history(&s), "Earlier\nLogged\n");
+    assert!(s.undo());
+    assert_eq!(history(&s), "Logged\n", "the restored packet has no place for the line: it gives way to one that holds it");
+    assert!(s.redo());
+    assert_eq!(history(&s), "Earlier\nLogged\n");
+}

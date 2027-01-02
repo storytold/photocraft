@@ -407,7 +407,7 @@ fn a_packet_without_an_rdf_end_is_left_as_it_is() {
 
 /// A packet that cannot take a line does not make the log forget it: once File Info's OK has
 /// replaced the packet, every line logged this session is in the new one, also after an Undo back
-/// to the old packet and another File Info.
+/// to the old packet (which gives way to a packet that holds them) and another File Info.
 #[test]
 fn lines_logged_for_a_packet_that_cannot_take_them_reach_the_one_that_replaces_it() {
     let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">"#;
@@ -417,7 +417,7 @@ fn lines_logged_for_a_packet_that_cannot_take_them_reach_the_one_that_replaces_i
     step(&mut app, "file.fileInfo", json!({"title": "New"}));
     assert!(history(&app).starts_with("Fill\n"), "{:?}", history(&app));
     step(&mut app, "edit.undo", json!({}));
-    assert_eq!(app.session.active().unwrap().doc.metadata.xmp.as_deref(), Some(packet));
+    assert_eq!(history(&app), "Fill\nFile Info\nUndo\n", "the restored packet has no place for the lines: it is replaced by one that holds them");
     step(&mut app, "image.adjustments.invert", json!({}));
     step(&mut app, "file.fileInfo", json!({"title": "Again"}));
     let text = history(&app);

@@ -230,8 +230,8 @@ impl crate::DocState {
         // The History Log writes the XMP History text outside history too (#25931): a step back
         // keeps the lines this session logged, and a selection step undone leaves a clean
         // document clean. A restored document's own History is its own: nothing is carried
-        // when nothing was logged. A restored packet that cannot take the lines is left as it
-        // is; they stay kept for one that can.
+        // when nothing was logged. A restored packet that cannot take the lines gives way to one
+        // that holds them, so they are not left out of the document or of its next save.
         if let Some(xmp) = logged_history_carried(&self.logged_history, restored.metadata.xmp.as_deref()) {
             Arc::make_mut(restored).metadata.xmp = Some(xmp.into());
         }
@@ -283,8 +283,9 @@ impl crate::DocState {
 /// The packet `restored`, of a document brought back from history, a snapshot or a typing step,
 /// with the History text the History Log wrote in this session (`logged`, see
 /// [`crate::DocState::logged_history`]): the restored text keeps what it held before those lines
-/// and takes all of them, whichever of them it already ends with (#25931). `None` when nothing is
-/// logged, it already reads so, or the packet cannot take the text.
+/// and takes all of them, whichever of them it already ends with (#25931). A restored packet that
+/// cannot take the text (it has no RDF element, which only File Info's OK replaces) gives way to a
+/// packet of its own that holds the History. `None` when nothing is logged or it already reads so.
 pub(crate) fn logged_history_carried(logged: &str, restored: Option<&str>) -> Option<String> {
     if logged.is_empty() {
         return None;
@@ -294,7 +295,7 @@ pub(crate) fn logged_history_carried(logged: &str, restored: Option<&str>) -> Op
     if text == theirs {
         return None;
     }
-    with_history(restored, &text)
+    with_history(restored, &text).or_else(|| with_history(None, &text))
 }
 
 /// The History text `theirs` with all of the `logged` lines at its end, ending in LF unless empty.
