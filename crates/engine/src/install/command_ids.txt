@@ -1142,6 +1142,8 @@ curves.presets.delete
 levels.presets.save
 levels.presets.load
 levels.auto
+hueSaturation.presets.save
+hueSaturation.presets.load
 library.list
 library.get
 library.create

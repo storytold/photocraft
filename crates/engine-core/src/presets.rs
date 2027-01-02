@@ -18,6 +18,8 @@
 //!   preset in our own `.pcrv` format.
 //! - Levels presets ([`levels`]): the Properties panel menu of a Levels layer (`levels.presets.*`,
 //!   `levels.auto`), one `.plvl` file per preset.
+//! - Hue/Saturation preset files ([`hue_saturation`]): the Hue/Saturation dialog's gear menu
+//!   (`hueSaturation.presets.*`), `.ahu` files in the PSD Hue/Saturation layout.
 //!
 //! The built-in groups are our own (clean-room): colours, styles and shapes were designed here,
 //! not copied from Photoshop's presets. User edits persist with the preferences document: see
@@ -26,6 +28,7 @@
 pub mod clone_source;
 pub mod curves;
 pub mod gradients;
+pub mod hue_saturation;
 pub mod levels;
 pub mod patterns;
 pub mod shapes;
@@ -35,6 +38,8 @@ pub mod tools;
 
 #[cfg(test)]
 mod curves_preset_file_tests;
+#[cfg(test)]
+mod hue_saturation_preset_file_tests;
 #[cfg(test)]
 #[path = "presets_pattern_selection_persist_tests.rs"]
 mod pattern_selection_persist_tests;
@@ -854,6 +859,7 @@ pub fn specs() -> Vec<CommandSpec> {
     v.extend(clone_source::specs());
     v.extend(curves::specs());
     v.extend(levels::specs());
+    v.extend(hue_saturation::specs());
     v
 }
 
