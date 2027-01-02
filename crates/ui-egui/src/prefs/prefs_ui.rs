@@ -28,6 +28,7 @@ pub struct Runtime {
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
+    manager_rows: Option<(craft::ui::dialog::DialogId, Value)>,
     #[cfg(target_arch = "wasm32")]
     pub(super) saved_colors: Option<Value>,
     /// The open Keyboard Shortcuts and Menus window.
@@ -96,7 +97,7 @@ pub use dialogs::{apply_window, invoke, open_preferences, window_open};
 pub(crate) use dialogs::{check_values, feed, large_tabs, overlay_preview, overlay_preview_key, take as take_window, transparency_grid_preview};
 #[cfg(test)]
 pub(crate) use dialogs::{preference_pages, set_draft};
-pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
+pub(crate) use presets::{NAME_FAMILY as PRESET_NAME_FAMILY, PRESETS_FAMILY, answer_delete as answer_preset_delete, take as take_presets};
 #[cfg(test)]
 pub(crate) use save::SAVE_FAILED_TITLE;
 pub use save::{autosave_now, tick};
