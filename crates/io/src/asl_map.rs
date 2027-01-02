@@ -33,6 +33,8 @@ pub struct AslStyle {
     pub opacity: Option<f32>,
     /// 0..1.
     pub fill_opacity: Option<f32>,
+    /// Named channel ranges in the blendingOptions command format.
+    pub blend_if: Option<serde_json::Value>,
 }
 
 /// The result of reading a library.
@@ -120,7 +122,7 @@ pub fn read_asl(bytes: &[u8]) -> Result<AslImport, String> {
     for (i, s) in file.styles.iter().enumerate() {
         let base = if s.name.trim().is_empty() { format!("Style {}", i + 1) } else { s.name.trim().to_string() };
         let name = taken.unique(&base);
-        let mut style = AslStyle { name: name.clone(), effects: Vec::new(), blend: None, opacity: None, fill_opacity: None };
+        let mut style = AslStyle { name: name.clone(), effects: Vec::new(), blend: None, opacity: None, fill_opacity: None, blend_if: None };
         let mut left_out: Vec<String> = Vec::new();
         if let Some(fx) = get_desc(&s.style, "Lefx") {
             let (master, mut effects) = effects_from_descriptor(fx);
@@ -141,7 +143,14 @@ pub fn read_asl(bytes: &[u8]) -> Result<AslImport, String> {
             style.blend = enum_of(b, "Md  ").and_then(blend_from_id);
             style.opacity = pct(b, "Opct");
             style.fill_opacity = pct(b, "fillOpacity");
-            for (k, _) in &b.items {
+            for (k, v) in &b.items {
+                if k.is("Blnd")
+                    && let Value::List(list) = v
+                    && let Some(ranges) = crate::blend_if_map::blend_if_from(list)
+                {
+                    style.blend_if = Some(ranges);
+                    continue;
+                }
                 if !matches!(k.as_bytes(), b"Md  " | b"Opct" | b"fillOpacity") {
                     left_out.push(format!("blending option {}", String::from_utf8_lossy(k.as_bytes()).trim()));
                 }
@@ -192,20 +201,26 @@ pub fn write_asl(styles: &[AslStyle], patterns: &[Pattern]) -> Result<Vec<u8>, S
                 lefx.class_id = Id::new("Lefx");
                 let mut d =
                     Descriptor::new("Styl").with("documentMode", Value::Descriptor(Descriptor::new("documentMode"))).with("Lefx", Value::Descriptor(lefx));
-                if s.blend.is_some() || s.opacity.is_some() || s.fill_opacity.is_some() {
-                    d = d.with(
-                        "blendOptions",
-                        Value::Descriptor(
-                            Descriptor::new("blendOptions")
-                                .with("Md  ", blend_value(s.blend.unwrap_or(BlendMode::Normal)))
-                                .with("Opct", pct(s.opacity.unwrap_or(1.0)))
-                                .with("fillOpacity", pct(s.fill_opacity.unwrap_or(1.0))),
-                        ),
-                    );
+                let mut options = Descriptor::new("blendOptions");
+                if let Some(mode) = s.blend {
+                    options = options.with("Md  ", blend_value(mode));
                 }
-                asl::AslStyle { name: s.name.clone(), id: style_id(i, &s.name), style: d }
+                if let Some(opacity) = s.opacity {
+                    options = options.with("Opct", pct(opacity));
+                }
+                if let Some(fill) = s.fill_opacity {
+                    options = options.with("fillOpacity", pct(fill));
+                }
+                if let Some(ranges) = &s.blend_if {
+                    let list = crate::blend_if_map::blend_if_to(ranges).ok_or_else(|| format!("Invalid Blend If ranges in {}", s.name))?;
+                    options = options.with("Blnd", list);
+                }
+                if !options.items.is_empty() {
+                    d = d.with("blendOptions", Value::Descriptor(options));
+                }
+                Ok(asl::AslStyle { name: s.name.clone(), id: style_id(i, &s.name), style: d })
             })
-            .collect(),
+            .collect::<Result<_, String>>()?,
     };
     asl::write(&file).map_err(|e| e.to_string())
 }
@@ -264,7 +279,7 @@ mod tests {
             b.texture = Some(BevelTexture { name: "Grid".into(), id: "pat-2".into(), scale: 0.5, depth: 1.0, invert: false, link: true, phase: (0.0, 0.0) });
         }
         vec![
-            AslStyle { name: "Gold".into(), effects: fx, blend: Some(BlendMode::Screen), opacity: Some(0.8), fill_opacity: Some(0.25) },
+            AslStyle { name: "Gold".into(), effects: fx, blend: Some(BlendMode::Screen), opacity: Some(0.8), fill_opacity: Some(0.25), blend_if: None },
             AslStyle {
                 name: "Textured".into(),
                 effects: vec![
@@ -282,6 +297,7 @@ mod tests {
                 blend: None,
                 opacity: None,
                 fill_opacity: None,
+                blend_if: None,
             },
         ]
     }
@@ -334,6 +350,31 @@ mod tests {
             styles: names.iter().map(|n| asl::AslStyle { name: (*n).into(), id: "x".into(), style: style.clone() }).collect(),
         };
         asl::write(&file).unwrap()
+    }
+
+    #[test]
+    fn unsupported_blend_if_channel_warns_instead_of_applying_to_gray() {
+        let ranges = serde_json::json!({"channel":"gray", "thisLayer":[12,210]});
+        let blend = Descriptor::new("blendOptions").with("Blnd", crate::blend_if_map::blend_if_to(&ranges).unwrap());
+        let mut data = synthetic(Descriptor::new("Lefx"), Some(blend), &["Wear"]);
+        let offset = data.windows(4).position(|w| w == b"Gry ").unwrap();
+        data[offset..offset + 4].copy_from_slice(b"Spot");
+        let result = read_asl(&data).unwrap();
+        assert!(result.styles[0].blend_if.is_none());
+        assert!(result.warnings[0].contains("blending option Blnd"));
+    }
+
+    #[test]
+    fn malformed_blend_if_warns_without_losing_fill_or_scale_warning() {
+        let lefx = Descriptor::new("Lefx").with("Scl ", Value::UnitFloat { unit: *b"#Prc", value: 417.0 });
+        let blend = Descriptor::new("blendOptions")
+            .with("fillOpacity", Value::UnitFloat { unit: *b"#Prc", value: 0.0 })
+            .with("Blnd", Value::List(vec![Value::Descriptor(Descriptor::new("Blnd"))]));
+        let result = read_asl(&synthetic(lefx, Some(blend), &["Wear"])).unwrap();
+        assert!(result.styles[0].blend_if.is_none());
+        assert_eq!(result.styles[0].fill_opacity, Some(0.0));
+        assert!(result.warnings[0].contains("blending option Blnd"));
+        assert!(result.warnings[0].contains("effects scale"));
     }
 
     #[test]

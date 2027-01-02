@@ -6,6 +6,7 @@
 //! The built-in groups are our own designs, built from the same effect params as
 //! `layer.layerStyle.*`.
 
+use crate::layer_menu_cmds::{BlendIfEntry, apply_blend_if, blend_if_entries, blend_if_names};
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use photocraft_color::{BlendMode, ColorMode, SampleType};
@@ -33,6 +34,10 @@ pub struct StylePreset {
     /// Layer opacity saved with the blending options (0..1).
     #[serde(default)]
     pub opacity: Option<f32>,
+    /// Store channel names until the destination document's colour mode is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[plain_data(assume = "JSON values: plain data")]
+    pub blend_if: Option<Value>,
     /// This is the built-in Default Style (None), whatever it is called now: applying it with `add` leaves the layer's blend
     /// mode, opacity and fill as they are (it still switches the effects stack on). A style
     /// the user saves with the same values is not it.
@@ -50,13 +55,34 @@ impl Named for StylePreset {
 }
 
 impl StylePreset {
+    /// Capture non-default sliders by channel name for preset storage and dialog previews.
+    pub fn capture_blend_if(saved: &photocraft_doc::BlendIf, mode: ColorMode) -> Option<Value> {
+        let mut ranges = Vec::new();
+        let first = usize::from(mode.color_channels() == 1);
+        for (i, channel) in std::iter::once("gray").chain(blend_if_names(mode).iter().copied()).enumerate() {
+            let [this, under] = saved.get(first + i);
+            if !this.is_full() || !under.is_full() {
+                ranges.push(json!({"channel": channel, "thisLayer": this.to_bytes(), "underlying": under.to_bytes()}));
+            }
+        }
+        (!ranges.is_empty()).then_some(Value::Array(ranges))
+    }
+
+    /// Resolve saved Blend If channels for both the dialog and committed style.
+    pub fn blend_if_ranges(&self, mode: ColorMode) -> Result<Vec<BlendIfEntry>> {
+        match &self.blend_if {
+            Some(v) => Ok(blend_if_entries(v, mode)?.unwrap_or_default()),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// From `[[kind, params], …]` in `layer.layerStyle.<kind>` form.
     fn from_spec(name: &str, fx: Value, fill: Option<f32>) -> Self {
         let effects = fx
             .as_array()
             .map(|a| a.iter().filter_map(|e| effect_from_params(e.get(0)?.as_str()?, e.get(1).unwrap_or(&Value::Null))).collect())
             .unwrap_or_default();
-        StylePreset { name: name.into(), effects, blend: None, fill_opacity: fill, opacity: None, builtin_reset: false }
+        StylePreset { name: name.into(), effects, blend: None, fill_opacity: fill, opacity: None, blend_if: None, builtin_reset: false }
     }
 
     /// The Fill that replacing a layer's style with this preset writes: the one it carries, else
@@ -70,7 +96,7 @@ impl StylePreset {
     /// user's own. Renaming a clear style stores its 100% Fill in it.
     fn is_clear_style(&self) -> bool {
         let named = self.name.strip_prefix(CLEAR_STYLE).is_some_and(|rest| rest.chars().all(|c| c == ' ' || c.is_ascii_digit()));
-        named && self.effects.is_empty() && self.blend.is_none() && self.opacity.is_none()
+        named && self.effects.is_empty() && self.blend.is_none() && self.opacity.is_none() && self.blend_if.is_none()
     }
 
     pub fn to_json(&self) -> Value {
@@ -104,7 +130,7 @@ pub(crate) fn upgrade_saved(mut groups: Vec<Group<StylePreset>>, version: Option
         return groups;
     }
     let none = none_style();
-    let old = StylePreset { blend: None, fill_opacity: None, opacity: None, builtin_reset: false, ..none.clone() };
+    let old = StylePreset { blend: None, fill_opacity: None, opacity: None, blend_if: None, builtin_reset: false, ..none.clone() };
     // Subgroups too: a library file can hold them, and the version it is saved with afterwards ends the upgrade.
     let mut pending: Vec<&mut Group<StylePreset>> = groups.iter_mut().collect();
     while let Some(group) = pending.pop() {
@@ -249,7 +275,7 @@ fn resolve_style_effects(s: &Session, fx_list: &[Effect]) -> Result<(Vec<Effect>
 }
 
 /// Writes a preset onto one layer: replaces its effects, or appends to them when `add`.
-pub(crate) fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: bool) {
+pub(crate) fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], ranges: &[BlendIfEntry], add: bool) {
     if add {
         l.effects.items.extend(effects.iter().cloned());
     } else {
@@ -265,7 +291,8 @@ pub(crate) fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effe
     // an Opacity saved on its own (`style.presets.new` with `includeBlending: false`). The built-in Default Style (None) adds
     // no blending, opacity or fill (a style saved with the same values does); as with any added style, the sort, the reset of
     // `psd_raw` and `effects.enabled = true` above still happen.
-    if !add || ((style.blend.is_some() || style.opacity.is_some()) && !style.builtin_reset) {
+    if !add || ((style.blend.is_some() || style.opacity.is_some() || !ranges.is_empty()) && !style.builtin_reset) {
+        apply_blend_if(&mut l.blend_if, Some(ranges));
         if let Some(b) = style.blend {
             l.blend = b;
         }
@@ -324,6 +351,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     check_locks(s, &ids)?;
     // Pattern overlays name their pattern; resolve to library patterns copied into the document.
     let (effects, pats) = resolve_style_effects(s, &style.effects)?;
+    let ranges = style.blend_if_ranges(s.active().ok_or(EngineError::NoDocument)?.doc.mode)?;
     s.edit("Apply Style", |doc, _| {
         for pat in &pats {
             crate::pattern_cmds::ensure_in_doc(doc, pat);
@@ -335,7 +363,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             // Styles can't sit on the Background: Photoshop turns it into a normal layer first.
             crate::extra_cmds::background_to_layer(doc, *id);
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
-            apply_to_layer(l, &style, &effects, add);
+            apply_to_layer(l, &style, &effects, &ranges, add);
         }
         Ok(())
     })?;
@@ -399,6 +427,15 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                 .collect()
         })
         .transpose()?;
+    let blend_if = if with_blend {
+        let mut saved = l.blend_if.clone();
+        if let Some(value) = p.get("blendIf") {
+            apply_blend_if(&mut saved, blend_if_entries(value, d.doc.mode)?.as_deref());
+        }
+        StylePreset::capture_blend_if(&saved, d.doc.mode)
+    } else {
+        None
+    };
     let style = StylePreset {
         name: unique_name(&s.presets().styles, str_param(p, "name").unwrap_or("Style")),
         effects: match listed {
@@ -414,6 +451,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         blend: p.get("blend").and_then(Value::as_str).and_then(crate::commands::parse_blend).or_else(|| with_blend.then_some(l.blend)),
         fill_opacity: p.get("fillOpacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.fill_opacity)),
         opacity: p.get("opacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.opacity)),
+        blend_if,
         builtin_reset: false,
     };
     // Without a group the style stands outside them, after the last one (#32118).
@@ -535,6 +573,9 @@ pub fn sample_thumbnail(s: &Session, style: &StylePreset, size: u32) -> Vec<u8> 
         }
     }
     l.effects.enabled = true;
+    if let Ok(ranges) = style.blend_if_ranges(doc.mode) {
+        apply_blend_if(&mut l.blend_if, Some(&ranges));
+    }
     if let Some(b) = style.blend {
         l.blend = b;
     }
@@ -572,7 +613,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Style…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str="Style","group":name? (default: after the groups, outside them),"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params, effect?]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects; `effect` is a stored effect the params are applied over),"blend":str?,"fillOpacity":0..100?,"opacity":0..100? (override the layer's blending options)}"##,
+            params: r##"{"name":str="Style","group":name? (default: after the groups, outside them),"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params, effect?]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects; `effect` is a stored effect the params are applied over),"blend":str?,"fillOpacity":0..100?,"opacity":0..100?,"blendIf":as in layer.layerStyle.blendingOptions (override the layer's blending options)}"##,
             enabled: has_layer,
             run: new_preset,
             journal: true,

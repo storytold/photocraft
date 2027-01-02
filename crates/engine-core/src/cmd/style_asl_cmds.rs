@@ -77,7 +77,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         // Agents address styles by name: keep names unique across the library.
         let name = unique_name(styles, &st.name);
         names.push(name.clone());
-        let preset = StylePreset { name, effects: st.effects, blend: st.blend, fill_opacity: st.fill_opacity, opacity: st.opacity, builtin_reset: false };
+        let preset = StylePreset {
+            name,
+            effects: st.effects,
+            blend: st.blend,
+            fill_opacity: st.fill_opacity,
+            opacity: st.opacity,
+            blend_if: st.blend_if,
+            builtin_reset: false,
+        };
         if let Some(g) = styles.get_mut(gi) {
             g.items.push(preset);
         }
@@ -125,7 +133,14 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let styles: Vec<AslStyle> = chosen
         .iter()
-        .map(|st| AslStyle { name: st.name.clone(), effects: st.effects.clone(), blend: st.blend, opacity: st.opacity, fill_opacity: st.fill_opacity })
+        .map(|st| AslStyle {
+            name: st.name.clone(),
+            effects: st.effects.clone(),
+            blend: st.blend,
+            opacity: st.opacity,
+            fill_opacity: st.fill_opacity,
+            blend_if: st.blend_if.clone(),
+        })
         .collect();
     let bytes = asl_map::write_asl(&styles, &patterns).map_err(|e| bad(EXPORT, e))?;
     let mut out = json!({"count": styles.len(), "bytes": bytes.len(), "patterns": patterns.len(), "warnings": warnings});
@@ -243,6 +258,51 @@ mod tests {
         assert!((f.opacity - l.opacity).abs() < 1e-4);
     }
 
+    #[test]
+    fn imported_blend_if_matches_manual_sliders_and_survives_export() {
+        let mut s = session();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let sliders = json!([{"channel":"gray", "thisLayer":[0,0,255,255], "underlying":[9,80,126,243]}]);
+        let preset = AslStyle { name: "Wear".into(), effects: vec![], blend: None, opacity: None, fill_opacity: Some(0.0), blend_if: Some(sliders.clone()) };
+        let data = b64_encode(&asl_map::write_asl(&[preset], &[]).unwrap());
+        let imported = s.execute(IMPORT, json!({"data":data,"group":"Surface"})).unwrap();
+        assert_eq!(imported["warnings"], json!([]));
+        s.execute("layer.layerStyle.blendingOptions", json!({"blendIf":sliders})).unwrap();
+        let expected = s.active().unwrap().doc.layer(id).unwrap().blend_if.clone();
+        s.execute("layer.layerStyle.blendingOptions", json!({"blendIf":null})).unwrap();
+        for add in [true, false] {
+            s.execute("style.presets.apply", json!({"preset":"Wear","add":add})).unwrap();
+            let layer = s.active().unwrap().doc.layer(id).unwrap();
+            assert_eq!(layer.blend_if, expected);
+            assert_eq!(layer.fill_opacity, 0.0);
+            s.execute("edit.undo", json!({})).unwrap();
+            assert!(s.active().unwrap().doc.layer(id).unwrap().blend_if.is_default());
+        }
+        let export = s.execute(EXPORT, json!({"styles":["Wear"]})).unwrap();
+        let read = asl_map::read_asl(&b64_decode(export["data"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(read.styles[0].blend_if.as_ref(), Some(&sliders));
+        assert!(read.styles[0].blend.is_none() && read.styles[0].opacity.is_none());
+    }
+
+    #[test]
+    fn omitted_ranges_leave_sliders_alone_while_explicit_defaults_reset_them() {
+        let mut s = session();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let plain = AslStyle { name: "Plain".into(), effects: vec![], blend: None, opacity: None, fill_opacity: None, blend_if: None };
+        let reset = AslStyle {
+            name: "Reset Gray".into(),
+            blend_if: Some(json!([{"channel":"gray","thisLayer":[0,0,255,255],"underlying":[0,0,255,255]}])),
+            ..plain.clone()
+        };
+        let data = b64_encode(&asl_map::write_asl(&[plain, reset], &[]).unwrap());
+        let r = s.execute(IMPORT, json!({"data":data,"group":"Limits"})).unwrap();
+        s.execute("layer.layerStyle.blendingOptions", json!({"blendIf":{"underlying":[20,180]}})).unwrap();
+        for i in 0..2 {
+            s.execute("style.presets.apply", json!({"preset":r["imported"][i]})).unwrap();
+            assert_eq!(s.active().unwrap().doc.layer(id).unwrap().blend_if.is_default(), i == 1);
+        }
+    }
+
     /// #9318 review: an ASL that replaces a library pattern by id marks its pixels changed, so the
     /// preset store writes the replacement (see `PatternLibrary::pixels_rev`).
     #[test]
@@ -251,7 +311,7 @@ mod tests {
         let mut pat = s.patterns.items[1].clone();
         pat.id = "asl-replaced-pattern".into();
         let asl = |p: &photocraft_doc::Pattern| {
-            let style = AslStyle { name: "Pat".into(), effects: vec![], blend: None, opacity: None, fill_opacity: None };
+            let style = AslStyle { name: "Pat".into(), effects: vec![], blend: None, opacity: None, fill_opacity: None, blend_if: None };
             b64_encode(&asl_map::write_asl(&[style], std::slice::from_ref(p)).unwrap())
         };
         s.execute(IMPORT, json!({"data": asl(&pat), "group": "A"})).unwrap();
@@ -276,7 +336,7 @@ mod tests {
             }
             other => other,
         };
-        let style = AslStyle { name: "Pat".into(), effects: vec![fx], blend: None, opacity: None, fill_opacity: None };
+        let style = AslStyle { name: "Pat".into(), effects: vec![fx], blend: None, opacity: None, fill_opacity: None, blend_if: None };
         let bytes = asl_map::write_asl(&[style], std::slice::from_ref(&renamed)).unwrap();
         let r = s.execute(IMPORT, json!({"data": b64_encode(&bytes), "group": "Pats"})).unwrap();
         assert_eq!(r["patterns"], json!(["asl-test-pattern"]));

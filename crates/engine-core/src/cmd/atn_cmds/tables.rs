@@ -68,27 +68,7 @@ pub(super) fn lookup_back<'a>(table: &'a [(&'a str, &'a str)], value: &str) -> O
     table.iter().find(|(_, v)| *v == value).map(|(k, _)| *k)
 }
 
-/// `Chnl` enumeration ↔ the per-channel keys of the adjustment commands.
-pub(super) const CHANNELS: &[(&str, &str)] = &[
-    ("Rd", "red"),
-    ("Grn", "green"),
-    ("Bl", "blue"),
-    ("Gry", "gray"),
-    ("Cyn", "cyan"),
-    ("Mgnt", "magenta"),
-    ("Yllw", "yellow"),
-    ("Blck", "black"),
-    // Lab Lightness: Photoshop rejects `Lmnc` ("luminance") on a Lab document (#9384).
-    ("Lght", "lightness"),
-    ("A", "a"),
-    ("B", "b"),
-];
-
-/// The channel key of a `Chnl` enumeration. `Lmnc` is what PhotoCraft wrote for Lightness before
-/// #9384; reading it keeps those actions loading.
-pub(super) fn channel_of(code: &str) -> Option<&'static str> {
-    lookup(CHANNELS, code).or_else(|| (code.trim_end() == "Lmnc").then_some("lightness"))
-}
+pub(super) use photocraft_io::blend_if_map::{CHANNELS, channel_of};
 
 /// The channel an adjustment entry's `Chnl` reference names: `None` = the composite.
 pub(super) fn channel_key(d: &Descriptor) -> Option<Option<&'static str>> {

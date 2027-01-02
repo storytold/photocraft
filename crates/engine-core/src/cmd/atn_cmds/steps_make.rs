@@ -5,8 +5,9 @@ use super::descriptors::{
 };
 use super::fields::{Mapped, none, step, steps};
 use super::steps_layer::quick_mask_ref;
-use super::tables::{CHANNELS, LABEL_COLORS, MODES, blend_label, blend_ps, channel_of, channel_ref, lookup, lookup_back};
+use super::tables::{LABEL_COLORS, MODES, blend_label, blend_ps, lookup, lookup_back};
 use super::{D, Descriptor, Id, Map, ReferenceItem, UnicodeString, Value, json};
+use photocraft_io::blend_if_map::{blend_if_from, blend_if_to};
 
 /// A `Md  ` value as a blend-mode label, only when it is a `BlnM` enumeration: another
 /// enumeration type sharing a value id (`Mltp`) is not a blend mode.
@@ -412,105 +413,6 @@ fn blending_options_to(p: &Value) -> Option<Descriptor> {
         return None;
     }
     Some(desc("null").with("null", target_ref("Lyr ")).with("T   ", D::Descriptor(t)))
-}
-
-/// Blend If: a `Blnd` list's `Chnl` ↔ `blendIf` channel (`Gry` is the composite).
-fn blend_if_channel(r: &[ReferenceItem]) -> Option<&'static str> {
-    match target(r) {
-        Target::Ordinal(o) if o == "Cmps" => Some("gray"),
-        Target::Ordinal(o) => channel_of(&o),
-        _ => None,
-    }
-}
-
-/// The slider keys of one `Blnd` entry: This Layer, then Underlying Layer, each black low and
-/// high, white low and high.
-const BLEND_IF_KEYS: [[&str; 4]; 2] = [["SrcB", "Srcl", "SrcW", "Srcm"], ["DstB", "Dstl", "DstW", "Dstt"]];
-
-/// A `Blnd` list as `layer.layerStyle.blendingOptions`' `blendIf`. Each entry's sliders are
-/// whole levels 0..255 (also in a 16-bit document); Underlying Layer may be missing. None for
-/// anything else, so the step stays a kept Photoshop step.
-fn blend_if_from(list: &[D]) -> Option<Value> {
-    let mut out = Vec::with_capacity(list.len());
-    for e in list {
-        let D::Descriptor(e) = e else { return None };
-        if e.items.iter().any(|(k, _)| !k.is("Chnl") && !BLEND_IF_KEYS.iter().flatten().any(|b| k.is(b))) {
-            return None;
-        }
-        let channel = blend_if_channel(get_ref(e, "Chnl")?)?;
-        let range = |keys: &[&str; 4]| -> Option<Option<Value>> {
-            let v: Vec<Option<i32>> = keys
-                .iter()
-                .map(|k| match e.get(k) {
-                    Some(D::Integer(i)) if (0..=255).contains(i) => Some(*i),
-                    _ => None,
-                })
-                .collect();
-            match v.iter().flatten().count() {
-                0 if keys.iter().all(|k| e.get(k).is_none()) => Some(None),
-                // Each pair ordered on its own, as the command takes them; an inverted pair stays a
-                // Photoshop step.
-                4 => {
-                    let q: Vec<i32> = v.into_iter().flatten().collect();
-                    (q[0] <= q[1] && q[2] <= q[3]).then(|| Some(json!(q)))
-                }
-                _ => None,
-            }
-        };
-        let mut m = json!({"channel": channel, "thisLayer": range(&BLEND_IF_KEYS[0])??});
-        if let Some(u) = range(&BLEND_IF_KEYS[1])? {
-            m["underlying"] = u;
-        }
-        out.push(m);
-    }
-    (!out.is_empty()).then_some(Value::Array(out))
-}
-
-/// `blendIf` back as a `Blnd` list: named channels and whole levels only (an index or `null`
-/// reset has no Photoshop form).
-fn blend_if_to(v: &Value) -> Option<D> {
-    let entries = match v {
-        Value::Array(a) => a.iter().collect::<Vec<_>>(),
-        Value::Object(_) => vec![v],
-        _ => return None,
-    };
-    let mut list = Vec::with_capacity(entries.len());
-    for e in entries {
-        let o = e.as_object()?;
-        if o.keys().any(|k| !matches!(k.as_str(), "channel" | "thisLayer" | "underlying")) {
-            return None;
-        }
-        let channel = match e.get("channel") {
-            None | Some(Value::Null) => "gray",
-            Some(Value::String(c)) if c == "grey" => "gray",
-            Some(Value::String(c)) => c.as_str(),
-            _ => return None,
-        };
-        lookup_back(CHANNELS, channel)?;
-        let mut d = desc("Blnd").with("Chnl", channel_ref(Some(channel)));
-        for (param, keys) in [("thisLayer", &BLEND_IF_KEYS[0]), ("underlying", &BLEND_IF_KEYS[1])] {
-            let Some(r) = e.get(param) else {
-                if param == "thisLayer" {
-                    return None;
-                }
-                continue;
-            };
-            let r: Vec<f64> = r.as_array()?.iter().map(Value::as_f64).collect::<Option<_>>()?;
-            let q = match r.as_slice() {
-                [b, w] => [*b, *b, *w, *w],
-                [a, b, c, w] => [*a, *b, *c, *w],
-                _ => return None,
-            };
-            if !q.iter().all(|x| (0.0..=255.0).contains(x) && x.fract() == 0.0) || q[0] > q[1] || q[2] > q[3] {
-                return None;
-            }
-            for (k, x) in keys.iter().zip(q) {
-                d = d.with(k, long(x));
-            }
-        }
-        list.push(D::Descriptor(d));
-    }
-    Some(D::List(list))
 }
 
 /// Layer › Layer Mask: the `UsrM` value of an Add Layer Mask `Mk` ↔ its command.

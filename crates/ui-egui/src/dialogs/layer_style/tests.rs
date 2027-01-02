@@ -288,6 +288,19 @@ fn disabled_instances_are_kept() {
     assert!(!items[0].enabled());
 }
 
+#[test]
+fn preset_blend_if_reaches_the_pending_preview_without_editing_the_layer() {
+    let mut app = app_with_layer(16);
+    let sliders = json!([{"channel":"gray", "thisLayer":[0,0,255,255], "underlying":[9,80,126,243]}]);
+    app.session.execute("style.presets.new", json!({"name":"Tonal limits", "blendIf":sliders})).unwrap();
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    apply_style_preset(&mut app, id, "Tonal limits");
+    let preview = pending_style(&app.session.patterns, &draft(&app, id).style).unwrap();
+    assert_eq!(preview.blend_if, Some(sliders));
+    let active = app.session.active().unwrap();
+    assert!(active.doc.layer(active.active_layer.unwrap()).unwrap().blend_if.is_default());
+}
+
 /// The preview swatch shows the dialog's pending style, built away from the document.
 #[test]
 fn pending_style_is_the_dialogs_and_leaves_the_document_alone() {

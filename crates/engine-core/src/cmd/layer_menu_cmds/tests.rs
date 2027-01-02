@@ -303,6 +303,30 @@ fn global_light_rejects_numbers_beyond_f32() {
 }
 
 #[test]
+fn asl_blend_if_matches_manual_split_transitions_on_a_gray_ramp() {
+    let mut s = session(8, "rgb");
+    paint(&mut s, |x, _| {
+        let gray = x as f32 / 39.0;
+        [gray, gray, gray, 1.0]
+    });
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint(&mut s, |_, _| [1.0, 0.0, 0.0, 1.0]);
+    let pixels = |s: &Session| photocraft_compose::flatten(doc(s)).to_rgba8().pixels;
+    let unmasked = pixels(&s);
+    let ranges = json!({"channel":"gray", "underlying":[9,80,126,243]});
+    s.execute("layer.layerStyle.blendingOptions", json!({"blendIf":ranges})).unwrap();
+    let expected = pixels(&s);
+    assert_ne!(expected, unmasked);
+    s.execute("style.presets.new", json!({"name":"Split gray"})).unwrap();
+    let file = s.execute("style.presets.exportAsl", json!({"styles":["Split gray"]})).unwrap();
+    let imported = s.execute("style.presets.importAsl", json!({"data":file["data"],"group":"Reloaded"})).unwrap();
+    s.execute("layer.layerStyle.blendingOptions", json!({"blendIf":null})).unwrap();
+    assert_eq!(pixels(&s), unmasked);
+    s.execute("style.presets.apply", json!({"preset":imported["imported"][0],"group":"Reloaded"})).unwrap();
+    assert_eq!(pixels(&s), expected);
+}
+
+#[test]
 fn blending_options_blend_if() {
     for depth in DEPTHS {
         let mut s = session(depth, "rgb");

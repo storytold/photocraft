@@ -1676,6 +1676,14 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
 /// untouched, OK commits.
 fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     let Ok(style) = photocraft_engine::presets::styles::find_style(&app.session, &json!({"preset": name}), "apply_style_preset") else { return };
+    let Some(active) = app.session.active() else { return };
+    let ranges = match style.blend_if_ranges(active.doc.mode) {
+        Ok(ranges) => ranges,
+        Err(error) => {
+            fail(app, error.to_string());
+            return;
+        }
+    };
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(dialog) else { return };
     let light = dialog.draft().style.global_light;
     let effects =
@@ -1683,6 +1691,16 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     dialog.draft_mut().apply_preset(effects);
     let loaded = loaded_instances(&dialog.draft().style);
     let b = &mut dialog.draft_mut().style.blending;
+    for (channel, this, under) in ranges {
+        if let Some(entry) = b.blend_if.iter_mut().find(|e| e.channel == channel) {
+            if let Some(this) = this {
+                entry.this_layer = BlendIfRange(this.to_bytes());
+            }
+            if let Some(under) = under {
+                entry.underlying = BlendIfRange(under.to_bytes());
+            }
+        }
+    }
     if let Some(blend) = style.blend {
         b.blend = blend.label().to_string();
     }
@@ -1748,7 +1766,7 @@ fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     }
     let entries = new_style_entries(&style, light);
     let b = &style.blending;
-    let params = json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity});
+    let params = json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity, "blendIf": blending_json(b, layer)["blendIf"]});
     if let Ok(v) = app.run("style.presets.new", params) {
         app.ui.status = crate::i18n::fmt(tl!("Style {name} saved"), &[("name", v["name"].as_str().unwrap_or("Style"))]);
     }
@@ -2025,6 +2043,7 @@ pub(crate) fn pending_style(patterns: &PatternLibrary, style: &LayerStyle) -> Op
         blend: Some(l.blend),
         opacity: Some(l.opacity),
         fill_opacity: Some(l.fill_opacity),
+        blend_if: StylePreset::capture_blend_if(&l.blend_if, s.active()?.doc.mode),
         builtin_reset: false,
     })
 }
