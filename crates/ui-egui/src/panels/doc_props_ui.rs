@@ -358,6 +358,7 @@ fn guide_style_segments(style: GuideLineStyle, rect: egui::Rect) -> Vec<[egui::P
     let y = rect.center().y;
     let (x0, x1) = (rect.left() + 2.0, rect.right() - 2.0);
     match style {
+        _ if x1 <= x0 => Vec::new(),
         GuideLineStyle::Lines => vec![[egui::pos2(x0, y), egui::pos2(x1, y)]],
         GuideLineStyle::Dashed => {
             const DASH: f32 = 4.0;
@@ -392,8 +393,7 @@ struct ViewToggle {
 
 impl ViewToggle {
     fn of(app: &PhotocraftApp, (id, icon, label): (&'static str, &'static str, &'static str)) -> Self {
-        // An item the View menu draws with a dash (on, but hidden by Extras) shows nothing, so its toggle shows released.
-        let on = crate::menus::checked(app, id).unwrap_or(false) && !crate::view_cmds::show_dashed(app, id);
+        let on = crate::menus::checked(app, id).unwrap_or(false);
         ViewToggle { id, icon, label, on }
     }
 }
