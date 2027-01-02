@@ -1,38 +1,73 @@
-//! The Adjustments panel: a grid of one-click adjustment layers. Also the Properties panel menu's adjustment entries
+//! In the Adjustments panel, a plain click or keyboard activation adds the layer immediately. An Alt-click opens
+//! New Layer and adds the layer on OK. This module also provides the Properties panel menu's adjustment entries
 //! before the dock's own rows: Auto-Select Parameter, then the adjustment's Reset command.
 
 use std::sync::Arc;
 
-use craft::imaging::ui::adjust::{AdjustmentKind, AdjustmentsPanel};
+use craft::behavior::{NavShape, Roving};
+use craft::imaging::ui::adjust::{AdjustWords, AdjustmentKind};
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Gap, Pad, Props as _, Show as _, ShowContainer as _, TooltipSpec, clicked};
+use craft::ui::layout_components::Row;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
-use craft::ui::style::GlyphRole;
+use craft::ui::style::{GlyphRole, StyleCx};
+use egui::response::Flags;
 use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
 
-/// The Adjustments panel body: every adjustment kind, in the framework's order. A pick adds that
-/// adjustment layer; the command brings Properties forward to edit it. The pick is the pass's own
-/// click, so a rerun pass of the frame adds no second layer.
+/// The Adjustments panel body shows every adjustment kind in the framework's order. A plain click or keyboard
+/// activation adds the layer immediately and brings Properties forward. An Alt-click opens New Layer first and adds
+/// the layer on OK. Each activation belongs to one pass, so a rerun of the frame adds no second layer.
 ///
 /// A kind whose command can't run now is greyed, as in the Layer menu and the Layers panel's new-adjustment
 /// menu, and says why (#26481, #27419).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let disabled: Vec<(AdjustmentKind, Option<Label>)> = AdjustmentKind::ALL
-        .into_iter()
-        .filter_map(|kind| {
-            let id = command(kind);
-            (!crate::menus::is_enabled(app, &id)).then(|| (kind, Some(tl!(&crate::shortcut_dispatch::disabled_reason(app, &id)).to_string().into())))
-        })
-        .collect();
-    let shown = AdjustmentsPanel::new(tl!("Adjustments")).glyphs(GlyphRole::ToolRail).disabled(&disabled).show(ui);
-    let Some(kind) = shown.picked else { return };
-    let _ = app.run(&command(kind), json!({}));
+    let env = Env::of(ui);
+    let words = env.words::<AdjustWords>();
+    let gap = Gap::Tight;
+    let spacing = gap.points(ui);
+    let side = StyleCx::of_env(ui.ctx(), &env).tokens.size.control.md;
+    let columns = ((ui.available_width() + spacing) / (side + spacing)).floor() as usize;
+    let columns = columns.clamp(1, AdjustmentKind::ALL.len());
+    let mut picked = None;
+    Row::new().label(tl!("Adjustments")).pad(Pad::None).fill_width().wrap(true).gap(gap).roving(Roving::new(NavShape::wrapped_grid(columns))).show(
+        ui,
+        |ui, _| {
+            for kind in AdjustmentKind::ALL {
+                let id = command(kind);
+                let name = kind.label(&words);
+                let mut tooltip = TooltipSpec::new(name.clone());
+                let mut button = IconButton::new(kind.icon()).id_salt(kind.key()).label(name.clone()).glyphs(GlyphRole::ToolRail);
+                if !crate::menus::is_enabled(app, &id) {
+                    let reason = tl!(&crate::shortcut_dispatch::disabled_reason(app, &id)).to_string();
+                    let name = env.view().resolve(&name);
+                    tooltip = tooltip.disabled_text(words.disabled_reason.fill(&[("name", name.as_str()), ("reason", &reason)]));
+                    button = button.enabled(false).description(reason);
+                }
+                let shown = button.tooltip(tooltip).show(ui);
+                if clicked(&shown.response) {
+                    let alt_click = shown.mods.alt && !shown.response.flags.contains(Flags::FAKE_PRIMARY_CLICKED);
+                    picked = Some((id, alt_click));
+                }
+            }
+        },
+    );
+    let Some((id, alt_click)) = picked else { return };
+    if alt_click {
+        if let Err(why) = crate::new_layer_ui::open_adjustment(app, &id) {
+            app.ui.status = why;
+            app.ui.status_error = true;
+        }
+    } else {
+        let _ = app.run(&id, json!({}));
+    }
 }
 
 /// The command that adds an adjustment layer of `kind`.
@@ -58,13 +93,17 @@ pub(crate) enum PropertiesCommand {
     /// state).
     #[command(label = "Reset Posterize")]
     ResetPosterize,
+    /// A Threshold layer's level back to the default, through `layer.setAdjustment` (one "Modify Threshold Layer"
+    /// state).
+    #[command(label = "Reset Threshold")]
+    ResetThreshold,
     /// A Gradient Map layer back to Smooth, Dither off, Reverse off and a fresh Foreground to Background gradient,
     /// through `layer.setAdjustment` (merged into the open "Modify Gradient Map Layer" history state).
     #[command(label = "Reset Gradient Map")]
     ResetGradientMap,
 }
 
-/// The engine command both Reset entries run.
+/// The engine command the Reset entries run.
 const SET_ADJUSTMENT: &str = "layer.setAdjustment";
 
 /// The engine command of the menu's Reset Vibrance: the layer's values back to its kind's defaults.
@@ -110,10 +149,21 @@ fn posterize_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Posterize { .. }))
 }
 
-/// Whether Levels differs from the default for the document's mode, so that Reset Posterize has something to do.
-fn posterize_changed(app: &PhotocraftApp, current: &Adjustment) -> bool {
+/// The Threshold layer whose controls the panel shows. The menu is not measured in Grayscale, CMYK or Lab documents
+/// (nor in Indexed ones): there it keeps the dock's rows alone.
+fn threshold_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    if matches!(app.session.active()?.doc.mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed) {
+        return None;
+    }
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Threshold { .. }))
+}
+
+/// Whether a Posterize or Threshold layer's settings differ from the default for the document's mode, so that its
+/// Reset has something to do.
+fn differs_from_default(app: &PhotocraftApp, current: &Adjustment) -> bool {
     let Some(state) = app.session.active() else { return false };
-    photocraft_engine::adjust_params::default_for("posterize", state.doc.mode).is_ok_and(|default| default != *current)
+    photocraft_engine::adjust_params::default_for(photocraft_engine::commands::adjustment_kind(current), state.doc.mode)
+        .is_ok_and(|default| default != *current)
 }
 
 /// As on the bottom row, Preserve Luminosity alone never enables Reset.
@@ -156,6 +206,8 @@ pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         CommandRef::from(PropertiesCommand::ResetPhotoFilters)
     } else if posterize_layer(app).is_some() {
         CommandRef::from(PropertiesCommand::ResetPosterize)
+    } else if threshold_layer(app).is_some() {
+        CommandRef::from(PropertiesCommand::ResetThreshold)
     } else if gradient_map_layer(app).is_some() {
         CommandRef::from(PropertiesCommand::ResetGradientMap)
     } else {
@@ -172,6 +224,7 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
         (CommandRef::from(PropertiesCommand::ResetColorBalance), tl!("Reset Color Balance").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPhotoFilters), tl!("Reset Photo Filters").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPosterize), tl!("Reset Posterize").to_string()),
+        (CommandRef::from(PropertiesCommand::ResetThreshold), tl!("Reset Threshold").to_string()),
         (CommandRef::from(PropertiesCommand::ResetGradientMap), tl!("Reset Gradient Map").to_string()),
     ]
     .into_iter()
@@ -182,20 +235,31 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
 /// The Properties menu's command states, derived together so the key includes the current mask and adjustment facts.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let mask = super::masks_flyout::mask_layer(app).is_some();
+    let vector = super::masks_flyout::vector_mask_layer(app).is_some();
     let levels = super::masks_flyout::levels_layer(app);
     let vibrance = vibrance_layer(app).map(|(id, adj)| (id.0, adj.label().to_string()));
     let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
     let color_balance = color_balance_layer(app).map(|(_, _, changed)| changed);
     let photo_filter = photo_filter_layer(app).is_some();
-    let posterize = posterize_layer(app).map(|(_, current)| posterize_changed(app, current));
+    let posterize = posterize_layer(app).map(|(_, current)| differs_from_default(app, current));
+    let threshold = threshold_layer(app).map(|(_, current)| differs_from_default(app, current));
     let gradient_map = gradient_map_layer(app).map(|(id, current)| gradient_map_changed(app, id, current));
     let auto = auto_select(app.ctx());
-    let mask_and_levels = (mask, levels.map(|facts| (facts.at_defaults, facts.auto)));
-    let facts =
-        (mask_and_levels, vibrance.clone(), vibrance_resettable, color_balance, photo_filter, (posterize, gradient_map), auto, crate::i18n::current().code());
+    let mask_and_levels = (mask, vector, levels.map(|facts| (facts.at_defaults, facts.auto)));
+    // `MemoProps` covers tuples of up to 8 elements, so the last facts are nested.
+    let facts = (
+        mask_and_levels,
+        vibrance.clone(),
+        vibrance_resettable,
+        color_balance,
+        photo_filter,
+        (posterize, threshold, gradient_map),
+        auto,
+        crate::i18n::current().code(),
+    );
     derived_states(app, name, &facts, || {
-        let mut states = super::masks_flyout::command_states(mask, levels);
-        if vibrance.is_some() || color_balance.is_some() || photo_filter || posterize.is_some() {
+        let mut states = super::masks_flyout::command_states(mask, vector, levels);
+        if vibrance.is_some() || color_balance.is_some() || photo_filter || posterize.is_some() || threshold.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
         } else if gradient_map.is_some() {
             states.push((
@@ -218,6 +282,9 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
         }
         if let Some(changed) = posterize {
             states.push((CommandRef::from(PropertiesCommand::ResetPosterize), CommandState::new().enabled(changed).title(tl!("Reset Posterize"))));
+        }
+        if let Some(changed) = threshold {
+            states.push((CommandRef::from(PropertiesCommand::ResetThreshold), CommandState::new().enabled(changed).title(tl!("Reset Threshold"))));
         }
         if let Some(changed) = gradient_map {
             states.push((CommandRef::from(PropertiesCommand::ResetGradientMap), CommandState::new().enabled(changed).title(tl!("Reset Gradient Map"))));
@@ -290,11 +357,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             }
             true
         }
-        Some(reset @ (PropertiesCommand::ResetColorBalance | PropertiesCommand::ResetPosterize)) => {
+        Some(reset @ (PropertiesCommand::ResetColorBalance | PropertiesCommand::ResetPosterize | PropertiesCommand::ResetThreshold)) => {
             let target = if reset == PropertiesCommand::ResetColorBalance {
                 color_balance_layer(app).filter(|(_, _, changed)| *changed).map(|(id, current, _)| (id, current.clone()))
             } else {
-                posterize_layer(app).filter(|(_, current)| posterize_changed(app, current)).map(|(id, current)| (id, current.clone()))
+                let layer = if reset == PropertiesCommand::ResetPosterize { posterize_layer(app) } else { threshold_layer(app) };
+                layer.filter(|(_, current)| differs_from_default(app, current)).map(|(id, current)| (id, current.clone()))
             };
             if let Some((id, current)) = target {
                 // Keep the bottom row's values and tone change, but make this a separate Modify step.

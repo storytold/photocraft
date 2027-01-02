@@ -157,7 +157,7 @@ fn locate_named<'a>(s: &'a Session, key: &str, p: &Value) -> Option<(&'a Pattern
 
 /// `pat`, or the reason it would paint nothing: a pattern too large for the compositor renders as
 /// transparent, so a command that would use one says so up front.
-fn paintable(cmd: &str, pat: Pattern) -> Result<Pattern> {
+pub(crate) fn paintable(cmd: &str, pat: Pattern) -> Result<Pattern> {
     match pat.paint_problem() {
         Some(why) => Err(bad(cmd, format!("pattern \"{}\" would paint nothing: {why}", pat.display_name()))),
         None => Ok(pat),
@@ -176,7 +176,7 @@ pub fn ensure_in_doc(doc: &mut Document, pat: &Pattern) {
 /// own); copied in under that id it would be skipped, and the effect would draw the document's
 /// pattern (#9805). Such a pattern takes the id of a document pattern with the same pixels, else
 /// a new one made from its name and pixels; an error when even that id is taken.
-fn own_id(s: &Session, pat: Pattern) -> std::result::Result<Pattern, String> {
+pub(crate) fn own_id(s: &Session, pat: Pattern) -> std::result::Result<Pattern, String> {
     let Some(d) = s.active() else { return Ok(pat) };
     let same = |p: &Pattern| (p.width, p.height, &p.surface) == (pat.width, pat.height, &pat.surface);
     if d.doc.patterns.iter().all(|p| p.id != pat.id || same(p)) {
