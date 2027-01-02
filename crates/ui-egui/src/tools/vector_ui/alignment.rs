@@ -13,37 +13,74 @@ use serde_json::json;
 /// The checkbox for `target` (a shape layer: shows and edits its flag) and, with `defaults`, the
 /// tool option the next shape takes. Greyed when not `enabled` or when the layer is locked.
 pub(crate) fn option(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Option<LayerId>, defaults: bool, enabled: bool) {
-    let layer = target.and_then(|id| {
-        app.session.active().and_then(|st| {
-            let LayerContent::Shape(sh) = &st.doc.layer(id)?.content else { return None };
-            let locks = st.doc.effective_locks(id);
-            Some((sh.use_aligned_rendering, locks.all || locks.pixels))
-        })
-    });
-    let before = layer.map_or(app.ui.tool_options.align_edges, |v| v.0);
-    let mut value = before;
-    Checkbox::new(Bind::bound(&mut value)).label(tl!("Align Edges").to_owned()).enabled(enabled && !layer.is_some_and(|v| v.1)).show(ui);
-    if value == before {
-        return;
+    let checkbox = AlignEdges::of(app, target, defaults, enabled);
+    if let Some(value) = checkbox.show(ui) {
+        checkbox.apply(app, value);
     }
-    if let Some(id) = target.filter(|_| layer.is_some())
-        && let Err(e) = app.run("shape.edit", json!({"layer": id.0, "useAlignedRendering": value}))
-    {
-        app.ui.status = e;
-        app.ui.status_error = true;
-        return;
+}
+
+/// What the checkbox shows and edits, read before it is drawn, so it can be drawn where the app is
+/// not at hand (the Star tool's sits in the options bar's trailing group) and applied afterwards.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AlignEdges {
+    target: Option<LayerId>,
+    /// The target layer's flag and whether a lock keeps it, when `target` is a shape layer.
+    layer: Option<(bool, bool)>,
+    /// The tool option, shown when there is no shape layer.
+    tool_option: bool,
+    defaults: bool,
+    enabled: bool,
+}
+
+impl AlignEdges {
+    fn of(app: &PhotocraftApp, target: Option<LayerId>, defaults: bool, enabled: bool) -> Self {
+        let layer = target.and_then(|id| {
+            app.session.active().and_then(|st| {
+                let LayerContent::Shape(sh) = &st.doc.layer(id)?.content else { return None };
+                let locks = st.doc.effective_locks(id);
+                Some((sh.use_aligned_rendering, locks.all || locks.pixels))
+            })
+        });
+        Self { target, layer, tool_option: app.ui.tool_options.align_edges, defaults, enabled }
     }
-    if defaults {
-        app.ui.tool_options.align_edges = value;
+
+    /// The checkbox; the value it was changed to, if it was.
+    pub(crate) fn show(&self, ui: &mut egui::Ui) -> Option<bool> {
+        let before = self.layer.map_or(self.tool_option, |v| v.0);
+        let mut value = before;
+        Checkbox::new(Bind::bound(&mut value)).label(tl!("Align Edges").to_owned()).enabled(self.enabled && !self.layer.is_some_and(|v| v.1)).show(ui);
+        (value != before).then_some(value)
+    }
+
+    /// Sets the layer's flag and, with `defaults`, the tool option to `value`.
+    pub(crate) fn apply(&self, app: &mut PhotocraftApp, value: bool) {
+        if let Some(id) = self.target.filter(|_| self.layer.is_some())
+            && let Err(e) = app.run("shape.edit", json!({"layer": id.0, "useAlignedRendering": value}))
+        {
+            app.ui.status = e;
+            app.ui.status_error = true;
+            return;
+        }
+        if self.defaults {
+            app.ui.tool_options.align_edges = value;
+        }
     }
 }
 
 /// The shape tools' checkbox, at the options bar's right end: enabled in Shape mode only, where it
 /// also edits the selected shape layer.
 pub(super) fn shape_tool_option(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let checkbox = shape_tool_checkbox(app);
+    if let Some(value) = checkbox.show(ui) {
+        checkbox.apply(app, value);
+    }
+}
+
+/// What the shape tools' checkbox ([`shape_tool_option`]) shows and edits.
+pub(crate) fn shape_tool_checkbox(app: &PhotocraftApp) -> AlignEdges {
     let shape_mode = super::options::drawing_mode(app) == super::VectorMode::Shape;
     let target = if shape_mode { super::options::selected_shape(&app.session) } else { None };
-    option(app, ui, target, true, shape_mode);
+    AlignEdges::of(app, target, true, shape_mode)
 }
 
 /// The Pen's checkbox: enabled in Shape mode only. While a path is being drawn it is the value the

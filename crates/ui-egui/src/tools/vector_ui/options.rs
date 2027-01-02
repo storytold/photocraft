@@ -196,8 +196,9 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
     // Every shape tool's one Align Edges, at the bar's right end after the gear (#13346, #13370,
     // #13326, #16869 for the Star tool). Only a shape layer has pixel edges to align: greyed in Path
-    // mode (and in a pixels mode).
-    if is_shape_tool(tool) {
+    // mode (and in a pixels mode). The Star tool's sits in the bar's trailing group instead, where its
+    // radius fields can't push it out of reach (`options_bar::star_align_edges_at_end`, #16868).
+    if is_shape_tool(tool) && tool != Tool::Star {
         Divider::vertical().show(ui);
         super::alignment::shape_tool_option(app, ui);
     }
