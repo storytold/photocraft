@@ -327,28 +327,51 @@ pub(crate) fn write_pins(pins: &BlurPins, mut set: impl FnMut(&'static str, Fiel
 /// Gives `set` the selected pin's place and shape for the visible Geometry fields (Tilt-Shift's band writes its own in
 /// [`write_pins`]). The engine takes the whole pin list; these fields describe only the selected pin, so the row and the
 /// overlay both call this whenever the pins change, a new selection included.
-pub(crate) fn write_selected_geometry(pins: &BlurPins, mut set: impl FnMut(&'static str, FieldValue)) {
+pub(crate) fn write_selected_geometry(pins: &BlurPins, set: impl FnMut(&'static str, FieldValue)) {
     if pins.kind == BlurKind::TiltShift {
         return;
     }
     let Some(pin) = pins.selected.and_then(|index| pins.pins.get(index)) else { return };
+    write_geometry(pins.kind, pin, set);
+}
+
+fn write_geometry(kind: BlurKind, pin: &BlurPin, mut set: impl FnMut(&'static str, FieldValue)) {
     set("centerX", FieldValue::Number(pin.x));
     set("centerY", FieldValue::Number(pin.y));
     if let Some(shape) = pin.iris {
         for (key, value) in [("radiusX", shape.radius_x), ("radiusY", shape.radius_y), ("angle", shape.angle)] {
             set(key, FieldValue::Number(value));
         }
-        if pins.kind == BlurKind::Iris {
+        if kind == BlurKind::Iris {
             set("roundness", FieldValue::Number(shape.roundness));
             set("feather", FieldValue::Number(shape.feather));
         }
     }
 }
 
+/// Automation replaces the list without going through the overlay. Refresh the selected rows too,
+/// or the next preview will copy their old values over the incoming pin.
+fn set_pins(fields: &mut DialogFields, kind: BlurKind, value: Value) -> Result<(), String> {
+    let Some(list) = value.as_array().filter(|pins| pins.iter().all(Value::is_object)) else {
+        return Err(tl!("Blur pins must be a list of objects.").to_owned());
+    };
+    if let Some(index) = fields.int("selected").and_then(|i| usize::try_from(i).ok()) {
+        if let Some(item) = list.get(index) {
+            let pin = pin_of(kind, item);
+            fields.set(amount_key(kind), FieldValue::Number(pin.amount));
+            write_geometry(kind, &pin, |k, v| fields.set(k, v));
+        } else {
+            fields.set("selected", FieldValue::Int(-1));
+        }
+    }
+    fields.set("pins", FieldValue::Json(value));
+    Ok(())
+}
+
 /// The dialog row of the pins: the selected pin's amount and the hints, with the canvas's presses passed through.
 /// A dialog that opens without the pins gets `start` as its one pin.
 pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_object: bool, start: BlurPin) -> Param {
-    Param::custom("pins", tl!("Blur Pins"), move |ui, fields, cx| {
+    let row = Param::custom("pins", tl!("Blur Pins"), move |ui, fields, cx| {
         // `bounds` are the object's (a new filter's) and `canvas` the canvas's, for a saved filter whose pins are
         // fractions of it; the field `pinSpace` says which this dialog is for.
         let bounds = if object_space(fields) { bounds } else { canvas };
@@ -377,7 +400,13 @@ pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_ob
             write_selected_geometry(&pins, &mut set);
         }
         response
-    })
+    });
+    match kind {
+        BlurKind::Field => row.on_set(|fields, _, value| set_pins(fields, BlurKind::Field, value)),
+        BlurKind::Iris => row.on_set(|fields, _, value| set_pins(fields, BlurKind::Iris, value)),
+        BlurKind::Spin => row.on_set(|fields, _, value| set_pins(fields, BlurKind::Spin, value)),
+        _ => row,
+    }
 }
 
 /// Whether the Blur Gallery pins are drawn and take input: View › Show › Edit Pins hides them, and hides only these (the
