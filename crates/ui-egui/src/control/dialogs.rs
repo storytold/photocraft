@@ -289,10 +289,12 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk, &[("rasterize", "proceed"), ("dontRasterize", "alternate"), CANCEL]),
     prompt!(crate::dialogs::warp_grid_prompt::WarpGridAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::warp_text_faux_bold_prompt::WarpFauxBold, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::convert_smart_filters_info::ConvertInfo, &[("ok", "proceed")]),
     prompt!(crate::dialogs::flatten_hidden_alert::FlattenHidden, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::purge_prompt::PurgeAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::restore_all_frames_prompt::RestoreAllAsk, &[("discard", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
@@ -418,6 +420,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // So is Discard on Restore All Frames' question (#30677).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
     // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
     // change its OK runs.
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
@@ -446,6 +454,12 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     {
         return Some(command);
     }
+    // So is Discard on Restore All Frames' question (#30677).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::restore_all_frames_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
     // The question of Load Character Styles and Load Paragraph Styles reads the picked file at the answer; Cancel reads nothing.
     if !answers_cancel(app, id)
         && let Some(command) = crate::type_panels_ui::character_styles_load::held_command(app, id)
@@ -453,6 +467,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
         return Some(command);
     }
     let key = key_of(app, id)?;
+    // Open SVG's OK opens the file the dialog was opened for: it is judged as `file.open` of it.
+    if key == crate::dialogs::svg_open_ui::KEY {
+        return crate::dialogs::svg_open_ui::command(app);
+    }
     // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
     // the merge it collects the sources for, with those files as `paths`.
     if key == crate::dialogs::hdr_sources_dialog::KEY {
@@ -814,7 +832,9 @@ fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Reply {
     // Cancel on either workspace question answers No, which opens the dialog that asked it again.
     let declines_delete = is_prompt::<crate::workspace_ui::DeleteAsk>(app, id);
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id);
-    let cancelled = crate::dialogs::cancel(app, ctx, id);
+    // A refusal an earlier Escape left is not this reply's.
+    crate::variables_ui::take_control_refusal(app);
+    let cancelled = crate::dialogs::cancel(app, ctx, id).and_then(|()| crate::variables_ui::take_control_refusal(app).map_or(Ok(()), Err));
     let opened = if declines_delete {
         delete_workspace_dialog(app)
     } else if declines_replace {
