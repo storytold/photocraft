@@ -1086,6 +1086,16 @@ fn wave_export_writes_only_the_generators_the_renderer_draws() {
     }
 }
 
+#[test]
+fn wave_export_writes_the_wavelengths_and_amplitudes_the_renderer_draws() {
+    for (stored, written) in [(0, [1, 2, 1, 1]), (1000, [998, 999, 998, 999])] {
+        let wave = sf("filter.distort.wave", json!({"wavelengthMin": stored, "wavelengthMax": stored, "amplitudeMin": stored, "amplitudeMax": stored}));
+        let item = item_for_filter(&wave).unwrap();
+        let Some(Value::Descriptor(fltr)) = item.get("Fltr") else { panic!("wave: no Fltr") };
+        assert_eq!(["WLMn", "WLMx", "AmMn", "AmMx"].map(|key| int(fltr, key)), written.map(Some), "stored {stored}");
+    }
+}
+
 /// `RndS` is the seed the renderer draws with, also for a legacy signed or fractional seed
 /// (stored as is by `layer.smartFilter.setParams`), not 0.
 #[test]
