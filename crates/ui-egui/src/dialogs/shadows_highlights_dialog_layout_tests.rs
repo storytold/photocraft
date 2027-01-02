@@ -180,7 +180,9 @@ fn whole_number_fields_round_typed_decimals_half_up() {
 }
 
 #[test]
-fn typed_values_past_the_range_take_the_closest_end() {
+fn typed_values_past_the_range_take_the_closest_end_and_color_and_midtone_alert() {
+    let mut h = harness();
+    let id = expanded(&mut h);
     for (label, key, typed, end) in [
         ("Shadows", "shadowAmount", "999", 100.0),
         ("Shadows", "shadowAmount", "-999", 0.0),
@@ -188,11 +190,19 @@ fn typed_values_past_the_range_take_the_closest_end() {
         ("Color", "color", "999", 100.0),
         ("Midtone", "midtone", "-999", -100.0),
     ] {
-        // A fresh dialog each time: a range alert may follow the clamp.
-        let mut h = harness();
-        let id = expanded(&mut h);
+        type_field(&mut h, label, "50");
+        assert_eq!(val(&h, id, key), 50.0, "{label}: a value in range is taken as it is");
+        assert!(alerts(&h).is_empty(), "{label}: a value in range raises no alert: {:?}", alerts(&h));
         type_field(&mut h, label, typed);
         assert_eq!(val(&h, id, key), end, "{label} {typed}");
+        if ["Color", "Midtone"].contains(&label) {
+            assert_eq!(alerts(&h).len(), 1, "{label} {typed}: one range alert: {:?}", alerts(&h));
+        }
+        // The alert is closed, so the next field takes its click.
+        if let Some(alert) = h.state().framework.dialogs.stack().top().filter(|top| *top != id) {
+            crate::dialogs::testing::confirm(h.state_mut(), alert).unwrap();
+            h.run_steps(4);
+        }
     }
 }
 
@@ -324,18 +334,6 @@ fn color_and_midtone_refuse_set_values_that_are_not_numbers_in_range() {
     set(&mut h, id, "color", json!(12.7)).unwrap();
     assert_eq!(val(&h, id, "color"), 13.0);
     assert!(shown(&h, "Color").trim_start().starts_with("+13"), "Color: {:?}", shown(&h, "Color"));
-}
-
-#[test]
-fn color_and_midtone_typed_past_the_range_raise_the_range_alert() {
-    for (label, typed) in [("Color", "999"), ("Midtone", "-999")] {
-        let mut h = harness();
-        let _id = expanded(&mut h);
-        type_field(&mut h, label, "50");
-        assert!(alerts(&h).is_empty(), "{label}: a value in range raises no alert: {:?}", alerts(&h));
-        type_field(&mut h, label, typed);
-        assert_eq!(alerts(&h).len(), 1, "{label} {typed}: one range alert: {:?}", alerts(&h));
-    }
 }
 
 #[test]

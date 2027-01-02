@@ -14,13 +14,16 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 const COMMAND: &str = "filter.stylize.diffuse";
 const TITLE: &str = "Diffuse";
 
+/// The app's dialogs over a small document, without the rest of the window.
 fn harness() -> H {
-    let mut h = Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
-        app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
-        app
-    });
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1400.0, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
     h
 }
@@ -55,18 +58,9 @@ fn close(h: &mut H, button: &str) {
     closed(h);
 }
 
-/// Runs frames until the dialog is gone and the filter OK started has ended.
 fn closed(h: &mut H) {
     h.run_steps(8);
-    for _ in 0..5000 {
-        if !h.state().session.has_jobs() {
-            break;
-        }
-        h.run_steps(1);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(!h.state().session.has_jobs(), "the filter ended");
-    h.run_steps(2);
+    assert!(!h.state().session.has_jobs(), "the filter ran on the spot");
     assert!(h.query_by_role_and_label(Role::Dialog, TITLE).is_none(), "the dialog closed");
 }
 

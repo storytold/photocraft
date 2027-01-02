@@ -72,7 +72,7 @@ fn edge(h: &H) -> [f32; 4] {
 }
 
 #[test]
-fn custom_opens_the_matte_color_picker_at_white() {
+fn custom_opens_the_picker_at_white_and_only_its_ok_applies_the_colour() {
     let mut h = harness();
     let id = open_indexed(&mut h);
     let picker_id = choose_matte(&mut h, "None", "Custom…").expect("Custom… opens the Color Picker at once");
@@ -80,26 +80,28 @@ fn custom_opens_the_matte_color_picker_at_white() {
     let start = picker::current(h.state(), picker_id).expect("the picker shows a colour").color.to_rgb_array();
     assert_eq!(start, [1.0, 1.0, 1.0], "white the first time, though the foreground is black");
     assert_eq!(fields(&h, id).text("matte"), Some("none"), "the Matte choice waits for the picker to be confirmed");
-}
-
-#[test]
-fn cancel_puts_back_the_matte_chosen_before() {
-    let mut h = harness();
-    let id = open_indexed(&mut h);
-    assert!(choose_matte(&mut h, "None", "50% Gray").is_none(), "a named matte opens no picker");
-    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
     cancel(h.state_mut(), picker_id).unwrap();
     h.run_steps(4);
-    assert!(crate::color_picker_ui::top(h.state()).is_none(), "Cancel closes the picker");
-    assert_eq!(fields(&h, id).text("matte"), Some("gray"), "the Matte chosen before is back");
-    assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.value().as_deref() == Some("50% Gray")), "the list shows it");
+    assert_eq!(fields(&h, id).text("matte"), Some("none"), "Cancel puts back the opening Matte");
+
+    let picker_id = choose_matte(&mut h, "None", "Custom…").expect("the picker opens");
+    picker::set_color(h.state_mut(), picker_id, "#0000ff");
+    confirm(h.state_mut(), picker_id).unwrap();
+    h.run_steps(3);
+    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
+    assert_eq!(fields(&h, id).color("matteColor"), Some([0.0, 0.0, 1.0]));
+    confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    let [r, g, b, a] = edge(&h);
+    let want = [0.75, 0.0, 0.25];
+    assert!([r, g, b].iter().zip(want).all(|(got, want)| (got - want).abs() <= 1.0 / 255.0) && a == 1.0, "{:?}", edge(&h));
 }
 
 #[test]
 fn the_list_and_the_swatch_show_custom_while_its_picker_is_open() {
     let mut h = harness();
     let id = open_indexed(&mut h);
-    assert!(choose_matte(&mut h, "None", "50% Gray").is_none());
+    assert!(choose_matte(&mut h, "None", "50% Gray").is_none(), "a named matte opens no picker");
     assert!(h.query_all_by_label("Matte Color").next().is_none(), "a named Matte has no colour row");
     let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
     picker::set_color(h.state_mut(), picker_id, "#0000ff");
@@ -112,15 +114,39 @@ fn the_list_and_the_swatch_show_custom_while_its_picker_is_open() {
 
     cancel(h.state_mut(), picker_id).unwrap();
     h.run_steps(4);
+    assert!(crate::color_picker_ui::top(h.state()).is_none(), "Cancel closes the picker");
     assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.value().as_deref() == Some("50% Gray")), "Cancel puts the list back");
     assert!(h.query_all_by_label("Matte Color").next().is_none(), "and hides the colour row again");
     assert_eq!(fields(&h, id).text("matte"), Some("gray"));
+    // The dialog's own Undo steps its values: what it keeps to put a Matte back stays out of them.
+    let keys: Vec<String> = fields(&h, id).iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("matte")).collect();
+    assert!(keys.iter().all(|key| key == "matte" || key == "matteColor"), "{keys:?}");
 
     let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens again");
+    picker::set_color(h.state_mut(), picker_id, "#0000ff");
     confirm(h.state_mut(), picker_id).unwrap();
     h.run_steps(4);
     assert_eq!(fields(&h, id).text("matte"), Some("custom"));
     assert!(h.query_all_by_label("Matte Color").next().is_some(), "OK keeps the colour row");
+
+    // The Matte Color row's swatch asks for the same picker: its Cancel leaves the committed Custom… and colour alone.
+    h.get_by_role_and_label(Role::ColorWell, "Matte Color").click();
+    h.run_steps(4);
+    let row_picker = crate::color_picker_ui::top(h.state()).expect("the row opens the picker");
+    cancel(h.state_mut(), row_picker).unwrap();
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
+    assert_eq!(fields(&h, id).color("matteColor"), Some([0.0, 0.0, 1.0]));
+
+    // A matte set while the picker is open wins over the picker's OK.
+    assert!(choose_matte(&mut h, "Custom…", "50% Gray").is_none());
+    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
+    set(&mut h, id, "matte", json!("none"));
+    picker::set_color(h.state_mut(), picker_id, "#00ff00");
+    confirm(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("none"));
+    assert_eq!(fields(&h, id).color("matteColor"), Some([0.0, 1.0, 0.0]));
 }
 
 #[test]
@@ -162,33 +188,6 @@ fn undo_and_redo_skip_the_cancelled_custom_matte() {
 }
 
 #[test]
-fn cancel_right_after_opening_puts_back_the_opening_matte() {
-    let mut h = harness();
-    let id = open_indexed(&mut h);
-    let picker_id = choose_matte(&mut h, "None", "Custom…").expect("the picker opens");
-    cancel(h.state_mut(), picker_id).unwrap();
-    h.run_steps(4);
-    assert_eq!(fields(&h, id).text("matte"), Some("none"));
-}
-
-#[test]
-fn ok_applies_the_picked_colour() {
-    let mut h = harness();
-    let id = open_indexed(&mut h);
-    let picker_id = choose_matte(&mut h, "None", "Custom…").expect("the picker opens");
-    picker::set_color(h.state_mut(), picker_id, "#0000ff");
-    confirm(h.state_mut(), picker_id).unwrap();
-    h.run_steps(3);
-    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
-    assert_eq!(fields(&h, id).color("matteColor"), Some([0.0, 0.0, 1.0]));
-    confirm(h.state_mut(), id).unwrap();
-    h.run_steps(3);
-    let [r, g, b, a] = edge(&h);
-    let want = [0.75, 0.0, 0.25];
-    assert!([r, g, b].iter().zip(want).all(|(got, want)| (got - want).abs() <= 1.0 / 255.0) && a == 1.0, "{:?}", edge(&h));
-}
-
-#[test]
 fn automation_sets_a_custom_matte_without_a_picker() {
     let mut h = harness();
     let id = open_indexed(&mut h);
@@ -199,38 +198,6 @@ fn automation_sets_a_custom_matte_without_a_picker() {
     h.run_steps(3);
     let [r, g, b, _] = edge(&h);
     assert!((r - 0.75).abs() <= 1.0 / 255.0 && g.abs() <= 1.0 / 255.0 && (b - 0.25).abs() <= 1.0 / 255.0, "{:?}", edge(&h));
-}
-
-#[test]
-fn picker_ok_preserves_a_matte_set_while_it_was_open() {
-    let mut h = harness();
-    let id = open_indexed(&mut h);
-    let picker_id = choose_matte(&mut h, "None", "Custom…").expect("the picker opens");
-    set(&mut h, id, "matte", json!("gray"));
-    picker::set_color(h.state_mut(), picker_id, "#0000ff");
-    confirm(h.state_mut(), picker_id).unwrap();
-    h.run_steps(4);
-    assert_eq!(fields(&h, id).text("matte"), Some("gray"));
-    assert_eq!(fields(&h, id).color("matteColor"), Some([0.0, 0.0, 1.0]));
-}
-
-#[test]
-fn cancel_from_the_colour_row_keeps_the_custom_matte() {
-    let mut h = harness();
-    let id = open_indexed(&mut h);
-    assert!(choose_matte(&mut h, "None", "50% Gray").is_none());
-    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
-    picker::set_color(h.state_mut(), picker_id, "#0000ff");
-    confirm(h.state_mut(), picker_id).unwrap();
-    h.run_steps(3);
-    // The Matte Color row's swatch asks for the same picker: its Cancel leaves the committed Custom… and colour alone.
-    h.get_by_role_and_label(Role::ColorWell, "Matte Color").click();
-    h.run_steps(4);
-    let row_picker = crate::color_picker_ui::top(h.state()).expect("the row opens the picker");
-    cancel(h.state_mut(), row_picker).unwrap();
-    h.run_steps(4);
-    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
-    assert_eq!(fields(&h, id).color("matteColor"), Some([0.0, 0.0, 1.0]));
 }
 
 #[test]
@@ -249,19 +216,6 @@ fn cancel_puts_back_a_remembered_matte() {
     cancel(h.state_mut(), picker_id).unwrap();
     h.run_steps(4);
     assert_eq!(fields(&h, id).text("matte"), Some("gray"));
-}
-
-#[test]
-fn the_dialog_keeps_no_extra_values_for_a_cancel() {
-    // The dialog's own Undo steps its values: what it keeps to put a Matte back stays out of them.
-    let mut h = harness();
-    let id = open_indexed(&mut h);
-    assert!(choose_matte(&mut h, "None", "50% Gray").is_none());
-    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
-    cancel(h.state_mut(), picker_id).unwrap();
-    h.run_steps(4);
-    let keys: Vec<String> = fields(&h, id).iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("matte")).collect();
-    assert!(keys.iter().all(|key| key == "matte" || key == "matteColor"), "{keys:?}");
 }
 
 #[test]

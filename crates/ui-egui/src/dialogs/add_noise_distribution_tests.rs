@@ -16,15 +16,16 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 const COMMAND: &str = "filter.noise.addNoise";
 const LABELS: [&str; 2] = ["Uniform", "Gaussian"];
 
-/// The whole app on a small document.
+/// The app's dialogs over a small document, without the rest of the window.
 fn app() -> H {
-    let mut h = Harness::builder().with_size(vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.background_jobs = false;
-        app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
-        app
-    });
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1600.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(3);
     h
 }
@@ -124,7 +125,7 @@ fn a_smart_filter_opens_with_its_own_distribution() {
 #[test]
 fn amount_sends_the_hundredths_shown_after_typing_and_sliding() {
     let mut h = app();
-    h.state_mut().use_en_us_number_region();
+    h.state_mut().use_en_us_number_region_in_raw_ui();
     let id = open(&mut h);
     let shown = |h: &H| {
         let text = h.get_by_role_and_label(Role::SpinButton, "Amount").accesskit_node().value().unwrap();

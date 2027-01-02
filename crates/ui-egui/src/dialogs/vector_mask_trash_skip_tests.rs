@@ -33,6 +33,20 @@ fn masked() -> Session {
     s
 }
 
+/// The app's dialogs alone: a drop runs the command the Trash runs, no panel is needed.
+fn dialogs_only(s: Session) -> H {
+    let app = PhotocraftApp::new(s, crate::Services::default());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(2);
+    h
+}
+
+/// The whole app, for a drag in the Layers panel.
 fn harness(s: Session) -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -110,7 +124,7 @@ fn ticked_and_confirmed_later_drops_delete_the_vector_mask_without_asking() {
 
 #[test]
 fn ticked_and_cancelled_keeps_the_mask_and_asks_again() {
-    let mut h = harness(masked());
+    let mut h = dialogs_only(masked());
     drop_on_trash(&mut h, MaskKind::Vector);
     let id = prompt(&h).expect("the prompt");
     assert_eq!(fields(&h)["skip"], json!(false), "the box starts unticked");
@@ -123,7 +137,7 @@ fn ticked_and_cancelled_keeps_the_mask_and_asks_again() {
 
 #[test]
 fn the_layer_mask_prompt_is_unchanged_by_the_vector_mask_choice() {
-    let mut h = harness(masked());
+    let mut h = dialogs_only(masked());
     drop_on_trash(&mut h, MaskKind::Vector);
     let id = prompt(&h).expect("the prompt");
     answer(&mut h, id, true, true);
@@ -138,7 +152,7 @@ fn the_layer_mask_prompt_is_unchanged_by_the_vector_mask_choice() {
 #[test]
 fn reset_all_warning_dialogs_asks_again_with_the_box_ticked() {
     assert!(WARNING_DIALOG_KEYS.contains(&VECTOR_PREF), "the reset knows the preference");
-    let mut h = harness(masked());
+    let mut h = dialogs_only(masked());
     drop_on_trash(&mut h, MaskKind::Vector);
     let id = prompt(&h).expect("the prompt");
     answer(&mut h, id, true, true);

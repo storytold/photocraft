@@ -1,18 +1,60 @@
 //! Which answers to a colour profile question leave the opened document modified, so that closing
 //! asks to save (#30907): a conversion under Preserve Embedded Profiles, and the working space
-//! assigned to a file without a profile. The other answers, and a silent open, do not.
+//! assigned to a file without a profile. The other answers, and a silent open, do not. Nothing here needs the
+//! window (`profile_open_tests` draws the question), so the app runs without one.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use egui_kittest::Harness;
+use craft::color_ui::ui::ProfileMismatchDialog;
 use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
+use photocraft_engine::Session;
 use photocraft_engine::color_cmds::ColorExt;
 use serde_json::{Value, json};
 
-use crate::PhotocraftApp;
-use crate::profile_open_tests::{adobe_png, answer_with, harness, profile, settle};
+use crate::profile_open_tests::adobe_png;
+use crate::{PhotocraftApp, Services};
 
-type App = Harness<'static, Box<PhotocraftApp>>;
+/// The app without its window, asking about a profile that differs from the working space.
+fn windowless(background: bool) -> Box<PhotocraftApp> {
+    let import: crate::ImportFn =
+        Box::new(|name, bytes, opts| photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string()));
+    let mut app = PhotocraftApp::new(Session::new(), Services { import: Some(import), ..Default::default() });
+    app.background_jobs = background;
+    settings(&mut app, json!({"askOnMismatch": true, "policyRgb": "preserve"}));
+    app
+}
+
+/// Applies finished jobs as each frame does, until no open and no job is left.
+fn settle(app: &mut PhotocraftApp) {
+    let (ctx, started) = (app.ctx().clone(), Instant::now());
+    loop {
+        crate::jobs_ui::tick(app, &ctx);
+        if app.jobs.opens.is_empty() && app.session.jobs().is_empty() {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "the jobs did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Answers the profile question with OK on `action`, for the files still waiting too when `remember`.
+fn answer_with(app: &mut PhotocraftApp, action: &str, remember: bool) {
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.is_open::<ProfileMismatchDialog>(), "the question is up");
+    let id = app.framework.dialogs.stack().top().unwrap();
+    app.framework.dialogs.set_json_field(&ctx, id, "action", json!(action)).unwrap();
+    if remember {
+        app.framework.dialogs.set_json_field(&ctx, id, "remember", json!(true)).unwrap();
+    }
+    crate::dialogs::confirm(app, &ctx, id).expect("OK answers the question");
+    settle(app);
+}
+
+fn profile(app: &PhotocraftApp) -> Option<String> {
+    let doc = &app.session.active().unwrap().doc;
+    doc.icc_profile.as_ref().map(|b| photocraft_engine::color_cmds::profile_from_bytes(b).unwrap().description.clone())
+}
 
 /// A BMP, which holds no profile (a PNG of an untagged document says it is sRGB).
 fn untagged_bmp() -> Vec<u8> {
@@ -20,44 +62,53 @@ fn untagged_bmp() -> Vec<u8> {
     photocraft_io::export(&d, "t.bmp", &Default::default()).unwrap().bytes
 }
 
-fn settings(h: &mut App, v: Value) {
-    h.state_mut().run("edit.colorSettings", v).unwrap();
+fn settings(app: &mut PhotocraftApp, v: Value) {
+    app.run("edit.colorSettings", v).unwrap();
 }
 
 /// Opens a file with or without a profile and gives `answer` in the profile dialog, or expects no question with `None`.
-fn opened(h: &mut App, tagged: bool, answer: Option<&str>) {
+fn opened(app: &mut PhotocraftApp, tagged: bool, answer: Option<&str>) {
     let (path, bytes) = if tagged { ("/pics/a.png", adobe_png()) } else { ("/pics/a.bmp", untagged_bmp()) };
-    h.state_mut().open_file(path, &bytes).unwrap();
-    settle(h);
+    app.open_file(path, &bytes).unwrap();
+    settle(app);
     if let Some(answer) = answer {
-        assert!(h.state().session.documents().is_empty(), "held for the question");
-        answer_with(h, answer, false);
+        assert!(app.session.documents().is_empty(), "held for the question");
+        answer_with(app, answer, false);
     }
-    assert_eq!(h.state().session.documents().len(), 1, "opened, with no question left");
+    assert!(app.framework.dialogs.is_empty(), "no question left");
+    assert_eq!(app.session.documents().len(), 1, "opened");
 }
 
 /// Closes the document as File › Close does: whether it asks first.
-fn close_asks(h: &mut App) -> bool {
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).unwrap();
-    settle(h);
-    let asks = h.state().discard.is_some();
-    assert_eq!(h.state().session.documents().len(), usize::from(asks), "a document that asks stays open");
+fn close_asks(app: &mut PhotocraftApp) -> bool {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, "file.close", json!({})).unwrap();
+    settle(app);
+    let asks = app.discard.is_some();
+    assert_eq!(app.session.documents().len(), usize::from(asks), "a document that asks stays open");
     asks
+}
+
+/// Closes a document that asked without saving it, so the next case starts with none.
+fn discard(app: &mut PhotocraftApp) {
+    app.discard = None;
+    app.run("file.close", json!({})).unwrap();
+    assert!(app.session.documents().is_empty());
 }
 
 #[test]
 fn an_answer_that_changes_the_file_makes_closing_ask() {
     for background in [false, true] {
+        let mut app = windowless(background);
         for (policy, tagged, answer) in [("preserve", true, "convertToWorking"), ("preserve", false, "assignWorking"), ("off", false, "assignWorking")] {
-            let mut h = harness(background);
-            settings(&mut h, json!({"policyRgb": policy, "askOnMismatch": true, "askOnMissing": true}));
-            opened(&mut h, tagged, Some(answer));
+            settings(&mut app, json!({"policyRgb": policy, "askOnMismatch": true, "askOnMissing": true}));
+            opened(&mut app, tagged, Some(answer));
             let case = format!("background {background}, policy {policy}: {answer}");
-            let st = h.state().session.active().unwrap();
+            let st = app.session.active().unwrap();
             assert!(st.is_dirty(), "{case}");
             assert_eq!(st.history.entries().len(), 1, "{case}: the answer is no step of its own");
-            assert!(close_asks(&mut h), "{case}: closing asks to save");
+            assert!(close_asks(&mut app), "{case}: closing asks to save");
+            discard(&mut app);
         }
     }
 }
@@ -65,6 +116,7 @@ fn an_answer_that_changes_the_file_makes_closing_ask() {
 #[test]
 fn other_answers_and_silent_opens_leave_the_file_unmodified() {
     for background in [false, true] {
+        let mut app = windowless(background);
         for (policy, tagged, answer) in [
             ("preserve", true, "useEmbedded"),
             ("off", true, "useEmbedded"),
@@ -77,20 +129,18 @@ fn other_answers_and_silent_opens_leave_the_file_unmodified() {
             ("preserve", true, "discard"),
             ("convert", true, "discard"),
         ] {
-            let mut h = harness(background);
-            settings(&mut h, json!({"policyRgb": policy, "askOnMismatch": true, "askOnMissing": true}));
-            opened(&mut h, tagged, Some(answer));
+            settings(&mut app, json!({"policyRgb": policy, "askOnMismatch": true, "askOnMissing": true}));
+            opened(&mut app, tagged, Some(answer));
             let case = format!("background {background}, policy {policy}: {answer}");
-            assert!(!h.state().session.active().unwrap().is_dirty(), "{case}");
-            assert!(!close_asks(&mut h), "{case}: closes without a question");
+            assert!(!app.session.active().unwrap().is_dirty(), "{case}");
+            assert!(!close_asks(&mut app), "{case}: closes without a question");
         }
         // No question at all: the policy alone converts, discards or assigns.
         for policy in ["preserve", "off", "convert"] {
             for tagged in [true, false] {
-                let mut h = harness(background);
-                settings(&mut h, json!({"policyRgb": policy, "askOnMismatch": false, "askOnMissing": false, "workingRgb": "display-p3"}));
-                opened(&mut h, tagged, None);
-                assert!(!close_asks(&mut h), "background {background}, policy {policy}, tagged {tagged}: a silent open");
+                settings(&mut app, json!({"policyRgb": policy, "askOnMismatch": false, "askOnMissing": false, "workingRgb": "display-p3"}));
+                opened(&mut app, tagged, None);
+                assert!(!close_asks(&mut app), "background {background}, policy {policy}, tagged {tagged}: a silent open");
             }
         }
     }
@@ -100,51 +150,51 @@ fn other_answers_and_silent_opens_leave_the_file_unmodified() {
 /// opened later only follows the new policy.
 #[test]
 fn a_remembered_answer_changes_the_waiting_files_and_not_the_later_ones() {
-    let mut h = harness(false);
+    let mut app = windowless(false);
     for name in ["a.png", "b.png"] {
-        h.state_mut().open_file(&format!("/pics/{name}"), &adobe_png()).unwrap();
+        app.open_file(&format!("/pics/{name}"), &adobe_png()).unwrap();
     }
-    settle(&mut h);
-    answer_with(&mut h, "convertToWorking", true);
-    h.state_mut().open_file("/pics/c.png", &adobe_png()).unwrap();
-    settle(&mut h);
-    let docs: Vec<_> = h.state().session.documents().iter().map(|st| (st.doc.name.clone(), st.is_dirty())).collect();
+    settle(&mut app);
+    answer_with(&mut app, "convertToWorking", true);
+    app.open_file("/pics/c.png", &adobe_png()).unwrap();
+    settle(&mut app);
+    let docs: Vec<_> = app.session.documents().iter().map(|st| (st.doc.name.clone(), st.is_dirty())).collect();
     assert_eq!(docs, [("a.png".to_owned(), true), ("b.png".to_owned(), true), ("c.png".to_owned(), false)]);
-    assert!(h.state().session.color().open_question(&h.state().session.documents()[2].doc).is_none());
+    assert!(app.session.color().open_question(&app.session.documents()[2].doc).is_none());
 }
 
 #[test]
 fn saving_a_converted_file_makes_it_unmodified() {
     for background in [false, true] {
-        let mut h = harness(background);
+        let mut app = windowless(background);
         // Not sRGB, which a PNG without a profile stands for.
-        settings(&mut h, json!({"workingRgb": "display-p3"}));
+        settings(&mut app, json!({"workingRgb": "display-p3"}));
         let written = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&written);
-        let services = &mut h.state_mut().services;
+        let services = &mut app.services;
         services.export =
             Some(Box::new(|doc, path, _| photocraft_io::export(doc, path, &Default::default()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string())));
         services.write = Some(Box::new(move |_, bytes| {
             *sink.lock().unwrap() = bytes.to_vec();
             Ok(())
         }));
-        opened(&mut h, true, Some("convertToWorking"));
-        assert!(h.state().session.active().unwrap().is_dirty());
+        opened(&mut app, true, Some("convertToWorking"));
+        assert!(app.session.active().unwrap().is_dirty());
         // An edit that is undone leaves the conversion unsaved.
-        h.state_mut().run("layer.new.layer", json!({})).unwrap();
-        h.state_mut().run("edit.undo", json!({})).unwrap();
-        assert!(h.state().session.active().unwrap().is_dirty(), "background {background}: undo keeps the conversion");
-        h.state_mut().save_to("/pics/a.png".into(), Default::default()).unwrap();
-        settle(&mut h);
-        assert!(!h.state().session.active().unwrap().is_dirty(), "background {background}: saved");
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(app.session.active().unwrap().is_dirty(), "background {background}: undo keeps the conversion");
+        app.save_to("/pics/a.png".into(), Default::default()).unwrap();
+        settle(&mut app);
+        assert!(!app.session.active().unwrap().is_dirty(), "background {background}: saved");
         let bytes = written.lock().unwrap().clone();
         let saved = photocraft_io::import("a.png", &bytes).unwrap().document;
-        assert!(h.state().session.color().open_question(&saved).is_none(), "background {background}: the file holds the working space");
+        assert!(app.session.color().open_question(&saved).is_none(), "background {background}: the file holds the working space");
         // An untagged file raises no question either (Ask When Opening is off for those): the profile must be in the file.
-        assert_eq!(profile(&h, "a.png").as_deref(), Some("Display P3"));
+        assert_eq!(profile(&app).as_deref(), Some("Display P3"));
         assert!(saved.icc_profile.is_some(), "background {background}: the file has a profile");
-        assert_eq!(saved.icc_profile, h.state().session.active().unwrap().doc.icc_profile, "background {background}: the working space's profile");
-        assert!(!close_asks(&mut h), "background {background}");
+        assert_eq!(saved.icc_profile, app.session.active().unwrap().doc.icc_profile, "background {background}: the working space's profile");
+        assert!(!close_asks(&mut app), "background {background}");
     }
 }
 
@@ -155,16 +205,16 @@ fn reverting_a_converted_file_makes_it_unmodified_until_undone() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.png");
     std::fs::write(&path, adobe_png()).unwrap();
-    let mut h = harness(false);
-    h.state_mut().open_file(&path.to_string_lossy(), &adobe_png()).unwrap();
-    settle(&mut h);
-    answer_with(&mut h, "convertToWorking", false);
-    let state = |h: &App| (h.state().session.active().unwrap().is_dirty(), profile(h, "a.png").unwrap().starts_with("Adobe RGB"));
-    assert_eq!(state(&h), (true, false));
-    h.state_mut().run("file.revert", json!({})).unwrap();
-    assert_eq!(state(&h), (false, true), "reverted");
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(state(&h), (true, false), "the Revert undone");
+    let mut app = windowless(false);
+    app.open_file(&path.to_string_lossy(), &adobe_png()).unwrap();
+    settle(&mut app);
+    answer_with(&mut app, "convertToWorking", false);
+    let state = |app: &PhotocraftApp| (app.session.active().unwrap().is_dirty(), profile(app).unwrap().starts_with("Adobe RGB"));
+    assert_eq!(state(&app), (true, false));
+    app.run("file.revert", json!({})).unwrap();
+    assert_eq!(state(&app), (false, true), "reverted");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(state(&app), (true, false), "the Revert undone");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -173,18 +223,19 @@ fn reverting_a_converted_file_makes_it_unmodified_until_undone() {
 #[test]
 fn a_converted_file_is_autosaved() {
     for (answer, expected) in [("convertToWorking", 1), ("useEmbedded", 0)] {
-        let mut h = harness(false);
+        let mut app = windowless(false);
         let saved = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&saved);
-        h.state_mut().services.autosave = Some(Box::new(move |doc, _, _| {
+        app.services.autosave = Some(Box::new(move |doc, _, _| {
             sink.lock().unwrap().push(doc.icc_profile.clone());
             Ok(())
         }));
-        opened(&mut h, true, Some(answer));
-        h.state_mut().autosave.autosave_now();
-        settle(&mut h);
+        opened(&mut app, true, Some(answer));
+        app.autosave.autosave_now();
+        let ctx = app.ctx().clone();
+        crate::prefs_ui::tick(&mut app, &ctx, Instant::now());
         let saved = saved.lock().unwrap();
         assert_eq!(saved.len(), expected, "{answer}");
-        assert!(saved.iter().all(|icc| *icc == h.state().session.active().unwrap().doc.icc_profile), "{answer}");
+        assert!(saved.iter().all(|icc| *icc == app.session.active().unwrap().doc.icc_profile), "{answer}");
     }
 }

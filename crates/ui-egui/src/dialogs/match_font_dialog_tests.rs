@@ -223,7 +223,7 @@ fn favorite_buttons_name_their_font_and_report_the_toggled_state() {
 
     let (mut app, _) = app_with("Inter");
     opened(&mut app);
-    let found = command(&mut app, "search").unwrap();
+    let found = searched(&mut app);
     let row = &found["results"][0];
     let label = format!("Favorite: {}", row["name"].as_str().unwrap());
     let mut h =

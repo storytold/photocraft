@@ -117,8 +117,8 @@ fn assert_shows(h: &App, id: DialogId, command: &str, values: &Value, first: &Va
 
 #[test]
 fn reset_returns_to_the_values_the_dialog_opened_with() {
+    let mut h = app();
     for (command, first, used, other) in filters() {
-        let mut h = app();
         let id = open(&mut h, command);
         assert_shows(&h, id, command, &first, &first, "at the first use");
         set(&mut h, id, &other);
@@ -147,6 +147,7 @@ fn reset_returns_to_the_values_the_dialog_opened_with() {
         set(&mut h, id, &used);
         click(&mut h, "Cancel", egui::Modifiers::ALT);
         assert_shows(&h, id, command, &other, &first, "after Reset of a smart filter");
+        click(&mut h, "Cancel", egui::Modifiers::NONE);
     }
 }
 
