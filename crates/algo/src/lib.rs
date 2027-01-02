@@ -30,6 +30,8 @@ mod artistic_fx;
 #[cfg(test)]
 mod artistic_neon_glow_tests;
 #[cfg(test)]
+mod artistic_palette_knife_tests;
+#[cfg(test)]
 mod artistic_poster_edges_tests;
 pub mod average;
 mod blur;
