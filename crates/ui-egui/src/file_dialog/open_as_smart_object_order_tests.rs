@@ -62,7 +62,7 @@ fn member_opened(app: &mut PhotocraftApp, batch: u64, seq: usize, document: phot
 /// Member `seq` of set `batch` has been started but has not finished: it is queued behind the background job limit.
 fn queue_member(app: &mut PhotocraftApp, batch: u64, seq: usize) {
     let order = Some(crate::jobs_ui::OpenOrder { batch, seq });
-    app.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: format!("member-{seq}.png"), order });
+    app.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen::path(format!("member-{seq}.png"), None, order));
 }
 
 /// Member `seq` of set `batch` is running as a background open.

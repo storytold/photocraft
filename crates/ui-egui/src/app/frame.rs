@@ -40,6 +40,108 @@ impl PhotocraftApp {
         }
         self.last_frame_start_ms = gpu_canvas::now_ms();
     }
+
+    /// Returns whether the system is fully initialized (text engine available).
+    pub fn system_ready(&self) -> bool {
+        #[cfg(test)]
+        if let Some(r) = self.system_ready_override {
+            return r;
+        }
+        photocraft_text::try_shared().is_some()
+    }
+
+    /// Returns whether automation input or screenshot captures are in flight and bypass splash gating.
+    pub(crate) fn splash_automation_active(&self, ctx: &egui::Context) -> bool {
+        let host = WindowHost::of(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let captures_pending = self.captures_pending();
+        #[cfg(target_arch = "wasm32")]
+        let captures_pending = false;
+        !host.injected_idle() || host.injected_pass() || captures_pending
+    }
+
+    /// Returns whether application shortcuts are suppressed by an actively rendered splash screen.
+    ///
+    /// Shortcuts remain available during the initial appearance delay (when [`crate::splash::SplashState::time_until_appearance`]
+    /// is `Some`), when notices are posted, or when system initialization has completed (`system_ready`).
+    pub fn splash_shortcuts_blocked(&self, ctx: &egui::Context, now: f64) -> bool {
+        let Some(splash) = self.splash.as_ref() else {
+            return false;
+        };
+        splash.should_render(now) && self.ui.notices.is_empty() && !self.system_ready() && !self.splash_automation_active(ctx)
+    }
+
+    /// Drains blocked framework commands while the splash renders, forwarding only `FirePhase::Release`
+    /// events for untargeted held commands (`tools.togglePreviewMode`, `tools.temporary.erase`, and
+    /// spring-loaded tool keys) so holds started during the appear delay cannot stay stuck.
+    fn drain_splash_blocked_commands(&mut self) {
+        use craft::ui::runtime::commands::{CommandSet as _, FirePhase, FireSource};
+        self.framework.declined.clear();
+        for f in std::mem::take(&mut self.framework.fired) {
+            if f.target.is_some() || f.phase != FirePhase::Release {
+                continue;
+            }
+            let id = f.command.id.as_str();
+            if id == crate::tool_shortcuts::PREVIEW_MODE {
+                crate::tool_shortcuts::preview_mode_key(self, f.phase);
+                continue;
+            }
+            if id == "tools.temporary.erase" {
+                crate::hold_keys::erase_key(self, f.phase);
+                continue;
+            }
+            let keyed_tool = (f.source == FireSource::Key).then(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command)).flatten();
+            if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool.map(crate::panels::tool_commands::tool_of)) {
+                crate::spring_tools::command_released(self, id, crate::tool_shortcuts::fired_letter(self, tool).unwrap_or(tool.key()), f.time);
+            } else if let Some(letter) = crate::tool_shortcuts::pick_letter(id) {
+                crate::spring_tools::command_released(self, id, letter, f.time);
+            }
+        }
+    }
+
+    /// Updates and renders the startup splash screen if active, returning `true` when the splash
+    /// drew this pass in place of the main workspace body.
+    fn run_splash_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        if self.splash.is_none() {
+            return false;
+        }
+        if self.splash_automation_active(ctx) {
+            if let Some(s) = &mut self.splash {
+                s.dismiss();
+            }
+            self.splash = None;
+            ctx.request_repaint();
+            return false;
+        }
+        let now = ctx.input(|i| i.time);
+        let system_ready = self.system_ready();
+        if let Some(splash) = &mut self.splash {
+            splash.ensure_started(now);
+            // Closes immediately when ready and never waits for an artificial timer.
+            // Whenever notices arrive (e.g. preset warnings or failed jobs), dismiss immediately so failures are never hidden.
+            let has_failures_or_notices = !self.ui.notices.is_empty();
+            if has_failures_or_notices || system_ready || !splash.is_active(now) {
+                splash.dismiss();
+                self.splash = None;
+                ctx.request_repaint();
+            } else if splash.should_render(now) {
+                splash.show(ctx, ui);
+                if let Some(files) = canvas::take_window_drop(ui, ctx.content_rect()) {
+                    self.pending_splash_drops.push(files);
+                }
+                if splash.dismissed {
+                    self.splash = None;
+                    ctx.request_repaint();
+                }
+                return true;
+            } else if let Some(remaining) = splash.time_until_appearance(now) {
+                // Request repaint when appear delay expires so the splash appears on time
+                // without requiring external user input.
+                ctx.request_repaint_after(remaining);
+            }
+        }
+        false
+    }
 }
 
 impl PhotocraftApp {
@@ -138,7 +240,7 @@ impl PhotocraftApp {
             play();
         }
         // Background jobs: apply finished ones, keep frames coming, Esc cancels (before the
-        // shortcuts see Esc).
+        // shortcuts see Esc). Shortcuts are suppressed while the splash is rendered.
         if !screen_picker::tick(self, ctx) {
             jobs_ui::tick(self, ctx);
             #[cfg(not(target_arch = "wasm32"))]
@@ -146,7 +248,11 @@ impl PhotocraftApp {
             // `fired` and `delivered` come only from the runtime's last pass, so a hidden logic
             // tick finds them taken.
             crate::shortcut_dispatch::record_view_commands(self);
-            shortcuts::handle(self, ctx);
+            if self.splash_shortcuts_blocked(ctx, now) {
+                self.drain_splash_blocked_commands();
+            } else {
+                shortcuts::handle(self, ctx);
+            }
         }
         // After the handlers above that can make a text layer active, so a canvas release later in this frame starts new
         // text with its method (#28616); after the commit of a left edit above.
@@ -192,7 +298,11 @@ impl PhotocraftApp {
         // A software adapter or CPU mode chosen at startup is every document's reason.
         crate::render_path::frame(self);
         // Every frame that started its stage record closes it, whichever way `ui_body` returns.
-        type_tool::insertion_style::with_plain_paste_availability(self, |app| app.ui_body(ui));
+        if self.run_splash_ui(ui, &ctx) {
+            self.automation_input = false;
+        } else {
+            type_tool::insertion_style::with_plain_paste_availability(self, |app| app.ui_body(ui));
+        }
         // What an injected step changed is the target of the rest of its request: only a change
         // between passes withdraws queued input (`withdraw_stale_input`).
         #[cfg(not(target_arch = "wasm32"))]
@@ -310,6 +420,12 @@ impl PhotocraftApp {
             .options_dock_band(12)
             .fixed_floating_options_bar(1100, 14, 34)
             .body(|ui, cx, app| {
+                if !app.pending_splash_drops.is_empty() {
+                    let ctx = ui.ctx().clone();
+                    for files in std::mem::take(&mut app.pending_splash_drops) {
+                        app.open_dropped(&ctx, files.files, crate::file_open::DropTo::Window);
+                    }
+                }
                 app.full_screen_bars = cx.shell().is_some_and(|shell| crate::view_cmds::tab_shows_bars(&shell));
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
