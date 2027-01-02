@@ -149,6 +149,8 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         }
     }
     forget_attached_indices(id, &mut p);
+    // Steps stored before Gray and Index took slot 3 still reach the alpha channel they were recorded for (#27556).
+    crate::channel_cmds::supply_slot_numbering(id, &mut p);
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.
@@ -988,7 +990,8 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             ran += 1;
             continue;
         }
-        match playback_params(s, id, params).and_then(|p| if saves_smart_contents(s, id) { s.execute(SAVE_CONTENTS, json!({})) } else { s.execute(id, p) }) {
+        let run = |s: &mut Session, p: Value| if saves_smart_contents(s, id) { s.execute(SAVE_CONTENTS, json!({})) } else { s.execute(id, p) };
+        match playback_params(s, id, params).and_then(|p| s.with_stored_values(true, |s| run(s, p))) {
             Ok(value) => {
                 // A nested batch or action that stopped at a limit stops this action too.
                 if let Some(error) = limit_stop(&value) {
@@ -1126,6 +1129,9 @@ pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
     // continuation, so stop instead of accepting the handshake as a completed step.
     if id == "file.scripts.imageProcessor" && value.get("pending") == Some(&Value::Bool(true)) && value.get("rawSettingsRequired").is_some() {
         return Some("Image Processor requires explicit RAW settings during action playback".into());
+    }
+    if id == crate::automate_cmds::CONTACT_SHEET && value.get("cancelled") == Some(&Value::Bool(true)) {
+        return Some("Contact Sheet II was cancelled".into());
     }
     if id == "file.scripts.browse" && value.get("ok") == Some(&Value::Bool(false)) {
         let error = value
