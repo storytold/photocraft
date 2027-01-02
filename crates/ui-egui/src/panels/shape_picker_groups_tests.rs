@@ -13,7 +13,7 @@ fn session() -> photocraft_engine::Session {
     s.execute("file.new", json!({"width": 200, "height": 160})).unwrap();
     let square = Path::new(vec![Subpath::polygon(&[(20.0, 20.0), (90.0, 20.0), (90.0, 70.0), (20.0, 70.0)])]);
     // A library imported from a file named like the defined shapes' old group.
-    let imported = ShapePreset { name: "Imported".into(), path: square.clone(), id: None };
+    let imported = ShapePreset { name: "Imported".into(), path: square.clone(), id: None, defined: false };
     s.presets_mut().shapes.push(Group::new(CUSTOM_GROUP, vec![imported]));
     s.edit("path", |doc, _| {
         doc.work_path = Some(square);

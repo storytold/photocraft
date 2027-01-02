@@ -625,3 +625,30 @@ fn renaming_to_a_long_name_keeps_the_selection_and_the_tool() {
         assert_eq!(app.ui.presets_ui.custom_shape, key, "{shape}");
     }
 }
+
+/// Define Custom Shape can put a second "Star" beside the first in its group (#31932): Move To takes the row it is given,
+/// and the selection and the tool stay on that shape, also when the group is called "Custom Shapes".
+#[test]
+fn move_to_takes_the_second_shape_of_a_name() {
+    use photocraft_engine::presets::{PresetsExt, shapes::has_custom_shapes};
+    for (group, outside) in [("Symbols", false), (CUSTOM_GROUP, false), (CUSTOM_GROUP, true)] {
+        let mut app = app();
+        app.session.presets_mut().shapes[0].name = group.into();
+        app.run("edit.defineCustomShape", json!({"name": "Star", "after": {"preset": "Star"}})).unwrap();
+        if outside {
+            app.run("edit.defineCustomShape", json!({"name": "Star"})).unwrap();
+        }
+        let has_custom = has_custom_shapes(&app.session);
+        let key = shape_keys(&all_groups(&app.session), has_custom)[0][2].clone();
+        app.ui.presets_ui.selected.insert(SHAPES.id.into(), key.clone());
+        app.ui.presets_ui.custom_shape = key.clone();
+        let move_to = PresetEvent::move_to(PresetKey::Item(key), PresetKey::Group("Arrows".into()));
+        apply(&mut app, &egui::Context::default(), SHAPES, &[], &[], vec![move_to]);
+        assert!(!app.ui.status_error, "{group}: {}", app.ui.status);
+        let groups = all_groups(&app.session);
+        let knots = |g: usize| -> Vec<usize> { groups[g].items.iter().filter(|s| s.name == "Star").map(|s| s.path.subpaths[0].knots.len()).collect() };
+        assert_eq!((knots(0), knots(1)), (vec![10], vec![4]), "{group}: the drawn star stays, the defined square moves");
+        let new = shape_keys(&groups, has_custom)[1].last().unwrap().clone();
+        assert_eq!((app.ui.presets_ui.selected.get(SHAPES.id), &app.ui.presets_ui.custom_shape), (Some(&new), &new), "{group}");
+    }
+}

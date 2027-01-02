@@ -1250,7 +1250,7 @@ pub(crate) fn chosen_tool_key(groups: &[photocraft_engine::presets::Group<ShapeP
 
 /// The `shape.presets.place` / `shape.presets.edit` params that name the shape of the panel `key` ([`shape_keys`]):
 /// `preset`, plus `group` and `position` for a name more than one shape has. `with_position` false leaves the
-/// position out (a move names the shape by name and group).
+/// position out.
 pub(crate) fn shape_ref(key: &str, with_position: bool) -> Value {
     let parts: Vec<&str> = key.split(SHAPE_KEY_SEP).collect();
     let [name, group, position] = parts.as_slice() else { return json!({"preset": key}) };
@@ -1390,9 +1390,9 @@ fn merged(mut params: Value, more: Value) -> Value {
 
 /// The params that name the preset of `key` in `panel`'s commands: `preset`, for a shape its group and position
 /// when its name is shared ([`shape_ref`]), and for a subgroup preset its subgroup (`group`, [`item_key_parts`]).
-fn item_ref(panel: PresetPanel, key: &str, with_position: bool) -> Value {
+fn item_ref(panel: PresetPanel, key: &str) -> Value {
     if panel.id == SHAPES.id {
-        return shape_ref(key, with_position);
+        return shape_ref(key, true);
     }
     if panel.id == GRADIENTS.id {
         return gradient_ref(json!({}), key);
@@ -2495,14 +2495,14 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
         if panel.id == TOOL_PRESETS.id {
             Some(Act::ConfirmToolPresetDelete(key.to_owned()))
         } else {
-            run(merged(json!({"action": "delete"}), item_ref(panel, key, true)))
+            run(merged(json!({"action": "delete"}), item_ref(panel, key)))
         }
     };
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => {
             let mut params = merged(
                 json!({"action": "rename", "name": text}),
-                if panel.id == TOOL_PRESETS.id { tool_presets::row_params(key) } else { item_ref(panel, key, true) },
+                if panel.id == TOOL_PRESETS.id { tool_presets::row_params(key) } else { item_ref(panel, key) },
             );
             if panel.id == TOOL_PRESETS.id {
                 params["allowEmptyName"] = json!(true);
@@ -2520,7 +2520,7 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
         }
         PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } => {
             let (to, parent) = panel_group_parts(panel, group);
-            run(with_qualifier(merged(json!({"action": "move", "to": to}), item_ref(panel, key, false)), None, parent))
+            run(with_qualifier(merged(json!({"action": "move", "to": to}), item_ref(panel, key)), None, parent))
         }
         PresetEvent::Footer(PresetFooterEvent::NewGroup) => run(json!({"action": "newGroup", "name": "Group"})),
         PresetEvent::Footer(PresetFooterEvent::New) => {
@@ -2574,7 +2574,7 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                         head.len() - folder - 1
                     };
                     let (to, parent) = panel_group_parts(panel, group);
-                    run(with_qualifier(merged(json!({"action": "move", "to": to, "index": index}), item_ref(panel, key, false)), None, parent))
+                    run(with_qualifier(merged(json!({"action": "move", "to": to, "index": index}), item_ref(panel, key)), None, parent))
                 }
                 PresetKey::GradientFolder(_) => None,
             }
@@ -3023,21 +3023,26 @@ fn shapes_before_edit(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEve
     }
 }
 
-/// The [`ShapeMove`] of the `shape.presets.edit` move `params`: the shape it moves is the first of its `preset` name
-/// (in `group` when given) among the preset groups, which come before the custom shapes in `groups`, as the command
-/// finds it. `None` when there is no such shape (the command fails too).
+/// The [`ShapeMove`] of the `shape.presets.edit` move `params`: the shape it moves is the one at `position` when given, else
+/// the first of its `preset` name (in `group` when given) among the preset groups, which come before the custom shapes in
+/// `groups`, as the command finds it. `None` when there is no such shape (the command fails too).
 fn shape_move(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<ShapePreset>], params: &Value) -> Option<ShapeMove> {
     use photocraft_engine::presets::PresetsExt;
     let name = params["preset"].as_str()?;
     let group = params["group"].as_str();
-    let from = groups
-        .iter()
-        .take(app.session.presets().shapes.len())
-        .enumerate()
-        .filter(|(_, g)| group.is_none_or(|n| g.name == n))
-        .find_map(|(gi, g)| Some((gi, g.items.iter().position(|s| s.name == name)?)))?;
+    let position = params["position"].as_u64().and_then(|i| usize::try_from(i).ok());
+    let stored = app.session.presets().shapes.len();
+    let from = match position {
+        Some(i) => photocraft_engine::presets::shapes::shape_at_position(groups, group?, i, groups.len() > stored).filter(|(gi, _)| *gi < stored)?,
+        None => groups
+            .iter()
+            .take(stored)
+            .enumerate()
+            .filter(|(_, g)| group.is_none_or(|n| g.name == n))
+            .find_map(|(gi, g)| Some((gi, g.items.iter().position(|s| s.name == name)?)))?,
+    };
     let index = params["index"].as_u64().map(|i| usize::try_from(i).unwrap_or(usize::MAX));
-    let custom = groups.len() > app.session.presets().shapes.len();
+    let custom = groups.len() > stored;
     Some(ShapeMove { from, groups: groups.iter().map(|g| g.name.clone()).collect(), custom, to: params["to"].as_str()?.to_string(), index })
 }
 
@@ -3059,7 +3064,7 @@ fn chosen_now(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<S
 
 /// [`ChosenShapes`] before Edit › Presets › Preset Manager renames a custom shape, or deletes the one at `deleted` (its
 /// index among the custom shapes, which are the last group of `all_groups`), and before Define Custom Shape adds one
-/// at their end (`deleted` `None`). The Preset Manager edits custom shapes by
+/// at their end (`deleted` `None`, [`shapes_before_define`]). The Preset Manager edits custom shapes by
 /// index, and its delete moves the ones after it up a place as the panel's does, so the selection and the tool's
 /// shape follow their shapes the same way ([`keep_chosen_shapes`]).
 pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<usize>) -> ChosenShapes {
@@ -3068,6 +3073,29 @@ pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<us
     let (selected, tool) = chosen_now(app, &groups);
     let custom = app.session.presets().shapes.len();
     ChosenShapes { selected, tool, deleted: deleted.map(|i| (custom, Some(i))), moved: None, added: None }
+}
+
+/// [`ChosenShapes`] before Define Custom Shape, run with `params`: with a shape selected in the Shapes panel the new one
+/// goes right after it (`after`) and is chosen as a click would choose it (#31932).
+pub(crate) fn shapes_before_define(app: &PhotocraftApp, params: &mut Value) -> ChosenShapes {
+    let mut chosen = shapes_before_manager_edit(app, None);
+    if let Some((gi, ii)) = chosen.selected
+        && let Some(after) = shape_params(app, gi, ii)
+    {
+        params["after"] = after;
+        let defined = Some((gi, ii + 1));
+        (chosen.selected, chosen.tool) = (defined, defined);
+    }
+    chosen
+}
+
+/// The params that name the shape at (group index `gi`, index `ii`) of `all_groups` exactly.
+fn shape_params(app: &PhotocraftApp, gi: usize, ii: usize) -> Option<Value> {
+    use photocraft_engine::presets::shapes;
+    let groups = shapes::all_groups(&app.session);
+    let position = shapes::shape_position(&groups, gi, ii, shapes::has_custom_shapes(&app.session))?;
+    let group = groups.get(gi)?;
+    Some(json!({"preset": group.items.get(ii)?.name, "group": group.name, "position": position}))
 }
 
 /// After a Shapes panel rename or delete, the selection and the Custom Shape tool's shape, at `chosen` before it

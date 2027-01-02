@@ -96,10 +96,10 @@ fn the_edit_menu_dialog_refuses_an_empty_name_with_the_alert() {
     refuses_then_stores(h);
 }
 
-/// Defining a second shape of a taken name gives both shapes group and position keys: the Shapes panel's selection and
-/// the Custom Shape tool's shape, on the first, get its new key and stay on it.
+/// Defining a second shape of a taken name gives both shapes group and position keys: the new shape goes after the selected
+/// first one, and the Shapes panel's selection and the Custom Shape tool's shape go to it (#31932).
 #[test]
-fn defining_a_taken_name_keeps_the_selection_on_its_shape() {
+fn defining_a_taken_name_selects_the_new_shape() {
     use crate::panels::preset_browser::{SHAPES, shape_at, shape_keys};
     use photocraft_engine::presets::shapes::all_groups;
     let mut app = app();
@@ -113,16 +113,66 @@ fn defining_a_taken_name_keeps_the_selection_on_its_shape() {
     let app = h.state();
     assert_eq!(stored(app), ["TriS", "TriS"]);
     let groups = all_groups(&app.session);
-    let first = (groups.len() - 1, 0);
+    let new = (groups.len() - 1, 1);
     let selected = app.ui.presets_ui.selected.get(SHAPES.id).cloned().unwrap();
     assert_eq!(
         selected,
-        shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[first.0][first.1],
-        "the selection has the first TriS's new key"
+        shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[new.0][new.1],
+        "the selection has the new TriS's key"
     );
     assert_eq!(
         shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), &app.ui.presets_ui.custom_shape),
-        Some(first),
-        "the tool stays on the first TriS"
+        Some(new),
+        "the tool is on the new TriS"
     );
+}
+
+/// The names of the shapes in the first group (Symbols), then of those outside the groups.
+fn listed(app: &PhotocraftApp) -> (Vec<String>, Vec<String>) {
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    (groups[0].items.iter().map(|s| s.name.clone()).collect(), stored(app))
+}
+
+/// With a shape selected in the Shapes panel, both ways to the dialog put the new shape right after it, in its group,
+/// and choose the new one (#31932). With none selected it goes to the end and the tool keeps its shape.
+#[test]
+fn the_new_shape_goes_after_the_one_selected_in_the_panel() {
+    use crate::panels::preset_browser::SHAPES;
+    for from_the_pen_menu in [true, false] {
+        for selected in [Some("Heart"), Some("Star"), Some("Diamond"), Some("Gone"), None] {
+            let mut app = app();
+            app.run("edit.defineCustomShape", json!({"name": "A"})).unwrap();
+            let (before, _) = listed(&app);
+            app.ui.presets_ui.custom_shape = "Star".into();
+            if let Some(name) = selected {
+                app.ui.presets_ui.selected.insert(SHAPES.id.into(), name.into());
+            }
+            if from_the_pen_menu {
+                choose_open(&mut app, "edit.defineCustomShape");
+            } else {
+                crate::filter_dialog::open(&mut app, "edit.defineCustomShape").unwrap();
+            }
+            let mut h = harness(app);
+            if !from_the_pen_menu {
+                set(&mut h, "path", "work");
+            }
+            ok_with(&mut h, "Tri");
+            let app = h.state();
+            let ui = &app.ui.presets_ui;
+            let chosen = (ui.selected.get(SHAPES.id).map(String::as_str), ui.custom_shape.as_str());
+            let (symbols, outside) = listed(app);
+            match selected.and_then(|name| before.iter().position(|n| n == name)) {
+                Some(at) => {
+                    let mut wanted = before;
+                    wanted.insert(at + 1, "Tri".into());
+                    assert_eq!((symbols, outside), (wanted, vec!["A".to_string()]), "{selected:?}");
+                    assert_eq!(chosen, (Some("Tri"), "Tri"), "{selected:?}");
+                }
+                None => {
+                    assert_eq!((symbols, outside), (before, vec!["A".to_string(), "Tri".to_string()]), "{selected:?}");
+                    assert_eq!(chosen, (selected, "Star"), "{selected:?}");
+                }
+            }
+        }
+    }
 }

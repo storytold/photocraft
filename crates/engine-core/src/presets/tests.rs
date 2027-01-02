@@ -441,7 +441,7 @@ fn moving_a_shape_by_position_moves_the_named_row_only() {
     use crate::presets::{Group, shapes::ShapePreset};
 
     let mut s = session(8);
-    let shape = |name: &str, id: &str| ShapePreset { name: name.into(), path: Default::default(), id: Some(id.into()) };
+    let shape = |name: &str, id: &str| ShapePreset { name: name.into(), path: Default::default(), id: Some(id.into()), defined: false };
     s.presets_mut().shapes = vec![
         Group::new("Source", vec![shape("Heart", "first"), shape("Box", "other"), shape("Heart", "second")]),
         Group::new("Destination", vec![shape("Heart", "third")]),

@@ -1,6 +1,6 @@
 use super::{CustomShape, Deserialize, Document, EngineError, LayerContent, LayerId, Path, Result, Serialize, Session, Value, bad, json, str_or};
 use crate::preset_store::PresetStoreExt;
-use crate::presets::PresetsExt;
+use crate::presets::{PresetsExt, shapes};
 use photocraft_doc::vector::{PathOp, Subpath};
 
 // ------------------------------------------------------------------ Define Brush / Custom Shape
@@ -221,6 +221,8 @@ pub fn define_custom_shape_refusal(s: &Session, spec: Option<&str>) -> Option<Sh
 
 /// Stores the path as a new custom shape, after any of the same name (a taken name adds a second shape, #14291).
 /// Without a `name` the shape is "Shape N"; an empty or spaces-only one is refused with [`SHAPE_NAME_REQUIRED`].
+/// `after` names the shape it goes right after, in the same group (#31932); without it, or when it names no shape, the
+/// new shape goes to the end, outside the groups.
 pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "edit.defineCustomShape";
     let name = match p.get("name") {
@@ -237,10 +239,13 @@ pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
             ShapeRefusal::SubtractOnly => bad(CMD, "the path only subtracts: there is no shape to define"),
         });
     }
-    let name = name.unwrap_or_else(|| format!("Shape {}", s.edit_state.custom_shapes.len() + 1));
-    let shapes = &mut s.edit_state.custom_shapes;
-    shapes.push(CustomShape { name: name.clone(), path });
-    Ok(json!({"name": name, "count": shapes.len()}))
+    let name = name.unwrap_or_else(|| format!("Shape {}", shapes::defined_shapes(s).len() + 1));
+    let shape = CustomShape { name: name.clone(), path };
+    match p.get("after").and_then(|after| shapes::neighbour(s, after)) {
+        Some(after) => shapes::insert_after(s, after, shape),
+        None => s.edit_state.custom_shapes.push(shape),
+    }
+    Ok(json!({"name": name, "count": shapes::defined_shapes(s).len()}))
 }
 
 /// A custom shape is stored as plain outlines in one shape component, as in Photoshop (#14294): the path's operations
@@ -635,6 +640,10 @@ mod preset_manager_types_tests;
 #[cfg(test)]
 #[path = "define_custom_shape_name_tests.rs"]
 mod define_custom_shape_name_tests;
+
+#[cfg(test)]
+#[path = "defined_shape_position_tests.rs"]
+mod defined_shape_position_tests;
 
 #[cfg(test)]
 #[path = "define_custom_shape_combine_tests.rs"]

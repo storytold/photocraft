@@ -442,7 +442,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
 /// its message and leaves the previous step unrenamed. A new selection's step is named here, as
 /// it belongs to the step the command added.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    let Some(params) = command_params(app, result) else { return Ok(()) };
+    let Some(mut params) = command_params(app, result) else { return Ok(()) };
     // An empty or spaces-only shape name: the "Shape Name" alert, over the dialog, which stays open (#14291). The Edit
     // menu's dialog has this key too, so both openers come here.
     if result.key == "edit.defineCustomShape"
@@ -465,8 +465,9 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         }
     }
     // A second shape of a taken name keys both shapes by group and position: the Shapes panel's selection and the
-    // Custom Shape tool's shape get their shapes' new keys, as after a panel rename (#14291).
-    let chosen = (result.key == "edit.defineCustomShape").then(|| crate::panels::preset_browser::shapes_before_manager_edit(app, None));
+    // Custom Shape tool's shape get their shapes' new keys, as after a panel rename (#14291). The new shape goes after the
+    // one selected in the panel (#31932).
+    let chosen = (result.key == "edit.defineCustomShape").then(|| crate::panels::preset_browser::shapes_before_define(app, &mut params));
     let revision = app.session.active().map(|st| st.revision);
     if result.key == "path.stroke" {
         return stroke(app, params).map_err(Label::from);
