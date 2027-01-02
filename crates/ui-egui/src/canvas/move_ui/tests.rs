@@ -388,25 +388,45 @@ fn the_estimate_follows_a_group_into_its_contents() {
     assert!(!super::exceeds(&st.doc, &[group], super::LIVE_LIMIT, true), "an unlinked group mask dragged alone leaves the contents");
 }
 
-/// Ordinary photos and large solid layers keep the live drag (#6114): the estimate is about what a shift writes. A photo,
-/// whose tiles all differ, costs its tiles plus one edge row and column, not four for each stored one; the inside of a
-/// solid fill is one shared tile before and after, so only its edge counts.
+/// A surface of `columns` × `rows` whole tiles, taking turns among `colors` tiles of one colour each.
+fn tiled(columns: i32, rows: i32, colors: i32, sample: photocraft_color::SampleType) -> photocraft_raster::Surface {
+    let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, sample, true));
+    let tiles: Vec<_> = (0..colors).map(|i| s.solid_tile(&[i as f32 / colors as f32, 1.0, 0.5, 1.0])).collect();
+    // Uneven steps, so blocks of neighbours hardly repeat.
+    let pick = |x: i32, y: i32| tiles[((x * x * 7 + y * y * 11 + x * y * 5) % colors) as usize].clone();
+    s.put_tiles((0..rows).flat_map(|y| (0..columns).map(move |x| (x, y))).map(|(x, y)| (photocraft_geom::TileCoord::new(x, y), pick(x, y))));
+    s
+}
+
+/// The estimate is about what a shift writes. A photo, whose tiles all differ, costs its tiles plus one edge row and
+/// column, not four for each stored one; the inside of a solid fill is one shared tile before and after, so only its
+/// edge counts.
 #[test]
 fn the_estimate_is_about_what_a_shift_writes() {
+    use photocraft_color::SampleType;
     let t = photocraft_geom::TILE_SIZE;
-    let format = photocraft_color::PixelFormat::RGBA8;
-    let tile_bytes = u64::from(t.unsigned_abs()).pow(2) * format.bytes_per_pixel() as u64;
-    let mut photo = photocraft_raster::Surface::new(format);
+    let mut photo = tiled(0, 0, 1, SampleType::U8);
     for (i, c) in Rect::new(0, 0, 5 * t, 4 * t).tiles().enumerate() {
         photo.fill_rect(c.rect(), &[i as f32 / 20.0, 1.0, 0.5, 1.0]);
     }
-    let mut solid = photocraft_raster::Surface::new(format);
-    solid.fill_rect(Rect::new(0, 0, 8 * t, 8 * t), &[1.0, 0.0, 0.0, 1.0]);
-    for (what, s) in [("a photo", photo), ("a solid fill", solid)] {
+    for (what, s) in [("an 8-bit photo", photo), ("a solid 16-bit fill", tiled(8, 8, 1, SampleType::U16))] {
         let moved = s.translated(100, 50, photocraft_compose::bounds::content_bounds(&s));
         let written = moved.tiles().map(|(_, tile)| std::sync::Arc::as_ptr(tile)).collect::<std::collections::HashSet<_>>().len() as u64;
-        let estimate = super::shift_bytes(&s) / tile_bytes;
+        let estimate = super::shift_bytes(&s) / (u64::from(t.unsigned_abs()).pow(2) * s.format().bytes_per_pixel() as u64);
         assert!(written <= estimate && 2 * estimate <= 3 * written, "{what}: {estimate} tiles estimated, {written} written");
+    }
+}
+
+/// Ordinary photos and large solid layers keep the live drag (#6114).
+#[test]
+fn photos_and_large_solid_layers_are_within_the_live_limit() {
+    use photocraft_color::SampleType;
+    for (what, s) in [
+        ("a 36 MP 8-bit photo", tiled(29, 20, 97, SampleType::U8)),
+        ("a 24 MP 16-bit photo", tiled(24, 16, 97, SampleType::U16)),
+        ("a filled 12000 × 12000 16-bit layer", tiled(47, 47, 1, SampleType::U16)),
+    ] {
+        assert!(super::shift_bytes(&s) <= super::LIVE_LIMIT, "{what}");
     }
 }
 
@@ -459,6 +479,12 @@ fn bounding_box_preference_turns_the_live_drag_off() {
 /// (40..56)×(8..24), the red one selected; the Move tool with Auto-Select on.
 fn selected_pixels(depth: u32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let id = add_selected_pixels(&mut app, depth);
+    (app, id)
+}
+
+/// Opens [`selected_pixels`]'s document in `app`.
+fn add_selected_pixels(app: &mut PhotocraftApp, depth: u32) -> photocraft_doc::LayerId {
     app.session.execute("file.new", json!({"width": 64, "height": 64, "background": "transparent", "depth": depth})).unwrap();
     app.sync_views();
     for (x, color) in [(40, "#0000ff"), (8, "#ff0000")] {
@@ -471,8 +497,7 @@ fn selected_pixels(depth: u32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) 
     app.ui.view.show.smart_guides = false;
     // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
     app.ui.panels.context_task_bar = false;
-    let id = app.session.active().unwrap().active_layer.unwrap();
-    (app, id)
+    app.session.active().unwrap().active_layer.unwrap()
 }
 
 fn alpha(app: &PhotocraftApp, id: photocraft_doc::LayerId, x: i32, y: i32) -> f32 {
@@ -498,37 +523,43 @@ fn enter(app: &mut PhotocraftApp) {
 /// Auto-Select pick), not the layer; ↩ drops them as one "Move" step that one undo takes back.
 #[test]
 fn with_a_selection_the_move_tool_moves_only_the_selected_pixels() {
-    let (mut app, id) = selected_pixels(8);
-    let steps = app.session.active().unwrap().history.past_len();
-    drag(&mut app, [16.0, 16.0], [26.0, 21.0], egui::Modifiers::NONE);
-    assert_eq!(offset(&app), Some((10, 5)), "floating");
-    let shown = super::display_doc(&mut app, 0).unwrap().0;
-    let shown_alpha = |x, y| shown.layer(id).unwrap().surface().unwrap().rgba(x, y)[3];
-    assert!(shown_alpha(10, 10) == 0.0 && shown_alpha(30, 25) == 1.0, "shown moved");
-    enter(&mut app);
-    assert_eq!(offset(&app), None, "↩ dropped it");
-    assert_eq!(alpha(&app, id, 10, 10), 0.0, "the hole is transparent");
-    assert_eq!(alpha(&app, id, 30, 25), 1.0, "the red square moved");
-    assert_eq!(alpha(&app, id, 48, 16), 1.0, "the unselected blue one stayed");
-    let st = app.session.active().unwrap();
-    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(18, 13, 34, 29));
-    assert_eq!((st.history.past_len(), st.history.undo_label()), (steps + 1, Some("Move")));
-    assert!(app.session.undo());
-    assert!(alpha(&app, id, 10, 10) == 1.0 && alpha(&app, id, 30, 25) == 0.0, "undone");
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for depth in [8, 16, 32] {
+        let id = add_selected_pixels(&mut app, depth);
+        let steps = app.session.active().unwrap().history.past_len();
+        drag(&mut app, [16.0, 16.0], [26.0, 21.0], egui::Modifiers::NONE);
+        assert_eq!(offset(&app), Some((10, 5)), "{depth}-bit: floating");
+        let shown = shown(&mut app).unwrap().0;
+        let shown_alpha = |x, y| shown.layer(id).unwrap().surface().unwrap().rgba(x, y)[3];
+        assert!(shown_alpha(10, 10) == 0.0 && shown_alpha(30, 25) == 1.0, "{depth}-bit: shown moved");
+        enter(&mut app);
+        assert_eq!(offset(&app), None, "{depth}-bit: ↩ dropped it");
+        assert_eq!(alpha(&app, id, 10, 10), 0.0, "{depth}-bit: the hole is transparent");
+        assert_eq!(alpha(&app, id, 30, 25), 1.0, "{depth}-bit: the red square moved");
+        assert_eq!(alpha(&app, id, 48, 16), 1.0, "{depth}-bit: the unselected blue one stayed");
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(18, 13, 34, 29), "{depth}-bit");
+        assert_eq!((st.history.past_len(), st.history.undo_label()), (steps + 1, Some("Move")), "{depth}-bit");
+        assert!(app.session.undo());
+        assert!(alpha(&app, id, 10, 10) == 1.0 && alpha(&app, id, 30, 25) == 0.0, "{depth}-bit: undone");
+    }
 }
 
 /// ⌥ copies the selected pixels (no layer copy), ⇧ locks the drag to multiples of 45°.
 #[test]
 fn alt_copies_and_shift_constrains_the_selected_pixels() {
-    let (mut app, id) = selected_pixels(16);
-    let layers = app.session.active().unwrap().doc.layers.len();
-    drag(&mut app, [16.0, 16.0], [30.0, 28.0], egui::Modifiers::ALT | egui::Modifiers::SHIFT);
-    assert_eq!(offset(&app), Some((13, 13)), "45°");
-    app.run("select.drop", json!({})).unwrap();
-    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "no layer copy");
-    assert!(alpha(&app, id, 10, 10) == 1.0 && alpha(&app, id, 35, 35) == 1.0, "original and copy");
-    assert!(app.session.undo());
-    assert_eq!(alpha(&app, id, 35, 35), 0.0, "undone");
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for depth in [8, 16, 32] {
+        let id = add_selected_pixels(&mut app, depth);
+        let layers = app.session.active().unwrap().doc.layers.len();
+        drag(&mut app, [16.0, 16.0], [30.0, 28.0], egui::Modifiers::ALT | egui::Modifiers::SHIFT);
+        assert_eq!(offset(&app), Some((13, 13)), "{depth}-bit: 45°");
+        app.run("select.drop", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), layers, "{depth}-bit: no layer copy");
+        assert!(alpha(&app, id, 10, 10) == 1.0 && alpha(&app, id, 35, 35) == 1.0, "{depth}-bit: original and copy");
+        assert!(app.session.undo());
+        assert_eq!(alpha(&app, id, 35, 35), 0.0, "{depth}-bit: undone");
+    }
 }
 
 /// #7538: a loose marquee round the red square shrinks to it as the drag starts: the canvas
@@ -536,18 +567,20 @@ fn alt_copies_and_shift_constrains_the_selected_pixels() {
 /// (a copy) too.
 #[test]
 fn dragging_selected_pixels_shrinks_the_ants_to_them() {
-    for (depth, m) in [(8, egui::Modifiers::NONE), (32, egui::Modifiers::ALT)] {
-        let (mut app, _) = selected_pixels(depth);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for (depth, m) in [(8, egui::Modifiers::NONE), (16, egui::Modifiers::ALT), (32, egui::Modifiers::NONE)] {
+        add_selected_pixels(&mut app, depth);
+        let active = app.session.active_index().unwrap();
         app.session.execute("select.rect", json!({"x": 2, "y": 2, "width": 30, "height": 30})).unwrap();
         drag(&mut app, [16.0, 16.0], [26.0, 21.0], m);
         assert_eq!(offset(&app), Some((10, 5)), "{depth}-bit, {m:?}: floating");
-        let ants = crate::canvas::floating_outline(&app, 0).map(|s| s.content_bounds());
+        let ants = crate::canvas::floating_outline(&app, active).map(|s| s.content_bounds());
         assert_eq!(ants, Some(Rect::new(8, 8, 24, 24)), "{depth}-bit, {m:?}: the ants hug the red square");
-        assert!(crate::canvas::floating_outline(&app, 1).is_none(), "only the active document's");
+        assert!(crate::canvas::floating_outline(&app, active + 1).is_none(), "only the active document's");
         app.run("select.drop", json!({})).unwrap();
         let sel = app.session.active().unwrap().doc.selection.as_ref().map(|s| s.content_bounds());
         assert_eq!(sel, Some(Rect::new(18, 13, 34, 29)), "{depth}-bit, {m:?}: dropped");
-        assert!(crate::canvas::floating_outline(&app, 0).is_none(), "nothing floats");
+        assert!(crate::canvas::floating_outline(&app, active).is_none(), "nothing floats");
     }
 }
 
@@ -696,7 +729,9 @@ fn hold_renders() -> std::sync::mpsc::Sender<()> {
 
 /// Waits for the render an earlier case left running: one runs at a time.
 fn wait_for_render() {
+    let started = std::time::Instant::now();
     while super::SnapshotSlot::take().is_none() {
+        assert!(started.elapsed().as_secs() < 120, "the earlier snapshot render never ended");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
@@ -887,7 +922,6 @@ fn a_costly_drag_under_a_mask_that_stays_put_keeps_its_outline() {
         ("in a group with a linked mask", |app| band_in_masked_group(app, true), false),
         ("in a group with an unlinked mask", |app| band_in_masked_group(app, false), false),
         ("with an unlinked mask", |app| masked_band(app, false), false),
-        // Last: one snapshot renders at a time.
         ("with a linked mask", |app| masked_band(app, true), true),
     ];
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -1042,6 +1076,7 @@ fn only_large_moves_in_documents_with_many_layers_are_too_costly_to_redraw_live(
         doc.layers = (0..layers).map(|_| photocraft_doc::Layer::raster("Empty", format)).collect::<Vec<_>>().into();
         super::costly_to_redraw(&doc, bounds)
     };
+    AREA_DIVISOR.set(1);
     let (many, full) = (super::MANY_LAYERS, Rect::new(0, 0, 4096, 4096));
     assert!(!costly(many - 1, 4096, Some(full)), "few layers");
     assert!(costly(many, 4096, Some(full)), "16 MP under many layers");
@@ -1701,7 +1736,7 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
             app.session.execute("shape.create", json!({"kind": "rect", "rect": [-25, -25, 825, 575], "fill": "#0000ff"})).unwrap();
         }),
         ("a shape painted with an unlinked pattern", |app| {
-            app.session.execute("shape.create", json!({"kind": "rect", "rect": [2, 2, 766, 510], "fill": "#0000ff"})).unwrap();
+            app.session.execute("shape.create", json!({"kind": "rect", "rect": [2, 2, 763, 508], "fill": "#0000ff"})).unwrap();
             edit_active(app, |l| {
                 if let photocraft_doc::LayerContent::Shape(sh) = &mut l.content {
                     sh.fill =
@@ -1710,7 +1745,7 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
             });
         }),
         ("a shape painted with a gradient laid out on the canvas", |app| {
-            app.session.execute("shape.create", json!({"kind": "rect", "rect": [2, 2, 766, 510], "fill": "#0000ff"})).unwrap();
+            app.session.execute("shape.create", json!({"kind": "rect", "rect": [2, 2, 763, 508], "fill": "#0000ff"})).unwrap();
             edit_active(app, |l| {
                 if let photocraft_doc::LayerContent::Shape(sh) = &mut l.content {
                     let mut gradient = photocraft_doc::Fill::gradient(
@@ -1801,7 +1836,7 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
 
     // A shape that stays inside the canvas keeps the picture: its stored pixels are all there is of it.
     add_large_layer(&mut app);
-    app.session.execute("shape.create", json!({"kind": "rect", "rect": [2, 2, 766, 510], "fill": "#0000ff"})).unwrap();
+    app.session.execute("shape.create", json!({"kind": "rect", "rect": [2, 2, 763, 508], "fill": "#0000ff"})).unwrap();
     start_costly_drag(&mut app);
     assert!(super::snapshot_drag(&app), "a shape strictly inside the canvas");
 }
@@ -2066,6 +2101,7 @@ fn the_frame_that_hides_the_layer_draws_its_snapshot() {
         }
     }
     for arrives_at_rest in [true, false] {
+        wait_for_render();
         let held = hold_renders();
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -2166,9 +2202,9 @@ fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for kind in ["adjustment", "fill", "type", "shape", "smart"] {
         let id = add_masked_layer_without_pixels(&mut app, kind);
-        // One undo puts everything back for the next way to drag. Ctrl runs the same Move tool: one kind is enough.
+        // One undo puts everything back for the next way to drag.
         let ways = [(true, Tool::Move, egui::Modifiers::NONE), (false, Tool::Move, egui::Modifiers::NONE), (true, Tool::RectMarquee, ctrl)];
-        for (mask_target, tool, mods) in ways.into_iter().take(if kind == "adjustment" { 3 } else { 2 }) {
+        for (mask_target, tool, mods) in ways {
             let what = format!("{kind}, mask targeted: {mask_target}, {tool:?}");
             app.ui.mask_target = mask_target;
             // Targeting a mask brings back its own swatches; the area a patch leaves takes the background colour.
