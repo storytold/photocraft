@@ -63,26 +63,48 @@ fn polynomial(op: &craft_raw::Opcode) -> Option<MapPolynomial> {
     })
 }
 
+/// Most GainMap opcodes, and most MapPolynomial opcodes, one develop applies. Each runs over every
+/// sample its area covers, so a hostile list of thousands of full-frame ones multiplies an
+/// admissible image's cost by thousands. Real files carry one map per CFA plane (4); the rest are
+/// left out and reported.
+pub(crate) const MAX_CORRECTIONS: usize = 64;
+
 fn gain_maps(image: &craft_raw::RawImage) -> Vec<GainMap> {
-    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(gain_map).collect()
+    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(gain_map).take(MAX_CORRECTIONS).collect()
 }
 
 fn polynomials(image: &craft_raw::RawImage) -> Vec<MapPolynomial> {
-    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(polynomial).collect()
+    image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3).filter_map(polynomial).take(MAX_CORRECTIONS).collect()
 }
 
-/// Apply the OpcodeList1 GainMap and MapPolynomial opcodes of integer data to the stored codes,
-/// in list order, and drop them from the list so development does not apply them again. This runs
-/// only when a nonempty LinearizationTable is still to be applied; without one, the opcodes stay in
-/// the list and development applies them to the normalized values.
-///
+/// Enforce each limit once in list order, before any stage consumes its entries. In particular
+/// a List1 correction past the limit cannot be handed to development after linearization.
+fn limit_corrections(image: &mut craft_raw::RawImage) -> bool {
+    let (mut polys, mut gains) = (0, 0);
+    let lists = &mut image.opcodes;
+    for list in [&mut lists.list1, &mut lists.list2, &mut lists.list3] {
+        list.retain(|op| {
+            let used = match op {
+                craft_raw::Opcode::GainMap { .. } => &mut gains,
+                craft_raw::Opcode::MapPolynomial { .. } => &mut polys,
+                _ => return true,
+            };
+            *used += 1;
+            *used <= MAX_CORRECTIONS
+        });
+    }
+    polys > MAX_CORRECTIONS || gains > MAX_CORRECTIONS
+}
+
+const UNAPPLIED: &str = "some raw correction opcodes are not applied by PhotoCraft";
+
 /// DNG applies OpcodeList1 to the raw image as read from the file, before the LinearizationTable
 /// and the black and white levels (DNG 1.7, chapter 7). Its areas and gain-map positions are in
 /// the stored image's coordinates, and its values run from 0 to 1 over the 16-bit code range.
 /// A GainMap with a gain, spacing or origin that is not finite, or a spacing that is not positive,
 /// stays in the list and is handed on to development with the other lists' maps. Other opcodes
 /// stay in the list, where [`warnings`] reports them. Floating-point data is left as it is.
-pub(crate) fn apply_opcode_list1(image: &mut craft_raw::RawImage) {
+fn apply_opcode_list1(image: &mut craft_raw::RawImage) {
     if image.linearized || image.linearization_table.as_deref().is_none_or(<[u16]>::is_empty) {
         return;
     }
@@ -185,11 +207,14 @@ fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
     let is_warp = |op: &craft_raw::Opcode| matches!(op, craft_raw::Opcode::WarpRectilinear { .. });
     let is_applied = |op: &craft_raw::Opcode| matches!(op, craft_raw::Opcode::GainMap { .. } | craft_raw::Opcode::MapPolynomial { .. });
     let list3_warps = image.opcodes.list3.iter().filter(|op| is_warp(op)).count();
+    let all = || image.opcodes.list1.iter().chain(&image.opcodes.list2).chain(&image.opcodes.list3);
     let unapplied = list3_warps > warps(image).len()
+        || all().filter(|op| matches!(op, craft_raw::Opcode::GainMap { .. })).count() > MAX_CORRECTIONS
+        || all().filter(|op| matches!(op, craft_raw::Opcode::MapPolynomial { .. })).count() > MAX_CORRECTIONS
         || image.opcodes.list1.iter().chain(&image.opcodes.list2).any(|op| !is_applied(op))
         || image.opcodes.list3.iter().any(|op| !is_applied(op) && !is_warp(op));
     if unapplied {
-        out.push("some raw correction opcodes are not applied by PhotoCraft".to_string());
+        out.push(UNAPPLIED.to_string());
     }
     // Gain maps and polynomials run on the sensor samples, before any warp: one that OpcodeList3
     // places after a warp is applied out of its list order.
@@ -203,11 +228,18 @@ fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
 }
 
 /// Convert a validated craft-raw image into the app's neutral processing model.
-pub(crate) fn adapt(image: craft_raw::RawImage) -> Sensor {
+pub(crate) fn adapt(mut image: craft_raw::RawImage) -> Sensor {
+    // Only a retained correction can be applied out of order. Still report any omitted ones.
+    let dropped = limit_corrections(&mut image);
+    let mut warnings = warnings(&image);
+    if dropped && !warnings.iter().any(|w| w == UNAPPLIED) {
+        warnings.push(UNAPPLIED.to_string());
+    }
+    apply_opcode_list1(&mut image);
+    image.apply_linearization();
     let gain_maps = gain_maps(&image);
     let polynomials = polynomials(&image);
     let warps = warps(&image);
-    let warnings = warnings(&image);
     let white = [0, 1, 2].map(|i| image.white.get(i).or_else(|| image.white.first()).copied().unwrap_or(65535.0));
     let black = BlackLevels {
         rows: image.black.repeat_rows,
@@ -383,6 +415,11 @@ mod tests {
         assert_eq!(adapt(image.clone()).warps.len(), 1);
         image.opcodes.list3 = vec![warp.clone(), gain];
         assert!(warnings(&image).iter().any(|w| w.contains("listed after the lens correction")));
+        image.opcodes.list2 = vec![image.opcodes.list3[1].clone(); MAX_CORRECTIONS];
+        let omitted = adapt(image.clone());
+        assert!(omitted.warnings.iter().any(|w| w.contains("not applied")));
+        assert!(!omitted.warnings.iter().any(|w| w.contains("listed after the lens correction")));
+        image.opcodes.list2.clear();
         // A warp outside OpcodeList3, an empty one and those past the cap are not applied.
         image.opcodes.list3 = vec![warp.clone(); MAX_WARPS + 1];
         assert_eq!(adapt(image.clone()).warps.len(), MAX_WARPS);
@@ -392,5 +429,64 @@ mod tests {
         image.opcodes.list3.clear();
         image.opcodes.list2 = vec![warp];
         assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
+    }
+
+    #[test]
+    fn list_one_and_development_share_the_polynomial_limit() {
+        let mut image = raw_image();
+        image.linearized = false;
+        image.linearization_table = Some((0..=u16::MAX).collect());
+        let area = craft_raw::opcodes::Area { bottom: 1, right: 1, planes: 1, row_pitch: 1, col_pitch: 1, ..Default::default() };
+        let add_one = craft_raw::Opcode::MapPolynomial { area, coefficients: vec![1.0 / f64::from(u16::MAX), 1.0] };
+        let craft_raw::RawData::U16(samples) = &mut image.data else { unreachable!() };
+        samples[0] = 1024;
+        image.opcodes.list1 = vec![add_one.clone(); MAX_CORRECTIONS + 1];
+        let sensor = adapt(image.clone());
+        assert_eq!(sensor.data[0], 1024 + MAX_CORRECTIONS as u16);
+        assert!(sensor.polynomials.is_empty());
+        assert!(sensor.warnings.iter().any(|w| w.contains("not applied")));
+        image.opcodes.list1.truncate(MAX_CORRECTIONS - 1);
+        image.opcodes.list2 = vec![add_one; 2];
+        let sensor = adapt(image);
+        assert_eq!(sensor.polynomials.len(), 1);
+        assert!(sensor.warnings.iter().any(|w| w.contains("not applied")));
+    }
+
+    #[test]
+    fn gain_map_and_polynomial_counts_are_capped() {
+        let poly = craft_raw::Opcode::MapPolynomial { area: Default::default(), coefficients: vec![0.0, 1.0] };
+        let mut image = raw_image();
+        image.notices = Default::default();
+        image.opcodes.list1.clear();
+        image.opcodes.list3.clear();
+        image.opcodes.list2 = vec![poly.clone(); MAX_CORRECTIONS];
+        assert_eq!(adapt(image.clone()).polynomials.len(), MAX_CORRECTIONS);
+        assert!(warnings(&image).is_empty(), "{:?}", warnings(&image));
+        image.opcodes.list2 = vec![poly.clone(); MAX_CORRECTIONS + 1];
+        assert_eq!(adapt(image.clone()).polynomials.len(), MAX_CORRECTIONS);
+        assert!(warnings(&image).iter().any(|w| w.contains("not applied")));
+
+        // GainMaps are counted on their own: polynomials do not use up their allowance.
+        let gain = craft_raw::Opcode::GainMap {
+            area: Default::default(),
+            points_v: 1,
+            points_h: 1,
+            spacing: [1.0, 1.0],
+            origin: [0.0, 0.0],
+            map_planes: 1,
+            gains: vec![1.0],
+        };
+        image.opcodes.list1 = vec![gain.clone(); MAX_CORRECTIONS / 2];
+        image.opcodes.list2 = vec![poly; MAX_CORRECTIONS];
+        image.opcodes.list3 = vec![gain.clone(); MAX_CORRECTIONS / 2];
+        let sensor = adapt(image.clone());
+        assert_eq!(sensor.gain_maps.len(), MAX_CORRECTIONS);
+        assert_eq!(sensor.polynomials.len(), MAX_CORRECTIONS);
+        assert!(sensor.warnings.iter().all(|w| !w.contains("not applied")), "{:?}", sensor.warnings);
+        image.opcodes.list3.push(gain);
+        let sensor = adapt(image);
+        assert_eq!(sensor.gain_maps.len(), MAX_CORRECTIONS);
+        assert_eq!(sensor.polynomials.len(), MAX_CORRECTIONS);
+        assert!(sensor.warnings.iter().any(|w| w.contains("not applied")));
     }
 }
