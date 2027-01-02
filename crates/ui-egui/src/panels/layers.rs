@@ -398,6 +398,13 @@ pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: 
 /// Whether the keymap binds an arrow with Ctrl, Cmd or Alt to an app command or one of the canvas's, enabled or not: the
 /// focused canvas leaves such an arrow to its command (#27028). A key only a panel binds stays the tool's.
 fn canvas_shortcut(ctx: &egui::Context, key: egui::Key, mods: craft::keymap::Mods) -> bool {
+    canvas_shortcut_except(ctx, key, mods, &[])
+}
+
+/// [`canvas_shortcut`] for any key, leaving out the binding of each command in `except` that is on the chord given with
+/// it: the Clone Stamp's ⌥⇧ keys give way to any other binding the keymap puts on them, but take Rotate View Right's
+/// default key, not a key the user moved it to (#27610).
+pub(crate) fn canvas_shortcut_except(ctx: &egui::Context, key: egui::Key, mods: craft::keymap::Mods, except: &[(&str, craft::keymap::Chord)]) -> bool {
     use craft::ui::canvas::ViewCommands;
     use craft::ui::runtime::commands::{CommandSet as _, keymap};
     if !(mods.cmd || mods.ctrl || mods.alt) {
@@ -410,7 +417,12 @@ fn canvas_shortcut(ctx: &egui::Context, key: egui::Key, mods: craft::keymap::Mod
         keymap.bindings(&def.command).iter().any(|binding| {
             let scope = binding.scope.as_ref().unwrap_or(&def.scope);
             let of_canvas = *scope == craft::keymap::Scope::app() || scope.as_str() == ViewCommands::SCOPE.name();
-            of_canvas && binding.trigger.single_chord().is_some_and(|chord| chord.effective(platform) == want)
+            of_canvas
+                && binding.trigger.single_chord().is_some_and(|chord| {
+                    let chord = chord.effective(platform);
+                    let gives_way = except.iter().any(|(id, default)| def.command.id == *id && default.effective(platform) == chord);
+                    chord == want && !gives_way
+                })
         })
     })
 }

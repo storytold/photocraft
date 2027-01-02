@@ -56,6 +56,13 @@ pub struct CloneSource {
     /// the same value (#27606).
     #[serde(default)]
     pub linked: bool,
+    /// Frame Offset: whole frames from -999999 to 999999 (#27614). Recorded only: there is no timeline yet, so
+    /// cloning does not read it.
+    #[serde(default)]
+    pub frame_offset: i32,
+    /// Lock Frame (#27614): the panel's field then reads "Frame". Recorded only, like `frame_offset`.
+    #[serde(default)]
+    pub lock_frame: bool,
 }
 
 impl Default for CloneSource {
@@ -72,6 +79,8 @@ impl Default for CloneSource {
             flip_h: false,
             flip_v: false,
             linked: true,
+            frame_offset: 0,
+            lock_frame: false,
         }
     }
 }
@@ -108,6 +117,7 @@ impl CloneSource {
         json!({
             "index": i, "source": self.source, "anchor": self.anchor, "lastAnchor": self.last_anchor, "offset": self.offset(), "layer": self.layer, "document": document, "documentId": self.document,
             "width": self.scale[0], "height": self.scale[1], "linked": self.linked, "rotation": self.rotation, "flipH": self.flip_h, "flipV": self.flip_v,
+            "frameOffset": self.frame_offset, "lockFrame": self.lock_frame,
         })
     }
 }
@@ -502,6 +512,16 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(b) = p.get("flipV").and_then(Value::as_bool) {
         slot.flip_v = b;
     }
+    // A wrong type is refused rather than ignored, so a reply never reports a value that was not stored (#27614).
+    match p.get("frameOffset").filter(|v| !v.is_null()) {
+        None => {}
+        // Whole frames, half away from zero (2.5 is 3), stopping at the ends.
+        Some(v) => slot.frame_offset = frame_offset(v.as_f64().ok_or_else(|| bad(CMD, "frameOffset must be a number"))?),
+    }
+    match p.get("lockFrame").filter(|v| !v.is_null()) {
+        None => {}
+        Some(v) => slot.lock_frame = v.as_bool().ok_or_else(|| bad(CMD, "lockFrame must be true or false"))?,
+    }
     if p.get("clear").and_then(Value::as_bool) == Some(true) {
         slot = CloneSource::default();
     }
@@ -513,6 +533,19 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         s.presets_mut().clone.active = i;
     }
     Ok(slot_json(s, i))
+}
+
+/// The largest Frame Offset either way (#27614).
+pub const FRAME_OFFSET_MAX: i32 = 999_999;
+
+/// A Frame Offset from any number: rounded to a whole frame (half away from zero) and moved into ±999999.
+pub fn frame_offset(frames: f64) -> i32 {
+    let max = f64::from(FRAME_OFFSET_MAX);
+    if frames.is_nan() {
+        return 0;
+    }
+    // In range after the clamp, so the cast is exact.
+    frames.round().clamp(-max, max) as i32
 }
 
 /// Reset scale/rotation/flips while retaining source identity and established pairings.
@@ -558,7 +591,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Clone Sources",
             menu: &[],
             shortcut: None,
-            params: "{} → {active,sources:[{index,source,anchor,lastAnchor,offset,layer,document,documentId,width,height,linked,rotation,flipH,flipV}],overlay}; offset is source minus the last used destination reference in document pixels",
+            params: "{} → {active,sources:[{index,source,anchor,lastAnchor,offset,layer,document,documentId,width,height,linked,rotation,flipH,flipV,frameOffset,lockFrame}],overlay}; offset is source minus the last used destination reference in document pixels",
             enabled: always,
             run: list,
             journal: false,
@@ -578,7 +611,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Clone Source",
             menu: &[],
             shortcut: None,
-            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":1..400 %?,"height":1..400 %? or "scale":[w%,h%]? (1..400 each; a value outside goes to the nearest end),"linked":bool? (W/H link, on by default: a lone width or height sets the other to the same value, and turning it on sets the height to the width),"rotation":-360..360 deg? (a value outside goes to the nearest end),"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
+            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":1..400 %?,"height":1..400 %? or "scale":[w%,h%]? (1..400 each; a value outside goes to the nearest end),"linked":bool? (W/H link, on by default: a lone width or height sets the other to the same value, and turning it on sets the height to the width),"rotation":-360..360 deg? (a value outside goes to the nearest end),"flipH":bool?,"flipV":bool?,"frameOffset":-999999..999999? (whole frames: rounded, a value outside goes to the nearest end),"lockFrame":bool? (frameOffset and lockFrame are kept with the slot but do not affect cloning yet),"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
             enabled: always,
             run: set,
             journal: true,

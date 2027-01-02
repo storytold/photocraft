@@ -2183,6 +2183,12 @@ mod save_copy_extension_case_tests;
 mod clone_source_temporary_overlay_tests;
 
 #[cfg(test)]
+mod clone_source_frame_offset_tests;
+
+#[cfg(test)]
+mod clone_source_nudge_keys_tests;
+
+#[cfg(test)]
 mod view_compare_split_mode_tests;
 
 #[cfg(test)]

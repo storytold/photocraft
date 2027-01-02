@@ -1611,6 +1611,47 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     if req.method == "ui.key" && app.ui.text_edit.is_some() && !app.dialog_open() && is_ctrl_shift_delete(&req.params) {
         return Some(ok(json!({"ignored": true})));
     }
+    // The Clone Stamp's ⌥⇧ nudge keys (#27610) are taken in `raw_input_hook`, which injected keys join after: take them here.
+    // A held one is refused: taken here, it would leave nothing down for `ui.release`, and queued it would be Rotate View
+    // Right, which a real held key is not.
+    if req.method == "ui.key"
+        && let Ok(press) = craft::automation::synthetic::KeyPress::from_params(&req.params)
+        && press.hold
+        && crate::move_mods::clone_source_takes(app, ctx, press.key.to_egui(), press.mods)
+    {
+        return Some(err("The Clone Stamp's Alt+Shift nudge keys take no `hold`: send the press without it"));
+    }
+    if req.method == "ui.key"
+        && let Ok(press) = craft::automation::synthetic::KeyPress::from_params(&req.params)
+        && !press.hold
+        && let Some(result) = {
+            // Input queued before this key has not run yet, so the key would act ahead of it: the client waits for the
+            // reply of its earlier keys. Only a key the Clone Stamp takes now: any other goes to the input queue, which
+            // runs in order.
+            if crate::move_mods::clone_source_takes(app, ctx, press.key.to_egui(), press.mods) && !WindowHost::of(ctx).injected_idle() {
+                return Some(err("Input sent earlier has not run yet: send the Clone Stamp's nudge key after its reply"));
+            }
+            // Automation input, so the automation policy judges `cloneSource.set` as it judges `ui.dialog.*`.
+            let previous = std::mem::replace(&mut app.automation_input, true);
+            let result = crate::move_mods::clone_source_injected_key(app, ctx, press.key.to_egui(), press.mods);
+            app.automation_input = previous;
+            result
+        }
+    {
+        // No input reaches the window: count the command run, as `handle` does for commands, so the panels show it.
+        app.commands_run += 1;
+        ctx.request_repaint();
+        return Some(match result {
+            Ok(()) => {
+                crate::move_mods::report_clone_result(app, Ok(()));
+                ok(json!({"cloneSource": true}))
+            }
+            Err(e) => {
+                crate::move_mods::report_clone_result(app, Err(e.clone()));
+                err(e)
+            }
+        });
+    }
     let alt_tap = if req.method == "ui.key" { alt_tap(&req.params) } else { None };
     let params = match alt_tap {
         Some(Ok(params)) => params,

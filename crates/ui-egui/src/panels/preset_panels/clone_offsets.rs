@@ -53,6 +53,12 @@ pub(crate) fn clone_offset_readout(app: &PhotocraftApp) -> Option<[f64; 2]> {
     Some([map.source.0 - map.anchor.0, map.source.1 - map.anchor.1])
 }
 
+/// The destination reference the X/Y readout is measured from.
+pub(crate) fn clone_offset_anchor(app: &PhotocraftApp) -> Option<[f64; 2]> {
+    let map = panel_mapping(app)?;
+    Some([map.anchor.0, map.anchor.1])
+}
+
 /// Edit exactly the reference shown in X/Y, including before the first paint or with Aligned off.
 pub(crate) fn clone_offset_edit(app: &PhotocraftApp, offset: [f64; 2]) -> Option<Value> {
     let map = panel_mapping(app)?;

@@ -19,6 +19,7 @@
 
 use craft::keymap::Mods;
 use photocraft_doc::DocId;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -222,7 +223,8 @@ fn screen_pixel_step(app: &PhotocraftApp) -> f64 {
 /// px; ⌥ duplicates the layers first. ⌘-arrows (Ctrl off the Mac) do the same from most other
 /// tools, where ⌘ is the temporary Move tool (`hold_keys::cmd_nudges`, #2474). `outline_open` is
 /// the selection tools' open outline, which the app's canvas tools hold out of reach during the
-/// pass. Never while text is edited. Returns true when the key was used.
+/// pass. With the Clone Stamp paired, ⌥⇧-arrows move the clone result ([`clone_nudge_keys`]). Never while text is edited.
+/// Returns true when the key was used.
 pub(crate) fn arrow_key(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods, time: f64, outline_open: bool) -> bool {
     if app.ui.text_edit.is_some() {
         return false;
@@ -230,12 +232,267 @@ pub(crate) fn arrow_key(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mo
     // An open outline keeps ⌘-arrows as it keeps the plain ones: `cmd_nudges` cannot see it.
     let cmd = mods.cmd && !outline_open && crate::hold_keys::cmd_nudges(app);
     if app.ui.tool != Tool::Move && !cmd {
-        return selection_arrow_keys(app, direction, mods, time, outline_open) || brush_arrow_keys(app, direction, mods);
+        return selection_arrow_keys(app, direction, mods, time, outline_open)
+            || clone_nudge_keys(app, direction, mods).map(|result| report_clone_result(app, result)).is_some()
+            || brush_arrow_keys(app, direction, mods);
     }
     let k = if mods.shift { 10.0 } else { screen_pixel_step(app) };
     app.nudge_bundle.now = time;
     nudge(app, f64::from(direction.x) * k, f64::from(direction.y) * k, mods.alt);
     true
+}
+
+/// Degrees one ⌥⇧> press adds to the clone source's angle (#27610).
+const CLONE_TURN_STEP: f64 = 0.25;
+
+/// The largest angle of a clone source, where a turn stops.
+const CLONE_TURN_MAX: f64 = 360.0;
+
+/// What a Clone Stamp ⌥⇧ key did: `None` when the key is none of them (or not now), else whether its
+/// `cloneSource.set` ran, with the message when it did not.
+pub(crate) type CloneKey = Option<Result<(), String>>;
+
+/// The Clone Stamp's ⌥⇧ keys (#27610), taken from the frame's raw input before the key route sees them, as Photoshop
+/// takes them whatever has the keyboard but a text field: ⌥⇧-arrows move the clone result one pixel
+/// ([`clone_nudge_keys`]) and ⌥⇧> turns the source a quarter degree. > is the separate `<` `>` key (`IntlBackslash`,
+/// where egui keeps that key's name with Shift) and ⇧. on a US keyboard (egui names no `>` key, so it reports the `.`
+/// key); a German ⇧. types `:` and stays free. Taken here, ⌥⇧. is no Rotate View Right while these keys apply; with any
+/// other tool, or without a pairing, that key keeps rotating the view. The runtime's key route cannot hand these to the
+/// tool: a canvas with nothing focused takes only plain and ⇧ arrows, and the tool's claimed chords do not reach it.
+/// Nothing is taken while a text field has the keyboard, a dialog or a popup is open or a stroke runs, nor after
+/// another key or a pointer press earlier in the same input (a tool key, a stroke), which the route runs first.
+pub(crate) fn clone_source_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if !clone_source_keys_apply(app, ctx) {
+        return;
+    }
+    let platform = craft::keymap::Platform::current();
+    let mut open = true;
+    raw.events.retain(|event| {
+        if !open {
+            return true;
+        }
+        match event {
+            egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                let Some(result) = clone_source_key(app, ctx, *key, Mods::from_egui(modifiers, platform)) else {
+                    open = false;
+                    return true;
+                };
+                report_clone_result(app, result);
+                false
+            }
+            egui::Event::PointerButton { pressed: true, .. } => {
+                open = false;
+                true
+            }
+            _ => true,
+        }
+    });
+}
+
+/// A refused key says why in the status bar and to a screen reader.
+pub(crate) fn report_clone_result(app: &mut PhotocraftApp, result: Result<(), String>) {
+    match result {
+        Err(e) => {
+            announce_clone(app, e.clone());
+            app.ui.status = e.clone();
+            app.ui.status_error = true;
+            app.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("clone-source-keys-status"), e));
+        }
+        // A key that works takes back the refusal it left in the status bar, and only that.
+        Ok(()) => {
+            let written = app.ctx().data_mut(|d| d.remove_temp::<String>(egui::Id::unique("clone-source-keys-status")));
+            if written.is_some_and(|text| text == app.ui.status) {
+                app.ui.status.clear();
+                app.ui.status_error = false;
+            }
+        }
+    }
+}
+
+/// A `ui.key` press, which the control channel injects after `raw_input_hook` has run: the same keys, taken the same
+/// way.
+pub(crate) fn clone_source_injected_key(app: &mut PhotocraftApp, ctx: &egui::Context, key: egui::Key, mods: Mods) -> CloneKey {
+    if !clone_source_keys_apply(app, ctx) {
+        return None;
+    }
+    clone_source_key(app, ctx, key, mods)
+}
+
+/// Rotate View Right's default key, ⌥⇧. , which the nudge keys take, by the ids the keymap lists the command under: the
+/// app's row and the canvas's command. A key the user moved it to is not in this list, and stays its own.
+fn rotate_view_right_default() -> Vec<(&'static str, craft::keymap::Chord)> {
+    use craft::ui::runtime::commands::CommandSet as _;
+    let Some(chord) = craft::keymap::Binding::parse("Alt+Shift+.").ok().and_then(|binding| binding.trigger.single_chord()) else {
+        return Vec::new();
+    };
+    vec![("view.rotateRight", chord), (craft::ui::canvas::ViewCommands::RotateClockwise.id(), chord)]
+}
+
+/// Whether the keymap gives ⌥⇧ with `key` to a command that is not the nudge: another app or canvas command (Rotate
+/// View Right's own default key excepted), or an enabled command of the scope that has the focus.
+fn clone_key_is_anothers(ctx: &egui::Context, key: egui::Key, mods: Mods) -> bool {
+    let platform = craft::keymap::Platform::current();
+    let chord = craft::keymap::Key::from_egui(key).map(|k| craft::keymap::Chord::new(mods, k).effective(platform));
+    // Rotate View Right is a command of the canvas's scope too: on its own default key it gives way, and only then.
+    let rotates =
+        chord.is_some_and(|chord| rotate_view_right_default().iter().any(|(_, d)| d.effective(platform) == chord)) && rotate_view_right_on_default_key(ctx);
+    let taken_by_scope = !rotates && chord.is_some_and(|chord| craft::ui::runtime::commands::binds_scoped(ctx, &chord));
+    taken_by_scope || crate::panels::canvas_shortcut_except(ctx, key, mods, &rotate_view_right_default())
+}
+
+/// Whether Rotate View Right is still on the key the nudges take: the macOS menu gives that key up only then.
+pub(crate) fn rotate_view_right_on_default_key(ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::commands::keymap;
+    let Some(keymap) = keymap(ctx) else { return false };
+    let platform = keymap.platform();
+    let default = rotate_view_right_default();
+    keymap.catalog().iter().any(|def| {
+        default.iter().any(|(id, chord)| {
+            def.command.id == *id
+                && keymap.bindings(&def.command).iter().any(|b| b.trigger.single_chord().is_some_and(|c| c.effective(platform) == chord.effective(platform)))
+        })
+    })
+}
+
+/// Whether [`clone_source_injected_key`] would take `key` now, without running it.
+pub(crate) fn clone_source_takes(app: &PhotocraftApp, ctx: &egui::Context, key: egui::Key, mods: Mods) -> bool {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, IntlBackslash, Period};
+    clone_source_keys_apply(app, ctx)
+        && mods.alt
+        && mods.shift
+        && !mods.cmd
+        && !mods.ctrl
+        && matches!(key, ArrowLeft | ArrowRight | ArrowUp | ArrowDown | Period | IntlBackslash)
+        && !clone_key_is_anothers(ctx, key, mods)
+}
+
+/// The nudge keys act with the Clone Stamp paired and Aligned, and not while a field, a dialog, a popup or a stroke
+/// holds the input.
+fn clone_source_keys_apply(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    clone_nudges(app)
+        && !ctx.text_edit_focused()
+        && !ctx.any_popup_open()
+        && app.ui.canvas_tool_menu.is_none()
+        && app.ui.brush_picker.is_none()
+        && clone_keys_free(app)
+}
+
+/// No dialog and no stroke hold the keys.
+fn clone_keys_free(app: &PhotocraftApp) -> bool {
+    !app.dialog_open() && crate::canvas::paint_tool::stroking(app).is_none()
+}
+
+/// ⌥⇧ with an arrow moves the source a pixel, with `>` it turns it. A chord the keymap binds to another command
+/// stays that command's; only Rotate View Right's default key gives way.
+fn clone_source_key(app: &mut PhotocraftApp, ctx: &egui::Context, key: egui::Key, mods: Mods) -> CloneKey {
+    if !(mods.alt && mods.shift) || mods.cmd || mods.ctrl || clone_key_is_anothers(ctx, key, mods) {
+        return None;
+    }
+    let direction = match key {
+        egui::Key::ArrowLeft => egui::vec2(-1.0, 0.0),
+        egui::Key::ArrowRight => egui::vec2(1.0, 0.0),
+        egui::Key::ArrowUp => egui::vec2(0.0, -1.0),
+        egui::Key::ArrowDown => egui::vec2(0.0, 1.0),
+        egui::Key::Period | egui::Key::IntlBackslash => return Some(turn_clone_source(app)),
+        _ => return None,
+    };
+    clone_nudge_keys(app, direction, mods)
+}
+
+/// Adds [`CLONE_TURN_STEP`] to the current slot's angle through `cloneSource.set`, which keeps the full value (four
+/// presses are exactly 1°) and stops at 360; at 360 the press says so and changes nothing. No History state.
+fn turn_clone_source(app: &mut PhotocraftApp) -> Result<(), String> {
+    let before = app.session.presets().clone.active().rotation;
+    if before >= CLONE_TURN_MAX {
+        return Err(tl!("The clone source angle is already at its largest, 360°.").to_string());
+    }
+    app.run("cloneSource.set", json!({"rotation": before + CLONE_TURN_STEP}))?;
+    let now = app.session.presets().clone.active().rotation;
+    // No command route sees the key: count it as a command run, so a settled Clone Source panel shows the new angle.
+    app.commands_run += 1;
+    announce_clone(app, format!("{} {now}°", tl!("Clone source angle")));
+    Ok(())
+}
+
+/// Says a change the keys made away from the focus. The keys run in the input hook, before the frame's pass, where a
+/// live-region text would be lost: it waits for [`say_clone_keys`] at the start of the frame.
+fn announce_clone(app: &PhotocraftApp, text: String) {
+    app.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<String>>(egui::Id::unique("clone-source-keys-say")).push(text));
+}
+
+/// Announces what the Clone Stamp's keys did since the last frame, inside the frame's pass.
+pub(crate) fn say_clone_keys(ctx: &egui::Context) {
+    let said = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<String>>(egui::Id::unique("clone-source-keys-say"))));
+    // A held key repeats within a frame and between frames: the last word is the one that counts.
+    if let Some(text) = said.into_iter().next_back() {
+        craft::ui::runtime::access::announce(ctx, text, craft::ui::runtime::access::Politeness::Polite);
+    }
+}
+
+/// ⌥⇧-arrows with the Clone Stamp (#27610): move the clone result one pixel the arrow's way, as Photoshop does. The
+/// stored offset is source minus destination, so → lowers X by one and ↓ lowers Y by one. In document axes whatever
+/// the view's rotation (the offset is in document pixels). Only while [`clone_source_keys_apply`] holds, so with no
+/// field, dialog, popup or stroke holding the keys: before the first stroke, with Aligned off, without a source and with the Healing Brush the keys do
+/// what they did before. Through `cloneSource.set` on the current slot, so no History state.
+fn clone_nudge_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mods) -> CloneKey {
+    let ctx = app.ctx().clone();
+    if !clone_source_keys_apply(app, &ctx) || !(mods.alt && mods.shift) || mods.cmd || mods.ctrl {
+        return None;
+    }
+    // The Layers-row route comes here too: a command the keymap puts on the chord keeps it, as for the raw hook.
+    let arrow = match (direction.x.partial_cmp(&0.0), direction.y.partial_cmp(&0.0)) {
+        (Some(std::cmp::Ordering::Less), _) => egui::Key::ArrowLeft,
+        (Some(std::cmp::Ordering::Greater), _) => egui::Key::ArrowRight,
+        (_, Some(std::cmp::Ordering::Less)) => egui::Key::ArrowUp,
+        _ => egui::Key::ArrowDown,
+    };
+    if clone_key_is_anothers(&ctx, arrow, mods) {
+        return None;
+    }
+    // The pairing the panel lists with Aligned on: its reference is `anchor` when one is set (as for the next aligned
+    // stroke) and else the preview reference `resolve` picks, as for an edit of the panel's offset fields. Like such an
+    // edit, the nudge makes it the pairing of `lastAnchor` too (`cloneSource.set` gives `anchor` and `lastAnchor` the same
+    // point). After an unaligned stroke only `lastAnchor` moved, so it is not the one.
+    let (Some(source), Some(anchor)) = (app.session.presets().clone.active().source, crate::panels::preset_panels::clone_offset_anchor(app)) else {
+        return None;
+    };
+    let step = |v: f32| {
+        if v > 0.0 {
+            1.0
+        } else if v < 0.0 {
+            -1.0
+        } else {
+            0.0
+        }
+    };
+    let (dx, dy) = (step(direction.x), step(direction.y));
+    if dx == 0.0 && dy == 0.0 {
+        return None;
+    }
+    // Move the destination reference and keep the source point, so the result moves one pixel the arrow's way also with
+    // a flip, a scale or an angle (the source point moved instead would move it by `m` of a pixel).
+    let offset = [source[0] - anchor[0] - dx, source[1] - anchor[1] - dy];
+    let result = app.run("cloneSource.set", json!({"offset": offset, "anchor": [anchor[0] + dx, anchor[1] + dy]}));
+    Some(result.map(|_| {
+        app.commands_run += 1;
+        announce_clone(app, format!("{} {}, {}", tl!("Clone source offset"), offset[0], offset[1]));
+    }))
+}
+
+/// Whether the macOS menu should lay Rotate View Right out without its key: the nudge keys take its default key now.
+pub(crate) fn rotate_view_right_key_is_taken(app: &PhotocraftApp) -> bool {
+    let ctx = app.ctx();
+    clone_source_keys_apply(app, ctx) && rotate_view_right_on_default_key(ctx)
+}
+
+/// Whether the Clone Stamp's ⌥⇧ keys move the clone source now: the Clone Stamp with Aligned on, a source paired by a
+/// stroke (or an offset edit), and no type being edited.
+pub(crate) fn clone_nudges(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::CloneStamp
+        && app.ui.tool_options.clone_aligned
+        && app.ui.text_edit.is_none()
+        && app.session.presets().clone.active().offset().is_some()
+        && !app.session.presets().clone.active().document_closed
 }
 
 /// ← / → with a painting tool: turn the brush tip 1° (⇧ 15°), as Photoshop does; → turns it
