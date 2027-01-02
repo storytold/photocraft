@@ -47,3 +47,44 @@ fn scripted_limits_match_the_reply_pixels_and_smart_filter() {
     assert_eq!(run(json!({"amount":0})), run(json!({"amount":1})));
     assert_ne!(run(json!({"amount":1})).1, run(json!({"amount":500})).1);
 }
+
+/// Amount and Threshold run and are stored as whole numbers, halves to even as the dialog shows
+/// them, while Radius stays fractional: the reply, a smart filter and a filter layer agree.
+#[test]
+fn fractional_amount_and_threshold_are_stored_as_the_whole_numbers_that_run() {
+    let stored_in_layer = |given: serde_json::Value| {
+        let mut s = image();
+        let made = s.execute("layer.newFilterLayer.sharpen.unsharpMask", given).unwrap();
+        let d = s.active().unwrap();
+        let LayerContent::Filter(f) = &d.doc.layer(photocraft_doc::LayerId(made["layer"].as_u64().unwrap())).unwrap().content else { panic!() };
+        f.params.clone()
+    };
+    for (given, used) in [
+        (json!({"amount":37.4, "radius":1.5, "threshold":3.4}), json!({"amount":37, "radius":1.5, "threshold":3})),
+        (json!({"amount":32.5, "radius":1.5, "threshold":0.5}), json!({"amount":32, "radius":1.5, "threshold":0})),
+        (json!({"amount":33.5, "radius":1.5, "threshold":2.5}), json!({"amount":34, "radius":1.5, "threshold":2})),
+    ] {
+        let mut s = image();
+        let reply = s.execute(ID, given.clone()).unwrap()["filter"].clone();
+        let mut whole = image();
+        assert_eq!(reply, whole.execute(ID, used.clone()).unwrap()["filter"]);
+        let pixels = |s: &crate::Session| {
+            let d = s.active().unwrap();
+            d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds())
+        };
+        assert_eq!(pixels(&s), pixels(&whole));
+
+        let mut smart = image();
+        smart.execute("filter.convertForSmartFilters", json!({})).unwrap();
+        smart.execute(ID, given.clone()).unwrap();
+        let d = smart.active().unwrap();
+        let LayerContent::Smart(sm) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!() };
+        let layer = stored_in_layer(given);
+        for key in ["amount", "radius", "threshold"] {
+            let expected = used[key].as_f64().unwrap();
+            assert_eq!(sm.smart_filters[0].params[key].as_f64(), Some(expected), "smart filter {key}");
+            assert_eq!(layer[key].as_f64(), Some(expected), "filter layer {key}");
+            assert_eq!(reply[key].as_f64(), Some(expected), "reply {key}");
+        }
+    }
+}

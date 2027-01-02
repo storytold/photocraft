@@ -70,6 +70,7 @@ fn save_a_copy_with_credentials_on_carries_no_warning() {
         record,
         picked: record != "file.save",
         format: crate::format_prompts::ParkedFormat::Targa,
+        embed_profile: None,
     };
     assert!(!parked("file.saveACopy").settings(&mut app).document_save);
     assert!(parked("file.saveAs").settings(&mut app).document_save);

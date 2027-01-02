@@ -101,6 +101,7 @@ fn an_open_text_edit_keeps_the_toggle_live() {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         let h = bar(app);
         assert!(!greyed(&h), "{tool:?}: the edited layer is a text target");

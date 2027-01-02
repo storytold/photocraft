@@ -4,6 +4,23 @@ fn session() -> Mutex<Headless> {
     Mutex::new(Headless::trusted_local())
 }
 
+/// Authenticate a TCP test client with the challenge handshake, never sending the token.
+fn authenticate_tcp(reader: &mut impl std::io::BufRead, writer: &mut impl std::io::Write, token: &str) -> Value {
+    let client_nonce = crate::security::generate_nonce().unwrap();
+    writeln!(writer, "{}", json!({"id": 1, "method": crate::security::CHALLENGE_METHOD, "params": {"clientNonce": client_nonce}})).unwrap();
+    writer.flush().unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let challenge: Value = serde_json::from_str(&line).unwrap();
+    let server_nonce = challenge["result"]["serverNonce"].as_str().unwrap();
+    let proof = crate::security::handshake_proof(token, crate::security::ProofRole::Client, &client_nonce, server_nonce).unwrap();
+    writeln!(writer, "{}", json!({"id": 2, "method": crate::security::AUTH_METHOD, "params": {"proof": proof}})).unwrap();
+    writer.flush().unwrap();
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
 #[test]
 fn document_activation_reply_survives_engine_rpc() {
     let h = session();
@@ -121,6 +138,42 @@ fn command_list_replies_are_documented_array_of_objects() {
     let new = all.as_array().unwrap().iter().find(|c| c["id"] == "file.new").unwrap();
     assert_eq!((&new["menu"], &new["shortcut"], &new["enabled"]), (&json!(["File"]), &json!("Cmd+N"), &json!(true)), "{new}");
     assert_eq!((&new["disabledReason"], &new["needsDocument"]), (&Value::Null, &json!(false)), "{new}");
+}
+
+#[test]
+fn slice_creation_listings_follow_the_active_documents_lock() {
+    const NEW: &str = "layer.newLayerBasedSlice";
+    let mut headless = Headless::trusted_local();
+    let execute =
+        |headless: &mut Headless, command: &str, params: Value| headless.handle("engine.execute", json!({"command": command, "params": params})).unwrap();
+    let assert_listings = |headless: &mut Headless, reason: Option<&str>, needs_document: bool| {
+        let rpc = headless.handle("engine.commands", json!({"filter": NEW})).unwrap();
+        let engine = execute(headless, "command.list", json!({}));
+        for list in [&rpc, &engine] {
+            let row = list.as_array().unwrap().iter().find(|row| row["id"] == NEW).unwrap();
+            assert_eq!(row["enabled"], reason.is_none(), "{row}");
+            assert_eq!(row["disabledReason"], json!(reason), "{row}");
+            assert_eq!(row["needsDocument"], needs_document, "{row}");
+        }
+    };
+    assert_listings(&mut headless, Some("no document open"), true);
+
+    let new_document = json!({"width": 8, "height": 8, "background": "white"});
+    execute(&mut headless, "file.new", new_document.clone());
+    execute(&mut headless, "layer.new.layer", json!({}));
+    execute(&mut headless, "edit.fill", json!({"contents": "black"}));
+    execute(&mut headless, "view.lockSlices", json!({"on": true}));
+    let locked = Some(photocraft_engine::slice_cmds::SLICES_LOCKED);
+    assert_listings(&mut headless, locked, false);
+
+    execute(&mut headless, "file.new", new_document);
+    execute(&mut headless, "layer.new.layer", json!({}));
+    execute(&mut headless, "edit.fill", json!({"contents": "black"}));
+    assert_listings(&mut headless, None, false);
+    execute(&mut headless, "document.activate", json!({"offset": -1}));
+    assert_listings(&mut headless, locked, false);
+    execute(&mut headless, "view.lockSlices", json!({"on": false}));
+    assert_listings(&mut headless, None, false);
 }
 
 #[test]
@@ -1006,10 +1059,7 @@ fn idle_tcp_daemon_releases_its_port_but_keeps_active_clients() {
     let client = std::net::TcpStream::connect(addr).unwrap();
     client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut reader = BufReader::new(&client);
-    writeln!(&client, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    let auth: Value = serde_json::from_str(&line).unwrap();
+    let auth = authenticate_tcp(&mut reader, &mut &client, TOKEN);
     assert_eq!(auth["result"]["authenticated"], true);
     // The port stays owned well past the idle limit while a client is connected.
     assert!(matches!(done_rx.recv_timeout(Duration::from_millis(450)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)), "daemon exited with a live client");
@@ -1031,14 +1081,11 @@ fn tcp_serves_loopback() {
     });
     let addr = rx.recv().unwrap();
     let s = std::net::TcpStream::connect(addr).unwrap();
-    writeln!(&s, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
     let mut reader = BufReader::new(&s);
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    let auth: Value = serde_json::from_str(&line).unwrap();
+    let auth = authenticate_tcp(&mut reader, &mut &s, TOKEN);
     assert_eq!(auth["result"]["authenticated"], true);
     writeln!(&s, r#"{{"id":"a","method":"methods"}}"#).unwrap();
-    line.clear();
+    let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let v: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["id"], "a");
@@ -1092,13 +1139,12 @@ fn tcp_connections_must_authenticate_before_the_deadline_whatever_they_send() {
     // Authenticates at once, then asks again 300 ms after the deadline.
     let s = std::net::TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    writeln!(&s, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
     // On Windows a socket from `try_clone` is inherited by processes that other tests start,
     // and the connection then stays open after `s` is dropped. Read and write through `&s`.
     let mut reader = BufReader::new(&s);
+    let auth = authenticate_tcp(&mut reader, &mut &s, TOKEN);
+    assert_eq!(auth["result"]["authenticated"], true);
     let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["result"]["authenticated"], true);
     std::thread::sleep(Duration::from_millis(600));
     writeln!(&s, r#"{{"id":"a","method":"methods"}}"#).unwrap();
     line.clear();
@@ -1126,12 +1172,11 @@ fn tcp_repeat_auth_reports_already_authenticated_and_keeps_serving() {
     let addr = rx.recv().unwrap();
     let s = std::net::TcpStream::connect(addr).unwrap();
     let mut reader = BufReader::new(&s);
+    let auth = authenticate_tcp(&mut reader, &mut &s, TOKEN);
+    assert_eq!(auth["result"]["authenticated"], true);
     let mut line = String::new();
-    for id in ["auth", "again"] {
-        writeln!(&s, r#"{{"id":"{id}","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-    }
+    writeln!(&s, r#"{{"id":"again","method":"auth"}}"#).unwrap();
+    reader.read_line(&mut line).unwrap();
     let again: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(again["id"], "again");
     assert_eq!(again["ok"], false);
@@ -1162,6 +1207,33 @@ fn tcp_rejects_requests_before_authentication() {
     assert_eq!(v["ok"], false);
     assert_eq!(v["error"], "authentication required");
     assert!(v.get("result").is_none());
+}
+
+/// The headless TCP daemon accepts only the challenge handshake: a single `auth` frame carrying
+/// the correct token is refused and the connection closed, so the token never has to cross the wire.
+#[test]
+fn tcp_refuses_the_token_in_one_auth_frame() {
+    use std::io::{BufReader, Write as _};
+    const TOKEN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let h = Arc::new(Mutex::new(Headless::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = serve_tcp("127.0.0.1:0", h, TOKEN.into(), move |a| tx.send(a).unwrap());
+    });
+    let addr = rx.recv().unwrap();
+    let s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    writeln!(&s, "{}", json!({"id": "auth", "method": "auth", "params": {"token": TOKEN}})).unwrap();
+    let mut reader = BufReader::new(&s);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let v: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["error"], "authentication required");
+    assert!(v.get("result").is_none());
+    // The refusal ends the connection.
+    line.clear();
+    assert_eq!(reader.read_line(&mut line).unwrap(), 0, "connection stayed open: {line}");
 }
 
 #[test]

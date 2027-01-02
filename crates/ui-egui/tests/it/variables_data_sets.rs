@@ -127,9 +127,7 @@ fn apply_replaces_pixels_before_ok_and_keeps_the_dialog_open() {
     confirm(&mut h, &id);
     assert_eq!(read_pixel(&mut h), pixel, "OK does not apply again");
     h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(read_pixel(&mut h), pixel, "OK's own state changed no pixels");
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "one Apply Data Set entry");
+    assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "Apply and OK are one state (#26701)");
 }
 
 /// Duplicate labels must not change which row the Data Sets page's Apply sends to the engine.
@@ -194,17 +192,17 @@ fn control_confirm_returns_the_variables_refusal_and_accepts_the_correction() {
     assert_eq!(history(&h)[steps.len()..], ["Edit Variables"]);
 }
 
-/// Apply saves pending edits as their own state, so Undo can take them back; with none it adds only its own.
+/// Apply saves pending edits and applies the set in the dialog's one state, however often it is clicked (#26701).
 #[test]
-fn apply_adds_an_edit_state_only_for_pending_edits() {
+fn apply_keeps_the_dialog_to_one_edit_state() {
     let (_dir, mut h, _id) = pixel_replacement_harness();
     let steps = history(&h).len();
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set"]);
+    assert_eq!(history(&h)[steps..], ["Edit Variables"]);
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set", "Apply Data Set"]);
+    assert_eq!(history(&h)[steps..], ["Edit Variables"]);
 }
 
 /// The page shows a default for a value the data set lacks; Apply stores that value, so what it applies is what shows.
@@ -225,17 +223,18 @@ fn apply_stores_the_defaults_shown_for_a_sparse_data_set() {
     let stored: Vec<_> = doc.variables.data_sets[0].values.iter().map(|v| (v.variable.as_str(), &v.value)).collect();
     assert_eq!(stored, [("show", &photocraft_doc::variables::Value::Visibility(true))]);
     assert!(doc.layers[0].visible, "the default shown is the one applied");
-    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set"]);
+    assert_eq!(history(&h)[steps..], ["Edit Variables"]);
     h.get_by_label("Apply").click();
     h.run_steps(3);
-    assert_eq!(history(&h)[steps + 2..], ["Apply Data Set"], "the set is complete now");
+    assert_eq!(history(&h)[steps..], ["Edit Variables"], "a second Apply stays in the dialog's state (#26701)");
 }
 
-/// A failed request reports once; correcting it can be applied and kept when Cancel closes.
+/// A failed request reports once; correcting it can be applied, and Cancel takes all of it back (#26701).
 #[test]
-fn failed_apply_can_be_corrected_without_retries_or_cancel_rollback() {
+fn failed_apply_can_be_corrected_without_retries_and_cancel_takes_it_back() {
     let (dir, mut h, id) = pixel_replacement_harness();
     let missing = json!([{"name": "Blue", "values": [{"variable": "photo", "kind": "pixels", "value": dir.path().join("missing.png")}]}]);
+    let before_dialog = history(&h);
     set(&mut h, &id, "dataSets", missing);
     h.get_by_label("Apply").click();
     h.run_steps(3);
@@ -253,11 +252,11 @@ fn failed_apply_can_be_corrected_without_retries_or_cancel_rollback() {
     set(&mut h, &id, "dataSets", json!([blue_row(&dir, "Blue")]));
     h.get_by_label("Apply").click();
     h.run_steps(3);
+    assert_eq!(read_pixel(&mut h), json!([0.0, 0.0, 1.0, 1.0]));
     cancel(&mut h, &id);
     assert!(!h.state().dialog_open());
-    assert_eq!(read_pixel(&mut h), json!([0.0, 0.0, 1.0, 1.0]));
-    h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]));
+    assert_eq!(history(&h), before_dialog, "the failed and the corrected Apply leave no state");
 }
 
 /// `ui.dialog.set` takes only values the typed state holds: a malformed one is refused and the dialog keeps its state.

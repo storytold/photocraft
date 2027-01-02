@@ -75,7 +75,7 @@ pub(super) fn filter_key(below: &StageKey, f: &SmartFilter, mask: Option<&photoc
     }
     // Desaturate rounds differently under a filter mask that limits it; downstream stages inherit this key.
     if f.command == "image.adjustments.desaturate" {
-        h.update(&[u8::from(super::rendering::mask_limits(mask))]);
+        h.update(&[u8::from(mask.is_some_and(super::rendering::mask_limits))]);
     }
     *h.finalize().as_bytes()
 }

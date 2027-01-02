@@ -3,6 +3,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use craft::behavior::geometry::TransformMode;
 use craft::font_manager::glyphs::{CATEGORIES, GlyphCell, GlyphSource, GlyphsPanel};
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
@@ -149,11 +150,26 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the app: the font ([`face`]), and whether a glyph has somewhere to go. And what its menu
-/// changes: the order, and whether there are recent glyphs.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, GlyphSort, bool) {
+/// What the panel shows of the app: the font ([`face`]), whether a glyph has somewhere to go, and whether an open
+/// transform box greys the font lists. And what its menu changes: the order, and whether there are recent glyphs.
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, bool, GlyphSort, bool) {
     let panels = &app.ui.type_panels;
-    (face(app), can_insert(app), panels.glyph_sort, panels.glyph_settings.recent.is_empty())
+    (face(app), can_insert(app), type_box_open(app), panels.glyph_sort, panels.glyph_settings.recent.is_empty())
+}
+
+/// Whether a type layer of the shown document is in Free Transform, which greys the font and style lists (#30293).
+/// The preview names the box's document: another tab does not inherit it. Not measured, so the lists stay enabled: a
+/// box in another mode (Scale, Rotate, Warp and the like), over several layers, of Content-Aware Scale or of an open
+/// text edit, and one that moves a selection outline, a mask or a path.
+fn type_box_open(app: &PhotocraftApp) -> bool {
+    let (Some(t), Some(preview), Some(st)) = (&app.ui.transform, &app.transform_preview, app.session.active()) else { return false };
+    let shown_here = preview.session == t.id && preview.doc.id == st.doc.id;
+    let layer_alone = !t.selection && t.target.is_none() && t.path.is_none() && t.layers.iter().all(|&id| id == t.layer);
+    let free = t.content_aware.is_none() && t.session.warp().is_none() && t.session.current_mode() == TransformMode::Free;
+    shown_here
+        && layer_alone
+        && free
+        && st.doc.layer(photocraft_doc::LayerId(t.layer)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
 }
 
 /// The family and style of `st`, as the panel names them.
@@ -236,12 +252,14 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let was = face(app);
     let (mut family, mut style) = was.clone();
     let can = can_insert(app);
+    let font_lists = !type_box_open(app);
     let families = type_tool::families_unless_scanning();
     let styles = type_tool::styles_unless_scanning(&family);
     let source = PhotoGlyphs(app.ui.type_panels.glyph_sort);
     let out = GlyphsPanel::new(tl!("Glyphs"), &source, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
         .families(&families)
         .styles(&styles)
+        .font_lists_enabled(font_lists)
         .can_insert(can)
         .show(ui);
     if out.font_changed {
@@ -250,9 +268,18 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         type_tool::finish_font_state(app, fonts);
         choose_face(app, &was, (family, style));
     }
+    // A recent glyph keeps the font it was picked from, as its cell shows it, whatever font the text or the panel has.
+    let own_font = out.font.as_ref().filter(|font| out.recent && !font.family.is_empty()).map(|font| (font.family.as_str(), font.style.as_str()));
     match out.activated {
-        Some(GlyphCell::Char(c)) if !insert(app, &c.to_string()) => {
-            app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
+        Some(GlyphCell::Char(c)) => {
+            let text = c.to_string();
+            let inserted = match own_font {
+                Some(font) => insert_in(app, &text, Some(font)),
+                None => insert(app, &text),
+            };
+            if !inserted {
+                app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
+            }
         }
         // An insertion takes a character, and this glyph has none that text can hold.
         Some(GlyphCell::Glyph(_)) => {
@@ -314,13 +341,22 @@ fn styles_replaced(app: &PhotocraftApp) -> Vec<photocraft_doc::text::CharStyle> 
 /// character toggles set at a bare caret. Returns whether it was inserted: not while the edit is in another document,
 /// where the command would write to a layer of the active one.
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
+    insert_in(app, g, None)
+}
+
+/// [`insert`], the glyph in `own` (family and style) when given, as a recent glyph keeps the font it was picked from: it
+/// brings that font also where the text or the panel has it, and the text around it keeps its own.
+fn insert_in(app: &mut PhotocraftApp, g: &str, own: Option<(&str, &str)>) -> bool {
     if type_tool::edit_is_elsewhere(app) {
         return false;
     }
     // One resolution per font: the style names depend on whether the font engine is free, which can change in between.
     let mut name = resolved_once(font_of);
-    let (family, style) = face_named(app, &mut name);
-    let brings_font = brings_font(app, (&family, &style), &mut name);
+    let (family, style) = match own {
+        Some((family, style)) => (family.to_string(), style.to_string()),
+        None => face_named(app, &mut name),
+    };
+    let brings_font = own.is_some() || brings_font(app, (&family, &style), &mut name);
     let settings = type_tool::insertion_style::pending_settings(app);
     let mut p = if let Some(ed) = app.ui.text_edit.clone() {
         let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
@@ -331,7 +367,9 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     };
     if brings_font {
         p["font"] = json!(family);
-        p["fontStyle"] = json!(style);
+        if !style.is_empty() {
+            p["fontStyle"] = json!(style);
+        }
     }
     if let Some(settings) = settings {
         p["style"] = settings;
@@ -345,6 +383,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "glyphs_transform_tests.rs"]
+mod glyphs_transform_tests;
+
+#[cfg(test)]
 #[path = "glyphs_flyout_tests.rs"]
 mod flyout_tests;
 
@@ -355,6 +397,10 @@ mod insert_font_tests;
 #[cfg(test)]
 #[path = "glyphs_font_choice_tests.rs"]
 mod font_choice_tests;
+
+#[cfg(test)]
+#[path = "glyphs_scale_tests.rs"]
+mod scale_tests;
 
 #[cfg(test)]
 #[path = "glyphs_unencoded_tests.rs"]
@@ -386,6 +432,7 @@ mod tests {
             created: false,
             mask: false,
             mask_start_mode: None,
+            vertical_mask: false,
         });
         assert!(insert(&mut app, "→"));
         assert!(insert(&mut app, "€"));
@@ -394,6 +441,21 @@ mod tests {
         app.ui.text_edit = None;
         assert!(insert(&mut app, "!"));
         assert_eq!(text_of_active(&app), "ab→€!");
+    }
+
+    /// A glyph inserted in a font of its own (a recent glyph's) is a run in that font; the text around it keeps its font.
+    #[test]
+    fn a_glyph_with_its_own_font_is_a_run_in_that_font() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
+        app.run("type.create", json!({"x": 10, "y": 60, "text": "ab"})).unwrap();
+        assert!(insert_in(&mut app, "→", Some(("Glyph Family", ""))));
+        let st = app.session.active().unwrap();
+        let Some(photocraft_doc::LayerContent::Text(t)) = st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content) else { panic!("not text") };
+        let runs: Vec<(usize, String)> = t.char_runs().into_iter().map(|r| (r.len, r.style.font_family)).collect();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_ne!(runs[0].1, "Glyph Family", "the text keeps its font");
+        assert_eq!(runs[1], ("→".len(), "Glyph Family".to_string()));
     }
 }
 

@@ -1,7 +1,7 @@
 //! #28340: Free Transform previews a lone smart object the same way whatever Interpolation entry was last picked on a
 //! pixel layer and whatever Preferences › General › Image Interpolation says. Pixel layers, and a pixel layer moved
-//! together with a smart object, keep following the pick, as does a smart object in Scale, whose bar has the menu. The
-//! Warp phase's bar has no menu, so a smart object there ignores the pick too.
+//! together with a smart object, keep following the pick. A smart object's bar has no menu in any mode of the box nor
+//! in the Warp phase (#28339), so a smart object there ignores the pick too.
 
 use craft::draw::ui::transform::{Interpolation, TransformPhase};
 use egui::{Pos2, TextureFilter};
@@ -22,11 +22,20 @@ enum Moving {
 
 /// A 400 × 300 document at 100 % with a striped 200 × 150 layer: as pixels, as a smart object, or both selected.
 fn harness(moving: Moving) -> AppHarness {
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_pixels_per_point(1.0).build_eframe(move |cc| {
+    harness_with(moving, 1.0, 8)
+}
+
+/// [`harness`] on a display of `ppp` device pixels per point.
+fn harness_at(moving: Moving, ppp: f32) -> AppHarness {
+    harness_with(moving, ppp, 8)
+}
+
+fn harness_with(moving: Moving, ppp: f32, depth: u8) -> AppHarness {
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_pixels_per_point(ppp).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
-        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        app.run("file.new", json!({"width": 400, "height": 300, "depth": depth})).unwrap();
         let pixels = striped(&mut app);
         if moving != Moving::Pixels {
             if moving == Moving::Both {
@@ -103,26 +112,46 @@ fn meshes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Mesh>) {
     }
 }
 
-/// The moving pixels on the canvas: the one textured mesh whose sides are turned with the box.
-fn on_canvas(h: &AppHarness) -> Drawn {
+/// The moving pixels on the canvas at `zoom`: the one textured mesh whose sides are turned with the box.
+fn on_canvas_at(h: &AppHarness, zoom: f32) -> Drawn {
     let mut all = Vec::new();
     h.output().shapes.iter().for_each(|c| meshes(&c.shape, &mut all));
     let turned = |m: &&egui::Mesh| {
         let bounds = m.calc_bounds();
-        bounds.width() > 200.0 && m.vertices.iter().any(|v| v.pos.x == bounds.left() && v.pos.y > bounds.top() + 20.0 && v.pos.y < bounds.bottom() - 20.0)
+        bounds.center().x < 1100.0
+            && bounds.width() > 200.0 * zoom
+            && m.vertices.iter().any(|v| v.pos.x == bounds.left() && v.pos.y > bounds.top() + 20.0 * zoom && v.pos.y < bounds.bottom() - 20.0 * zoom)
     };
     let found: Vec<Drawn> = all.into_iter().filter(turned).filter_map(|m| drawn(&h.ctx, m)).collect();
     assert_eq!(found.len(), 1, "one mesh of moving pixels: {found:?}");
     found.into_iter().next().unwrap()
 }
 
-/// The moving pixels as the Navigator draws them.
-fn in_navigator(h: &AppHarness) -> Drawn {
-    let view = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+/// The moving pixels on the canvas: the one textured mesh whose sides are turned with the box.
+fn on_canvas(h: &AppHarness) -> Drawn {
+    on_canvas_at(h, 1.0)
+}
+
+/// The moving pixels as the Navigator draws them at `size`.
+fn in_navigator_sized(h: &AppHarness, size: egui::Vec2) -> Drawn {
+    let view = egui::Rect::from_min_size(Pos2::ZERO, size);
     let shapes = crate::transform_tool::navigator_shapes(h.state(), &h.ctx, view);
     let mut all = Vec::new();
     shapes.iter().for_each(|s| meshes(s, &mut all));
     drawn(&h.ctx, all.first().expect("the Navigator draws the moving pixels")).expect("their texture")
+}
+
+/// The moving pixels as the Navigator draws them.
+fn in_navigator(h: &AppHarness) -> Drawn {
+    in_navigator_sized(h, egui::vec2(400.0, 300.0))
+}
+
+/// Sets the canvas view's zoom and runs a few steps so the preview draws at that zoom.
+fn set_zoom(h: &mut AppHarness, zoom: f32) {
+    h.state_mut().ui.views[0].zoom = zoom;
+    h.state_mut().ui.views[0].zoom_from = None;
+    h.state_mut().ui.views[0].clear_pending();
+    h.run_steps(4);
 }
 
 #[test]
@@ -180,10 +209,16 @@ fn a_smart_object_in_skew_distort_and_perspective_ignores_the_pick_too() {
 
 #[test]
 fn a_smart_object_in_scale_follows_the_menu_its_bar_shows() {
-    for (pick, filter) in [(Interpolation::NearestNeighbor, TextureFilter::Nearest), (Interpolation::Bilinear, TextureFilter::Linear)] {
-        let h = turned_in("edit.transform.scale", Moving::Smart, Some(pick), Pref::BicubicAutomatic);
-        assert_eq!(on_canvas(&h).1, filter, "canvas, {pick:?}");
-        assert_eq!(in_navigator(&h).1, filter, "Navigator, {pick:?}");
+    for command in ["edit.transform.scale", "edit.transform.rotate"] {
+        let [nearest, bilinear] = [Interpolation::NearestNeighbor, Interpolation::Bilinear].map(|pick| {
+            let h = turned_in(command, Moving::Smart, Some(pick), Pref::BicubicAutomatic);
+            (on_canvas(&h), in_navigator(&h))
+        });
+        let (canvas, navigator) = &nearest;
+        assert_eq!(canvas.1, TextureFilter::Linear, "canvas, {command} at 100 %");
+        assert_eq!(navigator.1, TextureFilter::Linear, "Navigator, {command} at 100 %");
+        assert_eq!(nearest.0, bilinear.0, "canvas, {command}");
+        assert_eq!(nearest.1, bilinear.1, "Navigator, {command}");
     }
 }
 
@@ -230,4 +265,221 @@ fn a_smart_object_in_a_styled_masked_group_ignores_the_pick_too() {
         crate::tools::transform_tool::styled_composite(h.state(), 1.0).expect("composited in its place").0
     });
     assert!(composites[0] == composites[1], "the composite follows the hidden pick");
+}
+
+#[test]
+fn a_smart_object_at_100_and_200_percent_previews_hard_edges_for_every_pick_and_preference() {
+    for zoom in [1.0, 2.0] {
+        for pick in [None, Some(Interpolation::NearestNeighbor), Some(Interpolation::Bilinear)] {
+            for preference in [Pref::Nearest, Pref::BicubicAutomatic] {
+                let mut h = turned(Moving::Smart, pick, preference);
+                set_zoom(&mut h, zoom);
+                assert_eq!(on_canvas_at(&h, zoom).1, TextureFilter::Nearest, "canvas at {zoom}x, {pick:?}, {preference:?}");
+                assert_eq!(in_navigator_sized(&h, egui::vec2(200.0, 150.0)).1, TextureFilter::Linear, "zoomed-out Navigator at {zoom}x");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_smart_object_between_100_and_200_percent_keeps_linear_preview() {
+    let mut h = turned(Moving::Smart, Some(Interpolation::NearestNeighbor), Pref::Nearest);
+    set_zoom(&mut h, 1.5);
+    assert_eq!(on_canvas_at(&h, 1.5).1, TextureFilter::Linear, "canvas at 150 %");
+    assert_eq!(in_navigator_sized(&h, egui::vec2(600.0, 450.0)).1, TextureFilter::Linear, "Navigator at 150 %");
+}
+
+#[test]
+fn a_smart_object_below_100_percent_previews_smoothly_including_under_a_blending_layer() {
+    let zoom_out = 2.0 / 3.0;
+    for pick in [Interpolation::NearestNeighbor, Interpolation::Bilinear] {
+        let mut h = turned(Moving::Smart, Some(pick), Pref::BicubicAutomatic);
+        set_zoom(&mut h, zoom_out);
+        assert_eq!(on_canvas_at(&h, zoom_out).1, TextureFilter::Linear, "canvas at 66.67 %, {pick:?}");
+    }
+
+    let mut h = harness(Moving::Smart);
+    let app = h.state_mut();
+    let smart = app.session.active().unwrap().active_layer.unwrap().0;
+    let over = striped(app);
+    app.session
+        .edit("blend", |doc, _| {
+            doc.layer_mut(photocraft_doc::LayerId(over)).unwrap().blend = photocraft_color::BlendMode::Multiply;
+            Ok(())
+        })
+        .unwrap();
+    app.run("layer.select", json!({"layer": smart})).unwrap();
+    let h = turn(h, "edit.freeTransform", Moving::Smart, Some(Interpolation::Bilinear), Pref::BicubicAutomatic);
+
+    let distinct_shades =
+        |img: &egui::ColorImage| -> usize { img.pixels.iter().map(|p| [p.r(), p.g(), p.b()]).collect::<std::collections::HashSet<_>>().len() };
+    let (at_100, _) = crate::tools::transform_tool::styled_composite(h.state(), 1.0).expect("100 % composite");
+    let shades_100 = distinct_shades(&at_100);
+    assert!(shades_100 <= 4, "100 % composite under Multiply should keep hard edges, got {shades_100} shades");
+
+    let (at_67, _) = crate::tools::transform_tool::styled_composite(h.state(), zoom_out).expect("66.67 % composite");
+    let shades_67 = distinct_shades(&at_67);
+    assert!(shades_67 > shades_100 * 2, "66.67 % composite under Multiply should smooth edges: {shades_67} vs {shades_100}");
+}
+
+#[test]
+fn a_16_or_32_bit_smart_object_keeps_linear_preview_at_100_percent() {
+    for depth in [16, 32] {
+        let h = turn(harness_with(Moving::Smart, 1.0, depth), "edit.freeTransform", Moving::Smart, Some(Interpolation::NearestNeighbor), Pref::Nearest);
+        assert_eq!(on_canvas(&h).1, TextureFilter::Linear, "{depth}-bit document at 100 % keeps Linear preview");
+    }
+}
+
+#[test]
+fn a_smart_object_in_skew_distort_and_perspective_at_100_percent_previews_hard_edges() {
+    for command in ["edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"] {
+        let h = turned_in(command, Moving::Smart, Some(Interpolation::Bilinear), Pref::BicubicAutomatic);
+        assert_eq!(on_canvas(&h).1, TextureFilter::Nearest, "{command} at 100 %");
+    }
+}
+
+#[test]
+fn a_smart_object_at_100_percent_on_a_fractional_display_scale_previews_hard_edges() {
+    for ppp in [1.25, 1.7, 2.5] {
+        let h = turn(harness_at(Moving::Smart, ppp), "edit.freeTransform", Moving::Smart, None, Pref::BicubicAutomatic);
+        assert_eq!(h.state().ui.views[0].zoom, 1.0, "{ppp} pixels per point: the view shows 100 %");
+        assert_eq!(on_canvas_at(&h, 1.0 / ppp).1, TextureFilter::Nearest, "canvas at {ppp} pixels per point");
+    }
+}
+
+/// The smart object turned by 30° and shrunk by `k` about its pivot.
+fn shrunk(k: f64, command: &str) -> AppHarness {
+    let mut h = turned_in(command, Moving::Smart, None, Pref::BicubicAutomatic);
+    h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(k, k));
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn a_smart_object_shrunk_to_a_quarter_keeps_its_mip_level_while_one_shrunk_to_half_is_hard() {
+    for command in ["edit.freeTransform", "edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"] {
+        let quarter = shrunk(0.25, command);
+        assert_eq!(on_canvas_at(&quarter, 0.25).1, TextureFilter::Linear, "{command}: canvas at 25 % size");
+        assert_eq!(in_navigator(&quarter).1, TextureFilter::Linear, "{command}: Navigator at 25 % size");
+        let half = shrunk(0.5, command);
+        assert_eq!(on_canvas_at(&half, 0.5).1, TextureFilter::Nearest, "{command}: canvas at 50 % size");
+    }
+}
+
+#[test]
+fn a_smart_object_shrunk_in_a_high_density_navigator_keeps_mip_filtering() {
+    let mut h = turn(harness_at(Moving::Smart, 2.0), "edit.freeTransform", Moving::Smart, None, Pref::BicubicAutomatic);
+    let size = egui::vec2(200.0, 150.0);
+    assert_eq!(in_navigator_sized(&h, size).1, TextureFilter::Nearest, "unscaled at 100 % device zoom");
+    h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(0.5, 0.5));
+    h.run_steps(4);
+    assert_eq!(in_navigator_sized(&h, size).1, TextureFilter::Linear, "reduced below the Navigator's mip threshold");
+}
+
+#[test]
+fn a_smart_object_shrunk_to_a_quarter_under_a_blending_layer_keeps_the_detail_of_its_pattern() {
+    let composite = |k: f64| {
+        let mut h = harness(Moving::Smart);
+        let app = h.state_mut();
+        let smart = app.session.active().unwrap().active_layer.unwrap().0;
+        let over = striped(app);
+        app.session
+            .edit("blend", |doc, _| {
+                doc.layer_mut(photocraft_doc::LayerId(over)).unwrap().blend = photocraft_color::BlendMode::Multiply;
+                Ok(())
+            })
+            .unwrap();
+        app.run("layer.select", json!({"layer": smart})).unwrap();
+        let mut h = turn(h, "edit.freeTransform", Moving::Smart, None, Pref::BicubicAutomatic);
+        h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(k, k));
+        h.run_steps(4);
+        crate::tools::transform_tool::styled_composite(h.state(), 1.0).expect("composited in its place").0
+    };
+    let shades = |img: &egui::ColorImage| img.pixels.iter().map(|p| [p.r(), p.g(), p.b()]).collect::<std::collections::HashSet<_>>().len();
+    let (half, quarter) = (shades(&composite(0.5)), shades(&composite(0.25)));
+    assert!(quarter > half, "the averaged levels of the quarter keep more shades than the hard half: {quarter} vs {half}");
+}
+
+/// The smart object in Free Transform on a display of `ppp` device pixels per point, under a Multiply layer.
+fn under_multiply(ppp: f32, pick: Option<Interpolation>) -> AppHarness {
+    let mut h = harness_at(Moving::Smart, ppp);
+    let app = h.state_mut();
+    let smart = app.session.active().unwrap().active_layer.unwrap().0;
+    let over = striped(app);
+    app.session
+        .edit("blend", |doc, _| {
+            doc.layer_mut(photocraft_doc::LayerId(over)).unwrap().blend = photocraft_color::BlendMode::Multiply;
+            Ok(())
+        })
+        .unwrap();
+    app.run("layer.select", json!({"layer": smart})).unwrap();
+    turn(h, "edit.freeTransform", Moving::Smart, pick, Pref::BicubicAutomatic)
+}
+
+/// The smart object in Free Transform with a stroke around it.
+fn stroked() -> AppHarness {
+    let mut h = harness(Moving::Smart);
+    h.state_mut().run("layer.layerStyle.stroke", json!({"size": 4, "color": "#ff0000", "position": "outside"})).unwrap();
+    turn(h, "edit.freeTransform", Moving::Smart, None, Pref::BicubicAutomatic)
+}
+
+/// What the box of `h`, scaled by `k` about its pivot, composites at `zoom`.
+fn composite_shrunk(mut h: AppHarness, k: f64, zoom: f32) -> egui::ColorImage {
+    h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(k, k));
+    h.run_steps(4);
+    crate::tools::transform_tool::styled_composite(h.state(), zoom).expect("composited").0
+}
+
+#[test]
+fn a_shrunk_smart_objects_composite_is_the_same_at_300_percent() {
+    // A composite is sampled at the document's resolution however far the view is zoomed in.
+    let multiplied = |zoom: f32| composite_shrunk(under_multiply(1.0, None), 0.25, zoom);
+    assert!(multiplied(1.0) == multiplied(3.0), "under Multiply");
+    assert!(composite_shrunk(stroked(), 0.25, 1.0) == composite_shrunk(stroked(), 0.25, 3.0), "with a stroke");
+}
+
+/// What the textures of the canvas's styled composites (the framework's store of them) are filtered by.
+fn composite_filters(h: &AppHarness) -> Vec<(String, TextureFilter)> {
+    let mut all = Vec::new();
+    h.output().shapes.iter().for_each(|c| meshes(&c.shape, &mut all));
+    let manager = h.ctx.tex_manager();
+    let manager = manager.read();
+    all.into_iter()
+        .filter_map(|m| manager.meta(m.texture_id))
+        .filter(|meta| meta.name.contains("craft_imaging.styled_preview"))
+        .map(|meta| (meta.name.clone(), meta.options.magnification))
+        .collect()
+}
+
+#[test]
+fn the_composite_of_a_smart_object_under_a_blending_layer_is_hard_from_100_percent() {
+    use TextureFilter::{Linear, Nearest};
+    // At 1.7 pixels per point the framework's own zoom of a 200 % view falls just short of 2.
+    for ppp in [1.0, 1.7] {
+        for (k, zoom, filter) in
+            [(1.0, 0.5, Linear), (1.0, 1.0, Nearest), (1.0, 1.5, Linear), (1.0, 2.0, Nearest), (0.25, 1.0, Nearest), (0.25, 1.5, Linear), (2.0, 1.0, Linear)]
+        {
+            let mut h = under_multiply(ppp, Some(Interpolation::Bilinear));
+            h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(k, k));
+            // The view's zoom is in screen pixels per document pixel, whatever the display's scale.
+            set_zoom(&mut h, zoom);
+            let shown = composite_filters(&h);
+            assert!(!shown.is_empty() && shown.iter().all(|(_, f)| *f == filter), "{ppp} ppp, {k} size, {zoom}x: {shown:?}");
+        }
+    }
+}
+
+#[test]
+fn an_enlarged_smart_object_keeps_linear_preview_at_100_and_200_percent() {
+    for command in ["edit.freeTransform", "edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"] {
+        for scale in [2.0, 3.0] {
+            for zoom in [1.0, 2.0] {
+                let mut h = turned_in(command, Moving::Smart, None, Pref::BicubicAutomatic);
+                h.state_mut().ui.transform.as_mut().expect("an open box").edit_box(|b| *b = b.scaled_about_pivot(scale, scale));
+                set_zoom(&mut h, zoom);
+                assert_eq!(on_canvas_at(&h, zoom).1, TextureFilter::Linear, "{command}: canvas scaled {scale}x at {zoom}x");
+                assert_eq!(in_navigator(&h).1, TextureFilter::Linear, "{command}: Navigator scaled {scale}x at {zoom}x");
+            }
+        }
+    }
 }

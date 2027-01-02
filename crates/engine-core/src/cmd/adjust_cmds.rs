@@ -610,6 +610,62 @@ pub(crate) fn exposure_mode_refusal(s: &Session) -> std::result::Result<(), Stri
     Ok(())
 }
 
+pub(crate) const PHOTO_FILTER_ID: &str = "image.adjustments.photoFilter";
+
+pub(crate) fn photo_filter_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, PHOTO_FILTER_ID, Value::Null);
+    photo_filter_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Photo Filter checks the layer named by the call even when another layer is active (#25861).
+/// The Grayscale refusal applies at 8 and 16 bits per channel.
+/// The shared filter-mask check still decides whether a smart object's filter mask is editable.
+pub(crate) fn photo_filter_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    const UNAVAILABLE: &str = "The command \"Photo Filter\" is not currently available.";
+    let d = s.active()?;
+    if matches!(
+        (d.doc.mode, d.doc.depth),
+        (ColorMode::Grayscale, SampleType::U8 | SampleType::U16) | (ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap, _)
+    ) {
+        return Some(Err(UNAVAILABLE.into()));
+    }
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let layer = crate::commands::layer_param(s, p).ok();
+            if d.selected_layers().len() > 1
+                || layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| {
+                    let locks = d.doc.effective_locks(l.id);
+                    locks.pixels || locks.all || (!l.visible && matches!(l.content, LayerContent::Raster(_)))
+                })
+            {
+                return Some(Err(UNAVAILABLE.into()));
+            }
+            Some(adjustable_layer_ok(s, layer))
+        }
+    }
+}
+
+/// Check for visible pixels only when applying, so opening a menu never scans a layer.
+pub(crate) fn photo_filter_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels_in(surface, doc.bounds(), true)?
+    {
+        return Err(EngineError::Other("Could not complete the Photo Filter command because the active layer is empty.".into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Hue/Saturation's id.
 pub(crate) const HUE_SATURATION_ID: &str = "image.adjustments.hueSaturation";
 /// The reference application's alert for Hue/Saturation on a document or target it refuses.
@@ -1055,6 +1111,61 @@ pub(crate) fn selective_color_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const VIBRANCE_ID: &str = "image.adjustments.vibrance";
+
+pub(crate) fn vibrance_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, VIBRANCE_ID, Value::Null);
+    vibrance_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Judge the addressed pixels, including an explicit layer. Channels keep their usual checks (#26732, #26733).
+/// A `"layer"` the document does not have passes, so the run reports the missing layer.
+pub(crate) fn vibrance_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    const UNAVAILABLE: &str = "The command \"Vibrance\" is not currently available.";
+    let st = s.active()?;
+    match crate::channel_cmds::target_of(p) {
+        Target::FilterMask => return None,
+        Target::Alpha(_) | Target::QuickMask => return Some(has_adjustable(s)),
+        Target::Mask => return Some(Err(UNAVAILABLE.into())),
+        Target::Pixels => {}
+    }
+    if st.doc.depth == SampleType::F32
+        || matches!(st.doc.mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed | ColorMode::Multichannel | ColorMode::Bitmap)
+    {
+        return Some(Err(UNAVAILABLE.into()));
+    }
+    // A `"layer"` the document does not have is not judged on the active layer: the run
+    // reports the missing layer, as Selective Color does.
+    let layer = match crate::commands::explicit_layer(s, p) {
+        Ok(Some(id)) if st.doc.layer(id).is_some() => Some(id),
+        Ok(Some(_)) | Err(_) => return Some(Ok(())),
+        Ok(None) => st.active_layer,
+    };
+    if layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_))) {
+        return Some(Err(UNAVAILABLE.into()));
+    }
+    Some(adjustable_layer_ok(s, layer))
+}
+
+/// Only executing the adjustment needs the pixel scan. An empty layer can also appear when a floating piece drops.
+pub(crate) fn vibrance_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels_in(surface, doc.bounds(), true)?
+    {
+        crate::commands::check_pixels_unlocked(doc, id)?;
+        return Err(EngineError::Other("Could not complete the Vibrance command because the active layer is empty.".into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Threshold's id.
 pub(crate) const THRESHOLD_ID: &str = "image.adjustments.threshold";
 /// The reference application's alert for Threshold on a document or target it refuses.
@@ -1099,14 +1210,19 @@ pub(crate) fn desaturate(s: &mut Session, p: &Value) -> Result<Value> {
     use photocraft_color::{ColorMode, SampleType};
     let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8 && d.doc.selection.is_none());
     if !rgb8 || !targets_whole_pixels(s, p) {
-        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p);
+        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p, Vec::new(), None);
     }
     let id = crate::commands::layer_param(s, p)?;
-    s.edit("Desaturate", |doc, _| {
-        let surface = crate::commands::paint_surface(doc, id, p)?;
-        desaturate_surface(surface, ColorMode::Rgb).map_err(DesaturateError::into_engine)
-    })?;
-    Ok(Value::Null)
+    let p = p.clone();
+    crate::jobs::edit_job(
+        s,
+        "Desaturate",
+        move |doc, _, _| {
+            let surface = crate::commands::paint_surface(doc, id, &p)?;
+            desaturate_surface(surface, ColorMode::Rgb).map_err(DesaturateError::into_engine)
+        },
+        |()| Value::Null,
+    )
 }
 
 /// Why [`desaturate_surface`] stopped.
@@ -1360,14 +1476,18 @@ pub(crate) fn adjust_as_filter(
     } else if kind == "equalize" {
         // A smart object's placed surface is in the document's pixel format, so its depth is the document's.
         let depth = surf.format().sample;
-        process_surface(&mut out, None, &mut |px, area| {
-            let width = area.width() as usize;
-            let cover =
-                (0..px.len()).map(|i| histogram_mask.map_or(1.0, |m| m.value(area.x0 + (i % width) as i32, area.y0 + (i / width) as i32))).collect::<Vec<_>>();
-            crate::extra_cmds::equalize_pixels(px, &cover, depth);
-        })?;
+        let cover = |area: Rect| -> Vec<f32> {
+            (area.y0..area.y1).flat_map(|y| (area.x0..area.x1).map(move |x| histogram_mask.map_or(1.0, |m| m.value(x, y)))).collect()
+        };
+        let area = out.content_bounds();
+        if crate::extra_cmds::equalized_stored_channels(&out.format()).is_some() {
+            crate::allocation::check_dense(area, (out.format().channels() as u64).saturating_mul(8).saturating_add(4), "this adjustment")?;
+            crate::extra_cmds::equalize_stored(&mut out, area, &cover(area), None);
+        } else {
+            process_surface_in(&mut out, area, None, &mut |px, area| crate::extra_cmds::equalize_pixels(px, &cover(area), depth))?;
+        }
     } else if kind == "shadowsHighlights" {
-        let sh = shadows_highlights_params(p);
+        let sh = shadows_highlights_render_params(p);
         process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
     } else {
         let mode = surf.format().mode;
@@ -1454,8 +1574,19 @@ fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
     if adjust_as_smart_filter(s, "shadowsHighlights", "Shadows/Highlights", p)? {
         return Ok(Value::Null);
     }
-    let sh = shadows_highlights_params(p);
+    let sh = shadows_highlights_render_params(p);
     rgba_edit(s, "Shadows/Highlights", p, move |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
+}
+
+/// Only rendering uses the wider script ranges. Other readers keep the dialog limits.
+fn shadows_highlights_render_params(p: &Value) -> ShadowsHighlights {
+    let dialog = shadows_highlights_params(p);
+    ShadowsHighlights {
+        color: num(p, "color", dialog.color).clamp(-300.0, 300.0),
+        black_clip: num(p, "blackClip", dialog.black_clip).clamp(0.0, 100.0),
+        white_clip: num(p, "whiteClip", dialog.white_clip).clamp(0.0, 100.0),
+        ..dialog
+    }
 }
 
 fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
@@ -1952,7 +2083,7 @@ fn auto_bw_sample(rgba: &[[f32; 4]]) -> Vec<[f32; 3]> {
 }
 
 /// Hides `id` and everything composited above it. Returns whether `id` is in `layers`.
-fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
+pub(crate) fn hide_from(layers: &mut [Layer], id: photocraft_doc::LayerId) -> bool {
     let mut found = false;
     for l in layers.iter_mut() {
         if found || l.id == id {
@@ -2029,6 +2160,9 @@ mod selective_color_rounding_tests;
 mod shadows_highlights_availability_tests;
 
 #[cfg(test)]
+mod shadows_highlights_script_ranges_tests;
+
+#[cfg(test)]
 mod shadows_highlights_shh_tests;
 
 #[cfg(test)]
@@ -2074,3 +2208,8 @@ mod adjust_match_color_ignore_selection_tests;
 #[cfg(test)]
 #[path = "threshold_refusals_tests.rs"]
 mod threshold_refusals_tests;
+
+#[cfg(test)]
+mod vibrance_modes_tests;
+#[cfg(test)]
+mod vibrance_targets_tests;

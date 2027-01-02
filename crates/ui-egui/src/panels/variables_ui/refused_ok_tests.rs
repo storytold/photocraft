@@ -59,7 +59,7 @@ fn a_new_row_starts_with_a_layer_that_takes_it() {
     let mut h = egui_kittest::Harness::builder()
         .with_context(ctx)
         .with_size(egui::vec2(1400.0, 420.0))
-        .build_ui_state(move |ui, state| define_page(ui, &layers, state), VariablesState::default());
+        .build_ui_state(move |ui, state| drop(define_page(ui, &layers, state, &mut ValueTable::default())), VariablesState::default());
     for _ in 0..2 {
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Add Variable").click();
         h.run_steps(3);
