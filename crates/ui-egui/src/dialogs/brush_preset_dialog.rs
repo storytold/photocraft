@@ -9,10 +9,13 @@ use craft::ui::primitives::textures::TextureCache;
 use craft::ui::runtime::env::Label;
 use egui::emath::GuiRounding as _;
 use egui::{Color32, pos2, vec2};
+use photocraft_engine::brush_preset_cmds::{MAX_FOLDER_DEPTH, MAX_NAME};
+use photocraft_engine::preset_store::PresetStoreExt as _;
 use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::brush_panel::brushes::{BrushKey, last_in_group, loaded_current_key};
 use crate::dialogs::params;
 use crate::state::Tool;
 use crate::theme::Tokens;
@@ -160,8 +163,14 @@ fn remember_boxes(app: &mut PhotocraftApp, confirmed: &DialogFields) {
 }
 
 /// Open the dialog for the tool's brush, or for `brush` (the Brush Settings panel's copy, which
-/// may be ahead of the tool's by a frame). Returns the dialog's id.
+/// may be ahead of the tool's by a frame). The preset goes after the current one. Returns the dialog's id.
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
+    let current = loaded_current_key(&app.session.tools);
+    open_at(app, brush, current)
+}
+
+/// [`open`] with the row the new preset goes after, or the group it goes into; `None` for the end of the list (#28236).
+pub(crate) fn open_at(app: &mut PhotocraftApp, brush: Option<&BrushSettings>, place: Option<BrushKey>) -> DialogId {
     let tools = &app.session.tools;
     let with_color = offers_color(app.ui.tool);
     let [capture_size, tool_settings, color] = BOXES.map(|(key, _)| opens_with(app, key));
@@ -171,10 +180,10 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
     // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
     // ahead of the tool's brush by a frame.
     let suggested = suggested_name(&tools.presets, &shown);
-    let captured = match brush.and_then(|b| serde_json::to_value(b).ok()) {
-        Some(b) => json!({ "brush": b }),
-        None => Value::Null,
-    };
+    let mut captured = json!({ "place": place });
+    if let Some(b) = brush.and_then(|b| serde_json::to_value(b).ok()) {
+        captured["brush"] = b;
+    }
     params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         // Before the first pass opens the values the name is the suggestion.
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.trim().to_string() };
@@ -277,6 +286,48 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     photocraft_engine::brush_defs::validate_brush(&brush, "brush.presets.save").map_err(|e| Label::from(e.to_string()))
 }
 
+/// Whether `brush.presets.save` takes the group and folder path as a place as they are: it trims them, refuses a name
+/// longer than [`MAX_NAME`] characters, an empty folder name and a path deeper than [`MAX_FOLDER_DEPTH`]. A name
+/// stored with spaces round it or over the limit (the store loads them) would be refused or find another group.
+fn group_place_fits(group: &str, folder: &[String]) -> bool {
+    group == group.trim()
+        && group.chars().count() <= MAX_NAME
+        && folder.len() <= MAX_FOLDER_DEPTH
+        && folder.iter().all(|f| !f.is_empty() && f == f.trim() && f.chars().count() <= MAX_NAME)
+}
+
+/// The current preset's group (empty: none), when the store can't write that group's file.
+fn refused_group(app: &PhotocraftApp) -> Option<String> {
+    let tools = &app.session.tools;
+    let group = &tools.presets.get(tools.current_preset_index()?)?.group;
+    app.session.preset_store().is_some_and(|store| store.refuses_group(group)).then(|| group.clone())
+}
+
+/// A new preset in a group whose file can't be written (over its limit, or left alone because it could not be read)
+/// would be gone at the next start: it goes out of the group, to where a preset without a place goes, and the user is
+/// told. Where it can't be written there either, or had no group to leave, the user is told that it will be gone. A
+/// disk error or a full store may clear up and would stop that place too, so the preset then stays.
+fn leave_unsaveable_group(app: &mut PhotocraftApp) {
+    let Some(group) = refused_group(app) else { return };
+    if !group.is_empty() {
+        let tools = &app.session.tools;
+        let Some(preset) = tools.current_preset_index().and_then(|i| tools.presets.get(i)) else { return };
+        let mut p = crate::brush_panel::brushes::preset_params(&preset.name, tools.current_preset_occurrence);
+        p["group"] = json!("");
+        p["folder"] = json!([]);
+        if let Err(error) = app.run("brush.presets.move", p) {
+            return super::alerts::report_error(app, error);
+        }
+    }
+    let message = if refused_group(app).is_some() {
+        tl!("The new brush can't be saved. It will be gone after a restart.").to_string()
+    } else {
+        let moved = tl!("The group “{group}” can't be saved with another brush. The new brush was moved outside the group.");
+        crate::i18n::fmt(moved, &[("group", &group)])
+    };
+    super::alerts::show(app, Alert::new(tl!("New Brush"), message));
+}
+
 /// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop. A
 /// sampled tip without a name is saved with the one the library gives it, so the new preset keeps it
 /// once the preset it came from is gone.
@@ -316,9 +367,39 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     if brush != Value::Null {
         p["brush"] = brush;
     }
+    match serde_json::from_value(params::captured(app, KEY)["place"].clone()) {
+        // The group row names the group as its first preset stores it; the engine puts the new one after the last preset
+        // stored under the name it is given, so it gets that of the last preset the row shows. A group or folder emptied
+        // while the dialog was open is no place: the new one goes to the end, and does not bring the group back.
+        // The command trims the group's name, so a name stored with spaces round it is no place it could find: the new
+        // one goes to the end, and does not land in another group of the trimmed name. A group or folder name the
+        // command refuses (too long, a path too deep) is no place either: the save would fail and make no preset.
+        Ok(Some(BrushKey::Folder { group, folder })) => {
+            if let Some(last) = last_in_group(&app.session.tools.presets, &group, &folder)
+                && group_place_fits(&last.group, &folder)
+            {
+                p["group"] = json!(last.group);
+                p["folder"] = json!(folder);
+            }
+        }
+        // A preset deleted while the dialog was open is no place: the new one goes to the end. Neither is one without a
+        // name, which the command can't address.
+        Ok(Some(key)) if key.preset_in(&app.session.tools.presets).is_some() => {
+            if let Some((name, nth)) = key.preset_name()
+                && !name.is_empty()
+            {
+                p["after"] = json!(name);
+                p["afterOccurrence"] = json!(nth);
+            }
+        }
+        _ => {}
+    }
     let outcome = app.run("brush.presets.save", p);
     if outcome.is_ok() {
         remember_boxes(app, f);
+        // The new preset is the current one: the Brushes panel shows it, not the row it was made from.
+        crate::brush_panel::brushes::reset_selection(app);
+        leave_unsaveable_group(app);
         crate::brush_picker::reveal_current(app);
     }
     super::alerts::report(app, outcome);

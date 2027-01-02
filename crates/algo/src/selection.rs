@@ -1805,6 +1805,10 @@ pub struct ColorMatcher {
     tol: f32,
     /// Whether an opaque and a fully transparent pixel never match, whatever the tolerance.
     apart: bool,
+    /// Whether opacity plays no part in a match, as for the wand on a layer: a visible pixel
+    /// matches a visible colour by its colour alone, and only a transparent pixel matches a
+    /// transparent one.
+    any_opacity: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1876,17 +1880,18 @@ impl ColorBvh {
     }
 
     /// Points with an alpha of `skip`, 0 or 1, don't count.
-    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
+    /// Only the first `dims` components are compared: 4 with opacity, 3 without.
+    fn matches_node(&self, index: usize, q: &[f32; 4], tol: f32, skip: Option<f32>, dims: usize) -> bool {
         match self.nodes.get(index) {
             Some(ColorNode::Leaf { start, end }) => {
-                let near = |p: &[f32; 4]| (0..4).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6) && skip != Some(p[3].clamp(0.0, 1.0));
+                let near = |p: &[f32; 4]| (0..dims).all(|c| (q[c] - p[c]).abs() <= tol + 1e-6) && skip != Some(p[3].clamp(0.0, 1.0));
                 self.points.get(*start..*end).is_some_and(|pts| pts.iter().any(near))
             }
             Some(ColorNode::Branch { min, max, left, right }) => {
                 if skip.is_some_and(|alpha| min[3].clamp(0.0, 1.0) == alpha && max[3].clamp(0.0, 1.0) == alpha) {
                     return false;
                 }
-                for c in 0..4 {
+                for c in 0..dims {
                     let d = if q[c] < min[c] {
                         min[c] - q[c]
                     } else if q[c] > max[c] {
@@ -1898,14 +1903,14 @@ impl ColorBvh {
                         return false;
                     }
                 }
-                self.matches_node(*left, q, tol, skip) || self.matches_node(*right, q, tol, skip)
+                self.matches_node(*left, q, tol, skip, dims) || self.matches_node(*right, q, tol, skip, dims)
             }
             None => false,
         }
     }
 
-    fn matches(&self, q: &[f32; 4], tol: f32, skip: Option<f32>) -> bool {
-        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol, skip))
+    fn matches(&self, q: &[f32; 4], tol: f32, skip: Option<f32>, dims: usize) -> bool {
+        self.nodes.len().checked_sub(1).is_some_and(|root| self.matches_node(root, q, tol, skip, dims))
     }
 }
 
@@ -1920,6 +1925,97 @@ const COLOR_INDEX_BYTES: usize = 64;
 /// still builds; it only keeps the index within the sampled pixels' own budget. On 32-bit
 /// (the web build) 1 GiB still admits every distinct colour of a 24 MP photo.
 const COLOR_INDEX_BUDGET: usize = if cfg!(target_pointer_width = "64") { 4 << 30 } else { 1 << 30 };
+
+/// Grow and Similar use the wand's one-pixel fringe outside their completed selection.
+pub struct WandFringe {
+    seed: FringeSeed,
+    /// Some seed is fully transparent.
+    transparent: bool,
+    tolerance: i32,
+    distance: ColorDistance,
+    any_opacity: bool,
+}
+
+/// What the visible seeds of a [`WandFringe`] amount to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FringeSeed {
+    /// Every seed is fully transparent: the wand gives such a selection no visible fringe.
+    Hidden,
+    /// All visible seeds are one colour: the wand's reference.
+    Single([u8; 5]),
+    /// Several visible colours.
+    Several,
+}
+
+impl WandFringe {
+    /// Samples hold up to four colour components followed by opacity. RGB leaves the fourth
+    /// colour at zero. Resolve the reference once, ignoring fully transparent samples. With
+    /// `any_opacity` the opacity of a visible seed plays no part in whether two seeds are one
+    /// colour.
+    pub fn new(seeds: impl Iterator<Item = [u8; 5]>, distance: ColorDistance, any_opacity: bool, tolerance: f32, bound: WandBound) -> Self {
+        let same = |a: [u8; 5], b: [u8; 5]| if any_opacity { a[..4] == b[..4] } else { a == b };
+        let (mut seed, mut transparent) = (FringeSeed::Hidden, false);
+        for p in seeds {
+            if p[4] == 0 {
+                transparent = true;
+                continue;
+            }
+            seed = match seed {
+                FringeSeed::Hidden => FringeSeed::Single(p),
+                FringeSeed::Single(first) if same(first, p) => seed,
+                _ => FringeSeed::Several,
+            };
+            if seed == FringeSeed::Several && transparent {
+                break;
+            }
+        }
+        Self { seed, transparent, tolerance: wand_max_diff(tolerance, bound), distance, any_opacity }
+    }
+
+    /// Whether the visible seeds are one colour, so that the wand's own rule can decide which
+    /// pixels belong to the region the fringe surrounds.
+    pub fn is_single_colour(&self) -> bool {
+        matches!(self.seed, FringeSeed::Single(_))
+    }
+
+    /// Whether the wand, clicked on the single visible seed colour, selects `pixel`: a fully
+    /// transparent pixel when a seed is transparent too, else the wand's colour distance within
+    /// its tolerance. Never true unless [`Self::is_single_colour`].
+    pub fn region_contains(&self, pixel: [u8; 5]) -> bool {
+        let FringeSeed::Single(seed) = self.seed else { return false };
+        let [r, g, b, k, a] = pixel;
+        if a == 0 && self.transparent {
+            return true;
+        }
+        let [x, y, z, black, alpha] = seed;
+        let distance = self.distance.rgb([r, g, b, a], [x, y, z, alpha]).max(i32::from(k.abs_diff(black)));
+        let opacity = if self.any_opacity { a != 0 } else { i32::from(a.abs_diff(alpha)) <= self.tolerance };
+        opacity && distance <= self.tolerance
+    }
+
+    /// A single visible seed is the wand reference. For several colours take the strongest
+    /// match along the local edge without searching the entire palette per pixel. Seeds that are
+    /// all transparent leave no visible fringe.
+    pub fn coverage(&self, pixel: [u8; 5], neighbours: impl Iterator<Item = [u8; 5]>) -> f32 {
+        let single = match self.seed {
+            FringeSeed::Hidden => return 0.0,
+            FringeSeed::Single(seed) => Some(seed),
+            FringeSeed::Several => None,
+        };
+        let [r, g, b, k, a] = pixel;
+        let mut coverage = 0;
+        for local in neighbours.filter(|p| p[4] != 0) {
+            let [x, y, z, black, alpha] = single.unwrap_or(local);
+            let distance = self.distance.rgb([r, g, b, a], [x, y, z, alpha]).max(i32::from(k.abs_diff(black)));
+            let opacity = fringe_alpha(i32::from(a), i32::from(alpha), self.any_opacity);
+            coverage = coverage.max(fringe_coverage((distance - self.tolerance) as f32, opacity));
+            if single.is_some() || coverage == 255 {
+                break;
+            }
+        }
+        f32::from(coverage) / 255.0
+    }
+}
 
 impl ColorMatcher {
     /// Creates a color matcher from selected RGBA colors and an $L_\\infty$ tolerance in $[0, 1]$.
@@ -1958,7 +2054,16 @@ impl ColorMatcher {
         // The tree keeps this list; give back the slack its doubling left.
         opaque_or_semi.shrink_to_fit();
 
-        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0), apart: false })
+        Ok(Self { has_transparent, tree: ColorBvh::build(opaque_or_semi)?, tol: tol.max(0.0), apart: false, any_opacity: false })
+    }
+
+    /// The matcher for the wand's opacity rule on a layer: a visible pixel is compared with the
+    /// visible colours by colour alone, so the result is the union of what each single colour
+    /// would select when the colours and the queried pixels are on the same grid, as the 8-bit
+    /// levels of the wand. A fully transparent pixel matches only a transparent colour.
+    pub fn ignoring_opacity(mut self) -> Self {
+        self.any_opacity = true;
+        self
     }
 
     /// The matcher for Grow: an opaque and a fully transparent pixel never match, whatever the tolerance (#31855).
@@ -1979,12 +2084,16 @@ impl ColorMatcher {
         if q[3] == 0.0 && self.has_transparent {
             return true;
         }
+        if self.any_opacity {
+            // A visible pixel never matches a transparent colour.
+            return q[3] > 0.0 && self.tree.matches(&q, self.tol, Some(0.0), 3);
+        }
         let skip = match q[3].clamp(0.0, 1.0) {
             0.0 if self.apart => Some(1.0),
             1.0 if self.apart => Some(0.0),
             _ => None,
         };
-        self.tree.matches(&q, self.tol, skip)
+        self.tree.matches(&q, self.tol, skip, 4)
     }
 }
 

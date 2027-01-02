@@ -52,6 +52,9 @@ fn with_timeline(s: &mut Session, f: impl FnOnce(&mut Option<Timeline>)) -> Resu
     photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
     *st.doc_mut() = Arc::new(doc);
     st.revision += 1;
+    // The document changed without a history state: callers that compare history alone (a RAW open
+    // finishing) must still see that it is modified.
+    st.unrecorded_edits += 1;
     st.record_unknown_damage();
     info(s)
 }

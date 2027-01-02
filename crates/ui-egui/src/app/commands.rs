@@ -23,7 +23,7 @@ impl PhotocraftApp {
         self.run_typed_with_target(crate::transform_tool::SAVE_FOR_WEB, params, Some(source)).map_err(|error| error.to_string())
     }
 
-    fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+    pub(crate) fn ensure_command_allowed(&mut self, id: &str) -> EngineResult<()> {
         // A command waits for the open live-shape question, which applies only to the document
         // as it was asked.
         if let Some(why) = crate::dialogs::live_shape_prompt::refusal(self, id) {
@@ -38,6 +38,11 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, message });
         }
+        Ok(())
+    }
+
+    fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        self.ensure_command_allowed(id)?;
         // Selecting a layer, also the one already active, shows its own values in the type controls again (#31404).
         if id == "layer.select" {
             self.ui.chosen_type_preset = None;
@@ -622,10 +627,16 @@ impl PhotocraftApp {
         if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
+        // Deleting the selected snapshot is a History jump to the snapshot above it (#30344).
+        let waits_as = crate::panels::history::waits_as(self, id, &params);
+        // That jump moves the document under an open Free Transform box, as the panel's own hold avoids.
+        if waits_as != id && self.ui.transform.is_some() {
+            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+        }
         if let Some(r) = crate::distort_ui::intercept(self, id) {
             return r.map_err(EngineError::Other);
         }
-        if let Some(r) = crate::crop_ui::intercept(self, id) {
+        if let Some(r) = crate::crop_ui::intercept(self, waits_as) {
             return r.map_err(EngineError::Other);
         }
         if let Some(r) = crate::cam_transform::intercept(self, id) {
@@ -1160,11 +1171,18 @@ impl PhotocraftApp {
             && self.view_docs.contains(id)
         {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
+            // The user's own options, kept while a paused action's Crop step shows its recorded ones, reset with them.
+            if let Some(saved) = self.paused_playbacks.crop_options.as_deref_mut() {
+                saved.fill = craft::draw::ui::crop::CropFill::Background;
+            }
         }
         // So does Content-Aware Fill once the layer selection can't use it (a smart object, a type layer, the Background
         // among other layers, several layers or none, #28492); it stays on the default after a pixel layer is active
         // again (#17687).
-        if self.ui.tool_options.crop.fill == craft::draw::ui::crop::CropFill::ContentAware && crate::crop_ui::content_aware_fill_greyed(self) {
+        // A paused action's recorded Content-Aware Fill stays until the user picks another Fill.
+        let recorded_fill = crate::crop_ui::keeps_recorded_fill(self);
+        if self.ui.tool_options.crop.fill == craft::draw::ui::crop::CropFill::ContentAware && !recorded_fill && crate::crop_ui::content_aware_fill_greyed(self)
+        {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
         }
         let same_document = match (&self.path_document, &document) {
@@ -1360,6 +1378,7 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// Cut's reasons are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast and Warp Text alerts are the engine's
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
+    use crate::enable_rules::PIN_WARP_FIRST;
     use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
@@ -1368,6 +1387,8 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::DIFFUSE_EMPTY;
     use photocraft_engine::filters::MINIMUM_EMPTY;
+    use photocraft_engine::filters::MOTION_BLUR_EMPTY;
+    use photocraft_engine::filters::OFFSET_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
@@ -1391,6 +1412,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         DIFFUSE_EMPTY,
         BOX_BLUR_EMPTY,
         MINIMUM_EMPTY,
+        OFFSET_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
         CAF_LOCKED_OUTPUT,
@@ -1400,11 +1422,13 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         COLOR_BALANCE_BITMAP_ALERT,
         HIDDEN,
         SELECTED_AREA_EMPTY,
+        MOTION_BLUR_EMPTY,
         WARP_TEXT_LOCKED,
         WARP_TEXT_ONE_LOCKED,
         EMPTY_AREA_COPY,
         EMPTY_AREA_CUT,
         PICTURE_FRAME_TOO_SMALL,
+        PIN_WARP_FIRST,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -1412,6 +1436,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         let text = match reason {
             BOX_BLUR_EMPTY => tl!("Could not complete the Box Blur command because the selected area is empty."),
             MINIMUM_EMPTY => tl!("Could not complete the Minimum command because the selected area is empty."),
+            OFFSET_EMPTY => tl!("Could not complete the Offset command because the selected area is empty."),
             GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
             LAYER_LOCKED => tl!("the layer is locked"),
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),
@@ -1420,11 +1445,13 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
             HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
+            MOTION_BLUR_EMPTY => tl!("Could not complete the Motion Blur command because the selected area is empty."),
             EMPTY_AREA_COPY => tl!("Copy found no pixels: the selected area is empty."),
             EMPTY_AREA_CUT => tl!("Cut found no pixels: the selected area is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }
+            PIN_WARP_FIRST => tl!("Apply or cancel the pin warp first."),
             _ => tl!(reason),
         };
         Some(format!("{}{text}", without_wrapper(before)))
@@ -1464,6 +1491,20 @@ mod crystallize_empty_layer_alert_tests {
         let error = crate::i18n::with_language(language, || app.run("filter.pixelate.crystallize", json!({}))).unwrap_err();
         assert!(error.ends_with(EMPTY), "the error stays English for automation: {error}");
         assert_eq!(app.ui.status, "La zone est vide");
+    }
+
+    #[test]
+    fn motion_blur_on_an_empty_layer_shows_its_translated_message_and_adds_no_history_state() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16, "background": "transparent"})).unwrap();
+        use photocraft_engine::filters::MOTION_BLUR_EMPTY;
+        let catalog: &'static str = format!("\t{MOTION_BLUR_EMPTY}\tLa zone est vide\n").leak();
+        let language = crate::i18n::fixture_lang("fr", catalog);
+        let error = crate::i18n::with_language(language, || app.run("filter.blur.motionBlur", json!({"angle": 30, "distance": 10}))).unwrap_err();
+        assert!(error.ends_with(MOTION_BLUR_EMPTY), "the error stays English for automation: {error}");
+        assert_eq!(app.ui.status, "La zone est vide");
+        assert!(app.ui.status_error);
+        assert_eq!(app.session.active().unwrap().history.past_len(), 0, "no history state was added");
     }
 }
 

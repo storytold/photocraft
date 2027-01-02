@@ -2159,6 +2159,49 @@ fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
     }
 }
 
+/// #29255: at 100% zoom the selection tool counts the column right of a solid rectangle as inside. The Ctrl press it hands
+/// to Move keeps that decision, so Auto-Select does not pick the opaque layer below and only the adjustment and the
+/// selection move.
+#[test]
+fn a_ctrl_drag_from_the_shifted_edge_keeps_the_adjustment_despite_auto_select() {
+    let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    // The first pixel beyond the selection's right edge, then its bottom edge.
+    for (from, to) in [([30.5, 20.0], [60.5, 20.0]), ([20.0, 30.5], [20.0, 60.5])] {
+        let (mut app, id) = masked_layer_without_pixels("adjustment");
+        // The Background made an ordinary, unlocked and opaque layer: Auto-Select can pick it.
+        let below = app.session.active().unwrap().doc.layers[0].id;
+        app.session
+            .edit("unlock", |doc, _| {
+                let layer = doc.layer_mut(below).unwrap();
+                layer.locks = Default::default();
+                layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 100, 80), &[1.0, 0.0, 0.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+        assert!(!app.session.active().unwrap().doc.is_background(below));
+        app.ui.mask_target = false;
+        app.sync_mask_targets();
+        app.ui.tool = Tool::RectMarquee;
+        app.ui.tool_options.move_auto_select = true;
+        let i = app.session.active_index().unwrap();
+        app.ui.views[i].zoom = 1.0;
+        let (dx, dy) = ((to[0] - from[0]) as i32, (to[1] - from[1]) as i32);
+        let selection = |app: &PhotocraftApp| app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        let steps = app.session.active().unwrap().history.past_len();
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, ctrl);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, ctrl);
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, ctrl);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.active_layer, Some(id), "{from:?}: the adjustment stays the active layer");
+        assert_eq!(selection(&app), Rect::new(10 + dx, 10 + dy, 30 + dx, 30 + dy), "{from:?}: the selection moved");
+        let mask = |x, y| st.doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+        assert_eq!(mask(10 + dx, 10 + dy), 0.0, "{from:?}: the adjustment's mask moved");
+        let lower = st.doc.layer(below).unwrap().surface().unwrap();
+        assert_eq!([(5, 5), (95, 5), (5, 75), (95, 75)].map(|(x, y)| lower.sample_channel(x, y, 3)), [1.0; 4], "{from:?}: the layer below did not move");
+        assert_eq!(st.history.past_len(), steps + 1, "{from:?}: one step");
+    }
+}
+
 /// An adjustment layer's unlinked mask stays put, in the preview and after the release, when the layer itself is dragged
 /// with a selection; targeted, the mask gives up its selected part (#27066).
 #[test]
@@ -2217,4 +2260,32 @@ fn masked_layer_without_pixels(kind: &str) -> (Box<PhotocraftApp>, photocraft_do
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, id)
+}
+
+/// #29255: the linked mask and the outline move together even though the layer has no pixels to float.
+#[test]
+fn dragging_an_adjustment_or_fill_carries_the_selection_from_preview_through_undo() {
+    let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    for (kind, tool, mods) in
+        [("adjustment", Tool::Move, egui::Modifiers::NONE), ("fill", Tool::Move, egui::Modifiers::NONE), ("adjustment", Tool::RectMarquee, ctrl)]
+    {
+        let (mut app, id) = masked_layer_without_pixels(kind);
+        app.ui.mask_target = false;
+        app.sync_mask_targets();
+        app.ui.tool = tool;
+        let selection = |app: &PhotocraftApp| app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        let lower_patch = |app: &PhotocraftApp, x| app.session.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, 55, 0);
+        let before = selection(&app);
+        let steps = app.session.active().unwrap().history.past_len();
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, mods);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 50.0, y: 20.0, pressure: 1.0 }, mods);
+        assert_eq!(crate::canvas::tools::selection::shown_offset(&app), Some((30, 0)), "{kind}, {tool:?} preview");
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 20.0 }, mods);
+        assert_eq!(selection(&app), Rect::new(40, 10, 60, 30), "{kind}, {tool:?} release");
+        assert_eq!((lower_patch(&app, 15), lower_patch(&app, 45)), (1.0, 0.0));
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(selection(&app), before);
+        assert_eq!((lower_patch(&app, 15), lower_patch(&app, 45)), (0.0, 1.0));
+    }
 }

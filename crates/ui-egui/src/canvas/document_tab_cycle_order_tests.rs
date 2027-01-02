@@ -49,7 +49,8 @@ fn files_opened_together_are_cycled_in_the_order_of_the_set() {
         app.run("file.new", json!({"width": 4, "height": 4, "name": name})).unwrap();
         let (index, id) = (app.session.active_index().unwrap(), app.session.active().unwrap().doc.id);
         let order = Some(OpenOrder { batch, seq });
-        let tab = OpenTab { job: JobId(100 + seq as u64), name, path: None, error_source: None, slot: None, order };
+        let tab =
+            OpenTab { job: JobId(100 + seq as u64), name, path: None, error_source: None, slot: None, order, may_be_raw: crate::jobs_ui::RawGuess::not_raw() };
         app.jobs.opens.retain(|open| open.order != order);
         jobs_ui::finish_open_tab(app, &tab, &json!({"document": index, "docId": id.0})).unwrap();
         id
@@ -63,6 +64,7 @@ fn files_opened_together_are_cycled_in_the_order_of_the_set() {
             error_source: None,
             slot: None,
             order: Some(OpenOrder { batch, seq }),
+            may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
         }));
         batch
     };

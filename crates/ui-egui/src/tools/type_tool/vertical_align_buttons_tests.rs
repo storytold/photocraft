@@ -116,6 +116,7 @@ fn a_background_text_edit_decides_by_its_own_document() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     // The same file opened twice, its copy of the layer turned horizontal.
     let twin = app.session.active().unwrap().doc.as_ref().clone();

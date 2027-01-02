@@ -15,8 +15,9 @@ use crate::canvas::compare_split::COMMAND as COMPARE;
 pub(crate) const PATTERN_PREVIEW_PREF: &str = "patternPreviewWarning";
 
 /// The ids `panel_docking::command` runs for Window › panels and Type › Panels.
-const PANEL_IDS: [&str; 30] = [
+const PANEL_IDS: [&str; 31] = [
     "window.panel.layerComps",
+    "window.panel.libraries",
     "window.panel.layers",
     "window.panel.history",
     "window.panel.navigator",

@@ -152,6 +152,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     let mut layers = None;
     let (view, eyes, layer) = (st.channel_view.clone(), eyes_of(st), st.active_layer);
     let mut at = past;
+    let mut first_plate = false;
     while at != target {
         // History Options: visibility changes that are not history states stay as they are,
         // step by step as Undo / Redo keep them, except on the layers whose visibility the step
@@ -180,7 +181,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
         crate::symmetry_cmds::restore_state_symmetry(st);
-        crate::channel_cmds::pass_quick_mask_row(st, &doc, left, undoing, quick_mask_before != doc.quick_mask.is_some());
+        first_plate |= crate::channel_cmds::pass_quick_mask_row(st, &doc, left, undoing, quick_mask_before != doc.quick_mask.is_some());
         // A layer mask targeted by a change made above is dropped where the state passed has none on its active layer,
         // as `fix_view` does at each Redo: the jump installs only its last document.
         crate::channel_cmds::drop_missing_mask_target(st, &doc, active);
@@ -197,7 +198,13 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     // Stepping only over selection changes keeps a clean document clean (#6865).
     let keep_clean = st.keeps_clean(&start);
     crate::restore_target(st, layers);
+    // Multichannel to Grayscale leaves the view that Undo and Redo give, which the loop made.
+    let passed = first_plate.then(|| st.channel_view.clone());
     let kept = carry_view(st, &start, layer, view) && st.active_layer == layer;
+    if let Some(passed) = passed {
+        st.channel_view = passed;
+        channel_cmds::fix_view(st);
+    }
     // Other eyes change the picture anywhere, also between two states with the same pixels.
     let other_eyes = eyes_of(st) != eyes;
     st.finish_history_move(view_only, keep_clean, if other_eyes { None } else { damage });

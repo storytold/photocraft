@@ -204,12 +204,18 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
 /// Fold ordinary edits while retaining real Clear History and irreversible purge boundaries.
 fn consolidate(s: &mut Session, group: &ActionHistory) {
     for before in &group.before {
+        let notes = crate::presets::gradients::given_states(s, before.id);
         let Some(st) = s.docs.iter_mut().find(|st| st.doc.id == before.id) else { continue };
         if st.history.was_purged_since(&before.saved.history) {
             st.history.end_visibility_capture();
             continue;
         }
         let mut history = before.saved.history.clone();
+        // The preset notes the action's steps made name states that are gone; the one state it leaves takes them over, or
+        // the state it started from when it leaves the document as it was.
+        let first_made = before.saved.history.next_state_id();
+        let carried: Vec<u64> = notes.into_iter().filter(|state| *state >= first_made && st.history.derives_from(*state)).collect();
+        let mut folded_into = None;
         // The view the action's one state brings back and makes again, joined from those of its steps.
         let mut joined_view = None;
         // Discarded command-local rows may have been visible while a dialog was open. Their
@@ -260,6 +266,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             }
             history.add_current_visibility(&visibility);
             st.coalesce = None;
+            folded_into = Some(history.current_id());
             // Undo and Redo of the one state bring the channel view back as those of the steps would, the first ones included
             // that have fallen off the list. A later state has a higher id.
             let start = &before.saved.history;
@@ -310,6 +317,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));
             crate::channel_cmds::keep_step_view(st, from, Some(before.channel_view.clone()), Some(after));
         }
+        // No state folded: the document is as it was, and so is its current state, which the notes the steps made now describe.
+        let state = folded_into.unwrap_or_else(|| before.saved.history.current_id());
+        crate::presets::gradients::carry_given(s, before.id, &carried, state);
     }
 }
 

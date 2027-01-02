@@ -59,11 +59,21 @@ pub struct DocState {
     pub saved_revision: u64,
     /// The saved and spot channels in the file, by name: File › Revert reads the same channels again.
     pub(crate) saved_channels: Vec<(String, photocraft_doc::ChannelId)>,
+    /// How many saves and copies have written the document's own file. Who compares it across a span learns whether
+    /// the file was rewritten meanwhile, also by a copy, which leaves [`Self::saved_revision`] alone.
+    pub own_file_writes: u64,
     /// Whether another document's save may have written over this one's file, which is not known yet. Until it is, the
     /// document reads as unsaved and [`Self::file_to_save`] is `None`; `path` and `saved_revision` stay as they are.
     pub file_in_question: bool,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
+    /// How many edits changed the document without making a history state (layer visibility while History Options ›
+    /// Make Layer Visibility Changes Undoable is off, a pattern rename): such an edit leaves the history as it was, so
+    /// the history alone cannot tell that the document changed.
+    pub unrecorded_edits: u64,
+    /// How much of `revision` came from changes that leave the document as it is: a change of the layer selection, a
+    /// redraw of type layers whose font arrived later. See [`Self::document_revision`].
+    pub quiet_revision: u64,
     /// Area changed since revision [`DocState::damage_from`] (None = assume everything changed):
     /// the latest revision's, or a whole command's when it made several.
     pub last_damage: Option<photocraft_geom::Rect>,
@@ -384,8 +394,11 @@ impl DocState {
             revision: 1,
             saved_revision: 1,
             saved_channels,
+            own_file_writes: 0,
             file_in_question: false,
             view_revision: 0,
+            unrecorded_edits: 0,
+            quiet_revision: 0,
             last_damage: None,
             damage_span: None,
             damage_log: Default::default(),
@@ -596,10 +609,17 @@ impl DocState {
             self.saved_revision = self.revision;
         }
     }
+    /// The revision without the changes that leave the document as it is (a layer selection, a type layer redrawn for
+    /// its font): it differs between two readings only when the document, or a view setting saved with it, changed in
+    /// between, with a history state or without one (a new timeline, Content Credentials).
+    pub fn document_revision(&self) -> u64 {
+        self.revision.wrapping_sub(self.quiet_revision)
+    }
     /// Move to the next revision for a change of the layer selection, which is not an edit:
     /// readers keyed on the revision follow it, a clean document stays clean, and no pixels need
     /// drawing again.
     pub(crate) fn bump_selection_revision(&mut self) {
+        self.quiet_revision += 1;
         self.bump_revision(self.at_saved_revision());
         self.last_damage = Some(photocraft_geom::Rect::EMPTY);
         self.record_damage();
@@ -1322,6 +1342,21 @@ mod damage_log_tests {
         st.last_damage = None;
         st.record_damage();
         assert_eq!(st.damage_since(before), None);
+    }
+
+    #[test]
+    fn document_revision_ignores_a_layer_selection_and_nothing_else() {
+        let doc = Document::new("test", Size::new(40, 40), ColorMode::Rgb, SampleType::U8);
+        let mut st = DocState::new(doc, None);
+        let at = st.document_revision();
+        st.bump_selection_revision();
+        assert_eq!(st.document_revision(), at, "a selection leaves the document as it is");
+        assert_ne!(st.revision, at, "but moves the revision");
+        st.bump_view_revision(false);
+        assert_ne!(st.document_revision(), at, "a view setting saved with the document is a change");
+        let at = st.document_revision();
+        st.bump_revision(false);
+        assert_ne!(st.document_revision(), at, "an edit is a change");
     }
 
     #[test]

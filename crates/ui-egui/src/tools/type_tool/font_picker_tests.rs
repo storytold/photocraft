@@ -119,6 +119,7 @@ fn hovering_a_font_previews_the_same_face_as_committing_to_the_selection() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
 
     crate::type_font_preview::set(&mut app, "Inter".into());
@@ -178,6 +179,7 @@ fn the_preview_sets_the_type_layers_text_or_the_selection_being_typed() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     assert_eq!(super::preview_text(&app).as_deref(), Some("Hello world"), "the whole text, on one line");
     if let Some(ed) = app.ui.text_edit.as_mut() {
@@ -462,6 +464,7 @@ fn the_preview_applies_unicode_selection_ranges() {
         created: false,
         mask: false,
         mask_start_mode: None,
+        vertical_mask: false,
     });
     assert_eq!(super::preview_text(&app).as_deref(), Some("🙂e\u{301}中 world"), "the whole text, on one line");
     if let Some(ed) = app.ui.text_edit.as_mut() {

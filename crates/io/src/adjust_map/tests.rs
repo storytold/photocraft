@@ -234,6 +234,16 @@ fn roundtrips() {
     };
     let b = write(&ink);
     assert_eq!(parse(&b[0].0, &b[0].1, None, Channels::Cmyk), ink);
+    // A black curve with an intermediate anchor on the diagonal renders neutrally but is still the user's record.
+    let anchored = Adjustment::Curves {
+        master: pts(&[(0, 0), (255, 255)]),
+        per_channel: [pts(&[(0, 0), (255, 255)]), pts(&[(0, 30), (255, 255)]), pts(&[(0, 0), (255, 255)])],
+        space: ToneSpace::Cmyk,
+        black: pts(&[(0, 0), (128, 128), (255, 255)]),
+        pencil: false,
+    };
+    let b = write(&anchored);
+    assert_eq!(parse(&b[0].0, &b[0].1, None, Channels::Cmyk), anchored);
     let inkl = Adjustment::Levels { master: lc(0, 255), per_channel: [lc(0, 255), lc(5, 250), lc(0, 255)], space: ToneSpace::Cmyk, black: lc(30, 255) };
     let b = write(&inkl);
     assert_eq!(parse(&b[0].0, &b[0].1, None, Channels::Cmyk), inkl);
