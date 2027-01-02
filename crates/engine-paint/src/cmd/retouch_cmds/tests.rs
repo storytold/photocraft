@@ -81,7 +81,7 @@ fn a_hugely_scaled_clone_source_is_refused_before_the_dense_read() {
     let which = sample_layers(&json!({"sampleLayer": "current"}), "paint.cloneStamp").unwrap();
     let source = super::clone_sampling::resolve(&s, &json!({"sampleLayer": "current"}), "paint.cloneStamp").unwrap();
     // 1000x: a 100x100 destination asks for a ~100000x100000 source window.
-    let map = Mapping { source: (0.0, 0.0), anchor: (0.0, 0.0), m: [1000.0, 0.0, 0.0, 1000.0], document: None };
+    let map = Mapping { source: (0.0, 0.0), anchor: (0.0, 0.0), m: [1000.0, 0.0, 0.0, 1000.0], document: None, frame: None };
     let r = clone_sample(&d.doc, Some(id), surf, which, &source, Rect::new(0, 0, 100, 100), &map, false, "paint.cloneStamp");
     assert!(r.is_err());
 }
@@ -94,7 +94,7 @@ fn periodic_clone_preview_interpolates_across_transformed_source_seam() {
         paint_layer(&mut s, |x, _| if x == 0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] });
         let before = s.active().unwrap().doc.clone();
         // A rotated mapping samples halfway between the last and first columns.
-        let map = Mapping { source: (31.5, 10.0), anchor: (0.0, 0.0), m: [0.0, 1.0, -1.0, 0.0], document: None };
+        let map = Mapping { source: (31.5, 10.0), anchor: (0.0, 0.0), m: [0.0, 1.0, -1.0, 0.0], document: None, frame: None };
         let r = Rect::new(0, 0, 1, 1);
         let wrapped = clone_preview_periodic(&s, r, &map, "current", true).unwrap();
         assert_eq!(wrapped.px, [[0.5, 0.0, 0.5, 1.0]]);
@@ -227,7 +227,7 @@ fn clone_preview_matches_source_without_mutating_session() {
         s.execute("cloneSource.set", json!({"source": [8,8]})).unwrap();
         let revision = s.active().unwrap().revision;
         let slots = s.presets().clone.clone();
-        let map = Mapping { source: (8.0, 8.0), anchor: (20.0, 20.0), m: [1.0, 0.0, 0.0, 1.0], document: None };
+        let map = Mapping { source: (8.0, 8.0), anchor: (20.0, 20.0), m: [1.0, 0.0, 0.0, 1.0], document: None, frame: None };
         let buf = clone_preview(&s, Rect::new(20, 20, 21, 21), &map, "current").unwrap();
         let expected = rgba(&s, 8, 8);
         for (actual, expected) in buf.px[0].iter().zip(expected) {
@@ -3364,7 +3364,7 @@ fn clone_preview_reads_another_document() {
     use crate::presets::clone_source::{Mapping, SourceDoc};
     let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
     let source = SourceDoc { id: s.documents()[0].doc.id, serial: s.document_serial(s.documents()[0].doc.id).unwrap(), layer: s.documents()[0].active_layer };
-    let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source) };
+    let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source), frame: None };
     // The public preview API's explicit mapping remains independent of the selected slot.
     s.execute("cloneSource.select", json!({"index": 1})).unwrap();
     let slots = s.presets().clone.clone();
@@ -3383,7 +3383,7 @@ fn a_kept_preview_mapping_does_not_read_a_later_document_with_the_closed_sources
         let mut s = two_documents(8, ramp, |_, _| [0.0, 0.0, 1.0, 1.0], [10, 12]);
         let id = s.documents()[0].doc.id;
         let source = SourceDoc { id, serial: s.document_serial(id).unwrap(), layer: s.documents()[0].active_layer };
-        let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source) };
+        let map = Mapping { source: (10.0, 12.0), anchor: (30.0, 30.0), m: [1.0, 0.0, 0.0, 1.0], document: Some(source), frame: None };
         let rect = Rect::new(30, 30, 31, 31);
         let preview = |s: &Session| if kind == "clone" { clone_preview(s, rect, &map, "current") } else { healing_preview(s, rect, &map, "current") };
         preview(&s).unwrap();

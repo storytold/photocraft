@@ -159,7 +159,7 @@ pub fn healing_preview_with_options(
 
 /// The image beneath a clone overlay, always from the document being painted.
 pub fn clone_destination_preview(s: &Session, rect: Rect, wrap: bool) -> Result<photocraft_compose::Buffer> {
-    let map = crate::presets::clone_source::Mapping { source: (0.0, 0.0), anchor: (0.0, 0.0), m: [1.0, 0.0, 0.0, 1.0], document: None };
+    let map = crate::presets::clone_source::Mapping { source: (0.0, 0.0), anchor: (0.0, 0.0), m: [1.0, 0.0, 0.0, 1.0], document: None, frame: None };
     preview_periodic(s, rect, &map, "all", wrap, PreviewSource::Destination)
 }
 

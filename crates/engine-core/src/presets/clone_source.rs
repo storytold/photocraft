@@ -9,10 +9,11 @@
 //! 30° counter-clockwise on screen (Photoshop's sense).
 //!
 //! A slot remembers the document its source was set in, so ⌥-clicking in one open document and
-//! painting in another clones across them, as in Photoshop.
+//! painting in another clones across them, as in Photoshop. It remembers the timeline frame too, so
+//! a source picked on one frame is what another frame clones ([`CloneSource::frame`]).
 
 use crate::presets::PresetsExt;
-use photocraft_doc::{DocId, LayerId};
+use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_geom::Rect;
 use photocraft_paint::retouch::Region;
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,13 @@ pub struct CloneSource {
     /// the same one (a native copy keeps its original's), and it must not become the source.
     #[serde(default)]
     pub document_closed: bool,
+    /// Timeline frame (0-based) the source was picked on; `None` without a timeline.
+    #[serde(default)]
+    pub frame: Option<usize>,
+    /// Timeline frame paired with `frame` (first aligned stroke after setting it), as `anchor` is
+    /// with `source`: later aligned strokes sample as many frames away as that stroke did.
+    #[serde(default)]
+    pub anchor_frame: Option<usize>,
     /// W and H in percent.
     pub scale: [f64; 2],
     /// Degrees, counter-clockwise.
@@ -67,6 +75,8 @@ impl Default for CloneSource {
             layer: None,
             document: None,
             document_closed: false,
+            frame: None,
+            anchor_frame: None,
             scale: [100.0, 100.0],
             rotation: 0.0,
             flip_h: false,
@@ -102,11 +112,22 @@ impl CloneSource {
     pub fn open_document(&self) -> Option<DocId> {
         self.document.filter(|_| !self.document_closed)
     }
+    /// The frame a stroke in document `painting` samples, when it is not the one its timeline shows.
+    /// A source in another document is read as that document stands.
+    fn sampled_frame(&self, painting: &Document, aligned: bool) -> Option<usize> {
+        let timeline = painting.timeline.as_ref()?;
+        let picked = self.frame.filter(|_| self.document == Some(painting.id))?;
+        let frame = match self.anchor_frame.filter(|_| aligned) {
+            Some(anchor) => timeline.current.saturating_add(picked).saturating_sub(anchor),
+            None => picked,
+        };
+        Some(frame.min(timeline.duration.saturating_sub(1))).filter(|f| *f != timeline.current)
+    }
     /// `document` is the source document's index among the open documents (`null` when it was
     /// closed or never recorded).
     fn to_json(&self, i: usize, document: Option<usize>) -> Value {
         json!({
-            "index": i, "source": self.source, "anchor": self.anchor, "lastAnchor": self.last_anchor, "offset": self.offset(), "layer": self.layer, "document": document, "documentId": self.document,
+            "index": i, "source": self.source, "anchor": self.anchor, "lastAnchor": self.last_anchor, "offset": self.offset(), "layer": self.layer, "document": document, "documentId": self.document, "frame": self.frame,
             "width": self.scale[0], "height": self.scale[1], "linked": self.linked, "rotation": self.rotation, "flipH": self.flip_h, "flipV": self.flip_v,
         })
     }
@@ -173,6 +194,8 @@ pub struct Mapping {
     pub anchor: (f64, f64),
     pub m: [f64; 4],
     pub document: Option<SourceDoc>,
+    /// The timeline frame to read instead of the one the painted document shows.
+    pub frame: Option<usize>,
 }
 
 impl Mapping {
@@ -238,11 +261,13 @@ pub fn remember_mapping(s: &mut Session, p: &Value, map: &Mapping) {
     if !uses_slot(p) {
         return;
     }
+    let painted = s.active().and_then(|st| st.doc.timeline.as_ref()).map(|t| t.current);
     let slot = s.presets_mut().clone.active_mut();
     let anchor = [map.anchor.0, map.anchor.1];
     slot.last_anchor = Some(anchor);
     if p.get("aligned").and_then(Value::as_bool).unwrap_or(true) {
         slot.anchor = Some(anchor);
+        slot.anchor_frame = slot.anchor_frame.or(painted);
     }
 }
 
@@ -269,10 +294,10 @@ pub fn resolve(s: &Session, p: &Value, first: (f64, f64), cmd: &str) -> Result<(
     };
     if let Some([dx, dy]) = offset {
         let a = anchor_param.unwrap_or(first);
-        return Ok((Mapping { source: (a.0 + dx, a.1 + dy), anchor: a, m, document: None }, None));
+        return Ok((Mapping { source: (a.0 + dx, a.1 + dy), anchor: a, m, document: None, frame: None }, None));
     }
     if let Some([sx, sy]) = source {
-        return Ok((Mapping { source: (sx, sy), anchor: anchor_param.unwrap_or(first), m, document: None }, None));
+        return Ok((Mapping { source: (sx, sy), anchor: anchor_param.unwrap_or(first), m, document: None, frame: None }, None));
     }
     let Some(src) = slot.source else { return Err(bad(cmd, "missing `source` ([x,y]) or `offset` ([dx,dy]); or set one with cloneSource.set")) };
     let src = (src[0], src[1]);
@@ -284,7 +309,15 @@ pub fn resolve(s: &Session, p: &Value, first: (f64, f64), cmd: &str) -> Result<(
         return Err(bad(cmd, SOURCE_CLOSED));
     }
     let document = slot.source_doc(s.active().map(|d| d.doc.id), |id| s.document_serial(id));
-    Ok((Mapping { source: src, anchor, m, document }, aligned.then_some([anchor.0, anchor.1])))
+    let frame = sampled_frame(s, p);
+    Ok((Mapping { source: src, anchor, m, document, frame }, aligned.then_some([anchor.0, anchor.1])))
+}
+
+/// The timeline frame a stroke with params `p` from the active slot reads instead of the one shown:
+/// `None` when they are the same, or the call names its own source.
+pub fn sampled_frame(s: &Session, p: &Value) -> Option<usize> {
+    let aligned = p.get("aligned").and_then(Value::as_bool).unwrap_or(true);
+    s.presets().clone.active().sampled_frame(&s.active()?.doc, aligned).filter(|_| uses_slot(p))
 }
 
 /// The Clone Source overlay's blend mode applied to one pixel: the source `src` over the image
@@ -441,6 +474,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
             Some(&**s.documents().get(index).ok_or_else(|| bad(CMD, "the source document is not open"))?)
         }
     };
+    let frame = doc.and_then(|st| st.doc.timeline.as_ref()).map(|t| t.current);
     let (document, active_layer) = (doc.map(|st| st.doc.id), doc.and_then(|st| st.active_layer).map(|id| id.0));
     // Build the edited slot off to the side so a rejected coordinate or sum is atomic.
     let mut slot = s.presets().clone.slots[i].clone();
@@ -452,6 +486,8 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         slot.layer = p.get("layer").and_then(Value::as_u64).or(active_layer);
         slot.document = document;
         slot.document_closed = false;
+        slot.frame = frame;
+        slot.anchor_frame = None;
     }
     if let Some([dx, dy]) = offset {
         // Edit the pairing shown in the panel, including an unaligned stroke or a live preview.
@@ -558,7 +594,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Clone Sources",
             menu: &[],
             shortcut: None,
-            params: "{} → {active,sources:[{index,source,anchor,lastAnchor,offset,layer,document,documentId,width,height,linked,rotation,flipH,flipV}],overlay}; offset is source minus the last used destination reference in document pixels",
+            params: "{} → {active,sources:[{index,source,anchor,lastAnchor,offset,layer,document,documentId,frame,width,height,linked,rotation,flipH,flipV}],overlay}; frame is the timeline frame the source was picked on; offset is source minus the last used destination reference in document pixels",
             enabled: always,
             run: list,
             journal: false,
@@ -614,11 +650,23 @@ mod tests {
         // Issue repro: a 3e9 source with a rotation makes the mapping a resample,
         // so source_rect sees mapped coordinates far outside i32. Must clamp, not
         // overflow (debug panic) or wrap (release, inverted rect).
-        let m = Mapping { source: (3_000_000_000.0, 0.0), anchor: (10.0, 10.0), m: transform_matrix([100.0, 100.0], 45.0, false, false), document: None };
+        let m = Mapping {
+            source: (3_000_000_000.0, 0.0),
+            anchor: (10.0, 10.0),
+            m: transform_matrix([100.0, 100.0], 45.0, false, false),
+            document: None,
+            frame: None,
+        };
         let r = m.source_rect(Rect::new(0, 0, 24, 16));
         assert!(r.x0 <= r.x1 && r.y0 <= r.y1, "rect must stay ordered: {r:?}");
         // A negative source must clamp the same way.
-        let m = Mapping { source: (-3_000_000_000.0, 0.0), anchor: (10.0, 10.0), m: transform_matrix([100.0, 100.0], 45.0, false, false), document: None };
+        let m = Mapping {
+            source: (-3_000_000_000.0, 0.0),
+            anchor: (10.0, 10.0),
+            m: transform_matrix([100.0, 100.0], 45.0, false, false),
+            document: None,
+            frame: None,
+        };
         let r = m.source_rect(Rect::new(0, 0, 24, 16));
         assert!(r.x0 <= r.x1 && r.y0 <= r.y1, "rect must stay ordered: {r:?}");
     }
@@ -648,7 +696,7 @@ mod tests {
 
     #[test]
     fn source_rect_normal_case_unchanged() {
-        let m = Mapping { source: (200.0, 0.0), anchor: (10.0, 10.0), m: [1.0, 0.0, 0.0, 1.0], document: None };
+        let m = Mapping { source: (200.0, 0.0), anchor: (10.0, 10.0), m: [1.0, 0.0, 0.0, 1.0], document: None, frame: None };
         assert_eq!(m.source_rect(Rect::new(0, 0, 24, 16)), Rect::new(188, -12, 216, 8));
     }
 
@@ -659,13 +707,13 @@ mod tests {
             px.copy_from_slice(&[1.0, 0.0, 0.0, 1.0]);
         }
         for at in [(3.0e9, 0.0), (0.0, 3.0e9), (-3.0e9, 0.0), (f64::MAX, f64::MAX), (f64::INFINITY, 0.0), (f64::NAN, 0.0)] {
-            let map = Mapping { source: at, anchor: (0.0, 0.0), m: [1.0, 0.0, 0.0, 1.0], document: None };
+            let map = Mapping { source: at, anchor: (0.0, 0.0), m: [1.0, 0.0, 0.0, 1.0], document: None, frame: None };
             assert_eq!(resample(&source, Rect::new(0, 0, 1, 1), &map, Some(3)).data, vec![0.0; 4]);
         }
         // The unrepresentable left neighbour is transparent, while the neighbour at MIN
         // remains valid. Do not saturate both neighbours onto the same edge pixel.
         source.rect = Rect::new(i32::MIN, 0, i32::MIN + 2, 2);
-        let map = Mapping { source: (f64::from(i32::MIN) - 0.25, 0.0), anchor: (0.0, 0.0), m: [1.0, 0.0, 0.0, 1.0], document: None };
+        let map = Mapping { source: (f64::from(i32::MIN) - 0.25, 0.0), anchor: (0.0, 0.0), m: [1.0, 0.0, 0.0, 1.0], document: None, frame: None };
         assert_eq!(resample(&source, Rect::new(0, 0, 1, 1), &map, Some(3)).data, vec![1.0, 0.0, 0.0, 0.75]);
     }
 }
