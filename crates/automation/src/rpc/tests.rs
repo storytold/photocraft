@@ -730,6 +730,30 @@ fn doc_export_layers_writes_only_beneath_the_write_root() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// #31009: a protected PDF can't replace the document's own file, also when the target is spelled relative to the write
+/// root and the document was opened by its absolute path: the save compares where the write lands.
+#[test]
+fn doc_save_refuses_a_protected_pdf_over_the_documents_own_file_in_a_workspace() {
+    let base = std::env::temp_dir().join(format!("pc-doc-save-protected-{}", std::process::id()));
+    let root = base.join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
+    h.handle("doc.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+    h.handle("doc.save", json!({"path": "own.pdf"})).unwrap();
+    let own = root.join("own.pdf");
+    h.handle("doc.open", json!({"path": own.to_string_lossy()})).unwrap();
+    let encrypted = |path: &std::path::Path| std::fs::read(path).unwrap().windows(8).any(|w| w == b"/Encrypt");
+    let refused = h.handle("doc.save", json!({"path": "own.pdf", "pdfOpenPassword": "hunter2"})).unwrap_err().to_string();
+    assert!(refused.contains("own file") && !refused.contains("hunter2"), "{refused}");
+    assert!(!encrypted(&own), "the document's file is untouched");
+    let copy = h.handle("doc.save", json!({"path": "copy.pdf", "pdfOpenPassword": "hunter2"})).unwrap();
+    assert!(copy.to_string().contains(photocraft_engine::file_cmds::pdf_security::NOT_RECORDED), "{copy}");
+    assert!(encrypted(&root.join("copy.pdf")));
+    // Release directory capabilities before cleanup on Windows.
+    drop(h);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn doc_export_data_sets_refuse_collisions_and_import_reads_the_root() {
     let base = std::env::temp_dir().join(format!("pc-doc-data-sets-{}", std::process::id()));

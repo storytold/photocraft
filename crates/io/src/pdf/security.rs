@@ -311,8 +311,9 @@ pub fn protect(bytes: Vec<u8>, security: &PdfSecurity) -> Result<Vec<u8>, IoErro
     protect_with_entropy(bytes, security, &entropy)
 }
 
-/// [`protect`] with the given entropy, so tests get the same file every time.
-pub fn protect_with_entropy(bytes: Vec<u8>, security: &PdfSecurity, entropy: &Entropy) -> Result<Vec<u8>, IoError> {
+/// [`protect`] with the given entropy, so tests get the same file every time. Not public: only
+/// [`protect`], with fresh entropy, may be called from another crate.
+pub(crate) fn protect_with_entropy(bytes: Vec<u8>, security: &PdfSecurity, entropy: &Entropy) -> Result<Vec<u8>, IoError> {
     if let Some(problem) = security.problem() {
         return Err(IoError::Unsupported(format!("PDF security: {problem}; nothing was written")));
     }

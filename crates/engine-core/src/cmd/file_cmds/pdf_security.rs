@@ -4,9 +4,10 @@
 //! `"pdfEncryption"`.
 //!
 //! Passwords are secrets: no error text here contains one, and [`journal_params`] takes all these
-//! keys out of the journal, also from the saves nested in a Batch's or a script's steps, so a
-//! recorded action, Batch or History never holds them. An inserted action step and a Script Events
-//! binding lose them too ([`strip_nested`]). A recorded step saves the PDF without protection.
+//! keys out of the journal, also from the saves nested in a Batch's or a script's steps (a
+//! script given as text too), so a recorded action, Batch or History never holds them. An
+//! inserted or recorded-again action step and a Script Events binding lose them too
+//! ([`strip_nested`]). A recorded step saves the PDF without protection.
 
 use photocraft_io::{PdfChanges, PdfEncryption, PdfLimits, PdfPassword, PdfPrinting, PdfSecurity};
 
@@ -109,31 +110,61 @@ pub fn strip(p: &mut Value) {
 }
 
 /// Removes every security key from `p` and from each object nested in it: the steps a Batch, a
-/// script, an action insert or a Script Events binding carries hold save params too.
-/// Whether it removed a password.
+/// script, an action insert or a Script Events binding carries hold save params too, and so does
+/// the text of a script (`"script"`: a JSON action or one `command.id {json}` per line), which is
+/// parsed and, when a step in it holds a key, replaced by its steps without them as a JSON array.
+/// Whether it removed a password (a key set to null is no password).
 pub fn strip_nested(p: &mut Value) -> bool {
+    strip_all(p).1
+}
+
+/// [`strip_nested`]: whether any security key was removed, whether a password was.
+fn strip_all(p: &mut Value) -> (bool, bool) {
     match p {
         Value::Object(o) => {
-            let mut removed = false;
+            let (mut any, mut password) = (false, false);
             for k in PDF_SECURITY_KEYS {
-                let had = o.remove(k).is_some();
-                // Only a password is worth a warning: a limit alone protects nothing.
-                removed |= had && matches!(k, "pdfOpenPassword" | "pdfPermissionsPassword");
+                if let Some(v) = o.remove(k) {
+                    any = true;
+                    // Only a password is worth a warning: a limit alone protects nothing.
+                    password |= !v.is_null() && matches!(k, "pdfOpenPassword" | "pdfPermissionsPassword");
+                }
+            }
+            if let Some(text) = o.get("script").and_then(Value::as_str)
+                && let Ok(mut steps) = crate::automate_cmds::parse_script(text)
+            {
+                let mut in_script = (false, false);
+                for (_, params) in &mut steps {
+                    let (a, pw) = strip_all(params);
+                    in_script = (in_script.0 | a, in_script.1 | pw);
+                }
+                if in_script.0 {
+                    let steps: Vec<Value> = steps.into_iter().map(|(id, params)| Value::Array(vec![Value::String(id), params])).collect();
+                    // Browse reads the text as a JSON array of steps, as it read the original.
+                    o.insert("script".into(), Value::String(Value::Array(steps).to_string()));
+                    any = true;
+                    password |= in_script.1;
+                }
             }
             // Every nested object is visited, so no `any` that stops at the first.
             for v in o.values_mut() {
-                removed |= strip_nested(v);
+                let (a, pw) = strip_all(v);
+                any |= a;
+                password |= pw;
             }
-            removed
+            (any, password)
         }
-        Value::Array(a) => a.iter_mut().fold(false, |removed, v| strip_nested(v) | removed),
-        _ => false,
+        Value::Array(a) => a.iter_mut().fold((false, false), |(any, password), v| {
+            let (a, pw) = strip_all(v);
+            (any | a, password | pw)
+        }),
+        _ => (false, false),
     }
 }
 
 /// The `run_params` hook: the journal (recorded actions, Batch, History) keeps a save without its
-/// PDF passwords and limits, also a save nested in another command's steps. The saved file keeps
-/// its protection.
+/// PDF passwords and limits, also a save nested in another command's steps or in a script's text.
+/// The saved file keeps its protection.
 pub(crate) fn journal_params(_: &Session, _id: &str, p: &mut Value) {
     strip_nested(p);
 }

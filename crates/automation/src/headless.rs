@@ -320,6 +320,13 @@ impl Headless {
         self.saved_source_of(requested).is_some_and(|target| target == source)
     }
 
+    /// Whether a write to `target` lands on the file `doc` came from or was last saved to (`stored`).
+    fn replaces_own_file(&self, doc: &photocraft_engine::doc::Document, stored: Option<&str>, target: &str) -> bool {
+        stored == Some(target)
+            || (matches!(&self.filesystem, Filesystem::TrustedLocal) && stored.is_some_and(|own| file_cmds::same_file(target, own)))
+            || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target, source))
+    }
+
     /// `requested` was just written from document `saver`, a copy or not, and is the file `written`. Any other open
     /// document that was that file loses its path and reads as unsaved, as in the desktop app, so its next save
     /// without a path is refused instead of writing over the new file (#27260). Returns a warning naming each one.
@@ -576,6 +583,11 @@ impl Headless {
         {
             return Err(AutomationError::BadRequest("Export the mockup to a different file to preserve the editable original.".into()));
         }
+        // An encrypted file over the document's own file could not be read back for Revert. Judged here, where the
+        // write lands: a workspace resolves a relative target under its write root, not the working directory.
+        if opts.pdf_security.is_some() && self.replaces_own_file(&doc, stored_path.as_deref(), target_text) {
+            return Err(AutomationError::BadRequest("a password-protected PDF can't replace the document's own file: choose another path".into()));
+        }
         // Headless edits and saves often run back to back, before the idle pool drains.
         // Free unused filter buffers before allocating the encoder's working set (#1637).
         photocraft_raster::scratch::release();
@@ -648,9 +660,7 @@ impl Headless {
         } else {
             // A copy over the document's own file (a flat export, or a file that drops part of the document) leaves the
             // document as unsaved as it was, but Revert goes back to the canvas that was written.
-            let own = stored_path.as_deref() == Some(target_text)
-                || (matches!(&self.filesystem, Filesystem::TrustedLocal) && stored_path.as_deref().is_some_and(|own| file_cmds::same_file(target_text, own)))
-                || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source));
+            let own = self.replaces_own_file(&doc, stored_path.as_deref(), target_text);
             if own {
                 let written = doc.canvas_state;
                 self.on_doc(Some(i), |this| {

@@ -823,17 +823,21 @@ impl PhotocraftApp {
         if protected && self.session.active().and_then(|st| st.path.as_deref()).is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own)) {
             return Err("a password-protected PDF can't replace the document's own file: choose another path".into());
         }
+        // An untitled document has no file to keep.
+        let note = copy_note(self.session.active().is_some_and(|st| st.path.is_some()));
         match self.write_document(path.clone(), &settings, copy || protected)? {
             Some((path, mut warnings)) => {
                 if protected {
                     warnings.push(photocraft_engine::file_cmds::pdf_security::NOT_RECORDED.to_string());
-                    warnings.push(COPY_KEPT_OWN_FILE.to_string());
+                    warnings.push(note.to_string());
                 }
                 Ok(serde_json::json!({"path": path, "warnings": warnings, "copy": copy || protected}))
             }
             None => {
-                let warnings = if protected { vec![photocraft_engine::file_cmds::pdf_security::NOT_RECORDED, COPY_KEPT_OWN_FILE] } else { Vec::new() };
-                Ok(serde_json::json!({"path": path, "warnings": warnings, "pending": true, "job": self.jobs.last_started.map(|j| j.0)}))
+                let warnings = if protected { vec![photocraft_engine::file_cmds::pdf_security::NOT_RECORDED, note] } else { Vec::new() };
+                Ok(
+                    serde_json::json!({"path": path, "warnings": warnings, "copy": copy || protected, "pending": true, "job": self.jobs.last_started.map(|j| j.0)}),
+                )
             }
         }
     }
@@ -1326,7 +1330,6 @@ impl PhotocraftApp {
         self.check_mockup_export(&state.doc, &target, true)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
         let copy = mockup_export_loses_editability(&state.doc, &target) || loses_content_credentials(&state.doc, &target);
-        let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
         // recorded path itself, and a root-relative one names a file in the working directory (#21863).
         // Read now, so a write root changed or removed while a background save runs doesn't move it.
@@ -1343,6 +1346,22 @@ impl PhotocraftApp {
         }
         let settings = ExportSettings { read_linked_files: false, document_save, ..choices.apply(self.save_settings()) };
         let mut settings = self.with_pdf_choice(&choices, &state.doc, &target, settings, true).map_err(invalid)?;
+        // A protected PDF is a copy, as from the dialog: PhotoCraft can't open it again, so it never becomes the
+        // document's file, and it may not replace that file (Revert would fail on it). Its passwords are not recorded.
+        let protected = settings.pdf_security.is_some();
+        if protected && state.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(&target, own)) {
+            return Err(invalid("a password-protected PDF can't replace the document's own file: choose another path".into()));
+        }
+        let copy = copy || protected;
+        let notes: Vec<String> = if protected {
+            vec![photocraft_engine::file_cmds::pdf_security::NOT_RECORDED.to_string(), copy_note(state.path.is_some()).to_string()]
+        } else {
+            Vec::new()
+        };
+        let reply = |path: &str, warnings: &[String]| {
+            let all = [warnings, notes.as_slice()].concat();
+            json!({"path": path, "warnings": all})
+        };
         if let Some(quality) = quality_percent {
             settings.jpeg_quality = Some(quality);
             settings.webp_quality = Some(quality);
@@ -1354,7 +1373,7 @@ impl PhotocraftApp {
         {
             return match jobs_ui::start_automation_save(self, target.clone(), location, settings, copy, save)? {
                 Some((path, warnings)) => Ok(reply(&path, &warnings)),
-                None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": []})),
+                None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": notes})),
             };
         }
         if let Some(message) = jobs_ui::save_running_to(self, &target, location.as_deref(), true) {
@@ -1440,13 +1459,21 @@ fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path:
     photocraft_engine::file_cmds::mockup_export_loses_editability(doc, photocraft_engine::file_cmds::extension(path).as_deref())
 }
 
+/// What a protected save says besides that nothing is recorded: the document did not take the file.
+const COPY_KEPT_OWN_FILE: &str = "A password-protected PDF is written as a copy: the document keeps its own file and is not marked as saved";
+
+/// The same for a document with no file yet: it has none to keep.
+const COPY_NOT_MARKED_SAVED: &str = "A password-protected PDF is written as a copy: the document is not marked as saved";
+
+/// What a protected save says about the document: `has_file` when it has a file of its own to keep.
+fn copy_note(has_file: bool) -> &'static str {
+    if has_file { COPY_KEPT_OWN_FILE } else { COPY_NOT_MARKED_SAVED }
+}
+
 /// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a
 /// failed allocation aborts the module and the unsaved document is lost with it. The document
 /// stays open and unchanged, and the message says how to free memory. `settings` are the ones the
 /// save writes with: a TIFF saved without its layers is charged as the flat file it is (#17243).
-/// What a protected save says besides that nothing is recorded: the document did not take the file.
-const COPY_KEPT_OWN_FILE: &str = "A password-protected PDF is written as a copy: the document keeps its own file and is not marked as saved";
-
 pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str, settings: &ExportSettings) -> Result<(), String> {
     let name = file_open::display_name(path);
     let mut need = photocraft_io::estimate_export_bytes_with(doc, path, settings.tiff_layers);

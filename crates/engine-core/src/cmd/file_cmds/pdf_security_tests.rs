@@ -272,3 +272,104 @@ fn batch_and_layers_to_files_refuse_the_keys() {
         .to_string();
     assert!(e.contains("PDF passwords") && !e.contains("hunter2"), "{e}");
 }
+
+/// Record Again runs the step with the passwords it is given, then stores it without them.
+#[test]
+fn record_again_of_a_save_step_stores_no_password() {
+    use crate::actions_cmds::{Action, ActionsExt};
+    let dir = tmp();
+    let mut s = with_doc();
+    s.actions_mut().list.push(Action::new("A", Vec::new())).unwrap();
+    let path = dir.path().join("again.pdf").to_string_lossy().into_owned();
+    s.execute("actions.insert", json!({"action": "A", "id": "file.saveACopy", "params": {"path": path}})).unwrap();
+    let params = json!({"path": path, "pdfOpenPassword": "hunter2", "pdfPermissionsPassword": "swordfish", "pdfCopy": true});
+    let r = s.execute("actions.recordAgain", json!({"action": "A", "step": 0, "params": params})).unwrap();
+    assert_eq!(r["warnings"], json!([NOT_RECORDED]), "{r}");
+    assert!(std::fs::read(&path).unwrap().windows(8).any(|w| w == b"/Encrypt"), "the save itself was protected");
+    let stored: Vec<Value> = s.actions().list.actions()[0].steps.iter().map(|st| st.params.clone()).collect();
+    assert!(!holds_a_secret(&json!(stored)) && stored[0].get("pdfCopy").is_none(), "{stored:?}");
+    assert!(!s.journal.iter().any(|(_, p)| holds_a_secret(p)), "{:?}", s.journal);
+}
+
+/// A script's text form is parsed like the steps it stands for: no password stays in the journal entry or a stored step.
+#[test]
+fn a_script_text_keeps_its_passwords_out_of_the_journal_and_stored_steps() {
+    use crate::actions_cmds::{Action, ActionsExt};
+    let dir = tmp();
+    let mut s = with_doc();
+    let path = dir.path().join("t.pdf").to_string_lossy().into_owned();
+    let save = json!({"path": path, "pdfOpenPassword": "hunter2"});
+    let lines = format!("# protect\nfile.saveACopy {save}\n");
+    let json_text = json!([["file.saveACopy", save]]).to_string();
+    for text in [lines.as_str(), json_text.as_str()] {
+        s.execute("file.scripts.browse", json!({"script": text})).unwrap();
+        assert!(std::fs::read(&path).unwrap().windows(8).any(|w| w == b"/Encrypt"), "the script's save is protected");
+        assert!(!s.journal.iter().any(|(_, p)| holds_a_secret(p)), "{:?}", s.journal);
+        std::fs::remove_file(&path).unwrap();
+    }
+    // The stripped script still saves: the text became the steps it holds, without the passwords.
+    let kept = s.journal.iter().find(|(id, _)| id == "file.scripts.browse").expect("journaled").1.clone();
+    assert!(kept["script"].as_str().unwrap().contains("file.saveACopy"), "{kept}");
+    s.actions_mut().list.push(Action::new("A", Vec::new())).unwrap();
+    let r = s.execute("actions.insert", json!({"action": "A", "id": "file.scripts.browse", "params": {"script": lines}})).unwrap();
+    assert_eq!(r["warnings"], json!([NOT_RECORDED]), "{r}");
+    let stored: Vec<Value> = s.actions().list.actions()[0].steps.iter().map(|st| st.params.clone()).collect();
+    assert!(!holds_a_secret(&json!(stored)) && stored[0].to_string().contains("file.saveACopy"), "{stored:?}");
+    // A script text with no security key is left as it was written.
+    let mut plain = json!({"script": "file.new {\"width\": 3}\n"});
+    assert!(!super::pdf_security::strip_nested(&mut plain));
+    assert_eq!(plain, json!({"script": "file.new {\"width\": 3}\n"}));
+}
+
+/// A security key set to null is unset, so it is no password to strip, warn about or refuse.
+#[test]
+fn a_null_password_is_not_a_password() {
+    let mut step = json!({"path": "x.pdf", "pdfOpenPassword": null, "pdfPermissionsPassword": null});
+    assert!(!super::pdf_security::strip_nested(&mut step));
+    assert_eq!(step, json!({"path": "x.pdf"}));
+    let mut step = json!({"steps": [["file.saveACopy", {"path": "x.pdf", "pdfOpenPassword": "hunter2"}]]});
+    assert!(super::pdf_security::strip_nested(&mut step));
+    let mut s = with_doc();
+    let dir = tmp();
+    let out = dir.path().to_string_lossy().into_owned();
+    let step = json!(["file.saveACopy", {"path": "x.pdf", "pdfOpenPassword": null}]);
+    s.execute("file.automate.batch", json!({"source": "open", "steps": [step], "destination": "folder", "output": out, "format": "png"})).unwrap();
+}
+
+/// Batch's `"format": "same"` keeps each input's own format, which may be a PDF: the keys are refused beside it, as
+/// with no `format` at all.
+#[test]
+fn batch_refuses_the_keys_beside_format_same_and_in_a_save_step_of_opened_files() {
+    let dir = tmp();
+    let mut s = with_doc();
+    let out = dir.path().to_string_lossy().into_owned();
+    let e = s
+        .execute(
+            "file.automate.batch",
+            json!({"source": "open", "steps": [], "destination": "folder", "output": out, "format": "same", "pdfOpenPassword": "hunter2"}),
+        )
+        .expect_err("refused")
+        .to_string();
+    assert!(e.contains("PDF passwords") && !e.contains("hunter2"), "{e}");
+    let step = json!(["file.saveACopy", {"path": "x.pdf", "pdfOpenPassword": "hunter2"}]);
+    let r = s.execute("file.automate.batch", json!({"source": "open", "steps": [step], "destination": "folder", "output": out, "format": "pdf"}));
+    let text = match r {
+        Ok(r) => r.to_string(),
+        Err(e) => e.to_string(),
+    };
+    assert!(text.contains("PDF passwords") && !text.contains("hunter2"), "{text}");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing was written");
+}
+
+/// A Save a Copy writes to its `path`, so that name alone decides whether the passwords are read.
+#[test]
+fn a_copy_reads_the_keys_by_its_path_not_by_a_format_or_extension_beside_it() {
+    let dir = tmp();
+    let mut s = with_doc();
+    let png = dir.path().join("p.png").to_string_lossy().into_owned();
+    let r = s.execute("file.saveACopy", json!({"path": png, "extension": "pdf", "pdfOpenPassword": ""})).expect("a PNG reads no password");
+    assert!(!r["warnings"].as_array().unwrap().iter().any(|w| w == NOT_RECORDED), "{r}");
+    let pdf = dir.path().join("p.pdf").to_string_lossy().into_owned();
+    let e = s.execute("file.saveACopy", json!({"path": pdf, "extension": "png", "pdfOpenPassword": ""})).expect_err("a PDF reads it").to_string();
+    assert!(e.contains("can't be empty"), "{e}");
+}

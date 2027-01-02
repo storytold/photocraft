@@ -73,6 +73,26 @@ fn app_save_refuses_a_pending_free_transform() {
     }
 }
 
+/// #31009: `app.save` of a protected PDF is refused over the document's own file, as the dialog, a script's Save As and
+/// the headless save refuse it (PhotoCraft can't read the result back, so Revert would fail). To another path it writes a
+/// copy: the document keeps its file, and the reply says the passwords are not recorded.
+#[test]
+fn app_save_refuses_a_protected_pdf_over_the_documents_own_file() {
+    let written: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut app = app_writing_to(&written);
+    let ctx = app.ctx().clone();
+    app.session.active_mut().unwrap().path = Some("own.pdf".into());
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "own.pdf", "pdfOpenPassword": "hunter2"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("own file") && !r.to_string().contains("hunter2"), "{r}");
+    assert!(written.borrow().is_empty(), "nothing was written");
+    let r = call(&mut app, &ctx, "app.save", json!({"path": "copy.pdf", "pdfOpenPassword": "hunter2"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["result"]["warnings"].as_array().unwrap().iter().any(|w| w == photocraft_engine::file_cmds::pdf_security::NOT_RECORDED), "{r}");
+    assert_eq!(*written.borrow(), ["copy.pdf"]);
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("own.pdf"), "the copy did not become the document's file");
+}
+
 /// #26174: the desktop port's `engine.commands` takes `filter` as headless `serve` does: only matching rows, by id,
 /// label or keywords and ignoring case; no filter lists them all.
 #[test]

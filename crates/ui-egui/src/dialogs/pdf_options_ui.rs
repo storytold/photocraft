@@ -252,6 +252,8 @@ struct Facts {
     page_pt: (f64, f64),
     /// The artboards' sizes in millimetres: a plain PDF has a page for each.
     artboards_mm: Vec<(f64, f64)>,
+    /// The save's file is the document's own file: a protected PDF can't replace it.
+    replaces_own_file: bool,
 }
 
 impl Facts {
@@ -285,6 +287,13 @@ impl Facts {
         }
         if let Some(problem) = security_problem(work) {
             return Some(problem);
+        }
+        // A protected file over the document's own file would leave the document pointing at a file it can't read back.
+        if self.replaces_own_file && work.standard.is_none() && work.security.security().is_some() {
+            return Some(
+                tl!("A password-protected PDF can't replace the document's own file. Turn off the passwords in Security, or cancel and choose another name.")
+                    .to_string(),
+            );
         }
         let standard = work.standard?;
         if self.needs_plates {
@@ -964,6 +973,7 @@ fn dialog(app: &PhotocraftApp, doc: &Document, spot_plates: Option<bool>) -> Pdf
         needs_plates: spot_plates == Some(true),
         page_pt: pdf_page_size(doc),
         artboards_mm: artboard_pages(doc),
+        replaces_own_file: false,
     };
     // The document's own condition when every standard takes it, else the first that fits.
     let mut work = Work { profile: facts.candidates.iter().position(|c| c.fits(PdfXStandard::X1a2001)).unwrap_or(0), ..Work::default() };
@@ -983,10 +993,18 @@ fn dialog(app: &PhotocraftApp, doc: &Document, spot_plates: Option<bool>) -> Pdf
 pub fn park(app: &mut PhotocraftApp, path: String, record: &'static str, waiting: Parked) -> Result<DialogId, String> {
     let doc = app.active_doc_id()?;
     let copy = waiting.copy_of.is_some() || app.saves_copy(&path, None)?;
-    let dialog = match &waiting.copy_of {
+    let mut dialog = match &waiting.copy_of {
         Some(copy) => dialog(app, copy, waiting.spot_plates),
         None => dialog(app, &app.session.active().ok_or("no document")?.doc, waiting.spot_plates),
     };
+    // Found now, so the dialog blocks Save PDF while the passwords are on; the write checks again.
+    dialog.facts.replaces_own_file = app
+        .session
+        .documents()
+        .iter()
+        .find(|d| d.doc.id == doc)
+        .and_then(|d| d.path.as_deref())
+        .is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own));
     format_prompts::park(app, ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Pdf(Box::new(waiting)) }, dialog)
 }
 

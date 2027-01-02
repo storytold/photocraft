@@ -124,9 +124,17 @@ impl SaveOpts {
     pub fn from_params(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
         let file_handling = &s.prefs().file_handling;
         // Only a PDF reads the passwords (#31009): a save that names another format ignores them, as it ignores the
-        // other PDF choices. One that names no file may write back a PDF, so it reads them.
-        let named: Vec<&str> = ["path", "format", "extension"].iter().filter_map(|k| p.get(*k).and_then(Value::as_str)).collect();
-        let pdf = if named.is_empty() || named.iter().any(|name| photocraft_io::extension(name) == "pdf") {
+        // other PDF choices. One that names no file may write back a PDF, so it reads them, and so does a Batch whose
+        // `format` is "same": it keeps each input's own format, which may be PDF, so the refusal below applies.
+        // A Save a Copy writes to its `path` when it has one, so that name alone decides.
+        let name = |k: &str| p.get(k).and_then(Value::as_str);
+        let copy_path = if cmd == "file.saveACopy" { name("path").filter(|path| !path.is_empty()) } else { None };
+        let named: Vec<&str> = match copy_path {
+            Some(path) => vec![path],
+            None => ["path", "format", "extension"].iter().filter_map(|k| name(k)).collect(),
+        };
+        let keeps_format = copy_path.is_none() && name("format") == Some("same");
+        let pdf = if named.is_empty() || keeps_format || named.iter().any(|name| photocraft_io::extension(name) == "pdf") {
             pdf_params(p, cmd)?
         } else {
             let mut others = p.clone();

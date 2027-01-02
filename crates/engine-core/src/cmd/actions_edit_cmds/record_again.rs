@@ -58,7 +58,13 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(COMMAND, "the action changed during execution; its step was not overwritten"));
     }
     crate::mode_cmds::forget_bitmap_dialog_seed(&selected.command, &mut params);
+    // The run above used the passwords; the stored step never holds them (#31009) and saves the PDF without protection.
+    let dropped_passwords = crate::file_cmds::pdf_security::strip_nested(&mut params);
     s.actions_mut().list.replace_step(selected.action, selected.step, ActionStep::new(selected.command.clone(), params)).map_err(|e| list_error(COMMAND, e))?;
     let name = s.actions().list.actions()[selected.action].name.clone();
-    Ok(json!({"action": name, "step": selected.step, "id": selected.command, "result": result}))
+    let mut reply = json!({"action": name, "step": selected.step, "id": selected.command, "result": result});
+    if dropped_passwords {
+        reply["warnings"] = json!([crate::file_cmds::pdf_security::NOT_RECORDED]);
+    }
+    Ok(reply)
 }

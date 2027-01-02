@@ -274,6 +274,29 @@ fn a_protected_pdf_never_becomes_the_documents_file() {
     assert!(r.to_string().contains(photocraft_engine::file_cmds::pdf_security::NOT_RECORDED), "{r}");
 }
 
+/// The refusal is one of the dialog's own problems: Save PDF stays blocked with the reason shown and the typed
+/// passwords kept, instead of closing the dialog and losing them.
+#[test]
+fn a_protected_pdf_over_the_documents_own_file_keeps_the_dialog_and_its_passwords() {
+    let (mut h, writes) = app("t.pdf");
+    h.state_mut().session.active_mut().unwrap().path = Some("t.pdf".into());
+    ask(&mut h);
+    set(&mut h, "section", json!("security"));
+    set(&mut h, "pdfSecurityOpen", json!(true));
+    set(&mut h, "pdfOpenPassword", json!("hunter2"));
+    set(&mut h, "pdfOpenPasswordRetype", json!("hunter2"));
+    let problem = fields(&h)["problem"].as_str().unwrap_or_default().to_owned();
+    assert!(problem.contains("own file") && !problem.contains("hunter2"), "{problem}");
+    save_pdf(&mut h);
+    assert!(open(&h) && writes.borrow().is_empty(), "still asking, nothing written");
+    assert_eq!(fields(&h)["pdfOpenPasswordSet"], json!(true), "the typed password is kept");
+    // Without the passwords the same file can be saved.
+    set(&mut h, "pdfSecurityOpen", json!(false));
+    assert!(fields(&h)["problem"].is_null(), "{}", fields(&h));
+    save_pdf(&mut h);
+    assert!(!open(&h) && writes.borrow().len() == 1);
+}
+
 #[test]
 fn a_script_passes_the_passwords_without_being_asked_and_records_none() {
     let (mut h, writes) = app("t.pdf");

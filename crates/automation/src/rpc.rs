@@ -236,18 +236,8 @@ impl Headless {
                     params.check_own_file(own).map_err(bad)?;
                 }
                 let protected = opts.pdf_security.is_some();
-                // An encrypted file over the document's own file could not be read back for Revert.
-                if protected
-                    && let Some(target) = path.as_deref().and_then(std::path::Path::to_str)
-                    && self
-                        .session
-                        .documents()
-                        .get(self.doc_index(index)?)
-                        .and_then(|d| d.path.as_deref())
-                        .is_some_and(|own| photocraft_engine::file_cmds::same_file(target, own))
-                {
-                    return Err(bad("a password-protected PDF can't replace the document's own file: choose another path"));
-                }
+                // A protected PDF over the document's own file is refused by the save itself, which knows where the
+                // write lands.
                 let mut reply = self.save(index, path.as_deref(), format, &opts)?;
                 // The passwords are not recorded, as `file.saveACopy` warns (#31009).
                 if protected && let Some(warnings) = reply.get_mut("warnings").and_then(serde_json::Value::as_array_mut) {
