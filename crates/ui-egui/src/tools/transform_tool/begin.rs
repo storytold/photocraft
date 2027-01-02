@@ -885,33 +885,23 @@ pub(crate) fn begin_content_aware(
     if region.is_empty() {
         return Err("Could not scale: the layer is empty".into());
     }
-    crate::type_tool::commit(app);
     let rect = [region.x0 as f64, region.y0 as f64, region.x1 as f64, region.y1 as f64];
     let session = app.ui.alloc_id();
     // The last session's Amount, Protect channel and skin tones (#30921); the link is on at every start (#30922).
     let channels: Vec<String> = doc.channels.iter().map(|c| c.name.clone()).collect();
     let options = crate::state::ContentAwareOptions::remembered(&app.ui.tool_options, &channels);
     // The command vacates the area before writing the result, as Delete does: transparent, or on
-    // the Background the background colour (a layer without transparency otherwise keeps it).
-    let background = doc.is_background(id).then_some(app.session.tools.background);
+    // the Background the background colour (a layer without transparency otherwise keeps it). With
+    // a selection only the selected pixels go, and only they are scaled (#30947).
     let mut pd = (*doc).clone();
-    if let Some(s) = pd.layer_mut(id).and_then(|l| l.surface_mut()).filter(|s| background.is_some() || s.format().alpha) {
-        let fmt = s.format();
-        let mut fill = vec![0.0; fmt.channels()];
-        if let Some([r, g, b, _]) = background {
-            let mut enc = [0.0f32; 8];
-            let n = photocraft_raster::from_rgba_into(&fmt, [r, g, b, 1.0], &mut enc);
-            if let (Some(dst), Some(src)) = (fill.get_mut(..n), enc.get(..n)) {
-                dst.copy_from_slice(src);
-            }
-        }
-        s.fill_rect(region, &fill);
-        s.prune();
-    }
+    photocraft_engine::edit_menu_cmds::content_aware_scale_vacate(&mut pd, id, region, app.session.tools.background).map_err(|e| e.to_string())?;
+    let lifted = photocraft_engine::edit_menu_cmds::content_aware_scale_source(&doc, id, region).map_err(|e| e.to_string())?;
+    // After the steps that can refuse, so a refused box leaves the pending type edit as it was.
+    crate::type_tool::commit(app);
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let above = Above::new(&app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc)), id, max_side);
     above.hide_in(&mut pd.layers);
-    let pixels = super::preview::read_surface(surf, region, max_side, photocraft_compose::cmyk_space(&doc).as_ref());
+    let pixels = super::preview::read_surface(lifted.as_ref().unwrap_or(surf), region, max_side, photocraft_compose::cmyk_space(&doc).as_ref());
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), pixels);
     app.transform_preview = Some(OpenPreview {
         opacity: layer.opacity * layer.fill_opacity,
