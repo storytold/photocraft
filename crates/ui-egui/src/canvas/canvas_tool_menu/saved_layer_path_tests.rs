@@ -145,11 +145,13 @@ fn make_symmetry_path_targets_the_selected_saved_path_called_layer() {
         let mut app = app();
         crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
         assert!(super::tests::open_here(&mut app, tool, [10.0, 10.0]));
-        super::tests::pick(&mut app, "paint.symmetryFromPath");
-        let st = app.session.active().unwrap();
-        assert!(st.symmetry.is_none(), "{tool:?}: must not mirror across the shape layer's own path");
-        assert!(app.ui.status_error, "{tool:?}: engine refusal surfaces as status error");
-        assert!(app.ui.status.contains("saved path called \"layer\""), "{tool:?}: {}", app.ui.status);
+        let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
+        assert!(menu.path_saved && menu.path_name.as_deref() == Some("layer"), "{tool:?}: the menu targets the saved path");
+        // The row is greyed, so `choose` never dispatches it; the engine still refuses what the menu would send for the
+        // saved path (`saved: true`) rather than mirroring across the shape layer's own path.
+        let refused = app.run("paint.symmetryFromPath", json!({"name": "layer", "saved": true})).unwrap_err();
+        assert!(refused.contains("saved path called \"layer\""), "{tool:?}: {refused}");
+        assert!(app.session.active().unwrap().symmetry.is_none(), "{tool:?}: must not mirror across the shape layer's own path");
     }
 }
 
