@@ -58,7 +58,7 @@ pub(super) fn set(h: &mut H, key: &str, value: Value) {
 }
 
 /// Answers the open dialog with OK.
-fn confirm(h: &mut H) {
+pub(super) fn confirm(h: &mut H) {
     let id = dialog(h).expect("Raw Options is open");
     crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
     h.run_steps(3);

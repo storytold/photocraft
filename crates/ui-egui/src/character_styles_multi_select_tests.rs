@@ -20,7 +20,7 @@ pub(crate) const TRASH: &str = "Delete the character style";
 const NEW: &str = "Create a character style";
 const REDEFINE: &str = "Update the character style with the text's overrides";
 /// The Paragraph Styles panel's bin.
-pub(crate) const PARAGRAPH_TRASH: &str = "Delete style";
+pub(crate) const PARAGRAPH_TRASH: &str = "Delete the paragraph style";
 
 /// The selected type layer "Hello World", the styles "Loud", "Quiet" and "Plain" of `panel`, and `panel` in a window of
 /// its own.
