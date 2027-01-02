@@ -1070,6 +1070,27 @@ fn active_after_delete(st: &crate::DocState, gone: &[LayerId]) -> Option<LayerId
     kept.or_else(|| rows.iter().find(shown)).copied()
 }
 
+/// The layer that becomes active when Delete All Empty Layers removes the active one: the nearest top-level layer
+/// below it that stays (#30027). `None` keeps the topmost layer: when the active layer is kept, is a group or inside
+/// one, or one of several selected layers, and when no layer below it stays.
+fn active_below_empty(st: &crate::DocState) -> Option<LayerId> {
+    let doc = &st.doc;
+    let active = st.active_layer?;
+    let mut doomed = empty_layers(doc);
+    if keeps_last_layer(doc) {
+        spare_last(doc, &mut doomed);
+    }
+    let index = doc.layers.iter().position(|l| l.id == active)?;
+    let on_its_own = st.selected_layers().iter().all(|id| *id == active);
+    let plain = doc.layers.get(index).is_some_and(|l| l.children().is_none());
+    if !doomed.contains(&active) || !on_its_own || !plain {
+        return None;
+    }
+    let below = doc.layers.get(..index)?;
+    let removed: HashSet<LayerId> = doomed.iter().filter_map(|id| doc.layer(*id)).flat_map(ids_within).collect();
+    below.iter().rev().map(|l| l.id).find(|id| !removed.contains(id))
+}
+
 /// `layer` and every layer inside it.
 fn ids_within(layer: &Layer) -> Vec<LayerId> {
     let inside = layer.children().into_iter().flatten().flat_map(ids_within);
@@ -2073,13 +2094,10 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| rasterize(s, p, Some("smart"))
         ),
         spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", can_delete_hidden_layers, |s, _| delete_hidden_layers(s)),
-        spec!("file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", &["File", "Scripts"], None, "{}", has_doc, |s, _| delete_where(
-            s,
-            "Delete All Empty Layers",
-            empty_layers,
-            LastLayer::Keep,
-            None
-        )),
+        spec!("file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", &["File", "Scripts"], None, "{}", has_doc, |s, _| {
+            let next = s.active().and_then(active_below_empty);
+            delete_where(s, "Delete All Empty Layers", empty_layers, LastLayer::Keep, next)
+        }),
         spec!(
             "layer.ungroupLayers",
             "Ungroup Layers",
@@ -2123,6 +2141,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod delete_empty_active_layer_tests;
 #[cfg(test)]
 mod delete_empty_last_layer_tests;
 #[cfg(test)]
