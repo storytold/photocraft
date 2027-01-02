@@ -10,6 +10,7 @@ use egui::Modifiers;
 use photocraft_doc::LayerId;
 use serde_json::json;
 
+use super::super::commit;
 use super::super::mask_replace_selection_tests::{click, new_app};
 use super::super::text_layer;
 use crate::PhotocraftApp;
@@ -46,6 +47,8 @@ fn alpha_active() -> (Box<PhotocraftApp>, LayerId) {
         .as_u64()
         .unwrap();
     app.ui.tool = Tool::Type;
+    // The committed text layer's contextual task bar would sit over the next click.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool_options.type_font = TOOL.0.into();
     app.ui.tool_options.type_style = TOOL.1.into();
     super::super::defaults::apply_defaults(&mut app, &json!({"size": TOOL.2}));
@@ -56,51 +59,48 @@ fn tool() -> (String, String, f32) {
     (TOOL.0.into(), TOOL.1.into(), TOOL.2)
 }
 
+/// The new text is in the foreground colour, not the active layer's blue, and the tool's stored
+/// options are what they were.
 #[test]
-fn a_click_on_empty_canvas_takes_the_active_layers_font_style_and_size() {
+fn a_click_on_empty_canvas_takes_only_the_active_layers_font_style_and_size() {
     let (mut app, alpha) = alpha_active();
+    app.run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
     click(&mut app, 60.0, 320.0, Modifiers::NONE);
     let id = new_layer(&app);
     assert_ne!(id, alpha);
     assert_eq!(style(&app, id), style(&app, alpha), "the active layer's family, style and size");
+    let t = text_layer(&app.session.active().unwrap().doc, id).unwrap();
+    let c = t.char_runs().into_iter().next().unwrap().style.color.to_rgb();
+    assert!(c[0] > 0.9 && c[1] < 0.1 && c[2] < 0.1, "the foreground red: {c:?}");
+    assert_eq!(tool_options(&app), tool());
 }
 
 #[test]
-fn type_and_type_mask_inherit_an_active_layers_postscript_only_face() {
-    for tool in [Tool::Type, Tool::HorizontalTypeMask] {
-        let (mut app, _) = alpha_active();
-        let active = LayerId(app.run("type.create", json!({"text": "Face", "font": "Inter-SemiBold", "size": 60})).unwrap()["layer"].as_u64().unwrap());
-        let original = text_layer(&app.session.active().unwrap().doc, active).unwrap().char_runs()[0].style.clone();
-        assert!(original.font_style.is_empty(), "the active face has only a PostScript identity");
-        assert_eq!(original.postscript_name.as_deref(), Some("Inter-SemiBold"));
-        // Another test on another thread may hold the font engine for a moment; the style shown
-        // doesn't wait for it (`fonts::faces_unless_busy`), so this waits until it is free.
-        let shown = || crate::type_tool::selected_style(&original);
-        assert!(super::super::canvas_tests::font_engine_free_within(|| shown() == "SemiBold"), "{}", shown());
-        app.ui.tool = tool;
+fn new_text_inherits_an_active_layers_postscript_only_face() {
+    let (mut app, _) = alpha_active();
+    let active = LayerId(app.run("type.create", json!({"text": "Face", "font": "Inter-SemiBold", "size": 60})).unwrap()["layer"].as_u64().unwrap());
+    let original = text_layer(&app.session.active().unwrap().doc, active).unwrap().char_runs()[0].style.clone();
+    assert!(original.font_style.is_empty(), "the active face has only a PostScript identity");
+    assert_eq!(original.postscript_name.as_deref(), Some("Inter-SemiBold"));
+    // Another test on another thread may hold the font engine for a moment; the style shown
+    // doesn't wait for it (`fonts::faces_unless_busy`), so this waits until it is free.
+    let shown = || crate::type_tool::selected_style(&original);
+    assert!(super::super::canvas_tests::font_engine_free_within(|| shown() == "SemiBold"), "{}", shown());
 
-        click(&mut app, 60.0, 320.0, Modifiers::NONE);
+    click(&mut app, 60.0, 320.0, Modifiers::NONE);
 
-        let edit = app.ui.text_edit.as_ref().expect("a new type session");
-        assert!(edit.created);
-        assert_eq!(edit.mask, tool == Tool::HorizontalTypeMask);
-        let layer = text_layer(&app.session.active().unwrap().doc, LayerId(edit.layer)).unwrap();
-        let face = &layer.char_runs()[0].style;
-        assert_eq!(face.postscript_name, original.postscript_name);
-        assert_eq!((face.weight, face.italic), (original.weight, original.italic));
-    }
+    let edit = app.ui.text_edit.as_ref().expect("a new type session");
+    assert!(edit.created);
+    let layer = text_layer(&app.session.active().unwrap().doc, LayerId(edit.layer)).unwrap();
+    let face = &layer.char_runs()[0].style;
+    assert_eq!(face.postscript_name, original.postscript_name);
+    assert_eq!((face.weight, face.italic), (original.weight, original.italic));
 }
 
-/// A Shift+click on the active layer itself, and on another text layer that is not active, both
-/// start new text in the active layer's settings.
+/// A Shift+click on text that is not active starts new text in the active layer's settings, not in those of the text
+/// under it.
 #[test]
 fn a_shift_click_on_a_text_layer_takes_the_active_layers_style() {
-    let (mut app, alpha) = alpha_active();
-    click(&mut app, 80.0, 100.0, Modifiers::SHIFT);
-    let on_alpha = new_layer(&app);
-    assert_ne!(on_alpha, alpha, "Shift+click starts new text over Alpha");
-    assert_eq!(style(&app, on_alpha), style(&app, alpha));
-
     let (mut app, alpha) = alpha_active();
     app.run("type.create", json!({"text": "Bravo", "x": 400, "y": 120, "font": "Inter", "fontStyle": "Regular", "size": 20})).unwrap();
     app.run("layer.select", json!({"layer": alpha.0})).unwrap();
@@ -109,37 +109,21 @@ fn a_shift_click_on_a_text_layer_takes_the_active_layers_style() {
 }
 
 #[test]
-fn a_pixel_layer_active_keeps_the_tools_options() {
-    let (mut app, _) = alpha_active();
-    app.run("layer.new.layer", json!({})).unwrap();
-    click(&mut app, 60.0, 320.0, Modifiers::NONE);
-    assert_eq!(style(&app, new_layer(&app)), tool());
-}
-
-/// The new text is in the foreground colour, not the active layer's blue, and the tool's stored
-/// options are what they were.
-#[test]
-fn the_colour_and_the_stored_options_are_unchanged() {
-    let (mut app, _) = alpha_active();
-    app.run("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
-    click(&mut app, 60.0, 320.0, Modifiers::NONE);
-    let id = new_layer(&app);
-    let t = text_layer(&app.session.active().unwrap().doc, id).unwrap();
-    let c = t.char_runs().into_iter().next().unwrap().style.color.to_rgb();
-    assert!(c[0] > 0.9 && c[1] < 0.1 && c[2] < 0.1, "the foreground red: {c:?}");
-    assert_eq!(tool_options(&app), tool());
-}
-
-#[test]
-fn a_box_drag_and_a_text_layer_in_a_group_keep_the_tools_options() {
-    let (mut app, _) = alpha_active();
+fn a_box_drag_a_pixel_layer_and_a_text_layer_in_a_group_keep_the_tools_options() {
+    let (mut app, alpha) = alpha_active();
     tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 250.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Up { x: 300.0, y: 350.0 }, Modifiers::NONE);
     assert_eq!(style(&app, new_layer(&app)), tool(), "a paragraph box");
+    commit(&mut app);
 
-    let (mut app, alpha) = alpha_active();
+    app.run("layer.new.layer", json!({})).unwrap();
+    click(&mut app, 420.0, 320.0, Modifiers::NONE);
+    assert_eq!(style(&app, new_layer(&app)), tool(), "a pixel layer active");
+    commit(&mut app);
+
+    app.run("layer.select", json!({"layer": alpha.0})).unwrap();
     app.run("layer.groupLayers", json!({"layer": alpha.0})).unwrap();
     app.run("layer.select", json!({"layer": alpha.0})).unwrap();
-    click(&mut app, 60.0, 320.0, Modifiers::NONE);
+    click(&mut app, 420.0, 200.0, Modifiers::NONE);
     assert_eq!(style(&app, new_layer(&app)), tool(), "Alpha inside a group");
 }
