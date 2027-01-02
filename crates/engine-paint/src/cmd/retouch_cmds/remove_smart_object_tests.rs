@@ -6,18 +6,18 @@
 
 use super::*;
 
-/// A grey layer with a dark square at 40..52 × 24..36, converted to a Smart Object over the
+/// A grey layer with a dark square at 21..27 × 13..19, converted to a Smart Object over the
 /// Background.
 fn smart_session() -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 96, "height": 64, "depth": 8, "mode": "rgb"})).unwrap();
+    s.execute("file.new", json!({"width": 48, "height": 32, "depth": 8, "mode": "rgb"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     paint_square(&mut s);
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     s
 }
 
-/// Fill the active pixel layer with grey and a dark square at 40..52 × 24..36.
+/// Fill the active pixel layer with grey and a dark square at 21..27 × 13..19.
 fn paint_square(s: &mut Session) {
     s.edit("setup", |doc, active| {
         let b = doc.bounds();
@@ -26,7 +26,7 @@ fn paint_square(s: &mut Session) {
         let mut data = Vec::new();
         for y in b.y0..b.y1 {
             for x in b.x0..b.x1 {
-                let v = if (40..52).contains(&x) && (24..36).contains(&y) { 0.05 } else { 0.5 };
+                let v = if (21..27).contains(&x) && (13..19).contains(&y) { 0.05 } else { 0.5 };
                 data.extend(photocraft_raster::from_rgba(&fmt, [v, v, v, 1.0]));
             }
         }
@@ -38,10 +38,10 @@ fn paint_square(s: &mut Session) {
 
 /// One stroke across the square, with the options bar's Create new layer as `new_layer`.
 fn remove_stroke(s: &mut Session, new_layer: bool) -> Value {
-    s.execute("paint.remove", json!({"points": STROKE, "size": 16, "newLayer": new_layer})).unwrap()
+    s.execute("paint.remove", json!({"points": STROKE, "size": 8, "newLayer": new_layer})).unwrap()
 }
 
-const STROKE: [[i32; 2]; 2] = [[38, 30], [54, 30]];
+const STROKE: [[i32; 2]; 2] = [[20, 16], [28, 16]];
 
 fn order(s: &Session) -> Vec<LayerId> {
     s.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).collect()
@@ -82,10 +82,10 @@ fn check_edits_layer(new_layer: bool) {
     assert_eq!(kind(&s, id), "Pixel", "a normal pixel layer");
     assert_eq!(kind(&s, smart), "Smart Object", "the smart object stays a smart object");
     assert_eq!(pixels(&s, smart), before, "the smart object's pixels are untouched, dark square and all");
-    assert!((pixels(&s, smart).rgba(46, 30)[0] - 0.05).abs() < 0.02, "the square is still there underneath: {:?}", pixels(&s, smart).rgba(46, 30));
+    assert!((pixels(&s, smart).rgba(24, 16)[0] - 0.05).abs() < 0.02, "the square is still there underneath: {:?}", pixels(&s, smart).rgba(24, 16));
     let fill = pixels(&s, id);
-    assert!((fill.rgba(46, 30)[0] - 0.5).abs() < 0.03, "the new layer carries the fill sampled from the smart object: {:?}", fill.rgba(46, 30));
-    assert_eq!(fill.rgba(46, 30)[3], 1.0, "the fill is opaque where the hole was");
+    assert!((fill.rgba(24, 16)[0] - 0.5).abs() < 0.03, "the new layer carries the fill sampled from the smart object: {:?}", fill.rgba(24, 16));
+    assert_eq!(fill.rgba(24, 16)[3], 1.0, "the fill is opaque where the hole was");
     assert_eq!(s.active().unwrap().active_layer, Some(id), "the new layer is the active one");
 }
 
@@ -146,7 +146,7 @@ fn a_locked_smart_object_still_refuses_the_stroke() {
     let (bg, smart) = (stack[0], stack[1]);
     s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
     let steps = past(&s);
-    let e = s.execute("paint.remove", json!({"points": STROKE, "size": 16})).unwrap_err().to_string();
+    let e = s.execute("paint.remove", json!({"points": STROKE, "size": 8})).unwrap_err().to_string();
     assert!(e.contains("locked"), "{e}");
     assert_eq!(past(&s), steps, "nothing was added to the history");
     assert_eq!(order(&s), vec![bg, smart], "no layer was added");
@@ -161,7 +161,7 @@ fn a_stroke_on_the_layer_mask_of_a_smart_object_adds_no_layer() {
     let smart = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     let below = order(&s);
-    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "target": "mask"})).unwrap();
+    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 8, "target": "mask"})).unwrap();
     assert!(r.get("layer").is_none(), "a mask has no above: {r}");
     assert_eq!(order(&s), below, "no new layer");
     assert_eq!(kind(&s, smart), "Smart Object");
@@ -171,7 +171,7 @@ fn a_stroke_on_the_layer_mask_of_a_smart_object_adds_no_layer() {
 #[test]
 fn a_stroke_on_a_pixel_layer_without_create_new_layer_still_fills_in_place() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 96, "height": 64, "depth": 8, "mode": "rgb"})).unwrap();
+    s.execute("file.new", json!({"width": 48, "height": 32, "depth": 8, "mode": "rgb"})).unwrap();
     paint_square(&mut s);
     let layer = s.active().unwrap().active_layer.unwrap();
     let before = order(&s);
@@ -179,7 +179,7 @@ fn a_stroke_on_a_pixel_layer_without_create_new_layer_still_fills_in_place() {
     assert!(r.get("layer").is_none(), "{r}");
     assert_eq!(order(&s), before, "no new layer");
     assert_eq!(kind(&s, layer), "Pixel");
-    assert!((s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(46, 30)[0] - 0.5).abs() < 0.03, "filled in place");
+    assert!((s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(24, 16)[0] - 0.5).abs() < 0.03, "filled in place");
 }
 
 /// The first removal makes the edits layer the active one, so the next press through the tool is an
@@ -209,7 +209,7 @@ fn the_result_says_when_the_edits_layer_holds_a_smart_object_removal() {
     assert_eq!(r["smartObject"], json!(true), "the smart object case: {r}");
 
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 96, "height": 64, "depth": 8, "mode": "rgb"})).unwrap();
+    s.execute("file.new", json!({"width": 48, "height": 32, "depth": 8, "mode": "rgb"})).unwrap();
     paint_square(&mut s);
     let r = remove_stroke(&mut s, true);
     assert!(r["layer"].is_u64(), "Create new layer still adds its layer: {r}");
@@ -221,7 +221,7 @@ fn the_result_says_when_the_edits_layer_holds_a_smart_object_removal() {
 /// either way.
 fn patch_over_red_session() -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 96, "height": 64, "depth": 8, "mode": "rgb"})).unwrap();
+    s.execute("file.new", json!({"width": 48, "height": 32, "depth": 8, "mode": "rgb"})).unwrap();
     s.edit("red", |doc, active| {
         let b = doc.bounds();
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
@@ -239,7 +239,7 @@ fn patch_over_red_session() -> Session {
     .unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.edit("patch", |doc, active| {
-        let r = Rect::new(40, 24, 52, 36);
+        let r = Rect::new(21, 13, 27, 19);
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         let fmt = surf.format();
         let (w, h) = (r.width() as usize, r.height() as usize);
@@ -285,7 +285,7 @@ fn sample_all_layers_on_a_smart_object_samples_the_composite_and_still_adds_a_la
         let stack = order(&s);
         let smart = *stack.last().unwrap();
         let before = pixels(&s, smart);
-        let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "sampleAllLayers": sample_all})).unwrap();
+        let r = s.execute("paint.remove", json!({"points": STROKE, "size": 8, "sampleAllLayers": sample_all})).unwrap();
         let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("sampleAllLayers {sample_all}: no new layer: {r}")));
         assert_eq!(name(&s, id), "Remove tool edits", "sampleAllLayers {sample_all}");
         assert_eq!(order(&s), [stack, vec![id]].concat(), "sampleAllLayers {sample_all}: directly above the smart object");
@@ -307,7 +307,7 @@ fn sample_all_layers_on_a_smart_object_adds_a_layer_with_nothing_in_reach() {
     s.execute("select.deselect", json!({})).unwrap();
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let steps = past(&s);
-    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "sampleAllLayers": true})).unwrap();
+    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 8, "sampleAllLayers": true})).unwrap();
     assert!(r["layer"].is_u64(), "no new layer: {r}");
     assert_eq!(past(&s), steps + 1, "one history state");
 }
@@ -343,7 +343,7 @@ fn a_linked_smart_object_takes_the_same_path_and_stays_linked() {
 #[test]
 fn a_named_layer_target_decides_the_path_whichever_layer_is_active() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 96, "height": 64, "depth": 8, "mode": "rgb"})).unwrap();
+    s.execute("file.new", json!({"width": 48, "height": 32, "depth": 8, "mode": "rgb"})).unwrap();
     paint_square(&mut s);
     let pixel = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
@@ -354,14 +354,14 @@ fn a_named_layer_target_decides_the_path_whichever_layer_is_active() {
 
     s.execute("layer.select", json!({"layer": pixel.0})).unwrap();
     let stack = order(&s);
-    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "layer": smart.0})).unwrap();
+    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 8, "layer": smart.0})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap_or_else(|| panic!("naming the Smart Object adds a layer: {r}")));
     assert_eq!(name(&s, id), "Remove tool edits");
     assert_eq!(order(&s), [stack.clone(), vec![id]].concat(), "above the named Smart Object, not above the active layer");
     assert_eq!(kind(&s, smart), "Smart Object");
 
     s.execute("layer.select", json!({"layer": smart.0})).unwrap();
-    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 16, "layer": pixel.0})).unwrap();
+    let r = s.execute("paint.remove", json!({"points": STROKE, "size": 8, "layer": pixel.0})).unwrap();
     assert!(r.get("layer").is_none(), "the named pixel layer is painted into: {r}");
     assert_eq!(order(&s), [stack, vec![id]].concat(), "and no layer comes of it");
 }

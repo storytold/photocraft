@@ -714,15 +714,16 @@ mod tests {
         assert!((rgba(&s, 24, 16)[0] - 0.6).abs() < 0.01);
     }
 
+    /// A large tip's strokes reach far beyond the canvas, past the coverage limit: only the part on
+    /// the canvas counts, so the click paints instead of being refused.
     #[test]
     fn large_brush_click_is_not_too_large() {
-        let mut s = session(2600, 2600, 8, "rgb");
+        let mut s = session(64, 64, 8, "rgb");
         s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
         s.execute("edit.fill", json!({"color": "#00ff00"})).unwrap();
-        for (style, size) in [("looseCurl", 2000), ("tightMedium", 2400)] {
-            let r = stroke(&mut s, json!({"state": 1, "points": [[1300, 1300]], "size": size, "style": style}));
-            assert!(r.is_ok(), "{style} size {size}: {r:?}");
-        }
+        stroke(&mut s, json!({"state": 1, "points": [[32, 32]], "size": MAX_BRUSH_SIZE, "style": "looseCurl"})).unwrap();
+        let p = rgba(&s, 32, 32);
+        assert!(p[0] > 0.9 && p[1] < 0.2, "state 1 is red, got {p:?}");
     }
 
     #[test]

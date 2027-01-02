@@ -41,6 +41,9 @@ fn filled_at(rgb: [f32; 3], depth: u32) -> Session {
 
 const GREY: [f32; 3] = [128.0 / 255.0; 3];
 
+/// Every check reads the pixel under the held point, so a small tip is enough for hundreds of dabs.
+const TIP: u32 = 8;
+
 /// A press at (30, 20) plus `holds` repeats of that point, each 100 ms after the last: one airbrush
 /// dab per repeat at the Brush tool's rate, which the issue leaves not measured.
 fn held_points(holds: usize) -> Vec<Value> {
@@ -48,11 +51,11 @@ fn held_points(holds: usize) -> Vec<Value> {
 }
 
 /// The centre pixel after a Burn stroke of `points` on `rgb` with Build-up `on`: the issue's fixture
-/// (40 px hard tip, Exposure `exposure` %), with `extra` params on top.
+/// with a [`TIP`] hard tip, Exposure `exposure` %, with `extra` params on top.
 fn burned_with(rgb: [f32; 3], on: bool, points: &[Value], exposure: f64, extra: &Value) -> [i32; 3] {
     let mut s = filled(rgb);
     s.execute("tools.setBrush", json!({"buildUp": on})).unwrap();
-    let mut p = json!({"points": points, "size": 40, "hardness": 100, "exposure": exposure, "range": "midtones", "protectTones": true});
+    let mut p = json!({"points": points, "size": TIP, "hardness": 100, "exposure": exposure, "range": "midtones", "protectTones": true});
     for (k, v) in extra.as_object().into_iter().flatten() {
         p[k] = v.clone();
     }
@@ -128,7 +131,7 @@ fn a_held_32_bit_burn_reaches_its_limit_where_the_measured_curve_leaves_a_channe
         let burn = |on: bool, holds: usize, exposure: f64| {
             let mut s = filled_at(rgb, 32);
             s.execute("tools.setBrush", json!({"buildUp": on})).unwrap();
-            let p = json!({"points": held_points(holds), "size": 40, "hardness": 100, "exposure": exposure, "range": "midtones", "protectTones": true});
+            let p = json!({"points": held_points(holds), "size": TIP, "hardness": 100, "exposure": exposure, "range": "midtones", "protectTones": true});
             s.execute("paint.burn", p).unwrap();
             let d = s.active().unwrap();
             d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(30, 20)
@@ -150,7 +153,7 @@ fn the_held_live_burn_draws_what_its_command_replays() {
     // journaled command paints the same picture.
     let mut s = filled(GREY);
     s.execute("tools.setBrush", json!({"buildUp": true})).unwrap();
-    let p = |points: &[Value]| json!({"points": points, "size": 40, "hardness": 100, "exposure": 10.0});
+    let p = |points: &[Value]| json!({"points": points, "size": TIP, "hardness": 100, "exposure": 10.0});
     let mut live = LiveDab::begin(&s, "paint.burn", &p(&held_points(0))).unwrap();
     assert!(live.wants_time(), "a Burn stroke with Build-up on asks the canvas to repeat the held point");
     let id = s.active().unwrap().active_layer.unwrap();
