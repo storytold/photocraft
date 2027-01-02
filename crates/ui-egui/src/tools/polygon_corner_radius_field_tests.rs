@@ -8,7 +8,7 @@ use egui::Key;
 use photocraft_doc::LiveShape;
 use photocraft_doc::vector::Knot;
 
-use super::testing::{bar, drag, enter, field, find, live, new_app, pick, steps};
+use super::testing::{bar, drag, enter, field, find, live, new_app, outline, pick, steps};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -81,7 +81,7 @@ fn assert_rounds(knots: &[Knot], sharp: &[Knot], r: f64) {
 fn the_radius_field_sets_the_tools_own_radius_in_range_and_no_active_polygon() {
     let mut app = new_app(Tool::Polygon);
     draw(&mut app);
-    let before = (live(&app), steps(&app));
+    let before = (live(&app), outline(&app), steps(&app));
     let mut h = bar(app);
     let (sides, radius) = (field(&h, "Sides").rect(), field(&h, "Radius").rect());
     assert!(radius.left() > sides.right() && (radius.center().y - sides.center().y).abs() < 1.0, "Radius right after Sides");
@@ -93,10 +93,13 @@ fn the_radius_field_sets_the_tools_own_radius_in_range_and_no_active_polygon() {
     }
     enter(&mut h, "Radius", "abc", Key::Tab);
     assert_eq!(h.state().ui.tool_options.polygon_corner_radius, 30.0, "the last valid value stays");
-    assert_eq!((live(h.state()), steps(h.state())), before, "the active polygon keeps its corners and no History state is added");
+    assert_eq!((live(h.state()), outline(h.state()), steps(h.state())), before, "the active polygon keeps its corners and no History state is added");
 
     pick(&mut h, Tool::Star);
     assert!(find(&h, "Radius").is_none(), "the Star tool has no polygon radius");
+    h.state_mut().ui.tool_options.shape_mode = VectorMode::Path;
+    pick(&mut h, Tool::Polygon);
+    assert!(find(&h, "Radius").is_some(), "Path mode has it too");
 }
 
 #[test]
@@ -104,10 +107,10 @@ fn the_radius_rounds_the_next_polygon_in_shape_and_path_mode() {
     let mut app = new_app(Tool::Polygon);
     // The Rectangle's radius does not round it.
     app.ui.tool_options.corner_radius = 15.0;
-    for radius in [0.0, 20.0] {
+    for radius in [0.0, 1000.0, 20.0] {
         app.ui.tool_options.polygon_corner_radius = radius;
         draw(&mut app);
-        assert_eq!(live(&app), polygon(f64::from(radius)));
+        assert_eq!((live(&app), outline(&app)), (polygon(f64::from(radius)), knots(f64::from(radius))));
         app.session.undo();
     }
     app.ui.tool_options.shape_mode = VectorMode::Path;

@@ -11,7 +11,7 @@ use crate::state::Tool;
 #[test]
 fn sides_past_3_to_100_take_the_closest_value_and_alert_and_other_text_keeps_the_value() {
     let mut h = bar(new_app(Tool::Polygon));
-    for (typed, want, alerts) in [("7", 7, false), ("abc", 7, false), ("2", 3, true), ("100", 100, false), ("101", 100, true)] {
+    for (typed, want, alerts) in [("7", 7, false), ("101", 100, true), ("2", 3, true), ("100", 100, false), ("abc", 100, false)] {
         assert_eq!(enter(&mut h, "Sides", typed, Key::Tab).is_some(), alerts, "{typed}");
         assert_eq!(h.state().ui.tool_options.polygon_sides, want, "{typed}");
     }

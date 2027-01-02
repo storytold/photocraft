@@ -123,7 +123,7 @@ fn w_then_h_scale_the_line_in_its_own_frame_as_scale_paths_steps() {
 
 #[test]
 fn what_is_no_size_changes_nothing_and_one_under_the_arrowhead_minimum_says_why() {
-    // A zero or negative value is clamped to 1 px (#19759, `line_tool_wh_range_tests`).
+    // A zero is clamped to 1 px (#19759, `line_tool_wh_range_tests`).
     let mut h = arrow_bar();
     let before = (arrow(&h), steps(h.state()));
     for (label, typed) in [("W", "NaN"), ("H", "inf")] {
@@ -138,10 +138,12 @@ fn what_is_no_size_changes_nothing_and_one_under_the_arrowhead_minimum_says_why(
     assert_eq!((arrow(&h), steps(h.state())), before);
     let ui = &h.state().ui;
     assert!(ui.status_error && ui.status.contains("2.24 px"), "{:?}", ui.status);
-    // The smallest whole size above it is taken, and the line stays live.
+    // The smallest whole size above it is taken, as is an H below the arrowhead's width, and the line stays live.
     type_into(&mut h, "W", "3");
-    arrow(&h);
-    assert!(near(line_size(h.state()).0, 3.0, 1e-6));
+    type_into(&mut h, "H", "2");
+    let (.., width, _) = arrow(&h);
+    assert!(near(line_size(h.state()).0, 3.0, 1e-6) && near(width, 2.0, 1e-6), "{:?}", arrow(&h));
+    assert_eq!(steps(h.state()), before.1 + 2);
 }
 
 #[test]

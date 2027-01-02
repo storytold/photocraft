@@ -37,6 +37,8 @@ fn the_rectangle_tools_radius_is_the_next_rectangles_and_leaves_the_active_shape
     drag(h.state_mut(), [100.0, 100.0], [180.0, 170.0]);
     assert_ne!(super::testing::active(h.state()), first, "a second rectangle was drawn");
     assert_eq!(radius(h.state()), 5000.0);
+    h.state_mut().run("layer.select", json!({"layer": first.0})).unwrap();
+    assert_eq!(radius(h.state()), 20.0, "Rectangle 1 keeps its radius");
 }
 
 #[test]

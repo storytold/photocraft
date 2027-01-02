@@ -17,8 +17,8 @@ fn up_and_down_keep_the_values_decimals_and_stop_at_the_end_of_the_range() {
     app.run("shape.create", json!({"kind": "line", "from": [50, 300], "to": [170.37, 300], "weight": 4.37})).unwrap();
     let mut h = bar(app);
     let before = line_size(h.state());
-    step(&mut h, "W", Modifiers::NONE, Key::ArrowUp);
-    step(&mut h, "H", Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(step(&mut h, "W", Modifiers::NONE, Key::ArrowUp), None);
+    assert_eq!(step(&mut h, "H", Modifiers::NONE, Key::ArrowDown), None);
     let after = line_size(h.state());
     assert!(after.0 > before.0 && after.1 < before.1, "{before:?} to {after:?}");
     for (a, b) in [(after.0, before.0), (after.1, before.1)] {
@@ -26,9 +26,9 @@ fn up_and_down_keep_the_values_decimals_and_stop_at_the_end_of_the_range() {
     }
 
     enter(&mut h, "W", "299999.5", Key::Enter);
-    step(&mut h, "W", Modifiers::SHIFT, Key::ArrowUp);
+    assert_eq!(step(&mut h, "W", Modifiers::SHIFT, Key::ArrowUp), None);
     enter(&mut h, "H", "1.5", Key::Enter);
-    step(&mut h, "H", Modifiers::SHIFT, Key::ArrowDown);
+    assert_eq!(step(&mut h, "H", Modifiers::SHIFT, Key::ArrowDown), None);
     let end = line_size(h.state());
     assert!((end.0 - 300_000.0).abs() < 1e-6 && (end.1 - 1.0).abs() < 1e-6, "the steps stop at the ends: {end:?}");
 }

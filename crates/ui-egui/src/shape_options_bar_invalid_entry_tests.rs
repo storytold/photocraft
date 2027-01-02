@@ -5,7 +5,7 @@
 use egui::Key;
 use serde_json::json;
 
-use super::testing::{Bar, bar_in, enter, line_size, new_app, numbers, pick};
+use super::testing::{Bar, bar_in, enter_parts, line_size, new_app, numbers, pick};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -20,10 +20,11 @@ fn value(app: &PhotocraftApp, label: &str) -> f64 {
     }
 }
 
-/// Commits `text` and checks the value kept, and that the invalid-entry alert opened with the field's range or, for
+/// Types `text`, key by key when Tab commits it, and checks the value kept, and that the invalid-entry alert opened with the field's range or, for
 /// text the field reads, that no alert did.
 fn check(h: &mut Bar, label: &str, text: &str, commit: Key, kept: f64, invalid: bool) {
-    let alert = enter(h, label, text, commit);
+    let keys: Vec<&str> = text.split("").filter(|key| !key.is_empty()).collect();
+    let alert = enter_parts(h, label, if commit == Key::Tab { &keys } else { std::slice::from_ref(&text) }, commit);
     let got = value(h.state(), label);
     assert!((got - kept).abs() < 1e-4, "{label} {text:?}: kept {got}, want {kept}");
     assert_eq!(alert.is_some(), invalid, "{label} {text:?}: {alert:?}");
@@ -53,9 +54,11 @@ fn a_shape_field_reads_the_region_s_mark_and_keeps_the_leading_number_of_other_t
     check(&mut h, "Radius", "12,5", Tab, 12.5, false);
     // The other mark does not group thousands either.
     check(&mut h, "Radius", "1.000", Enter, 1.0, true);
+    check(&mut h, "Radius", "abc", Enter, 1.0, true);
     pick(&mut h, Tool::Line);
     check(&mut h, "Weight", "12,5", Enter, 12.5, false);
     check(&mut h, "Weight", "2.5", Tab, 2.0, true);
+    check(&mut h, "Weight", "abc", Enter, 2.0, true);
     line(&mut h);
     check(&mut h, "W", "100,5", Enter, 100.5, false);
     check(&mut h, "W", "100.5", Tab, 100.0, true);
@@ -68,7 +71,7 @@ fn a_shape_field_reads_the_region_s_mark_and_keeps_the_leading_number_of_other_t
     check(&mut h, "Stroke width", "12.5", Enter, 12.5, false);
     check(&mut h, "Radius", "2,5", Tab, 2.0, true);
     pick(&mut h, Tool::Line);
-    check(&mut h, "Weight", "1,000", Enter, 1.0, true);
+    check(&mut h, "Weight", "2,000", Enter, 2.0, true);
     line(&mut h);
     // 1 in is 72 px in this 72 px/in document, not the 1 the text begins with.
     check(&mut h, "W", "1 in", Enter, 72.0, false);

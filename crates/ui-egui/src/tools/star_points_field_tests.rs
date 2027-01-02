@@ -33,7 +33,7 @@ fn the_star_field_shows_and_sets_the_next_stars_points_apart_from_the_polygon_si
 fn points_past_the_range_take_the_closest_value_with_the_3_to_20_alert() {
     let mut h = bar(new_app(Tool::Star));
     // 25 is past the star's range only, 2 and 1000 are also past the field's own 3 to 100.
-    for (typed, kept, alert) in [("20", 20, None), ("2", 3, Some(ALERT)), ("25", 20, Some(ALERT)), ("1000", 20, Some(ALERT))] {
+    for (typed, kept, alert) in [("25", 20, Some(ALERT)), ("2", 3, Some(ALERT)), ("20", 20, None), ("3", 3, None), ("1000", 20, Some(ALERT))] {
         assert_eq!(enter(&mut h, "Sides", typed, Key::Tab).as_deref(), alert, "{typed}");
         assert_eq!(h.state().ui.tool_options.star_points, kept, "{typed}");
     }

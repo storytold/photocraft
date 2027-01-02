@@ -4,10 +4,12 @@ use egui::accesskit::Role;
 use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::vector::Knot;
 use photocraft_doc::{LayerContent, LayerId, LiveShape};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
@@ -25,14 +27,9 @@ pub(super) fn new_app(tool: Tool) -> Box<PhotocraftApp> {
 
 /// The options bar over `app`, its numbers written as the region `tag` writes them, whatever the machine's own is.
 pub(super) fn bar_in(mut app: Box<PhotocraftApp>, tag: &str) -> Bar {
-    use craft::ui::runtime::{env::RootEnv, frame};
     app.framework.use_number_region(tag);
-    frame::set_input(app.ctx(), frame::FrameInput::new(RootEnv::default()).host(std::sync::Arc::clone(app.framework.host())));
-    let mut h = Harness::builder()
-        .with_context(app.ctx().clone())
-        .with_size(vec2(2400.0, 300.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(|ui, app| crate::panels::options_bar(app, ui), app);
+    // The app's frame hooks run around each pass, as in the window, so keys reach the fields through them.
+    let mut h = Harness::builder().with_size(vec2(2400.0, 300.0)).with_step_dt(1.0 / 60.0).build_app(|ui, app| crate::panels::options_bar(app, ui), app);
     h.run_steps(3);
     h
 }
@@ -61,23 +58,31 @@ pub(super) fn shown(h: &Bar, label: &str) -> String {
     field(h, label).value().unwrap_or_default().trim_end_matches("px").trim_end().to_owned()
 }
 
-/// Clicks into the field, presses `key` with `modifiers` there and commits with Enter.
-pub(super) fn step(h: &mut Bar, label: &str, modifiers: Modifiers, key: Key) {
+/// Clicks into the field, presses `key` with `modifiers` there and commits with Enter. Returns what [`answer`] does.
+pub(super) fn step(h: &mut Bar, label: &str, modifiers: Modifiers, key: Key) -> Option<String> {
     field(h, label).click();
     h.run_steps(1);
     h.key_press_modifiers(modifiers, key);
     h.run_steps(1);
     h.key_press(Key::Enter);
     h.run_steps(2);
+    answer(h)
 }
 
 /// Types `text` over the field's text and commits it with `commit`. Returns what [`answer`] does.
 pub(super) fn enter(h: &mut Bar, label: &str, text: &str, commit: Key) -> Option<String> {
+    enter_parts(h, label, &[text], commit)
+}
+
+/// [`enter`] with a frame after each of `parts`.
+pub(super) fn enter_parts(h: &mut Bar, label: &str, parts: &[&str], commit: Key) -> Option<String> {
     field(h, label).click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.event(egui::Event::Text(text.into()));
-    h.run_steps(1);
+    for part in parts {
+        h.event(egui::Event::Text((*part).into()));
+        h.run_steps(1);
+    }
     h.key_press(commit);
     h.run_steps(3);
     answer(h)
@@ -88,14 +93,17 @@ pub(super) fn messages(h: &Bar) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect()
 }
 
-/// The message of the open alert, at most one, which OK then closes for good.
+/// The message of the open alert, at most one, which OK then closes for good without changing a value.
 pub(super) fn answer(h: &mut Bar) -> Option<String> {
     let open = messages(h);
     assert!(open.len() <= 1, "one alert, {open:?}");
+    let values = |h: &Bar| (h.state().ui.tool_options.clone(), steps(h.state()));
     if let Some(id) = crate::dialogs::alerts::alerts(h.state()).first().copied() {
+        let before = values(h);
         crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
         h.run_steps(2);
         assert!(messages(h).is_empty(), "OK closes the alert for good: {:?}", messages(h));
+        assert!(values(h) == before, "the value was there before OK: {open:?}");
     }
     open.into_iter().next()
 }
@@ -123,6 +131,12 @@ pub(super) fn active(app: &PhotocraftApp) -> LayerId {
 pub(super) fn live(app: &PhotocraftApp) -> LiveShape {
     let LayerContent::Shape(shape) = &app.session.active().unwrap().doc.layer(active(app)).unwrap().content else { panic!("a shape layer") };
     shape.live.clone().expect("a live shape")
+}
+
+/// The anchors and handles of the active shape layer's outline.
+pub(super) fn outline(app: &PhotocraftApp) -> Vec<Knot> {
+    let LayerContent::Shape(shape) = &app.session.active().unwrap().doc.layer(active(app)).unwrap().content else { panic!("a shape layer") };
+    shape.path.subpaths[0].knots.clone()
 }
 
 /// The active live line's length and thickness.
