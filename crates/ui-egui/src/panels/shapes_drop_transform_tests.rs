@@ -139,18 +139,53 @@ fn quick_mask_opens_a_box_only_with_the_colour_channels_active() {
     }
 }
 
-/// While the box before is still being applied in the background, a drop says that it placed nothing.
+/// Runs the background jobs of `app` to their end, as its frames do.
+fn finish_jobs(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+fn says_not_placed(app: &PhotocraftApp) -> bool {
+    app.ui.notices.iter().any(|notice| notice.title.contains("not placed"))
+}
+
+/// While the box before is still being applied in the background, one drop waits for it and then gets its own box; a further
+/// one says that it placed nothing (#35652).
 #[test]
-fn a_drop_during_a_running_commit_says_so() {
+fn a_drop_during_a_running_commit_waits_for_it() {
+    let mut app = app(Tool::Move);
+    drop_shape(&mut app, 0.0);
+    let (first, before) = (app.ui.transform.as_ref().unwrap().layer, steps(&app));
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(5.0, 0.0)));
+    app.background_jobs = true;
+    drop_shape(&mut app, 0.0);
+    assert!(crate::transform_tool::committing(&app).is_some(), "the commit runs in the background");
+    assert!(!says_not_placed(&app));
+    drop_shape(&mut app, 0.0);
+    // A notice too: the end of the commit takes the status line.
+    assert!(app.ui.status_error && says_not_placed(&app), "{}", app.ui.status);
+    finish_jobs(&mut app);
+    let open = app.ui.transform.as_ref().expect("the second box");
+    assert_ne!(open.layer, first);
+    assert_eq!(Some(open.layer), app.session.active().unwrap().active_layer.map(|layer| layer.0));
+    assert_eq!(steps(&app), before + 2, "the first box, then the second shape");
+}
+
+/// A shape that waited is not placed in the document that came to the front meanwhile.
+#[test]
+fn a_waiting_drop_is_not_placed_in_another_document() {
     let mut app = app(Tool::Move);
     drop_shape(&mut app, 0.0);
     app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(craft::behavior::kurbo::Vec2::new(5.0, 0.0)));
     app.background_jobs = true;
-    let layers = |app: &PhotocraftApp| app.session.active().unwrap().doc.layers.len();
-    let before = layers(&app);
     drop_shape(&mut app, 0.0);
-    assert!(crate::transform_tool::committing(&app).is_some(), "the commit runs in the background");
+    app.session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let layers = |app: &PhotocraftApp| app.session.documents().iter().map(|st| st.doc.layers.len()).collect::<Vec<_>>();
+    let before = layers(&app);
+    finish_jobs(&mut app);
+    assert!(says_not_placed(&app) && app.waiting_shape_drop.is_none());
     assert_eq!(layers(&app), before);
-    // A notice too: the end of the commit takes the status line.
-    assert!(app.ui.status_error && app.ui.notices.iter().any(|notice| notice.title.contains("not placed")), "{}", app.ui.status);
 }

@@ -841,6 +841,8 @@ pub struct PhotocraftApp {
     pub(crate) color_picker_live: Vec<color_picker_ui::live_preview::Live>,
     /// A command clicked while Free Transform commits in the background, run when it lands.
     pub(crate) after_transform_commit: Option<(String, serde_json::Value)>,
+    /// A shape dropped from the Shapes panel while the commit `.0` runs, as the params that place it once it lands (#35652).
+    pub(crate) waiting_shape_drop: Option<(photocraft_engine::jobs::JobId, serde_json::Value)>,
     /// The file Raw Options waits to have checked for a camera raw before it opens.
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
     /// The values Raw Options last opened a file with, and that file's size in bytes, for this session (#29367).
