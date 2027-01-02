@@ -2087,6 +2087,9 @@ mod reduce_noise_tooltips_tests;
 mod reduce_noise_whole_numbers_tests;
 
 #[cfg(test)]
+mod red_eye_drag_box_tests;
+
+#[cfg(test)]
 mod clone_stamp_indexed_bar_tests;
 
 #[cfg(test)]
