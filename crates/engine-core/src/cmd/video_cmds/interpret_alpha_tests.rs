@@ -614,6 +614,32 @@ fn a_32_bit_profile_conversion_keeps_unpainted_premultiplied_frames_unpainted() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Layers landing in a 32-bit document whose gray is another take that document's tone, also at the same depth: a
+/// widened Gray Gamma 2.2 destination judges frames with its curve, so the unpainted copies are rebuilt through it.
+#[test]
+fn premultiplied_frames_copied_into_a_widened_gray_document_stay_unpainted() {
+    let dir = tmpdir("copy-widened-gray");
+    write_half_rgba_png(&format!("{dir}/frame_001.png"), 4, 2, [100, 100, 100, 128]);
+    write_half_rgba_png(&format!("{dir}/frame_002.png"), 4, 2, [100, 100, 100, 128]);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 2, "mode": "gray", "depth": 32, "name": "source"})).unwrap();
+    let id = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.clone()})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#000000"})).unwrap();
+    s.execute("file.new", json!({"width": 4, "height": 2, "mode": "gray", "profile": "gray-gamma-2.2", "name": "destination"})).unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.execute("document.activate", json!({"document": 0})).unwrap();
+    s.execute("layer.copyToDocument", json!({"document": 1, "layers": [id]})).unwrap();
+    let video = s.active().unwrap().doc.layers.iter().find(|l| l.video.is_some()).map(|l| l.id).expect("the copy has its video layer");
+    s.execute("layer.select", json!({"layer": video.0})).unwrap();
+    assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"), "no frame counts as painted after the copy");
+    assert!(!s.is_enabled("layer.videoLayers.restoreFrame"), "the shown frame does not count as painted");
+    // The frames still follow their footage: Straight shows it as it is.
+    s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "straight"})).unwrap();
+    let v = s.active().unwrap().doc.layer(video).unwrap().video.as_ref().unwrap();
+    assert!(v.frames.iter().zip(v.original_frames.as_ref().unwrap()).all(|(frame, original)| frame.same_pixels(original)), "the frames show their footage");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A wrong value is refused before a floating selection drops: the piece still floats, with no History step.
 #[test]
 fn a_refused_interpretation_leaves_a_moved_floating_selection_floating() {

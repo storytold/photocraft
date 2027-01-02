@@ -97,6 +97,11 @@ impl Tones {
     pub(crate) fn moving(built: Tone, after: Tone) -> Self {
         Tones { built, after }
     }
+
+    /// Whether the tone changes: 32-bit frames that follow their footage are then rebuilt even if no pixel moved.
+    pub(crate) fn differ(&self) -> bool {
+        self.built.id != self.after.id
+    }
 }
 
 /// A curve as the demultiplication applies it.
@@ -519,7 +524,8 @@ fn painted_frame(v: &VideoData, i: usize, frame: &Surface, original: &Surface, t
 /// `content` is the generation of the layer's displayed surface, a copy of the frame at the playhead: the result is that
 /// frame as it is now when it was one of those, so the layer's content can follow it and `store` does not bring the
 /// separately changed pixels back. The frames are judged with the tone they were built with and rebuilt with the one the
-/// document has once the change is made (`tones`), as the checks that follow judge them.
+/// document has once the change is made (`tones`), as the checks that follow judge them. When the tone itself changes (layers
+/// landing in a document whose 32-bit gray is another), the unpainted 32-bit frames are rebuilt though no pixel moved.
 pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, tones: &Tones, f: &mut dyn FnMut(&mut Surface, bool)) -> Option<Surface> {
     let Some(originals) = &v.original_frames else {
         v.frames.iter_mut().for_each(|frame| f(frame, false));
@@ -539,7 +545,9 @@ pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, tones: &Tone
     let originals = v.original_frames.as_ref()?;
     let mut follows = None;
     for (i, ((frame, original), &kept)) in v.frames.iter_mut().zip(originals).zip(&painted).enumerate() {
-        if !kept && before.get(i).is_some_and(|&generation| generation != original.generation()) {
+        let moved = before.get(i).is_some_and(|&generation| generation != original.generation());
+        let retoned = tones.differ() && alpha == VideoAlpha::Premultiplied && original.format().sample == photocraft_color::SampleType::F32;
+        if !kept && (moved || retoned) {
             *frame = interpret_frame(original, alpha, matte, &tones.after);
             if shown == Some(i) {
                 follows = Some(frame.clone());
