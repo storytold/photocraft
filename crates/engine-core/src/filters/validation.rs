@@ -16,8 +16,6 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.blur.boxBlur", "radius"),
     ("filter.render.lensFlare", "centerX"),
     ("filter.render.lensFlare", "centerY"),
-    // A recorded Tree with branches lower than the dialog allows runs at the closest height (#32277).
-    ("filter.render.tree", "branchesHeight"),
     ("filter.noise.addNoise", "amount"),
     // A scripted Extrude past the dialog's range runs with the closest allowed value (#29820).
     ("filter.stylize.extrude", "size"),
@@ -88,6 +86,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             (Some(_), "strength") if id == "filter.noise.reduceNoise" => (value.is_number(), "a number".into()),
             (Some(_), "preserveDetails") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v >= 0.0), "a nonnegative number".into()),
             (Some(_), "reduceColorNoise") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v <= 100.0), "a number at most 100".into()),
+            // A recorded Tree with branches lower than the dialog allows runs at the closest height (#32277);
+            // a height above the top limit is still refused.
+            (Some(_), "branchesHeight") if id == "filter.render.tree" => (value.as_f64().is_some_and(|v| v <= 300.0), "a number at most 300".into()),
             (Some(p), _)
                 if DIALOG_RANGES.contains(&(id, key.as_str()))
                     // Color Halftone's radius at exactly one half was not measured (#27337).

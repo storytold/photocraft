@@ -51,6 +51,18 @@ fn a_recorded_height_below_the_limit_plays_with_the_closest_one() {
     assert_ne!(tree(json!({"branchesHeight": 70})), tree(json!({})));
 }
 
+#[test]
+fn a_recorded_height_above_the_limit_is_refused() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": SIZE, "height": SIZE})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    for height in [301, 400] {
+        let err = s.execute("filter.render.tree", json!({"branchesHeight": height})).unwrap_err().to_string();
+        assert!(err.contains("branchesHeight"), "{err}");
+    }
+    s.execute("filter.render.tree", json!({"branchesHeight": 300})).unwrap();
+}
+
 /// Without branches the crown stays where the thinnest branches hold it, and does not sink to the ground.
 #[test]
 fn the_crown_keeps_its_place_without_branches() {

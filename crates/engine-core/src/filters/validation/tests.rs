@@ -259,9 +259,10 @@ fn extended_filter_choices_match_their_specs_and_reject_unlisted_values() {
 
 const STRICT_EXTENDED: [&str; 3] = ["filter.blur.smartBlur", "filter.blur.shapeBlur", "filter.noise.reduceNoise"];
 
-/// Sides of the dialog range that Reduce Noise accepts in scripts (#31758).
+/// Sides of the dialog range that Reduce Noise accepts in scripts (#31758), and the Tree's Branches Height below its range (#32277).
 fn clamped_in_script(id: &str, key: &str, v: f64) -> bool {
-    id == "filter.noise.reduceNoise" && (key == "strength" || (key == "preserveDetails" && v > 100.0) || (key == "reduceColorNoise" && v < 0.0))
+    (id == "filter.noise.reduceNoise" && (key == "strength" || (key == "preserveDetails" && v > 100.0) || (key == "reduceColorNoise" && v < 0.0)))
+        || (id == "filter.render.tree" && key == "branchesHeight" && v < 70.0)
 }
 
 #[test]
