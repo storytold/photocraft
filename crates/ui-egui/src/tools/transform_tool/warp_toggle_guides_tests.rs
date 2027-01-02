@@ -36,7 +36,7 @@ fn enabled(app: &PhotocraftApp) -> bool {
 
 #[test]
 fn the_right_click_row_swaps_always_for_the_other_mode() {
-    let mut h = harness(warping(), egui::vec2(1400.0, 1200.0));
+    let mut h = canvas_harness(warping(), egui::vec2(1400.0, 1200.0));
     h.run_steps(4);
     let mesh = &session_warp(h.state()).mesh;
     let (a, b) = (mesh.point(0, 0), mesh.point(3, 3));

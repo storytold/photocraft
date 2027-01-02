@@ -281,7 +281,7 @@ fn a_landed_background_frame_redraws_the_canvas() {
     let mut app = masked_app(false);
     app.ui.mask_target = true;
     app.sync_views();
-    let mut h = harness(app, egui::vec2(1200.0, 800.0));
+    let mut h = canvas_harness(app, egui::vec2(1200.0, 800.0));
     h.run_steps(4);
     let ctx = h.ctx.clone();
     begin(h.state_mut(), &ctx).unwrap();

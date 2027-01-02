@@ -25,7 +25,7 @@ fn warp_harness() -> Harness {
     let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
     let ctx = app.ctx().clone();
     begin_warp(&mut app, &ctx).unwrap();
-    harness(app, egui::vec2(1400.0, 900.0))
+    canvas_harness(app, egui::vec2(1400.0, 900.0))
 }
 
 fn grid(h: &mut Harness, size: usize) {
