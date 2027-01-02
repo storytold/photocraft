@@ -770,6 +770,20 @@ fn combine_region_adds_to_and_subtracts_from_a_multi_channel_selection() {
 }
 
 #[test]
+fn marquee_combines_the_first_channel_of_each_selection_pixel() {
+    let area = Rect::new(3, 4, 6, 5);
+    let old = Surface::from_interleaved(PixelFormat::GRAYA8, area, &[200, 64, 0, 255, 120, 0]);
+    let shape = Surface::from_interleaved(PixelFormat::GRAY8, area, &[255, 255, 0]);
+    assert_eq!(combine_surfaces(&old, &shape, area, f32::min).to_interleaved(area), [200, 0, 0]);
+    assert_eq!(combine_sparse(&old, &shape, area, |a, b| a * (1.0 - b)).to_interleaved(area), [0, 0, 120]);
+
+    // A second multichannel selection covers every pixel, so intersection keeps the old coverage.
+    let mut full = Surface::new(PixelFormat::RGBA8);
+    full.fill_rect(area, &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(combine_surfaces(&full, &old, area, f32::min).to_interleaved(area), [200, 0, 120]);
+}
+
+#[test]
 fn color_matcher_bounds_tightly_clustered_leaves() {
     let colors: Vec<_> = (0..1000).map(|i| [i as f32 * 1e-10, 0.0, 0.0, 1.0]).collect();
     let matcher = ColorMatcher::new(colors.iter().copied(), 0.0).unwrap();
