@@ -190,10 +190,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let measurement = current(app, at, measure_hover, pressed);
     let outline = if measure_hover && !pressed {
         let env = Env::of(ui);
-        let hover = pointer.filter(|pos| ui.ctx().layer_id_at(*pos).is_none_or(|layer| layer == ui.layer_id()));
         tool_pass(&env.view()).and_then(|pass| {
             let space = pass.space?;
-            let bounds = selected_outline_bounds(app, space, pass.id, hover?)?;
+            let hover = pointer.filter(|pos| crate::canvas::document_display::over_canvas(ui, &space, *pos))?;
+            let bounds = selected_outline_bounds(app, space, pass.id, hover)?;
             Some((bounds, space.pixels_per_point, env.tokens.color.data.magenta))
         })
     } else {
