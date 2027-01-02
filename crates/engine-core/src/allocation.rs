@@ -17,10 +17,11 @@ pub fn filled<T: Clone>(len: usize, value: T, purpose: &str) -> Result<Vec<T>> {
 
 /// Reads a regular file of at most `max` bytes. The opened handle must be a regular file (a
 /// device such as `/dev/zero` never ends) and reading stops one byte past `max`, so neither a
-/// special file nor one that grows after a size check can fill memory.
+/// special file nor one that grows after a size check can fill memory. A named pipe with no writer
+/// is refused too, without waiting for one.
 pub(crate) fn read_file_within(path: impl AsRef<std::path::Path>, max: u64) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind, Read};
-    let file = std::fs::File::open(path)?;
+    let file = open_without_waiting(path.as_ref())?;
     if !file.metadata()?.is_file() {
         return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
     }
@@ -30,6 +31,20 @@ pub(crate) fn read_file_within(path: impl AsRef<std::path::Path>, max: u64) -> s
         return Err(Error::new(ErrorKind::InvalidData, format!("file is larger than {max} bytes")));
     }
     Ok(out)
+}
+
+/// Opens `path` for reading without waiting on a FIFO that has no writer.
+#[cfg(unix)]
+fn open_without_waiting(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // O_NONBLOCK: opening a writer-less FIFO read-only returns at once; the caller then sees it
+    // is not a regular file. Regular files ignore the flag.
+    std::fs::OpenOptions::new().read(true).custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32).open(path)
+}
+
+#[cfg(not(unix))]
+fn open_without_waiting(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// Reserve a vector for a known number of operation results.
@@ -257,6 +272,23 @@ mod tests {
         assert!(read_file_within(std::env::temp_dir().to_str().unwrap(), 10).is_err());
         #[cfg(unix)]
         assert!(read_file_within("/dev/zero", 1 << 30).is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidInput));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_file_within_refuses_a_pipe_without_waiting_for_a_writer() {
+        // The pipe lives in its own temporary folder, which is removed even when the test fails.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pipe");
+        // The `mkfifo` utility, because `rustix::fs::mknodat` is unavailable on Apple targets.
+        let status = std::process::Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(status.success(), "mkfifo failed with {status}");
+        // Read on another thread, so that a reader that waits fails the test instead of hanging it.
+        let (send, receive) = std::sync::mpsc::channel();
+        let pipe = path.clone();
+        std::thread::spawn(move || send.send(read_file_within(pipe, 10).map_err(|e| e.kind())));
+        let read = receive.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(read, Ok(Err(std::io::ErrorKind::InvalidInput)));
     }
 
     #[cfg(unix)]
