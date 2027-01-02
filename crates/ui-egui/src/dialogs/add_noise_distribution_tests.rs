@@ -120,3 +120,42 @@ fn a_smart_filter_opens_with_its_own_distribution() {
     h.run_steps(4);
     assert_eq!(selected(&h), ["Gaussian"]);
 }
+
+#[test]
+fn amount_sends_the_hundredths_shown_after_typing_and_sliding() {
+    let mut h = app();
+    h.state_mut().use_en_us_number_region();
+    let id = open(&mut h);
+    let shown = |h: &H| {
+        let text = h.get_by_role_and_label(Role::SpinButton, "Amount").accesskit_node().value().unwrap();
+        text.trim_end_matches('%').trim().parse::<f64>().unwrap()
+    };
+    let sent = |h: &H| super::filter_dialog::command_params(COMMAND, fields(h.state(), id))["amount"].as_f64().unwrap();
+    assert_eq!(shown(&h), 12.5);
+    for (typed, expected) in [("2.5", 2.5), ("2.555", 2.56), ("0.1", 0.1), ("400", 400.0)] {
+        click(&mut h, Role::SpinButton, "Amount");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert_eq!((shown(&h), sent(&h)), (expected, expected), "typed {typed}");
+    }
+    click(&mut h, Role::SpinButton, "Amount");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("12.5".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!((shown(&h), sent(&h)), (12.5, 12.5));
+    click(&mut h, Role::SpinButton, "Amount");
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(sent(&h), 13.0, "Up moves Amount on to the next whole percent");
+    assert_eq!(shown(&h), 13.0);
+    click(&mut h, Role::Slider, "Amount");
+    let amount = sent(&h);
+    assert!(amount > 0.1 && amount < 400.0, "the track moved the value to {amount}");
+    assert_eq!(shown(&h), amount);
+    assert_eq!(amount, (amount * 100.0).round() / 100.0);
+}

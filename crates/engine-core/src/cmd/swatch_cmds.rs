@@ -374,19 +374,18 @@ fn use_swatch(s: &mut Session, p: &Value) -> Result<Value> {
         "background" => 1,
         t => return Err(bad(CMD, format!("unknown target `{t}` (foreground|background)"))),
     };
-    let rgb = set_role(s, role, color);
+    let rgb = pick(s, role, color);
     Ok(json!({"swatch": sw.name, "target": target, "hex": hex(rgb)}))
 }
 
-/// Makes `color` the foreground (`role` 0) or background (1) colour, as a click on its swatch does; gives the colour in
-/// the RGB working space.
-fn set_role(s: &mut Session, role: usize, color: SwatchColor) -> [f32; 3] {
+/// Makes `color` the foreground (`role` 0) or the background colour (1), and returns it in the RGB working space.
+pub(crate) fn pick(s: &mut Session, role: usize, color: SwatchColor) -> [f32; 3] {
     let rgb = SwatchConv::new(s).rgb(&color);
     let c = [rgb[0], rgb[1], rgb[2], 1.0];
-    if role == 1 {
-        s.tools.background = c;
-    } else {
+    if role == 0 {
         s.tools.foreground = c;
+    } else {
+        s.tools.background = c;
     }
     // A CMYK swatch keeps its inks (as a colour picked in CMYK does, #4196): the Color Picker
     // shows them and a CMYK document is painted with them, not with the sRGB round trip (#7474).
@@ -898,7 +897,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     // becomes the active one and the colour the foreground colour.
     if gives_same_color(s, &d, rgb) {
         s.select_layer(d.layer)?;
-        set_role(s, 0, d.color);
+        pick(s, 0, d.color);
         return Ok(json!({"layer": d.layer.0, "swatch": d.name, "hex": hex(rgb)}));
     }
     // The drop answers to the session's authorization hook like the command that makes the same edit; the type drop
@@ -919,7 +918,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         st.history.set_current_layers(st.layer_target());
     }
     // The dropped colour becomes the foreground colour.
-    set_role(s, 0, d.color);
+    pick(s, 0, d.color);
     Ok(json!({"layer": layer.0, "swatch": d.name, "hex": hex(rgb)}))
 }
 
