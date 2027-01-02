@@ -58,6 +58,13 @@ fn listed(app: &mut PhotocraftApp, id: &str) -> bool {
     row.unwrap_or_else(|| panic!("{id} is listed"))["enabled"].as_bool().unwrap()
 }
 
+/// `disabledReason` of `id` in `engine.commands`.
+fn disabled_reason_in_commands(app: &mut PhotocraftApp, id: &str) -> String {
+    let list = control(app, "engine.commands", json!({"filter": id})).unwrap();
+    let row = list["result"].as_array().unwrap().iter().find(|row| row["id"] == id).cloned();
+    row.unwrap_or_else(|| panic!("{id} is in engine.commands"))["disabledReason"].as_str().unwrap_or_default().to_owned()
+}
+
 fn no_session(app: &PhotocraftApp) -> bool {
     app.distort.puppet.is_none() && app.distort.perspective.is_none() && app.ui.transform.is_none()
 }
@@ -74,12 +81,14 @@ fn two_selected_pixel_layers_grey_the_three_and_invoking_them_opens_nothing() {
     for id in THREE {
         assert!(!in_menu(&app, id), "{id} is greyed in the Edit menu with two layers selected");
         assert!(!listed(&mut app, id), "{id} is disabled in ui.menu.list with two layers selected");
+        let reason = disabled_reason_in_commands(&mut app, id);
+        assert!(reason.contains("select a single layer") && !reason.contains("unlink"), "{id} disabledReason: {reason}");
     }
     let steps = history_len(&app);
     for id in THREE {
         let refused = control(&mut app, "ui.menu.invoke", json!({ "id": id }));
         let why = refused.expect_err(&format!("{id} is refused with two layers selected"));
-        assert!(why.contains("one layer at a time"), "{id}: {why}");
+        assert!(why.contains("one layer at a time") && why.contains("select a single layer") && !why.contains("unlink"), "{id}: {why}");
         assert!(no_session(&app), "{id} opened a session");
         let ctx = app.ctx().clone();
         assert!(crate::menus::invoke(&mut app, &ctx, id, json!({})).is_err(), "{id} through the menu's own invoke");
@@ -147,11 +156,12 @@ fn two_layers_in_a_group_a_group_plus_a_layer_and_a_linked_layer_are_greyed() {
     for id in THREE {
         assert!(!in_menu(&app, id), "{id}: a group and a layer are greyed");
         assert!(!listed(&mut app, id), "{id}: a group and a layer are listed disabled");
-        assert!(control(&mut app, "ui.menu.invoke", json!({"id": id})).is_err());
+        let why = control(&mut app, "ui.menu.invoke", json!({"id": id})).expect_err(&format!("{id}: a group and a layer are refused"));
+        assert!(why.contains("select a single layer") && !why.contains("unlink"), "{id}: {why}");
         assert!(no_session(&app), "{id}: no session opens");
     }
 
-    // A linked layer: one layer selected, its partner not.
+    // A linked layer: one layer selected, its partner not (#35769).
     let (mut app, a, b) = app_with_two_layers();
     app.run("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
     app.run("layer.linkLayers", json!({})).unwrap();
@@ -159,9 +169,14 @@ fn two_layers_in_a_group_a_group_plus_a_layer_and_a_linked_layer_are_greyed() {
     for id in THREE {
         assert!(!in_menu(&app, id), "{id}: a linked layer is greyed");
         assert!(!listed(&mut app, id), "{id}: a linked layer is listed disabled");
-        assert!(control(&mut app, "ui.menu.invoke", json!({"id": id})).is_err());
+        let reason = disabled_reason_in_commands(&mut app, id);
+        assert!(reason.contains("unlink") && !reason.contains("select a single layer"), "{id} disabledReason: {reason}");
+        let why = control(&mut app, "ui.menu.invoke", json!({"id": id})).expect_err(&format!("{id}: a linked layer is refused"));
+        assert!(why.contains("unlink") && !why.contains("select a single layer"), "{id}: {why}");
         assert!(no_session(&app), "{id}: no session opens");
     }
+    let cas_reason = crate::cas_transform::disabled_reason(&app).expect("Content-Aware Scale disabled reason for linked layer");
+    assert!(cas_reason.contains("unlink") && !cas_reason.contains("select a single layer"), "CAS: {cas_reason}");
 }
 
 /// A Puppet Warp or Perspective Warp opened on one layer still takes its control calls (commit, cancel) when two

@@ -315,26 +315,48 @@ fn target(s: &Session, p: &Value) -> Result<LayerId> {
     crate::commands::layer_param(s, p)
 }
 
+/// Why a selection counts as more than one layer for Puppet Warp, Perspective Warp and
+/// Content-Aware Scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiLayerDistortBlock {
+    /// Several layers (or a group plus a non-Background layer) are selected.
+    SeveralLayers,
+    /// A selected layer is linked to another layer.
+    LinkedLayer,
+}
+
+/// Whether the selection is more than one layer for Puppet Warp, Perspective Warp and
+/// Content-Aware Scale, and why: several plain layers, a group plus a layer (not the Background),
+/// or a layer with a linked partner. A group alone, or with the Background, is not measured and
+/// stays allowed.
+pub fn multi_layer_distort_block(doc: &Document, selected: &[LayerId]) -> Option<MultiLayerDistortBlock> {
+    let layers: Vec<&Layer> = selected.iter().filter_map(|id| doc.layer(*id)).collect();
+    if layers.len() > 1 && layers.iter().all(|l| !l.is_group()) {
+        return Some(MultiLayerDistortBlock::SeveralLayers);
+    }
+    if layers.len() > 1 && layers.iter().any(|l| l.is_group()) && layers.iter().any(|l| !l.is_group() && !doc.is_background(l.id)) {
+        return Some(MultiLayerDistortBlock::SeveralLayers);
+    }
+    if layers.iter().any(|l| !l.is_group() && l.link_group.is_some_and(|g| doc.walk().iter().any(|(_, _, o)| o.id != l.id && o.link_group == Some(g)))) {
+        return Some(MultiLayerDistortBlock::LinkedLayer);
+    }
+    None
+}
+
 /// Whether the selection is more than one layer for Puppet Warp, Perspective Warp and
 /// Content-Aware Scale: several plain layers, a group plus a layer (not the Background), or a layer
 /// with a linked partner. A group alone, or with the Background, is not measured and stays allowed.
 pub fn several_layers_selected(doc: &Document, selected: &[LayerId]) -> bool {
-    let layers: Vec<&Layer> = selected.iter().filter_map(|id| doc.layer(*id)).collect();
-    if layers.len() > 1 && layers.iter().all(|l| !l.is_group()) {
-        return true;
-    }
-    if layers.len() > 1 && layers.iter().any(|l| l.is_group()) && layers.iter().any(|l| !l.is_group() && !doc.is_background(l.id)) {
-        return true;
-    }
-    layers.iter().any(|l| !l.is_group() && l.link_group.is_some_and(|g| doc.walk().iter().any(|(_, _, o)| o.id != l.id && o.link_group == Some(g))))
+    multi_layer_distort_block(doc, selected).is_some()
 }
 
 pub(crate) fn one_layer_distort(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if several_layers_selected(&d.doc, d.selected_layers()) {
-        return Err("select a single layer: this command works on one layer at a time".into());
+    match multi_layer_distort_block(&d.doc, d.selected_layers()) {
+        Some(MultiLayerDistortBlock::SeveralLayers) => Err("select a single layer: this command works on one layer at a time".into()),
+        Some(MultiLayerDistortBlock::LinkedLayer) => Err("unlink the layer first: this command works on one layer at a time".into()),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Does the call name its own `"layer"`? Puppet Warp, Perspective Warp and Content-Aware Scale
