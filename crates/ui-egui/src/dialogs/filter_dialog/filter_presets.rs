@@ -689,7 +689,14 @@ pub(crate) fn run_dialog(app: &mut PhotocraftApp, _ctx: &egui::Context, result: 
             tell(app, id, &command, gone(chosen));
             return;
         };
-        let message = crate::i18n::fmt(tl!("Remove the preset “{name}” from the list? A file saved from it stays."), &[("name", &name)]);
+        let message = match style(&command) {
+            Style::Render => crate::i18n::fmt(tl!("Remove the preset “{name}” from the list? A file saved from it stays."), &[("name", &name)]),
+            // The fields go back to Default with the delete (#32025): the question says so.
+            Style::Chooser => crate::i18n::fmt(
+                tl!("Remove the preset “{name}” from the list? A file saved from it stays. The current settings go back to Default."),
+                &[("name", &name)],
+            ),
+        };
         let kind = AskKind::Delete { name };
         ask(app, id, message, (tl!("Yes"), tl!("No")), Ask { command: command.clone(), dialog: id, serial, kind })
     };
@@ -800,7 +807,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
                 return true;
             };
             set_saved_value(app.ctx(), key, list);
-            // The menu and the fields change away from the control that was used: say so.
+            // The menu, and for Smart Sharpen the fields too, change away from the control that was used: say so.
             let note = match style(&command) {
                 // The values stay; they are no longer a preset's.
                 Style::Render => {

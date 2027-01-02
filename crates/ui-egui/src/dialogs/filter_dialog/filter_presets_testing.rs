@@ -834,6 +834,12 @@ pub(crate) fn a_delete_frees_a_place_in_a_full_list(case: &Case) {
     assert!(!names(&o.h, case).contains(&"New".to_owned()));
     set(&mut o.h, o.id, KEY, json!(format!("{USER}P000")));
     set(&mut o.h, o.id, KEY, json!("delete"));
+    if let Some(chooser) = chooser(&o.h) {
+        // Smart Sharpen picks the preset in a dialog first; it offers the first name, P000.
+        let ctx = o.h.ctx.clone();
+        crate::dialogs::confirm(o.h.state_mut(), &ctx, chooser).unwrap();
+        o.h.run_steps(3);
+    }
     answer_question(&mut o.h, true);
     save_as(&mut o, "New");
     assert_eq!(take_alert(&mut o.h), None, "the delete made room");

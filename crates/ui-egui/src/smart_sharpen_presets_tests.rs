@@ -226,10 +226,12 @@ fn delete_chooses_a_preset_asks_yes_no_and_removes_only_that_one() {
 #[test]
 fn the_filter_layer_dialog_has_no_preset_menu() {
     let mut o = testing::open(&case());
-    let spec = photocraft_engine::commands::find(SMART_SHARPEN).unwrap();
-    let layer = crate::dialogs::filter_dialog::params(o.h.state_mut(), "layer.newFilterLayer.sharpen.smartSharpen", spec.params);
-    assert!(layer.iter().any(|row| row.key == case().edits[0].0), "it has Smart Sharpen's rows");
-    assert!(layer.iter().all(|row| row.key != KEY), "and no Preset menu");
+    cancel(&mut o.h, o.id);
+    let id = crate::dialogs::filter_dialog::open(o.h.state_mut(), "layer.newFilterLayer.sharpen.smartSharpen").expect("the layer's dialog opens");
+    o.h.run_steps(3);
+    let rows = testing::fields(&o.h, id);
+    assert!(rows.contains_key(case().edits[0].0), "it has Smart Sharpen's rows: {rows:?}");
+    assert!(!rows.contains_key(KEY), "and no Preset menu: {rows:?}");
 }
 
 /// Done when 6: the menu and the chooser work by keyboard, and both have accessible names.
@@ -374,4 +376,14 @@ fn a_preset_with_unknown_or_missing_keys_does_not_panic() {
 #[test]
 fn an_answer_for_a_closed_dialog_changes_nothing() {
     testing::an_answer_for_a_closed_dialog_changes_nothing(&case());
+}
+
+#[test]
+fn a_file_naming_some_rows_is_listed_whole() {
+    testing::a_file_naming_some_rows_is_listed_whole(&case());
+}
+
+#[test]
+fn a_delete_frees_a_place_in_a_full_list() {
+    testing::a_delete_frees_a_place_in_a_full_list(&case());
 }
