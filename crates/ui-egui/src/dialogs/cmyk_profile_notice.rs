@@ -43,9 +43,9 @@ fn open(app: &mut PhotocraftApp, document: DocId, revision: u64, params: Value) 
     if !asks(app) {
         return None;
     }
-    let profile = app.session.color().working(ColorMode::Cmyk);
+    let profile = app.session.color().working_name(ColorMode::Cmyk);
     let notice = tl!("The image will be converted with the working CMYK profile, {profile}. To choose another profile, use Edit > Convert to Profile.");
-    let prompt = StandardPrompt::custom(crate::i18n::fmt(notice, &[("profile", &profile.description)]))
+    let prompt = StandardPrompt::custom(crate::i18n::fmt(notice, &[("profile", &profile)]))
         .title(tl!("PhotoCraft"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))

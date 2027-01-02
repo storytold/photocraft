@@ -510,6 +510,14 @@ impl ColorState {
         self.working_space_spec(mode).and_then(|spec| self.configured_working_profile(mode, spec)).unwrap_or_else(|| working_profile(mode))
     }
 
+    /// The name of the profile a conversion to `mode` uses. A file that has not answered yet, which the conversion waits for,
+    /// goes by its file name, and not by the name of the built-in profile that [`Self::working`] gives in its place.
+    pub fn working_name(&self, mode: ColorMode) -> String {
+        let silent = self.working_space_spec(mode).filter(|spec| !self.working_file_answers(mode_space(mode), spec));
+        let file = silent.and_then(|spec| std::path::Path::new(spec).file_name()).map(|name| name.to_string_lossy().into_owned());
+        file.unwrap_or_else(|| self.working(mode).description.clone())
+    }
+
     /// Whether the working space `spec` of `space` can be read without a long wait (a built-in always can).
     fn working_file_answers(&self, space: ColorSpace, spec: &str) -> bool {
         let (answered, hold) = if spec_is_path(spec) { crate::silent_path::answers(spec) } else { (true, None) };
