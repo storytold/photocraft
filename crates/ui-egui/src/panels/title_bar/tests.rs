@@ -166,3 +166,39 @@ fn a_double_click_windows_reports_on_the_free_title_bar_maximizes_the_window() {
     let sent = commands(&mut h, 3);
     assert!(sent.contains(&ViewportCommand::Maximized(true)), "the double click maximizes the window: {sent:?}");
 }
+
+/// Preferences › Interface › Show App Name and Version in Title ends both titles with the app's name and version, with
+/// a document open or not, and with the file name shown or hidden (#35696). Off (the default), the titles stay as
+/// they were.
+#[test]
+fn the_titles_show_the_app_name_and_version_when_asked() {
+    use crate::os_window::LaunchIdentity::{NightlyV1, Stable};
+    let version = photocraft_engine::build_info::VERSION;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    assert!(!app.session.prefs().interface.show_app_name_and_version_in_title, "off by default");
+    assert_eq!(super::title_text_for(&app, Stable), "PhotoCraft");
+
+    app.session.prefs.edit(|p| p.interface.show_app_name_and_version_in_title = true);
+    let stable = format!("PhotoCraft {version}");
+    assert_eq!(super::title_text_for(&app, Stable), stable, "no document");
+    assert_eq!(super::window_title_for(&app, Stable), stable, "no document");
+    assert_eq!(super::title_text_for(&app, NightlyV1), format!("PhotoCraft Nightly {version}"));
+
+    app.run("file.new", json!({"width": 8, "height": 8, "name": "work"})).unwrap();
+    assert_eq!(super::title_text_for(&app, Stable), format!("work \u{2014} {stable}"));
+    assert_eq!(super::window_title_for(&app, Stable), format!("work \u{2014} {stable}"));
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(super::title_text_for(&app, Stable), format!("work \u{2014} {stable}  \u{2022}"), "the unsaved mark stays last");
+    assert_eq!(super::window_title_for(&app, Stable), format!("*work \u{2014} {stable}"));
+
+    app.session.prefs.edit(|p| p.interface.show_file_name_in_title = false);
+    assert_eq!(super::title_text_for(&app, Stable), format!("{stable}  \u{2022}"), "the file name hidden");
+    assert_eq!(super::window_title_for(&app, Stable), format!("*{stable}"));
+
+    app.session.prefs.edit(|p| {
+        p.interface.show_file_name_in_title = true;
+        p.interface.show_app_name_and_version_in_title = false;
+    });
+    assert_eq!(super::title_text_for(&app, Stable), "work  \u{2022}", "off again: the title as before");
+    assert_eq!(super::window_title_for(&app, Stable), "*work \u{2014} PhotoCraft");
+}

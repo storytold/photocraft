@@ -42,13 +42,22 @@ fn title_text_for(app: &PhotocraftApp, identity: crate::os_window::LaunchIdentit
     let active = app.session.active();
     let document = active.map(|d| (d.doc.name.as_str(), d.is_dirty()));
     let mark = active.map(|d| crate::canvas::tabs::copyright_prefix(app, d)).unwrap_or_default();
+    let with_version = app.session.prefs().interface.show_app_name_and_version_in_title;
     crate::channel_titles::drawn_title(
-        crate::os_window::name_for(identity),
+        &app_name(identity, with_version),
         document,
         app.session.prefs().interface.show_file_name_in_title,
-        identity == crate::os_window::LaunchIdentity::NightlyV1,
+        identity == crate::os_window::LaunchIdentity::NightlyV1 || with_version,
         mark,
     )
+}
+
+/// The app's name as the titles show it: with Preferences › Interface › Show App Name and Version in Title on, its
+/// version follows as About shows it (`PhotoCraft 0.26.0`; a Nightly build with its own build version), and the app-drawn
+/// title bar names the app after the document too, as the OS window title always does (#35696).
+fn app_name(identity: crate::os_window::LaunchIdentity, with_version: bool) -> String {
+    let name = crate::os_window::name_for(identity);
+    if with_version { format!("{name} {}", photocraft_engine::build_info::VERSION) } else { name.to_string() }
 }
 
 /// The OS window title retains its channel through document/dirty/preference changes.
@@ -62,7 +71,8 @@ fn window_title_for(app: &PhotocraftApp, identity: crate::os_window::LaunchIdent
     let active = app.session.active();
     let document = active.map(|d| (d.doc.name.as_str(), d.is_dirty()));
     let mark = active.map(|d| crate::canvas::tabs::copyright_prefix(app, d)).unwrap_or_default();
-    crate::channel_titles::os_title(crate::os_window::name_for(identity), document, app.session.prefs().interface.show_file_name_in_title, mark)
+    let with_version = app.session.prefs().interface.show_app_name_and_version_in_title;
+    crate::channel_titles::os_title(&app_name(identity, with_version), document, app.session.prefs().interface.show_file_name_in_title, mark)
 }
 
 #[cfg(test)]
