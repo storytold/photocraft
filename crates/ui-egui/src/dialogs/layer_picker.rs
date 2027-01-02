@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::adjust_editors::is_gray;
+use crate::adjust_editors::picker_supported;
 use crate::state::Tool;
 use craft::imaging::ui::adjust::TonePicker;
-use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
+use photocraft_doc::{Adjustment, LayerContent, LayerId};
 use photocraft_engine::adjust_params::{WHITE_BALANCE, white_balance_applies};
 
 /// An armed Properties eyedropper: on `layer` of document `doc`, for `point` ("black", "gray",
@@ -63,9 +63,13 @@ pub fn armed(app: &PhotocraftApp) -> Option<(LayerId, TonePicker)> {
     let picker = app.ui.layer_picker.as_ref()?;
     let st = app.session.active()?;
     let layer = LayerId(picker.layer);
-    let tonal = st.doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Adjustment(Adjustment::Levels { .. } | Adjustment::Curves { .. })));
-    let point = tone_picker(picker).filter(|p| p.supported(st.doc.mode == ColorMode::Rgb, is_gray(st.doc.mode)))?;
-    (picker.doc == Some(st.doc.id.0) && picker.tool == app.ui.tool && st.active_layer == Some(layer) && tonal).then_some((layer, point))
+    let kind = st.doc.layer(layer).and_then(|l| match &l.content {
+        LayerContent::Adjustment(Adjustment::Levels { .. }) => Some("levels"),
+        LayerContent::Adjustment(Adjustment::Curves { .. }) => Some("curves"),
+        _ => None,
+    })?;
+    let point = tone_picker(picker).filter(|p| picker_supported(kind, *p, st.doc.mode))?;
+    (picker.doc == Some(st.doc.id.0) && picker.tool == app.ui.tool && st.active_layer == Some(layer)).then_some((layer, point))
 }
 
 /// Arms (`on`) the White balance eyedropper on Vibrance layer `layer` for the current tool, or disarms it

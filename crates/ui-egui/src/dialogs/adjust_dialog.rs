@@ -354,22 +354,12 @@ fn curve_mode(app: &PhotocraftApp, kind: &str, target: &ToneTarget) -> ColorMode
     if matches!(kind, "levels" | "curves") && target.channel.as_ref().is_some_and(|c| c.gray.is_some()) { ColorMode::Grayscale } else { mode }
 }
 
-/// Whether `picker` works for the dialog of `kind` in a document (or plane) of `mode`: all three in RGB, Black and
-/// White in Grayscale. Levels also takes all three in CMYK, and Black and White in Lab (#25748, measured).
-fn picker_supported(kind: &str, picker: TonePicker, mode: ColorMode) -> bool {
-    match mode {
-        ColorMode::Cmyk if kind == "levels" => true,
-        ColorMode::Lab if kind == "levels" => picker != TonePicker::Gray,
-        _ => picker.supported(mode == ColorMode::Rgb, adjust_editors::is_gray(mode)),
-    }
-}
-
 /// Whether the armed `picker` can sample for the open dialog now: a resolved target in a mode the picker works in.
 pub(crate) fn picker_applies(app: &PhotocraftApp, open: &OpenAdjust, picker: TonePicker) -> bool {
     matches!(open.kind.as_str(), "levels" | "curves")
         && app.session.active().is_some()
         && hosted(app, open.id).is_some_and(|dialog| target_context(app, open.smart_filter.as_ref(), &dialog.value().cx.base).is_ok())
-        && picker_supported(&open.kind, picker, open.mode)
+        && adjust_editors::picker_supported(&open.kind, picker, open.mode)
 }
 
 /// The Curves eyedropper of the engine for a tone picker.
@@ -476,7 +466,7 @@ pub(crate) fn pick(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         return true;
     }
     let Some((eyedropper, point)) = eyedropper_of(picker) else { return true };
-    if !picker_supported(&kind, picker, mode) {
+    if !adjust_editors::picker_supported(&kind, picker, mode) {
         return true;
     }
     let adjustment = if gray {
@@ -864,7 +854,8 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         }
         _ => Vec::new(),
     };
-    let pickers_unavailable = ![TonePicker::Black, TonePicker::Gray, TonePicker::White].iter().any(|picker| picker_supported(kind, *picker, mode));
+    let pickers_unavailable =
+        ![TonePicker::Black, TonePicker::Gray, TonePicker::White].iter().any(|picker| adjust_editors::picker_supported(kind, *picker, mode));
     EditorSetup {
         // An unresolved Action target has no channels to show: the panel draws no Channel select.
         channels: if unresolved && matches!(kind, "levels" | "curves") {
@@ -874,7 +865,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         },
         histograms,
         pickers_unavailable,
-        gray_picker_unavailable: !pickers_unavailable && !picker_supported(kind, TonePicker::Gray, mode),
+        gray_picker_unavailable: !pickers_unavailable && !adjust_editors::picker_supported(kind, TonePicker::Gray, mode),
         gradients: if kind == "gradientMap" { adjust_editors::gradient_presets(app) } else { Vec::new() },
         swatches: if kind == "gradientMap" { gradient_map_swatches(&app.session.tools) } else { adjust_editors::swatches(app) },
         tone: None,
