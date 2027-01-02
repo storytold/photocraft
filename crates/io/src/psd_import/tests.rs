@@ -147,6 +147,39 @@ fn spots(doc: &Document) -> Vec<bool> {
     doc.channels.iter().map(|c| c.spot.is_some()).collect()
 }
 
+#[test]
+fn extra_channels_share_uniform_tiles_but_keep_independent_edits() {
+    let tile = TILE_SIZE as u32;
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = Document::with_background("plates", Size::new(2 * tile, tile), ColorMode::Rgb, depth, photocraft_color::Color::WHITE);
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, depth, false));
+        s.fill_rect(doc.bounds(), &[1.0]);
+        doc.channels.push(AlphaChannel::new("Saved selection", s.clone()));
+        let mut plate = AlphaChannel::new("Plate", s.clone());
+        plate.spot = Some((photocraft_color::Color::rgb(1.0, 0.0, 0.0), 0.5));
+        doc.channels.push(plate);
+        s.write_pixel(TILE_SIZE, 0, &[0.0]);
+        doc.quick_mask = Some(AlphaChannel::new("Quick Mask", s));
+
+        let bytes = crate::psd_export::document_to_psd(&doc).unwrap().to_bytes().unwrap();
+        let mut opened = crate::import("plates.psd", &bytes).unwrap().document;
+        assert_eq!(spots(&opened), [false, true]);
+        let mask = &opened.quick_mask.as_ref().unwrap().surface;
+        let shared = opened.channels[0].surface.tiles().next().unwrap().1;
+        for channel in &opened.channels {
+            assert_eq!(channel.surface.tile_count(), 2);
+            assert!(channel.surface.tiles().all(|(_, t)| Arc::ptr_eq(t, shared)));
+        }
+        assert_eq!(mask.tiles().filter(|(_, t)| Arc::ptr_eq(t, shared)).count(), 1);
+        assert_eq!(mask.pixel(TILE_SIZE, 0), [0.0]);
+        opened.channels[0].surface.write_pixel(0, 0, &[0.0]);
+        assert_eq!(opened.channels[0].surface.pixel(0, 0), [0.0]);
+        assert_eq!(opened.channels[0].surface.pixel(TILE_SIZE, 0), [1.0]);
+        assert_eq!(opened.channels[1].surface.pixel(0, 0), [1.0]);
+        assert_eq!(mask.pixel(0, 0), [1.0]);
+    }
+}
+
 /// `doc` (opaque, 8 or 16-bit) saved the way PhotoCraft 0.1.0 to 0.16.0 saved it: spot planes
 /// straight (the maximum = solid ink), no 1053, and `version_info` as resource 1057. `padded`
 /// lays DisplayInfo out in the 14-byte records of 0.1.0 to 0.7.0.
