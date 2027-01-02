@@ -138,11 +138,20 @@ fn selected_outline_is_drawn_through_the_canvas_body_even_on_self_hover_and_hide
             assert!(current(h.state_mut(), Some([hover.x, hover.y]), true, false).is_some(), "another layer and empty canvas still measure");
         }
     }
-    h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND | Modifiers::ALT));
-    h.run_steps(2);
-    let mut actual = Vec::new();
-    for shape in &h.output().shapes {
-        collect_guide_rules(&shape.shape, &mut actual);
+    // The view goes on under the status bar, whose controls the pointer is over there.
+    let on_bar = pos2(view.rect.center().x, view.rect.bottom() - 4.0);
+    assert!(view.rect.contains(on_bar) && on_bar.y > h.state().last_canvas_rect.bottom());
+    for (at, modifiers, why) in [
+        (view.to_screen(B.center()), Modifiers::COMMAND | Modifiers::ALT, "Alt suppresses the selection outline along with the measurements"),
+        (on_bar, Modifiers::COMMAND, "nothing is measured from the status bar"),
+    ] {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(at);
+        h.run_steps(2);
+        let mut actual = Vec::new();
+        for shape in &h.output().shapes {
+            collect_guide_rules(&shape.shape, &mut actual);
+        }
+        assert!(actual.is_empty(), "{why}");
     }
-    assert!(actual.is_empty(), "Alt suppresses the selection outline along with the measurements");
 }
