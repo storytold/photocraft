@@ -500,6 +500,11 @@ pub(crate) mod params {
         dialogs.stack().ids().filter(|id| dialogs.get_by_id::<HostedParamDialog>(*id).is_some()).collect()
     }
 
+    /// Whether a Wave dialog is open.
+    fn wave_open(app: &PhotocraftApp) -> bool {
+        hosted(app).into_iter().any(|id| key_of(app, id).as_deref().is_some_and(filter_dialog::is_wave))
+    }
+
     fn dialog_mut(app: &mut PhotocraftApp, id: DialogId) -> Option<&mut HostedParamDialog> {
         app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
     }
@@ -580,6 +585,7 @@ pub(crate) mod params {
         }
 
         settle_picks(app, ctx);
+        let has_wave = wave_open(app);
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
@@ -641,6 +647,8 @@ pub(crate) mod params {
                 let message = contact_sheet_ui::value_message_with_decimals(&env, &(0.1..=100.0), 1..=1);
                 range = Some(craft::ui::dialog::Alert::new(tl!("Smart Blur"), message));
             }
+            // Wave's number rows raise their own alerts, which replace the form's.
+            range = key.as_deref().and_then(|command| filter_dialog::take_wave_alert(ctx, command, dialog.fields())).or(range);
             // These filters' alerts carry their name and plain limits, from the rows that were edited last.
             if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
                 let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());
@@ -710,6 +718,7 @@ pub(crate) mod params {
                 image_processor_ui::take_settings_action(app, ctx, id);
             }
         }
+        filter_dialog::clear_wave_alert(ctx, has_wave);
     }
 
     /// Shows the range alert the dialog raised, Tiles through its themed prompt.

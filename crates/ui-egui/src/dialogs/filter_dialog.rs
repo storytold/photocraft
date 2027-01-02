@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
-use craft::ui::contract::{Bind, Show as _};
-use craft::ui::dialog::{Alert, DialogId, HostedAlert, StackDialog, dialog_id};
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::dialog::{Alert, DialogId, FieldRefusal, HostedAlert, StackDialog, dialog_id};
+use craft::ui::form::{AfterSlider, FieldDecimals, SliderField, SliderFieldLayout};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
@@ -834,22 +835,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     }
 
     fn wave_limit_row(command: &str, p: Param) -> Param {
-        if command != "filter.distort.wave" {
+        if command != WAVE {
             return p;
         }
-        // Only an edit moves the opposite endpoint. Preserve equal values and stored reversed pairs.
-        fn follow(fields: &mut DialogFields, edited: &str, other: &str, step: f64) {
-            if let (Some(value), Some(limit)) = (fields.number(edited), fields.number(other))
-                && (value - limit) * step > 0.0
-            {
-                fields.set(other, FieldValue::Number((value + step).clamp(1.0, 999.0)));
-            }
-        }
         match p.key.as_str() {
-            "wavelengthMin" => p.on_change(|f| follow(f, "wavelengthMin", "wavelengthMax", 1.0)),
-            "wavelengthMax" => p.on_change(|f| follow(f, "wavelengthMax", "wavelengthMin", -1.0)),
-            "amplitudeMin" => p.on_change(|f| follow(f, "amplitudeMin", "amplitudeMax", 1.0)),
-            "amplitudeMax" => p.on_change(|f| follow(f, "amplitudeMax", "amplitudeMin", -1.0)),
+            "wavelengthMin" => p.on_change(|f| wave_limit_follow(f, "wavelengthMin")),
+            "wavelengthMax" => p.on_change(|f| wave_limit_follow(f, "wavelengthMax")),
+            "amplitudeMin" => p.on_change(|f| wave_limit_follow(f, "amplitudeMin")),
+            "amplitudeMax" => p.on_change(|f| wave_limit_follow(f, "amplitudeMax")),
             _ => p,
         }
     }
@@ -1520,6 +1513,7 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
     }
+    remember_wave_numbers(ctx, command, &result.fields);
 }
 
 /// A recorded Shape Blur step opens through [`open_smart_edit`], on its own values and with no remember key, so that
@@ -1851,6 +1845,9 @@ fn builder(
         };
         if key == MATCH_COLOR {
             rows::refresh_source_layer(&mut params, fields);
+        }
+        if is_wave(&key) {
+            params = params.into_iter().map(wave_number_row).collect();
         }
         // A smart-filter edit stores seed 0 as it is and re-renders the fixed seed-0 clouds, so its preview stays.
         let previewing = preview && (smart_edit || !draws_new_clouds(&key, || command_params(&key, fields)));
@@ -2400,6 +2397,8 @@ fn open_as(
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);
     }
+    // Wave's five number rows are custom sliders, which the framework's memory does not save. Not in `reset`: Alt + Reset gives the defaults.
+    restore_wave_numbers(app.ctx(), command, &mut fields);
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
     let id = if own_duotone || assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
@@ -2683,12 +2682,218 @@ fn warp_text_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
     }
 }
 
+const WAVE: &str = "filter.distort.wave";
 const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
+const WAVE_NUMBER_RANGES: [(&str, f64, f64); 5] =
+    [("generators", 1.0, 999.0), ("wavelengthMin", 1.0, 998.0), ("wavelengthMax", 2.0, 999.0), ("amplitudeMin", 1.0, 998.0), ("amplitudeMax", 1.0, 999.0)];
 const REDUCE_NOISE_SLIDERS: [&str; 4] = ["strength", "preserveDetails", "reduceColorNoise", "sharpenDetails"];
 const TILES_SLIDERS: [&str; 2] = ["count", "maxOffset"];
 
+/// Whether `command` is the Wave filter dialog (direct filter or new filter layer).
+pub(crate) fn is_wave(command: &str) -> bool {
+    filter_of(command) == WAVE
+}
+
+/// Only an edit moves the opposite endpoint. Preserve equal values and stored reversed pairs (#32444).
+fn wave_limit_follow(fields: &mut DialogFields, edited: &str) {
+    let (other, step) = match edited {
+        "wavelengthMin" => ("wavelengthMax", 1.0),
+        "wavelengthMax" => ("wavelengthMin", -1.0),
+        "amplitudeMin" => ("amplitudeMax", 1.0),
+        "amplitudeMax" => ("amplitudeMin", -1.0),
+        _ => return,
+    };
+    if let (Some(value), Some(limit)) = (fields.number(edited), fields.number(other))
+        && (value - limit) * step > 0.0
+    {
+        fields.set(other, FieldValue::Number((value + step).clamp(1.0, 999.0)));
+    }
+}
+
+/// Keeps the five number fields of a confirmed Wave for the next opening: their rows are custom sliders, which the
+/// framework's memory does not save, so they go into the dialog's saved values beside the options it does.
+fn remember_wave_numbers(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    if !is_wave(command) {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    let mut changed = false;
+    for (name, min, max) in WAVE_NUMBER_RANGES {
+        if let Some(v) = fields.number(name).filter(|v| v.is_finite()) {
+            saved.set(name, v.round_ties_even().clamp(min, max));
+            changed = true;
+        }
+    }
+    if changed {
+        set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+    }
+}
+
+/// Sets the five number fields of the last confirmed or scripted Wave in `fields`, each clamped to its row's range.
+fn restore_wave_numbers(ctx: &egui::Context, command: &str, fields: &mut DialogFields) {
+    if !is_wave(command) {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key) else { return };
+    for (name, min, max) in WAVE_NUMBER_RANGES {
+        if let Some(v) = saved.number(name).filter(|v| v.is_finite()) {
+            fields.set(name, v.round_ties_even().clamp(min, max));
+        }
+    }
+}
+
+#[derive(Clone)]
+struct WaveAlert {
+    key: String,
+    range: std::ops::RangeInclusive<f64>,
+    emptied: bool,
+    /// For an emptied field, the value the alert says was put back. The alert is dropped when the dialog no longer
+    /// holds it when the alert is taken, as when the click that deferred it reset the dialog.
+    restored: Option<f64>,
+    env: Env,
+    ready: bool,
+}
+
+fn wave_alert_id() -> egui::Id {
+    egui::Id::unique("pc-wave-number-alert")
+}
+
+/// Records a Wave number row's emptied or out-of-range alert, holding it while a pointer button is down so clicking
+/// Cancel over an emptied field closes cleanly without opening an alert on press, while clicking OK keeps `unparsed`
+/// through release and opens the alert without applying. Returns whether an alert is active or waiting in this pass.
+fn record_wave_alert(
+    ui: &egui::Ui,
+    key: &str,
+    range: std::ops::RangeInclusive<f64>,
+    emptied: bool,
+    out_of_range: bool,
+    pointer_down: bool,
+    shown: f64,
+) -> bool {
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        return false;
+    }
+    if emptied || out_of_range {
+        let restored = emptied.then_some(shown);
+        let alert = WaveAlert { key: key.to_owned(), range, emptied, restored, env: Env::of(ui), ready: !pointer_down };
+        ui.ctx().data_mut(|data| data.insert_temp(wave_alert_id(), Some(alert)));
+        return true;
+    }
+    ui.ctx().data_mut(|data| {
+        let Some(pending) = data.get_temp_mut_or_default::<Option<WaveAlert>>(wave_alert_id()) else {
+            return false;
+        };
+        if pending.key != key {
+            return false;
+        }
+        if !pointer_down {
+            pending.ready = true;
+        }
+        true
+    })
+}
+
+/// Discards any pending Wave number alert unless a Wave dialog is open (`wave_open`), so Cancel never leaks one on reopen.
+pub(crate) fn clear_wave_alert(ctx: &egui::Context, wave_open: bool) {
+    if !wave_open {
+        ctx.data_mut(|data| {
+            data.remove_temp::<Option<WaveAlert>>(wave_alert_id());
+        });
+    }
+}
+
+/// Takes a ready Wave number alert of the dialog `command`, titled `"Wave"` and naming the field's range as plain whole
+/// numbers without a unit. Another dialog takes none. An emptied field's alert is dropped when `fields` no longer hold
+/// the value it says was put back (Alt + Reset).
+pub(crate) fn take_wave_alert(ctx: &egui::Context, command: &str, fields: &DialogFields) -> Option<Alert<'static>> {
+    if !is_wave(command) {
+        return None;
+    }
+    let alert = ctx.data_mut(|data| {
+        let slot = data.get_temp_mut_or_default::<Option<WaveAlert>>(wave_alert_id());
+        if slot.as_ref().is_some_and(|alert| alert.ready) { slot.take() } else { None }
+    })?;
+    if let Some(restored) = alert.restored
+        && fields.number(&alert.key).filter(|v| v.is_finite()).map(|v| v.round_ties_even()) != Some(restored)
+    {
+        return None;
+    }
+    let words = alert.env.words::<craft::ui::text::TextWords>();
+    let sentence = if alert.emptied { &words.invalid_value } else { &words.range_value };
+    let low = alert.env.units().number_ungrouped(*alert.range.start(), 0..=0);
+    let high = alert.env.units().number_ungrouped(*alert.range.end(), 0..=0);
+    let message = sentence.fill(&[("low", low.as_str()), ("high", high.as_str())]).to_string();
+    Some(Alert::new(tl!("Wave"), message))
+}
+
+fn set_wave_number(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let &(_, min, max) = WAVE_NUMBER_RANGES.iter().find(|(name, ..)| *name == key).ok_or_else(|| format!("{key} is not a Wave number"))?;
+    let number = value.as_f64().filter(|v| v.is_finite() && (min..=max).contains(v)).ok_or_else(|| FieldRefusal::Rejects(&value).message(key))?;
+    let next = number.round_ties_even();
+    let changed = fields.number(key) != Some(next);
+    fields.set(key, FieldValue::Number(next));
+    if changed {
+        wave_limit_follow(fields, key);
+    }
+    Ok(())
+}
+
+/// Replaces a Wave range row with a custom whole-number slider so leaving an emptied field (by Tab or clicking OK)
+/// raises the invalid-entry alert under the `"Wave"` title while keeping the previous value, and out-of-range values
+/// keep their closest-value alert (#32452).
+fn wave_number_row(p: Param) -> Param {
+    let ParamKind::Range { min, max, default, scale, .. } = p.kind else { return p };
+    if !WAVE_SLIDERS.contains(&p.key.as_str()) {
+        return p;
+    }
+    let key = p.key;
+    let label = p.label;
+    let unit = p.unit;
+    let row_key = key.clone();
+    let caption = label.clone();
+    Param::custom(key, label, move |ui, fields, cx| {
+        let stored = fields.number(&row_key).filter(|v| v.is_finite()).unwrap_or(default);
+        let value = stored.round_ties_even().clamp(min, max);
+        let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let pointer_down = ui.input(|input| input.pointer.any_down());
+        let mut slider = SliderField::new(caption.clone(), Bind::given(value), min..=max)
+            .id_salt(row_key.as_str())
+            .scale(scale)
+            .layout(SliderFieldLayout::Stacked)
+            .after_slider(AfterSlider::FocusNumber)
+            .field_decimals(FieldDecimals::AtMost(0))
+            .step(1.0);
+        if let Some(kind) = unit {
+            slider = slider.unit_kind(kind);
+        }
+        if let Some(part_key) = cx.part_key(&row_key) {
+            slider = slider.automation_key(part_key);
+        }
+        let shown = slider.show(ui);
+        cx.gesture(&shown.edit.events);
+        let emptied_alert = !enter && shown.emptied.is_some();
+        let out_of_range = shown.out_of_range.is_some();
+        let alert_holds = record_wave_alert(ui, &row_key, min..=max, emptied_alert, out_of_range, pointer_down, value);
+        cx.unparsed(shown.edit.unparsed || out_of_range || emptied_alert || alert_holds);
+        if let Some(v) = shown.edit.events.landed().copied().filter(|v| v.is_finite()) {
+            let next = v.round_ties_even().clamp(min, max);
+            fields.set(&row_key, FieldValue::Number(next));
+            if next != stored {
+                wave_limit_follow(fields, &row_key);
+            }
+        }
+        shown.edit.response
+    })
+    .opens_with(FieldValue::Number(default))
+    .on_set(set_wave_number)
+    .full_width()
+}
+
 fn wave_slider_row(command: &str, p: Param) -> Param {
-    if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
+    if command == WAVE && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
 }
 
 /// Crystallize's cell size is a whole number (#27711).
