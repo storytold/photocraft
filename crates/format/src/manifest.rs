@@ -303,6 +303,10 @@ pub struct LayerM {
     /// versions read the layer as the pixel layer it shows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generative: Option<GenerativeM>,
+    /// Latched Layer Comp reference position (missing in older files = latched on load when the
+    /// document holds comps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comp_position: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

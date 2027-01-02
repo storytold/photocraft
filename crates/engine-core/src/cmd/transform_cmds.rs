@@ -2094,6 +2094,92 @@ fn moves_as_pixels(l: &Layer) -> bool {
     true
 }
 
+/// Does Free Transform keep the exact, fractional placement of `l`? Type, shapes and smart objects
+/// redraw from their source at any offset, so their Layer Comps position follows their geometry
+/// ([`follow_geometry_comp_positions`]), not a rounding of each move.
+fn keeps_fraction(l: &Layer) -> bool {
+    matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+}
+
+/// Where the geometry of a [`keeps_fraction`] layer starts, exactly: a shape's path bounds, and the
+/// point a type or smart object's placement maps its origin to. Not the top-left of the drawn
+/// pixels, which the canvas clips (a shape hanging past the left or top edge is drawn from 0).
+fn geometry_origin(l: &Layer) -> Option<(f64, f64)> {
+    match &l.content {
+        LayerContent::Shape(sh) => sh.path.curve_bounds().map(|(x0, y0, _, _)| (x0, y0)),
+        LayerContent::Text(t) => Some((t.transform.m[4], t.transform.m[5])),
+        LayerContent::Smart(sm) => Some(crate::smart_cmds::placement(sm).apply(0.0, 0.0)),
+        _ => None,
+    }
+}
+
+/// The pixel `v` falls in: where the first pixel of a drawing starting at `v` is, as the bounds of
+/// what is drawn show it.
+fn on_pixels(v: f64) -> i64 {
+    v.floor() as i64
+}
+
+/// The [`geometry_origin`] of each tracked layer of [`keeps_fraction`] kind in `ids` and inside
+/// them, before a transform moves them. An explicit stack: documents can nest deeply.
+fn geometry_origins(doc: &Document, ids: &[LayerId]) -> Vec<(LayerId, (f64, f64))> {
+    let mut found = Vec::new();
+    let mut stack: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
+    while let Some(l) = stack.pop() {
+        if keeps_fraction(l)
+            && l.comp_position.is_some()
+            && let Some(origin) = geometry_origin(l)
+        {
+            found.push((l.id, origin));
+        }
+        stack.extend(l.children().into_iter().flatten());
+    }
+    found
+}
+
+/// Moves the Layer Comps position of each tracked layer of [`keeps_fraction`] kind in `ids` and
+/// inside them by how far its geometry moved from `before` ([`geometry_origins`]), as the
+/// difference of the pixels the origins fall in: moves of half a pixel there and back cancel, small
+/// ones add up, and a shape hanging past the canvas edge moves as far as it does. A layer without
+/// a geometry origin moves by `(dx, dy)`, the offset rounded as pixels are.
+fn follow_geometry_comp_positions(doc: &mut Document, ids: &[LayerId], before: &[(LayerId, (f64, f64))], (dx, dy): (i32, i32)) {
+    // A layer named by `ids` and inside another one named is followed once.
+    let mut done = std::collections::HashSet::new();
+    for id in ids {
+        let mut stack: Vec<&mut Layer> = doc.layer_mut(*id).into_iter().collect();
+        while let Some(l) = stack.pop() {
+            if keeps_fraction(l)
+                && let Some((x, y)) = l.comp_position
+                && done.insert(l.id)
+            {
+                let far = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                let (mx, my) = match (before.iter().find(|(id, _)| *id == l.id), geometry_origin(l)) {
+                    (Some((_, (bx, by))), Some((ax, ay))) => (far(on_pixels(ax) - on_pixels(*bx)), far(on_pixels(ay) - on_pixels(*by))),
+                    _ => (dx, dy),
+                };
+                l.comp_position = Some((x.saturating_add(mx), y.saturating_add(my)));
+            }
+            stack.extend(l.children_mut().into_iter().flatten());
+        }
+    }
+}
+
+/// Moves the Layer Comps position of `l` and of every layer inside it by `(dx, dy)`, as
+/// `translate_layer` does for a whole-pixel move, except layers of [`keeps_fraction`] kind. A
+/// group's own position stays: a transform moves what is inside an artboard and leaves its board
+/// where it is. An explicit stack: documents can nest deeply.
+fn shift_comp_positions(l: &mut Layer, dx: i32, dy: i32) {
+    let mut stack = vec![l];
+    while let Some(l) = stack.pop() {
+        if let Some((x, y)) = l.comp_position
+            && !l.is_group()
+            && !keeps_fraction(l)
+        {
+            l.comp_position = Some((x.saturating_add(dx), y.saturating_add(dy)));
+        }
+        stack.extend(l.children_mut().into_iter().flatten());
+    }
+}
+
 /// [`whole_pixel_move`] of a box over the layers `ids` (none for a lone mask or channel). One offset for all the
 /// box moves, so nothing drifts apart: with any layer that keeps the fraction, all do.
 fn box_move(doc: &Document, ids: &[LayerId], h: &Homography, affine: Option<Affine>) -> Option<(Homography, Affine)> {
@@ -2178,6 +2264,11 @@ fn transform_doc(
             check_budget(area, h, &format!("layer \"{}\"", l.name), surf.format())?;
         }
     }
+    // A map that only moves is a layer move to Layer Comps whatever the layers are: type, shapes and
+    // smart objects, which `box_move` leaves at their exact offset, move by the offset rounded as
+    // pixels are, and so does a raster layer beside them.
+    let layer_shift = whole_pixel_move(h, affine).map(|(_, a)| (a.m[4] as i32, a.m[5] as i32));
+    let geometry_before = if layer_shift.is_some() { geometry_origins(doc, ids) } else { Vec::new() };
     let mut taken = Vec::new();
     for &id in ids {
         let group = group_locks(doc, id);
@@ -2199,11 +2290,21 @@ fn transform_doc(
         if !h.is_identity() {
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
+        let moves_layer = doc_sel.is_none() || moves_whole(l);
         apply_transform(doc_sel.map(|sel| Lift { sel, fill }), group, l, h, affine, LayerInterpolation { opaque, ..sampling }, ctl)?;
+        // A plain move of the whole layer (and what is inside it) is a layer move to Layer Comps,
+        // as `layer.translate` is; a selected part lifted off the layer is not.
+        if let Some((dx, dy)) = layer_shift.filter(|_| moves_layer) {
+            shift_comp_positions(l, dx, dy);
+        }
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.
         redraw_transformed(doc, ids, h, affine, taken, sampling, ctl)?;
+        // Type, shapes and smart objects keep the exact offset: their position follows their geometry.
+        if let Some(shift) = layer_shift {
+            follow_geometry_comp_positions(doc, ids, &geometry_before, shift);
+        }
         // The selection outline moves with the pixels; layers that move whole leave it.
         if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
             doc.selection = Some(warp_gray(sel, h, Interp::Bilinear)?).filter(|s| !s.content_bounds().is_empty());

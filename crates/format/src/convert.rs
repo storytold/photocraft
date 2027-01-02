@@ -277,6 +277,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             variations: g.variations.iter().map(|v| surface_m(v, sink)).collect(),
             selected: g.selected,
         }),
+        comp_position: l.comp_position,
     }
 }
 
@@ -773,6 +774,7 @@ impl Loader<'_> {
             video: m.video.as_ref().map(|v| self.video(v)).transpose()?,
             xmp: m.xmp.as_deref().map(Arc::from),
             generative: m.generative.as_ref().map(|g| self.generative(g)).transpose()?,
+            comp_position: m.comp_position,
         })
     }
 
@@ -954,6 +956,11 @@ impl Loader<'_> {
             let pixels = doc.layer(layer)?.surface()?.clone();
             Some(ColorIndices { layer, pixels, indices: self.surface(&c.indices).ok()? })
         });
+        // Older `.pcraft` files did not record `Layer::comp_position`; latch it from content bounds
+        // when the document holds comps so later painting does not look like a move (#30472).
+        if !doc.layer_comps.is_empty() || doc.last_document_state.is_some() {
+            photocraft_doc::comps::latch_comp_positions(&mut doc);
+        }
         Ok(doc)
     }
 

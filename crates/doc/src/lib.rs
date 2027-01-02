@@ -883,6 +883,10 @@ pub struct Layer {
     /// showing being the selected one's (None for any other layer). Shared, so a document
     /// snapshot doesn't copy the variations; an edit detaches it (`Arc::make_mut`).
     pub generative: Option<Arc<Generative>>,
+    /// Latched reference position for Layer Comps. Initialized when a comp is captured or loaded
+    /// and shifted only by whole-pixel layer moves, so painting, filling, or pixel transforms do
+    /// not look like moves when a comp is applied.
+    pub comp_position: Option<(i32, i32)>,
 }
 
 impl Layer {
@@ -920,6 +924,7 @@ impl Layer {
             video: None,
             xmp: None,
             generative: None,
+            comp_position: None,
         }
     }
     pub fn raster(name: impl Into<String>, format: PixelFormat) -> Self {
@@ -969,6 +974,7 @@ impl Layer {
     fn reassign_ids(&mut self) {
         self.id = LayerId::fresh();
         self.psd_id = None;
+        self.comp_position = None;
         if let Some(ch) = self.children_mut() {
             for c in ch {
                 c.reassign_ids();

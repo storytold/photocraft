@@ -122,6 +122,8 @@ fn same_layer(a: &Layer, b: &Layer) -> bool {
         video,
         xmp,
         generative,
+        // Layer Comps' move reference: not drawn, so it never changes the merged image.
+        comp_position: _,
     } = a;
     let content_matches = match (content, &b.content) {
         (LayerContent::Group(x), LayerContent::Group(y)) => {

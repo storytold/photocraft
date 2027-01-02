@@ -880,6 +880,23 @@ fn wrap_axis(delta: i32, period: i32) -> i32 {
     i64::from(delta).rem_euclid(i64::from(period)) as i32
 }
 
+/// Where a raster layer's tracked top-left `pos` ends up when [`wrap_surface`] moves its pixels by
+/// `(dx, dy)` inside `tile`: folded back into the tile by the same period. A position outside
+/// the tile stays, as samples outside it do, and a tile without a period moves in a straight line.
+pub(crate) fn wrapped_position(pos: (i32, i32), dx: i32, dy: i32, tile: photocraft_geom::Rect) -> (i32, i32) {
+    let straight = (pos.0.saturating_add(dx), pos.1.saturating_add(dy));
+    let Some((w, h)) = tile_period(tile) else { return straight };
+    let inside = pos.0 >= tile.x0 && pos.0 < tile.x1 && pos.1 >= tile.y0 && pos.1 < tile.y1;
+    if !inside {
+        return pos;
+    }
+    let fold = |p: i32, d: i32, origin: i32, period: i32| {
+        let moved = i64::from(origin) + (i64::from(p) + i64::from(d) - i64::from(origin)).rem_euclid(i64::from(period));
+        i32::try_from(moved).unwrap_or(p)
+    };
+    (fold(pos.0, dx, tile.x0, w), fold(pos.1, dy, tile.y0, h))
+}
+
 /// Move `s` by whole pixels, folding samples that start inside `tile` back into it. Samples
 /// already outside the tile stay where they are. A shift that never leaves the tile is an
 /// ordinary move. Each wrap piece is a [`shift_surface`]-style tile copy of its source rect, so a

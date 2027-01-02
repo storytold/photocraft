@@ -3,9 +3,10 @@
 //!
 //! A layer comp records, per layer, its visibility, position and appearance (blend mode, opacity,
 //! fill opacity, layer style). Three flags choose which of those [`apply`](LayerComp) restores,
-//! like the checkboxes of Photoshop's Layer Comp Options. Position is the top-left of the layer's
-//! content bounds (artboards: of the board), so applying a comp moves a layer by the difference
-//! between that and where it is now.
+//! like the checkboxes of Photoshop's Layer Comp Options. Position is tracked across whole-pixel
+//! layer moves ([`Layer::comp_position`], latched from content/artboard bounds), so applying a comp
+//! restores moves without shifting a layer just because its pixel bounds changed from painting or a
+//! pixel transform.
 
 use photocraft_color::{BlendMode, Color};
 use photocraft_geom::Rect;
@@ -19,8 +20,8 @@ use crate::{Document, Effects, Layer, LayerContent, LayerId};
 pub struct CompLayerState {
     pub layer: LayerId,
     pub visible: Option<bool>,
-    /// Top-left of the content bounds (or artboard rect). None for layers without a position
-    /// (adjustment and fill layers, empty layers, plain groups).
+    /// Tracked move position of the layer (latched from content bounds or artboard rect). None for
+    /// layers without a position (adjustment and fill layers, empty layers, plain groups).
     pub position: Option<(i32, i32)>,
     pub appearance: Option<CompAppearance>,
 }
@@ -77,10 +78,33 @@ pub fn position_bounds(l: &Layer) -> Rect {
     }
 }
 
-/// Comp position of a layer (see [`position_bounds`]).
+/// Comp position of a layer: its tracked move position when latched, else the top-left of
+/// [`position_bounds`].
 pub fn layer_position(l: &Layer) -> Option<(i32, i32)> {
+    if let Some(pos) = l.comp_position {
+        return Some(pos);
+    }
     let r = position_bounds(l);
     (!r.is_empty()).then_some((r.x0, r.y0))
+}
+
+/// Latches [`Layer::comp_position`] on every layer that has a position and does not have one yet,
+/// so later painting, filling, or pixel transforms do not look like layer moves to comps.
+pub fn latch_comp_positions(doc: &mut Document) {
+    fn latch(layers: &mut [Layer]) {
+        for l in layers {
+            if l.comp_position.is_none() {
+                let r = position_bounds(l);
+                if !r.is_empty() {
+                    l.comp_position = Some((r.x0, r.y0));
+                }
+            }
+            if let LayerContent::Group(g) = &mut l.content {
+                latch(&mut g.children);
+            }
+        }
+    }
+    latch(&mut doc.layers);
 }
 
 /// Capture the full state of every layer.
