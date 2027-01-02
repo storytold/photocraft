@@ -1,4 +1,5 @@
 use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
 use crate::new_layer_ui::testing::{fields, top};
 use egui::{Key, accesskit::Role};
 use egui_kittest::kittest::Queryable;
@@ -6,19 +7,20 @@ use serde_json::json;
 
 #[test]
 fn the_first_quick_action_opens_convert_to_frame_for_both_kinds_of_type() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+    app.run("type.create", json!({"x": 100, "y": 150, "text": "Hello World", "size": 48})).unwrap();
+    app.run("layer.setProps", json!({"name": "Headline"})).unwrap();
+    app.sync_views();
+    let mut h = egui_kittest::Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1000.0, 800.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_app(|ui, app| crate::dialogs::run(app, ui), app);
     for paragraph in [false, true] {
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-            app.background_jobs = false;
-            app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
-            app.run("type.create", json!({"x": 100, "y": 150, "text": "Hello World", "size": 48})).unwrap();
-            if paragraph {
-                app.run("type.convertToParagraphText", json!({})).unwrap();
-            }
-            app.run("layer.setProps", json!({"name": "Headline"})).unwrap();
-            app
-        });
+        if paragraph {
+            h.state_mut().run("type.convertToParagraphText", json!({})).unwrap();
+        }
         h.run_steps(4);
         let st = h.state().session.active().unwrap();
         let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();

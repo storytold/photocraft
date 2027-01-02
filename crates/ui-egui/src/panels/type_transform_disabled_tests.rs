@@ -72,23 +72,7 @@ fn a_lock_or_a_hidden_layer_disables_the_fields_but_keeps_the_section_openable()
 }
 
 #[test]
-fn the_same_fields_return_after_cancelling_or_committing_a_text_edit() {
-    let mut h = properties();
-    let ctx = h.ctx.clone();
-    for commit in [false, true] {
-        crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
-        check(&mut h, true);
-        if commit {
-            crate::type_tool::commit(h.state_mut());
-        } else {
-            crate::type_tool::cancel(h.state_mut());
-        }
-        check(&mut h, false);
-    }
-}
-
-#[test]
-fn a_type_edit_only_disables_the_fields_in_its_own_document() {
+fn a_type_edit_disables_the_fields_in_its_own_document_until_it_is_cancelled_or_committed() {
     let mut h = properties();
     let ctx = h.ctx.clone();
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
@@ -107,4 +91,11 @@ fn a_type_edit_only_disables_the_fields_in_its_own_document() {
 
     assert!(h.state_mut().session.set_active(original));
     check(&mut h, true);
+    crate::type_tool::cancel(h.state_mut());
+    check(&mut h, false);
+
+    crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
+    check(&mut h, true);
+    crate::type_tool::commit(h.state_mut());
+    check(&mut h, false);
 }
