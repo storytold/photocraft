@@ -161,7 +161,7 @@ fn paint_values(app: &PhotocraftApp, tool: Tool, b: &BrushSettings) -> PaintValu
     } else {
         PaintMode::Blend(b.mode)
     };
-    let mode = if tool == Tool::Pencil && !app.held_erase && matches!(mode, PaintMode::Behind | PaintMode::Clear) && brush_mode_menu::pencil_shows_normal(app) {
+    let mode = if !app.held_erase && matches!(mode, PaintMode::Behind | PaintMode::Clear) && brush_mode_menu::shows_normal(app, tool) {
         PaintMode::Blend(BlendMode::Normal)
     } else {
         mode

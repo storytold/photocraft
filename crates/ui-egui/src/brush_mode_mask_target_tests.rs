@@ -73,12 +73,14 @@ fn brush_blend_step_skips_behind_and_clear_only_while_the_layer_mask_is_targeted
 }
 
 #[test]
-fn brush_alpha_and_quick_mask_keep_their_modes_and_pencil_layer_mask_disables_the_same_eight() {
+fn brush_alpha_loses_behind_and_clear_quick_mask_none_and_pencil_layer_mask_disables_the_same_eight() {
     let mut app = brush_on_a_layer_with_mask();
     let brush_modes = dropdown_rows(&app);
     app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
-    assert_eq!(dropdown_rows(&app), brush_modes);
-    assert!(canvas_menu_rows(&app).iter().all(|(_, enabled)| *enabled));
+    // Measured for #27015: an alpha channel has no transparency, but it takes the colour modes.
+    let on_alpha: Vec<_> = brush_modes.iter().map(|&(name, enabled)| (name, enabled && !matches!(name, "Behind" | "Clear"))).collect();
+    assert_eq!(dropdown_rows(&app), on_alpha);
+    assert_eq!(canvas_menu_rows(&app).iter().map(|(name, enabled)| (name.as_str(), *enabled)).collect::<Vec<_>>(), on_alpha);
 
     app.run("channel.target", json!({"channel": "composite"})).unwrap();
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
