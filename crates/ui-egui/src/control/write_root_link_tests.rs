@@ -362,3 +362,83 @@ fn a_replayed_save_as_after_the_link_moves_ends_the_pin() {
     crate::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
     assert_eq!(*writes.user.lock().unwrap(), [roots.at("t.psd"), roots.at("t.psd")]);
 }
+
+/// A user's background save whose worker waits until the gate opens, then reports nothing.
+fn gated_user_save(gate: &Arc<(Mutex<bool>, std::sync::Condvar)>) -> crate::SaveFileFn {
+    let held = gate.clone();
+    Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings, _: &crate::jobs_ui::SaveCtl| {
+        let (open, wake) = &*held;
+        let mut open = open.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut waited = 0;
+        while !*open && waited < 200 {
+            open = wake.wait_timeout(open, std::time::Duration::from_millis(50)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            waited += 1;
+        }
+        Ok(Vec::new())
+    })
+}
+
+/// Opens `gate` and ticks the app until its background save is recorded.
+fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, gate: &Arc<(Mutex<bool>, std::sync::Condvar)>) {
+    {
+        let (open, wake) = &**gate;
+        *open.lock().unwrap() = true;
+        wake.notify_all();
+    }
+    for _ in 0..400 {
+        if !app.saving() {
+            break;
+        }
+        crate::jobs_ui::tick(app, ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!app.saving(), "the save finished");
+}
+
+/// Review of #35000: a Save As to the recorded file after the link moved runs in the background; a second Save As,
+/// refused because the first still runs, leaves the first one's record, so the first still ends the pin once written.
+#[test]
+fn a_refused_second_save_as_leaves_the_running_save_as_ending_the_pin() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let gate: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.psd".into())).unwrap();
+    roots.retarget();
+    app.services.save_file = Some(gated_user_save(&gate));
+    app.background_jobs = true;
+    let first = app.save_as_with(Some(roots.at("t.psd")), crate::FormatChoices::default()).unwrap();
+    assert_eq!(first["pending"], true, "{first}");
+    let second = app.save_as_with(Some(roots.at("t.psd")), crate::FormatChoices::default());
+    assert!(second.is_err(), "the second Save As waits for the first: {second:?}");
+    finish_save(&mut app, &ctx, &gate);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let saved = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+    assert!(saved.is_ok(), "the first Save As ended the pin: {saved:?}");
+}
+
+/// Review of #35000: whether a Save As ends the pin is decided as it starts. One that started while the link still
+/// led to the pinned folder, and finished after the link was pointed elsewhere, keeps the pin: a File › Save is then
+/// refused, as the path leads to another folder than the one written.
+#[test]
+fn a_save_as_started_before_the_link_moved_keeps_the_pin() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let gate: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.psd".into())).unwrap();
+    app.services.save_file = Some(gated_user_save(&gate));
+    app.background_jobs = true;
+    let first = app.save_as_with(Some(roots.at("t.psd")), crate::FormatChoices::default()).unwrap();
+    assert_eq!(first["pending"], true, "{first}");
+    roots.retarget();
+    finish_save(&mut app, &ctx, &gate);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let saved = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+    assert!(saved.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "File › Save: {saved:?}");
+    assert!(!roots.y.join("t.psd").exists(), "nothing went into Y");
+}
