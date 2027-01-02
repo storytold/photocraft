@@ -32,7 +32,7 @@ use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::style::DataChannel;
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, UnitPlacement};
 use craft::ui::value_drag::Slider;
 use egui::Ui;
 use photocraft_doc::{LayerId, SampleType};
@@ -752,15 +752,16 @@ pub fn dialog_editor(kind: &str, setup: EditorSetup) -> impl Fn(&mut Ui, &mut Ad
 pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Exposure { values } = value else { return false };
     let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
-    side_dialog_rows(ui, tl!("Exposure"), &fields, values, "exposure")
+    side_dialog_rows(ui, tl!("Exposure"), &fields, values, "exposure", false)
 }
 
 fn vibrance_fields(ui: &Ui, dialog: bool) -> Vec<AdjustField> {
     // The reference app's "Color and vibrance" Properties order (#18836): Temperature,
     // Tint, Vibrance, Saturation; the values vector is in the same order.
     let words = Env::of(ui).words::<AdjustWords>();
-    // Temperature and Tint look like the Vibrance rows of the same place (#28974): signed and
-    // unitless in Properties, percent in the dialog. So they start from those rows.
+    // Temperature and Tint look like the Vibrance rows of the same place (#28974): signed and unitless, with the
+    // range tooltip in Properties and without it in the dialog, whose rows `vibrance_dialog_rows` shows (#26737).
+    // So they start from those rows.
     let rows = || if dialog { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) };
     let mut fields = rows();
     let names = [("temperature", crate::i18n::t("Temperature").to_string().into()), ("tint", words.tint.clone())];
@@ -772,23 +773,25 @@ fn vibrance_fields(ui: &Ui, dialog: bool) -> Vec<AdjustField> {
     fields
 }
 
+/// The modal Vibrance controls: the four rows show signed numbers without a unit (#26737). The empty key names no
+/// row, so none gets `select_on_focus`.
 pub(crate) fn vibrance_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Vibrance { values, .. } = value else { return false };
     let fields = vibrance_fields(ui, true);
-    let edit = AdjustSliders::new(tl!("Vibrance"), &fields, Bind::bound(values)).show(ui);
-    edit.submitted && !edit.unparsed
+    side_dialog_rows(ui, tl!("Vibrance"), &fields, values, "", true)
 }
 
 /// The modal Posterize controls: the Levels field and slider, as in Properties.
 pub(crate) fn posterize_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Posterize { values } = value else { return false };
     let fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
-    side_dialog_rows(ui, tl!("Posterize"), &fields, values, "levels")
+    side_dialog_rows(ui, tl!("Posterize"), &fields, values, "levels", false)
 }
 
-/// The slider rows of a side-button adjustment dialog, in a group named for the adjustment; the `select_key` field
-/// selects its text on focus, and focus moves to a row's number field after a slider press, as in the other dialogs.
-fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], values: &mut [f64], select_key: &str) -> bool {
+/// The slider rows of a side-button adjustment dialog, in a group named for the adjustment; the `select_key` field,
+/// if any, selects its text on focus, and focus moves to a row's number field after a slider press, as in the other
+/// dialogs. `signed` rows write a positive value with its `+` and show no unit.
+fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], values: &mut [f64], select_key: &str, signed: bool) -> bool {
     let mut submitted = false;
     with_env(
         ui,
@@ -803,6 +806,12 @@ fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], val
                         .step(step)
                         .wheel_step(step.max(0.01))
                         .after_slider(AfterSlider::FocusNumber);
+                    let slider = match field.unit_kind {
+                        Some(unit) => slider.unit_kind(unit),
+                        None => slider,
+                    };
+                    // A signed row draws no unit, as the Properties rows do; what is typed may still name it ("12 %").
+                    let slider = if signed { slider.unit_placement(UnitPlacement::After).explicit_plus() } else { slider };
                     let slider = if field.key == select_key { slider.select_on_focus() } else { slider };
                     let edit = slider.show(ui).edit;
                     submitted |= edit.submitted && !edit.unparsed;
@@ -824,6 +833,9 @@ mod posterize_layout_tests;
 
 #[cfg(test)]
 mod vibrance_layout_tests;
+
+#[cfg(test)]
+mod vibrance_fields_tests;
 
 /// Writes the colour a picker answered for the request `key` into `value`; `false` when no field of this value has
 /// that key. The key table lives here, beside the editors that issue the requests.
