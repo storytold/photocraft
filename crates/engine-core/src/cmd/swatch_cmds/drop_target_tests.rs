@@ -435,3 +435,21 @@ fn a_same_colour_drop_is_recorded_and_replays() {
     assert!(reply.get("failed").is_none(), "{reply}");
     assert_eq!((active(&s), s.tools.foreground), (shape, [1.0, 0.0, 0.0, 1.0]));
 }
+
+/// A layer in a group clipped to an adjustment layer shows where the adjustment takes effect, so the drop colours it:
+/// the adjustment has no alpha of its own to hide it.
+#[test]
+fn a_layer_in_a_group_clipped_to_an_adjustment_is_hit() {
+    let mut s = session();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let shape = made(&s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#00ff00"})).unwrap());
+    s.execute("layer.groupLayers", json!({"layer": shape.0, "name": "G"})).unwrap();
+    let group = active(&s);
+    assert_ne!(group, shape);
+    s.edit("clip", |doc, _| {
+        doc.layer_mut(group).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(drop_red(&mut s, json!({"at": [30, 30]}), "Set Shape Layer Fill"), shape);
+}

@@ -1735,12 +1735,17 @@ pub(crate) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Opt
         photocraft_compose::masks::combined_mask(layer, canvas)
             .map_or_else(|| layer.mask.as_ref().is_none_or(|mask| mask.value(x, y) > 0.0), |mask| mask.sample_channel(x, y, 0) > 0.0)
     };
-    // Whether `layer` is clipped to a base that has no alpha at the point, so that it shows nothing there.
+    // Whether `layer` is clipped to a base that has no alpha at the point, so that it shows nothing there. An
+    // adjustment base has no alpha of its own (it renders against the backdrop, so rendered alone it is empty): the
+    // layers clipped to it show where it takes effect, by its opacity and mask, as the compositor draws them.
     let clipped_out = |layer: &Layer| {
         if layer.clipped
             && let Some((siblings, index, _)) = photocraft_compose::siblings_of(doc, layer.id)
             && let Some(base) = siblings[..index].iter().rev().find(|sibling| !sibling.clipped)
         {
+            if matches!(base.content, LayerContent::Adjustment(_)) {
+                return !(base.opacity * base.fill_opacity > 0.0 && mask_covers(base));
+            }
             return rendered_alpha(base) <= 0.0;
         }
         false
