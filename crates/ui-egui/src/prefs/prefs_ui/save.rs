@@ -516,6 +516,8 @@ pub(crate) fn history_log_save_ended(app: &mut PhotocraftApp, doc: photocraft_do
 /// id, a document closed and opened again meanwhile, is dropped and gives the new one nothing.
 /// Told by the save itself, when the bytes are written: the journal has the step from the save's
 /// start, when a Save As has not renamed the document yet.
+/// The lines are written into that document only: the steps still in the journal, and the lines
+/// held for any other document, are left for the next log pass.
 pub(crate) fn history_log_saved(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, path: &str) {
     let opening = opening_of(app, doc);
     let record = app.prefs_rt.log_saving.iter().position(|(saving, to, _)| saving.0 == doc && to == path).map(|i| app.prefs_rt.log_saving.swap_remove(i));
@@ -529,7 +531,23 @@ pub(crate) fn history_log_saved(app: &mut PhotocraftApp, doc: photocraft_doc::Do
     };
     if let Some(lines) = lines {
         hold(app, opening, &lines, false);
-        history_log_documents(app);
+        write_held(app, opening);
+    }
+}
+
+/// Writes what the log holds back for `opening` into its document, and nothing of any other
+/// document: a save that finishes under another tab runs with the saved document made active, so
+/// the full pass would write the lines of the document the user works in through the branch that
+/// does not keep its Paths panel selection and tool state ([`append_logged`]). Those lines wait for
+/// the next pass, when that document is the active one again. A document a job or a suspended
+/// action waits on keeps its lines.
+fn write_held(app: &mut PhotocraftApp, opening: Opening) {
+    if opening.1.is_none() || app.session.instance_of(opening.0) != opening.1 || app.session.document_in_use(opening.0) {
+        return;
+    }
+    if let Some(at) = app.prefs_rt.log_pending.iter().position(|(to, _)| *to == opening) {
+        let (_, text) = app.prefs_rt.log_pending.remove(at);
+        append_logged(app, opening.0, &text);
     }
 }
 
@@ -696,8 +714,14 @@ fn key_words(key: &str) -> String {
     out
 }
 
+/// The most items of a list a History line writes: a longer one (the points of a painting stroke
+/// run to thousands) is written as its count, so a step's line stays short however long the
+/// stroke was, and the packet does not grow with it.
+const MAX_LISTED_ITEMS: usize = 16;
+
 /// A parameter value as text: whole numbers without a fraction, text without quotes, a switch as
-/// On or Off, a list as its items and nested settings as `Name: value`, each joined with ", ".
+/// On or Off, a list as its items (or as its count past [`MAX_LISTED_ITEMS`]) and nested settings
+/// as `Name: value`, each joined with ", ".
 fn readable(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
@@ -706,6 +730,7 @@ fn readable(value: &Value) -> String {
         Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
         // A float's display drops a zero fraction: 1.0 reads "1".
         Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), |f| format!("{f}")),
+        Value::Array(items) if items.len() > MAX_LISTED_ITEMS => format!("{} items", items.len()),
         Value::Array(items) => items.iter().map(readable).collect::<Vec<_>>().join(", "),
         Value::Object(map) => map
             .iter()

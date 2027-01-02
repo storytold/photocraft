@@ -471,6 +471,44 @@ fn nested_parameters_read_as_words_and_control_characters_are_left_out() {
     assert_eq!(text, "Fill\nFill\tName: AB, Points: 1, 2, 3, 4, Preserve: On, Shadow: Blur radius: 2\n");
 }
 
+/// A painting stroke's points are thousands of numbers: Detailed writes their count, so the line
+/// and the packet stay short, and a short list is still written in full.
+#[test]
+fn a_long_list_of_points_is_written_as_its_count() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Detailed);
+    let points: Vec<_> = (0..5000).map(|i| json!([i, i + 1])).collect();
+    app.session.journal.push(("edit.fill".into(), json!({"points": points, "anchors": [[1, 2], [3, 4]]})));
+    history_log(&mut app);
+    assert_eq!(history(&app), "Fill\nFill\tAnchors: 1, 2, 3, 4, Points: 5000 items\n");
+}
+
+/// A save that finishes under another tab writes the lines of the saved document only: the steps
+/// of the tab the user works in wait for the next pass, so that tab keeps its Paths panel selection.
+#[test]
+fn a_save_finishing_under_another_tab_leaves_the_active_tabs_lines_and_selection() {
+    let (mut app, _) = app(prefs::LogDestination::Metadata, prefs::LogDetail::Concise);
+    let (saving, revision) = {
+        let d = app.session.active().unwrap();
+        (d.doc.id, d.revision)
+    };
+    app.run("file.new", json!({"width": 2, "height": 2})).unwrap();
+    let working = app.session.active().unwrap().doc.id;
+    app.sync_views();
+    app.ui.selected_path = Some("work".into());
+    // The step of the tab the user works in is not logged yet when the save finishes.
+    app.run("image.adjustments.invert", json!({})).unwrap();
+    app.sync_views();
+    app.saved(saving, revision, SAVED_PATH, &[], false);
+    app.sync_views();
+    assert_eq!(app.ui.selected_path.as_deref(), Some("work"));
+    assert_eq!(app.session.active().unwrap().doc.id, working);
+    assert_eq!(history(&app), "", "its step waits for the next pass");
+    let saved = app.session.documents().iter().find(|d| d.doc.id == saving).unwrap();
+    assert!(file_history(saved.doc.metadata.xmp.as_deref()).contains("saved"), "the saved document has its line");
+    history_log(&mut app);
+    assert!(history(&app).ends_with("Invert\n"), "{:?}", history(&app));
+}
+
 /// An RDF element closed on the spot is a packet with no property yet: it takes the History, and
 /// what the packet holds besides stays.
 #[test]
