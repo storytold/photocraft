@@ -364,16 +364,26 @@ fn use_swatch(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(&color) = sw.color() else {
         return Err(bad(CMD, format!("swatch \"{}\" holds no colour", sw.name)));
     };
+    let role = match target {
+        "foreground" => 0,
+        "background" => 1,
+        t => return Err(bad(CMD, format!("unknown target `{t}` (foreground|background)"))),
+    };
+    let rgb = pick(s, role, color);
+    Ok(json!({"swatch": sw.name, "target": target, "hex": hex(rgb)}))
+}
+
+/// Makes `color` the foreground (`role` 0) or the background colour (1), and returns it in the RGB working space.
+pub(crate) fn pick(s: &mut Session, role: usize, color: SwatchColor) -> [f32; 3] {
     let rgb = SwatchConv::new(s).rgb(&color);
     let c = [rgb[0], rgb[1], rgb[2], 1.0];
-    match target {
-        "foreground" => s.tools.foreground = c,
-        "background" => s.tools.background = c,
-        t => return Err(bad(CMD, format!("unknown target `{t}` (foreground|background)"))),
+    if role == 0 {
+        s.tools.foreground = c;
+    } else {
+        s.tools.background = c;
     }
     // A CMYK swatch keeps its inks (as a colour picked in CMYK does, #4196): the Color Picker
     // shows them and a CMYK document is painted with them, not with the sRGB round trip (#7474).
-    let role = if target == "background" { 1 } else { 0 };
     s.tools.clear_role_cmyk(role);
     // A swatch is a new colour: the HSB the old one was picked as no longer applies, even to the same RGB (#19690).
     s.tools.model_roles[role] = None;
@@ -384,7 +394,7 @@ fn use_swatch(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.remember_role_cmyk(role, inks);
         s.tools.remember_cmyk(rgb, inks);
     }
-    Ok(json!({"swatch": sw.name, "target": target, "hex": hex(rgb)}))
+    rgb
 }
 
 fn reset(s: &mut Session, p: &Value) -> Result<Value> {

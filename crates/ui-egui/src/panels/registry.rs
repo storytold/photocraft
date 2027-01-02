@@ -18,6 +18,7 @@ use egui::{Rect, pos2, vec2};
 use std::sync::Arc;
 
 use super::PhotocraftApp;
+use super::libraries_panel::PANEL as LIBRARIES;
 use super::plugins_panel::PANEL as PLUGINS;
 use crate::app::framework::{SourceStates, StatesOf, derived_states, no_states};
 use crate::tools::analysis::NOTES;
@@ -161,6 +162,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel)
     },
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
+    // It scrolls itself, over its footer.
+    PanelEntry {
+        rows: super::libraries_panel::panel_rows,
+        states: super::libraries_panel::source_states,
+        run: super::libraries_panel::run_fired,
+        ..panel(LIBRARIES, || tl!("Libraries").to_string(), super::libraries_panel::ICON, LEAST, super::libraries_panel::body)
+    },
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
         rows: crate::type_tool::character_menu_ui::panel_rows,
@@ -301,9 +309,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     },
     // The Timeline docks below the canvas; it lays out its own tracks.
     PanelEntry {
-        rows: super::timeline_ui::panel_rows,
-        states: super::timeline_ui::source_states,
-        run: super::timeline_ui::run_fired,
+        rows: timeline_rows,
+        states: timeline_source_states,
+        run: timeline_run,
         ..panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body)
     },
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
@@ -311,8 +319,51 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     // Window › Agent docks at the foot of the expanded column (`full_layout`); it lays out and scrolls its own
     // conversation.
     panel(crate::agent_panel::PANEL, || tl!("Agent").to_string(), "robot", 160.0, crate::agent_panel::body),
-    floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
+    PanelEntry {
+        rows: crate::tools::analysis::log_panel::panel_rows,
+        states: crate::tools::analysis::log_panel::source_states,
+        run: crate::tools::analysis::log_panel::run_fired,
+        ..floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body)
+    },
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[command(prefix = "timelinePanel")]
+enum TimelineCommand {
+    #[command(label = "Enable Timeline Shortcut Keys")]
+    EnableShortcutKeys,
+}
+
+/// Set Timeline Frame Rate… first, then the shortcut-keys option.
+fn timeline_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = super::timeline_ui::panel_rows(app);
+    rows.push(PanelRow::Command(CommandRef::from(TimelineCommand::EnableShortcutKeys)));
+    rows
+}
+
+fn timeline_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let on = super::timeline_ui::shortcut_keys(app);
+    let has_timeline = app.session.is_enabled(super::timeline_ui::SET_FRAME_RATE);
+    derived_states(app, name, &(on, has_timeline), || {
+        vec![
+            (CommandRef::new(super::timeline_ui::SET_FRAME_RATE), CommandState::new().enabled(has_timeline)),
+            (CommandRef::from(TimelineCommand::EnableShortcutKeys), CommandState::new().enabled(true).checked(on)),
+        ]
+    })
+}
+
+fn timeline_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if super::timeline_ui::run_fired(app, ctx, command) {
+        return true;
+    }
+    if TimelineCommand::from_ref(command) != Some(TimelineCommand::EnableShortcutKeys) {
+        return false;
+    }
+    let next = !super::timeline_ui::shortcut_keys(app);
+    super::timeline_ui::set_shortcut_keys(app, ctx, next);
+    ctx.request_repaint();
+    true
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "info")]
@@ -480,8 +531,11 @@ const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 /// The panels of the History group that start closed, in every built-in workspace, and are not among [`LEGACY_GROUPS`].
 pub(super) const STARTS_CLOSED: [&str; 2] = [PLUGINS, NOTES];
 
-/// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group without joining the
-/// legacy visibility settings.
+/// The panels that share a group with [`LEGACY_GROUPS`] and have no index there.
+pub(super) const UNINDEXED: [&str; 3] = [PLUGINS, NOTES, LIBRARIES];
+
+/// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group, and Libraries (the last
+/// tab) the Properties group, without joining the legacy visibility settings.
 fn workspace_group(key: &str) -> Group<String> {
     let panels: &[&str] = match key {
         // Brush Settings is the first tab (#27467); `LEGACY_GROUPS` keeps the order the `dockTabs` indices count in.
@@ -492,6 +546,9 @@ fn workspace_group(key: &str) -> Group<String> {
     if key == "history" {
         panels.insert(panels.len().min(2), PLUGINS.to_owned());
         panels.push(NOTES.to_owned());
+    }
+    if key == "properties" {
+        panels.push(LIBRARIES.to_owned());
     }
     Group::new(panels, 0)
 }
@@ -551,6 +608,10 @@ fn preset_panels(name: &str) -> Vec<&'static str> {
     shown.extend(
         LEGACY_GROUPS.iter().filter(|(key, _)| groups.contains(key)).flat_map(|(_, panels)| panels.iter().copied()).filter(|panel| *panel != "brushSettings"),
     );
+    // The third tab beside Properties; in which other workspaces it opens is not measured (#31323).
+    if name == DEFAULT_PRESET {
+        shown.push(LIBRARIES);
+    }
     if name == "Motion" {
         shown.push("timeline");
     }
