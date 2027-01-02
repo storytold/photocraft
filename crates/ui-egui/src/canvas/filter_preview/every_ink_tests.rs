@@ -86,10 +86,20 @@ fn the_fibers_preview_draws_with_the_colours_that_ok_uses() {
 
 const TILES: &str = "filter.stylize.tiles";
 const GREY: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
+/// Tiles draws a new pattern on every run without one (#32167).
+const SEED: u32 = 37;
 
-/// What `run` leaves in the inks, taken back afterwards.
-fn ink_result(app: &mut PhotocraftApp, params: serde_json::Value) -> Vec<Vec<f32>> {
-    app.run(TILES, params).unwrap();
+/// Opens the Tiles dialog with [`SEED`].
+fn open_tiles(app: &mut PhotocraftApp) {
+    let id = crate::filter_dialog::open(app, TILES).expect("Tiles opens");
+    crate::dialogs::testing::show(app);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "seed", json!(SEED)).unwrap();
+}
+
+/// What a run with the swatches `foreground` and `background` leaves in the inks, taken back afterwards.
+fn ink_result(app: &mut PhotocraftApp, foreground: [f32; 4], background: [f32; 4]) -> Vec<Vec<f32>> {
+    app.run(TILES, json!({"foreground": foreground, "background": background, "seed": SEED})).unwrap();
     let result = channels(&app.session.active().unwrap().doc);
     app.session.undo();
     result
@@ -108,17 +118,16 @@ fn tiles_preview_fills_the_gaps_with_the_same_single_ink_swatch_as_ok() {
     // The pair of one ink, put aside while every ink is targeted.
     let single = app.session.tools.other_colors;
     assert_eq!(single[1], GREY);
-    crate::filter_dialog::open(&mut app, TILES).expect("Tiles opens on every ink");
-    crate::dialogs::testing::show(&mut app);
+    open_tiles(&mut app);
     let preview = previewed(&mut app);
-    app.run(TILES, json!({})).unwrap();
+    app.run(TILES, json!({"seed": SEED})).unwrap();
     let after = channels(&app.session.active().unwrap().doc);
     assert!((0..3).all(|ink| after[ink] != before[ink]));
     assert!(preview == after, "preview must use the single-ink swatches from the live session");
     // The swatches are what fills the gaps: the same run with that pair named, and with another one.
     app.session.undo();
-    assert!(ink_result(&mut app, json!({"foreground": single[0], "background": single[1]})) == after, "the single-ink pair fills the gaps");
-    assert!(ink_result(&mut app, json!({"foreground": single[0], "background": [0.0, 0.0, 0.0, 1.0]})) != after, "another background changes them");
+    assert!(ink_result(&mut app, single[0], single[1]) == after, "the single-ink pair fills the gaps");
+    assert!(ink_result(&mut app, single[0], [0.0, 0.0, 0.0, 1.0]) != after, "another background changes them");
 }
 
 /// The one ink of a converted Grayscale picture is every ink and one ink: its swatches are the live ones.
@@ -134,16 +143,15 @@ fn tiles_preview_keeps_the_custom_swatches_of_the_only_ink() {
     let before = channels(&st.doc);
     let live = (app.session.tools.foreground, app.session.tools.background);
     assert_eq!(live.1, GREY);
-    crate::filter_dialog::open(&mut app, TILES).expect("Tiles opens on the only ink");
-    crate::dialogs::testing::show(&mut app);
+    open_tiles(&mut app);
     let preview = previewed(&mut app);
-    app.run(TILES, json!({})).unwrap();
+    app.run(TILES, json!({"seed": SEED})).unwrap();
     let after = channels(&app.session.active().unwrap().doc);
     assert!(after != before);
     assert!(preview == after, "OK does what the preview showed");
     app.session.undo();
-    assert!(ink_result(&mut app, json!({"foreground": live.0, "background": live.1})) == after, "the live pair fills the gaps");
-    assert!(ink_result(&mut app, json!({"foreground": live.0, "background": [0.0, 0.0, 0.0, 1.0]})) != after, "another background changes them");
+    assert!(ink_result(&mut app, live.0, live.1) == after, "the live pair fills the gaps");
+    assert!(ink_result(&mut app, live.0, [0.0, 0.0, 0.0, 1.0]) != after, "another background changes them");
 }
 
 /// A merged copy of a Multichannel picture has its inks and a layer of pixels: Tiles filters that layer, with the swatches
@@ -160,14 +168,13 @@ fn tiles_preview_keeps_the_live_swatches_for_the_pixel_layer_that_ok_filters() {
     assert!(!st.doc.is_multichannel_inks_only() && st.doc.mode == photocraft_color::ColorMode::Multichannel);
     let pixels = |doc: &Document| doc.layers.last().unwrap().surface().unwrap().read_region(doc.bounds());
     let (inks, layer) = (channels(&st.doc), pixels(&st.doc));
-    crate::filter_dialog::open(&mut app, TILES).expect("Tiles opens");
-    crate::dialogs::testing::show(&mut app);
+    open_tiles(&mut app);
     let (ctx, idx) = (app.ctx().clone(), app.session.active_index().expect("the copy is open"));
     ensure_filter_preview(&mut app, idx, &ctx).expect("a preview");
     let preview = app.filter_preview.as_ref().and_then(|p| p.result.as_deref()).expect("a preview result");
     let shown = (channels(preview), pixels(preview));
     assert!(shown.0 == inks && shown.1 != layer, "the layer alone is filtered");
-    app.run(TILES, json!({})).unwrap();
+    app.run(TILES, json!({"seed": SEED})).unwrap();
     let doc = &app.session.active().unwrap().doc;
     assert!((channels(doc), pixels(doc)) == shown, "preview must use the live swatches, as OK does");
 }

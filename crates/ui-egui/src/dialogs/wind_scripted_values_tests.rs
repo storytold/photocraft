@@ -48,7 +48,8 @@ fn a_run_without_settings_uses_the_last_ones_and_wind_from_the_right_before_any(
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(run(&mut s, "filter.stylize.tiles", json!({"seed": 1})).0["count"], json!(10), "Tiles keeps its own default");
     let reply = s.execute(WIND, json!({})).unwrap();
-    assert_eq!((settings(&reply["filter"]), &reply["filter"]["seed"]), ((json!("stagger"), json!(false)), &json!(0)));
+    assert_eq!(settings(&reply["filter"]), (json!("stagger"), json!(false)));
+    assert!(reply["filter"]["seed"].as_u64().is_some_and(|seed| ![0, 9].contains(&seed)), "a new seed (#32459): {reply}");
 }
 
 #[test]

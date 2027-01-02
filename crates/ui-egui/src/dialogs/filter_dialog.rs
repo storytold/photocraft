@@ -520,11 +520,15 @@ pub(crate) fn previews(command: &str) -> bool {
         || PREVIEWED.contains(&command)
 }
 
+fn is_clouds(command: &str) -> bool {
+    matches!(command, "filter.render.clouds" | "filter.render.differenceClouds")
+}
+
 /// Clouds and Difference Clouds with seed 0 (or none) in their values `params`: they draw new clouds
 /// on every run (#11338), so no preview could show what OK draws. Their dialog shows none until a
 /// seed is chosen, as option (a) in the issue thread settled.
 fn draws_new_clouds(command: &str, params: impl FnOnce() -> Value) -> bool {
-    matches!(command, "filter.render.clouds" | "filter.render.differenceClouds") && params().get("seed").and_then(Value::as_f64).is_none_or(|seed| seed == 0.0)
+    is_clouds(command) && params().get("seed").and_then(Value::as_f64).is_none_or(|seed| seed == 0.0)
 }
 
 /// Whether the open Convert to Profile dialog currently asks to preview the active document.
@@ -537,7 +541,7 @@ pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
 /// Clouds draw with a new random seed, as in the reference application (#26503). Their dialog stays for a smart
 /// filter's editor, Actions steps and Record Again, which edit a seed ([`has_dialog`]).
 pub fn menu_runs_at_once(command: &str) -> bool {
-    matches!(command, "filter.render.clouds" | "filter.render.differenceClouds")
+    is_clouds(command)
 }
 
 /// Whether `command` opens a schema dialog.
@@ -2256,7 +2260,7 @@ fn seed_flame_path(app: &PhotocraftApp, command: &str, recorded: Option<&Value>,
 
 /// Whether the filter draws a new pattern on every run and its dialog previews it.
 fn draws_new_pattern(command: &str) -> bool {
-    matches!(command, "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
+    photocraft_engine::filters_ext::draws_new_pattern(command) && !is_clouds(command)
 }
 
 /// Opens Color Table for a recorded step: its menu lists Web when the step names that table (#14363).
@@ -2283,8 +2287,8 @@ fn open_as(
     }
     let mut fields = fields(app, command, &params);
     overlay(&params, fixed, &mut fields);
-    // Crystallize and Mezzotint draw a new pattern on every run: the preview and OK share a seed drawn here, and the
-    // Seed field keeps its 0 (#27685, #30872).
+    // These filters draw a new pattern on every run: the preview and OK share a seed drawn here, and the Seed field
+    // keeps its 0 (#27685, #27281, #30872).
     if draws_new_pattern(command) {
         fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
     }
