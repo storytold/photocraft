@@ -14,7 +14,8 @@ fn open(command: &str) -> Harness<'static, Box<PhotocraftApp>> {
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width": 24, "height": 24, "mode": "rgb"})).unwrap();
     session.execute("edit.fill", json!({"color": "#404040"})).unwrap();
-    let app = PhotocraftApp::new(session, Default::default());
+    let mut app = PhotocraftApp::new(session, Default::default());
+    app.use_en_us_number_region_in_raw_ui();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1000.0, 800.0)).build_ui_state(|ui, app| dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     adjust_dialog::open(h.state_mut(), command).unwrap();
@@ -93,7 +94,7 @@ fn alt_reset_keeps_exposure_open_and_escape_cancels() {
 
 #[test]
 fn other_adjustments_keep_their_footer_buttons() {
-    let h = open("image.adjustments.vibrance");
+    let h = open("image.adjustments.threshold");
     let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
     let cancel = h.get_by_role_and_label(Role::Button, "Cancel").rect();
     assert!((ok.center().y - cancel.center().y).abs() < 1.0);

@@ -1,4 +1,4 @@
-//! #16766: the Stroke page's Fill Type lists Color, Gradient and Pattern on every stroke, new or loaded, and each type
+//! #16766, #21742: the Stroke page's Fill Type lists Color, Gradient and Pattern on every stroke, new or loaded, and each type
 //! shows the reference application's rows: Style with Shape Burst, Align with Layer (on), Dither (off) and Method
 //! (Classic) for a gradient; the pattern picker, Scale and Link with Layer for a pattern.
 
@@ -84,9 +84,11 @@ fn levels(app: &PhotocraftApp, x: i32, y: i32) -> [i32; 3] {
 fn gradient_fill_type_offers_shape_burst_align_dither_and_method() {
     let (mut h, id, stroke) = new_stroke();
     assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_none(), "a Color stroke shows no gradient rows");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Link with Layer").is_none(), "and no pattern rows (#21742)");
     assert_eq!(open_select(&mut h, "Fill Type"), ["Color", "Gradient", "Pattern"]);
     choose(&mut h, "Gradient");
     assert!(h.query_by_role_and_label(Role::ComboBox, "Method").is_some(), "the gradient rows show");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Link with Layer").is_none(), "the pattern rows stay hidden (#21742)");
     assert!(checked(&h, "Align with Layer"), "Align with Layer starts on");
     assert!(!checked(&h, "Dither"), "Dither starts off");
     assert_eq!(text(&h, id, stroke, "method").as_deref(), Some("classic"), "Method starts on Classic");
@@ -169,11 +171,9 @@ fn the_page_follows_the_shown_strokes_fill_type() {
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_some(), "the gradient stroke shows its gradient rows");
 
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Color");
-    assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_none());
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Gradient");
+    for fill in ["color", "gradient"] {
+        edit(h.state_mut(), id, |d| d.set_param(gradient, "fillType", StyleValue::Text(fill.into())));
+    }
     assert_eq!(text(&h, id, gradient, "style").as_deref(), Some("diamond"), "the gradient's values stay while the type changes");
     ok(h.state_mut(), id);
     let styles: Vec<Option<GradientStyle>> = layer_effects(&h.state().session)
@@ -534,6 +534,25 @@ fn reset_to_a_gradient_default_resets_the_rows_it_leaves_out() {
     assert_eq!([first[0], first[1], first[2]], [255u8, 0, 0], "the saved stops still apply");
 }
 
+/// Reset to Default on a loaded Classic gradient stroke with Smoothness 0, with a saved gradient default that leaves
+/// Smoothness out: the stroke gets the default Smoothness, as a new stroke from the same default does (#28183).
+#[test]
+fn reset_to_a_gradient_default_resets_a_loaded_smoothness() {
+    let mut app = app_with_rect();
+    app.run("layer.layerStyle.stroke", json!({"size": 4, "fillType": "gradient", "method": "classic", "smoothness": 0})).unwrap();
+    let smoothness = |app: &PhotocraftApp| the_stroke(app).fill.interpolation.map(|source| source.smoothness);
+    assert_eq!(smoothness(&app), Some(0.0));
+
+    let saved = json!({"size": 6, "fillType": "gradient", "method": "classic", "stops": [[0, "#ff0000"], [1, "#0000ff"]]});
+    app.run("layer.layerStyle.makeDefault", json!({"kind": "stroke", "params": saved})).unwrap();
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    let stroke = first_of(&app, id, EffectKind::Stroke);
+    super::reset_to_default(&mut app, id, stroke);
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(smoothness(&app), Some(photocraft_engine::layer_style::DEFAULT_SMOOTHNESS));
+}
+
 /// A stroke default naming the Gradient Fill Type with the Custom method, stops and a From that only repeats the
 /// factory gradient's first colour: the page shows the first stop the command paints from the same default, not
 /// the From the command leaves out (#24408 review).
@@ -557,8 +576,7 @@ fn a_saved_custom_gradient_default_shows_the_first_stop_the_command_paints() {
     assert_eq!(first.as_deref(), Some(painted.as_str()), "the page starts where the command's stroke does: {stops:?}");
 }
 
-/// Make Default in the open dialog, then a stroke of another Fill Type on the page, which rebuilds the dialog's specs: a
-/// new effect of a kind that starts from the last OK still starts from the default just made (#24408 review).
+/// Make Default in the open dialog, then a stroke of another Fill Type on the page: a new effect of a kind that starts from the last OK still starts from the default just made (#24408 review).
 #[test]
 fn a_make_default_in_the_open_dialog_survives_a_fill_type_change() {
     let kind = EffectKind::InnerGlow;
@@ -618,8 +636,14 @@ fn make_default_after_unticking_link_hands_the_dialog_no_snapshot() {
     h.run_steps(3);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 
-    let made = h.state().ctx().data(|data| data.get_temp::<super::stroke_fill::MadeDefaults>(super::stroke_fill::made_key(id))).unwrap_or_default();
-    let (_, params) = made.iter().find(|(kind, _)| *kind == EffectKind::Stroke).expect("the stroke default was made");
+    // A stroke added from the dialog's defaults: the loaded one goes and the list's Stroke check adds a new one.
+    edit(h.state_mut(), id, |d| d.style.effects.retain(|e| e.id != stroke));
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Stroke").click();
+    h.run_steps(3);
+    let dialog = draft(h.state(), id);
+    let added = dialog.style.instances(EffectKind::Stroke).next().expect("a stroke added from the default");
+    let params = &dialog.style.effect(added).expect("the added stroke").params;
     assert!(params.get("fx").is_none(), "no loaded snapshot reaches a stroke added from the default");
     assert_eq!(
         (params.number("phaseX"), params.number("phaseY")),
@@ -652,4 +676,30 @@ fn choosing_a_method_on_a_loaded_multi_stop_stroke_keeps_its_middle_colours() {
         c[1] > 200 && c[0] < 60 && c[2] < 60
     });
     assert!(middle, "the green middle stop survives the Method change: {:?}", g.stops);
+}
+
+/// A loaded gradient stroke whose record holds colour midpoints keeps them through an OK that leaves the stroke alone:
+/// the page loads the midpoints, so they are not sent as a change.
+#[test]
+fn an_unchanged_ok_keeps_a_gradient_strokes_midpoints() {
+    let mut app = app_with_rect();
+    let params = json!({
+        "size": 4,
+        "fillType": "gradient",
+        "method": "classic",
+        "smoothness": 100,
+        "stops": [[0, "#ff0000"], [0.5, "#00ff00"], [1, "#0000ff"]],
+        "midpoints": [0.3, 0.5]
+    });
+    app.run("layer.layerStyle.stroke", params).unwrap();
+    let midpoints = |app: &PhotocraftApp| match the_stroke(app).fill.interpolation {
+        Some(record) => record.midpoints,
+        None => panic!("the stroke records its method"),
+    };
+    assert_eq!(midpoints(&app), [0.3, 0.5], "the command records the midpoints");
+
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(midpoints(&app), [0.3, 0.5], "an unchanged OK keeps the recorded midpoints");
 }

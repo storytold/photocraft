@@ -10,19 +10,28 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// The display name of a smart filter (its command's label without the ellipsis). A Photoshop
+/// The display name of a smart filter (usually its command's label without the ellipsis). A Photoshop
 /// filter PhotoCraft doesn't implement shows its own name and is marked as kept as is.
 pub(crate) fn filter_label(f: &photocraft_doc::SmartFilter) -> String {
     if f.params["__mockupSurface"] == true {
         return tl!("Mockup Settings").to_string();
     }
     let command = f.command.as_str();
+    if command == "image.adjustments.vibrance" {
+        return tl!("Color and vibrance").to_string();
+    }
     if command == photocraft_engine::smart_cmds::UNSUPPORTED_FILTER {
         let name = f.params.get("name").and_then(Value::as_str).unwrap_or("Smart filter");
         return format!("{} (kept, not editable)", name.trim_end_matches("...").trim_end_matches('…'));
     }
     photocraft_engine::commands::find(command)
         .map_or_else(|| command.rsplit('.').next().unwrap_or(command).to_string(), |c| tl!(c.label).trim_end_matches('…').to_string())
+}
+
+/// The name in the filter's row of the Layers panel: a Path Blur reads Blur Gallery there, as in the reference application
+/// (#31528). Its dialogs keep [`filter_label`].
+pub(crate) fn row_label(f: &photocraft_doc::SmartFilter) -> String {
+    if f.command == "filter.blurGallery.pathBlur" { tl!("Blur Gallery").to_string() } else { filter_label(f) }
 }
 
 /// Smart Filters header + one row per filter (top filter first, as in Photoshop) under a smart
@@ -89,8 +98,8 @@ pub(crate) fn deselect(picks: &mut FilterPicks, doc: photocraft_doc::DocId) {
     picks.remove(&doc);
 }
 
-/// The command for dropping the smart filters of `from` on the smart object `target`: they move
-/// there, or with ⌥ held on release are copied (Photoshop).
+/// The command for dropping the smart filters of `from` on `target`, a smart object or a layer the
+/// command converts to one: they move there, or with ⌥ held on release are copied (Photoshop).
 pub(crate) fn drop_action(from: u64, filter: Option<usize>, target: LayerId, copy: bool) -> (String, Value) {
     let mut payload = json!({"from": from, "to": target.0, "copy": copy});
     if let (Some(i), Some(o)) = (filter, payload.as_object_mut()) {
@@ -133,10 +142,24 @@ pub(crate) fn keys(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Why a smart filter on `layer` can't be edited: the layer or a group around it has Lock All, which refuses
+/// `layer.smartFilter.setParams` (#31333). Every opener of a filter's editor asks it first.
+pub(crate) fn locked_refusal(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<String> {
+    app.session
+        .active()
+        .is_some_and(|st| st.doc.effective_locks(layer).all)
+        .then(|| tl!("The smart filter can't be edited because the layer or its group is locked.").into())
+}
+
 /// Re-opens a smart filter's dialog with its recorded parameters; OK runs
 /// `layer.smartFilter.setParams` instead of adding another filter (see [`confirm_command`]).
 pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm: &SmartObject, index: usize) {
     let Some(f) = sm.smart_filters.get(index) else { return };
+    // The edit would be refused on OK: say so before the user sets anything (#31333).
+    if let Some(why) = locked_refusal(app, photocraft_doc::LayerId(layer)) {
+        crate::notices::error(app, why);
+        return;
+    }
     // Camera Raw has its own full-window dialog rather than a generic parameter form.
     if f.command == photocraft_engine::lens_cmds::RAW {
         if let Err(e) = crate::camera_raw_ui::open_smart_filter(app, ctx, photocraft_doc::LayerId(layer), index) {
@@ -170,25 +193,23 @@ pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm:
     };
     if f.params["__mockupSurface"] == true {
         let settings = [
-            ("depth", "__mockupDepth", 100),
-            ("perspective", "__mockupPerspective", 100),
-            ("environmentLighting", "__mockupLighting", 75),
-            ("fineTexture", "__mockupTexture", 65),
-            ("accentHighlightsAndShadows", "__mockupAccent", 0),
-            ("surfaceNormals", "__mockupNormals", 0),
+            ("depth", "__mockupDepth", 80),
+            ("environmentLighting", "__mockupLighting", 0),
+            ("fineTexture", "__mockupTexture", 50),
+            ("accentHighlightsAndShadows", "__mockupAccent", 50),
+            ("surfaceNormals", "__mockupNormals", 50),
             ("colorSegmentation", "__mockupSegmentation", 0),
             ("colorMasking", "__mockupColorMask", 0),
-            ("colorTolerance", "__mockupColorTolerance", 25),
+            ("colorTolerance", "__mockupColorTolerance", 50),
         ];
         let mut recorded: serde_json::Map<String, Value> =
             settings.into_iter().map(|(key, stored, default)| (key.to_owned(), f.params.get(stored).cloned().unwrap_or(json!(default)))).collect();
-        recorded.insert("surface".into(), f.params.get("__mockupMode").cloned().unwrap_or(json!("architecture")));
         recorded.insert("color".into(), f.params.get("__mockupMaskColor").cloned().unwrap_or(json!("#808080")));
         crate::filter_dialog::open_smart_edit_with_spec(
             app,
             "filter.mockup.settings",
             tl!("Mockup Settings"),
-            r#"{"surface":"architecture|fabric","depth":0..200=100,"perspective":0..100=100,"environmentLighting":0..100=75,"fineTexture":0..100=65,"accentHighlightsAndShadows":0..100=0,"surfaceNormals":0..100=0,"colorSegmentation":0..100=0,"colorMasking":0..100=0,"color":color,"colorTolerance":0..100=25}"#,
+            r#"{"depth":0..200=80,"environmentLighting":0..100=0,"fineTexture":0..100=50,"accentHighlightsAndShadows":0..100=50,"surfaceNormals":0..100=50,"colorSegmentation":0..100=0,"colorMasking":0..100=0,"color":color,"colorTolerance":0..100=50}"#,
             &recorded,
             target,
         );
@@ -277,7 +298,7 @@ mod tests {
         let (l, _) = smart(&app);
         let actions = super::filter_mask_click(&l, egui::Modifiers::NONE);
         assert_eq!(actions.last().unwrap().0, "ui.filterMaskTarget");
-        assert!(super::filter_mask_click(&l, egui::Modifiers::ALT).is_empty(), "nothing to view yet");
+        assert_eq!(super::filter_mask_click(&l, egui::Modifiers::ALT)[0].1["mask"], "filter", "the first filter already brought a mask to view");
         app.ui.filter_mask_target = Some(l.id.0);
         app.sync_views();
         assert!(app.filter_mask_targeted());

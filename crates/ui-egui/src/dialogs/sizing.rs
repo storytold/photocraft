@@ -22,6 +22,8 @@ const CANVAS_COMMAND: &str = "image.canvasSize";
 /// Whether the open Image Size reopened a `keepPrintSize` step: OK keeps that step's intent though this image may
 /// already be at the step's resolution, so that nothing changes here (#11722).
 const KEEP_PRINT_SIZE: &str = "photocraft.image.imageSize.keepPrintSize";
+/// Whether the open Image Size reopened a step with both sides: OK keeps them, also on an image already that size (#25981).
+const FIXED_SIZE: &str = "photocraft.image.imageSize.fixedSize";
 
 /// The dialog unit of the Units & Rulers preference.
 pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
@@ -37,7 +39,8 @@ pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
     }
 }
 
-/// Image Size resampling for Preferences › General › Image Interpolation.
+/// The `resample` name for Preferences › General › Image Interpolation, which the Crop tool resamples with. Image Size
+/// itself doesn't follow the preference (#31667).
 pub(crate) fn pref_resample(i: photocraft_engine::prefs::Interpolation) -> &'static str {
     use photocraft_engine::prefs::Interpolation;
     match i {
@@ -47,7 +50,6 @@ pub(crate) fn pref_resample(i: photocraft_engine::prefs::Interpolation) -> &'sta
         Interpolation::Bicubic => "bicubic",
         Interpolation::BicubicSmoother => "bicubicSmoother",
         Interpolation::BicubicSharper => "bicubicSharper",
-        Interpolation::PreserveDetails => "preserveDetails",
     }
 }
 
@@ -70,11 +72,6 @@ fn resample_key(method: Resample) -> &'static str {
 /// The method an engine name stands for, through the one name table.
 fn resample_from_key(key: &str) -> Option<Resample> {
     Resample::ALL.into_iter().find(|method| resample_key(*method) == key)
-}
-
-/// The method the Image Interpolation preference opens the dialog with.
-fn resample_of(i: photocraft_engine::prefs::Interpolation) -> Resample {
-    resample_from_key(pref_resample(i)).unwrap_or(Resample::Automatic)
 }
 
 /// The anchor name `image.canvasSize` reads.
@@ -104,7 +101,7 @@ fn extension_param(extension: &CanvasExtension) -> Value {
         CanvasExtension::Background => json!("background"),
         CanvasExtension::White => json!("white"),
         CanvasExtension::Black => json!("black"),
-        // The engine's named Gray, not `#808080`: they differ on 32-bit and Indexed documents.
+        // Keep Gray by name so the engine can decode it to linear light on 32-bit documents.
         CanvasExtension::Gray => json!("gray"),
         CanvasExtension::Other(rgb) => json!(hex(*rgb)),
         CanvasExtension::Transparent => json!("transparent"),
@@ -184,6 +181,25 @@ fn kept_canvas(app: &PhotocraftApp, mut values: CanvasSizeValues, has_background
     values
 }
 
+/// The Reduce Noise percentage of the last Image Size OK that showed the row (#14792).
+const IMAGE_NOISE: &str = "photocraft.image.imageSize.noise";
+
+/// Keeps a confirmed Image Size's Reduce Noise. An OK without the row leaves the kept one.
+fn keep_noise(app: &PhotocraftApp, r: &ImageSizeResult) {
+    if r.noise.is_some() {
+        set_saved_value::<Option<u8>>(app.ctx(), &SaveKey::named(IMAGE_NOISE), r.noise);
+    }
+}
+
+/// The Reduce Noise percentage Image Size opens with: a recorded step's own (none recorded plays as 0), from the menu
+/// the one the last OK kept.
+fn opening_noise(app: &PhotocraftApp, params: &Value) -> u8 {
+    if params.as_object().is_some_and(|step| !step.is_empty()) {
+        return params.get("noise").and_then(Value::as_u64).and_then(|noise| u8::try_from(noise).ok()).unwrap_or(0);
+    }
+    saved_value::<Option<u8>>(app.ctx(), &SaveKey::named(IMAGE_NOISE)).unwrap_or(0)
+}
+
 /// Whether `command` is Image Size or Canvas Size.
 pub fn is_sizing(command: &str) -> bool {
     matches!(command, IMAGE_COMMAND | CANVAS_COMMAND)
@@ -216,6 +232,9 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
     let params = &recorded_pixels(command, params, &app.session.active()?.doc);
+    // A recorded step with both sides, also one resolved to both sides, is a fixed size, also on an image that
+    // already has it.
+    let fixed_size = params.get("width").is_some() && params.get("height").is_some();
     let percent = command == IMAGE_COMMAND && recorded_percent(params).is_some();
     let seeded = params.get("width").is_some() || params.get("height").is_some() || percent;
     // A recorded size is in pixels, whatever the ruler unit; a recorded percentage in percent. A step whose pixels
@@ -232,9 +251,10 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     };
     let points = ur.point_size.per_inch();
     let columns = ColumnSize::new(ur.column_width, ur.gutter);
-    let interpolation = prefs.general.image_interpolation;
+    let noise = opening_noise(app, params);
     if command == IMAGE_COMMAND {
         app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(KEEP_PRINT_SIZE), keep_print_size));
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(FIXED_SIZE), fixed_size));
     }
     let d = &app.session.active()?.doc;
     let size = PixelSize::new(d.size.width, d.size.height);
@@ -243,12 +263,11 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     let id = if command == IMAGE_COMMAND {
         // Indexed Color and Bitmap resample with Nearest Neighbor only, as the command does (#6019, #14791).
         let nearest_only = matches!(d.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap);
-        let mut method = resample_of(interpolation);
-        if nearest_only && method != Resample::Automatic {
-            method = Resample::NearestNeighbor;
-        }
         let methods = if nearest_only { vec![Resample::Automatic, Resample::NearestNeighbor] } else { Vec::new() };
-        let values = ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns);
+        // The dialog starts on its own default, whatever the Image Interpolation preference says (#31667).
+        let method = Resample::Automatic;
+        let values =
+            ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns).noise_reduction(noise);
         app.framework.dialogs.open(HostedImageSize::new(values, move |values: Bind<'_, ImageSizeValues>| {
             ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(bytes_per_pixel)
         }))
@@ -400,7 +419,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     answer_held(app);
     if let Some(result) = app.framework.dialogs.take::<HostedImageSize>() {
         let params = match result {
-            DialogResult::Ok(r) => Some(image_params(app, &r)),
+            DialogResult::Ok(r) => {
+                keep_noise(app, &r);
+                Some(image_params(app, &r))
+            }
             _ => None,
         };
         // One dialog of each type is open at a time, so its key names the dialog a paused playback holds.
@@ -424,7 +446,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 /// The size is what the user asked for, so that a recorded step does the same to an image of another size (#11722,
 /// #15451, #11721): with the sides linked, the side typed alone (its pixels) or the percentage typed; `keepPrintSize`
 /// when the pixels only followed a new resolution, or a reopened `keepPrintSize` step was confirmed unchanged; no size
-/// and Resample off when the size stayed (an action file states a resolution alone that way). Otherwise both sides.
+/// and Resample off when the size stayed (an action file states a resolution alone that way), unless the reopened step
+/// had both sides. Otherwise both sides.
 fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
     let doc = app.session.active().map(|st| (st.doc.size, f64::from(st.doc.resolution_dpi)));
     let own = doc.map(|(_, dpi)| dpi);
@@ -435,6 +458,7 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
         "scaleStyles": r.scale_styles,
     });
     let kept_print_size = app.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique(KEEP_PRINT_SIZE))).unwrap_or(false);
+    let fixed_size = app.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique(FIXED_SIZE))).unwrap_or(false);
     let same = |size: photocraft_doc::Size| (size.width, size.height) == (r.size.width, r.size.height);
     let size = match (r.linked && r.resample.is_some(), r.typed, doc) {
         (true, Some(TypedSide { unit: UnitKind::Percent, value, .. }), _) => json!({"percent": value}),
@@ -442,11 +466,15 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
         (true, Some(_), _) => json!({"height": r.size.height}),
         (true, None, Some((size, dpi))) if r.resolution_changed && follows_resolution(size, dpi, r) => json!({"keepPrintSize": true}),
         (true, None, Some((size, _))) if kept_print_size && same(size) => json!({"keepPrintSize": true}),
-        (_, None, Some((size, _))) if same(size) => json!({"resample": "none"}),
+        (_, None, Some((size, _))) if same(size) && !fixed_size => json!({"resample": "none"}),
         _ => json!({"width": r.size.width, "height": r.size.height}),
     };
     if let (Some(params), Value::Object(size)) = (params.as_object_mut(), size) {
         params.extend(size);
+        // A size that stayed turns Resample off, and Reduce Noise with it.
+        if let Some(noise) = r.noise.filter(|_| params.get("resample").and_then(Value::as_str) == Some("preserveDetails")) {
+            params.insert("noise".into(), json!(noise));
+        }
     }
     params
 }
@@ -520,12 +548,20 @@ mod canvas_size_readout_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "image_size_reduce_noise_tests.rs"]
+mod image_size_reduce_noise_tests;
+
+#[cfg(test)]
 #[path = "image_size_resample_by_mode_tests.rs"]
 mod image_size_resample_by_mode_tests;
 
 #[cfg(test)]
 #[path = "image_size_scale_styles_tests.rs"]
 mod image_size_scale_styles_tests;
+
+#[cfg(test)]
+#[path = "image_size_start_method_tests.rs"]
+mod image_size_start_method_tests;
 
 #[cfg(test)]
 #[path = "number_field_letters_layers_image_size_tests.rs"]

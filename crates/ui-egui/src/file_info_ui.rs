@@ -26,6 +26,9 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+mod media;
+mod templates;
+
 pub(crate) const COMMAND: &str = "file.fileInfo";
 const LAST_CATEGORY: SaveKey = SaveKey::new("photocraft.fileInfo.category");
 const BASIC_KEYS: [&str; 8] = ["title", "author", "authorTitle", "description", "keywords", "copyrightStatus", "copyright", "copyrightUrl"];
@@ -407,19 +410,37 @@ fn raw_pieces(text: &str) -> Vec<String> {
 
 /// The Raw Data page's text for the Basic draft it was built from.
 struct RawData {
+    template: Option<Arc<str>>,
     fields: DialogFields,
     text: String,
     pieces: Vec<String>,
+    error: Option<String>,
 }
 
 /// The Raw Data text for the Basic draft `fields`: the packet OK would write on the document
 /// packet `xmp`, built again only after the draft changed.
-fn raw_data<'a>(cache: &'a RefCell<Option<RawData>>, xmp: Option<&str>, fields: &DialogFields) -> Option<Ref<'a, RawData>> {
-    if cache.borrow().as_ref().is_none_or(|raw| raw.fields != *fields) {
-        let packet = photocraft_engine::file_cmds::file_info_preview(xmp, &command_params(fields));
-        let text = raw_data_text(&packet);
+fn raw_data<'a>(
+    cache: &'a RefCell<Option<RawData>>,
+    xmp: Option<&str>,
+    opening: &DialogFields,
+    fields: &DialogFields,
+    template: Option<&Arc<str>>,
+) -> Option<Ref<'a, RawData>> {
+    if cache.borrow().as_ref().is_none_or(|raw| raw.fields != *fields || !same_packet(raw.template.as_ref(), template)) {
+        let params = match template {
+            Some(template) => {
+                let mut params = imported_params(opening, fields);
+                params["packet"] = json!(template.as_ref());
+                params
+            }
+            None => command_params(opening, fields),
+        };
+        let (text, error) = match photocraft_engine::file_cmds::checked_file_info_preview(xmp, &params) {
+            Ok(packet) => (raw_data_text(&packet), None),
+            Err(error) => (String::new(), Some(error.to_string())),
+        };
         let pieces = raw_pieces(&text);
-        *cache.borrow_mut() = Some(RawData { fields: fields.clone(), text, pieces });
+        *cache.borrow_mut() = Some(RawData { template: template.cloned(), fields: fields.clone(), text, pieces, error });
     }
     Ref::filter_map(cache.borrow(), Option::as_ref).ok()
 }
@@ -487,24 +508,84 @@ fn camera_rows(camera: &Value) -> (Vec<Param>, DialogFields) {
     (rows, fields)
 }
 
+/// The GPS Data page: the camera's location, the subject's location, then the rest of the GPS tags
+/// (#13834). Every row is always present; the engine alone formats the values.
+fn gps_rows(gps: &Value) -> (Vec<Param>, DialogFields) {
+    let lang = crate::i18n::current();
+    let mut rows = Vec::new();
+    let mut fields = DialogFields::new();
+    for (heading, entries) in [
+        (Some("Camera Location"), &[("position", "Position"), ("altitude", "Altitude"), ("imageDirection", "Image Direction")][..]),
+        (Some("Subject Location"), &[("destination", "Destination"), ("bearing", "Bearing"), ("distance", "Distance")][..]),
+        (
+            None,
+            &[
+                ("timeStamp", "Time Stamp (GMT)"),
+                ("receiverMovement", "Receiver Movement"),
+                ("processingMethod", "Processing Method"),
+                ("mapDatum", "Map Datum"),
+                ("areaInformation", "Area Information"),
+                ("differentialCorrection", "Differential correction"),
+                ("tagVersion", "Tag version"),
+            ][..],
+        ),
+    ] {
+        if let Some(heading) = heading {
+            rows.push(Param::section(tl!(heading)));
+        }
+        for (key, label) in entries {
+            let value = gps.get(*key).and_then(Value::as_str).unwrap_or_default();
+            let field = format!("gps/{key}");
+            fields.set(field.clone(), value);
+            rows.push(Param::read_only_text(field, crate::i18n::tr_ctx(lang, "gpsData", label), value.to_owned()));
+        }
+    }
+    (rows, fields)
+}
+
 fn initial_fields(info: &Value) -> DialogFields {
     let mut fields = DialogFields::new();
-    for key in BASIC_KEYS {
+    for key in BASIC_KEYS.into_iter().chain(media::EDITABLE) {
         let text = if key == "keywords" {
             info[key].as_array().map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default()
         } else if key == "copyrightStatus" {
             info[key].as_str().unwrap_or("unknown").to_owned()
+        } else if media::date_key(key) {
+            media::date_display(info[key].as_str().unwrap_or_default())
         } else {
             info[key].as_str().unwrap_or_default().to_owned()
         };
         fields.set(key, text);
     }
+    fields.set("loop", info["loop"].as_bool().unwrap_or_default());
     fields.snapshot();
     fields
 }
 
-fn command_params(fields: &DialogFields) -> Value {
-    Value::Object(BASIC_KEYS.into_iter().map(|key| (key.to_owned(), json!(fields.text(key).unwrap_or_default()))).collect())
+fn command_params(opening: &DialogFields, fields: &DialogFields) -> Value {
+    Value::Object(
+        BASIC_KEYS
+            .into_iter()
+            .chain(media::EDITABLE)
+            .filter_map(|key| {
+                let text = fields.text(key).unwrap_or_default();
+                if Some(text) == opening.text(key) {
+                    return None;
+                }
+                Some((key.to_owned(), json!(text)))
+            })
+            .collect(),
+    )
+}
+
+/// As [`command_params`], with every Basic field: a template import changed the draft's Basic values,
+/// so none is left out for being the opening one.
+fn imported_params(opening: &DialogFields, fields: &DialogFields) -> Value {
+    let mut params = command_params(opening, fields);
+    for key in BASIC_KEYS {
+        params[key] = json!(fields.text(key).unwrap_or_default());
+    }
+    params
 }
 
 /// Opens on the last page shown, keeping Basic's values from this document, not a previous form.
@@ -515,17 +596,29 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let selected = saved_value::<String>(app.ctx(), &LAST_CATEGORY);
     let category = CATEGORIES.iter().find(|category| category.key == selected).map_or("basic", |category| category.key);
     let fields = initial_fields(&info);
+    let templates = templates::State::new(app);
     let xmp = app.session.documents().iter().find(|state| state.doc.id == document).and_then(|state| state.doc.metadata.xmp.clone());
     let (camera_params, camera_fields) = camera_rows(&info["camera"]);
+    let (gps_params, gps_fields) = gps_rows(&info["gps"]);
+    let opening_pages =
+        Arc::new(Pages { camera: info["camera"].clone(), gps: info["gps"].clone(), history: info["history"].as_str().unwrap_or_default().to_owned() });
     Ok(app.framework.dialogs.open(FileInfoDialog {
         document,
+        templates,
         title,
         opening: fields.clone(),
         fields,
         camera: info["camera"].clone(),
         camera_params,
         camera_fields,
+        gps: info["gps"].clone(),
+        gps_params,
+        gps_fields,
+        audio_params: media::audio_rows(&info),
+        video_params: media::video_rows(&info),
         history: info["history"].as_str().unwrap_or_default().to_owned(),
+        opening_pages,
+        media_info: info,
         xmp,
         raw: RefCell::new(None),
         category,
@@ -537,13 +630,22 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 
 struct FileInfoDialog {
     document: DocId,
+    templates: templates::State,
     title: Label,
     fields: DialogFields,
     opening: DialogFields,
     camera: Value,
     camera_params: Vec<Param>,
     camera_fields: DialogFields,
+    gps: Value,
+    gps_params: Vec<Param>,
+    gps_fields: DialogFields,
+    audio_params: Vec<Param>,
+    video_params: Vec<Param>,
+    media_info: Value,
     history: String,
+    /// The read-only pages as the dialog opened, which the draft goes back to when it has no import.
+    opening_pages: Arc<Pages>,
     /// The document's packet when the dialog opened, which OK edits.
     xmp: Option<Arc<str>>,
     /// The Raw Data text, built when shown or inspected and again after a Basic edit.
@@ -554,17 +656,37 @@ struct FileInfoDialog {
     control_refusal: Option<EngineError>,
 }
 
+/// The read-only pages of File Info: Camera Data, GPS Data and History, as the engine reports them.
+#[derive(Debug)]
+struct Pages {
+    camera: Value,
+    gps: Value,
+    history: String,
+}
+
 #[derive(Clone)]
 struct Answer {
     fields: DialogFields,
+    imports: templates::Imports,
     programmatic: bool,
 }
 
 impl FileInfoDialog {
+    /// Camera Data, GPS Data and History show the metadata the draft leaves: what its last import
+    /// merged, or the document's own while it has no import. Import, Undo and Reset all end here.
+    fn show_pages(&mut self) {
+        let pages = self.templates.imports.pages().unwrap_or_else(|| self.opening_pages.clone());
+        (self.camera_params, self.camera_fields) = camera_rows(&pages.camera);
+        (self.gps_params, self.gps_fields) = gps_rows(&pages.gps);
+        self.camera = pages.camera.clone();
+        self.gps = pages.gps.clone();
+        self.history = pages.history.clone();
+    }
+
     fn file_ok(&mut self, programmatic: bool) {
         if !self.held.is_waiting() && !self.held.is_accepted() {
             self.control_refusal = None;
-            self.held.file(Answer { fields: self.fields.clone(), programmatic });
+            self.held.file(Answer { fields: self.fields.clone(), imports: self.templates.imports.clone(), programmatic });
         }
     }
 }
@@ -596,24 +718,27 @@ impl StackDialog for FileInfoDialog {
         if !measuring && self.held.finish().is_some() {
             return Some(DialogResult::Ok(()));
         }
-        let before = self.fields.clone();
+        let before = (self.fields.clone(), self.templates.packet.clone(), self.templates.imports.clone());
         let old_category = self.category;
         let mut selected = self.category;
         let mut reset_scroll = self.reset_scroll;
         let waiting = self.held.is_waiting();
         let error = self.held.refusal().map(|(error, _)| error.clone());
+        let template_error = self.templates.error.clone();
+        // Reset and Undo must restore opaque metadata even if the visible fields did not change.
+        let mut draft = (self.fields.clone(), self.templates.packet.clone(), self.templates.imports.clone());
         let rows = basic_rows();
-        let shown = FormDialog::new(self.title.clone(), Bind::bound(&mut self.fields))
-            .opening(self.opening.clone())
+        let shown = FormDialog::new(self.title.clone(), Bind::bound(&mut draft))
+            .opening((self.opening.clone(), None, templates::Imports::default()))
             .history(true)
             .collection_body(true)
             .accept_stays_open(true)
             .ok_enabled(!waiting)
             .footer_extra(|ui| {
-                // These future File Info subdialogs are outside #13828; don't invent their behaviour.
+                // Preferences remains a separate File Info item.
                 Row::new().show(ui, |ui, _| {
                     Button::new(tl!("Preferences")).enabled(false).show(ui);
-                    Button::new(tl!("Template Folder")).enabled(false).show(ui);
+                    self.templates.show(ui, !waiting);
                 });
             })
             .shaped(|dialog| {
@@ -622,7 +747,7 @@ impl StackDialog for FileInfoDialog {
                     overlay.size(egui::vec2(900.0, 640.0)).min_size(egui::vec2(560.0, 360.0))
                 })
             })
-            .show(ui, |ui, _, fields| {
+            .show(ui, |ui, _, (fields, template_packet, _)| {
                 Row::new().fill().enabled(!waiting).show(ui, |ui, _| {
                     let list = List::<String>::new(tl!("File Info Categories"))
                         .select(SelectMode::Single)
@@ -651,8 +776,11 @@ impl StackDialog for FileInfoDialog {
                     Divider::vertical().show(ui);
                     if selected == "rawData" {
                         // The text view takes the page's room and follows the dialog's size (#21953).
-                        if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), fields) {
+                        if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), &self.opening, fields, template_packet.as_ref()) {
                             Stack::new().fill().scroll(Scroll::both()).label(tl!("Raw Data")).show(ui, |ui, _| {
+                                if let Some(error) = &raw.error {
+                                    Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
+                                }
                                 for (at, piece) in raw.pieces.iter().enumerate() {
                                     let lines = piece.lines().count().max(1) as f32;
                                     Lazy::new(("file-info-raw", at), lines * RAW_LINE_ESTIMATE).show(ui, |ui| {
@@ -672,6 +800,15 @@ impl StackDialog for FileInfoDialog {
                                 "cameraData" => {
                                     ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
                                 }
+                                "gpsData" => {
+                                    ParamRows::new(tl!("GPS Data"), &self.gps_params, Bind::bound(&mut self.gps_fields)).read_only(true).show(ui);
+                                }
+                                "audioData" => {
+                                    ParamRows::new(tl!("Audio Data"), &self.audio_params, Bind::bound(fields)).show(ui);
+                                }
+                                "videoData" => {
+                                    ParamRows::new(tl!("Video Data"), &self.video_params, Bind::bound(fields)).show(ui);
+                                }
                                 "history" => {
                                     // design: allow[literal-size/points](File Info History's measured scrolling field height)
                                     Stack::new().fill_width().room_height(60.0).show(ui, |ui, _| {
@@ -685,6 +822,9 @@ impl StackDialog for FileInfoDialog {
                         });
                     }
                 });
+                if let Some(error) = template_error.as_ref() {
+                    Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
+                }
                 if let Some(error) = &error {
                     Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
                 }
@@ -693,12 +833,21 @@ impl StackDialog for FileInfoDialog {
         if measuring {
             return None;
         }
+        (self.fields, self.templates.packet, self.templates.imports) = draft;
+        // Undo and Reset move the imports with the packet: the pages follow.
+        if self.templates.imports != before.2 {
+            self.show_pages();
+        }
         self.reset_scroll = false;
         self.category = selected;
         if selected != old_category {
             set_saved_value(ui.ctx(), &LAST_CATEGORY, selected.to_owned());
         }
-        if self.fields != before || selected != old_category {
+        if self.fields != before.0
+            || !same_packet(self.templates.packet.as_ref(), before.1.as_ref())
+            || self.templates.imports != before.2
+            || selected != old_category
+        {
             self.held.clear_refusal();
         }
         if shown.picked == Some(0) || shown.accepted.is_some() {
@@ -709,12 +858,24 @@ impl StackDialog for FileInfoDialog {
 
     fn json_fields(&self) -> Option<Value> {
         let Value::Object(mut fields) = serde_json::to_value(&self.fields).ok()? else { return None };
+        for (date, marker) in media::DATE_REJECTIONS {
+            if fields.remove(marker).is_some() {
+                fields.insert(date.into(), json!(""));
+            }
+        }
         fields.insert("category".into(), json!(self.category));
         fields.insert("camera".into(), self.camera.clone());
+        fields.insert("gps".into(), self.gps.clone());
         fields.insert("history".into(), json!(self.history));
-        let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.fields).map_or_else(String::new, |raw| raw.text.clone());
-        fields.insert("rawData".into(), json!(raw));
+        let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.opening, &self.fields, self.templates.packet.as_ref());
+        fields.insert("rawData".into(), json!(raw.as_ref().map_or("", |raw| raw.text.as_str())));
+        if let Some(error) = raw.as_ref().and_then(|raw| raw.error.as_deref()) {
+            fields.insert("rawDataError".into(), json!(error));
+        }
         fields.insert("document".into(), json!(self.document.0));
+        for key in media::READ_ONLY {
+            fields.insert(key.into(), self.media_info[key].clone());
+        }
         Some(Value::Object(fields))
     }
 
@@ -732,13 +893,20 @@ impl StackDialog for FileInfoDialog {
                 self.reset_scroll = true;
                 set_saved_value(ctx, &LAST_CATEGORY, category.key.to_owned());
             }
-        } else if matches!(field, "camera" | "document" | "history" | "rawData") || field.starts_with("camera/") {
+        } else if matches!(field, "camera" | "gps" | "document" | "history" | "rawData" | "rawDataError")
+            || field.starts_with("camera/")
+            || field.starts_with("gps/")
+            || media::READ_ONLY.contains(&field)
+        {
             return Err(FieldRefusal::ReadOnly.message(field));
         } else {
-            if self.category != "basic" {
-                return Err(FieldRefusal::Inactive.message(field));
-            }
-            set_param_field(&basic_rows(), &mut self.fields, field, value)?;
+            let rows = match self.category {
+                "basic" => &basic_rows(),
+                "audioData" => &self.audio_params,
+                "videoData" => &self.video_params,
+                _ => return Err(FieldRefusal::Inactive.message(field)),
+            };
+            set_param_field(rows, &mut self.fields, field, value)?;
         }
         self.held.clear_refusal();
         Ok(())
@@ -756,6 +924,7 @@ fn same_packet(a: Option<&Arc<str>>, b: Option<&Arc<str>>) -> bool {
 /// The held OK applies through the normal command path before the host closes the dialog.
 /// A refused command keeps the draft and captured document; a successful one runs only once.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    templates::take(app);
     let closed = app
         .framework
         .dialogs
@@ -779,15 +948,40 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .get_by_id::<FileInfoDialog>(dialog_id(COMMAND))
         .and_then(|dialog| app.framework.dialogs.open_serial(dialog.id()).map(|serial| (dialog.id(), serial, dialog.document)));
     let pending = owner.and_then(|(id, serial, document)| {
-        app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id).and_then(|dialog| dialog.held.take().map(|answer| (id, serial, document, answer)))
+        app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id).and_then(|dialog| {
+            dialog.held.take().map(|answer| {
+                let params = if answer.imports.is_empty() {
+                    command_params(&dialog.opening, &answer.fields)
+                } else {
+                    // What was imported, not the packet it made: the step merges it into the metadata the
+                    // document has when it runs. Only the Basic fields the user changed go with it, so a value
+                    // the document got while the dialog was open stays, and a recording played on another
+                    // document keeps that one's own title, author and the rest the import did not set. The
+                    // user's changes are what differs from the imports alone on the packet the first of them
+                    // was made over, never on today's: the draft still holds the values of that one. Imports
+                    // that packet refuses leave the opening values to compare with.
+                    let imports = answer.imports.to_json();
+                    let mut untouched = dialog.opening.clone();
+                    if let Some(imported) = photocraft_engine::file_cmds::imported_file_info(answer.imports.base(), &imports) {
+                        let imported = initial_fields(&imported);
+                        for key in BASIC_KEYS {
+                            untouched.set(key, imported.text(key).unwrap_or_default().to_owned());
+                        }
+                    }
+                    let mut params = command_params(&untouched, &answer.fields);
+                    params["imports"] = imports;
+                    params
+                };
+                (id, serial, document, answer.programmatic, params)
+            })
+        })
     });
-    if let Some((id, serial, document, answer)) = pending {
-        let params = command_params(&answer.fields);
+    if let Some((id, serial, document, programmatic, params)) = pending {
         let result = app
             .with_document(document, |app| {
                 // Programmatic OK judges this app-owned dialog while it is held. Injected input
                 // already goes through the command gate in run_typed.
-                if answer.programmatic
+                if programmatic
                     && !app.automation_input
                     && let Some(authorize) = app.services.automation_command.as_ref()
                     && let Err(error) = authorize(COMMAND, &params)
@@ -803,7 +997,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id)
         {
             dialog.held.answer(result.as_ref().map(|_| ()).map_err(|error| Label::from(error.to_string())));
-            if answer.programmatic {
+            if programmatic {
                 dialog.control_refusal = result.err();
             }
         }

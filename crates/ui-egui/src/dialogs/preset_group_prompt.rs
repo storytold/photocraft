@@ -3,9 +3,9 @@
 //! name, so it can be another author's set, or hold brushes the user edited or moved there, and
 //! the preset libraries are outside document history.
 //!
-//! Import as New Group (the default) imports beside it as "Kit (2)"; Replace deletes the group's
-//! presets first, which can't be undone; Cancel imports nothing. Without a clash the file imports
-//! at once, as before.
+//! Import as New Group (the default) imports beside it as "Kit 2" ("Kit (2)" for gradients);
+//! Replace deletes the group's presets first, which can't be undone; Cancel imports nothing.
+//! Without a clash the file imports at once, as before.
 //!
 //! The prompt is a `StandardPrompt` on the dialog host and the held import travels in its tag:
 //! `ui.inspect` shows it, `ui.dialog.confirm` imports as a new group, `ui.dialog.set` with
@@ -24,6 +24,8 @@ pub struct Held {
     pub what: &'static str,
     pub stem: String,
     pub params: Value,
+    /// The import came from a file drop: it leaves the panels alone when the answer runs it.
+    pub dropped: bool,
 }
 
 /// The tag of the prompt: the import it holds back.
@@ -87,8 +89,9 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         PromptChoice::Alternate => true,
         _ => return true,
     };
-    let Held { cmd, what, stem, mut params } = held;
+    let Held { cmd, what, stem, mut params, dropped } = held;
     params["replace"] = json!(replace);
+    let _drop_scope = crate::file_open::PresetDropScope::enter(dropped);
     if let Err(error) = crate::preset_files_ui::run_import(app, cmd, what, &stem, params) {
         alerts::report_error(app, error);
     }

@@ -32,6 +32,12 @@ pub const FOOTER_DELETE: &str = "trash";
 /// The Type options bar's orientation toggle: the glyph of a vertical target, the caret of vertical writing. A
 /// horizontal target keeps the framework's own caret, so the button shows which way the text runs (#12061).
 pub const TYPE_ORIENTATION_VERTICAL: &str = "type-orientation-vertical";
+/// The Dynamic Text toggle of the type task bar and the Type options bar.
+pub const TYPE_DYNAMIC: &str = "type-dynamic";
+
+/// The Slice tool's pointer over the canvas: our own knife, its blade tip at the lower left. The toolbar's
+/// `slice_knife` differs per icon set (one set draws scissors), so the pointer has one drawing of its own (#26608).
+pub const SLICE_KNIFE_CURSOR: &str = "slice-knife-cursor";
 
 /// The icon of tool `t`: the one its command names (`ToolCommand`'s `icon` attribute), which the tool rail also draws.
 pub fn tool_icon(t: Tool) -> IconId {
@@ -98,6 +104,31 @@ mod tests {
         assert!(ink(3, 16) && ink(7, 16), "the knot");
         assert!(ink(12, 3), "the loop's top segment");
         assert!(!ink(12, 9), "the loop is open inside");
+    }
+
+    /// `step_icon` builds its ids in match arms, which the literal scan below does not see: one step name per arm.
+    #[test]
+    fn every_history_step_icon_resolves() {
+        register();
+        for step in ["Brush Tool", "Patch Selection", "Opacity Change", "New Layer", "Rectangular Marquee", "Patch Tool", "Paint Bucket Fill", "Open", "Curves"]
+        {
+            let icon = crate::panels::history::step_icon(step);
+            assert!(has_icon(&icon), "{step}: {}", icon.name());
+        }
+    }
+
+    /// Select > Modify > Border's History step is named "Border" and keeps the selection icon its old name "Border Selection" had.
+    #[test]
+    fn border_history_step_keeps_the_selection_icon() {
+        assert_eq!(crate::panels::history::step_icon("Border"), crate::panels::history::step_icon("Border Selection"));
+        assert_eq!(crate::panels::history::step_icon("Border"), crate::panels::history::step_icon("Rectangular Marquee"));
+    }
+
+    /// Feather's History step is named "Feather" and keeps the selection icon its old name "Feather Selection" had.
+    #[test]
+    fn feather_history_step_keeps_the_selection_icon() {
+        assert_eq!(crate::panels::history::step_icon("Feather"), crate::panels::history::step_icon("Feather Selection"));
+        assert_eq!(crate::panels::history::step_icon("Feather"), crate::panels::history::step_icon("Rectangular Marquee"));
     }
 
     fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

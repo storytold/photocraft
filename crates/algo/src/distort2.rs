@@ -3,7 +3,7 @@
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use crate::distort::{centre, remap};
+use crate::distort::remap;
 use crate::image::{Edge, Image};
 use crate::other::edge_of;
 use crate::{Ctx, UndefinedAreas, ZigZagStyle};
@@ -139,107 +139,179 @@ pub(crate) fn displace_source(surface: &Surface, area: Rect, bounds: Rect, scale
     img
 }
 
+/// Where Displace with Wrap samples for the pixel centre `at` moved by `by` on an axis whose frame starts at `start`: a
+/// position between a copy of the last column (row) and the first one after it reads the last
+/// alone, as the reference application does, not a mix of the frame's two edges (#27275). Less than `near` pixels
+/// short of the first one, it reads the first. The side is decided in `f64`: far from the canvas origin the `f32`
+/// position is rounded by more than `near`.
+fn wrap_seam(at: f32, by: f32, start: i32, size: u32, near: f32) -> f32 {
+    let p = f64::from(at) + f64::from(by);
+    let i = (p - 0.5).floor();
+    let size = i64::from(size.max(1));
+    if (i as i64 - i64::from(start)).rem_euclid(size) != size - 1 {
+        return at + by;
+    }
+    let (last, first) = (i + 0.5, i + 1.5);
+    (if first - p < f64::from(near) { first } else { last }) as f32
+}
+
+/// The `near` of [`wrap_seam`] for an axis with a full shift of `scale` pixels: a rounding error, and on a deeper map
+/// one 16-bit level as well, because mid-grey there is stored as 32767 or 32768 of 65535 and must move nothing.
+fn seam_near(scale: f32, map_8bit: bool) -> f32 {
+    if map_8bit { 1e-3 } else { 1e-3 + scale.abs() / 65535.0 }
+}
+
 /// Displace: the map's first channel shifts pixels horizontally and its
 /// second (or first, for one-channel maps) vertically; level 128 (half, on a deeper map) = no shift.
 /// The map is stretched over the bounds or tiled from their top-left. `src` is
-/// [`displace_source`]'s: the bounds' undefined areas are already filled in around `out`.
-pub(crate) fn displace(src: &Image, out: Rect, ctx: &Ctx, scale: (f32, f32), stretch: bool, map: Option<&Image>, map_8bit: bool) -> Vec<f32> {
-    let Some(map) = map.filter(|m| !m.rect.is_empty()) else { return src.crop(out) };
+/// [`displace_source`]'s: the bounds' undefined areas are already filled in around `out`. `map`
+/// comes with whether it is an 8-bit one.
+pub(crate) fn displace(
+    src: &Image,
+    out: Rect,
+    ctx: &Ctx,
+    scale: (f32, f32),
+    stretch: bool,
+    undefined: UndefinedAreas,
+    map: Option<(&Image, bool)>,
+) -> Vec<f32> {
+    let Some((map, map_8bit)) = map.filter(|(m, _)| !m.rect.is_empty()) else { return src.crop(out) };
     let b = ctx.bounds;
     let (mw, mh) = (map.rect.width() as f32, map.rect.height() as f32);
     let (bw, bh) = (b.width().max(1) as f32, b.height().max(1) as f32);
     // Colour channels of the map (alpha excluded when present: 2 = gray+alpha, 4 = RGBA…).
     let vc = if map.ch >= 3 { 1 } else { 0 };
     let (sx, sy) = (displace_scale(scale.0) / 100.0 * DISPLACE_PX, displace_scale(scale.1) / 100.0 * DISPLACE_PX);
+    let (near_x, near_y) = (seam_near(sx, map_8bit), seam_near(sy, map_8bit));
+    // Align pixel indices when stretching, then restore the centre offset that map_sample
+    // subtracts (#27274). Multiply before dividing, in `f64`: a pixel that lands on a map sample
+    // must read it alone, as a trace of its neighbour can tip Wrap to the opposite edge. Keep the
+    // original arithmetic on an axis that already fits.
+    let stretched = |local: f32, span: f32, size: f32| {
+        if span == size { local / span * size } else { (f64::from(local - 0.5) * f64::from(size) / f64::from(span) + 0.5) as f32 }
+    };
     remap(src, out, &Ctx { bounds: src.rect, ..*ctx }, Edge::Repeat, |x, y| {
         let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
-        let (u, v) = if stretch { (lx / bw * mw, ly / bh * mh) } else { (lx.rem_euclid(mw), ly.rem_euclid(mh)) };
+        let (u, v) = if stretch { (stretched(lx, bw, mw), stretched(ly, bh, mh)) } else { (lx.rem_euclid(mw), ly.rem_euclid(mh)) };
         let dx = shift(map_sample(map, u, v, 0), map_8bit) * sx;
         let dy = shift(map_sample(map, u, v, vc), map_8bit) * sy;
-        (x + dx, y + dy)
+        match undefined {
+            UndefinedAreas::Wrap => (wrap_seam(x, dx, b.x0, b.width(), near_x), wrap_seam(y, dy, b.y0, b.height(), near_y)),
+            _ => (x + dx, y + dy),
+        }
     })
 }
 
-/// Catmull–Rom interpolation through sorted `(t, value)` points (clamped ends).
-fn curve_at(pts: &[[f32; 2]], t: f32) -> f32 {
-    match pts.len() {
-        0 => 0.0,
-        1 => pts[0][1],
-        _ => {
-            if t <= pts[0][0] {
-                return pts[0][1];
-            }
-            let last = pts.len() - 1;
-            if t >= pts[last][0] {
-                return pts[last][1];
-            }
-            let i = pts.windows(2).position(|w| t >= w[0][0] && t <= w[1][0]).unwrap_or(0);
-            let p1 = pts[i];
-            let p2 = pts[i + 1];
-            let p0 = if i > 0 { pts[i - 1] } else { p1 };
-            let p3 = if i + 2 <= last { pts[i + 2] } else { p2 };
-            let span = (p2[0] - p1[0]).max(1e-6);
-            let s = (t - p1[0]) / span;
-            // Tangents scaled to the span (non-uniform Catmull–Rom).
-            let m1 = if i > 0 { (p2[1] - p0[1]) / (p2[0] - p0[0]).max(1e-6) * span } else { p2[1] - p1[1] };
-            let m2 = if i + 2 <= last { (p3[1] - p1[1]) / (p3[0] - p1[0]).max(1e-6) * span } else { p2[1] - p1[1] };
-            let (s2, s3) = (s * s, s * s * s);
-            (2.0 * s3 - 3.0 * s2 + 1.0) * p1[1] + (s3 - 2.0 * s2 + s) * m1 + (-2.0 * s3 + 3.0 * s2) * p2[1] + (s3 - s2) * m2
-        }
+/// The second derivative at each of the sorted points `(t, value)` of the natural cubic spline through them, which has no
+/// bend at both ends (#31926). Two points give a straight line.
+fn spline_bends(pts: &[[f32; 2]]) -> Vec<f64> {
+    let slope = |a: [f32; 2], b: [f32; 2]| (f64::from(b[1]) - f64::from(a[1])) / span(a, b);
+    let mut bends = vec![0.0; pts.len()];
+    // Gaussian elimination of the tridiagonal system, then back from the last point.
+    let mut factors = vec![0.0; pts.len()];
+    for (i, w) in pts.windows(3).enumerate() {
+        let (before, after) = (span(w[0], w[1]), span(w[1], w[2]));
+        let pivot = 2.0 * (before + after) - before * factors[i];
+        factors[i + 1] = after / pivot;
+        bends[i + 1] = (6.0 * (slope(w[1], w[2]) - slope(w[0], w[1])) - before * bends[i]) / pivot;
     }
+    for i in (1..pts.len().saturating_sub(1)).rev() {
+        bends[i] -= factors[i] * bends[i + 1];
+    }
+    bends
 }
 
-/// Shear: each row shifts horizontally by the curve through `points`
-/// (`[t, offset]`, t top→bottom, offset in half-widths).
+fn span(a: [f32; 2], b: [f32; 2]) -> f64 {
+    (f64::from(b[0]) - f64::from(a[0])).max(1e-6)
+}
+
+/// The spline through the sorted points `pts`, which bends by `bends` ([`spline_bends`]), at `t`. Past the ends it keeps
+/// the value of the last point.
+fn curve_at(pts: &[[f32; 2]], bends: &[f64], t: f64) -> f64 {
+    let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return 0.0 };
+    if t <= f64::from(first[0]) {
+        return first[1].into();
+    }
+    if t >= f64::from(last[0]) {
+        return last[1].into();
+    }
+    let i = pts.windows(2).position(|w| t <= f64::from(w[1][0])).unwrap_or(0);
+    let (from, to, h) = (pts[i], pts[i + 1], span(pts[i], pts[i + 1]));
+    let b = (t - f64::from(from[0])) / h;
+    let a = 1.0 - b;
+    let bend = ((a * a * a - a) * bends[i] + (b * b * b - b) * bends[i + 1]) * h * h / 6.0;
+    a * f64::from(from[1]) + b * f64::from(to[1]) + bend
+}
+
+/// Shear: each row shifts horizontally by the curve through `points` (`[t, offset]`, t from the first row to the last,
+/// offset in half-heights, #31925).
 pub(crate) fn shear(src: &Image, out: Rect, ctx: &Ctx, points: &[[f32; 2]], undefined: UndefinedAreas) -> Vec<f32> {
     let b = ctx.bounds;
     let mut pts: Vec<[f32; 2]> = points.iter().map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1.0, 1.0)]).collect();
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
     pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
-    let (bw, bh) = (b.width().max(1) as f32, b.height().max(1) as f32);
-    // Per-row offsets are shared by every pixel of the row.
-    let rows: Vec<f32> = (out.y0..out.y1).map(|y| curve_at(&pts, (y as f32 + 0.5 - b.y0 as f32) / bh) * bw / 2.0).collect();
+    let bends = spline_bends(&pts);
+    let (half, last) = (f64::from(b.height()) / 2.0, (f64::from(b.height()) - 1.0).max(1.0));
+    // Per-row offsets are shared by every pixel of the row. Whole widths change nothing in a wrapped image, and the columns
+    // stay exact without them: the curve swings far past two points that are close together.
+    let turn = if undefined == UndefinedAreas::Wrap { f64::from(b.width().max(1)) } else { f64::INFINITY };
+    let rows: Vec<f32> = (out.y0..out.y1).map(|y| (curve_at(&pts, &bends, (f64::from(y) - f64::from(b.y0)) / last) * half % turn) as f32).collect();
     remap(src, out, ctx, edge_of(undefined), |x, y| {
         let i = ((y - 0.5) as i32 - out.y0).clamp(0, rows.len() as i32 - 1) as usize;
         (x - rows[i], y)
     })
 }
 
-/// ZigZag: radial ripples inside the bounds' inscribed circle — angular
-/// (around centre), radial (out from centre) or both (pond ripples).
+/// ZigZag: ripples inside the bounds' inscribed ellipse. The displacement
+/// is measured in pixels along the longer axis, independent of image size.
 pub(crate) fn zigzag(src: &Image, out: Rect, ctx: &Ctx, amount: f32, ridges: f32, style: ZigZagStyle) -> Vec<f32> {
-    let (cx, cy, rr) = centre(ctx.bounds);
+    let b = ctx.bounds;
     let a = (amount / 100.0).clamp(-1.0, 1.0);
-    let k = ridges.clamp(0.0, 20.0).max(0.5);
-    remap(src, out, ctx, crate::image::Edge::Repeat, |x, y| {
-        let (dx, dy) = (x - cx, y - cy);
-        let r = (dx * dx + dy * dy).sqrt();
-        if r >= rr || r <= 0.0 || a == 0.0 {
-            return (x, y);
+    let k = ridges.clamp(0.0, 20.0);
+    if b.is_empty() || a == 0.0 || k == 0.0 {
+        return src.crop(out);
+    }
+    let (rx, ry) = (b.width() as f32 / 2.0, b.height() as f32 / 2.0);
+    let (cx, cy) = (b.x0 as f32 + rx, b.y0 as f32 + ry);
+    let scale = rx.max(ry);
+    remap(src, out, ctx, Edge::Repeat, |sx, sy| {
+        // The fit uses integer pixel positions. Convert back to sample centres below.
+        let (x, y) = (sx - 0.5, sy - 0.5);
+        let (p, q) = ((x - cx) / rx, (y - cy) / ry);
+        let u = p.hypot(q);
+        if u >= 1.0 || u == 0.0 {
+            return (sx, sy);
         }
-        let rn = r / rr;
-        let wave = (std::f32::consts::TAU * k * rn).sin() * (1.0 - rn);
-        let (radial, angular) = match style {
-            ZigZagStyle::OutFromCenter => (a * wave * rr / (4.0 * k), 0.0),
-            ZigZagStyle::AroundCenter => (0.0, a * wave * std::f32::consts::PI / (2.0 * k)),
-            ZigZagStyle::PondRipples => (a * wave * rr / (8.0 * k), a * wave * std::f32::consts::PI / (4.0 * k)),
+        let wave = a * (1.0 - u) * (std::f32::consts::PI * k * u).sin().powi(2);
+        let (x, y) = match style {
+            ZigZagStyle::OutFromCenter => {
+                let shift = 50.0 * wave / (scale * u);
+                (x - shift * rx * p, y - shift * ry * q)
+            }
+            ZigZagStyle::PondRipples => {
+                let shift = 200.0 * wave / scale;
+                (x + shift * rx, y + shift * ry)
+            }
+            ZigZagStyle::AroundCenter => {
+                let (sin, cos) = (-200.0 / 57.0 * wave).sin_cos();
+                (cx + rx * (p * cos - q * sin), cy + ry * (p * sin + q * cos))
+            }
         };
-        let th = dy.atan2(dx) + angular;
-        let rs = (r + radial).max(0.0);
-        (cx + rs * th.cos(), cy + rs * th.sin())
+        (x + 0.5, y + 0.5)
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::curve_at;
+    use super::{curve_at, spline_bends};
 
     #[test]
     fn curve_passes_through_points_and_clamps() {
+        let at = |pts: &[[f32; 2]], t: f64| curve_at(pts, &spline_bends(pts), t) as f32;
         let pts = [[0.0, 0.0], [0.5, 0.4], [1.0, -0.2]];
-        assert!((curve_at(&pts, 0.5) - 0.4).abs() < 1e-6);
-        assert!((curve_at(&pts, 1.0) + 0.2).abs() < 1e-6);
-        assert_eq!(curve_at(&pts, -1.0), 0.0);
-        assert_eq!(curve_at(&[[0.0, 0.3], [1.0, 0.3]], 0.42), 0.3);
+        assert!((at(&pts, 0.5) - 0.4).abs() < 1e-6);
+        assert!((at(&pts, 1.0) + 0.2).abs() < 1e-6);
+        assert_eq!(at(&pts, -1.0), 0.0);
+        assert_eq!(at(&[[0.0, 0.3], [1.0, 0.3]], 0.42), 0.3);
     }
 }

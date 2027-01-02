@@ -226,8 +226,8 @@ goes in `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, so host build scripts aren't affected
   it installs per-user by default, without a UAC prompt, into `%LOCALAPPDATA%\Programs\ArtCraft\PhotoCraft`
   (Windows Installer redirects the ProgramFiles folder in a per-user install); the setup
   wizard's "Everyone on this computer" option, or `msiexec ... ALLUSERS=1`, installs per-machine into
-  `Program Files\ArtCraft\PhotoCraft` (`Program Files (x86)` for the 32-bit build). It installs an advertised Start Menu shortcut associated with the
-  `PhotocraftExe` file component. PhotoCraft
+  `Program Files\ArtCraft\PhotoCraft` (`Program Files (x86)` for the 32-bit build). It installs a plain (not advertised) Start Menu shortcut to
+  `photocraft.exe` in the `PhotocraftExe` file component. PhotoCraft
   becomes the default app for `.pcraft` and is listed under "Open with" for PSD/PSB and image
   files (in a per-user install those registrations and the `InstallDir` record live under
   HKCU instead of HKLM; the package's registry roots follow the context automatically). It also
@@ -247,9 +247,13 @@ goes in `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, so host build scripts aren't affected
   existing installation context, and a major upgrade of an existing per-machine installation without
   `ALLUSERS=1` is rejected rather than installed per-user. Building needs the WiX UI
   and Util extensions: `wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2`.
-- Shortcut icon identifiers keep the executable's `.exe` extension: MSI uses the identifier
-  as the cached icon filename, and an extensionless filename can render as a blank document
-  icon. `packaging/windows/check-icons.ps1` checks the references and extensions in CI;
+- The Start Menu shortcut is plain and shows the icon embedded in `photocraft.exe`. An advertised
+  shortcut, or one with an MSI Icon-table icon, depends on `%WINDIR%\Installer\{ProductCode}`;
+  every update is a major upgrade with a new ProductCode, so a desktop or taskbar copy of such a
+  shortcut stops opening after an update ("The parameter is incorrect").
+  `packaging/windows/check-icons.ps1` (run by `package.ps1`) refuses either, and checks that
+  `ARPPRODUCTICON` names an Icon element. The Add/Remove Programs icon identifier keeps the
+  `.exe` extension, because MSI uses it as the cached icon filename.
   `package.ps1` also validates the built MSI with ICE50 before signing it.
 - **Portable zip:** it ships `packaging/windows/portable.txt` beside `photocraft.exe`. That
   marker (or a `PhotoCraft.portable` file) switches on portable mode: preferences, presets,
@@ -335,8 +339,8 @@ Why these formats:
   (`nfpm.yaml`). It doesn't need cargo-deb and cargo-generate-rpm metadata in our crates, and
   it can build both formats on Ubuntu.
 - **.tar.gz** is for people who manage their own `/opt` or `~/.local`.
-- **Flatpak bundle** (`.flatpak`) is a single file that installs into Flatpak, sandboxed and
-  updatable by installing a newer bundle, for people who prefer Flatpak to AppImage.
+- **Flatpak bundle** (`.flatpak`) is a single file that installs into Flatpak, sandboxed, for
+  people who prefer Flatpak to AppImage.
   `packaging/linux/flatpak-bundle.sh` repackages the job's `.tar.gz` with
   `packaging/linux/flatpak/ai.storyteller.photocraft.bundle.yml` on the freedesktop 26.08
   runtime. It does no Rust build and needs no network inside `flatpak-builder`, so the bundle
@@ -350,6 +354,15 @@ Why these formats:
   flatpak install --user photocraft-<v>-linux-x86_64.flatpak   # pulls org.freedesktop.Platform//26.08 from Flathub if missing
   flatpak run ai.storyteller.photocraft
   ```
+
+  A bundle installed this way is upgraded with a newer bundle:
+  `flatpak install --user --reinstall <file>`. Flatpak before 1.16.2 ignores `--reinstall` for a
+  bundle, so there uninstall the app first (without `--delete-data`, its data stays). A signed
+  stable build also names the ArtCraft OCI repository (`oci+https://getartcraft.com`) as its update
+  source when `LINUX_OCI_SIGNATURES_READY=1`; unsigned and prerelease builds name none. Verifying
+  updates from that repository needs a signature lookaside, which the bundle cannot carry: ArtCraft
+  Launcher sets it up and `flatpak install` does not, so don't rely on `flatpak update` for a plain
+  install.
 
   Sandbox permissions (justified in the manifest): Wayland with X11 fallback, IPC (X11
   shared memory), `dri` for the GPU, the CUPS socket, Avahi and `~/.cups` (read-only) for

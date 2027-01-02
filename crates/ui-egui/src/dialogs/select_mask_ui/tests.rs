@@ -122,6 +122,28 @@ fn a_layer_mask_opens_on_the_mask() {
     assert_eq!(selected(&mut app), 400, "the mask is what is shown");
 }
 
+/// With a selection and a targeted layer mask, the Select menu route starts from the selection and outputs to the
+/// selection, so a plain OK never replaces the mask (#31862); the mask entries start from the mask and output to it.
+#[test]
+fn a_selection_over_a_targeted_mask_outputs_to_the_selection() {
+    for (on_mask, output) in [(false, OutputTo::Selection), (true, OutputTo::LayerMask)] {
+        let mut app = app_with_selection();
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        app.session.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+        app.session.execute("select.rect", json!({"x": 50, "y": 10, "width": 30, "height": 30})).unwrap();
+        app.ui.mask_target = true;
+        app.sync_views();
+        assert!(app.layer_mask_targeted());
+        if on_mask {
+            open_on_mask(&mut app).unwrap();
+        } else {
+            open(&mut app).unwrap();
+        }
+        assert_eq!(workspace(&app).settings().refine.output, output, "on_mask: {on_mask}");
+        assert_eq!(src(&app).target_mask, on_mask, "on_mask: {on_mask}");
+    }
+}
+
 /// OK runs `select.refineEdge` with the edits, strokes and settings: one history step, the same
 /// result as the command with those params, and the workspace closes.
 #[test]
@@ -624,14 +646,14 @@ fn brush_edits_and_undo_keep_the_cached_selection_in_document_coordinates() {
     assert_preview_blocks(&both, &committed(&app, 3300, 60), 3300, 60);
 }
 
-/// A targeted layer mask supplies the starting pixels even when the document also has a selection.
+/// A targeted layer mask supplies the starting pixels when the document has no selection (#31862).
 #[test]
 fn reduced_preview_edits_the_targeted_layer_mask() {
     let mut app = wide_doc(8);
     app.session.execute("layer.new.layer", json!({})).unwrap();
     app.session.execute("select.rect", json!({"x": 90, "y": 15, "width": 60, "height": 30})).unwrap();
     app.session.execute("layer.layerMask.revealSelection", json!({})).unwrap();
-    app.session.execute("select.rect", json!({"x": 2700, "y": 30, "width": 3, "height": 3})).unwrap();
+    let _ = app.session.execute("select.deselect", json!({}));
     app.ui.mask_target = true;
     open(&mut app).unwrap();
     ui(&mut app, json!({"view": "marchingAnts"}));
@@ -645,7 +667,7 @@ fn reduced_preview_edits_the_targeted_layer_mask() {
     let st = app.session.active().unwrap();
     let mask = &st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface;
     let full = photocraft_algo::selection::mask_from_surface(Some(mask), Rect::new(0, 0, 3300, 60));
-    assert!(full[30 * 3300 + 100] >= 0.5 && full[31 * 3300 + 2701] < 0.5, "the mask, rather than the separate selection");
+    assert!(full[30 * 3300 + 100] >= 0.5 && full[31 * 3300 + 2701] < 0.5, "the mask, as there is no selection");
     assert_preview_blocks(&low, &full, 3300, 60);
     assert_preview_blocks(&high, &full, 3300, 60);
 }

@@ -48,6 +48,7 @@ pub enum Kernel {
     MBevelShade,
     MStroke,
     MBevelTex,
+    MPartial,
 }
 
 impl Kernel {
@@ -80,6 +81,7 @@ impl Kernel {
             Kernel::MBevelShade => "fs_mbevelshade",
             Kernel::MStroke => "fs_mstroke",
             Kernel::MBevelTex => "fs_mbeveltex",
+            Kernel::MPartial => "fs_mpartial",
         })
     }
 
@@ -96,11 +98,12 @@ impl Kernel {
                 | Kernel::MBevelShade
                 | Kernel::MStroke
                 | Kernel::MBevelTex
+                | Kernel::MPartial
         )
     }
 
     /// Every kernel with a pipeline.
-    pub const DRAWN: [Kernel; 25] = [
+    pub const DRAWN: [Kernel; 26] = [
         Kernel::Content,
         Kernel::Mask,
         Kernel::Blend,
@@ -126,6 +129,7 @@ impl Kernel {
         Kernel::MBevelShade,
         Kernel::MStroke,
         Kernel::MBevelTex,
+        Kernel::MPartial,
     ];
 }
 
@@ -318,7 +322,7 @@ impl<'a> DocCtx<'a> {
     pub fn of(doc: &'a Document) -> Self {
         DocCtx {
             canvas: doc.bounds(),
-            transfer: Transfer::for_document(doc.mode, doc.depth),
+            transfer: Transfer::for_profile(doc.mode, doc.depth, doc.icc_profile.as_ref()),
             light: doc.global_light,
             patterns: &doc.patterns,
             mode: doc.mode,
