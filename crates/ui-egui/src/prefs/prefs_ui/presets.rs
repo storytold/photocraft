@@ -90,11 +90,38 @@ fn load_rows(app: &mut PhotocraftApp, kind: &str) -> Vec<PresetRow<usize>> {
     load_names(app, kind).into_iter().enumerate().map(|(index, name)| PresetRow::item(index, name, 0)).collect()
 }
 
+/// The commands of the row menu's entries (#26036).
+const NEW: &str = "new";
+const RENAME: &str = "rename";
+const DELETE: &str = "delete";
+const CONVERT: &str = "convertToBrushPreset";
+
+/// The row menu of `kind`'s presets, as the reference application shows it: New… and Convert to Brush Preset greyed.
+/// Empty keeps the standard menu, for the kinds whose menu was not measured.
+fn row_items_for(kind: &str) -> Vec<Entry<String>> {
+    match kind {
+        "tools" => vec![
+            Entry::new(NEW.to_string(), tl!("New Tool Preset…")).enabled(false),
+            Entry::new(RENAME.to_string(), tl!("Rename Tool Preset…")),
+            Entry::new(DELETE.to_string(), tl!("Delete Tool Preset")),
+            Entry::separator(),
+            Entry::new(CONVERT.to_string(), tl!("Convert to Brush Preset")).enabled(false),
+        ],
+        "contours" => vec![
+            Entry::new(NEW.to_string(), tl!("New Contour…")).enabled(false),
+            Entry::new(RENAME.to_string(), tl!("Rename Contour…")),
+            Entry::new(DELETE.to_string(), tl!("Delete Contour")),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 /// Opens the Preset Manager, on Contours every time ([`show_tools`] then turns it to Tools).
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
     let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "contours".to_string());
     manager.rows(load_rows(app, "contours"));
     manager.actions(actions_for("contours"));
+    manager.row_items(row_items_for("contours"));
     app.framework.dialogs.open(manager)
 }
 
@@ -136,7 +163,15 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// Export/Import Presets as a family of the parameter dialogs: OK runs the export or import.
-pub(crate) const PRESETS_FAMILY: ParamFamily = ParamFamily::new(|key| key == IO, run_io);
+/// The name dialog of the row menu's Rename… also answers here: OK renames the preset it opened on.
+pub(crate) const PRESETS_FAMILY: ParamFamily = ParamFamily { check: Some(check_name), ..ParamFamily::new(|key| key == IO || key == NAME, run_family) };
+
+/// The key of the name dialog the row menu's Rename… opens.
+const NAME: &str = "edit.presets.presetManager.name";
+
+fn run_family(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    if result.key == NAME { refresh_rows(app) } else { run_io(app, ctx, result) }
+}
 
 fn take_manager(app: &mut PhotocraftApp) {
     let Some(manager) = app.framework.dialogs.get_mut::<Manager>() else { return };
@@ -150,7 +185,10 @@ fn take_manager(app: &mut PhotocraftApp) {
     // Events of a pass that also changed the kind name rows of the old list, which the new kind's rows replace.
     if !kind_changed {
         for event in taken.events {
-            run_event(app, &kind, event);
+            match event {
+                PresetEvent::Menu { target, command, .. } => run_menu(app, &kind, target, &command),
+                event => run_event(app, &kind, event),
+            }
         }
     }
     // Load… is the first and only action, offered for Brushes.
@@ -162,6 +200,7 @@ fn take_manager(app: &mut PhotocraftApp) {
         manager.rows(rows);
         if kind_changed {
             manager.actions(actions_for(&kind));
+            manager.row_items(row_items_for(&kind));
         }
     }
 }
@@ -170,26 +209,29 @@ fn take_manager(app: &mut PhotocraftApp) {
 /// panel's selection and the Custom Shape tool's shape stay on their shapes, as after the panel's own rename or delete
 /// (#14291).
 pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<usize>) {
+    if let Err(error) = edit_row(app, kind, event) {
+        app.ui.status = error;
+    }
+}
+
+fn edit_row(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<usize>) -> Result<(), String> {
     let (request, deleted) = match event {
         PresetEvent::Rename { key, text, .. } => (json!({"action": "rename", "kind": kind, "index": key, "newName": text}), None),
         PresetEvent::Delete(key) => (json!({"action": "delete", "kind": kind, "index": key}), Some(key)),
-        _ => return,
+        _ => return Ok(()),
     };
     let chosen = (kind == "customShapes").then(|| preset_browser::shapes_before_manager_edit(app, deleted));
     // A tool preset's names before the edit, and the row the Tool Presets panel has selected: the selection follows that row.
     let tools_before = (kind == "tools").then(|| (tool_preset_names(app), selected_tool_row(app)));
     let at = request["index"].as_u64().and_then(|at| usize::try_from(at).ok());
-    match app.run("edit.presets.presetManager", request) {
-        Ok(_) => {
-            if let Some(chosen) = chosen {
-                preset_browser::keep_chosen_shapes(app, chosen);
-            }
-            if let (Some((before, selected)), Some(at)) = (tools_before, at) {
-                follow_tool_preset_selection(app, &before, selected, at, deleted.is_some());
-            }
-        }
-        Err(error) => app.ui.status = error,
+    app.run("edit.presets.presetManager", request)?;
+    if let Some(chosen) = chosen {
+        preset_browser::keep_chosen_shapes(app, chosen);
     }
+    if let (Some((before, selected)), Some(at)) = (tools_before, at) {
+        follow_tool_preset_selection(app, &before, selected, at, deleted.is_some());
+    }
+    Ok(())
 }
 
 /// The names of the tool presets, in the Tool Presets panel's order.
@@ -240,6 +282,62 @@ fn follow_tool_preset_selection(app: &mut PhotocraftApp, before: &[String], sele
     }
 }
 
+/// A row menu entry chosen on `kind`'s preset at `index`: Rename… opens the kind's name dialog, Delete deletes at once.
+/// New… and Convert to Brush Preset are greyed and do nothing.
+fn run_menu(app: &mut PhotocraftApp, kind: &str, index: usize, command: &str) {
+    match command {
+        RENAME => open_name(app, kind, index),
+        DELETE => run_event(app, kind, PresetEvent::Delete(index)),
+        _ => {}
+    }
+}
+
+fn rename_data(app: &PhotocraftApp, kind: &str, index: usize) -> Value {
+    let presets = app.session.presets();
+    match kind {
+        "tools" => json!(presets.tool_presets.get(index)),
+        "contours" => json!(index.checked_sub(photocraft_engine::layer_style::CONTOURS.len()).and_then(|at| presets.contours.get(at))),
+        _ => Value::Null,
+    }
+}
+
+/// The name dialog over `kind`'s preset at `index`, titled for the kind, its current name selected.
+fn open_name(app: &mut PhotocraftApp, kind: &str, index: usize) {
+    let Some(current) = load_names(app, kind).get(index).cloned() else { return };
+    let title = if kind == "tools" { tl!("Tool Preset Name") } else { tl!("Contour Name") };
+    let start = current.clone();
+    let captured = json!({"kind": kind, "index": index, "name": current, "preset": rename_data(app, kind, index)});
+    crate::dialogs::params::open_param_unsaved(app, NAME, DialogFields::new(), captured, move |fields: &mut DialogFields| {
+        let rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(start.clone())).select_on_focus()];
+        ParamDialog::command(NAME, title, rows).values(Bind::bound(fields))
+    });
+}
+
+/// Check the selected row and rename it before the dialog closes.
+fn check_name(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if result.key != NAME {
+        return Ok(());
+    }
+    let text = result.fields.text("name").filter(|name| !name.trim().is_empty()).ok_or_else(|| Label::from(tl!("Enter a name.").to_owned()))?;
+    let captured = crate::dialogs::params::captured(app, NAME);
+    let changed = || Label::from(tl!("The preset changed. Select it again to rename it.").to_owned());
+    let kind = captured["kind"].as_str().ok_or_else(changed)?;
+    let index = captured["index"].as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(changed)?;
+    let name = captured["name"].as_str().ok_or_else(changed)?;
+    if load_names(app, kind).get(index).map(String::as_str) != Some(name) || rename_data(app, kind, index) != captured["preset"] {
+        return Err(changed());
+    }
+    edit_row(app, kind, PresetEvent::rename(index, text.to_owned())).map_err(Label::from)
+}
+
+fn refresh_rows(app: &mut PhotocraftApp) {
+    let Some(shown) = app.framework.dialogs.get::<Manager>().map(|manager| manager.kind().clone()) else { return };
+    let rows = load_rows(app, &shown);
+    if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
+        manager.rows(rows);
+    }
+}
+
 fn run_io(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     if let Err(error) = confirm_io(app, &result.fields) {
         app.ui.status = error;
@@ -267,9 +365,69 @@ fn confirm_io(app: &mut PhotocraftApp, f: &DialogFields) -> Result<Value, String
     }
 }
 
+#[test]
+fn a_refused_tool_rename_keeps_the_name_dialog_open() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let names = load_names(&mut app, "tools");
+    let taken = names.iter().find(|name| *name != &names[0]).unwrap();
+    open_name(&mut app, "tools", 0);
+    crate::dialogs::testing::show(&mut app);
+    let ctx = app.ctx().clone();
+    let id = app.framework.dialogs.open_dialogs().last().unwrap().id;
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!(taken)).unwrap();
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
+    assert_eq!(load_names(&mut app, "tools"), names);
+
+    app.session.presets_mut().tool_presets[0].options = json!({"changedForTest": true});
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!("Replacement")).unwrap();
+    let error = crate::dialogs::testing::confirm(&mut app, id).unwrap_err();
+    assert!(error.contains("preset changed"), "{error}");
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
+    assert_eq!(load_names(&mut app, "tools"), names);
+}
+
+#[test]
+fn a_standard_contour_refuses_rename_without_closing_the_dialog() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let names = load_names(&mut app, "contours");
+    open_name(&mut app, "contours", 0);
+    crate::dialogs::testing::show(&mut app);
+    let ctx = app.ctx().clone();
+    let id = app.framework.dialogs.open_dialogs().last().unwrap().id;
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!("New contour name")).unwrap();
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
+    assert_eq!(load_names(&mut app, "contours"), names);
+}
+
+#[test]
+fn a_replaced_user_contour_cannot_receive_a_pending_rename() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let make = "layer.layerStyle.contours.new";
+    app.run(make, json!({"name": "Hill", "contour": "Gaussian"})).unwrap();
+    let names = load_names(&mut app, "contours");
+    let index = names.iter().position(|name| name == "Hill").unwrap();
+    open_name(&mut app, "contours", index);
+    crate::dialogs::testing::show(&mut app);
+    let id = app.framework.dialogs.open_dialogs().last().unwrap().id;
+    app.run("layer.layerStyle.contours.delete", json!({"name": "Hill"})).unwrap();
+    app.run(make, json!({"name": "Hill", "contour": "Linear"})).unwrap();
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "name", json!("Ridge")).unwrap();
+    let error = crate::dialogs::testing::confirm(&mut app, id).unwrap_err();
+    assert!(error.contains("preset changed"), "{error}");
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
+    assert_eq!(load_names(&mut app, "contours"), names);
+}
+
 #[cfg(test)]
 #[path = "preset_manager_shape_tests.rs"]
 mod preset_manager_shape_tests;
+
+#[cfg(test)]
+#[path = "preset_manager_context_menu_tests.rs"]
+mod preset_manager_context_menu_tests;
 
 #[cfg(test)]
 #[path = "preset_manager_kinds_tests.rs"]
