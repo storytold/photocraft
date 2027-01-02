@@ -285,6 +285,20 @@ impl AuthorizedWorkspace {
     /// file (it may seek back to patch lengths), so a large PSD/PSB is never held in memory
     /// whole (#5333). The same refusals, the same atomic replace.
     pub fn write_stream(&self, path: &str, write: &mut photocraft_format::atomic::StreamWriter<'_>) -> Result<(), AutomationError> {
+        self.write_stream_receipt(path, write).map(drop)
+    }
+
+    /// [`Self::write_stream`], returning the staging file's metadata taken
+    /// from its own handle after the bytes were written and synced and
+    /// before the rename, so a caller can record the version this write
+    /// published rather than statting the destination afterwards. A write
+    /// whose metadata cannot be taken fails instead of publishing without
+    /// a receipt.
+    pub fn write_stream_receipt(
+        &self,
+        path: &str,
+        write: &mut photocraft_format::atomic::StreamWriter<'_>,
+    ) -> Result<std::fs::Metadata, AutomationError> {
         let relative = request_path(path, self.write.as_ref())?;
         let root = self.write.as_ref().ok_or_else(|| AutomationError::PathNotAuthorized(format!("{DENIED}: write authority is absent")))?;
         let leaf = relative.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -328,12 +342,15 @@ impl AuthorizedWorkspace {
                 }
             }
             // Falls back to a plain fsync on shares that refuse a full flush (#1336).
-            photocraft_format::atomic::sync_file(&file)
+            photocraft_format::atomic::sync_file(&file)?;
+            // Receipt from the staging handle, before the rename publishes it.
+            file.metadata()
         });
-        let renamed = written.and_then(|()| photocraft_format::atomic::retry_rename(RenameRetry::platform(), || rename_in(root, &tmp, &relative)));
-        if let Err(e) = renamed {
-            return Err(file_error("write", path, e));
-        }
+        let renamed = written.and_then(|receipt| photocraft_format::atomic::retry_rename(RenameRetry::platform(), || rename_in(root, &tmp, &relative)).map(|()| receipt));
+        let receipt = match renamed {
+            Ok(receipt) => receipt,
+            Err(e) => return Err(file_error("write", path, e)),
+        };
         cleanup.armed = false;
         // Flush the directory entry (Unix); best effort, the new bytes are already in place.
         #[cfg(unix)]
@@ -343,7 +360,7 @@ impl AuthorizedWorkspace {
                 let _ = photocraft_format::atomic::sync_file(&d.into_std());
             }
         }
-        Ok(())
+        Ok(receipt)
     }
 }
 

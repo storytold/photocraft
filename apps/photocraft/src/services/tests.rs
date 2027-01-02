@@ -5,6 +5,16 @@ use photocraft_format::list_recovery;
 use photocraft_ui_egui::{PhotocraftApp, prefs_ui};
 use serde_json::json;
 
+/// A save control for direct `write_encoded_atomic` calls: no job is running,
+/// so nothing cancels, and the receipt it collects is the one a background
+/// save would hand back.
+fn test_save_ctl() -> photocraft_ui_egui::jobs_ui::SaveCtl {
+    photocraft_ui_egui::jobs_ui::SaveCtl {
+        job: photocraft_engine::jobs::JobCtx::new(),
+        written: std::sync::Arc::new(std::sync::OnceLock::new()),
+    }
+}
+
 /// #6607: a PSD/PSB save streams the file model into the temporary file, which then holds
 /// exactly the exported bytes; a serializer error halfway leaves the old file and no
 /// temporary file behind.
@@ -24,14 +34,19 @@ fn a_psd_save_streams_the_exported_bytes_and_keeps_the_old_file_on_error() {
         let r = photocraft_io::encode_with(&doc, name, &opts, &photocraft_raster::Interrupt::NONE).unwrap();
         let photocraft_io::Encoded::Psd(mut file) = r.encoded else { panic!("{name}: not streamed") };
         let seen = std::cell::RefCell::new(Vec::new());
-        write_encoded_atomic(&path, &photocraft_io::Encoded::Psd(file.clone()), &|f| seen.borrow_mut().push(f)).unwrap();
+        let ctl = test_save_ctl();
+        write_encoded_atomic(&path, &photocraft_io::Encoded::Psd(file.clone()), &|f| seen.borrow_mut().push(f), &ctl).unwrap();
         assert!(std::fs::read(&path).unwrap() == want, "{name}: the saved file differs from the export");
         assert_eq!(seen.borrow().last().copied(), Some(1.0), "{name}");
+        let receipt = ctl.written.get().expect("{name}: the stream route notes its receipt");
+        assert_eq!(receipt.len(), want.len() as u64, "{name}: the receipt describes the bytes written");
 
         let info = file.layer_info.as_mut().unwrap();
         let layer = info.layers[0].clone();
         info.layers = vec![layer; 32768];
-        let e = write_encoded_atomic(&path, &photocraft_io::Encoded::Psd(file), &|_| {}).unwrap_err();
+        let ctl = test_save_ctl();
+        let e = write_encoded_atomic(&path, &photocraft_io::Encoded::Psd(file), &|_| {}, &ctl).unwrap_err();
+        assert!(ctl.written.get().is_none(), "{name}: a failed save notes no receipt");
         assert!(e.contains("32767") && e.contains("not changed"), "{name}: {e}");
         assert!(std::fs::read(&path).unwrap() == want, "{name}: a failed save replaced the file");
         let temps: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().ends_with(".tmp")).collect();

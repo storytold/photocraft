@@ -358,6 +358,54 @@ fn streamed_write_reports_progress() {
     assert_no_temp(&d.0);
 }
 
+/// The observed receipt comes from the staging handle before publication: it
+/// describes the bytes just written, not a later replacement at the destination.
+#[test]
+fn observed_write_receipt_describes_the_bytes_written() {
+    let d = TempDir::new("observed");
+    let p = d.0.join("doc.psd");
+    let seen = atomic_write_observed(&p, b"our bytes", &|_| {}, |_, file| file.metadata().map(|m| (m.len(), m.modified().ok()))).unwrap();
+    assert_eq!(seen.0, b"our bytes".len() as u64);
+    // A second writer replaces the destination; the receipt still names our version.
+    std::fs::write(&p, b"a second writer, longer").unwrap();
+    let now = std::fs::metadata(&p).unwrap();
+    assert_ne!((now.len(), now.modified().ok()), seen);
+    assert_no_temp(&d.0);
+}
+
+#[test]
+fn observed_stream_receipt_describes_the_streamed_bytes() {
+    let d = TempDir::new("observed-stream");
+    let p = d.0.join("doc.psd");
+    let seen = atomic_write_stream_observed(&p, 3, &|_| {}, &mut patched_writer(3), |_, file| file.metadata().map(|m| m.len())).unwrap();
+    assert_eq!(seen, patched_bytes(3).len() as u64);
+    assert_no_temp(&d.0);
+}
+
+/// An observer that fails aborts the write before publication: the old bytes
+/// survive and no receipt (or success) is reported.
+#[test]
+fn observed_write_observer_failure_keeps_original() {
+    let d = TempDir::new("observed-fail");
+    let p = d.0.join("doc.psd");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let err = atomic_write_observed(&p, b"new bytes", &|_| {}, |_, _| Err::<(), _>(io::Error::new(io::ErrorKind::Other, "no receipt"))).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    assert_eq!(std::fs::read(&p).unwrap(), ORIGINAL);
+    assert_no_temp(&d.0);
+}
+
+#[test]
+fn observed_stream_observer_failure_keeps_original() {
+    let d = TempDir::new("observed-stream-fail");
+    let p = d.0.join("doc.psd");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    let err = atomic_write_stream_observed(&p, 3, &|_| {}, &mut patched_writer(3), |_, _| Err::<u64, _>(io::Error::new(io::ErrorKind::Other, "no receipt"))).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    assert_eq!(std::fs::read(&p).unwrap(), ORIGINAL);
+    assert_no_temp(&d.0);
+}
+
 #[test]
 fn creates_missing_parent_folders() {
     let d = TempDir::new("parent");

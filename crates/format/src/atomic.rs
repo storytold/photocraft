@@ -343,14 +343,15 @@ pub fn atomic_write_progress(path: &Path, bytes: &[u8], progress: &dyn Fn(f32)) 
     atomic_write_with_progress(&RealFs, RenameRetry::platform(), path, bytes, progress)
 }
 
-/// Observe the actual Windows staging file before it is published, through the ordinary
-/// atomic replacement and durability path. The observer must not keep a data-access handle open
-/// across ReplaceFile, which opens its replacement without sharing.
-#[cfg(windows)]
-pub fn atomic_write_observed<T>(path: &Path, bytes: &[u8], progress: &dyn Fn(f32), observe: impl Fn(&Path, File) -> T) -> io::Result<T> {
+/// Observe the actual staging file before it is published, through the ordinary atomic
+/// replacement and durability path: the observer reads the file's own handle, so what it
+/// records describes the bytes just written, not whatever a second writer puts at the
+/// destination afterwards. On Windows the observer must not keep a data-access handle
+/// open across ReplaceFile, which opens its replacement without sharing.
+pub fn atomic_write_observed<T>(path: &Path, bytes: &[u8], progress: &dyn Fn(f32), observe: impl Fn(&Path, File) -> io::Result<T>) -> io::Result<T> {
     let (observation, durability) = publish_with(&RealFs, RenameRetry::platform(), path, true, None, false, &mut |tmp| {
         let writer = write_bytes_to_new_file(tmp, bytes, progress, false)?;
-        Ok(observe(tmp, writer))
+        observe(tmp, writer)
     })?;
     durability.map(|()| observation)
 }
@@ -424,17 +425,16 @@ pub fn atomic_write_stream_progress(path: &Path, expected_len: u64, progress: &d
 }
 
 /// Streaming counterpart of [`atomic_write_observed`].
-#[cfg(windows)]
 pub fn atomic_write_stream_observed<T>(
     path: &Path,
     expected_len: u64,
     progress: &dyn Fn(f32),
     write: &mut StreamWriter<'_>,
-    observe: impl Fn(&Path, File) -> T,
+    observe: impl Fn(&Path, File) -> io::Result<T>,
 ) -> io::Result<T> {
     let (observation, durability) = publish_with(&RealFs, RenameRetry::platform(), path, true, None, false, &mut |tmp| {
         let writer = write_stream_to_new_file(tmp, &mut |file| write_counted(file, expected_len, progress, write), false)?;
-        Ok(observe(tmp, writer))
+        observe(tmp, writer)
     })?;
     durability.map(|()| observation)
 }
