@@ -91,8 +91,19 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
                 wsum += if keep { w } else { 0.0 };
             }
             if wsum > 0.0 {
+                let mut diff_me = 0.0f32;
                 for c in 0..cc {
-                    px[c] = acc[c] / wsum;
+                    let dc = (me[c] - mean[c]).abs();
+                    if dc > diff_me {
+                        diff_me = dc;
+                    }
+                }
+                let rw_me = smart_range_weight(diff_me, lo, hi, inv_span);
+                if rw_me > 0.0 {
+                    for c in 0..cc {
+                        let avg = acc[c] / wsum;
+                        px[c] = if rw_me >= 1.0 { avg } else { me[c] + rw_me * (avg - me[c]) };
+                    }
                 }
             }
         }

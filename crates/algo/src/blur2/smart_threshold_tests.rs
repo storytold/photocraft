@@ -1,7 +1,7 @@
 //! #31990: Smart Blur fades in smoothly around the threshold and keeps single steps sharp
 //! while blurring fine stripes of the same contrast.
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
@@ -85,6 +85,34 @@ fn single_step_stays_sharp_around_threshold() {
         let right = level_at(&out, 10, 8);
         assert!((left - 102).abs() <= 2, "T={threshold} step left x=9: got {left}, expected within 2 of 102");
         assert!((right - 158).abs() <= 2, "T={threshold} step right x=10: got {right}, expected within 2 of 158");
+    }
+}
+
+#[test]
+fn isolated_line_above_threshold_is_preserved() {
+    let bounds = Rect::new(0, 0, 32, 16);
+    let rgb8 = PixelFormat::new(ColorMode::Rgb, SampleType::U8, false);
+    for (line_level, fmt) in [(130u8, PixelFormat::RGBA8), (140u8, PixelFormat::RGBA8), (130u8, rgb8)] {
+        let mut src = Surface::new(fmt);
+        let ch = fmt.channels();
+        let mut bytes = Vec::with_capacity((bounds.width() * bounds.height()) as usize * ch);
+        for _y in bounds.y0..bounds.y1 {
+            for x in bounds.x0..bounds.x1 {
+                let level: u8 = if x == 16 { line_level } else { 100 };
+                if ch == 4 {
+                    bytes.extend_from_slice(&[level, level, level, 255]);
+                } else {
+                    bytes.extend_from_slice(&[level, level, level]);
+                }
+            }
+        }
+        src.write_interleaved(bounds, &bytes);
+
+        let params = FilterParams::SmartBlur { radius: 3.0, threshold: 25.0, quality: BlurQuality::Low, mode: SmartBlurMode::Normal };
+        let out = apply(&src, &params, bounds, bounds, None);
+        assert_eq!(level_at(&out, 16, 8), line_level as i32, "line={line_level} {fmt:?}: isolated line should survive");
+        assert_eq!(level_at(&out, 15, 8), 100, "line={line_level} {fmt:?}: adjacent left background should stay 100");
+        assert_eq!(level_at(&out, 17, 8), 100, "line={line_level} {fmt:?}: adjacent right background should stay 100");
     }
 }
 

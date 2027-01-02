@@ -123,8 +123,26 @@ fn blur_block<const N: usize>(planes: &[Vec<f32>; 3], centre: usize, offsets: &[
     }
     for (x, px) in dst.iter_mut().enumerate() {
         if wsums[x] > 0.0 {
-            for c in 0..3 {
-                px[c] = sums[c][x] / wsums[x];
+            let mut diff_me = 0.0f32;
+            let d0 = (red[x] - mean[0][x]).abs();
+            if d0 > diff_me {
+                diff_me = d0;
+            }
+            let d1 = (green[x] - mean[1][x]).abs();
+            if d1 > diff_me {
+                diff_me = d1;
+            }
+            let d2 = (blue[x] - mean[2][x]).abs();
+            if d2 > diff_me {
+                diff_me = d2;
+            }
+            let rw_me = smart_range_weight(diff_me, lo, hi, inv_span);
+            if rw_me > 0.0 {
+                let me = [red[x], green[x], blue[x]];
+                for c in 0..3 {
+                    let avg = sums[c][x] / wsums[x];
+                    px[c] = if rw_me >= 1.0 { avg } else { me[c] + rw_me * (avg - me[c]) };
+                }
             }
         }
     }

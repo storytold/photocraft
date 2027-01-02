@@ -340,8 +340,19 @@ fn smart_pass_1d(src: &Image, out: Rect, ctx: &Ctx, taps: &[(i32, f32, f32)], ri
             wsum += if keep { w } else { 0.0 };
         }
         if wsum > 0.0 {
+            let mut diff_me = 0.0f32;
             for c in 0..cc {
-                px[c] = acc[c] / wsum;
+                let dc = (me[c] - mean[c]).abs();
+                if dc > diff_me {
+                    diff_me = dc;
+                }
+            }
+            let rw_me = smart_range_weight(diff_me, lo, hi, inv_span);
+            if rw_me > 0.0 {
+                for c in 0..cc {
+                    let avg = acc[c] / wsum;
+                    px[c] = if rw_me >= 1.0 { avg } else { me[c] + rw_me * (avg - me[c]) };
+                }
             }
         }
     }
@@ -452,10 +463,21 @@ fn smart_rows<const N: usize, const A: bool>(src: &Image, out: Rect, inner: Rect
         let Some(dst) = res.get_mut(o..o + pixels) else {
             return done(y);
         };
-        for ((px, s), &w) in dst.as_chunks_mut::<N>().0.iter_mut().zip(&acc).zip(&wsum) {
+        for ((((px, s), &w), m), orig) in dst.as_chunks_mut::<N>().0.iter_mut().zip(&acc).zip(&wsum).zip(&mean).zip(me) {
             if w > 0.0 {
+                let mut diff_me = 0.0f32;
                 for c in 0..cc {
-                    px[c] = s[c] / w;
+                    let dc = (orig[c] - m[c]).abs();
+                    if dc > diff_me {
+                        diff_me = dc;
+                    }
+                }
+                let rw_me = smart_range_weight(diff_me, lo, hi, inv_span);
+                if rw_me > 0.0 {
+                    for c in 0..cc {
+                        let avg = s[c] / w;
+                        px[c] = if rw_me >= 1.0 { avg } else { orig[c] + rw_me * (avg - orig[c]) };
+                    }
                 }
             }
         }
