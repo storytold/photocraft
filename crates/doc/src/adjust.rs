@@ -328,6 +328,9 @@ pub enum Adjustment {
         /// piecewise-linearly instead of a spline through its points.
         #[serde(default)]
         pencil: bool,
+        /// The input of each RGB midpoint placed by the gray eyedropper, if present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gray_pick_midpoints: Option<[Option<f32>; 3]>,
     },
     Exposure {
         exposure: f32,
@@ -536,7 +539,14 @@ impl Adjustment {
 
     pub fn identity_curves() -> Self {
         let line = || vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }];
-        Adjustment::Curves { master: line(), per_channel: [line(), line(), line()], space: ToneSpace::Rgb, black: Vec::new(), pencil: false }
+        Adjustment::Curves {
+            master: line(),
+            per_channel: [line(), line(), line()],
+            space: ToneSpace::Rgb,
+            black: Vec::new(),
+            pencil: false,
+            gray_pick_midpoints: None,
+        }
     }
 
     pub fn identity_levels() -> Self {

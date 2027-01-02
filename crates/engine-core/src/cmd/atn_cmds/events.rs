@@ -16,8 +16,8 @@ use super::steps_doc::{
 };
 use super::steps_image::{
     GALLERY_IDS, REFINE_EDGE, RIPPLE_SIZE, SMART_BRUSH, apply_image_from, apply_image_to, camera_raw_from, camera_raw_to, color_range_from, color_range_to,
-    empty_from, empty_to, gallery_from, gallery_to, has_refine_strokes, oil_paint_from, oil_paint_to, radial_blur_from, radial_blur_to, refine_edge_to,
-    select_sky_from, select_sky_to, smart_sharpen_from, smart_sharpen_to, transform_from, transform_to,
+    empty_from, empty_to, focus_area_from, focus_area_to, gallery_from, gallery_to, has_refine_strokes, oil_paint_from, oil_paint_to, radial_blur_from,
+    radial_blur_to, refine_edge_to, select_sky_from, select_sky_to, smart_sharpen_from, smart_sharpen_to, transform_from, transform_to,
 };
 use super::steps_layer::{
     STROKE, apply_comp_from, apply_comp_to, clear_from, clear_to, delete_from, delete_to, duplicate_from, duplicate_to, fill_from, fill_to, flip_from, flip_to,
@@ -106,8 +106,6 @@ enum Lost {
 const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     // Crst carries ClSz only; replay draws new cells, as seed 0 does (#7668, #27685).
     ("filter.pixelate.crystallize", &[("seed", Lost::ReplaysAs("0"))]),
-    // RdlB carries Amnt, BlrM and BlrQ; replay spins or zooms about the middle of the layer.
-    ("filter.blur.radialBlur", &[("centerX", Lost::ReplaysAs("0.5")), ("centerY", Lost::ReplaysAs("0.5"))]),
     // Mnm /Mxm carry Rds only; replay keeps squareness, and so does the command for anything but
     // the exact string "roundness" -- see `preserve` in filters.rs.
     ("filter.other.minimum", &[("preserve", Lost::DiffersAt("roundness"))]),
@@ -173,8 +171,14 @@ fn levels_event_from(d: &Descriptor) -> Mapped {
 
 fn levels_event_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
-        // `Auto` is the per-channel stretch; an action file has no known key for another algorithm (#28043).
-        "image.autoTone" if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel") => return None,
+        // `Auto` is the per-channel stretch without Snap Neutral Midtones; an action file has no known key for
+        // another algorithm (#28043) or for Snap Neutral Midtones (#28044).
+        "image.autoTone"
+            if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel")
+                || p.get("snapNeutralMidtones").is_some_and(|s| !s.is_null() && s != false) =>
+        {
+            return None;
+        }
         // The flags have no field for a mask or channel: played back, such a step would edit the layer (#30420).
         "image.autoTone" | "image.autoContrast" if !pixel_target(p) => return None,
         "image.autoTone" => desc("null").with("Auto", D::Boolean(true)),
@@ -545,6 +549,14 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("Mdn ", "median", "Median", "filter.noise.median", &[F("Rds ", "radius", Kind::Px)]),
     ev!("DstS", "dustAndScratches", "Dust & Scratches", "filter.noise.dustAndScratches", &[F("Rds ", "radius", Kind::Px), F("Thsh", "threshold", Kind::Long)]),
     ev!("Dspc", "despeckle", "Despeckle", "filter.noise.despeckle", &[]),
+    Event {
+        code: "",
+        name: "denoise",
+        label: "Reduce Noise",
+        ids: &[super::steps_reduce_noise::COMMAND],
+        from: super::steps_reduce_noise::from,
+        to: super::steps_reduce_noise::to,
+    },
     // Photoshop records Emboss's angle, height and amount as plain integers (#7946).
     ev!(
         "Embs",
@@ -679,7 +691,7 @@ pub(super) const EVENTS: &[Event] = &[
     // Newer features (#10610): Photoshop records these by string ID only.
     Event { code: "", name: "oilPaint", label: "Oil Paint", ids: &["filter.stylize.oilPaint"], from: oil_paint_from, to: oil_paint_to },
     Event { code: "", name: "smartSharpen", label: "Smart Sharpen", ids: &["filter.sharpen.smartSharpen"], from: smart_sharpen_from, to: smart_sharpen_to },
-    Event { code: "", name: "focusMask", label: "Focus Area", ids: &["select.focusArea"], from: |d| empty_from(d, "select.focusArea"), to: empty_to },
+    Event { code: "", name: "focusMask", label: "Focus Area", ids: &["select.focusArea"], from: focus_area_from, to: focus_area_to },
     Event { code: "", name: "selectSky", label: "Sky", ids: &["select.sky"], from: select_sky_from, to: select_sky_to },
     Event {
         code: "",
@@ -833,7 +845,14 @@ pub(super) const EVENTS: &[Event] = &[
         from: convert_mode_from,
         to: convert_mode_to,
     },
-    Event { code: "Dplc", name: "duplicate", label: "Duplicate", ids: &["layer.duplicate", "image.duplicate"], from: duplicate_from, to: duplicate_to },
+    Event {
+        code: "Dplc",
+        name: "duplicate",
+        label: "Duplicate",
+        ids: &["layer.duplicate", "image.duplicate", "select.saveSelection"],
+        from: duplicate_from,
+        to: duplicate_to,
+    },
     // Layers.
     Event { code: "", name: "scaleEffectsEvent", label: "Scale Effects", ids: &["layer.layerStyle.scaleEffects"], from: scale_from, to: style_to },
     target_event!("reverse", "Reverse", "layer.arrange.reverse"),
@@ -951,6 +970,7 @@ pub(super) const EVENTS: &[Event] = &[
             "image.calculations",
             "type.convertToShape",
             "type.createWorkPath",
+            super::steps_work_path::COMMAND,
             super::steps_frame_section::COMMAND,
             "layer.new.layer",
             "layer.layerStyle.createLayer",
@@ -986,6 +1006,7 @@ pub(super) const EVENTS: &[Event] = &[
             "file.new",
             "file.newFromClipboard",
             "history.newSnapshot",
+            "channel.newSpot",
         ],
         from: make_from,
         to: make_to,
@@ -1000,6 +1021,7 @@ pub(super) const EVENTS: &[Event] = &[
             "select.deselect",
             "select.reselect",
             "select.loadSelection",
+            "select.saveSelection",
             "select.rect",
             "select.lasso",
             "select.editInQuickMaskMode",
@@ -1015,6 +1037,7 @@ pub(super) const EVENTS: &[Event] = &[
             super::steps_layer_style::REPLACE,
             "layer.smartFilter.blendingOptions",
             "path.set",
+            "channel.options",
         ],
         from: set_from,
         to: set_to,
@@ -1251,6 +1274,30 @@ pub(super) const EVENTS: &[Event] = &[
     ev!("", "smartBrushWorkspace", "Select and Mask", "select.refineEdge", SMART_BRUSH, unless has_refine_strokes),
     ev!("", "autoCutout", "Select Subject", "select.subject", &[F("sampleAllLayers", "sampleAllLayers", Kind::Bool)]),
     Event { code: "ClrR", name: "colorRange", label: "Color Range", ids: &["select.colorRange"], from: color_range_from, to: color_range_to },
+    Event {
+        code: "Add ",
+        name: "add",
+        label: "Add",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "add", "T   "),
+        to: |_, p| super::steps_make::save_selection_to(p, "add"),
+    },
+    Event {
+        code: "Sbtr",
+        name: "subtract",
+        label: "Subtract",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "subtract", "From"),
+        to: |_, p| super::steps_make::save_selection_to(p, "subtract"),
+    },
+    Event {
+        code: "Intr",
+        name: "intersect",
+        label: "Intersect",
+        ids: &["select.saveSelection"],
+        from: |d| super::steps_make::save_selection_op_from(d, "intersect", "With"),
+        to: |_, p| super::steps_make::save_selection_to(p, "intersect"),
+    },
     Event {
         code: "",
         name: "perspectiveCrop",

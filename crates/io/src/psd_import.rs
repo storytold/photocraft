@@ -879,6 +879,8 @@ impl Ctx<'_> {
                 crate::linked::embedded_payload_in_blocks(global.iter().map(|(_, key, data)| (key, data.as_slice())), &id).map(|(_, source)| source)
             })
         });
+        // As for the marker below, an unknown payload can be stored ahead of the block.
+        let drawn_interpolation = rec.blocks.iter().filter(|b| b.key == crate::smart_map::METHOD_KEY).find_map(|b| crate::smart_map::read_method(&b.data));
         let mut sm = SmartObject {
             contents_id,
             // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
@@ -888,6 +890,7 @@ impl Ctx<'_> {
             vector_preview,
             // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
             svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
+            from_layers: false,
             transform,
             smart_filters: stack.filters,
             cache: Some(cache),
@@ -898,7 +901,7 @@ impl Ctx<'_> {
             warp,
             stack_mode: None,
             interpolation: None,
-            drawn_interpolation: None,
+            drawn_interpolation,
             perspective,
         };
         crate::smart_map::pin_puppet_meshes(&mut sm);

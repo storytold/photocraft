@@ -27,6 +27,7 @@ mod glyph_alternates;
 mod host;
 pub(crate) mod hyphenation_dialog;
 pub(crate) mod insertion_style;
+pub(crate) mod justification_dialog;
 mod keyboard_return;
 pub(crate) mod language_options;
 mod layout;
@@ -86,6 +87,7 @@ pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
 pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
+pub(crate) use task_bar::type_unit;
 pub(crate) use values::box_size_key;
 pub(crate) use values::doc_unit;
 
@@ -187,6 +189,8 @@ mod paragraph_mixed_alignment_tests;
 mod paragraph_panel_caret_scope_tests;
 #[cfg(test)]
 mod paragraph_panel_commit_key_tests;
+#[cfg(test)]
+mod paragraph_panel_field_tooltip_tests;
 #[cfg(test)]
 mod paragraph_panel_list_buttons_tests;
 #[cfg(test)]
@@ -292,3 +296,6 @@ mod mask_overlay_colour_tests;
 
 #[cfg(test)]
 mod traditional_points_tests;
+
+#[cfg(test)]
+mod caret_style_after_backspace_tests;
