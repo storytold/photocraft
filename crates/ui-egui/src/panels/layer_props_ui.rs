@@ -438,7 +438,8 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// pass that reruns inside the frame gets no input events, so it applies nothing a second time.
 ///
 /// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
-/// and resolution, the disclosure, the link and the language. A command that changes none of them (a layer's opacity, its blend
+/// and resolution, the disclosure, the link, the language and a smart object's Reset Transform state (whether its
+/// button is enabled). A command that changes none of them (a layer's opacity, its blend
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
 ///
 /// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
@@ -497,7 +498,10 @@ struct TransformBody<'a> {
     key: u128,
     // Another layer can change the shared disclosure while this layer's view is cached.
     open: bool,
-    #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document, the link and whether a transform box is open")]
+    #[memo_props(
+        covered_by = "key",
+        reason = "the key holds the layer, its box, the unit, the document, the link, whether a transform box is open and a smart object's Reset Transform state"
+    )]
     app: &'a mut PhotocraftApp,
     #[memo_props(covered_by = "key", reason = "the key holds the layer's id and the tolerance its kind sets")]
     layer: &'a Layer,
