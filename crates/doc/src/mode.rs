@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use photocraft_color::PixelFormat;
+use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
@@ -150,31 +151,135 @@ impl DuotoneInk {
 }
 
 impl Duotone {
-    /// Simulated print colour of a gray value (0 = black, 1 = white): inks multiply over white paper.
+    /// Simulated print colour of a gray value (0 = black, 1 = white), sRGB like the inks. See
+    /// [`DuotonePrint`] for the model; for many grays, build the [print](Self::print) once.
     pub fn render(&self, gray: f32) -> [f32; 3] {
+        self.print().color(gray)
+    }
+
+    /// The print model of these inks, with the colours of every ink overlap worked out once.
+    pub fn print(&self) -> DuotonePrint<'_> {
+        let n = self.inks.len();
+        let overlaps = if n <= MAX_MIXED_INKS {
+            (0..1usize << n)
+                .map(|set| {
+                    let mut c = [1.0f32; 3];
+                    for (_, ink) in self.inks.iter().enumerate().filter(|(i, _)| set & (1 << i) != 0) {
+                        for (o, v) in c.iter_mut().zip(ink.color) {
+                            *o *= v.clamp(0.0, 1.0);
+                        }
+                    }
+                    c.map(srgb_to_linear)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        DuotonePrint { duotone: self, overlaps }
+    }
+}
+
+/// A Duotone document has at most four inks; past that (a damaged file), [`DuotonePrint`] falls
+/// back to multiplying the ink colours, rather than mixing 2^n overlaps per pixel.
+const MAX_MIXED_INKS: usize = 4;
+
+/// How a Duotone's inks print (#30451). An ink of density `c` (its curve at the gray's density)
+/// covers the share `1 - (1 - c)^1.5` of the paper. The inks are laid independently, and the
+/// colours mix in linear light: bare paper counts as white, paper under one ink as that ink's
+/// colour, and paper under several inks as their overprint colour, the product of their colours
+/// (black as soon as one of them is black). One black ink with a straight curve turns stored gray
+/// 128 into 161, as the reference application does with Gray Gamma 2.2. Gray profiles were not
+/// measured, so the stored number is used whatever the profile. Ink colours and the result are
+/// sRGB, the space [`DuotoneInk::color`] is defined in.
+pub struct DuotonePrint<'a> {
+    duotone: &'a Duotone,
+    /// Linear-light colour of every set of inks, indexed by a bit mask over the inks (bit `i` for
+    /// ink `i`; 0 is bare paper). Empty past [`MAX_MIXED_INKS`].
+    overlaps: Vec<[f32; 3]>,
+}
+
+impl DuotonePrint<'_> {
+    /// The printed colour (sRGB 0..=1) of a gray value (0 = black, 1 = white).
+    pub fn color(&self, gray: f32) -> [f32; 3] {
         let density = 1.0 - gray.clamp(0.0, 1.0);
-        let mut out = [1.0f32; 3];
-        for ink in &self.inks {
-            let d = ink.density(density);
-            for (o, c) in out.iter_mut().zip(ink.color) {
-                // Each ink filters light: full density transmits the ink colour.
-                *o *= 1.0 - d * (1.0 - c);
+        let inks = &self.duotone.inks;
+        if self.overlaps.is_empty() {
+            let mut out = [1.0f32; 3];
+            for ink in inks {
+                let d = ink.density(density);
+                for (o, c) in out.iter_mut().zip(ink.color) {
+                    *o *= 1.0 - d * (1.0 - c);
+                }
+            }
+            return out;
+        }
+        // The share of the paper each ink leaves bare.
+        let mut bare = [1.0f32; MAX_MIXED_INKS];
+        for (b, ink) in bare.iter_mut().zip(inks) {
+            let open = 1.0 - ink.density(density);
+            *b = open * open.max(0.0).sqrt();
+        }
+        let mut lin = [0.0f32; 3];
+        for (set, c) in self.overlaps.iter().enumerate() {
+            let w: f32 = bare.iter().take(inks.len()).enumerate().map(|(i, b)| if set & (1 << i) != 0 { 1.0 - b } else { *b }).product();
+            for (l, v) in lin.iter_mut().zip(c) {
+                *l += w * v;
             }
         }
-        out
+        lin.map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
     }
 }
 
 impl Duotone {
     /// A Gradient Map that turns the gray composite into the printed look; displays and flat
-    /// exports put it on top of a copy of the document.
+    /// exports put it on top of a copy of the document. Its stops are the printed colours of the
+    /// 8-bit grays that a linear gradient needs to stay within [`DISPLAY_TOLERANCE`] of every
+    /// 8-bit gray: few where the print is nearly straight, every level where it bends fast (an
+    /// ink curve's knee next to black).
     pub fn display_adjustment(&self) -> crate::Adjustment {
-        let stops = (0..=32).map(|i| {
-            let t = i as f32 / 32.0;
-            (t, self.render(t))
-        });
-        crate::Adjustment::GradientMap { stops: stops.collect(), reverse: false, dither: false, source: None }
+        let print = self.print();
+        let levels: Vec<(f32, [f32; 3])> = (0..=255u16)
+            .map(|i| {
+                let t = f32::from(i) / 255.0;
+                (t, print.color(t))
+            })
+            .collect();
+        crate::Adjustment::GradientMap { stops: display_stops(&levels), reverse: false, dither: false, source: None }
     }
+}
+
+/// How far (sRGB 0..=1, per channel) the Duotone display gradient may stray from the printed
+/// colour of an 8-bit gray: a quarter level.
+const DISPLAY_TOLERANCE: f32 = 0.25 / 255.0;
+
+/// The stops of `levels` (positions in increasing order with their colours) that a linear
+/// gradient needs to pass within [`DISPLAY_TOLERANCE`] of every one: from each stop, the next is
+/// the farthest one the straight line to it still fits. The first and the last are always kept.
+fn display_stops(levels: &[(f32, [f32; 3])]) -> Vec<(f32, [f32; 3])> {
+    let fits = |from: usize, to: usize| {
+        let (Some(&(t0, c0)), Some(&(t1, c1)), Some(between)) = (levels.get(from), levels.get(to), levels.get(from + 1..to)) else {
+            return false;
+        };
+        let span = (t1 - t0).max(f32::EPSILON);
+        between.iter().all(|(t, c)| {
+            let k = (t - t0) / span;
+            (0..3).all(|i| (c0[i] + (c1[i] - c0[i]) * k - c[i]).abs() <= DISPLAY_TOLERANCE)
+        })
+    };
+    let Some(&first) = levels.first() else { return Vec::new() };
+    let mut stops = vec![first];
+    let mut from = 0;
+    while from + 1 < levels.len() {
+        let mut to = from + 1;
+        while to + 1 < levels.len() && fits(from, to + 1) {
+            to += 1;
+        }
+        if let Some(&stop) = levels.get(to) {
+            stops.push(stop);
+        }
+        from = to;
+    }
+    stops
 }
 
 /// Piecewise-linear evaluation (Photoshop's duotone curves are 13-point linear transfer curves).
@@ -281,9 +386,10 @@ mod tests {
     #[test]
     fn duotone_render_black_ink_is_gray() {
         let d = Duotone { inks: vec![DuotoneInk::new("Black", [0.0; 3])], psd_raw: None };
-        for g in [0.0, 0.25, 1.0] {
+        // Stored gray 128 prints as 161, as the reference application measured (#30451).
+        for (g, want) in [(0.0, 0.0), (128.0 / 255.0, 161.0 / 255.0), (1.0, 1.0)] {
             let c = d.render(g);
-            assert!((c[0] - g).abs() < 1e-6 && c[0] == c[2]);
+            assert!((c[0] - want).abs() < 1.0 / 255.0 && c[0] == c[1] && c[0] == c[2], "{g}: {c:?}");
         }
         let d = Duotone { inks: vec![DuotoneInk::new("Black", [0.0; 3]), DuotoneInk::new("Orange", [1.0, 0.5, 0.0])], psd_raw: None };
         let c = d.render(0.5);
@@ -303,6 +409,41 @@ mod tests {
         assert_eq!(d.render(0.0), [0.0, 0.0, 0.0]);
         for g in [0.0, 0.25, 0.5, 1.0] {
             assert!(d.render(g).iter().all(|c| (0.0..=1.0).contains(c)), "{g}: {:?}", d.render(g));
+        }
+    }
+
+    #[test]
+    fn duotone_render_past_four_inks_multiplies_the_inks() {
+        // A damaged file can hold more inks than a Duotone has; they multiply as before rather
+        // than mix 2^n overlaps per pixel.
+        let d = Duotone { inks: (0..40).map(|i| DuotoneInk::new(format!("Ink {i}"), [1.0, 1.0, 0.5])).collect(), psd_raw: None };
+        assert_eq!(d.render(1.0), [1.0; 3]);
+        let c = d.render(0.0);
+        assert!(c[0] == 1.0 && c[1] == 1.0 && c[2] < 1e-6, "{c:?}");
+    }
+
+    #[test]
+    fn the_display_gradient_follows_every_8_bit_gray_with_few_stops() {
+        // One black ink with a straight curve, and one with a knee next to black (#30451): every
+        // 8-bit gray within a quarter level, with far fewer stops than levels where the print is
+        // smooth.
+        let knee = DuotoneInk {
+            curve: vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 0.875, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }],
+            ..DuotoneInk::new("Black", [0.0; 3])
+        };
+        for (ink, most) in [(DuotoneInk::new("Black", [0.0; 3]), 64), (knee, 128)] {
+            let d = Duotone { inks: vec![ink], psd_raw: None };
+            let crate::Adjustment::GradientMap { stops, .. } = d.display_adjustment() else { panic!("a Gradient Map") };
+            assert!(stops.len() <= most, "{} stops", stops.len());
+            assert_eq!((stops.first().map(|s| s.0), stops.last().map(|s| s.0)), (Some(0.0), Some(1.0)));
+            for i in 0..=255u16 {
+                let t = f32::from(i) / 255.0;
+                let w = stops.windows(2).find(|w| t <= w[1].0).expect("t within the stops");
+                let k = (t - w[0].0) / (w[1].0 - w[0].0);
+                let shown: [f32; 3] = std::array::from_fn(|c| w[0].1[c] + (w[1].1[c] - w[0].1[c]) * k);
+                let printed = d.render(t);
+                assert!((0..3).all(|k| (shown[k] - printed[k]).abs() <= 0.25 / 255.0 + 1e-6), "gray {i}: {shown:?} vs {printed:?}");
+            }
         }
     }
 

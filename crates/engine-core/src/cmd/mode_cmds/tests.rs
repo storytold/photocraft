@@ -1136,8 +1136,8 @@ fn duotone_to_rgb_inks_fill_layer_colours() {
     let d = doc(&s);
     let Some(LayerContent::Fill(photocraft_doc::Fill::Solid(c))) = d.layers.last().map(|l| &l.content) else { panic!("no fill layer") };
     assert_eq!(c.mode, ColorMode::Rgb);
-    // Gray 0.5 is half-density orange: (1, 0.75, 0.5).
-    for (g, w) in c.c[..3].iter().zip([1.0, 0.75, 0.5]) {
+    // Gray 128 prints as 255, 187, 161: the inks mix in linear light (#30451).
+    for (g, w) in c.c[..3].iter().zip([255.0, 187.0, 161.0].map(|v: f32| v / 255.0)) {
         assert!((g - w).abs() < 0.02, "{c:?}");
     }
 }
