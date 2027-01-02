@@ -59,6 +59,9 @@ fn locked_refusal(doc: &Document, id: LayerId, output: &str) -> Result<()> {
     if own || (output != "new" && (locks.all || locks.pixels)) {
         return Err(EngineError::Other(CAF_LOCKED_OUTPUT.into()));
     }
+    if output != "new" && doc.layer(id).is_some_and(|l| l.generative.is_some()) {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
     // The new layer goes in the source's group, which a lock there keeps closed, as other insertions do.
     if output == "new" && group_locked(doc, id) {
         return Err(EngineError::Other(CAF_LOCKED_GROUP.into()));

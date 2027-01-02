@@ -2287,3 +2287,70 @@ fn dragging_an_adjustment_or_fill_carries_the_selection_from_preview_through_und
         assert_eq!((lower_patch(&app, 15), lower_patch(&app, 45)), (0.0, 1.0));
     }
 }
+
+/// #28186: dragging or nudging a pixel-targeted selection on a generative layer shows
+/// `PAINT_REFUSAL` and moves nothing instead of translating or duplicating the whole layer.
+/// Dragging outside the selection and mask-targeted floating remain unaffected.
+#[test]
+fn move_drag_and_nudge_inside_selection_refuse_generative_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 80, "height": 80, "name": "gen"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("gen", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 80, 80), &[0.2, 0.7, 0.3, 1.0]);
+            let shown = l.surface().unwrap().clone();
+            let other = shown.clone();
+            l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("green", vec![shown, other])));
+            Ok(())
+        })
+        .unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.ui.mask_target = false;
+    app.sync_mask_targets();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+
+    let refusal = photocraft_engine::generative_cmds::PAINT_REFUSAL;
+    let steps = app.session.active().unwrap().history.past_len();
+    let count = app.session.active().unwrap().doc.layers.len();
+    let bounds = app.session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds();
+
+    // Drag inside selection (plain and Alt) refuses and moves nothing.
+    for mods in [egui::Modifiers::NONE, egui::Modifiers { alt: true, ..Default::default() }] {
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, mods);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 45.0, y: 20.0, pressure: 1.0 }, mods);
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 45.0, y: 20.0 }, mods);
+        assert_eq!(app.ui.status, refusal);
+        assert!(app.ui.status_error);
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), count);
+        assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds(), bounds);
+    }
+
+    // Arrow-key nudge (plain and duplicate) refuses and moves nothing.
+    for dup in [false, true] {
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        crate::move_mods::nudge(&mut app, 5.0, 0.0, dup);
+        assert_eq!(app.ui.status, refusal);
+        assert!(app.ui.status_error);
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), count);
+        assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds(), bounds);
+    }
+
+    // Mask-targeted floating still works on the generative layer.
+    app.ui.mask_target = true;
+    app.sync_mask_targets();
+    assert!(!crate::move_ui::generative_selection_refused(&app));
+    assert!(crate::move_ui::moves_selected_pixels_with(&app, Tool::Move));
+}

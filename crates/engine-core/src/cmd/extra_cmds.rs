@@ -150,6 +150,9 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
             if locks.pixels || locks.all {
                 return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
             }
+            if l.generative.is_some() {
+                return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+            }
             (l.surface_mut().ok_or_else(|| EngineError::Other("not a pixel layer".into()))?, locks.transparency)
         };
         if area.is_empty() {

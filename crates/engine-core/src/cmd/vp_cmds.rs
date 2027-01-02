@@ -339,6 +339,12 @@ fn vanishing_point(s: &mut Session, p: &Value) -> Result<Value> {
     let new_layer = p.get("newLayer").and_then(Value::as_bool).unwrap_or(false);
     // The layer the mode was opened on (the UI passes it: other layers can be picked meanwhile).
     let layer = crate::commands::explicit_layer(s, p)?;
+    if !new_layer
+        && let Some(target) = layer.or(st.active_layer)
+        && st.doc.layer(target).is_some_and(|l| l.generative.is_some())
+    {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
     let planes: Vec<Value> = sc
         .planes
         .iter()
@@ -402,6 +408,9 @@ fn vanishing_point(s: &mut Session, p: &Value) -> Result<Value> {
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             if locks.all || locks.pixels {
                 return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+            }
+            if l.generative.is_some() {
+                return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
             }
             let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Vanishing Point needs a pixel layer".into()))?;
             for (plane, src, rect, at, width) in &pastes {

@@ -21,7 +21,8 @@ use crate::state::Tool;
 /// rather than the whole layer, with `tool` in effect? With a selection, as in Photoshop; a layer
 /// whose pixels can't float (type, shape, Smart Object, group, position-locked), a hidden layer or
 /// several selected layers still move whole, as without one, and a targeted unlinked vector mask
-/// moves alone. A press moves them only [inside the selection](inside_selection). The canvas cursor asks before the
+/// moves alone. A pixel-targeted selection on a generative layer is refused instead (see
+/// [`generative_selection_refused`]). A press moves them only [inside the selection](inside_selection). The canvas cursor asks before the
 /// press, and the ⌘ stand-in (the host's `StandInKey::Command`) runs the Move tool for a press made
 /// with ⌘ held, also when ⌘ comes with the event (#2768).
 pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
@@ -35,6 +36,24 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
             .and_then(|id| st.doc.layer(id))
             .is_some_and(|l| l.visible && !(app.vector_mask_targeted() && photocraft_engine::layer_multi_cmds::moves_mask_alone(l, MoveAim::VectorMask)))
         && app.session.is_enabled_with("select.float", &app.with_mask_target("select.float", serde_json::Value::Null))
+}
+
+/// True when `select.float` refuses a pixel-targeted selection on a single visible generative
+/// layer. The Move tool (inside the selection) and arrow-key nudge show
+/// [`photocraft_engine::generative_cmds::PAINT_REFUSAL`] and move nothing rather than silently
+/// translating or duplicating the whole layer (#28186). Mask-targeted floating stays allowed.
+pub(crate) fn generative_selection_refused(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    app.ui.transform.is_none()
+        && st.doc.selection.is_some()
+        && st.selected_layers().len() <= 1
+        && !app.layer_mask_targeted()
+        && !app.vector_mask_targeted()
+        && !app.filter_mask_targeted()
+        && photocraft_engine::float_cmds::floating(st).is_none()
+        && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.visible && l.generative.is_some())
+        && app.session.disabled_reason_with("select.float", &app.with_mask_target("select.float", serde_json::Value::Null)).as_deref()
+            == Some(photocraft_engine::generative_cmds::PAINT_REFUSAL)
 }
 
 /// Is document point `p` inside the selection, where it is shown: moved along with a floating piece?

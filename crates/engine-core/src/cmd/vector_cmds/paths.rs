@@ -1055,6 +1055,9 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             if locks.pixels || locks.all {
                 return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
             }
+            if l.generative.is_some() {
+                return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+            }
             if l.surface_mut().is_none() {
                 return Err(EngineError::Other("Fill Path needs a pixel layer".into()));
             }
@@ -1746,6 +1749,9 @@ pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         // Pixel and full locks (the layer's own or a parent group's) refuse the stroke, as Fill Path does (#2388).
         if locks.pixels || locks.all {
             return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+        }
+        if l.generative.is_some() {
+            return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
         }
         let lock = locks.transparency;
         let surf = l.surface_mut().ok_or_else(|| EngineError::Other("Stroke Path needs a pixel layer".into()))?;
