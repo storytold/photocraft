@@ -113,7 +113,8 @@ fn the_other_ways_show_no_notice() {
     }
 }
 
-/// The control channel's OK converts while the notice is open and closes it.
+/// The control channel's OK converts while the notice is open and closes it, and the "Don't show again" a client sets with
+/// `ui.dialog.set` is kept once it has converted.
 #[test]
 fn a_control_answer_converts() {
     let mut app = app(None);
@@ -126,8 +127,12 @@ fn a_control_answer_converts() {
         }
     };
     let opened = control("ui.menu.invoke", json!({"id": COMMAND}));
-    let reply = control("ui.dialog.confirm", json!({"dialog": opened["result"]["dialog"], "skip": true}));
+    let dialog = opened["result"]["dialog"].clone();
+    let set = control("ui.dialog.set", json!({"dialog": dialog, "field": "skip", "value": true}));
+    assert_eq!(set["ok"], true, "{opened} {set}");
+    let reply = control("ui.dialog.confirm", json!({"dialog": dialog}));
     assert_eq!(reply["ok"], true, "{opened} {reply}");
     assert!(question(&app).is_none());
     assert_eq!(state(&app).0, ColorMode::Cmyk);
+    assert!(alerts::dismissed(&app, PREF), "the tick set over the control channel is remembered");
 }

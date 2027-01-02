@@ -43,9 +43,22 @@ fn open(app: &mut PhotocraftApp, document: DocId, revision: u64, params: Value) 
     if !asks(app) {
         return None;
     }
-    let profile = app.session.color().working_name(ColorMode::Cmyk);
-    let notice = tl!("The image will be converted with the working CMYK profile, {profile}. To choose another profile, use Edit > Convert to Profile.");
-    let prompt = StandardPrompt::custom(crate::i18n::fmt(notice, &[("profile", &profile)]))
+    let working = app.session.color().working_name(ColorMode::Cmyk);
+    // A working profile file that has not answered yet may not turn up (or may not be a CMYK profile): the conversion
+    // then uses the built-in profile, and the notice says so.
+    let text = match &working.stand_in {
+        Some(stand_in) => crate::i18n::fmt(
+            tl!(
+                "The image will be converted with the working CMYK profile, {profile}, or with the built-in profile, {stand_in}, if that file cannot be read. To choose another profile, use Edit > Convert to Profile."
+            ),
+            &[("profile", &working.name), ("stand_in", stand_in)],
+        ),
+        None => crate::i18n::fmt(
+            tl!("The image will be converted with the working CMYK profile, {profile}. To choose another profile, use Edit > Convert to Profile."),
+            &[("profile", &working.name)],
+        ),
+    };
+    let prompt = StandardPrompt::custom(text)
         .title(tl!("PhotoCraft"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))
