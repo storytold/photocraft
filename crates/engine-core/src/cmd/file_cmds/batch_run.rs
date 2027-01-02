@@ -2138,8 +2138,32 @@ impl OpenedBatch {
 /// An Opened Files run may pause while the user edits another document or completes Save As.
 /// Recheck live paths at the write boundary so a document that claimed this planned destination
 /// during the pause cannot be overwritten when the batch resumes.
+///
+/// Unlike [`same_destination`](super::paths::same_destination) (which fails closed for error-log
+/// protection), an unresolvable path on another open tab (for example, an unreadable folder or
+/// disconnected share) does not count as a match against a valid, unrelated output path.
 fn ensure_opened_output_does_not_replace_another_document(s: &Session, id: u64, out: &str) -> Result<()> {
-    if s.documents().iter().any(|state| state.doc.id.0 != id && state.path.as_deref().is_some_and(|path| super::paths::same_destination(path, out))) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let out_identity =
+        super::paths::destination_identity(Path::new(out)).ok_or_else(|| EngineError::Other(format!("output path cannot be resolved safely: {out}")))?;
+    let replaces = s.documents().iter().any(|state| {
+        state.doc.id.0 != id
+            && state.path.as_deref().is_some_and(|path| {
+                if super::paths::same_file(path, out) {
+                    return true;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    super::paths::destination_identity(Path::new(path))
+                        .is_some_and(|path_identity| super::paths::same_resolved_identity(&out_identity, &path_identity))
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    false
+                }
+            })
+    });
+    if replaces {
         return Err(EngineError::Other(format!("output would replace another open document: {out}; choose a different output folder")));
     }
     Ok(())

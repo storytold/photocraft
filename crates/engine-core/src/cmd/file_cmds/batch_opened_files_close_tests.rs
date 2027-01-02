@@ -439,3 +439,87 @@ fn a_document_whose_turn_wrote_another_documents_snapshot_stays_open() {
     assert_eq!(std::fs::read(&second).unwrap(), before_second, "and their bytes exactly");
     assert_eq!(open_paths(&s), vec![first, second], "neither document is the one its own turn wrote, so both keep their tabs");
 }
+
+#[cfg(unix)]
+struct RestoreMode {
+    path: std::path::PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Drop for RestoreMode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn opened_files_batch_ignores_an_unresolvable_path_on_another_open_tab() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, _workspace) = tmp("unresolvable-open-tab");
+    let first = png(&dir, "a.png", 8, 6, "#ff0000");
+    let locked = join(&dir, "locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    let second = png(&locked, "b.png", 8, 6, "#0000ff");
+    let output = join(&dir, "results");
+    let mut s = open_as_documents(&[first, second.clone()]);
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = RestoreMode { path: std::path::PathBuf::from(&locked), mode: 0o700 };
+    if std::fs::symlink_metadata(&second).is_ok() {
+        eprintln!("skipping permission test: current user can traverse 0o000 directories");
+        return;
+    }
+    assert!(super::paths::destination_identity(std::path::Path::new(&second)).is_none(), "the locked folder must make the other open tab's path unresolvable");
+    assert!(same_destination(&second, join(&output, "a.png")), "same_destination keeps its cautious fail-closed behaviour for error-log guards");
+
+    let result = s.execute("file.automate.batch", json!({"source": "open", "steps": [], "output": output, "format": "png"})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert_eq!(result["files"], json!([join(&output, "a.png"), join(&output, "b.png")]), "{result}");
+    assert_eq!(top_left(&join(&output, "a.png")), [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(top_left(&join(&output, "b.png")), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn opened_files_batch_refuses_a_symlink_alias_to_another_open_document() {
+    use std::os::unix::fs::symlink;
+    let (dir, _workspace) = tmp("symlink-alias-open-tab");
+    let output = join(&dir, "out");
+    std::fs::create_dir_all(&output).unwrap();
+    let alias_dir = join(&dir, "out-link");
+    symlink(&output, &alias_dir).unwrap();
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+    s.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+    s.execute("file.new", json!({"name": "C", "width": 8, "height": 6})).unwrap();
+    assert!(s.set_active(1));
+    let b_layer = s.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+    assert!(s.set_active(0));
+    s.set_batch_failure_questions(true);
+
+    let started = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "source": "open", "output": output, "format": "png", "stopOnError": true,
+                "steps": [["layer.select", {"layer": b_layer}]]
+            }),
+        )
+        .unwrap();
+    assert_eq!(started["pending"], true);
+
+    assert!(s.set_active(2));
+    s.active_mut().unwrap().path = Some(join(&alias_dir, "B.png"));
+    assert!(s.set_active(0));
+
+    let resumed = s.answer_opened_batch(true).unwrap().unwrap();
+    assert_eq!(resumed["pending"], true, "B is refused when another tab claims a symlink alias of its planned output");
+    assert!(
+        matches!(s.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { message, .. }) if message.contains("replace another open document"))
+    );
+    assert!(!std::path::Path::new(&join(&output, "B.png")).exists());
+}

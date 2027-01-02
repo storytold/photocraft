@@ -498,6 +498,20 @@ pub fn same_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path:
     same_file(a, b) || same_resolved_destination(a, b)
 }
 
+/// Whether two paths already resolved by [`destination_identity`] name the same destination under
+/// their volume's case rules.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn same_resolved_identity(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        resolved_paths_match(a, b, || case_sensitive_destination(a))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        a == b
+    }
+}
+
 /// [`same_destination`] without the file identity: two paths that resolve (symlinks followed) to
 /// one path name the same destination, but a hard link under another name does not, as an atomic
 /// write replaces the name and leaves the other link as it was.
@@ -509,16 +523,7 @@ pub fn same_resolved_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<s
     #[cfg(not(target_arch = "wasm32"))]
     {
         match (destination_identity(a), destination_identity(b)) {
-            (Some(a), Some(b)) => {
-                #[cfg(any(target_os = "windows", target_os = "macos"))]
-                {
-                    resolved_paths_match(&a, &b, || case_sensitive_destination(&a))
-                }
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                {
-                    a == b
-                }
-            }
+            (Some(a), Some(b)) => same_resolved_identity(&a, &b),
             _ => true,
         }
     }
