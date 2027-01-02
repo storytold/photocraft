@@ -183,9 +183,16 @@ pub(crate) fn displace(
     let vc = if map.ch >= 3 { 1 } else { 0 };
     let (sx, sy) = (displace_scale(scale.0) / 100.0 * DISPLACE_PX, displace_scale(scale.1) / 100.0 * DISPLACE_PX);
     let (near_x, near_y) = (seam_near(sx, map_8bit), seam_near(sy, map_8bit));
+    // Align pixel indices when stretching, then restore the centre offset that map_sample
+    // subtracts (#27274). Multiply before dividing, in `f64`: a pixel that lands on a map sample
+    // must read it alone, as a trace of its neighbour can tip Wrap to the opposite edge. Keep the
+    // original arithmetic on an axis that already fits.
+    let stretched = |local: f32, span: f32, size: f32| {
+        if span == size { local / span * size } else { (f64::from(local - 0.5) * f64::from(size) / f64::from(span) + 0.5) as f32 }
+    };
     remap(src, out, &Ctx { bounds: src.rect, ..*ctx }, Edge::Repeat, |x, y| {
         let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
-        let (u, v) = if stretch { (lx / bw * mw, ly / bh * mh) } else { (lx.rem_euclid(mw), ly.rem_euclid(mh)) };
+        let (u, v) = if stretch { (stretched(lx, bw, mw), stretched(ly, bh, mh)) } else { (lx.rem_euclid(mw), ly.rem_euclid(mh)) };
         let dx = shift(map_sample(map, u, v, 0), map_8bit) * sx;
         let dy = shift(map_sample(map, u, v, vc), map_8bit) * sy;
         match undefined {

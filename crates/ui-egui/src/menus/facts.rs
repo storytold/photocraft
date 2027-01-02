@@ -65,7 +65,7 @@ struct Documents<'a> {
     proofs: Revision,
     /// File › Automate › Generator Plug-Ins › Image Assets and View › Lock Slices.
     image_assets: &'a Tracked<Vec<DocId>>,
-    slices_locked: bool,
+    locked_slices: &'a Tracked<Vec<DocId>>,
 }
 
 /// Session state outside the documents that rules read.
@@ -302,7 +302,7 @@ impl<'a> RuleFacts<'a> {
                 fade: s.edit_state.fade.as_ref().map(|fade| (fade.doc, fade.revision)),
                 proofs: s.color().proofs_revision(),
                 image_assets: &s.file_menu.image_assets,
-                slices_locked: s.file_menu.slices_locked,
+                locked_slices: s.documents_with_locked_slices(),
             },
             session: SessionFacts {
                 clipboard: s.clipboard.revision(),
