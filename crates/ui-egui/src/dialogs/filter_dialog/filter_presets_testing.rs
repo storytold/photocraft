@@ -296,6 +296,16 @@ pub(crate) fn a_saved_preset_is_listed_and_gives_back_its_values(case: &Case) {
     );
     let held = file["values"].as_object().unwrap();
     assert!(held.keys().all(|key| !key.starts_with("__") && key != "path" && key != "newLayer"), "the settings alone: {file}");
+    assert!(held.contains_key("seed"), "the seed is part of a preset: {file}");
+    if case.command == photocraft_engine::render_cmds::PICTURE_FRAME {
+        assert!(held.contains_key("frame"), "the frame design is part of a preset: {file}");
+    }
+    // The host keeps saved interface state in its settings file as TOML (craft-settings `Remembered::store`): the list
+    // must come back from that form unchanged, or a restart would show it empty and the next save overwrite it.
+    let list = saved(&o.h.ctx, case.command);
+    let stored = toml::Value::try_from(&list).expect("the list has a TOML form");
+    let back: Vec<Saved> = stored.try_into().expect("and reads back from it");
+    assert_eq!(back, list, "the list survives the settings file");
 
     set(&mut o.h, o.id, KEY, json!(DEFAULT));
     assert!(!near(&settings(&o.h, o.id)[case.edits[0].0], &case.edits[0].1));
@@ -393,11 +403,17 @@ pub(crate) fn saving_under_a_taken_name_asks_before_replacing(case: &Case) {
     let held = saved(&o.h.ctx, case.command);
 
     set(&mut o.h, o.id, key, case.again.clone());
+    let listing = |o: &Open| {
+        let mut files: Vec<_> = std::fs::read_dir(o.dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        files.sort();
+        files
+    };
+    let files_before = listing(&o);
     save_as(&mut o, "mine");
     assert!(question(&o.h).is_some(), "a taken name is asked about, whatever its case");
     answer_question(&mut o.h, false);
     assert_eq!(saved(&o.h.ctx, case.command), held, "Cancel keeps the saved preset");
-    assert!(!o.dir.path().join(format!("mine.{EXT}")).exists() || std::fs::read(&path).unwrap() == first, "and writes no file");
+    assert_eq!((listing(&o), std::fs::read(&path).unwrap()), (files_before, first.clone()), "and writes no file");
     assert_eq!(menu(&o.h, o.id), CUSTOM);
 
     save_as(&mut o, "Mine");
@@ -452,6 +468,7 @@ pub(crate) fn a_damaged_or_foreign_file_says_why_and_changes_nothing(case: &Case
         ("deep", [vec![b'['; 100_000 / 4], vec![b']'; 100_000 / 4]].concat()),
         ("other-tag", with(&|f| f["photocraft"] = json!("toolPreset"))),
         ("newer", with(&|f| f["version"] = json!(2))),
+        ("newer-layout", serde_json::to_vec(&json!({"photocraft": "filterPreset", "version": 2, "settings": [1, 2]})).unwrap()),
         ("version-zero", with(&|f| f["version"] = json!(0))),
         ("other-filter", with(&|f| f["command"] = json!(case.other))),
         ("too-large-value", with(&|f| f["values"][*large_key] = large.clone())),
@@ -459,7 +476,8 @@ pub(crate) fn a_damaged_or_foreign_file_says_why_and_changes_nothing(case: &Case
         ("null-value", with(&|f| f["values"][*key] = Value::Null)),
         ("no-values", with(&|f| f["values"] = json!("none"))),
         ("named-default", with(&|f| f["name"] = json!("Default"))),
-        ("oversize", vec![b' '; MAX_FILE as usize + 1]),
+        // A good preset, padded past the limit: only the size refuses it.
+        ("oversize", [with(&|_| {}), vec![b' '; MAX_FILE as usize + 1]].concat()),
     ];
     let before = (fields(&o.h, o.id), saved(&o.h.ctx, case.command));
     for (name, bytes) in bad {
@@ -468,6 +486,9 @@ pub(crate) fn a_damaged_or_foreign_file_says_why_and_changes_nothing(case: &Case
         load(&mut o, &path);
         let message = take_alert(&mut o.h).unwrap_or_else(|| panic!("{name}: the refused file gives a message"));
         assert!(message.contains(&format!("{name}.{EXT}")), "{name}: the message names the file: {message}");
+        if name == "newer-layout" {
+            assert!(message.contains("newer version"), "{name}: a newer file is called newer: {message}");
+        }
         assert!(question(&o.h).is_none(), "{name}");
         assert_eq!((fields(&o.h, o.id), saved(&o.h.ctx, case.command)), before, "{name}: nothing changed");
     }
@@ -541,7 +562,7 @@ pub(crate) fn the_menu_and_its_entries_work_by_keyboard(case: &Case) {
     let request = o.files.requests().pop().expect("Save Preset… asks where to write");
     assert_eq!(request.kind, PickKind::Save);
     assert_eq!(menu(&o.h, o.id), DEFAULT, "the menu keeps its entry while the picker is open");
-    // Escape closes the open menu without a pick.
+    // Cancelling the save picker leaves the menu on its entry and says nothing.
     o.files.answer(Picked::Cancelled).unwrap();
     o.h.state_mut().poll_file_dialog();
     o.h.run_steps(3);
@@ -566,7 +587,13 @@ pub(crate) fn a_preset_with_unknown_or_missing_keys_does_not_panic(case: &Case) 
     assert_same_settings(&settings(&o.h, o.id), &want, "the named field alone changed");
     assert_eq!(menu(&o.h, o.id), format!("{USER}Sparse"), "the name is trimmed");
     let held = saved(&o.h.ctx, case.command);
-    assert_eq!(held[0].values.keys().collect::<Vec<_>>(), [key], "the list keeps the dialog's own keys alone");
+    // The rows the file doesn't name are listed with the dialog's values; unknown and document keys are not.
+    let listed = &held[0].values;
+    assert!(near(&listed[*key], value), "{listed:?}");
+    assert!(
+        listed.keys().all(|name| name != "noSuchRow" && name != "path" && name != "newLayer" && !name.starts_with("__")),
+        "the list keeps the dialog's own keys alone: {listed:?}"
+    );
     // A file without a name is called after the file.
     let mut unnamed = file.clone();
     unnamed.as_object_mut().unwrap().remove("name");
@@ -610,6 +637,8 @@ pub(crate) fn a_preset_with_unknown_or_missing_keys_does_not_panic(case: &Case) 
     set(&mut o.h, o.id, KEY, json!(format!("{USER}Odd")));
     assert_eq!(menu(&o.h, o.id), format!("{USER}Odd"));
     assert_same_settings(&settings(&o.h, o.id), &kept, "values no row takes are skipped");
+    let message = take_alert(&mut o.h).expect("a preset applied in part says so");
+    assert!(message.contains("Odd"), "{message}");
     // A full list refuses one more with a message and writes no file.
     save_as(&mut o, "OneMore");
     let message = take_alert(&mut o.h).expect("a full list says so");
@@ -644,6 +673,136 @@ pub(crate) fn an_answer_for_a_closed_dialog_changes_nothing(case: &Case) {
     o.h.run_steps(3);
     assert!(question(&o.h).is_none(), "the question closed with the dialog");
     assert_eq!(names(&o.h, case), ["Late"]);
+}
+
+/// The open name dialog of Save Preset…, if one is open.
+fn name_dialog(h: &H) -> Option<DialogId> {
+    let id = craft::ui::dialog::dialog_id(super::NAME_KEY);
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|_| id)
+}
+
+/// Picks Save Preset… where the save can't ask for a name, and answers the name dialog with `name`: the file dialog
+/// then gets `<name>.pcpreset`, as the browser download does, and the preset is written.
+fn save_named(o: &mut Open, name: &str, offered: &str) -> std::path::PathBuf {
+    let asked = o.files.requests().len();
+    set(&mut o.h, o.id, KEY, json!("save"));
+    assert_eq!(o.files.requests().len(), asked, "the name is asked before anything is saved");
+    let dialog = name_dialog(&o.h).expect("Save Preset… asks for the name");
+    assert_eq!(fields(&o.h, dialog).get("name"), Some(&json!(offered)), "the offered name");
+    set(&mut o.h, dialog, "name", json!(name));
+    let ctx = o.h.ctx.clone();
+    crate::dialogs::confirm(o.h.state_mut(), &ctx, dialog).unwrap();
+    o.h.run_steps(3);
+    assert!(name_dialog(&o.h).is_none(), "OK closes the name dialog");
+    assert_eq!(o.files.requests().len(), asked + 1, "OK goes on to the save");
+    let request = o.files.requests().pop().expect("then the preset is saved");
+    assert_eq!((request.kind, request.file_name.as_deref()), (PickKind::Save, Some(format!("{name}.{EXT}").as_str())));
+    let path = o.dir.path().join(format!("{name}.{EXT}"));
+    answer(o, &path);
+    path
+}
+
+/// Where the save can't ask for a file name (the web, whose download takes the name it is given), Save Preset… asks
+/// for the preset's name in the app, so each save can give another name; a new name is offered, a taken one is asked
+/// about, and a name no preset can have keeps the name dialog open.
+pub(crate) fn a_save_without_a_file_dialog_asks_for_the_name(case: &Case) {
+    let mut o = open(case);
+    o.h.state_mut().services.write_unconfirmed = true;
+    let (key, value) = &case.edits[0];
+    set(&mut o.h, o.id, key, value.clone());
+    let warm = settings(&o.h, o.id);
+    save_named(&mut o, "Warm", "Untitled");
+    assert!(question(&o.h).is_none() && take_alert(&mut o.h).is_none());
+    assert_eq!((names(&o.h, case), menu(&o.h, o.id)), (vec!["Warm".to_owned()], format!("{USER}Warm")));
+
+    // After an edit, the next save offers a new name and adds a second preset.
+    set(&mut o.h, o.id, key, case.again.clone());
+    assert_eq!(menu(&o.h, o.id), CUSTOM);
+    save_named(&mut o, "Untitled", "Untitled");
+    save_named(&mut o, "Cool", "Untitled");
+    set(&mut o.h, o.id, key, value.clone());
+    save_named(&mut o, "Third", "Untitled 2");
+    assert_eq!(names(&o.h, case), ["Cool", "Third", "Untitled", "Warm"]);
+    set(&mut o.h, o.id, KEY, json!(format!("{USER}Warm")));
+    assert_same_settings(&settings(&o.h, o.id), &warm, "the first preset keeps its values");
+
+    // With a saved preset current its name is offered, and keeping it asks before replacing.
+    set(&mut o.h, o.id, KEY, json!("save"));
+    let dialog = name_dialog(&o.h).expect("the name dialog");
+    assert_eq!(fields(&o.h, dialog).get("name"), Some(&json!("Warm")));
+    let ctx = o.h.ctx.clone();
+    crate::dialogs::confirm(o.h.state_mut(), &ctx, dialog).unwrap();
+    o.h.run_steps(3);
+    o.files.requests().pop().expect("the save");
+    let warm_path = o.dir.path().join(format!("Warm.{EXT}"));
+    answer(&mut o, &warm_path);
+    assert!(question(&o.h).is_some(), "a taken name is asked about");
+    answer_question(&mut o.h, false);
+
+    // A name no preset can have keeps the dialog open; Cancel saves nothing.
+    let held = saved(&o.h.ctx, case.command);
+    let asked = o.files.requests().len();
+    set(&mut o.h, o.id, KEY, json!("save"));
+    let dialog = name_dialog(&o.h).expect("the name dialog");
+    for refused in ["Default", "   ", &"x".repeat(65)] {
+        let _ = control(&mut o.h, "ui.dialog.set", json!({"dialog": dialog.value().to_string(), "field": "name", "value": refused}));
+        let _ = crate::dialogs::confirm(o.h.state_mut(), &ctx, dialog);
+        o.h.run_steps(3);
+        assert!(name_dialog(&o.h).is_some() && o.files.requests().len() == asked, "{refused:?} is no name");
+    }
+    crate::dialogs::cancel(o.h.state_mut(), &ctx, dialog).unwrap();
+    o.h.run_steps(3);
+    assert!(name_dialog(&o.h).is_none() && o.files.requests().len() == asked);
+    assert_eq!(saved(&o.h.ctx, case.command), held, "nothing was saved");
+
+    // A name dialog whose filter dialog closed saves nothing.
+    set(&mut o.h, o.id, KEY, json!("save"));
+    let dialog = name_dialog(&o.h).expect("the name dialog");
+    let _ = control(&mut o.h, "ui.dialog.set", json!({"dialog": dialog.value().to_string(), "field": "name", "value": "Late"}));
+    crate::dialogs::cancel(o.h.state_mut(), &ctx, o.id).unwrap();
+    o.h.run_steps(3);
+    assert!(name_dialog(&o.h).is_none(), "the name dialog closes with its filter dialog");
+    assert_eq!(o.files.requests().len(), asked);
+    assert_eq!(saved(&o.h.ctx, case.command), held);
+}
+
+/// A file that names only some rows lists a whole preset (the other rows keep the dialog's values), and loading it
+/// again after a change to a row it doesn't name asks nothing.
+pub(crate) fn a_file_naming_some_rows_is_listed_whole(case: &Case) {
+    let mut o = open(case);
+    save_as(&mut o, "Full");
+    let rows: Vec<String> = saved(&o.h.ctx, case.command)[0].values.keys().cloned().collect();
+    let (key, value) = &case.edits[0];
+    let file = json!({"photocraft": "filterPreset", "version": 1, "command": case.command, "name": "Part", "values": {*key: value}});
+    let path = o.dir.path().join(format!("Part.{EXT}"));
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    load(&mut o, &path);
+    assert!(question(&o.h).is_none() && take_alert(&mut o.h).is_none(), "a new name is listed at once");
+    let part = saved(&o.h.ctx, case.command).into_iter().find(|preset| preset.name == "Part").expect("listed");
+    assert_eq!(part.values.keys().cloned().collect::<Vec<_>>(), rows, "the listed preset holds every row");
+    assert!(near(&part.values[*key], value), "and the file's value: {:?}", part.values);
+    let (other, changed) = &case.edits[1];
+    set(&mut o.h, o.id, other, changed.clone());
+    load(&mut o, &path);
+    assert!(question(&o.h).is_none() && take_alert(&mut o.h).is_none(), "the same file matches its own listing");
+    assert_eq!(menu(&o.h, o.id), format!("{USER}Part"));
+}
+
+/// A full list refuses a new preset, and one delete frees a place for it.
+pub(crate) fn a_delete_frees_a_place_in_a_full_list(case: &Case) {
+    let mut o = open(case);
+    let full: Vec<Saved> = (0..MAX_PRESETS).map(|at| Saved { name: format!("P{at:03}"), values: Map::new() }).collect();
+    craft::ui::runtime::memory::set_saved_value(&o.h.ctx, super::list_key(case.command).unwrap(), full);
+    save_as(&mut o, "New");
+    let message = take_alert(&mut o.h).expect("a full list says so");
+    assert!(message.contains("full"), "{message}");
+    assert!(!names(&o.h, case).contains(&"New".to_owned()));
+    set(&mut o.h, o.id, KEY, json!(format!("{USER}P000")));
+    set(&mut o.h, o.id, KEY, json!("delete"));
+    answer_question(&mut o.h, true);
+    save_as(&mut o, "New");
+    assert_eq!(take_alert(&mut o.h), None, "the delete made room");
+    assert!(names(&o.h, case).contains(&"New".to_owned()));
 }
 
 /// Filter dialogs without the menu keep their rows.

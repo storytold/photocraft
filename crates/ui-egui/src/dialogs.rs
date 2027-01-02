@@ -289,6 +289,10 @@ pub(crate) mod params {
         crate::swatches_ui::SWATCH_NAME_FAMILY,
         crate::panels::preset_browser::TOOL_PRESET_NAME_FAMILY,
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
+        ParamFamily {
+            check: Some(filter_dialog::filter_presets::check_name),
+            ..ParamFamily::new(filter_dialog::filter_presets::owns_name, filter_dialog::filter_presets::run_name)
+        },
         crate::actions::dialogs::NEW_SET_FAMILY,
         crate::actions::dialogs::INSERT_STOP_FAMILY,
         crate::actions::playback::FAMILY,
