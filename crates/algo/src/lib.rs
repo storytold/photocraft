@@ -57,6 +57,7 @@ mod dust_and_scratches_window_tests;
 mod emboss_height_tests;
 pub mod erase;
 pub mod exif;
+pub mod face_liquify;
 pub mod faces;
 #[cfg(test)]
 mod facet_result_tests;
