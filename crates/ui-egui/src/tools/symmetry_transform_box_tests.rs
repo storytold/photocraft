@@ -1,4 +1,4 @@
-//! Choosing a symmetry type, and Transform Symmetry, put the symmetry in the Free Transform box (#17381).
+//! Choosing a symmetry type or Selected Path, and Transform Symmetry, put the symmetry in the Free Transform box (#17381, #21056).
 use super::*;
 use craft::behavior::kurbo::Vec2;
 use photocraft_engine::Session;
@@ -47,6 +47,30 @@ fn choosing_a_type_opens_the_box_and_enter_or_escape_keep_it_placed() {
         assert!(app.ui.transform.is_none());
         assert_eq!(preset(&app), Some(placed), "the symmetry stays where it was placed (enter: {enter})");
         assert_eq!(step(&app).as_deref(), Some("New Symmetry Path"));
+    }
+}
+
+#[test]
+fn choosing_selected_path_opens_the_box_and_enter_or_escape_keep_it_placed() {
+    for enter in [true, false] {
+        let mut app = app();
+        let ctx = app.ctx().clone();
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[30, 0], [30, 80]]}]}})).unwrap();
+        app.ui.selected_path = Some("work".into());
+        pick(&mut app, &ctx, SymmetryCommand::SelectedPath);
+        assert!(in_box(&app), "the path symmetry is in the transform box at once");
+        let placed = step(&app);
+        let bounds = app.session.active().and_then(|st| st.doc.work_path.clone()).and_then(|p| p.control_bounds());
+        if enter {
+            crate::transform_tool::commit(&mut app);
+        } else {
+            crate::transform_tool::cancel(&mut app);
+        }
+        assert!(app.ui.transform.is_none());
+        assert_eq!(app.session.active().and_then(|st| st.symmetry.as_ref()).and_then(|s| s.path_source()), Some("work"));
+        let after = app.session.active().and_then(|st| st.doc.work_path.clone()).and_then(|p| p.control_bounds());
+        assert_eq!(after, bounds, "the path stays where it was (enter: {enter})");
+        assert_eq!(step(&app), placed, "no step beyond placing the symmetry (enter: {enter})");
     }
 }
 
