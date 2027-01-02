@@ -135,11 +135,16 @@ pub(crate) fn consume_attempt_allowance(bytes: u64) -> Result<(), IoError> {
     })
 }
 
-/// The enclosing attempt's remaining allowance, for tests that assert a nested import was
-/// charged instead of resetting the parent attempt's budget.
+/// What the active attempt's allowance has left on this thread, or `None` when it has none set.
+pub(crate) fn attempt_remaining() -> Option<u64> {
+    ATTEMPT_ALLOWANCE.with(|a| a.get())
+}
+
+/// [`attempt_remaining`], for tests that assert a nested import was charged instead of
+/// resetting the parent attempt's budget.
 #[cfg(test)]
 pub(crate) fn active_attempt_remaining() -> Option<u64> {
-    ATTEMPT_ALLOWANCE.with(|a| a.get())
+    attempt_remaining()
 }
 
 /// Acquires process-wide admission to decode PSD pixels, or awaits completion of an active decode.

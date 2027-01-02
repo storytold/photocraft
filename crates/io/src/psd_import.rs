@@ -705,7 +705,7 @@ impl Ctx<'_> {
                     self.warn(format!("layer \"{name}\": its type path could not be read ({e}); it opens as {shape} text"));
                 }
                 // Photoshop's pixels stay until edited. Writers without type pixels are
-                // rendered by text_import::prepare instead of retaining an empty cache.
+                // rendered by text_import::prepare_within instead of retaining an empty cache.
                 let cache = self.record_surface(rec, &name);
                 let drawn = !cache.content_bounds().is_empty() || photocraft_text::psd::engine_text_is_blank(&block.data);
                 t.cache = drawn.then_some(cache);
