@@ -22,6 +22,7 @@ use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
+use crate::allocation::MAX_DENSE_BYTES;
 use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
@@ -66,17 +67,18 @@ impl CutParts {
     /// selection or pixels. With `mask` the layer's mask is split instead of its pixels; the hole it
     /// leaves takes the background colour (as on the Background layer).
     pub fn new(doc: &Document, layer: LayerId, copy: bool, background: [f32; 4], mask: bool) -> Result<Self> {
-        Self::cut(doc, layer, copy, background, mask, CutUse::Float { shared: 0 })
+        Self::cut(doc, layer, copy, background, mask, CutUse::Float { shared: 0 }, MAX_DENSE_BYTES)
     }
 
     /// The selected pixels of `layer` as a copy for another document ([`CutParts::selected_pixels`]): nothing is moved
     /// or composited, so a large selection is not charged for a drag preview, and the fully selected tiles the piece
     /// shares with the layer are not charged for pixel storage.
     pub(crate) fn for_transfer(doc: &Document, layer: LayerId, background: [f32; 4]) -> Result<Self> {
-        Self::cut(doc, layer, true, background, false, CutUse::Transfer { shared: 0 })
+        Self::cut(doc, layer, true, background, false, CutUse::Transfer { shared: 0 }, MAX_DENSE_BYTES)
     }
 
-    fn cut(doc: &Document, layer: LayerId, copy: bool, background: [f32; 4], mask: bool, use_: CutUse) -> Result<Self> {
+    /// `limit`: the most bytes of tile storage the cut may need, [`MAX_DENSE_BYTES`] except in tests.
+    fn cut(doc: &Document, layer: LayerId, copy: bool, background: [f32; 4], mask: bool, use_: CutUse, limit: u64) -> Result<Self> {
         let sel = doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
         let l = doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
         let surf = if mask {
@@ -138,10 +140,10 @@ impl CutParts {
             // Counting the shared tiles reads the selection, so it is left to a cut that would be refused without it. A
             // copy leaves the layer's tiles as they are, so the fully selected ones are the piece's too; a cut edits
             // them, and stays charged for each. A mask piece is converted, so it shares none.
-            if !mask && copy && bytes(use_) > crate::allocation::MAX_DENSE_BYTES {
+            if !mask && copy && bytes(use_) > limit {
                 use_ = use_.sharing(shared_tile_count(&base, sel, b)?);
             }
-            refuse_over_limit(b, bytes(use_))?;
+            refuse_over_limit(b, bytes(use_), limit)?;
         }
         if !b.is_empty() {
             piece = cut_piece(&base, sel, b, with_alpha)?;
@@ -301,9 +303,9 @@ fn shared_tile_count(base: &Surface, sel: &Surface, b: photocraft_geom::Rect) ->
     Ok(coords.into_par_iter().filter(|c| crate::pixel_fill::Mask::of(sel, *c).full(c.rect())).count() as u64)
 }
 
-/// Refuses a cut of `area` that needs `bytes` of tile storage, if that is past the working-memory limit.
-fn refuse_over_limit(area: photocraft_geom::Rect, bytes: u64) -> Result<()> {
-    if bytes <= crate::allocation::MAX_DENSE_BYTES {
+/// Refuses a cut of `area` that needs `bytes` of tile storage, if that is past the working-memory `limit`.
+fn refuse_over_limit(area: photocraft_geom::Rect, bytes: u64, limit: u64) -> Result<()> {
+    if bytes <= limit {
         return Ok(());
     }
     Err(EngineError::Other(format!(
@@ -311,7 +313,7 @@ fn refuse_over_limit(area: photocraft_geom::Rect, bytes: u64) -> Result<()> {
         bytes >> 20,
         area.width(),
         area.height(),
-        crate::allocation::MAX_DENSE_BYTES >> 20
+        limit >> 20
     )))
 }
 

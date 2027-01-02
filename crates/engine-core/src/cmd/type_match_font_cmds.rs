@@ -7,6 +7,8 @@
 //! that face as one "Set Character Style" state and reports the face, which the desktop app also
 //! makes the Type tool's default font. With no type layer selected the document is left alone.
 
+use std::sync::Mutex;
+
 use photocraft_doc::text::CharStyle;
 use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
@@ -104,13 +106,13 @@ pub fn search_composite(doc: &Document, area: Rect) -> Surface {
     photocraft_compose::composite_to_surface(doc, area, photocraft_color::PixelFormat::RGBA8, Some([1.0; 3]))
 }
 
-/// The ranked faces for `area` of the active document, best first (none when the box holds no text).
-pub fn search(s: &Session, area: [f64; 4], script: MatchScript) -> Result<Vec<FontMatch>> {
+/// The ranked faces of `engine` for `area` of the active document, best first (none when the box holds no text).
+fn search(s: &Session, engine: &Mutex<TextEngine>, area: [f64; 4], script: MatchScript) -> Result<Vec<FontMatch>> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let rect = box_rect(area);
     // Composited before the text engine is locked: drawing type layers may need it.
     let composite = search_composite(doc, rect);
-    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let mut engine = engine.lock().unwrap_or_else(|e| e.into_inner());
     recognize_fonts(&mut engine, &composite, doc.bounds(), rect, script, &Interrupt::NONE).map_err(|e| EngineError::Other(e.to_string()))
 }
 
@@ -217,6 +219,12 @@ fn font_param(p: &Value) -> Result<Option<String>> {
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
+    run_in(s, photocraft_text::shared(), p)
+}
+
+/// The command, searching and looking up names among the faces of `engine`: a test takes a few, as a search of all
+/// takes seconds.
+pub(crate) fn run_in(s: &mut Session, engine: &Mutex<TextEngine>, p: &Value) -> Result<Value> {
     if !p.is_null() && !p.is_object() {
         return Err(bad("params must be an object"));
     }
@@ -227,7 +235,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::NoDocument);
         }
         let face = {
-            let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+            let mut engine = engine.lock().unwrap_or_else(|e| e.into_inner());
             resolve_face(&mut engine, &name)
         };
         let face = face.ok_or_else(|| bad(format!("no installed font is named \"{name}\"")))?;
@@ -239,7 +247,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let area = area.unwrap_or_else(|| default_box(st.doc.size.width, st.doc.size.height));
-    let found = search(s, area, script)?;
+    let found = search(s, engine, area, script)?;
     let favorites = crate::font_library_cmds::favorite_fonts(s);
     let results: Vec<Value> = found.iter().map(|m| row_json(m, &favorites)).collect();
     Ok(json!({"box": area, "script": script_name(script), "found": !results.is_empty(), "results": results}))

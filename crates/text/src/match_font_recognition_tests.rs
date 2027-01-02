@@ -42,12 +42,7 @@ fn composite(lines: &[Line]) -> Surface {
 /// An engine with the four bundled faces only: a search draws every face it ranks, and CI builds
 /// with craft-fonts have many more.
 pub(crate) fn small_engine() -> TextEngine {
-    let mut engine = TextEngine::new();
-    engine.fonts.fcx.collection.clear();
-    for (_, bytes) in crate::fonts::BUNDLED {
-        engine.fonts.register_font_data(bytes.to_vec());
-    }
-    engine
+    TextEngine::with_bundled_faces_only()
 }
 
 fn search(s: &Surface, area: Rect) -> Vec<FontMatch> {

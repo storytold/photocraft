@@ -19,17 +19,21 @@ const MEASURED: [(usize, f32); 7] = [(75, 22.0), (100, 49.0), (150, 105.0), (200
 const STRAIGHT: [(usize, f32); 7] = [(75, 21.0), (100, 42.0), (150, 85.0), (200, 128.0), (250, 170.0), (300, 213.0), (325, 234.0)];
 
 fn white(depth: u32) -> Session {
+    white_of_height(depth, 20)
+}
+
+fn white_of_height(depth: u32, height: u32) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 400, "height": 300, "depth": depth, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": 400, "height": height, "depth": depth, "background": "white"})).unwrap();
     s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
     s.tools.background = [1.0, 1.0, 1.0, 1.0];
     s
 }
 
-/// Black to transparent dragged over a white 400 x 300 document.
+/// Black to transparent dragged over a white 400 x 20 document.
 fn faded(depth: u32) -> (Session, LayerId) {
     let mut s = white(depth);
-    let r = s.execute(CREATE, json!({"from": [50, 150], "to": [350, 150], "gradient": "Foreground to Transparent", "dither": false})).unwrap();
+    let r = s.execute(CREATE, json!({"from": [50, 10], "to": [350, 10], "gradient": "Foreground to Transparent", "dither": false})).unwrap();
     (s, LayerId(r["layer"].as_u64().unwrap()))
 }
 
@@ -48,15 +52,15 @@ fn gradient_layer(doc: &Document) -> LayerId {
     doc.layers.iter().find(|l| matches!(l.content, LayerContent::Fill(Fill::Gradient { .. }))).expect("a gradient fill layer").id
 }
 
-fn rgb_at(doc: &Document, x: usize, y: usize) -> [f32; 3] {
-    let px = photocraft_compose::flatten(doc).px[y * doc.size.width as usize + x];
+fn rgb_at(doc: &Document, x: i32, y: i32) -> [f32; 3] {
+    let px = photocraft_compose::render(doc, photocraft_geom::Rect::new(x, y, x + 1, y + 1)).px[0];
     [px[0] * 255.0, px[1] * 255.0, px[2] * 255.0]
 }
 
 fn assert_red(doc: &Document, wanted: &[(usize, f32)], within: f32, what: &str) {
     let flat = photocraft_compose::flatten(doc);
     for (x, want) in wanted {
-        let got = flat.px[150 * doc.size.width as usize + x][0] * 255.0;
+        let got = flat.px[10 * doc.size.width as usize + x][0] * 255.0;
         assert!((got - want).abs() <= within, "{what}: red at x {x} is {got}, want {want}");
     }
 }
@@ -102,7 +106,8 @@ fn a_drawn_fade_follows_the_measured_curve_at_every_integer_depth() {
 
 #[test]
 fn the_new_fill_layer_command_fades_as_measured_with_the_smooth_method() {
-    let mut s = white(8);
+    // The fade runs down the page, so it needs the height it was measured with.
+    let mut s = white_of_height(8, 300);
     s.tools.foreground = [1.0, 128.0 / 255.0, 0.0, 1.0];
     s.execute("layer.newFillLayer.gradient", json!({"method": "smooth"})).unwrap();
     let got = rgb_at(doc(&s), 200, 150);
@@ -154,9 +159,9 @@ fn undo_and_redo_keep_the_curve() {
 fn saving_and_reopening_keeps_method_stops_and_pixels() {
     for (mode, smoothness) in [("rgb", 0), ("rgb", 100), ("gray", 100), ("cmyk", 0)] {
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": 400, "height": 300, "mode": mode, "background": "white"})).unwrap();
+        s.execute("file.new", json!({"width": 400, "height": 20, "mode": mode, "background": "white"})).unwrap();
         s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
-        s.execute(CREATE, json!({"from": [50, 150], "to": [350, 150], "gradient": "Foreground to Transparent", "dither": false})).unwrap();
+        s.execute(CREATE, json!({"from": [50, 10], "to": [350, 10], "gradient": "Foreground to Transparent", "dither": false})).unwrap();
         s.execute(SET, json!({"smoothness": smoothness})).unwrap();
         let original = doc(&s);
         let native = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(original, &Default::default()).unwrap()).unwrap();
@@ -173,7 +178,7 @@ fn saving_and_reopening_keeps_method_stops_and_pixels() {
             let mut drawn = back.clone();
             drawn.layer_mut(gradient_layer(back)).unwrap().fill_cache = None;
             for x in [75, 150, 200, 300] {
-                let (a, b) = (rgb_at(&drawn, x, 150), rgb_at(original, x, 150));
+                let (a, b) = (rgb_at(&drawn, x, 10), rgb_at(original, x, 10));
                 assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0), "{what}: x {x} is {a:?}, was {b:?}");
             }
         }
@@ -313,7 +318,7 @@ fn opacity_midpoints_off_the_middle_and_the_other_methods_keep_their_ramp() {
 #[test]
 fn a_smooth_gradient_without_opacity_stops_stays_opaque() {
     let mut s = white(8);
-    s.execute(CREATE, json!({"from": [50, 150], "to": [350, 150], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
+    s.execute(CREATE, json!({"from": [50, 10], "to": [350, 10], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
     let Fill::Gradient { opacity_stops, .. } = fill(doc(&s), gradient_layer(doc(&s))) else { panic!("not a gradient fill") };
     assert!(opacity_stops.is_empty(), "{opacity_stops:?}");
 }
@@ -331,7 +336,7 @@ fn a_vector_mask_keeps_the_fade_through_a_psd_and_a_shapes_own_fill_its_ramp() {
     let (curve, straight) = opacity(Some(gradient));
     assert_ne!(curve, straight);
     let mut masked = doc(&s).clone();
-    let path = photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(20.0, 20.0), (380.0, 20.0), (380.0, 280.0), (20.0, 280.0)])]);
+    let path = photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(20.0, 2.0), (380.0, 2.0), (380.0, 18.0), (20.0, 18.0)])]);
     masked.layer_mut(id).unwrap().vector_mask = Some(photocraft_doc::VectorMask::new(path));
     let psd = photocraft_io::export(&masked, "masked.psd", &Default::default()).unwrap();
     let back = photocraft_io::import("masked.psd", &psd.bytes).unwrap().document;
@@ -369,7 +374,7 @@ fn a_fill_pasted_into_a_shape_keeps_its_fade_through_a_psd() {
         (*stops, *opacity_stops, *interpolation) = (bake_interpolation(&src), want.clone(), Some(Box::new(src)));
         let own_block = photocraft_io::vector_map::fill_from_vscg(&photocraft_io::vector_map::vscg_bytes(&pasted)).unwrap();
         s.path_fill_clipboard = Some(pasted);
-        s.execute("shape.create", json!({"kind": "rect", "rect": [20, 20, 380, 280]})).unwrap();
+        s.execute("shape.create", json!({"kind": "rect", "rect": [20, 2, 380, 18]})).unwrap();
         s.execute("path.style.pasteFill", json!({})).unwrap();
         let psd = photocraft_io::export(doc(&s), "drawn.psd", &Default::default()).unwrap();
         let back = photocraft_io::import("drawn.psd", &psd.bytes).unwrap().document;

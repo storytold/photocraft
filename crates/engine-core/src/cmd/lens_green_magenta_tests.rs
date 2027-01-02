@@ -2,12 +2,12 @@ use super::*;
 
 fn grid_session() -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 800, "height": 600, "depth": 8, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": 800, "height": 60, "depth": 8, "background": "white"})).unwrap();
     s.edit("vertical grid line at x=50..=51", |doc, active| {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         let fmt = surf.format();
         let black = photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 0.0, 1.0]);
-        for y in 0..600 {
+        for y in 0..60 {
             for x in 50..=51 {
                 surf.write_pixel(x, y, &black);
             }
@@ -46,9 +46,9 @@ fn positive_and_negative_green_magenta_move_red_and_blue_around_green() {
     let mut pos = grid_session();
     let r_pos = pos.execute(LENS, json!({"greenMagenta": 100, "autoScale": true})).unwrap();
     assert_eq!(r_pos["scale"].as_f64().unwrap(), 100.0);
-    let p49 = active_px(&pos, 49, 300);
-    let p50 = active_px(&pos, 50, 300);
-    let p51 = active_px(&pos, 51, 300);
+    let p49 = active_px(&pos, 49, 30);
+    let p50 = active_px(&pos, 50, 30);
+    let p51 = active_px(&pos, 51, 30);
     assert!(p49[1] > 0.95 && p50[1] < 0.05 && p51[1] < 0.05, "green stays on x=50..=51: {p49:?} {p50:?} {p51:?}");
     assert!(p49[0] < 0.1 && p49[2] < 0.1, "red and blue move outward onto x=49: {p49:?}");
     assert!(p51[0] > 0.9 && p51[2] > 0.9, "red and blue leave x=51: {p51:?}");
@@ -58,9 +58,9 @@ fn positive_and_negative_green_magenta_move_red_and_blue_around_green() {
     // while leaving green on x=50..=51.
     let mut neg = grid_session();
     neg.execute(LENS, json!({"greenMagenta": -100})).unwrap();
-    let n50 = active_px(&neg, 50, 300);
-    let n51 = active_px(&neg, 51, 300);
-    let n52 = active_px(&neg, 52, 300);
+    let n50 = active_px(&neg, 50, 30);
+    let n51 = active_px(&neg, 51, 30);
+    let n52 = active_px(&neg, 52, 30);
     assert!(n50[1] < 0.05 && n51[1] < 0.05 && n52[1] > 0.95, "green stays on x=50..=51: {n50:?} {n51:?} {n52:?}");
     assert!(n52[0] < 0.1 && n52[2] < 0.1, "red and blue move inward onto x=52: {n52:?}");
     assert!(n50[0] > 0.9 && n50[2] > 0.9, "red and blue leave x=50: {n50:?}");
@@ -93,12 +93,12 @@ fn green_magenta_persists_and_edits_on_smart_filter() {
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let r = s.execute(LENS, json!({"greenMagenta": 100})).unwrap();
     assert_eq!(r["params"]["greenMagenta"], json!(100));
-    let p49 = active_px(&s, 49, 300);
+    let p49 = active_px(&s, 49, 30);
     assert!(p49[0] < 0.1 && p49[2] < 0.1 && p49[1] > 0.95, "{p49:?}");
 
     let layer = r["layer"].clone();
     s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": {"greenMagenta": -100}})).unwrap();
-    let n52 = active_px(&s, 52, 300);
+    let n52 = active_px(&s, 52, 30);
     assert!(n52[0] < 0.1 && n52[2] < 0.1 && n52[1] > 0.95, "{n52:?}");
 }
 
@@ -118,8 +118,8 @@ fn batch_lens_correction_forwards_green_magenta() {
     let out_path = output.join("grid.png");
     let doc = photocraft_io::import(out_path.to_str().unwrap(), &std::fs::read(&out_path).unwrap()).unwrap().document;
     let surf = doc.layers.iter().find_map(Layer::surface).unwrap();
-    let p49 = surf.rgba(49, 300);
-    let p51 = surf.rgba(51, 300);
+    let p49 = surf.rgba(49, 30);
+    let p51 = surf.rgba(51, 30);
     assert!(p49[0] < 0.1 && p49[2] < 0.1 && p49[1] > 0.95, "batch +100 moves red/blue outward: {p49:?}");
     assert!(p51[0] > 0.9 && p51[2] > 0.9 && p51[1] < 0.05, "batch +100 keeps green on x=51: {p51:?}");
 }
