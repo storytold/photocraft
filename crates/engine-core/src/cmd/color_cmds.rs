@@ -41,7 +41,7 @@ mod extract_channel;
 pub mod gradient_projection;
 #[cfg(test)]
 mod gray32_to_rgb_fill_tests;
-mod profile_dither;
+pub(crate) mod profile_dither;
 #[cfg(test)]
 mod proof_default_working_cmyk_tests;
 #[cfg(test)]
