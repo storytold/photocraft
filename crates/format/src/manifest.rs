@@ -219,6 +219,19 @@ pub struct VideoDataM {
     /// Timeline frame the clip starts at (missing in older files = 0).
     #[serde(default)]
     pub start: usize,
+    /// How the footage's alpha channel is interpreted (missing in older files = Straight).
+    #[serde(default)]
+    pub alpha: photocraft_doc::video::VideoAlpha,
+    /// Matte colour for premultiplied footage (missing in older files = black).
+    #[serde(default)]
+    pub matte: [u8; 3],
+    /// Whether alpha was detected on footage import, replacement, or reload
+    /// (missing in older files = derived from stored footage on open).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_alpha: Option<bool>,
+    /// Frames Interpret Footage found painted (missing in older files = none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub painted: Vec<bool>,
     /// How far the layer was moved since the footage came in (missing in older files = not moved).
     #[serde(default)]
     pub moved: (i32, i32),

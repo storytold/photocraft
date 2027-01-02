@@ -48,8 +48,13 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
             return Err(other(format!("can't convert the smart object's contents to the document's {:?} mode", doc.mode)));
         }
     }
+    // The contents' 32-bit frames were demultiplied through their own tone; the unpainted ones take the document's, also
+    // when both are 32-bit and only the gray they hold its colours in differs.
+    let tones = crate::video_cmds::Tones::moving(crate::video_cmds::footage_tone(&src), crate::video_cmds::footage_tone(doc));
     if src.depth != doc.depth {
-        crate::image_cmds::convert_layers_depth(&mut src.layers, doc.depth);
+        crate::image_cmds::convert_layers_depth(&mut src.layers, &tones, doc.depth);
+    } else if tones.differ() {
+        crate::image_cmds::for_each_surface(&mut src.layers, &tones, true, &mut |_, _| {});
     }
     // Type sizes are points at the contents' resolution: rewrite them for the document's, keeping
     // their pixels, as a copy between documents does, so the type keeps its size when laid out again.

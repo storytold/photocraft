@@ -508,10 +508,41 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
     let plain = |rows: Vec<Param>| Some((rows, DialogFields::new()));
     match id {
         "layer.videoLayers.interpretFootage" => {
+            use photocraft_doc::video::VideoAlpha;
             let st = app.session.active()?;
             let layer = st.active_layer?;
-            let fps = st.doc.layer(layer).and_then(|l| l.video.as_ref()).map_or(30.0, |v| f64::from(v.fps));
-            plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2)).not_remembered()])
+            let video = st.doc.layer(layer).and_then(|l| l.video.as_ref());
+            let fps = video.map_or(30.0, |v| f64::from(v.fps));
+            let has_alpha = video.is_some_and(|v| v.has_alpha);
+            let alpha_key = if !has_alpha {
+                "ignore"
+            } else {
+                match video.map_or(VideoAlpha::Straight, |v| v.alpha) {
+                    VideoAlpha::Ignore => "ignore",
+                    VideoAlpha::Straight => "straight",
+                    VideoAlpha::Premultiplied => "premultiplied",
+                }
+            };
+            let matte = video.map_or([0.0; 3], |v| [f32::from(v.matte[0]) / 255.0, f32::from(v.matte[1]) / 255.0, f32::from(v.matte[2]) / 255.0]);
+            let alpha_options = opts(&[("ignore", tl!("Ignore")), ("straight", tl!("Straight - Unmatted")), ("premultiplied", tl!("Premultiplied - Matte"))]);
+            let mut alpha_row = Param::new("alpha", tl!("Alpha Channel"), ParamKind::radio(alpha_options, Some(alpha_key.to_owned())))
+                .hide_caption()
+                .stacked_options()
+                .not_remembered();
+            let mut matte_row = Param::new("matte", tl!("Matte Color"), ParamKind::color(Some(matte))).not_remembered();
+            if has_alpha {
+                matte_row = matte_row.enabled_when("alpha", "premultiplied");
+            } else {
+                alpha_row = alpha_row.disabled();
+                matte_row = matte_row.disabled();
+            }
+            plain(vec![
+                Param::framed(tl!("Alpha Channel")),
+                alpha_row,
+                matte_row,
+                Param::section_end("__alphaChannelEnd"),
+                Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2)).not_remembered(),
+            ])
         }
         "file.automate.fitImage" => {
             let (w, h, _) = doc?;
@@ -3379,3 +3410,7 @@ fn convert_to_linked_suggestion(layer_name: &str, embedded_name: &str, bytes: &[
 #[cfg(test)]
 #[path = "convert_to_linked_name_tests.rs"]
 mod convert_to_linked_name_tests;
+
+#[cfg(test)]
+#[path = "interpret_footage_alpha_tests.rs"]
+mod interpret_footage_alpha_tests;

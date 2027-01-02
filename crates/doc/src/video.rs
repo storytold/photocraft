@@ -17,6 +17,18 @@ pub enum VideoSource {
     File { path: String },
 }
 
+/// How a video layer's footage alpha channel is interpreted (Layer › Video Layers › Interpret Footage).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub enum VideoAlpha {
+    /// Ignore the alpha channel (displays the same as [`Self::Straight`]).
+    Ignore,
+    /// Straight / unmatted alpha (default for footage with alpha).
+    #[default]
+    Straight,
+    /// Colour channels were premultiplied against [`VideoData::matte`].
+    Premultiplied,
+}
+
 /// A video layer's frame stack (Layer › Video Layers). The layer's displayed content surface is a
 /// cache of its frame at the playhead ([`VideoData::frame_at`]), which the engine keeps in sync as the playhead moves.
 ///
@@ -37,11 +49,62 @@ pub struct VideoData {
     /// How far the layer was moved since the footage came in: the footage's top-left corner in the document. The frames
     /// hold the moved pixels, so this only places footage that replaces them or is reloaded.
     pub moved: (i32, i32),
+    /// How the footage's alpha channel is interpreted (Layer › Video Layers › Interpret Footage).
+    pub alpha: VideoAlpha,
+    /// Matte colour (sRGB 8-bit) used when [`Self::alpha`] is [`VideoAlpha::Premultiplied`].
+    pub matte: [u8; 3],
+    /// Whether alpha was detected in the footage on import, replacement, or a later frame reload.
+    pub has_alpha: bool,
+    /// Frames that Interpret Footage found painted when it changed the alpha interpretation. They stay painted
+    /// even when their pixels later equal the footage as interpreted then, as pixels alone can't tell the two apart.
+    /// Use [`Self::marked_painted`] and [`Self::mark_painted`]; a frame past the end of the list isn't marked.
+    pub painted: Vec<bool>,
 }
 
 impl VideoData {
     pub fn new(frames: Vec<Surface>, fps: f32) -> Self {
-        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true, start: 0, moved: (0, 0) }
+        VideoData {
+            frames,
+            original_frames: None,
+            source: VideoSource::Blank,
+            fps,
+            show_altered: true,
+            start: 0,
+            moved: (0, 0),
+            alpha: VideoAlpha::Ignore,
+            matte: [0, 0, 0],
+            has_alpha: false,
+            painted: Vec::new(),
+        }
+    }
+    /// Whether Interpret Footage found frame `i` painted and the frame hasn't been restored or reloaded since.
+    pub fn marked_painted(&self, i: usize) -> bool {
+        self.painted.get(i).copied().unwrap_or(false)
+    }
+    /// Mark frame `i` as painted, or clear its mark.
+    pub fn mark_painted(&mut self, i: usize, painted: bool) {
+        if painted {
+            if self.painted.len() <= i {
+                self.painted.resize(i + 1, false);
+            }
+            self.painted[i] = true;
+        } else if let Some(mark) = self.painted.get_mut(i) {
+            *mark = false;
+        }
+    }
+    /// Keep the marks aligned with the frames when a frame is inserted at `i` (`painted`: its own mark).
+    pub fn insert_painted_mark(&mut self, i: usize, painted: bool) {
+        if i < self.painted.len() {
+            self.painted.insert(i, painted);
+        } else if painted {
+            self.mark_painted(i, true);
+        }
+    }
+    /// Keep the marks aligned with the frames when frame `i` is removed.
+    pub fn remove_painted_mark(&mut self, i: usize) {
+        if i < self.painted.len() {
+            self.painted.remove(i);
+        }
     }
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -66,6 +129,10 @@ impl PartialEq for VideoData {
             && self.fps == o.fps
             && self.show_altered == o.show_altered
             && self.start == o.start
+            && self.alpha == o.alpha
+            && self.matte == o.matte
+            && self.has_alpha == o.has_alpha
+            && (0..self.frames.len()).all(|i| self.marked_painted(i) == o.marked_painted(i))
             && self.moved == o.moved
     }
 }

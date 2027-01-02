@@ -1361,6 +1361,7 @@ fn video_layer_frames_survive_roundtrip() {
     vd.original_frames = Some(vd.frames.clone());
     vd.source = VideoSource::File { path: "/tmp/seq".into() };
     vd.show_altered = false;
+    vd.mark_painted(1, true);
     l.video = Some(vd);
     doc.layers.push(l);
 
@@ -1372,12 +1373,74 @@ fn video_layer_frames_survive_roundtrip() {
     assert_eq!(v.original_frames.as_ref().unwrap()[2].rgba(1, 1), v.frames[2].rgba(1, 1));
     assert_eq!(v.fps, 24.0);
     assert!(!v.show_altered);
+    assert_eq!((0..3).map(|i| v.marked_painted(i)).collect::<Vec<_>>(), [false, true, false], "the frame Interpret Footage found painted stays marked");
     assert_eq!(v.source, VideoSource::File { path: "/tmp/seq".into() });
     assert_eq!(back.timeline.as_ref().unwrap().duration, 3);
     // A middle frame's pixel survived.
     let mut px = [[0.0f32; 4]; 1];
     v.frames[2].read_rgba_into(Rect::from_xywh(1, 1, 1, 1), &mut px);
     assert!(px[0][0] > 0.9 && px[0][2] < 0.1, "frame 2 is reddish: {:?}", px[0]);
+}
+
+/// Older `.pcraft` bundles saved before `has_alpha` existed omit the field; loading them derives
+/// `has_alpha` from stored footage so the Interpret Footage alpha controls stay available.
+#[test]
+fn legacy_video_without_has_alpha_derives_alpha_from_footage() {
+    use photocraft_doc::{Timeline, VideoData, VideoSource};
+    use photocraft_geom::Rect;
+
+    let strip_has_alpha = |bytes: &[u8]| -> Vec<u8> {
+        let r = photocraft_format::zip::ZipReader::new(bytes).unwrap();
+        let mut z = photocraft_format::zip::ZipWriter::new();
+        for e in &r.entries {
+            let mut data = r.read(e, usize::MAX).unwrap();
+            if e.name == "manifest.json" {
+                let mut m: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                let mut removed = false;
+                for layer in m["document"]["layers"].as_array_mut().unwrap() {
+                    if let Some(video) = layer.get_mut("video").and_then(serde_json::Value::as_object_mut) {
+                        removed |= video.remove("has_alpha").is_some();
+                    }
+                }
+                assert!(removed, "expected video.has_alpha in saved manifest");
+                data = serde_json::to_vec(&m).unwrap();
+            }
+            z.add(&e.name, &data).unwrap();
+        }
+        z.finish().unwrap()
+    };
+
+    let full = Rect::new(0, 0, 4, 2);
+    let partial = Rect::new(0, 0, 2, 2);
+    for (label, fill, alpha, source, expect_has_alpha) in [
+        ("transparent footage", Some(full), 0.5, VideoSource::File { path: "/tmp/alpha.png".into() }, true),
+        ("opaque footage", Some(full), 1.0, VideoSource::File { path: "/tmp/opaque.png".into() }, false),
+        ("opaque footage smaller than canvas", Some(partial), 1.0, VideoSource::File { path: "/tmp/small_opaque.png".into() }, false),
+        ("semi-transparent footage smaller than canvas", Some(partial), 0.5, VideoSource::File { path: "/tmp/small_alpha.png".into() }, true),
+        ("fully clear footage", None, 0.0, VideoSource::File { path: "/tmp/clear.png".into() }, true),
+        ("blank video layer", None, 0.0, VideoSource::Blank, false),
+    ] {
+        let mut doc = Document::new("LegacyVid", photocraft_geom::Size { width: 4, height: 2 }, ColorMode::Rgb, SampleType::U8);
+        doc.timeline = Some(Timeline::new(1, 24.0));
+        let fmt = doc.pixel_format();
+        let mut frame = photocraft_raster::Surface::new(fmt);
+        if let Some(rect) = fill {
+            frame.fill_rect(rect, &photocraft_raster::from_rgba(&fmt, [0.4, 0.0, 0.0, alpha]));
+        }
+        let mut vd = VideoData::new(vec![frame.clone()], 24.0);
+        if !matches!(source, VideoSource::Blank) {
+            vd.original_frames = Some(vec![frame]);
+        }
+        vd.source = source;
+        let mut l = Layer::raster("Clip", fmt);
+        l.video = Some(vd);
+        doc.layers.push(l);
+
+        let bytes = strip_has_alpha(&save_to_bytes(&doc, &SaveOptions::default()).unwrap());
+        let back = load_from_bytes(&bytes).unwrap();
+        let v = back.layers.last().unwrap().video.as_ref().expect("video survived");
+        assert_eq!(v.has_alpha, expect_has_alpha, "{label}");
+    }
 }
 
 /// Issue #1101: serde_json writes NaN and the infinities as `null`, which the manifest's float

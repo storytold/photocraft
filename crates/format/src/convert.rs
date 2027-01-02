@@ -137,6 +137,11 @@ fn tysh_fractional_widths(tysh: &[u8]) -> Option<bool> {
 }
 
 fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifest::VideoDataM {
+    // Only the marks of frames that exist, without the trailing unmarked ones.
+    let mut painted: Vec<bool> = (0..v.frames.len()).map(|i| v.marked_painted(i)).collect();
+    while painted.last() == Some(&false) {
+        painted.pop();
+    }
     crate::manifest::VideoDataM {
         frames: v.frames.iter().map(|f| surface_m(f, sink)).collect(),
         original_frames: v.original_frames.as_ref().map(|frames| frames.iter().map(|f| surface_m(f, sink)).collect()),
@@ -144,6 +149,10 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         fps: v.fps,
         show_altered: v.show_altered,
         start: v.start,
+        alpha: v.alpha,
+        matte: v.matte,
+        has_alpha: Some(v.has_alpha),
+        painted,
         moved: v.moved,
     }
 }
@@ -451,12 +460,41 @@ pub(crate) struct Loader<'a> {
 }
 
 impl Loader<'_> {
-    fn video(&mut self, m: &crate::manifest::VideoDataM) -> Result<photocraft_doc::VideoData> {
+    fn video(&mut self, m: &crate::manifest::VideoDataM, canvas: photocraft_geom::Rect) -> Result<photocraft_doc::VideoData> {
         let frames = m.frames.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()?;
         if m.original_frames.as_ref().is_some_and(|o| o.len() != frames.len()) {
             return Err(FormatError::corrupt("video original frame count differs from edited frame count"));
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
+        // Bundles saved before `has_alpha` existed omit it: derive from stored footage on open
+        // so the Interpret Footage alpha controls stay available for older documents with alpha.
+        let has_alpha = m.has_alpha.unwrap_or_else(|| {
+            if matches!(m.source, photocraft_doc::VideoSource::Blank) {
+                return false;
+            }
+            let source_frames = original_frames.as_deref().unwrap_or(&frames);
+            let mut bounds = photocraft_geom::Rect::EMPTY;
+            let mut uniform = true;
+            for frame in source_frames {
+                let frame_bounds = frame.content_bounds().intersect(&canvas);
+                if frame_bounds.is_empty() {
+                    uniform = false;
+                    continue;
+                }
+                if surface_has_transparency(frame, frame_bounds) {
+                    return true;
+                }
+                if !bounds.is_empty() && frame_bounds != bounds {
+                    uniform = false;
+                }
+                bounds = bounds.union(&frame_bounds);
+            }
+            if uniform {
+                return false;
+            }
+            let scan = if bounds.is_empty() { canvas } else { bounds };
+            source_frames.iter().any(|frame| surface_has_transparency(frame, scan))
+        });
         Ok(photocraft_doc::VideoData {
             frames,
             original_frames,
@@ -464,6 +502,10 @@ impl Loader<'_> {
             fps: m.fps,
             show_altered: m.show_altered,
             start: m.start,
+            alpha: m.alpha,
+            matte: m.matte,
+            has_alpha,
+            painted: m.painted.clone(),
             moved: m.moved,
         })
     }
@@ -576,7 +618,7 @@ impl Loader<'_> {
         })
     }
 
-    fn layer(&mut self, m: &LayerM, depth: usize) -> Result<Layer> {
+    fn layer(&mut self, m: &LayerM, depth: usize, canvas: photocraft_geom::Rect) -> Result<Layer> {
         if depth > MAX_GROUP_DEPTH {
             return Err(too_deep());
         }
@@ -586,15 +628,15 @@ impl Loader<'_> {
         if let ContentM::Group { children: kids, .. } = &m.content {
             children.reserve(kids.len());
             for c in kids {
-                children.push(self.layer(c, depth + 1)?);
+                children.push(self.layer(c, depth + 1, canvas)?);
             }
         }
-        self.layer_with(m, children)
+        self.layer_with(m, children, canvas)
     }
 
     /// One layer, given its already converted group children.
     #[inline(never)]
-    fn layer_with(&mut self, m: &LayerM, children: Vec<Layer>) -> Result<Layer> {
+    fn layer_with(&mut self, m: &LayerM, children: Vec<Layer>, canvas: photocraft_geom::Rect) -> Result<Layer> {
         // Unusable frame metadata is dropped rather than making the whole document unreadable;
         // the group and its vector mask still load.
         let frame = m.frame.clone().filter(|f| f.valid() && matches!(m.content, ContentM::Group { .. }));
@@ -770,7 +812,7 @@ impl Loader<'_> {
             excluded_channels: m.excluded_channels,
             blend_if: m.blend_if.clone(),
             advanced: m.advanced,
-            video: m.video.as_ref().map(|v| self.video(v)).transpose()?,
+            video: m.video.as_ref().map(|v| self.video(v, canvas)).transpose()?,
             xmp: m.xmp.as_deref().map(Arc::from),
             generative: m.generative.as_ref().map(|g| self.generative(g)).transpose()?,
         })
@@ -800,7 +842,8 @@ impl Loader<'_> {
             max_ids(&m.layers, 0, &mut max)?;
             self.preserve_ids = reserve_ids_through(max);
         }
-        let layers = m.layers.iter().map(|l| self.layer(l, 0)).collect::<Result<Vec<_>>>()?;
+        let canvas = photocraft_geom::Rect::new(0, 0, m.size.width.min(i32::MAX as u32) as i32, m.size.height.min(i32::MAX as u32) as i32);
+        let layers = m.layers.iter().map(|l| self.layer(l, 0, canvas)).collect::<Result<Vec<_>>>()?;
         let mut channels = Vec::with_capacity(m.channels.len());
         for c in &m.channels {
             let mut ch = self.channel(c)?;
@@ -966,6 +1009,29 @@ impl Loader<'_> {
             ..AlphaChannel::new(c.name.clone(), self.surface(&c.surface)?)
         })
     }
+}
+
+/// Whether `s` has any non-opaque pixel over `r` (read directly from tiles, no copy).
+fn surface_has_transparency(s: &Surface, r: photocraft_geom::Rect) -> bool {
+    let fmt = s.format();
+    if !fmt.alpha || r.is_empty() {
+        return false;
+    }
+    let (ch, bps) = (fmt.channels(), fmt.sample.bytes());
+    let a = ch - 1;
+    let is_transparent = |px: &[u8]| photocraft_color::read_sample(px, fmt.sample, a) < 1.0;
+    let mut default = vec![0u8; ch * bps];
+    photocraft_raster::encode_pixel(&fmt, &s.default_pixel(), &mut default);
+    r.tiles().any(|tc| {
+        let tr = tc.rect().intersect(&r);
+        match s.tile(tc) {
+            None => is_transparent(&default),
+            Some(t) => (tr.y0..tr.y1).any(|y| {
+                let row = ((y - tc.rect().y0) as usize * photocraft_geom::TILE_SIZE as usize + (tr.x0 - tc.rect().x0) as usize) * ch * bps;
+                t.bytes()[row..row + tr.width() as usize * ch * bps].chunks_exact(ch * bps).any(is_transparent)
+            }),
+        }
+    })
 }
 
 /// The ids of the type layers in `layers` (and their groups) that carry type data but were saved

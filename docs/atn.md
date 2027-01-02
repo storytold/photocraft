@@ -324,8 +324,9 @@ video layer and the frame at the current playhead. Restore All Frames restores e
 altered frame of the active video layer. Reload Frame plays the same command as the
 menu item: it re-reads the frame at the playhead from the active video layer's file, and
 the frame shown follows the file unless it was painted on. The other frames keep their
-footage and edits. They
-take no settings. Extra keys or unrecognized descriptor metadata stay as kept steps.
+footage and edits. If the reloaded source has alpha, the Alpha Channel controls become
+available in Interpret Footage. Reload Frame keeps the current interpretation and matte.
+These commands take no settings. Extra keys or unrecognized descriptor metadata stay as kept steps.
 Save retains whether the recorded item had an empty descriptor or no descriptor.
 
 Show Altered Video and Hide Altered Video take no settings either and play as

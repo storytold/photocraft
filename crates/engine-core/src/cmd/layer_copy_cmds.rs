@@ -359,10 +359,16 @@ fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> 
     if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) || other_gray {
         crate::color_cmds::convert_document_landing(copies, &color.untagged, &color.dest, color.dest_gray.as_deref(), color.intent, color.bpc)?;
     }
-    if copies.depth != dest.depth {
-        crate::image_cmds::for_each_surface(&mut copies.layers, true, &mut |surf, _| {
-            let f = surf.format().with_sample(dest.depth);
-            *surf = surf.convert(f);
+    // The copies' 32-bit frames were demultiplied through their own tone; the unpainted ones take the destination's,
+    // also when both are 32-bit and only the gray they hold its colours in differs.
+    let tones = crate::video_cmds::Tones::moving(crate::video_cmds::footage_tone(copies), crate::video_cmds::footage_tone(dest));
+    if copies.depth != dest.depth || tones.differ() {
+        let converts = copies.depth != dest.depth;
+        crate::image_cmds::for_each_surface(&mut copies.layers, &tones, true, &mut |surf, _| {
+            if converts {
+                let f = surf.format().with_sample(dest.depth);
+                *surf = surf.convert(f);
+            }
         });
     }
     // Type keeps its pixels and takes the destination's point size, as in the reference
