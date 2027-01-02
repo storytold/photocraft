@@ -11,15 +11,22 @@ use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::type_tool::commit_tests::{type_keys, type_new};
 
-/// A new, empty type layer being edited, with the preference set to `on`.
-fn new_layer(on: bool) -> (Box<PhotocraftApp>, LayerId) {
+/// The app with the preference set to `on` and the Type tool in hand.
+fn new_app(on: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
     app.run("prefs.set", json!({"path": "type.autoListDetection", "value": on})).unwrap();
-    app.sync_views();
     app.ui.tool = crate::state::Tool::Type;
-    let id = type_new(&mut app, "");
-    (app, id)
+    app
+}
+
+/// A new, empty type layer being edited, in a document of its own.
+fn new_layer(app: &mut PhotocraftApp) -> LayerId {
+    if app.ui.text_edit.is_some() {
+        super::commit(app);
+    }
+    app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
+    app.sync_views();
+    type_new(app, "")
 }
 
 /// Types `s` key by key, as a person does: each character on its own, a line break as Enter.
@@ -48,13 +55,14 @@ fn drawn(app: &mut PhotocraftApp, id: LayerId) -> (usize, usize) {
 
 #[test]
 fn list_triggers_become_markers_and_enter_continues_the_list() {
+    let mut app = new_app(true);
     for (typed, text, list) in [
         ("1. a\nb", "a\nb", ListStyle::numbered(Numbering::Decimal, ".")),
         ("a) x\ny", "x\ny", ListStyle::numbered(Numbering::LowerAlpha, ")")),
         ("* x\nz", "x\nz", ListStyle::bullet("*")),
         ("- x\nz", "x\nz", ListStyle::bullet("-")),
     ] {
-        let (mut app, id) = new_layer(true);
+        let id = new_layer(&mut app);
         type_chars(&mut app, typed);
         let item = Some(list);
         assert_eq!(
@@ -71,18 +79,20 @@ fn list_triggers_become_markers_and_enter_continues_the_list() {
 /// space that is no trigger from the paragraph start stays text.
 #[test]
 fn a_trigger_typed_in_one_text_event_becomes_a_list_item() {
-    let (mut app, id) = new_layer(true);
+    let mut app = new_app(true);
+    let id = new_layer(&mut app);
     type_keys(&mut app, "1. ");
     assert_eq!(paragraphs(&app, id), (String::new(), vec![Some(ListStyle::numbered(Numbering::Decimal, "."))]));
-    let (mut app, id) = new_layer(true);
+    let id = new_layer(&mut app);
     type_keys(&mut app, "x 1. ");
     assert_eq!(paragraphs(&app, id), ("x 1. ".to_string(), vec![None]), "a trigger after other text stays text");
 }
 
 #[test]
 fn list_triggers_stay_text_with_the_preference_off() {
+    let mut app = new_app(false);
     for typed in ["1. a\nb", "a) x\ny", "* x\ny", "- x\ny"] {
-        let (mut app, id) = new_layer(false);
+        let id = new_layer(&mut app);
         type_chars(&mut app, typed);
         assert_eq!(paragraphs(&app, id), (typed.to_string(), vec![None, None]), "{typed:?}: no list, the characters stay");
     }
@@ -90,7 +100,8 @@ fn list_triggers_stay_text_with_the_preference_off() {
 
 #[test]
 fn a_style_chosen_at_the_caret_before_the_trigger_applies_to_the_item_text() {
-    let (mut app, id) = new_layer(true);
+    let mut app = new_app(true);
+    let id = new_layer(&mut app);
     type_chars(&mut app, "1.");
     assert!(super::super::insertion_style::step_baseline_shift(&mut app, 5.0), "a pending baseline shift at the caret");
     type_chars(&mut app, " x");
@@ -101,7 +112,8 @@ fn a_style_chosen_at_the_caret_before_the_trigger_applies_to_the_item_text() {
 
 #[test]
 fn one_step_back_in_the_session_undoes_the_conversion_to_the_typed_characters() {
-    let (mut app, id) = new_layer(true);
+    let mut app = new_app(true);
+    let id = new_layer(&mut app);
     type_chars(&mut app, "1. ");
     assert_eq!(paragraphs(&app, id), (String::new(), vec![Some(ListStyle::numbered(Numbering::Decimal, "."))]));
     let session = app.ui.text_edit.as_ref().expect("editing").session.clone();
