@@ -501,7 +501,7 @@ fn layer_body(
         if layer.vector_mask.is_some() {
             crate::mask_props_ui::vector_properties(app, ui, layer);
         } else {
-            crate::mask_props_ui::shape_properties(app, ui, layer);
+            crate::mask_props_ui::shape_mask_page(app, ui, layer);
         }
     } else {
         // Transform, Align, the kind's sections and Quick Actions.

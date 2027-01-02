@@ -70,10 +70,21 @@ pub fn vector_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Lay
     mask_section(app, ui, layer, &section, vm.density, vm.feather);
 }
 
-/// A shape layer's path is its vector mask (Properties › Masks, #31403): thumbnail and `Shape Path` name,
+/// A shape layer's path is its vector mask (Photoshop's Properties › Masks): its Density and
+/// Feather soften the fill through `layer.vectorMask.edit`, the shape staying editable.
+pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
+    let LayerContent::Shape(sh) = &layer.content else { return };
+    if layer.vector_mask.is_some() {
+        return;
+    }
+    let section = MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed, tooltips: false };
+    mask_section(app, ui, layer, &section, sh.density, sh.feather);
+}
+
+/// The dedicated Masks page for a shape layer's path (#31403): thumbnail and `Shape Path` name,
 /// Add Layer Mask and Target Shape Path buttons, Density and Feather through `layer.vectorMask.edit`,
 /// greyed Refine buttons, and the four-button mask footer.
-pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
+pub fn shape_mask_page(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let LayerContent::Shape(sh) = &layer.content else { return };
     if layer.vector_mask.is_some() {
         return;

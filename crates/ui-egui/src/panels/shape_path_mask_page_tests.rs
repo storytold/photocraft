@@ -62,20 +62,27 @@ fn live_shape_header_tabs_switch_between_shape_properties_and_masks_by_click_and
     assert!(craft::ui::primitives::has_icon(&masks_icon), "{masks_label} icon registered");
     assert_ne!(shape_icon, masks_icon);
 
-    // Starts on Shape Properties even with no layer mask.
+    // Starts on Shape Properties even with no layer mask; masks-page controls must not leak onto page 0.
     let shape_tab = h.get_by_role_and_label(Role::Tab, "Shape Properties");
     let masks_tab = h.get_by_role_and_label(Role::Tab, "Masks");
     assert_eq!(shape_tab.accesskit_node().is_selected(), Some(true));
     assert_eq!(masks_tab.accesskit_node().is_selected(), Some(false));
     assert!(h.query_by_role_and_label(Role::Heading, "Transform").is_some(), "Shape Properties page shows Transform");
+    assert!(h.query_by_role_and_label(Role::Image, "Shape Path").is_none(), "Shape Properties page must not show Shape Path thumbnail");
+    assert!(h.query_by_role_and_label(Role::Button, "Add Layer Mask").is_none(), "Shape Properties page must not show Add Layer Mask");
+    assert!(h.query_by_role_and_label(Role::Button, "Target Shape Path").is_none(), "Shape Properties page must not show Target Shape Path");
+    assert!(h.query_by_role_and_label(Role::Button, "Load Selection from Mask").is_none(), "Shape Properties page must not show mask footer");
 
-    // Click switches to Masks page (no Transform/Appearance).
+    // Click switches to Masks page (no Transform/Appearance; Shape Path controls present).
     masks_tab.click();
     frames(&mut h, 3);
     assert_eq!(h.get_by_role_and_label(Role::Tab, "Masks").accesskit_node().is_selected(), Some(true));
     assert!(h.query_by_role_and_label(Role::Heading, "Transform").is_none(), "Masks page hides Transform");
     assert!(h.query_by_role_and_label(Role::Heading, "Appearance").is_none(), "Masks page hides Appearance");
     assert!(h.query_by_role_and_label(Role::Image, "Shape Path").is_some(), "Masks page shows Shape Path thumbnail");
+    assert!(h.query_by_role_and_label(Role::Button, "Add Layer Mask").is_some(), "Masks page shows Add Layer Mask");
+    assert!(h.query_by_role_and_label(Role::Button, "Target Shape Path").is_some(), "Masks page shows Target Shape Path");
+    assert!(h.query_by_role_and_label(Role::Button, "Load Selection from Mask").is_some(), "Masks page shows mask footer");
 
     // Keyboard navigation moves focus between the tabs and Enter / Space activates the focused tab.
     h.key_press(egui::Key::ArrowLeft);
