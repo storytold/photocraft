@@ -15,10 +15,14 @@ type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// A 900 x 600 document with a filled layer at `rect` (x, y, width, height) and the transform `command` open on it.
 pub(super) fn opened(rect: [i32; 4], command: &str) -> AppHarness {
+    opened_at(rect, command, 72)
+}
+
+pub(super) fn opened_at(rect: [i32; 4], command: &str, resolution: u32) -> AppHarness {
     let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1400.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 900, "height": 600})).unwrap();
+        app.run("file.new", json!({"width": 900, "height": 600, "resolution": resolution})).unwrap();
         app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
         app.run("select.rect", json!({"x": rect[0], "y": rect[1], "width": rect[2], "height": rect[3]})).unwrap();
         app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();

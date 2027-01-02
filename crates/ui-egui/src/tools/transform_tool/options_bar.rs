@@ -47,7 +47,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A closed Warp list or Content-Aware Scale's Protect list hands the keys back to the canvas (#27757, #30932).
     let popup_picked = (t.session.warp().is_some() || t.content_aware.is_some()) && bar_popup_closed(ui);
     let popup_open = !overlay::open_popups(&ctx).is_empty();
-    let (x_text, y_text) = ruler_texts(app);
+    let (x_text, y_text, dpi) = ruler_texts(app);
     let position_zero = position_zero(app, &t);
     let units = size_unit_entries();
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
@@ -76,6 +76,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
+            .pixels_per_inch(dpi)
             .position_decimals(position_decimals)
             .position_zero(position_zero)
             .size_units(&units)
@@ -425,7 +426,7 @@ fn position_zero(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> Point 
     board.map_or(Point::ZERO, |board| Point::new(f64::from(board.rect.x0), f64::from(board.rect.y0)))
 }
 
-fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
+fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText, f64) {
     let ur = &app.session.prefs().units_and_rulers;
     let dpi = app.session.active().map_or(72.0, |s| f64::from(s.doc.resolution_dpi));
     let ppi = ur.point_size.per_inch();
@@ -434,7 +435,7 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
         let unit = ur.rulers;
         RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), crate::prefs::unit_kind(unit))
     };
-    (text(dw), text(dh))
+    (text(dw), text(dh), dpi)
 }
 
 /// Whether the open box moves type on a path.
