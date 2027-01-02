@@ -13,9 +13,10 @@ use std::collections::HashMap;
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::{Cursor, CursorIcon, IconId};
-use craft::ui::buttons::ToggleButton;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::canvas::ToolContext;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, LeastWidth, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
@@ -623,10 +624,10 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .frame(egui::Frame::window(&ctx.global_style()).fill(t.card).inner_margin(egui::Margin::same(14)))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(tl!("Results for similar fonts:"));
+                Text::new(tl!("Results for similar fonts:")).show(ui);
                 if open.job.is_none() && open.rows.as_ref().is_some_and(Vec::is_empty) {
                     ui.colored_label(t.warning, "⚠");
-                    ui.label(tl!("Couldn't find the text"));
+                    Text::new(tl!("Couldn't find the text")).show(ui);
                 }
             });
             ui.add_space(4.0);
@@ -648,10 +649,10 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
             });
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(ok_enabled, egui::Button::new(tl!("OK")).min_size(egui::vec2(82.0, 24.0))).clicked() {
+                if clicked(&Button::new(tl!("OK")).least_width(LeastWidth::DialogButton).enabled(ok_enabled).show(ui)) {
                     asked.ok = true;
                 }
-                if ui.add(egui::Button::new(tl!("Cancel")).min_size(egui::vec2(82.0, 24.0))).clicked() {
+                if clicked(&Button::new(tl!("Cancel")).least_width(LeastWidth::DialogButton).show(ui)) {
                     asked.cancel = true;
                 }
             });
@@ -734,7 +735,7 @@ fn instructions(ui: &mut egui::Ui, t: &Tokens, script: MatchScript, asked: &mut 
             }
         }
         ui.add_space(10.0);
-        if ui.button(tl!("Match Font")).clicked() {
+        if clicked(&Button::new(tl!("Match Font")).show(ui)) {
             asked.search = true;
         }
     });
