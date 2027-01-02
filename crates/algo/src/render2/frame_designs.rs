@@ -11,7 +11,10 @@ use photocraft_geom::Rect;
 use super::{FRAME_YELLOW, FrameLayout, FrameSpec, Prim, Rng, flower, leaf, shade, wave_off};
 
 /// The share of the canvas' shorter side that one step of Margin moves a frame or line box in from the edge.
-const MARGIN_SHARE: f32 = 17.0 / 300.0 / 14.0;
+const MARGIN_SHARE: f32 = 17.0 / 300.0 / MEASURED_MARGIN;
+/// The Margin at which the box was measured, and the largest inset (Margin 100) as a share of the shorter side.
+const MEASURED_MARGIN: f32 = 14.0;
+const MAX_INSET: f32 = 0.3;
 /// The share of the canvas' shorter side that one step of Size adds to a frame's width.
 const WIDTH_SHARE: f32 = 15.0 / 300.0 / 20.0;
 /// How dark a bevel's top and left sides are at its outer edge, as a share of the frame colour.
@@ -73,7 +76,16 @@ impl FrameBox {
         let short = cw.min(ch).max(8.0);
         let number = |v: f32, or: f32, hi: f32| if v.is_finite() { v.clamp(1.0, hi) } else { or };
         // Margin and Size both run from 1, as the command's ranges do: a recorded 0 plays as 1.
-        let inset = (short * MARGIN_SHARE * number(spec.margin, 1.0, 100.0)).min(short * 0.3);
+        // Margin is linear up to the measured 14; from there it runs on to the largest inset at 100, so the top of the
+        // range still moves the frame.
+        let margin = number(spec.margin, 1.0, 100.0);
+        let share = if margin <= MEASURED_MARGIN {
+            MARGIN_SHARE * margin
+        } else {
+            let at_measured = MARGIN_SHARE * MEASURED_MARGIN;
+            at_measured + (MAX_INSET - at_measured) * (margin - MEASURED_MARGIN) / (100.0 - MEASURED_MARGIN)
+        };
+        let inset = (short * share).min(short * MAX_INSET);
         // The frame keeps half of the box free, so two corners never meet on a side.
         let width = (short * WIDTH_SHARE * number(spec.size, 1.0, 100.0)).min(0.25 * (short - 2.0 * inset)).max(1.0);
         Self {
@@ -149,7 +161,7 @@ impl FrameBox {
     /// A solid frame. Doubled corners make it two frames, one inside the other.
     fn bevel(&self, out: &mut Vec<Prim>, colour: [f32; 4], invert: bool) {
         let w = self.width;
-        if self.corner == Corner::Doubled && w >= 2.5 {
+        if self.corner == Corner::Doubled {
             self.band(out, colour, 0.0, w * 0.4, invert);
             self.band(out, colour, w * 0.6, w, invert);
         } else {

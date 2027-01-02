@@ -2567,6 +2567,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     if command == "filter.blur.smartBlur" && !recorded.contains_key("quality") {
         opening.set("quality", FieldValue::Text("high".into()));
     }
+    // A Picture Frame filter recorded without an angle turns nothing, so its editor opens at 0, not the dialog's 10.
+    if command == photocraft_engine::render_cmds::PICTURE_FRAME && !recorded.contains_key("angle") {
+        opening.set("angle", FieldValue::Number(0.0));
+    }
     overlay(&params, recorded, &mut opening);
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).

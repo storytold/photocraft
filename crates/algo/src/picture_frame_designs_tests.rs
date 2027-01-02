@@ -385,8 +385,28 @@ fn fade_leaves_frames_alone_and_a_small_doubled_frame_is_doubled() {
         let faded = picture_frame(&FrameSpec { fade: 50.0, ..measured(name) }, CANVAS);
         assert_eq!(prims_hash(&plain), prims_hash(&faded), "{name}: Fade has no ornaments to act on");
     }
-    // At a width under 5 px the doubled bevel is still two bands, so it is not the straight one.
+    // At any width the doubled bevel is two bands, so it is not the straight one: on a 32 px canvas at the default Size
+    // (a frame under 2 px wide) and in the primitives of a frame at a Size of 1.
     let small = Rect::new(0, 0, 32, 32);
-    let draw = |name: &str| prims_hash(&picture_frame(&FrameSpec { frame: number(name), margin: 4.0, size: 50.0, ..Default::default() }, small));
-    assert_ne!(draw("bevelDoubled"), draw("bevelStraight"));
+    let draw = |name: &str, size: f32, canvas: Rect| prims_hash(&picture_frame(&FrameSpec { frame: number(name), size, ..Default::default() }, canvas));
+    assert_ne!(draw("bevelDoubled", 20.0, small), draw("bevelStraight", 20.0, small));
+    assert_ne!(draw("bevelDoubled", 1.0, CANVAS), draw("bevelStraight", 1.0, CANVAS));
+    // At the measured width the gap between the two bands is open: the middle of the frame is clearer than in the
+    // straight one.
+    let middle = |name: &str| draw_as(&measured(name), SampleType::U8).rgba(200, 24)[3];
+    assert!(middle("bevelDoubled") < middle("bevelStraight") - 0.5, "{} against {}", middle("bevelDoubled"), middle("bevelStraight"));
+}
+
+#[test]
+fn the_whole_margin_range_moves_a_frame_in() {
+    let left_edge = |margin: f32| {
+        let spec = FrameSpec { margin, ..measured("bevelNotched") };
+        picture_frame(&spec, CANVAS)
+    };
+    let mut prev = left_edge(1.0);
+    for margin in [14.0, 50.0, 75.0, 90.0, 100.0] {
+        let now = left_edge(margin);
+        assert_ne!(prims_hash(&now), prims_hash(&prev), "Margin {margin} differs from the step before");
+        prev = now;
+    }
 }

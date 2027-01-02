@@ -114,3 +114,15 @@ fn the_dialog_opens_at_angle_10_with_invert_off() {
     assert_eq!(sent["angle"].as_f64(), Some(10.0), "{sent}");
     assert_eq!(sent["invert"], json!(false), "{sent}");
 }
+
+#[test]
+fn editing_a_recorded_step_without_angle_opens_at_no_turn() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 96, "height": 72})).unwrap();
+    let mut open_with = |recorded: serde_json::Value| {
+        let id = crate::filter_dialog::open_smart_edit(&mut app, PICTURE_FRAME, recorded.as_object().unwrap(), serde_json::Value::Null).unwrap();
+        app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().number("angle")
+    };
+    assert_eq!(open_with(json!({"frame": "stars"})), Some(0.0), "a step without angle turns nothing, so OK must not add a turn");
+    assert_eq!(open_with(json!({"frame": "stars", "angle": 45})), Some(45.0));
+}

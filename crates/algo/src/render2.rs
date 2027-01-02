@@ -1483,10 +1483,10 @@ pub const DEFAULT_FRAME: u32 = 19;
 pub struct FrameSpec {
     /// 1-based design (see [`FRAME_STYLES`]).
     pub frame: u32,
-    /// Distance of the frame from the canvas edge (1–100). The frames and line boxes (17 to 24) use their own
+    /// Distance of the frame from the canvas edge (1–100). The bevelled frames and line boxes use their own
     /// calibrated scale, see `frame_designs`.
     pub margin: f32,
-    /// Ornament size 1–100.
+    /// Ornament size 1–100. On a bevelled frame or line box it sets the frame's width, on their own calibrated scale.
     pub size: f32,
     /// Ornament spacing / density 1–200 (higher = denser).
     pub arrangement: f32,
