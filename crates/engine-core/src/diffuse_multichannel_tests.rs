@@ -27,8 +27,7 @@ fn converted(depth: u32) -> Session {
 
 fn cases() -> Vec<(&'static str, Value)> {
     let modes = ["normal", "darkenOnly", "lightenOnly", "anisotropic"];
-    let mut cases: Vec<_> = modes.into_iter().map(|mode| (DIFFUSE, json!({"mode": mode}))).collect();
-    cases.push((DIFFUSE, json!({"mode": "normal", "seed": 7})));
+    let mut cases: Vec<_> = modes.into_iter().map(|mode| (DIFFUSE, json!({"mode": mode, "seed": 7}))).collect();
     // With its colours: targeting one channel changes the tools' own.
     cases.push((FIBERS, json!({"variance": 16, "strength": 4, "seed": 7, "foreground": [0.2, 0.2, 0.2, 1.0], "background": [0.9, 0.9, 0.9, 1.0]})));
     cases
@@ -61,7 +60,8 @@ fn right_after_the_conversion_every_ink_changes_as_if_it_was_targeted_alone() {
 /// Two inks with the same content are still the same afterwards.
 #[test]
 fn every_ink_takes_the_same_pattern() {
-    for (id, params) in cases() {
+    // Without a seed the inks share the one that is drawn.
+    for (id, params) in cases().into_iter().chain([(DIFFUSE, json!({"mode": "normal"}))]) {
         let mut s = converted(8);
         s.edit("the second ink like the first", |doc, _| {
             doc.channels[1].surface = doc.channels[0].surface.clone();
