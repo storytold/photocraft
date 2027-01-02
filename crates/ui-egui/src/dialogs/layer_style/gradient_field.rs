@@ -292,17 +292,18 @@ impl GradientEditorDialog {
     }
 
     /// The Gradient tool's editor: `value` (`stops`) with each `"foreground"` or `"background"` colour replaced by
-    /// the colour it shows, and the locations and tags of those live stops.
-    fn resolve_words(&self, value: &Value) -> (Value, Vec<(f64, u64)>) {
+    /// the colour it shows, and the entry index and tag of each of those live stops.
+    fn resolve_words(&self, value: &Value) -> (Value, Vec<(usize, u64)>) {
         let mut live = Vec::new();
         let (Some((fg, bg)), Some(entries)) = (self.colors, value.as_array()) else { return (value.clone(), live) };
         let resolved = entries
             .iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(index, entry)| {
                 let word = entry.get(1).and_then(Value::as_str).and_then(crate::gradient_ui::stops::live_tag);
                 match (word, entry.get(0).and_then(Value::as_f64)) {
                     (Some((tag, foreground)), Some(t)) => {
-                        live.push((t.clamp(0.0, 1.0), tag));
+                        live.push((index, tag));
                         let c = if foreground { fg } else { bg };
                         json!([t, [c[0], c[1], c[2]]])
                     }
@@ -313,22 +314,26 @@ impl GradientEditorDialog {
         (Value::Array(resolved), live)
     }
 
-    /// `stops` with the live stops `live` (from [`resolve_words`](Self::resolve_words)) tagged again, each in the
-    /// exact colour it follows: the stop at the word's location in the colour the word resolved to, so a fixed stop
-    /// of another colour at the same location stays fixed.
-    fn tag_live(&self, mut stops: GradientStops, live: &[(f64, u64)]) -> GradientStops {
+    /// `stops`, read from the entries `resolved` (from [`resolve_words`](Self::resolve_words)), with the live stops
+    /// `live` tagged again, each in the exact colour it follows. A live stop is the stop its own entry became:
+    /// [`stops_from_json`] skips the entries it cannot read and sorts the rest stably by location, so an entry's place
+    /// in that order is its stop's. A fixed stop of the same colour at the same or a nearby location stays fixed.
+    fn tag_live(&self, mut stops: GradientStops, resolved: &Value, live: &[(usize, u64)]) -> GradientStops {
         let Some((fg, bg)) = self.colors else { return stops };
-        let mut taken = vec![false; stops.color.len()];
-        for (t, tag) in live {
+        // The location of each entry the editor reads, with the entry's index.
+        let read: Vec<(usize, f32)> =
+            resolved.as_array().into_iter().flatten().enumerate().filter_map(|(index, entry)| color_stop(entry).map(|s| (index, s.location))).collect();
+        if read.len() != stops.color.len() {
+            return stops;
+        }
+        let mut order: Vec<usize> = (0..read.len()).collect();
+        order.sort_by(|a, b| read[*a].1.total_cmp(&read[*b].1));
+        for (index, tag) in live {
             let shown = if *tag == crate::gradient_ui::stops::FOREGROUND { fg } else { bg };
-            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let near = |s: &ColorStop| {
-                (f64::from(s.location) - t).abs() < 1e-5 && [s.color.r, s.color.g, s.color.b].map(q) == [shown[0], shown[1], shown[2]].map(q)
-            };
-            if let Some(i) = stops.color.iter().enumerate().position(|(i, s)| !taken[i] && s.tag == 0 && near(s)) {
-                taken[i] = true;
-                stops.color[i].tag = *tag;
-                stops.color[i].color = Srgba::rgb(shown[0], shown[1], shown[2]);
+            let place = read.iter().position(|(i, _)| i == index).and_then(|n| order.iter().position(|o| *o == n));
+            if let Some(stop) = place.and_then(|place| stops.color.get_mut(place)) {
+                stop.tag = *tag;
+                stop.color = Srgba::rgb(shown[0], shown[1], shown[2]);
             }
         }
         stops
@@ -461,13 +466,13 @@ impl StackDialog for GradientEditorDialog {
                 let given = value.as_array().map(Vec::len);
                 fields[field] = value;
                 let (resolved, live) = self.resolve_words(&fields[KEY]);
-                fields[KEY] = resolved;
+                fields[KEY] = resolved.clone();
                 let stops = stops_from_json(&fields).ok_or_else(|| format!("field `{field}`: the gradient needs at least two colour stops"))?;
                 // Every stop the command takes is kept: none may go missing on the way into the editor.
                 if field == KEY && given != Some(stops.color.len()) {
                     return Err(format!("field `{field}`: a colour the editor cannot read"));
                 }
-                self.draft.stops = self.tag_live(stops, &live);
+                self.draft.stops = self.tag_live(stops, &resolved, &live);
             }
             _ => return Err(format!("the Gradient Editor has no field `{field}`")),
         }

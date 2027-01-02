@@ -281,6 +281,26 @@ fn a_selected_gradient_fill_layer_shows_its_rows_with_a_mask_targeted() {
     }
 }
 
+/// A vector mask added to a gradient fill layer is targeted and Properties shows its Density and Feather, whether the
+/// layer page was asked for by the layer's creation or by a preview click with the layer mask targeted.
+#[test]
+fn a_vector_mask_added_to_a_gradient_fill_layer_shows_its_density_and_feather() {
+    for preview_click in [false, true] {
+        let mut h = app();
+        h.state_mut().run("layer.newFillLayer.gradient", json!({})).unwrap();
+        crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
+        h.run_steps(4);
+        assert!(h.query_all_by_label("Feather").next().is_none(), "preview click {preview_click}: the layer page has no Feather row");
+        if preview_click {
+            click_preview(&mut h);
+        }
+        h.state_mut().run("layer.vectorMask.revealAll", json!({})).unwrap();
+        h.run_steps(4);
+        assert!(h.state().ui.vector_mask_target, "preview click {preview_click}: the vector mask is targeted");
+        assert!(h.query_all_by_label("Feather").next().is_some(), "preview click {preview_click}: Properties shows the vector mask's Feather");
+    }
+}
+
 #[test]
 fn save_as_preset_adds_the_edited_gradient_and_keeps_the_dialog_open() {
     let mut h = app();

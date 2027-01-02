@@ -149,6 +149,7 @@ impl PhotocraftApp {
                 self.ui.mask_target = t == ChannelTarget::LayerMask;
                 self.ui.vector_mask_target = t == ChannelTarget::VectorMask;
             }
+            self.show_gradient_fill_vector_mask_page();
             self.sync_mask_targets();
         }
         // Find Layers sets the Layers panel's Name filter however it runs: the menu, the shortcut,
@@ -853,6 +854,20 @@ impl PhotocraftApp {
         }
     }
 
+    /// While the active gradient fill layer's vector mask is the target, Properties shows the mask's Density and
+    /// Feather, not the layer page the Gradient tool's preview click or the layer's creation asked for
+    /// (`properties_layer`).
+    fn show_gradient_fill_vector_mask_page(&mut self) {
+        if !self.ui.vector_mask_target {
+            return;
+        }
+        let Some(st) = self.session.active() else { return };
+        let gradient_fill = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::gradient_ui::fill_of(l).is_some());
+        if gradient_fill {
+            self.ui.properties_layer = None;
+        }
+    }
+
     /// Updates secondary UI state following command execution.
     fn sync_command_side_effects(
         &mut self,
@@ -881,6 +896,7 @@ impl PhotocraftApp {
             self.ui.vector_mask_target = !masks.0 && masks.1;
             // Keep Properties on the new layer contents, as on main (#3369).
             self.ui.properties_layer = self.session.active().and_then(|st| st.active_layer).map(|l| l.0);
+            self.show_gradient_fill_vector_mask_page();
         }
         if result.is_ok() && creates_adjustment_or_fill {
             // Properties comes to the front, shown and expanded, so the new layer's settings can
@@ -964,6 +980,7 @@ impl PhotocraftApp {
             // mask made from a path becomes the active path.
             self.ui.vector_mask_target = true;
             self.ui.mask_target = false;
+            self.show_gradient_fill_vector_mask_page();
             if matches!(id, "layer.vectorMask.currentPath" | "layer.vectorMask.fromPath") {
                 self.ui.selected_path = Some("layer".into());
                 self.ui.selected_path_saved = false;
