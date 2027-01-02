@@ -1,5 +1,6 @@
 //! The Adjustments panel: a grid of one-click adjustment layers. Also the Properties panel menu's adjustment entries
-//! before the dock's own rows: Auto-Select Parameter, then the adjustment's Reset command.
+//! before the dock's own rows: Auto-Select Parameter, then the adjustment's Reset command. A Channel Mixer layer also
+//! lists the Save, Load and Delete preset rows (disabled placeholders) before its Reset.
 
 use std::sync::Arc;
 
@@ -45,7 +46,8 @@ fn command(kind: AdjustmentKind) -> String {
 #[command(prefix = "properties")]
 pub(crate) enum PropertiesCommand {
     /// A check item that keeps its state. For a Vibrance layer, selecting the layer gives its first field the keyboard
-    /// focus (#19661); what it does for the other layers beyond keeping its state was not measured.
+    /// focus (#19661); what it does for the other layers beyond keeping its state was not measured. For a Channel Mixer
+    /// layer it is shown disabled and unchecked, and firing it changes nothing (the status bar says why).
     #[command(label = "Auto-Select Parameter")]
     AutoSelectParameter,
     #[command(label = "Reset Color Balance")]
@@ -64,7 +66,8 @@ pub(crate) enum PropertiesCommand {
     /// Load a Channel Mixer preset file (not yet supported; shown disabled).
     #[command(label = "Load Channel Mixer Preset…")]
     LoadChannelMixerPreset,
-    /// Delete the current user Channel Mixer preset (greyed while Default or Custom is active).
+    /// Delete the current user Channel Mixer preset (not yet supported: user presets do not exist, so the entry is
+    /// shown disabled).
     #[command(label = "Delete Current Preset")]
     DeleteChannelMixerPreset,
     /// A Channel Mixer layer back to Default (identity mix, Constant 0, Monochrome off), keeping the selected Output
@@ -224,19 +227,32 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
         if let Some(changed) = channel_mixer {
             states.push((
                 CommandRef::from(PropertiesCommand::AutoSelectParameter),
-                CommandState::new().enabled(false).checked(false).title(tl!("Auto-Select Parameter")).hint(tl!("Not yet supported for Channel Mixer layers.")),
+                CommandState::new()
+                    .enabled(false)
+                    .checked(false)
+                    .title(tl!("Auto-Select Parameter"))
+                    .hint(placeholder_hint(PropertiesCommand::AutoSelectParameter, true).unwrap_or_default()),
             ));
             states.push((
                 CommandRef::from(PropertiesCommand::SaveChannelMixerPreset),
-                CommandState::new().enabled(false).title(tl!("Save Channel Mixer Preset…")).hint(tl!("Channel Mixer preset files are not yet supported.")),
+                CommandState::new()
+                    .enabled(false)
+                    .title(tl!("Save Channel Mixer Preset…"))
+                    .hint(placeholder_hint(PropertiesCommand::SaveChannelMixerPreset, true).unwrap_or_default()),
             ));
             states.push((
                 CommandRef::from(PropertiesCommand::LoadChannelMixerPreset),
-                CommandState::new().enabled(false).title(tl!("Load Channel Mixer Preset…")).hint(tl!("Channel Mixer preset files are not yet supported.")),
+                CommandState::new()
+                    .enabled(false)
+                    .title(tl!("Load Channel Mixer Preset…"))
+                    .hint(placeholder_hint(PropertiesCommand::LoadChannelMixerPreset, true).unwrap_or_default()),
             ));
             states.push((
                 CommandRef::from(PropertiesCommand::DeleteChannelMixerPreset),
-                CommandState::new().enabled(false).title(tl!("Delete Current Preset")).hint(tl!("No user Channel Mixer preset is selected.")),
+                CommandState::new()
+                    .enabled(false)
+                    .title(tl!("Delete Current Preset"))
+                    .hint(placeholder_hint(PropertiesCommand::DeleteChannelMixerPreset, true).unwrap_or_default()),
             ));
             states.push((CommandRef::from(PropertiesCommand::ResetChannelMixer), CommandState::new().enabled(changed).title(tl!("Reset Channel Mixer"))));
         }
@@ -275,18 +291,43 @@ fn reset_values(app: &PhotocraftApp, id: LayerId, current: &Adjustment) -> Optio
     Some(params.into())
 }
 
+/// Why the entry `id` of the menu does nothing when fired now, in the UI language: Save, Load and Delete Current
+/// Preset are placeholders, and Auto-Select Parameter is one while a Channel Mixer layer is shown. The menu greys them
+/// with this text as the hint. `None` for any other command.
+pub(crate) fn unsupported_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    let command = PropertiesCommand::from_ref(&CommandRef::new(id))?;
+    placeholder_hint(command, channel_mixer_layer(app).is_some()).map(str::to_owned)
+}
+
+/// The hint of a placeholder entry (`None` for a working one); `channel_mixer` is whether a Channel Mixer layer is shown.
+fn placeholder_hint(command: PropertiesCommand, channel_mixer: bool) -> Option<&'static str> {
+    match command {
+        PropertiesCommand::AutoSelectParameter if channel_mixer => Some(tl!("Not yet supported for Channel Mixer layers.")),
+        PropertiesCommand::SaveChannelMixerPreset | PropertiesCommand::LoadChannelMixerPreset => Some(tl!("Channel Mixer preset files are not yet supported.")),
+        PropertiesCommand::DeleteChannelMixerPreset => Some(tl!("No user Channel Mixer preset is selected.")),
+        _ => None,
+    }
+}
+
 /// Runs a fired entry of the menu; `false` for another command. Reset runs the engine command when there is a value
 /// to restore (Reset Vibrance: the layer's kind defaults) and drops a running preview of the layer, as the panel's Reset
-/// button does.
+/// button does. A placeholder entry (see [`unsupported_refusal`]) changes nothing and says why in the status bar, as
+/// a refusal, whichever way it was fired (a bound key, the menu).
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if PropertiesCommand::from_ref(command).is_some()
+        && let Some(reason) = unsupported_refusal(app, &command.id)
+    {
+        app.ui.status = reason;
+        app.ui.status_error = true;
+        return true;
+    }
     match PropertiesCommand::from_ref(command) {
         Some(PropertiesCommand::AutoSelectParameter) => {
-            if channel_mixer_layer(app).is_none() {
-                set_saved_value(ctx, &AUTO_SELECT, !auto_select(ctx));
-                ctx.request_repaint();
-            }
+            set_saved_value(ctx, &AUTO_SELECT, !auto_select(ctx));
+            ctx.request_repaint();
             true
         }
+        // Refused above; the arm keeps the match exhaustive.
         Some(PropertiesCommand::SaveChannelMixerPreset | PropertiesCommand::LoadChannelMixerPreset | PropertiesCommand::DeleteChannelMixerPreset) => true,
         Some(PropertiesCommand::ResetChannelMixer) => {
             let target = channel_mixer_layer(app).filter(|(_, current)| channel_mixer_changed(app, current)).map(|(id, current)| (id, current.clone()));
@@ -295,7 +336,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
                 // the "Modify Channel Mixer Layer" history state (#25596).
                 let params = crate::adjust_editors::layer_reset(app, id, &current);
                 if let Err(err) = app.run(SET_ADJUSTMENT, params) {
-                    app.ui.status = err;
+                    app.ui.status = crate::app::refusal_status(&err);
                     app.ui.status_error = true;
                 }
                 app.live_adjust = None;
@@ -306,7 +347,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             let params = photo_filter_layer(app).and_then(|(id, current)| reset_values(app, id, current));
             if let Some(params) = params {
                 if let Err(err) = app.run(SET_ADJUSTMENT, params) {
-                    app.ui.status = err;
+                    app.ui.status = crate::app::refusal_status(&err);
                     app.ui.status_error = true;
                 }
                 app.live_adjust = None;
@@ -334,7 +375,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
                         }
                     }
                     Err(err) => {
-                        app.ui.status = err;
+                        app.ui.status = crate::app::refusal_status(&err);
                         app.ui.status_error = true;
                     }
                 }
@@ -346,7 +387,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             // With no Vibrance layer shown, the command is not the menu's: it goes on to the engine dispatch.
             let Some((id, _)) = vibrance_layer(app) else { return false };
             if let Err(err) = app.run(RESET, json!({"layer": id.0})) {
-                app.ui.status = err;
+                app.ui.status = crate::app::refusal_status(&err);
                 app.ui.status_error = true;
             }
             app.live_adjust = None;

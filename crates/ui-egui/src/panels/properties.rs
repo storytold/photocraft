@@ -65,6 +65,11 @@ pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: 
     masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
 }
 
+/// Why a fired entry of the menu does nothing because it is not supported yet; `None` for any other command.
+pub(super) fn unsupported_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    adjustments::unsupported_refusal(app, id)
+}
+
 #[cfg(test)]
 mod channel_mixer_layer_flyout_tests;
 #[cfg(test)]

@@ -100,18 +100,28 @@ fn a_channel_mixer_layer_lists_its_entries_in_order_with_greying_and_hints() {
     );
     assert_eq!(state(&app, PropertiesCommand::ResetChannelMixer), CommandState::new().enabled(false).title("Reset Channel Mixer"));
 
-    // Firing any disabled row changes nothing, records no history, and does not toggle Auto-Select Parameter.
+    // Firing any disabled row changes nothing, records no history, and does not toggle Auto-Select Parameter. A
+    // placeholder says why in the status bar, and a control-channel call is refused with the same reason.
     let before_history = history(&app);
     let before_auto = auto_select(app.ctx());
-    for disabled in [
-        PropertiesCommand::AutoSelectParameter,
-        PropertiesCommand::SaveChannelMixerPreset,
-        PropertiesCommand::LoadChannelMixerPreset,
-        PropertiesCommand::DeleteChannelMixerPreset,
-        PropertiesCommand::ResetChannelMixer,
+    let ctx = app.ctx().clone();
+    for (placeholder, hint) in [
+        (PropertiesCommand::AutoSelectParameter, "Not yet supported for Channel Mixer layers."),
+        (PropertiesCommand::SaveChannelMixerPreset, "Channel Mixer preset files are not yet supported."),
+        (PropertiesCommand::LoadChannelMixerPreset, "Channel Mixer preset files are not yet supported."),
+        (PropertiesCommand::DeleteChannelMixerPreset, "No user Channel Mixer preset is selected."),
     ] {
-        fire(&mut app, disabled);
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        fire(&mut app, placeholder);
+        assert_eq!(app.ui.status, hint);
+        assert!(app.ui.status_error);
+        let refused = crate::menus::invoke(&mut app, &ctx, &cmd(placeholder).id, json!({}));
+        assert!(refused.is_err_and(|error| error.contains(hint)), "{placeholder:?} is refused with its reason, not reported as success");
     }
+    app.ui.status.clear();
+    app.ui.status_error = false;
+    fire(&mut app, PropertiesCommand::ResetChannelMixer);
     assert_eq!(history(&app), before_history);
     assert_eq!(auto_select(app.ctx()), before_auto);
     assert!(app.ui.status.is_empty(), "{}", app.ui.status);
