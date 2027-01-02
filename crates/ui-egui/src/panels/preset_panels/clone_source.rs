@@ -1,5 +1,6 @@
 //! The Clone Source panel: five source slots, the slot's offset, scale, rotation and flips, and the overlay options.
-//! Every edit is a `cloneSource.*` engine command.
+//! Every edit is a `cloneSource.*` engine command. The panel's own menu (#27613) lists the five sources, Reset Transform
+//! and the four overlay settings: each row is the command the panel's control runs, with that command's own params.
 
 use craft::behavior::{EditEvent, GestureId, Mixed};
 use craft::ui::buttons::{Button, ToggleButton};
@@ -8,8 +9,10 @@ use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, Show
 use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
+use craft::ui::menu::PanelRow;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{LengthUnits, UnitKind};
+use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::env::{Label, LengthUnits, UnitKind};
 use craft::ui::text::{LinkedFields, NumberField};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
@@ -212,4 +215,107 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let params = json!({"show": o.show, "opacity": o.opacity, "clipped": o.clipped, "autoHide": o.auto_hide, "invert": o.invert, "blend": o.blend});
         edit(app, "cloneSource.overlay", params, gesture);
     }
+}
+
+const SELECT: &str = "cloneSource.select";
+const RESET: &str = "cloneSource.resetTransform";
+const OVERLAY: &str = "cloneSource.overlay";
+/// The panel's own command of an overlay row: it is no engine command. Its id and params name the setting and stay the
+/// same whatever the setting is, so that a row's identity (its shortcut, its place in Edit › Menus) does not change
+/// when the setting does; it reads the setting when it runs and runs [`OVERLAY`] with the other value.
+const TOGGLE_OVERLAY: &str = "cloneSource.toggleOverlay";
+
+/// Reads one overlay setting.
+type OverlayRead = fn(&photocraft_engine::presets::clone_source::CloneOverlay) -> bool;
+
+/// The overlay settings the menu switches: the key `cloneSource.overlay` takes, and the setting it reads.
+const OVERLAY_KEYS: [(&str, OverlayRead); 4] = [("show", |o| o.show), ("clipped", |o| o.clipped), ("autoHide", |o| o.auto_hide), ("invert", |o| o.invert)];
+
+fn source_command(index: usize) -> CommandRef {
+    CommandRef::with_params(SELECT, json!({ "index": index }))
+}
+
+fn reset_command() -> CommandRef {
+    CommandRef::with_params(RESET, json!({}))
+}
+
+/// The row that switches the overlay setting `key`: the same command whatever the setting is now.
+fn overlay_command(key: &str) -> CommandRef {
+    CommandRef::with_params(TOGGLE_OVERLAY, json!({ "setting": key }))
+}
+
+/// The menu's own rows in the reference order, then the dock adds Close and Close Tab Group. Lock Frame is left out
+/// until the panel has that setting.
+pub(crate) fn menu_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    let label = |text: &str, command| PanelRow::Labelled(Label::from(text.to_owned()), command);
+    let switch = |text: &str, at: usize| label(text, overlay_command(OVERLAY_KEYS[at].0));
+    vec![
+        label(tl!("Source 1"), source_command(0)),
+        label(tl!("Source 2"), source_command(1)),
+        label(tl!("Source 3"), source_command(2)),
+        label(tl!("Source 4"), source_command(3)),
+        label(tl!("Source 5"), source_command(4)),
+        PanelRow::Separator,
+        label(tl!("Reset Transform"), reset_command()),
+        PanelRow::Separator,
+        switch(tl!("Show Overlay"), 0),
+        switch(tl!("Clip to Brush Tip"), 1),
+        switch(tl!("Auto Hide Overlay"), 2),
+        switch(tl!("Invert Overlay"), 3),
+    ]
+}
+
+/// What the menu's entries show, read from the clone sources: the current one, whether its transform is changed, the
+/// switches.
+#[derive(craft::ui::contract::MemoProps)]
+struct MenuFacts {
+    active: usize,
+    resets: bool,
+    overlay: [bool; 4],
+}
+
+fn menu_facts(app: &PhotocraftApp) -> MenuFacts {
+    let clone = &app.session.presets().clone;
+    let slot = clone.active();
+    // The command rewrites W, H, the angle and the flips to their defaults, so any difference counts, however small
+    // (`is_identity` allows 1e-9 and takes 360 degrees for none).
+    let resets = slot.scale != [100.0, 100.0] || slot.rotation != 0.0 || slot.flip_h || slot.flip_v;
+    MenuFacts { active: clone.active, resets, overlay: OVERLAY_KEYS.map(|(_, read)| read(&clone.overlay)) }
+}
+
+/// Whether each entry can run and is checked now: the same with no document open.
+fn menu_states(facts: &MenuFacts) -> Vec<(CommandRef, CommandState)> {
+    let mut out: Vec<_> = (0..photocraft_engine::presets::clone_source::SLOTS)
+        .map(|i| (source_command(i), CommandState::new().enabled(true).checked(facts.active == i)))
+        .collect();
+    out.push((reset_command(), CommandState::new().enabled(facts.resets)));
+    out.extend(OVERLAY_KEYS.iter().zip(facts.overlay).map(|((key, _), on)| (overlay_command(key), CommandState::new().enabled(true).checked(on))));
+    out
+}
+
+/// [`menu_states`], derived from what it reads.
+pub(crate) fn menu_source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    let facts = menu_facts(app);
+    crate::app::framework::derived_states(app, name, &facts, || menu_states(&facts))
+}
+
+/// Runs the row `command` when it is an overlay row of this menu, and reports whether it is. The other rows are engine
+/// commands the framework runs as they are. An unknown `setting` goes to the status line.
+pub(crate) fn menu_run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
+    if command.id != TOGGLE_OVERLAY {
+        return false;
+    }
+    let overlay = &app.session.presets().clone.overlay;
+    let setting = command.params.get("setting").and_then(Value::as_str);
+    match OVERLAY_KEYS.iter().find(|(key, _)| Some(*key) == setting) {
+        Some((key, read)) => {
+            let now = !read(overlay);
+            run(app, OVERLAY, json!({ *key: now }));
+        }
+        None => {
+            app.ui.status = tl!("The parameter `setting` is missing or none of show, clipped, autoHide, invert.").to_owned();
+            app.ui.status_error = true;
+        }
+    }
+    true
 }
