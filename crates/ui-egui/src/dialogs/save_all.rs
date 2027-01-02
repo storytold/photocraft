@@ -312,6 +312,8 @@ fn finish(app: &mut PhotocraftApp) {
             .map(|i| &app.session.documents()[i])
             .is_none_or(|st| !st.file_in_question && revision.map_or(st.at_saved_revision(), |r| st.revision == r))
     };
+    let unconfirmed = app.services.write_unconfirmed;
+    let started = run.saved.iter().filter(|&&(doc, rev)| rev.is_some() || kept(app, (doc, rev))).count();
     let saved = run.saved.iter().filter(|&&saved| kept(app, saved)).count();
     run.unsaved.retain(|&(doc, _)| index_of(app, doc).is_some_and(|i| !app.session.documents()[i].at_saved_revision()));
     for st in app.session.documents() {
@@ -323,17 +325,54 @@ fn finish(app: &mut PhotocraftApp) {
             run.unsaved.push((id, st.doc.name.clone()));
         }
     }
-    let saved = saved.to_string();
     if run.unsaved.is_empty() {
-        app.ui.status = crate::i18n::fmt(tl!("Documents saved: {saved}"), &[("saved", &saved)]);
+        let count = if unconfirmed { started } else { saved }.to_string();
+        let template = if unconfirmed { tl!("Downloads started: {saved}") } else { tl!("Documents saved: {saved}") };
+        app.ui.status = crate::i18n::fmt(template, &[("saved", &count)]);
         app.ui.status_error = false;
         return;
     }
-    let unsaved = run.unsaved.len().to_string();
-    app.ui.status = crate::i18n::fmt(tl!("Documents saved: {saved}. Not saved: {unsaved}"), &[("saved", &saved), ("unsaved", &unsaved)]);
+    let (status, title) = if unconfirmed {
+        let started = started.to_string();
+        let edited_after = run.unsaved.iter().filter(|&&(doc, _)| run.saved.iter().any(|&(d, _)| d == doc)).count();
+        let not_downloaded = run.unsaved.len().saturating_sub(edited_after);
+        match (not_downloaded, edited_after) {
+            (0, edited) => {
+                let edited = edited.to_string();
+                (
+                    crate::i18n::fmt(tl!("Downloads started: {saved}. Unsaved changes: {unsaved}"), &[("saved", &started), ("unsaved", &edited)]),
+                    tl!("Some documents have unsaved changes"),
+                )
+            }
+            (missing, 0) => {
+                let missing = missing.to_string();
+                (
+                    crate::i18n::fmt(tl!("Downloads started: {saved}. Not downloaded: {unsaved}"), &[("saved", &started), ("unsaved", &missing)]),
+                    tl!("Some documents were not downloaded"),
+                )
+            }
+            (missing, edited) => {
+                let (missing, edited) = (missing.to_string(), edited.to_string());
+                (
+                    crate::i18n::fmt(
+                        tl!("Downloads started: {saved}. Not downloaded: {missing}. Unsaved changes: {unsaved}"),
+                        &[("saved", &started), ("missing", &missing), ("unsaved", &edited)],
+                    ),
+                    tl!("Some documents were not downloaded or have unsaved changes"),
+                )
+            }
+        }
+    } else {
+        let (saved, unsaved) = (saved.to_string(), run.unsaved.len().to_string());
+        (
+            crate::i18n::fmt(tl!("Documents saved: {saved}. Not saved: {unsaved}"), &[("saved", &saved), ("unsaved", &unsaved)]),
+            tl!("Some documents were not saved"),
+        )
+    };
+    app.ui.status = status;
     app.ui.status_error = true;
     let lines = run.unsaved.into_iter().map(|(_, line)| line).collect();
-    crate::notices::post(app, tl!("Some documents were not saved"), lines, Tone::Bad, None);
+    crate::notices::post(app, title, lines, Tone::Bad, None);
 }
 
 #[cfg(test)]
