@@ -98,16 +98,9 @@ pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surfac
 
 /// Conversion can supply off-canvas cache pixels. Keep the fill/stroke split over
 /// those pixels while still anchoring both paints to the original canvas.
-pub(crate) fn split_for_render(
-    sh: &ShapeLayer,
-    canvas: Rect,
-    rect: Rect,
-    depth: SampleType,
-    patterns: &[Pattern],
-    space: PatternSpace,
-) -> Option<(Surface, Surface)> {
+pub(crate) fn split_for_render(sh: &ShapeLayer, canvas: Rect, rect: Rect, depth: SampleType, patterns: &PreparedPatterns) -> Option<(Surface, Surface)> {
     let clip = if canvas.contains_rect(&rect) { canvas } else { cached_clip(sh, canvas) };
-    split_in_clip(sh, canvas, clip, depth, patterns, space)
+    split_in_clip(sh, canvas, clip, depth, patterns)
 }
 
 fn cached_clip(sh: &ShapeLayer, canvas: Rect) -> Rect {
@@ -431,11 +424,13 @@ fn fitting_cache(sh: &ShapeLayer, fmt: PixelFormat) -> Option<&Surface> {
 
 /// [`split`] with the document's pattern paints for vector strokes.
 pub fn split_with_patterns(sh: &ShapeLayer, canvas: Rect, depth: SampleType, patterns: &[Pattern], space: PatternSpace) -> Option<(Surface, Surface)> {
-    split_in_clip(sh, canvas, canvas, depth, patterns, space)
+    let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES).in_space(space);
+    split_in_clip(sh, canvas, canvas, depth, &prepared)
 }
 
 /// The split rendered over `clip`, both paints anchored to `canvas`.
-fn split_in_clip(sh: &ShapeLayer, canvas: Rect, clip: Rect, depth: SampleType, patterns: &[Pattern], space: PatternSpace) -> Option<(Surface, Surface)> {
+fn split_in_clip(sh: &ShapeLayer, canvas: Rect, clip: Rect, depth: SampleType, prepared: &PreparedPatterns) -> Option<(Surface, Surface)> {
+    let (patterns, space) = (prepared.source(), prepared.space());
     let fmt = PixelFormat::RGBA8.with_sample(depth);
     let generation = photocraft_raster::spill::read_error_generation();
     let stroke = sh.stroke.as_ref()?;
@@ -462,8 +457,7 @@ fn split_in_clip(sh: &ShapeLayer, canvas: Rect, clip: Rect, depth: SampleType, p
     if let Some(parts) = get(cache(), key) {
         return Some(parts);
     }
-    let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES).in_space(space);
-    let compiled = crate::par::nested(|| CompiledSplit::new_over(sh, clip, canvas, &prepared));
+    let compiled = crate::par::nested(|| CompiledSplit::new_over(sh, clip, canvas, prepared));
     let mut parts = compiled.render(fmt, clip);
     if let Some(cache) = fitting_cache(sh, fmt) {
         fit_stroke(&mut parts, cache, clip, compiled.cached_pattern);
@@ -670,7 +664,8 @@ mod tests {
         cache.write_region(outside, &expanded.read_region(outside));
         sh.cache = Some(cache);
         let original = split(&sh, canvas, SampleType::U8).unwrap();
-        let crossing = split_for_render(&sh, canvas, reach, SampleType::U8, &[], PatternSpace::Mode(ColorMode::Rgb)).unwrap();
+        let no_patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
+        let crossing = split_for_render(&sh, canvas, reach, SampleType::U8, &no_patterns).unwrap();
         assert!(crossing.0.read_region(outside).iter().any(|&x| x > 0.0));
         for (part, expected) in [(&crossing.0, &original.0), (&crossing.1, &original.1)] {
             assert!(part.read_region(canvas) == expected.read_region(canvas));
@@ -973,5 +968,29 @@ mod pattern_retention_tests {
         let cx = Ctx::for_doc(&doc, &cached);
         let _ = cx.projected_shapes.split_with(id, &sh, canvas, None, &cx, &InfallibleBufferAlloc).unwrap();
         assert!(cx.projected_shapes.shapes.lock().unwrap().slots.contains_key(&(id, None)), "projected slot must retain in-budget pattern");
+    }
+
+    /// #35014: RGB compositing must pass the render's shared `PreparedPatterns` into
+    /// `shape_split::split_for_render` instead of rebuilding a fresh `PreparedPatterns` per miss.
+    #[test]
+    fn rgb_compositor_shares_prepared_patterns_across_split_cache_misses() {
+        let canvas = Rect::new(0, 0, 40, 40);
+        let pat_id = "rgb-split-shared-35014";
+        let mut sh = pattern_stroked_shape(pat_id, pat_id);
+        sh.cache = Some(photocraft_vector::render_shape(&sh, PixelFormat::RGBA8, canvas));
+        let mut doc = Document::new("rgb-split-shared", Size::new(40, 40), ColorMode::Rgb, SampleType::U8);
+        doc.patterns = vec![paintable_pattern(pat_id)];
+        let mut layer = Layer::new("shape", LayerContent::Shape(sh.clone()));
+        layer.fill_opacity = 0.5;
+        doc.layers.push(layer);
+
+        let prepared = PreparedPatterns::new(&doc.patterns, PREPARED_PATTERN_BYTES).in_doc(&doc);
+        assert!(!prepared.retains(pat_id, pat_id));
+        let cx = Ctx::for_doc(&doc, &prepared);
+        let rendered = crate::render::render_tiled_with_alloc(&doc, canvas, 16, &cx, None, &InfallibleBufferAlloc).unwrap();
+
+        assert!(prepared.retains(pat_id, pat_id), "RGB compositor must populate the render's shared PreparedPatterns when splitting a pattern stroke");
+        let (_, stroke) = split_with_patterns(&sh, canvas, SampleType::U8, &doc.patterns, PatternSpace::of(&doc)).unwrap();
+        assert!(rendered.px.iter().any(|p| p[3] > 0.0) && stroke.pixel(4, 20)[3] > 0.0);
     }
 }
