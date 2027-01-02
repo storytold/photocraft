@@ -50,7 +50,13 @@ fn left_aligned_right_to_left_lines_and_list_numbers_stand_at_the_right_edge() {
                 let first = i == 0 || l.lines[i - 1].paragraph != ln.paragraph;
                 // #31460: a one-digit numbered LTR box item hangs its wrapped lines at the
                 // measured 34 px at 18 px, scaled to the font size; RTL and area keep SIZE.
-                let inset = if first { 0.0 } else if !right_to_left && is_box { 34.0 / 18.0 * SIZE } else { SIZE };
+                let inset = if first {
+                    0.0
+                } else if !right_to_left && is_box {
+                    34.0 / 18.0 * SIZE
+                } else {
+                    SIZE
+                };
                 let gap = if right_to_left { WIDTH - ln.x1 } else { ln.x0 };
                 assert!((gap - inset).abs() < 0.05, "right to left {right_to_left}, line {i}: {ln:?}");
             }
