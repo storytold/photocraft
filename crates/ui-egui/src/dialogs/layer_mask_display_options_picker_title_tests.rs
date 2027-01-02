@@ -14,7 +14,6 @@ fn only_the_layer_mask_swatch_names_the_nested_picker_mask_color() {
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.run("layer.new.layer", json!({"name": "Masked"})).unwrap();
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
-    app.run("channel.new", json!({"name": "Alpha"})).unwrap();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 750.0)).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
             if ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
