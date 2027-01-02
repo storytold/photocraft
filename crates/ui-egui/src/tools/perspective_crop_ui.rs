@@ -508,7 +508,12 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PerspectiveCrop, _respo
 /// The control reads the frame's keys itself and an applied quad is gone from the tool, so a second pass of the frame
 /// applies nothing of the first.
 pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
-    if app.ui.tool != Tool::PerspectiveCrop || app.session.active().is_none() || app.canvas_tools.perspective.tool.quad().is_none() {
+    if app.ui.tool != Tool::PerspectiveCrop
+        || app.session.active().is_none()
+        || app.canvas_tools.perspective.tool.quad().is_none()
+        // The quad takes presses even outside its edges. Leave the canvas to the gallery's pins (#34520).
+        || crate::blur_pins::gallery_open(app)
+    {
         app.canvas_tools.perspective.zone = None;
         app.canvas_tools.perspective.drag_from = None;
         return;
