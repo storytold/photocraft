@@ -390,17 +390,18 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
     let measured_source = measured && source.is_some();
     let inten = if measured_source { 1.0 } else { o.intensity / 100.0 };
     // A nearly flat source cannot supply useful contrast. Shift that channel's mean but
-    // retain the target's deviations, just as for a nearly flat target. The source's
-    // contrast ratio is phased in only across the numerical low-spread guard. A real but
-    // low-contrast source still supplies its measured ratio instead of being attenuated.
+    // retain the target's deviations, just as for a nearly flat target. In Lab space a single
+    // differing pixel or soft selection edge can reach a spread around 1e-3..0.5, so ramp the
+    // ratio in over the first half Lab unit while preserving real low-contrast sources intact.
     const LOW_SPREAD: f32 = 1e-4;
-    let spread_ratio = |target: f32, src: f32| {
+    const NEAR_FLAT_LAB_SOURCE: f32 = 0.5;
+    let spread_ratio = |target: f32, src: f32, source_guard: f32| {
         if target > LOW_SPREAD {
             let ratio = src / target;
-            if src >= LOW_SPREAD {
+            if src >= source_guard {
                 ratio
             } else {
-                let weight = (src / LOW_SPREAD).clamp(0.0, 1.0);
+                let weight = (src / source_guard).clamp(0.0, 1.0);
                 1.0 + weight * (ratio - 1.0)
             }
         } else {
@@ -408,7 +409,7 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
         }
     };
     if o.neutralize && o.eight_bit_rgb && o.luminance == 100.0 && o.intensity == 100.0 && fade == 0.0 {
-        let scale: [f32; 3] = std::array::from_fn(|k| spread_ratio(target.opponent_std[k], src.opponent_std[k]));
+        let scale: [f32; 3] = std::array::from_fn(|k| spread_ratio(target.opponent_std[k], src.opponent_std[k], LOW_SPREAD));
         let white = to_opponent([1.0; 3])[0];
         for q in px.iter_mut().filter(|q| q[3] > 0.0) {
             let v = to_opponent([q[0], q[1], q[2]]);
@@ -422,7 +423,17 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
         }
         return;
     }
-    let scale = |k: usize| spread_ratio(target.std[k], src.std[k]);
+    // A high-contrast near-gray source still passes on its low chroma spread, so the near-flat
+    // fallback applies only when the source is near-flat overall. Its weight fades linearly from
+    // 1 for a flat source to 0 as the widest Lab spread reaches `NEAR_FLAT_LAB_SOURCE`, so every
+    // channel keeps its exact measured ratio from 0.5 upward and narrow channels of a low-contrast
+    // near-gray source are no longer blended with target color.
+    let widest = src.std.iter().copied().fold(0.0, f32::max);
+    let flatness = (1.0 - widest / NEAR_FLAT_LAB_SOURCE).clamp(0.0, 1.0);
+    let scale = |k: usize| {
+        let ratio = spread_ratio(target.std[k], src.std[k], LOW_SPREAD);
+        ratio + flatness * (1.0 - ratio)
+    };
     // With a source, Color Intensity adds to the colour contrast taken from the source.
     let chroma = |k: usize| if measured_source { intensity_gain(scale(k), o.intensity) } else { scale(k) };
     let mut dst_mean = src.mean;
