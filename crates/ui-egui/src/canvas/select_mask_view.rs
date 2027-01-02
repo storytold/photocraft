@@ -457,6 +457,12 @@ mod tests {
         let full_edge = edge_x(&full, 1);
         let proxy_edge = edge_x(&proxy, 4);
         assert!((full_edge - proxy_edge).abs() <= 2.5, "full edge at x={full_edge}, proxy edge at x={proxy_edge}");
+
+        // Radius 100 on the proxy is 25 proxy px, capped at 16 (64 full-size px): exactly what Radius 64
+        // gives there. Without the scale forwarded, 25 proxy px would reach 100 full-size px and the edge move.
+        let at_cap = preview_proxy(crate::proxy::proxy_document(&doc, 4), active, &json!({"radius": 64}), &view, 4, None).expect("proxy preview at the cap");
+        let cap_edge = edge_x(&at_cap, 4);
+        assert!((proxy_edge - cap_edge).abs() <= 1e-3, "proxy edge at Radius 100 x={proxy_edge}, at Radius 64 x={cap_edge}");
     }
 }
 
