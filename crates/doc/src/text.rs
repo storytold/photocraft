@@ -345,6 +345,33 @@ impl ParagraphStyle {
     }
 }
 
+impl ParagraphStyle {
+    /// The side box and area text sets its lines to; not for point text and the Block layout of
+    /// Dynamic Text, which use the stored alignment. Horizontal text set right-to-left keeps Left as
+    /// its stored alignment, but its lines start at the right edge (#31461), and keeps Right as its
+    /// stored alignment, but its lines start at the left edge (#33736). Vertical type and a
+    /// direction taken from the text (Auto) keep the stored side.
+    pub fn box_align(&self, vertical: bool) -> TextAlign {
+        if self.set_from_right(vertical) {
+            TextAlign::Right
+        } else if self.set_from_left(vertical) {
+            TextAlign::Left
+        } else {
+            self.align
+        }
+    }
+
+    /// Whether box and area text stored as Left is set from the right edge.
+    pub fn set_from_right(&self, vertical: bool) -> bool {
+        self.align == TextAlign::Left && self.direction == TextDirection::Rtl && !vertical
+    }
+
+    /// Whether box and area text stored as Right is set from the left edge.
+    pub fn set_from_left(&self, vertical: bool) -> bool {
+        self.align == TextAlign::Right && self.direction == TextDirection::Rtl && !vertical
+    }
+}
+
 impl Default for ParagraphStyle {
     fn default() -> Self {
         Self {

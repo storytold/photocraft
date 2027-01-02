@@ -288,6 +288,27 @@ fn first_align(t: &TextLayer) -> TextAlign {
     t.paragraph_runs().first().map(|p| p.style.align).unwrap_or_default()
 }
 
+/// The widest line when its horizontal box alignment reverses in point text.
+/// For stored Left the point offset is the start indent. For Right it depends on the new line width.
+fn widest_rtl_box_line(t: &TextLayer, l: &photocraft_text::TextLayout) -> Option<(usize, Option<f32>)> {
+    let (index, line) = l.lines.iter().enumerate().max_by(|(_, a), (_, b)| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0)))?;
+    let start = photocraft_text::layout::split_paragraphs(&t.text).get(line.paragraph)?.start;
+    let mut end = 0usize;
+    let runs = t.paragraph_runs();
+    let run = runs.iter().find(|run| {
+        end = end.saturating_add(run.len);
+        start < end
+    });
+    let style = &run.or(runs.last())?.style;
+    if style.set_from_right(l.vertical) {
+        Some((index, Some(style.start_indent_pt * l.px_per_pt)))
+    } else if style.set_from_left(l.vertical) {
+        Some((index, None))
+    } else {
+        None
+    }
+}
+
 fn char_index(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())].chars().count()
 }
@@ -537,10 +558,14 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32, hang_lists: bool) -> Val
     let width = (((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0)).max(if listed > 0.0 { listed + size_px } else { 0.0 });
     let text_height = (y1 - y0).max(1.0);
     let probe_height = text_height + size_px * 0.5;
-    let x = match ps.align {
-        TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
-        TextAlign::Right | TextAlign::JustifyRight => -width,
-        _ => 0.0,
+    let mut x = if ps.set_from_left(false) {
+        0.0
+    } else {
+        match ps.align {
+            TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
+            TextAlign::Right | TextAlign::JustifyRight => -width,
+            _ => 0.0,
+        }
     };
     let mut probe = t.clone();
     probe.shape = TextShape::Box { x, y: y0, width, height: probe_height };
@@ -548,6 +573,17 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32, hang_lists: bool) -> Val
     // shift the box so that baseline stays at the point-text anchor (y = 0).
     let boxed = layout_at(dpi, &probe);
     let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
+    let widest = if ps.set_from_left(false) {
+        l.lines.iter().enumerate().max_by(|(_, a), (_, b)| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0))).map(|(index, _)| index)
+    } else {
+        widest_rtl_box_line(t, &l).map(|(index, _)| index)
+    };
+    if let Some(widest) = widest
+        && l.lines.len() == boxed.lines.len()
+        && let (Some(point), Some(boxed)) = (l.lines.get(widest), boxed.lines.get(widest))
+    {
+        x += point.x0 - boxed.x0;
+    }
     let mut height = text_height;
     if t.text.is_empty() || l.lines.is_empty() {
         height = probe_height;
@@ -619,6 +655,8 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
             0
         };
         let l = layout_at(dpi, t);
+        // The lines of a drawn block are not those of this layout: it keeps the box's edge.
+        let reversed = if dynamic { None } else { widest_rtl_box_line(t, &l) };
         for at in breaks.iter().rev() {
             if *at > 0 && t.text.as_bytes().get(*at - 1) == Some(&b' ') {
                 replace_text(t, *at - 1, *at, "\n");
@@ -626,12 +664,17 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
                 replace_text(t, *at, *at, "\n");
             }
         }
+        t.shape = TextShape::Point;
         let ax = match first_align(t) {
+            _ if let Some((widest, offset)) = reversed => {
+                // Keep both offsets in line space so rotation and scaling apply exactly once.
+                let point_x = offset.unwrap_or_else(|| layout_at(dpi, t).lines.get(widest).map_or(0.0, |line| line.x0));
+                l.lines[widest].x0 - point_x
+            }
             TextAlign::Center | TextAlign::JustifyCenter => x + width / 2.0,
             TextAlign::Right | TextAlign::JustifyRight => x + width,
             _ => x,
         };
-        t.shape = TextShape::Point;
         // `baseline` is in line space (it already includes the box edge).
         let (tx, ty) = l.to_text(ax, baseline);
         t.transform = then_translate(&t.transform, f64::from(tx), f64::from(ty));

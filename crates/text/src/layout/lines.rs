@@ -930,18 +930,26 @@ impl Para<'_> {
         // A line wider than its room keeps its start edge. Line breaking doesn't count kerning, so
         // a line that fits without it stays aligned, however wide it kerns.
         let fits = free >= -1e-3 || free + kerning >= -1e-3;
-        let factor = match self.ps.align {
+        let factor = match self.ps.box_align(self.env.vertical) {
             TextAlign::Left if fits => 0.0,
             TextAlign::Center if fits => 0.5,
             TextAlign::Right if fits => 1.0,
             _ => start,
         };
-        left + if f.rtl { 0.0 } else { first } + free * factor
+        left + (if self.ps.set_from_left(self.env.vertical) && fits {
+            -first
+        } else if f.rtl {
+            0.0
+        } else {
+            first
+        }) + free * factor
     }
 
-    /// The left edge of the room a box or area line has.
+    /// The left edge of the room a box or area line has. The start indent of a paragraph set from
+    /// the right edge is at its right, so a hanging first line (a list number) stays in the box.
     fn line_left(&self, f: &LineFrame) -> f32 {
-        f.slot.map_or(self.line_origin, |s| s.x) + self.indent_start
+        let indent = if self.ps.set_from_right(self.env.vertical) || self.ps.set_from_left(self.env.vertical) { self.indent_end } else { self.indent_start };
+        f.slot.map_or(self.line_origin, |s| s.x) + indent
     }
 
     /// Sizes the spaces between the words of a justified line so that it fills its room. Parley
@@ -1162,7 +1170,8 @@ impl Para<'_> {
         let (mut left, mut right) = (hang(first), hang(last));
         if first == last {
             // A mark alone on its line hangs off the edge `line_start` sets the line against.
-            match self.ps.align {
+            let align = if self.env.wraps { self.ps.box_align(self.env.vertical) } else { self.ps.align };
+            match align {
                 TextAlign::Center => (left, right) = (0.0, 0.0),
                 TextAlign::JustifyCenter if f.last => (left, right) = (0.0, 0.0),
                 TextAlign::Left => right = 0.0,
