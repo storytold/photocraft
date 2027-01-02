@@ -254,22 +254,8 @@ fn result_is_tile_independent_and_deterministic() {
 }
 
 #[test]
-fn dry_brush_keeps_its_previous_behaviour() {
-    let db_t3 = run_gallery(GalleryFilter::DryBrush, picture, [2.0, 0.0, 3.0], SIDE);
-    let db_d0 = run_gallery(GalleryFilter::DryBrush, picture, [2.0, 0.0, 1.0], SIDE);
-    let db_d10 = run_gallery(GalleryFilter::DryBrush, picture, [2.0, 10.0, 1.0], SIDE);
-    // Dry Brush still posterizes and adds texture noise on flat patches (unlike Fresco).
-    let (_, patch_std) = rgb_mean_and_max_std(&db_t3, |x, y| (14..50).contains(&x) && (78..114).contains(&y));
-    assert!(patch_std > 2.0, "Dry Brush should still add texture on flat patches (std {patch_std:.2})");
-    // Dry Brush at Brush Detail 0 still produces coarser ramp levels than at Brush Detail 10.
-    let distinct = |pixels: &[[f32; 4]]| {
-        let mut vals: Vec<i32> = (14..242).map(|x| at(pixels, x, 32)[0] as i32).collect();
-        vals.sort_unstable();
-        vals.dedup();
-        vals.len()
-    };
-    assert!(distinct(&db_d0) < distinct(&db_d10), "Dry Brush should still posterize more at Brush Detail 0");
-    // Dry Brush stays tile-independent.
+fn dry_brush_stays_tile_independent() {
+    // Dry Brush's flat/ramp behavior was updated separately (#28463, covered in `artistic_dry_brush_tests`).
     let db_tiled = run_gallery(GalleryFilter::DryBrush, picture, [2.0, 8.0, 1.0], 48);
     let db_whole = run_gallery(GalleryFilter::DryBrush, picture, [2.0, 8.0, 1.0], SIDE);
     assert!(db_whole.iter().zip(&db_tiled).all(|(a, b)| (0..4).all(|c| (a[c] - b[c]).abs() <= 1.0)));

@@ -25,6 +25,8 @@ mod add_noise_strength_tests;
 pub mod art_history;
 mod artistic;
 #[cfg(test)]
+mod artistic_dry_brush_tests;
+#[cfg(test)]
 mod artistic_fresco_tests;
 mod artistic_fx;
 #[cfg(test)]
@@ -2042,6 +2044,7 @@ fn apply_tiled_with_impl(
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::Emboss { angle, height, amount } => Some(stylize::emboss(src, *t, &ctx, angle, height, amount, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
+                FilterParams::FilterGallery { ref effects } => Some(artistic_fx::run_with_extent(effects, src, *t, &ctx, extent.unwrap_or(src.rect))),
                 FilterParams::ColorHalftone { max_radius, angles } => {
                     Some(pixelate::color_halftone(src, *t, &ctx, halftone_extent.unwrap_or(src.rect), max_radius, angles))
                 }
