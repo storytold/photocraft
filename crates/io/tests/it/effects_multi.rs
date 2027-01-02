@@ -163,6 +163,26 @@ fn a_groups_legacy_effects_block_survives_an_unchanged_save() {
     assert!(group.effects.items.is_empty());
 }
 
+/// #36297: a truncated group style is preserved only until the user supplies an effect.
+#[test]
+fn a_new_stroke_replaces_an_unreadable_group_style() {
+    let mut doc = Document::new("Group", Size::new(32, 24), ColorMode::Rgb, SampleType::U8);
+    let mut group = Layer::group("Set", vec![Layer::raster("Art", doc.pixel_format())]);
+    // A version word with no following descriptor.
+    let truncated = std::sync::Arc::new(0_u32.to_be_bytes().to_vec());
+    group.effects.psd_raw = Some(truncated.clone());
+    doc.layers.push(group);
+
+    let mut opened = roundtrip(&doc);
+    let group = opened.layers.iter_mut().find(|l| l.is_group()).unwrap();
+    assert!(group.effects.items.is_empty());
+    assert_eq!(group.effects.psd_raw.as_ref(), Some(&truncated));
+    group.effects.items.push(stroke(3.0, StrokePosition::Outside, FxPaint::Color(Color::BLACK), 1.0));
+    let edited = roundtrip(&opened);
+    let group = edited.layers.iter().find(|l| l.is_group()).unwrap();
+    assert!(matches!(group.effects.items.as_slice(), [Effect::Stroke(s)] if s.size == 3.0));
+}
+
 /// CodeRabbit on #23858: beside an `lfx2` that can't be decoded (written back as it was), the
 /// `lrFX` stays too on an unchanged save.
 #[test]
