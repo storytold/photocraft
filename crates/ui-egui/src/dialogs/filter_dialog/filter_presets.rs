@@ -579,8 +579,14 @@ fn load(app: &mut PhotocraftApp, id: DialogId, command: &str) -> Result<Value, S
                 Ok(Value::Null)
             });
         }
-        // A preset already listed with the same values keeps the name it is listed under.
-        let preset = held.unwrap_or(preset);
+        // A preset already listed with the same values keeps the name it is listed under and its stored values: the
+        // file's rows are set and nothing is listed again, so a row the preset holds no value for (an unset colour) does
+        // not take the dialog's current one into the preset.
+        if let Some(held) = held {
+            let rows = kept_rows(app, &command);
+            apply(app, id, &rows, values, &format!("{USER}{}", held.name));
+            return Ok(Value::Null);
+        }
         finish_replace(app, id, &command, preset, None, Some(values)).or_else(|error| {
             tell(app, id, &command, error);
             Ok(Value::Null)

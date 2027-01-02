@@ -8,6 +8,7 @@
 use serde_json::json;
 
 use super::testing::{self, Case};
+use super::{CUSTOM, DEFAULT, KEY, USER, saved};
 
 fn case() -> Case {
     Case {
@@ -67,6 +68,51 @@ fn an_answer_for_a_closed_dialog_changes_nothing() {
 #[test]
 fn a_file_naming_some_rows_is_listed_whole() {
     testing::a_file_naming_some_rows_is_listed_whole(&case());
+}
+
+/// Tree's two colours have no default, so Default leaves them without a value. A row without a value is part of what a
+/// preset holds: giving it one is an edit, a saved preset without it clears it, and loading its own file again stores
+/// nothing new in it.
+#[test]
+fn a_colour_without_a_value_is_part_of_the_entry() {
+    let case = case();
+    let mut o = testing::open(&case);
+    let has = |o: &testing::Open, key: &str| testing::settings(&o.h, o.id).contains_key(key);
+    let red = json!([1.0, 0.0, 0.0]);
+
+    testing::set(&mut o.h, o.id, KEY, json!(DEFAULT));
+    assert!(!has(&o, "leavesColor") && !has(&o, "branchesColor"), "Default leaves the colours without a value");
+    assert_eq!(testing::menu(&o.h, o.id), DEFAULT);
+    testing::set(&mut o.h, o.id, "leavesColor", red.clone());
+    assert_eq!(testing::menu(&o.h, o.id), CUSTOM, "a colour given to an unset row is an edit");
+    testing::set(&mut o.h, o.id, KEY, json!(DEFAULT));
+    assert!(!has(&o, "leavesColor"), "Default takes the colour away again");
+
+    // Preset A holds no colour; preset B has red branches. Picking A clears the colour B set.
+    testing::set(&mut o.h, o.id, "customBranchColor", json!(true));
+    let file_a = testing::save_as(&mut o, "A");
+    let held = |o: &testing::Open, name: &str| saved(&o.h.ctx, case.command).into_iter().find(|preset| preset.name == name).expect("listed");
+    assert!(!held(&o, "A").values.contains_key("branchesColor"));
+    testing::set(&mut o.h, o.id, "branchesColor", red.clone());
+    testing::save_as(&mut o, "B");
+    assert!(held(&o, "B").values.contains_key("branchesColor"));
+    testing::set(&mut o.h, o.id, KEY, json!(format!("{USER}A")));
+    assert_eq!(testing::menu(&o.h, o.id), format!("{USER}A"));
+    assert!(!has(&o, "branchesColor"), "a preset without the colour clears it: {:?}", testing::settings(&o.h, o.id));
+
+    // A colour picked after A was chosen does not enter A when its own file is loaded.
+    testing::set(&mut o.h, o.id, "leavesColor", red.clone());
+    testing::load(&mut o, &file_a);
+    assert!(testing::question(&o.h).is_none() && testing::take_alert(&mut o.h).is_none(), "the file matches its own listing");
+    assert!(!held(&o, "A").values.contains_key("leavesColor"), "{:?}", held(&o, "A").values);
+    assert_eq!(testing::menu(&o.h, o.id), format!("{USER}A"));
+
+    // A file that names some rows leaves the others, a colour included, as they are.
+    let file = json!({"photocraft": "filterPreset", "version": 1, "command": case.command, "name": "Part", "values": {"leavesAmount": 80}});
+    let path = o.dir.path().join("Part.json");
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    testing::load(&mut o, &path);
+    assert!(has(&o, "leavesColor"), "the colour the file does not name stays");
 }
 
 #[test]
