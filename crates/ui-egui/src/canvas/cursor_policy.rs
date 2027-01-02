@@ -209,10 +209,7 @@ pub(crate) fn gradient_stop_hover_cursor(ui: &egui::Ui, bounds: photocraft_geom:
     if space.space_held() {
         return;
     }
-    let Some(at) = ui
-        .input(|input| input.pointer.hover_pos())
-        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
-    else {
+    let Some(at) = ui.input(|input| input.pointer.hover_pos()).filter(|at| super::document_display::over_canvas(ui, &space, *at)) else {
         return;
     };
     let doc = space.view.to_doc(at);
