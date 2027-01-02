@@ -140,6 +140,19 @@ pub(super) fn same(a: &GradientStops, b: &GradientStops) -> bool {
         && same_opacity(a, b)
 }
 
+/// Whether `stops` are one colour fading to transparent as `fade` is, judged as the command judges a glow: every colour
+/// stop shows the fade's colour at 8 bits (where the stops stand does not matter), the colour midpoints are halfway and
+/// the transparency stops are the fade's.
+pub(super) fn is_fade_of(stops: &GradientStops, fade: &GradientStops) -> bool {
+    let Some(first) = fade.color.first() else { return false };
+    let shown = |s: &ColorStop| [s.color.r, s.color.g, s.color.b].map(|v| (v * 255.0).round() as i32);
+    let segments = stops.color.len().saturating_sub(1);
+    !stops.color.is_empty()
+        && stops.color.iter().all(|s| shown(s) == shown(first))
+        && stops.color.iter().take(segments).all(|s| (s.midpoint - 0.5).abs() < 1e-5)
+        && same_opacity(stops, fade)
+}
+
 /// Whether `a` and `b` hold the same colour midpoints, whatever their stops' colours and places.
 pub(super) fn same_midpoints(a: &GradientStops, b: &GradientStops) -> bool {
     let segments = a.color.len().saturating_sub(1);

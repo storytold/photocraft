@@ -183,6 +183,57 @@ pub(super) fn custom_brings_the_recorded_transparency_back(kind: &str) {
     assert!((gr.opacity_stops[1].1 - 0.7).abs() < 1e-4, "{kind}: {:?}", gr.opacity_stops);
 }
 
+/// `replace` over the glow as it is, with `edit` applied to the `fx` snapshot the dialog would send.
+fn replace_with_fx(s: &mut Session, kind: &str, params: Value, edit: impl FnOnce(&mut Glow)) -> Result<Value> {
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    let mut glow = glow_in(&d.doc, kind);
+    edit(&mut glow);
+    let fx = l.effects.items.iter().find(|e| kind_of(e) == kind).cloned().map(|mut e| {
+        if let Effect::OuterGlow(g) | Effect::InnerGlow(g) = &mut e {
+            *g = glow;
+        }
+        e
+    });
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": kind, "params": params, "fx": serde_json::to_value(fx.unwrap()).unwrap()}]}))
+}
+
+/// A `midpoints` that is no list of numbers is refused next to a colour too; a well-formed one is ignored there, as
+/// `method` and `smoothness` are.
+pub(super) fn a_malformed_midpoints_next_to_a_colour_is_refused(kind: &str) {
+    let mut s = session();
+    s.execute(&cmd(kind), json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "method": "smooth"})).unwrap();
+    let before = glow_of(&s, kind);
+    for midpoints in [json!("half"), json!([2.0]), json!(["x"])] {
+        let p = json!({"color": "#123456", "midpoints": midpoints});
+        assert!(s.execute(&cmd(kind), p.clone()).is_err(), "{kind}: {p} is refused");
+        assert_eq!(glow_of(&s, kind), before, "{kind}: {p} changed nothing");
+    }
+    s.execute(&cmd(kind), json!({"color": "#123456", "midpoints": [0.5, 0.5, 0.5]})).unwrap();
+    assert!(matches!(glow_of(&s, kind).paint, FxPaint::Color(_)), "{kind}: the colour puts the colour glow back");
+}
+
+/// Custom keeps the baked transparency when the record's transparency midpoints are off the middle: the editable stops
+/// hold no midpoint, so restoring them would change the curve.
+pub(super) fn custom_keeps_a_transparency_curve_with_a_moved_midpoint(kind: &str) {
+    let mut s = session();
+    s.execute(&cmd(kind), json!({"stops": [[0, "#000000"], [1, "#ffffff"]], "opacityStops": [[0, 100], [1, 40]], "method": "linear"})).unwrap();
+    let baked = match &glow_of(&s, kind).paint {
+        FxPaint::Gradient(g) => g.opacity_stops.clone(),
+        FxPaint::Color(_) | FxPaint::Pattern { .. } => panic!("{kind}: a gradient glow"),
+    };
+    replace_with_fx(&mut s, kind, json!({"method": "custom"}), |g| {
+        if let Some(source) = &mut g.interpolation {
+            source.opacity_midpoints = vec![0.25];
+        }
+    })
+    .unwrap();
+    let g = glow_of(&s, kind);
+    let FxPaint::Gradient(gr) = &g.paint else { panic!("{kind}: still a gradient glow") };
+    assert!(g.interpolation.is_none(), "{kind}: custom has no record");
+    assert_eq!(gr.opacity_stops, baked, "{kind}: the baked transparency stays");
+}
+
 /// A recorded midpoint off the middle keeps a one-colour fade a gradient when the method is chosen again.
 pub(super) fn a_recorded_midpoint_keeps_a_fade_a_gradient(kind: &str) {
     let mut s = session();

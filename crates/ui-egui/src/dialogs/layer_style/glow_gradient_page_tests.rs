@@ -346,8 +346,6 @@ fn reset_to_default_selects_color_to_transparent_and_ok_stores_the_colour() {
     }
 }
 
-/// An OK without edits keeps a glow exactly: a colour, a gradient with a recorded method, and a gradient without one
-/// (a baked curve, as an older file leaves it), whose stops are used as they are.
 /// A one-colour fade whose recorded transparency midpoint is off the middle (a PSD can hold one) stays a gradient in the
 /// command, so the page offers its Method although the gradient row looks like the untouched "Color to Transparent".
 #[test]
@@ -389,6 +387,77 @@ fn a_fade_with_a_moved_transparency_midpoint_keeps_the_method_row() {
     }
 }
 
+/// Choosing Color on such a fade stores the colour, not the gradient the hidden transparency midpoint would keep.
+#[test]
+fn choosing_color_on_a_fade_with_a_moved_transparency_midpoint_stores_the_colour() {
+    for kind in KINDS {
+        let mut app = app_with_layer(32);
+        let fade = json!({"stops": [[0, "#ff0000"], [1, "#ff0000"]], "opacityStops": [[0, 100], [1, 0]], "method": "smooth", "midpoints": [0.3]});
+        app.run(&format!("layer.layerStyle.{}", kind.key()), fade).unwrap();
+        app.session
+            .edit("Transparency midpoint", |doc, active| {
+                let layer = doc.layer_mut(active.unwrap()).unwrap();
+                for fx in &mut layer.effects.items {
+                    if let Effect::OuterGlow(g) | Effect::InnerGlow(g) = fx
+                        && let Some(source) = &mut g.interpolation
+                    {
+                        source.midpoints.clear();
+                        source.opacity_midpoints = vec![0.25];
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let id = open(&mut app, Some(kind.key())).unwrap();
+        let glow_id = first_of(&app, id, kind);
+        pass(&mut app);
+        edit(&mut app, id, |d| {
+            d.set_param(glow_id, glow_fill::KEY, StyleValue::Text("color".into()));
+            d.set_param(glow_id, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0])));
+        });
+        pass(&mut app);
+        ok(&mut app, id);
+        let stored = glow(&app, kind);
+        let FxPaint::Color(c) = stored.paint else { panic!("{kind:?}: the chosen colour is stored, not {:?}", stored.paint) };
+        assert_eq!(c.to_rgba8(), [0, 255, 0, 255], "{kind:?}");
+    }
+}
+
+/// A gradient glow that holds one colour at stops not on the ends, fading out (a PSD can hold one), is the untouched
+/// "Color to Transparent" for the command, which stores it as the colour: the page offers no Method for it either.
+#[test]
+fn a_one_colour_fade_with_stops_inside_the_ends_offers_no_method() {
+    for kind in KINDS {
+        let mut app = app_with_layer(32);
+        app.run(&format!("layer.layerStyle.{}", kind.key()), json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "method": "smooth"})).unwrap();
+        app.session
+            .edit("One colour", |doc, active| {
+                let layer = doc.layer_mut(active.unwrap()).unwrap();
+                for fx in &mut layer.effects.items {
+                    if let Effect::OuterGlow(g) | Effect::InnerGlow(g) = fx {
+                        let red = photocraft_color::Color::rgb(1.0, 0.0, 0.0);
+                        g.paint = FxPaint::Gradient(photocraft_doc::effects::Gradient {
+                            stops: vec![(0.2, red), (0.8, red)],
+                            opacity_stops: vec![(0.0, 1.0), (1.0, 0.0)],
+                            ..Default::default()
+                        });
+                        g.interpolation = None;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let id = open(&mut app, Some(kind.key())).unwrap();
+        let glow_id = first_of(&app, id, kind);
+        pass(&mut app);
+        pass(&mut app);
+        assert_eq!(text(&app, id, glow_id, glow_fill::KEY).as_deref(), Some("gradient"), "{kind:?}: it opens on Gradient");
+        assert!(!method_shown(&app, id, glow_id), "{kind:?}: one colour fading out offers no Method");
+    }
+}
+
+/// An OK without edits keeps a glow exactly: a colour, a gradient with a recorded method, and a gradient without one
+/// (a baked curve, as an older file leaves it), whose stops are used as they are.
 #[test]
 fn an_unchanged_ok_keeps_every_glow_exactly() {
     let glows: [Value; 4] = [

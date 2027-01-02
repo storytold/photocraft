@@ -172,7 +172,7 @@ fn method_shown(params: &StyleParams) -> bool {
         _ => None,
     };
     let untouched = match (params.get(gradient_field::KEY), &fade) {
-        (Some(StyleValue::Gradient(stops)), Some(fade)) => gradient_field::same(stops, fade) && gradient_field::same_midpoints(stops, fade),
+        (Some(StyleValue::Gradient(stops)), Some(fade)) => gradient_field::is_fade_of(stops, fade),
         _ => false,
     };
     gradient_chosen(params) && !(untouched && !opacity_midpoint_moved(params))

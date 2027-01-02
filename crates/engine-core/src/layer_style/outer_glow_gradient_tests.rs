@@ -64,3 +64,13 @@ fn custom_brings_the_recorded_transparency_back() {
 fn a_recorded_midpoint_keeps_a_fade_a_gradient() {
     cases::a_recorded_midpoint_keeps_a_fade_a_gradient(KIND);
 }
+
+#[test]
+fn a_malformed_midpoints_next_to_a_colour_is_refused() {
+    cases::a_malformed_midpoints_next_to_a_colour_is_refused(KIND);
+}
+
+#[test]
+fn custom_keeps_a_transparency_curve_with_a_moved_midpoint() {
+    cases::custom_keeps_a_transparency_curve_with_a_moved_midpoint(KIND);
+}
