@@ -123,7 +123,8 @@ fn posterize_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Posterize { .. }))
 }
 
-/// The Exposure layer whose controls the panel shows.
+/// The Exposure layer whose controls the panel shows. Applies in every document colour mode (as for Vibrance, Photo
+/// Filter and Color Balance; Exposure's defaults do not depend on mode).
 fn exposure_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Exposure { .. }))
 }
