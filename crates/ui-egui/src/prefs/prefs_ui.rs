@@ -26,6 +26,8 @@ pub struct Runtime {
     /// Files to open once Scratch Disk Preferences closes, a list per request (see `scratch_launch`).
     pub(crate) held_launch_files: Vec<Vec<String>>,
     log_len: usize,
+    /// The dialog and tool list version of the displayed manager rows.
+    manager_tool_rows: Option<(craft::ui::dialog::DialogId, u64)>,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
     #[cfg(target_arch = "wasm32")]
