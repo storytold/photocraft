@@ -343,6 +343,20 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut style = preset_from_params(s, p)?;
+    style.name = unique_name(&s.presets().styles, &style.name);
+    // Without a group the style stands outside them, after the last one (#32118).
+    let group = str_param(p, "group");
+    let gi = group_index(&mut s.presets_mut().styles, Some(group.unwrap_or(OUTSIDE_GROUPS)));
+    let out = json!({"name": style.name, "group": group, "effects": style.effects.len()});
+    s.presets_mut().styles[gi].items.push(style);
+    presets_changed(s);
+    Ok(out)
+}
+
+/// The style `style.presets.new` would add for `p`, under the name `p` gives (`Style` without one; the command numbers a
+/// name in use), without adding it: the New Style dialog draws its preview from it (#30636, #32115).
+pub fn preset_from_params(s: &Session, p: &Value) -> Result<StylePreset> {
     const CMD: &str = "style.presets.new";
     let id = crate::commands::layer_param(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -399,8 +413,8 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                 .collect()
         })
         .transpose()?;
-    let style = StylePreset {
-        name: unique_name(&s.presets().styles, str_param(p, "name").unwrap_or("Style")),
+    Ok(StylePreset {
+        name: str_param(p, "name").unwrap_or("Style").to_string(),
         effects: match listed {
             Some(fx) => fx,
             None => {
@@ -415,14 +429,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         fill_opacity: p.get("fillOpacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.fill_opacity)),
         opacity: p.get("opacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.opacity)),
         builtin_reset: false,
-    };
-    // Without a group the style stands outside them, after the last one (#32118).
-    let group = str_param(p, "group");
-    let gi = group_index(&mut s.presets_mut().styles, Some(group.unwrap_or(OUTSIDE_GROUPS)));
-    let out = json!({"name": style.name, "group": group, "effects": style.effects.len()});
-    s.presets_mut().styles[gi].items.push(style);
-    presets_changed(s);
-    Ok(out)
+    })
 }
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
