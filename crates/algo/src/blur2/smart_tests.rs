@@ -169,7 +169,7 @@ fn offset_fast_path_matches_the_per_channel_oracle() {
     let (low, high) = (BlurQuality::Low, BlurQuality::High);
     // The fast path dispatches on the channel count and alpha (`smart_blur`'s `smart_rows` arms, generic code past
     // five); the colour mode reaches it only through the native white and black, which the oracle computes the same
-    // way. So every count with and without alpha covers every arm, whatever the mode is called (#15652).
+    // way. So every count with and without alpha covers every `smart_rows` arm, whatever the mode is called (#15652).
     // Fractional neighbour weights take the generic code. The edges don't depend on the radius or the quality.
     for n in 1..=MAXC {
         for alpha in [false, true] {
@@ -191,6 +191,7 @@ fn offset_fast_path_matches_the_per_channel_oracle() {
             }
         }
         for out in [win.inflate(-1), Rect::new(-12, -9, 10, 8), Rect::EMPTY] {
+            check(n, alpha, out, 0.5, high, SmartBlurMode::EdgeOnly);
             check(n, alpha, out, 0.5, high, SmartBlurMode::OverlayEdge);
         }
     }

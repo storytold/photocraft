@@ -58,13 +58,13 @@ fn close(a: &[f32], b: &[f32]) {
 #[test]
 fn scalar_prefix_agrees_all_shapes_radii_channels_subrects() {
     // The shape and radius only make the kernel, the channel count and alpha only the samples it sums. So the kernels take
-    // turns with the counts, and one of them meets every count with and without alpha.
+    // turns with the counts, and one soft and one hard kernel meet every count with and without alpha.
     for (i, shape) in SHAPES.into_iter().enumerate() {
         // Below half a pixel, a kernel lower than the source that fits into it, and one larger than the source.
         for (j, radius) in [0.49, 2.5, 25.0].into_iter().enumerate() {
             let spans = Prepared::new(radius, shape);
             let turn = 1 + (3 * i + j) % MAXC;
-            let counts = if shape == BlurShape::Ring && radius == 2.5 { 1..=MAXC } else { turn..=turn };
+            let counts = if matches!(shape, BlurShape::Ring | BlurShape::Square) && radius == 2.5 { 1..=MAXC } else { turn..=turn };
             for n in counts {
                 for alpha in [false, true] {
                     let src = image(Rect::new(-5, -3, 9, 7), n, alpha);
@@ -116,8 +116,9 @@ fn point_convolution_independent_of_prefix_and_span_accumulation() {
 
 #[test]
 fn surfaces_agree_depth_models_alpha_selection_and_tile_boundaries() {
-    let bounds = Rect::new(-2, -1, 43, 5);
-    let area = Rect::new(0, 0, 40, 4);
+    // Across the edge of a 256 px storage tile.
+    let bounds = Rect::new(234, -1, 279, 5);
+    let area = Rect::new(236, 0, 276, 4);
     let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
     let coverage: Vec<f32> = (0..area.width() as usize * area.height() as usize).map(|i| (i % 5) as f32 / 4.0).collect();
     selection.write_region(area, &coverage);
@@ -126,7 +127,7 @@ fn surfaces_agree_depth_models_alpha_selection_and_tile_boundaries() {
     let mut shapes = SHAPES.into_iter().cycle();
     for (i, depth) in [SampleType::U8, SampleType::U16, SampleType::F32].into_iter().enumerate() {
         for (j, mode) in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Multichannel].into_iter().enumerate() {
-            let radius = [2.5, 5.0, 25.0][(i + j) % 3];
+            let radius = [2.5f32, 5.0, 25.0][(i + j) % 3];
             for alpha in [false, true] {
                 let fmt = PixelFormat::new(mode, depth, alpha);
                 let mut surface = Surface::new(fmt);
