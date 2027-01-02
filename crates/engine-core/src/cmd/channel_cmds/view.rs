@@ -254,6 +254,13 @@ impl ChannelView {
         self.color_hidden = vec![true; colors];
         self.alpha_visible = (0..n).map(|c| c == i).collect();
     }
+    /// For Multichannel to Grayscale, where the first ink becomes the picture: with every ink targeted,
+    /// the target is that plate, whichever ink stood for them.
+    pub(crate) fn target_picture_plate(&mut self) {
+        if std::mem::take(&mut self.all_inks) {
+            self.target = ChannelTarget::Alpha(0);
+        }
+    }
     /// `mask`, a mask of a layer just made in `doc`, takes the target over: from a single channel, every colour channel
     /// shows, and an alpha channel that hid them all goes off the canvas (#28270). From another target, as a redo can
     /// find it, the eyes stay. A spot channel stays the target and keeps its eye, as the step itself leaves it.
@@ -550,7 +557,7 @@ pub(crate) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelVi
 
 /// The change a step made to the channel view, which redo makes again to the view the user has
 /// then, so a target or eye set after the undo stays (#20748). To stay with their channels they need
-/// no change here ([`ChannelView::follow`]).
+/// no change here ([`ChannelView::follow`]). Steps that set the whole view restore their saved view.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub(crate) enum RedoView {
     /// New Spot Channel: the channel it made is shown.
@@ -558,6 +565,9 @@ pub(crate) enum RedoView {
     /// Delete Channel of this channel: [`ChannelView::remove_alpha`], then the eye of a lone ink comes on again
     /// ([`ChannelView::show_lone_ink`]) unless the user switched it off after the undo.
     DeleteAlpha(photocraft_doc::ChannelId),
+    /// Multichannel to Grayscale: the first ink becomes the picture and leaves the channels
+    /// ([`ChannelView::target_picture_plate`], then [`ChannelView::remove_alpha`]).
+    FirstPlateToGray,
     /// New Channel: the channel it made is targeted and shown alone (#29057).
     TargetAlpha(photocraft_doc::ChannelId),
     /// Enter Quick Mask in Multichannel: a targeted ink is saved and the Quick Mask targeted.
@@ -573,15 +583,15 @@ pub(crate) enum RedoView {
     /// Another colour mode, from one with `before` colour channels to one with `after`:
     /// [`ChannelView::change_mode`].
     ChangeMode { before: usize, after: usize },
-    /// A step that sets the whole view after its edit (Image › Mode › Multichannel): redo brings
-    /// that view back.
+    /// Redo restores the whole view set after an edit, such as a conversion into or out of
+    /// Multichannel.
     Whole(Box<ChannelView>),
 }
 
 impl RedoView {
     fn apply(&self, v: &mut ChannelView, doc: &Document) {
-        // Delete Channel reads the view as it was before the deletion.
-        if !matches!(self, Self::DeleteAlpha(_)) {
+        // Delete Channel and Multichannel to Grayscale read the view as it was before the removal.
+        if !matches!(self, Self::DeleteAlpha(_) | Self::FirstPlateToGray) {
             v.follow(doc);
         }
         match *self {
@@ -597,6 +607,10 @@ impl RedoView {
                     None => v.follow(doc),
                 }
                 v.show_lone_ink(doc, true);
+            }
+            Self::FirstPlateToGray => {
+                v.target_picture_plate();
+                v.remove_alpha(0, doc);
             }
             Self::TargetAlpha(ref made) => {
                 if let Some(i) = v.channels.iter().position(|channel| channel.is(made)) {
@@ -723,7 +737,7 @@ pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: Option<Chan
             return;
         }
         // The steps it joined kept no view: undo leaves their row for the one before it.
-        let Some(earlier) = st.history.past_len().checked_sub(1).and_then(|row| st.history.row_id(row)) else { return };
+        let Some(earlier) = st.history.previous_id() else { return };
         from = earlier;
     }
     let history = &st.history;
@@ -765,6 +779,12 @@ pub(crate) fn keep_inactive_row_for_undo(s: &mut Session, before: Option<(u64, C
     }
 }
 
+/// The change can give channels other indices. A step that set the whole view counts, for
+/// example when converting into or out of Multichannel shifts the alpha channels.
+fn moves_channels(change: &RedoView) -> bool {
+    matches!(change, RedoView::DeleteAlpha(_) | RedoView::FirstPlateToGray | RedoView::Whole(_))
+}
+
 /// The Quick Mask view `view` had before Quick Mask ended is one undo must bring back: its row was not the active one
 /// (#28363), or a targeted alpha channel had turned its eye off (#28367).
 fn keeps_quick_mask_view(view: &ChannelView) -> bool {
@@ -774,21 +794,28 @@ fn keeps_quick_mask_view(view: &ChannelView) -> bool {
 /// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
 /// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363), and a channel
 /// move, the layer mask a new layer took the target over to, and the entry into and end of Quick Mask are taken back or
-/// made again as they do. Reads the view
-/// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
+/// made again as they do. Reads the view only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
 /// session the inactive row belonged to, and the eye a targeted alpha channel turned off in it (#28367), as `fix_view`
 /// releases both on each Undo or Redo (a jump installs only its last document, so `fix_view` never sees the states in
-/// between); the step's own saved view, if any, then applies on top. `doc` is the document the step reached, whose
-/// channels a redone change to the view reads.
-pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Option<u64>, undoing: bool, session_changed: bool) {
+/// between); the step's own saved view, if any, then applies on top. A step that moved channels to other
+/// indices or set the whole view, such as a conversion into or out of Multichannel, keeps the target and eyes on the
+/// intended channels: going back restores the saved view and going forward replays the step's view changes, as Undo and
+/// Redo do. `doc` is the document the step reached, whose channels a redone change to the view reads.
+///
+/// Returns whether the step was Multichannel to Grayscale taking the first plate as the picture
+/// ([`RedoView::FirstPlateToGray`]): the jump then leaves the view this gives, as Undo and Redo would, not the one
+/// that follows each channel to its place.
+pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Option<u64>, undoing: bool, session_changed: bool) -> bool {
     if session_changed {
         st.channel_view.activate_quick_mask();
         st.channel_view.leave_alpha_target();
     }
-    let (Some(left), Some(id)) = (left, st.history.row_id(st.history.past_len())) else { return };
+    let (Some(left), Some(id)) = (left, st.history.row_id(st.history.past_len())) else { return false };
     let (from, to) = if undoing { (id, left) } else { (left, id) };
-    let Some((_, _, before, redo)) = st.undo_channel_views.iter().find(|(f, t, ..)| *f == from && *t == to) else { return };
+    let Some((_, _, before, redo)) = st.undo_channel_views.iter().find(|(f, t, ..)| *f == from && *t == to) else { return false };
     let v = &mut st.channel_view;
+    let moves = redo.iter().any(moves_channels);
+    let first_plate = redo.contains(&RedoView::FirstPlateToGray);
     // A step kept without a view (`None`) leaves the view alone.
     let was_inactive = before.as_ref().is_some_and(keeps_quick_mask_view);
     if undoing {
@@ -799,17 +826,21 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
             _ => false,
         };
         if let Some(before) = before
-            && redo.iter().any(leaves)
+            && (moves || redo.iter().any(leaves))
         {
             v.clone_from(before);
+            if moves {
+                // An eye switched off from here on is the user's choice, which the redo keeps.
+                v.alpha_hidden_by_user.clear();
+            }
         }
-        return;
+        return first_plate;
     }
     for change in redo {
         match change {
+            // As `restore_view_after_redo` does.
+            _ if moves => change.apply(v, doc),
             RedoView::ActivateColors => v.activate_colors_in_quick_mask(),
-            // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
-            RedoView::Whole(view) if was_inactive => v.clone_from(view),
             // The end of Quick Mask gives a saved ink back as Redo does, which pairs with the entry replayed below.
             RedoView::ExitQuickMask => {
                 if was_inactive {
@@ -821,9 +852,17 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
             // a mask, and a new spot channel shows. The other changes (a deleted or new channel, a mode change) stay with
             // the document, as their undo does not give the view back; a moved channel keeps its eye and target.
             RedoView::Show(_) | RedoView::TargetNewMask(_) | RedoView::EnterQuickMask => change.apply(v, doc),
-            RedoView::Whole(_) | RedoView::DeleteAlpha(_) | RedoView::TargetAlpha(_) | RedoView::TargetLayerMask | RedoView::ChangeMode { .. } => {}
+            // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
+            RedoView::Whole(view) if was_inactive => v.clone_from(view),
+            RedoView::Whole(_)
+            | RedoView::FirstPlateToGray
+            | RedoView::DeleteAlpha(_)
+            | RedoView::TargetAlpha(_)
+            | RedoView::TargetLayerMask
+            | RedoView::ChangeMode { .. } => {}
         }
     }
+    first_plate
 }
 
 /// A state of a history jump was reached with `active` as its active layer: a layer or vector mask target that layer

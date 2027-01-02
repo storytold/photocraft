@@ -1561,6 +1561,52 @@ fn a_new_step_or_purge_forgets_the_cleared_states() {
     assert!(!h.clear_states(), "a single state can't be cleared");
 }
 
+/// The current state derives from the states it was made from, however far History has trimmed them, and from none
+/// that an undo left behind: not when a new step discarded it, nor when non-linear history moved it before the new step.
+#[test]
+fn derives_from_follows_the_steps_not_the_rows() {
+    for non_linear in [false, true] {
+        let mut h = History { non_linear, max_states: 3, ..History::default() };
+        let mut cur = Arc::new(base());
+        let root = h.current_id();
+        edit(&mut h, &mut cur, "A", |_| {});
+        let a = h.current_id();
+        edit(&mut h, &mut cur, "B", |_| {});
+        let b = h.current_id();
+        assert!(h.derives_from(a) && h.derives_from(b) && h.derives_from(root));
+        cur = h.undo(cur).unwrap().0;
+        assert!(h.derives_from(a) && !h.derives_from(b), "an undone state is no ancestor");
+        edit(&mut h, &mut cur, "C", |_| {});
+        assert!(h.derives_from(a) && h.derives_from(root));
+        assert!(!h.derives_from(b), "a state the new step left behind is no ancestor (non-linear {non_linear})");
+        for _ in 0..4 {
+            edit(&mut h, &mut cur, "More", |_| {});
+        }
+        assert!(h.row_of(a).is_none(), "History trimmed A");
+        assert!(h.derives_from(a) && !h.derives_from(b), "a trimmed ancestor still counts (non-linear {non_linear})");
+    }
+}
+
+/// A rollback takes back the link of the chain its record added and puts back the oldest one the record pushed out
+/// once the chain is at its limit, so a state that was an ancestor before the record is one after the rollback.
+#[test]
+fn rollback_puts_back_the_oldest_link_the_record_pushed_out() {
+    let mut h = History { max_states: 3, ..History::default() };
+    let mut cur = Arc::new(base());
+    let root = h.current_id();
+    for _ in 0..MAX_PARENTS {
+        edit(&mut h, &mut cur, "Step", |_| {});
+    }
+    assert!(h.derives_from(root), "the chain holds every step");
+    edit(&mut h, &mut cur, "Provisional", |_| {});
+    assert!(!h.derives_from(root), "the record pushed the oldest link out");
+    cur = h.rollback().expect("the record is the last change").0;
+    assert!(h.derives_from(root), "the rollback put it back");
+    assert_eq!(h.parents.len(), MAX_PARENTS);
+    edit(&mut h, &mut cur, "Again", |_| {});
+    assert!(!h.derives_from(root), "the chain is bounded as before");
+}
+
 /// #33252: `rework_undone` goes over the redo states in list order, gives each the state before it
 /// (also a discarded one) and keeps a replaced state's place and name.
 #[test]

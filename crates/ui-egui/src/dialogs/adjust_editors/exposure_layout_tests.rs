@@ -94,7 +94,7 @@ fn alt_reset_keeps_exposure_open_and_escape_cancels() {
 
 #[test]
 fn other_adjustments_keep_their_footer_buttons() {
-    let h = open("image.adjustments.vibrance");
+    let h = open("image.adjustments.threshold");
     let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
     let cancel = h.get_by_role_and_label(Role::Button, "Cancel").rect();
     assert!((ok.center().y - cancel.center().y).abs() < 1.0);

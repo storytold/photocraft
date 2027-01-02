@@ -30,7 +30,7 @@ fn descends(colors: &[[u8; 3]]) -> bool {
 #[test]
 fn web_runs_from_white_to_black_whatever_forced_says() {
     for forced in [None, Some("none"), Some("blackWhite"), Some("primaries"), Some("web")] {
-        let mut p = json!({"palette": "web"});
+        let mut p = json!({"palette": "web", "transparency": false});
         if let Some(forced) = forced {
             p["forced"] = json!(forced);
         }
@@ -164,7 +164,10 @@ fn moved(row: &[[f32; 3]], order: &[[u8; 3]], params: &Value) -> Vec<String> {
             let doc = &s.active().unwrap().doc;
             let source = doc.layers[0].surface().unwrap().read_region(doc.bounds());
             let mut px: Vec<[f32; 4]> = source.as_chunks::<4>().0.to_vec();
-            let former = quantize::quantize(&mut px, row.len(), order, method, amount as f32 / 100.0, None);
+            let kind = quantize::PaletteKind::from_id(params["palette"].as_str().unwrap()).unwrap();
+            let colors = params.get("colors").and_then(Value::as_u64).unwrap_or(256) as usize;
+            let cube_step = quantize::measured_dither_step(kind, colors, order.len());
+            let former = quantize::quantize_with_step(&mut px, row.len(), order, method, amount as f32 / 100.0, None, cube_step);
             let want: Vec<[u8; 3]> = former.iter().map(|i| order[usize::from(*i)]).collect();
             let mut p = params.clone();
             p["dither"] = json!(dither);

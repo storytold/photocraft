@@ -87,6 +87,7 @@ pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
 pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
+pub(crate) use task_bar::type_unit;
 pub(crate) use values::box_size_key;
 pub(crate) use values::doc_unit;
 
@@ -236,6 +237,9 @@ mod mask_escape_tests;
 mod mask_history_rows_tests;
 
 #[cfg(test)]
+mod vertical_mask_history_name_tests;
+
+#[cfg(test)]
 mod unchanged_edit_history_tests;
 
 #[cfg(test)]
@@ -274,8 +278,17 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     let vertical = text.orientation == photocraft_doc::text::Orientation::Vertical;
     let previous_tool = app.ui.tool;
     let session = session_key(app);
-    app.ui.text_edit =
-        Some(TextEdit { layer: id.0, document: Some(document.0), caret, anchor, session: session.clone(), created: false, mask: false, mask_start_mode: None });
+    app.ui.text_edit = Some(TextEdit {
+        layer: id.0,
+        document: Some(document.0),
+        caret,
+        anchor,
+        session: session.clone(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+        vertical_mask: false,
+    });
     app.ui.text_edit_return_tool = (!previous_tool.is_type()).then_some(previous_tool);
     app.ui.type_insertion_style = None;
     app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
@@ -295,3 +308,6 @@ mod mask_overlay_colour_tests;
 
 #[cfg(test)]
 mod traditional_points_tests;
+
+#[cfg(test)]
+mod caret_style_after_backspace_tests;
