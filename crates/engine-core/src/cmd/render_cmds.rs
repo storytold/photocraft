@@ -283,6 +283,13 @@ fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other(why.into()));
     }
     let mut m = normalized(p, &["vineColor", "flowerColor", "leafColor"]);
+    // A misspelt design is refused; `index_param` alone would draw design 1 and report success.
+    if let Some(Value::String(n)) = m.get("frame") {
+        let key = |s: &str| s.to_ascii_lowercase().replace([' ', '-', '_'], "");
+        if !render2::FRAME_STYLES.iter().any(|d| key(d) == key(n)) {
+            return Err(EngineError::Other(format!("unknown frame design \"{n}\"")));
+        }
+    }
     index_param(&mut m, "frame", &render2::FRAME_STYLES);
     whole_numbers(&mut m, &["frame", "lines", "seed"]);
     let spec: FrameSpec = spec_from(m)?;
@@ -358,7 +365,7 @@ mod tests {
     fn picture_frame_keeps_old_designs_and_takes_the_new_default_angle_and_invert() {
         let text = crate::commands::find(PICTURE_FRAME).unwrap().params;
         assert!(text.contains(r#"|1..32="bevelNotched","#), "{text}");
-        assert!(text.contains(r#""angle":0..360=10,"invert":bool,"#), "{text}");
+        assert!(text.contains(r#""angle":0..360=0,"invert":bool,"#), "{text}");
         for name in render2::FRAME_STYLES {
             assert!(text.contains(&format!("|{name}|")) || text.contains(&format!("\"{name}|")) || text.contains(&format!("|{name}\"")), "{name} in {text}");
         }
@@ -392,7 +399,15 @@ mod tests {
             assert_ne!(bevel, run(json!({"invert": true})).1, "@{depth}");
         }
         let mut s = session(8);
-        for p in [json!({"angle": 361}), json!({"angle": -1}), json!({"angle": "ten"}), json!({"invert": "yes"}), json!({"frame": 33}), json!({"frame": 0})] {
+        for p in [
+            json!({"angle": 361}),
+            json!({"angle": -1}),
+            json!({"angle": "ten"}),
+            json!({"invert": "yes"}),
+            json!({"frame": 33}),
+            json!({"frame": 0}),
+            json!({"frame": "bevelNotchd"}),
+        ] {
             assert!(s.execute(PICTURE_FRAME, p.clone()).is_err(), "{p} is refused");
         }
     }
