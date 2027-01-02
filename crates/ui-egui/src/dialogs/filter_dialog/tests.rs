@@ -842,7 +842,7 @@ fn match_color_source_layer_picker_keeps_references_with_the_source() {
     assert!(field_json(&app, reopened, "sourceLayer").is_null(), "source references are never remembered");
 }
 
-/// #28159: the Source Layer menu lists the layers of the document `source` names now, not of those open at first.
+/// #28159: the Layer menu lists the layers of the document `source` names now, not of those open at first.
 /// Both the helper the row reads and the entries the dialog draws are checked.
 #[test]
 fn match_color_source_layer_menu_follows_opened_and_closed_documents() {
@@ -856,13 +856,13 @@ fn match_color_source_layer_menu_follows_opened_and_closed_documents() {
         doc
     };
     let listed = |app: &PhotocraftApp, id| rows::source_layers(&fields_of(app, id)).map(|layers| layers.into_iter().map(|(_, name)| name).collect::<Vec<_>>());
-    // The menu of the Source Layer row as drawn: whether it is enabled, and the entries it opens with.
+    // The menu of the Layer row as drawn: whether it is enabled, and the entries it opens with.
     let drawn = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
         h.run_steps(3);
         let combo = h
             .query_all_by_role(Role::ComboBox)
-            .find(|node| node.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == "Source Layer"))
-            .expect("Source Layer menu");
+            .find(|node| node.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == "Layer"))
+            .expect("Layer menu");
         let enabled = !combo.accesskit_node().is_disabled();
         combo.click();
         h.run_steps(2);
