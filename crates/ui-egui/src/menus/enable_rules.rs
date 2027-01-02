@@ -155,6 +155,9 @@ fn adds_mask_to_background(doc: &Document, background: &Layer, id: &str) -> bool
 /// Commands Photoshop greys while the Background layer is the active layer. [`adds_vector_mask_to_background`] has the
 /// exception for two of the Vector Mask entries.
 fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
+    if id == "layer.maskAllObjects" {
+        return doc.mode != ColorMode::Rgb;
+    }
     if id.starts_with("layer.layerMask.") {
         return !adds_mask_to_background(doc, background, id);
     }
@@ -189,7 +192,6 @@ fn background_blocks(doc: &Document, background: &Layer, id: &str) -> bool {
             | "layer.mergeDown"
             // The Background can't go into a group (#12866, measured on the canvas menu).
             | "layer.new.groupFromLayers"
-            | "layer.maskAllObjects"
             | "edit.perspectiveWarp"
     )
 }
@@ -217,7 +219,7 @@ fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bo
 }
 
 /// Commands that only apply to some layer kinds.
-fn kind_blocks(id: &str, l: &Layer) -> bool {
+fn kind_blocks(doc: &Document, id: &str, l: &Layer) -> bool {
     if id.starts_with("layer.vectorMask.") && shape_to_vector_mask_menu(l) {
         return true;
     }
@@ -225,7 +227,8 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
     match id {
         "layer.rasterize.type" | "layer.rasterize.rasterizeType" => !matches!(c, LayerContent::Text(_)),
         "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" => !matches!(c, LayerContent::Shape(_)),
-        "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)),
+        // Also a lone shape layer whose fill the command can take (#30586); `disabled_for_selection` keeps several to fill layers.
+        "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)) && photocraft_engine::extra_cmds::shape_fill_refusal(doc, l).is_some(),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
         // Vector Mask › Enable and Link are greyed with their labels (`items::name_vector_mask_rows`), Delete here (#30654).
         "layer.rasterize.vectorMask" | "layer.vectorMask.delete" => l.vector_mask.is_none(),
@@ -349,7 +352,7 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if crate::doc_props_ui::is_background(doc, l) && background_blocks(doc, l, id) {
         return true;
     }
-    kind_blocks(id, l)
+    kind_blocks(doc, id, l)
 }
 
 /// How a command that acts on the whole layer selection decides it is available.
@@ -404,7 +407,12 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
     };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
-    let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)));
+    let fills_only = id == "layer.rasterize.fillContent";
+    let can = |l: &Layer| {
+        !disabled_for(doc, Some(l), id)
+            && (!fills_only || matches!(l.content, LayerContent::Fill(_)))
+            && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)))
+    };
     let any = match rule {
         Targets::AllButLowest => layers.skip(1).any(&can),
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
@@ -1495,6 +1503,10 @@ mod layer_style_blending_only_tests;
 #[cfg(test)]
 #[path = "rename_background_tests.rs"]
 mod rename_background_tests;
+
+#[cfg(test)]
+#[path = "mask_all_objects_state_tests.rs"]
+mod mask_all_objects_state_tests;
 
 #[cfg(test)]
 #[path = "layer_delete_enabled_tests.rs"]

@@ -88,6 +88,12 @@ fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Documen
     crate::file_cmds::import_placed(file_name, bytes).map(|document| (document, Vec::new())).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
 
+/// How the error for smart-object contents that can't be read starts: it goes on with the quoted file name, `: ` and why.
+const UNREADABLE_CONTENTS: &str = "can't read smart object contents";
+
+/// How the error for an SVG that can't be rendered starts: it goes on with why, and does not name the file.
+const UNREADABLE_SVG: &str = "can't render the SVG smart object: ";
+
 /// Reuse the central format decision made by this render operation.
 fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<Document> {
     if svg {
@@ -95,12 +101,36 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
         // turn a partial SVG import into silently complete smart-object contents.
         return photocraft_io::svg::import_svg_bounded_images_strict(file_name, bytes, 24_000_000)
             .map(|imported| imported.document)
-            .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
+            .map_err(|e| unreadable_contents(file_name, &e.to_string()));
     }
     crate::file_cmds::import_placed(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
         Some(refusal) => refusal,
-        None => other(format!("can't read smart object contents \"{file_name}\": {e}")),
+        None => {
+            // The importer's errors lead with the file's name (`io_open_error`): name it once.
+            let reason = e.to_string();
+            let reason = reason.strip_prefix(file_name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(&reason);
+            // The typed memory refusals name it again inside their sentence: keep their reason, not the name.
+            unreadable_contents(file_name, &reason.replace(&format!("“{file_name}”"), "the file"))
+        }
     })
+}
+
+/// Why the contents in the file at `path` can't be read, when that is what `error` says.
+pub fn unreadable_contents_reason<'a>(path: &str, error: &'a str) -> Option<&'a str> {
+    error.split_once(&format!("{UNREADABLE_CONTENTS} \"{}\": ", base_name(path))).map(|(_, reason)| reason)
+}
+
+/// Whether [`unreadable_contents_reason`] says that the file is artwork PhotoCraft has no importer for.
+pub fn is_vector_artwork_reason(reason: &str) -> bool {
+    reason.starts_with(VECTOR_ARTWORK)
+}
+
+/// How the refusal of AI, PDF and EPS artwork begins ([`vector_refusal`]).
+const VECTOR_ARTWORK: &str = "PhotoCraft doesn't open AI, PDF or EPS artwork";
+
+/// The error for contents that can't be read. `reason` must not start with the file's name: callers that know it does strip it first.
+fn unreadable_contents(file_name: &str, reason: &str) -> EngineError {
+    other(format!("{UNREADABLE_CONTENTS} \"{file_name}\": {reason}"))
 }
 
 /// The refusal for AI, PDF and EPS artwork that can't be read as smart-object contents. These have no
@@ -114,7 +144,7 @@ fn vector_refusal(file_name: &str, bytes: &[u8]) -> Option<EngineError> {
         || matches!(file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "ai" | "pdf" | "eps");
     vector.then(|| {
         other(format!(
-            "can't read smart object contents \"{file_name}\": PhotoCraft doesn't open AI, PDF or EPS artwork; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
+            "{UNREADABLE_CONTENTS} \"{file_name}\": {VECTOR_ARTWORK}; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
         ))
     })
 }
@@ -713,6 +743,7 @@ pub use filters::takes_smart_filters;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, admit_transfer, filter_mask_surface, refresh_after_filter_mask_edit_in};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
+pub(crate) use placing::document_of_layers;
 pub(crate) use placing::{
     affine_homography, drop_converted_layer_variables, empty_layer_to_smart, pixel_transform_and_box, placement_box, redraw_moved, set_placement, shift_smart,
     transform_placement,
@@ -834,7 +865,15 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, one_relinkable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
-            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
+            let file_name = base_name(&path);
+            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path })).map_err(|e| match e {
+                // The SVG renderer only sees the file's bytes: name the file here (#31767).
+                EngineError::Other(message) => match message.strip_prefix(UNREADABLE_SVG) {
+                    Some(reason) => unreadable_contents(&file_name, reason),
+                    None => EngineError::Other(message),
+                },
+                e => e,
+            })
         }),
         spec!(
             "layer.smartObjects.updateModifiedContent",

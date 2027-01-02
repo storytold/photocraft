@@ -120,6 +120,10 @@ fn parse_value(v: &Value) -> Option<VarValue> {
     }
 }
 
+/// The start of the `coalesce` key of one open Variables dialog, which joins its Apply clicks and OK into one history
+/// state. It belongs to that dialog, so a recorded step does not keep it: each playback would join the one before.
+pub const DIALOG_KEY: &str = "variables-dialog:";
+
 /// Mutate the document's variables without a history step: which data set is active is a note on the
 /// step that applied it, not an edit of its own.
 fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
@@ -132,6 +136,32 @@ fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
     st.last_damage = Some(photocraft_geom::Rect::EMPTY);
     st.record_damage();
     Ok(())
+}
+
+/// The refusal of a variable name that starts with, or holds, a character [`checked_name`] does not allow (#26717).
+pub const INVALID_NAME: &str =
+    "A variable name must start with a letter, an underscore or a colon, and may contain only letters, digits, periods, hyphens, underscores and colons.";
+/// The refusal of an empty variable name (#26717).
+pub const EMPTY_NAME: &str = "Enter a name for the variable.";
+/// The most characters a variable name keeps; a longer one is cut (#26717).
+pub const MAX_NAME_CHARS: usize = 255;
+
+/// The refusal of a variable name that a variable of another type already has (#26717).
+pub fn different_type(name: &str) -> String {
+    format!("Another variable of a different type is already called \u{201c}{name}\u{201d}.")
+}
+
+/// `name` as it is stored, or the refusal of it (#26717): it must start with a letter (any
+/// script), an underscore or a colon, and hold only letters, digits, period, hyphen, underscore
+/// and colon. A valid name longer than [`MAX_NAME_CHARS`] characters is cut to them.
+pub fn checked_name(name: &str) -> std::result::Result<String, &'static str> {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return Err(EMPTY_NAME) };
+    let starts = first.is_alphabetic() || matches!(first, '_' | ':');
+    if !starts || !chars.all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':')) {
+        return Err(INVALID_NAME);
+    }
+    Ok(name.chars().take(MAX_NAME_CHARS).collect())
 }
 
 /// Edit the variables or data sets as one history state, also when nothing changed, as OK in the
@@ -227,6 +257,27 @@ fn check_type(doc: &Document, layer: &Layer, kind: &VarKind, defs: &[VariableDef
     Ok(())
 }
 
+/// Stores a value whose variable name matches no variable in `defs` under that name as Define keeps it, cut to
+/// [`MAX_NAME_CHARS`] characters, when a variable has the cut name: a client that sends one long name to Define and to
+/// the data sets gets values that match (#26717). A value for a name no variable has, or whose cut name the data set
+/// already holds a value for, stays as sent.
+fn stored_value_names(defs: &[VariableDef], sets: &mut [DataSet]) {
+    let defined = |name: &str| defs.iter().any(|d| d.name == name);
+    for set in sets {
+        let mut held: HashSet<String> = set.values.iter().map(|v| v.variable.clone()).collect();
+        for value in &mut set.values {
+            if defined(&value.variable) {
+                continue;
+            }
+            let Ok(cut) = checked_name(&value.variable) else { continue };
+            if cut != value.variable && defined(&cut) && !held.contains(&cut) {
+                held.insert(cut.clone());
+                value.variable = cut;
+            }
+        }
+    }
+}
+
 // --------------------------------------------------------------------------- commands
 
 const DEFINE: &str = "image.variables.define";
@@ -235,7 +286,7 @@ const DEFINE: &str = "image.variables.define";
 /// (a variable the document holds for a deleted layer is left out, #26707) and the data sets, when given. Dispatch
 /// asks this through [`admit_define`] before a floating selection drops, so a refused definition leaves the piece
 /// floating with no History step; the command checks again.
-fn check_define(doc: &Document, p: &Value) -> Result<(Vec<VariableDef>, Option<Vec<DataSet>>)> {
+fn check_define(doc: &Document, p: &Value, names: bool) -> Result<(Vec<VariableDef>, Option<Vec<DataSet>>)> {
     let defs_in = p.get("defs").and_then(Value::as_array).ok_or_else(|| bad(DEFINE, "need `defs`"))?;
     let mut defs = Vec::with_capacity(defs_in.len());
     for d in defs_in {
@@ -250,11 +301,15 @@ fn check_define(doc: &Document, p: &Value) -> Result<(Vec<VariableDef>, Option<V
             return Err(EngineError::NoLayer(layer));
         };
         let kind = parse_kind(d).ok_or_else(|| bad(DEFINE, "a def needs a valid `type`"))?;
+        let name = if names { checked_name(name).map_err(|why| bad(DEFINE, why))? } else { name.to_string() };
         check_type(doc, bound, &kind, &defs).map_err(|e| bad(DEFINE, e))?;
-        if defs.iter().any(|e: &VariableDef| e.name == name) {
+        if let Some(other) = defs.iter().find(|e: &&VariableDef| e.name == name) {
+            if std::mem::discriminant(&other.kind) != std::mem::discriminant(&kind) {
+                return Err(bad(DEFINE, different_type(&name)));
+            }
             return Err(bad(DEFINE, format!("duplicate variable `{name}`")));
         }
-        defs.push(VariableDef { name: name.to_string(), layer, kind });
+        defs.push(VariableDef { name, layer, kind });
     }
     let sets = p.get("dataSets").map(|_| parse_data_sets(p, DEFINE)).transpose()?;
     Ok((defs, sets))
@@ -262,27 +317,31 @@ fn check_define(doc: &Document, p: &Value) -> Result<(Vec<VariableDef>, Option<V
 
 /// What `image.variables.define` would refuse in `p` for the active document, if anything, without defining: the
 /// check the command makes. The Variables dialog asks it for an Apply that follows no edit, which defines nothing and
-/// so would otherwise apply a data set over definitions Define refuses.
+/// so would otherwise apply a data set over definitions Define refuses. The names are not checked: a document saved
+/// before the name rules (#26717) still applies a data set, as an Apply with no edit always did.
 pub fn definitions_problem(s: &Session, p: &Value) -> Result<()> {
-    check_define(&s.active().ok_or(EngineError::NoDocument)?.doc, p).map(|_| ())
+    check_define(&s.active().ok_or(EngineError::NoDocument)?.doc, p, false).map(|_| ())
 }
 
 /// `admit` hook: a definition [`check_define`] refuses is refused before a floating selection drops, so the piece
 /// stays floating and the refusal adds no History step.
 pub(crate) fn admit_define(s: &Session, id: &str, p: &Value) -> Result<()> {
     match s.active() {
-        Some(st) if id == DEFINE => check_define(&st.doc, p).map(|_| ()),
+        Some(st) if id == DEFINE => check_define(&st.doc, p, true).map(|_| ()),
         _ => Ok(()),
     }
 }
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let (defs, sets) = check_define(&doc, p)?;
+    let (defs, mut sets) = check_define(&doc, p, true)?;
     // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
     // them up (#26707).
     let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
     // The dialog edits both pages at once: its OK is one command, so one history state.
+    if let Some(sets) = &mut sets {
+        stored_value_names(&defs, sets);
+    }
     edit_vars(s, |v| {
         v.defs = defs;
         if let Some(sets) = sets {
@@ -314,9 +373,10 @@ fn parse_data_sets(p: &Value, cmd: &str) -> Result<Vec<DataSet>> {
 }
 
 fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
-    let sets = parse_data_sets(p, "image.variables.dataSets")?;
+    let mut sets = parse_data_sets(p, "image.variables.dataSets")?;
     let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
     edit_vars(s, |v| {
+        stored_value_names(&v.defs, &mut sets);
         if append {
             v.data_sets.extend(sets);
         } else {
@@ -1413,6 +1473,8 @@ mod export_file_name_chars_tests;
 mod import_history_tests;
 #[cfg(test)]
 mod import_visibility_tests;
+#[cfg(test)]
+mod name_rules_tests;
 #[cfg(test)]
 mod tests;
 

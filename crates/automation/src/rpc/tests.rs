@@ -141,6 +141,42 @@ fn command_list_replies_are_documented_array_of_objects() {
 }
 
 #[test]
+fn slice_creation_listings_follow_the_active_documents_lock() {
+    const NEW: &str = "layer.newLayerBasedSlice";
+    let mut headless = Headless::trusted_local();
+    let execute =
+        |headless: &mut Headless, command: &str, params: Value| headless.handle("engine.execute", json!({"command": command, "params": params})).unwrap();
+    let assert_listings = |headless: &mut Headless, reason: Option<&str>, needs_document: bool| {
+        let rpc = headless.handle("engine.commands", json!({"filter": NEW})).unwrap();
+        let engine = execute(headless, "command.list", json!({}));
+        for list in [&rpc, &engine] {
+            let row = list.as_array().unwrap().iter().find(|row| row["id"] == NEW).unwrap();
+            assert_eq!(row["enabled"], reason.is_none(), "{row}");
+            assert_eq!(row["disabledReason"], json!(reason), "{row}");
+            assert_eq!(row["needsDocument"], needs_document, "{row}");
+        }
+    };
+    assert_listings(&mut headless, Some("no document open"), true);
+
+    let new_document = json!({"width": 8, "height": 8, "background": "white"});
+    execute(&mut headless, "file.new", new_document.clone());
+    execute(&mut headless, "layer.new.layer", json!({}));
+    execute(&mut headless, "edit.fill", json!({"contents": "black"}));
+    execute(&mut headless, "view.lockSlices", json!({"on": true}));
+    let locked = Some(photocraft_engine::slice_cmds::SLICES_LOCKED);
+    assert_listings(&mut headless, locked, false);
+
+    execute(&mut headless, "file.new", new_document);
+    execute(&mut headless, "layer.new.layer", json!({}));
+    execute(&mut headless, "edit.fill", json!({"contents": "black"}));
+    assert_listings(&mut headless, None, false);
+    execute(&mut headless, "document.activate", json!({"offset": -1}));
+    assert_listings(&mut headless, locked, false);
+    execute(&mut headless, "view.lockSlices", json!({"on": false}));
+    assert_listings(&mut headless, None, false);
+}
+
+#[test]
 fn lines_round_trip_and_errors() {
     let h = session();
     let input = concat!(
