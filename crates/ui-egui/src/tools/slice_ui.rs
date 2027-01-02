@@ -1073,6 +1073,9 @@ mod divide_selection_tests;
 mod tests;
 
 #[cfg(test)]
+mod select_hud_snap_tests;
+
+#[cfg(test)]
 mod select_context_menu_tests;
 
 #[cfg(test)]
