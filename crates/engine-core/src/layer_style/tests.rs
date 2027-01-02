@@ -949,9 +949,9 @@ fn stroke_fill_type_gradient_takes_align_dither_and_method() {
     assert!(after.reverse);
     assert_eq!((&after.stops, after.style, &edited.fill), (&g.stops, g.style, &st.fill));
 }
-/// A stroke's `pattern` is read only with the Pattern Fill Type, and only as a string: without the Fill Type it does
-/// not resolve the stroke's pattern again, and a number is refused instead of taking the default pattern (#24408
-/// review).
+/// A stroke's `pattern` is ignored when another Fill Type is explicit, and is only accepted as a string: an unrelated
+/// edit keeps a missing imported pattern without re-resolving it, an explicit non-pattern Fill Type does not resolve
+/// `pattern`, and a number is refused instead of taking the default pattern (#24408 review, #35389).
 #[test]
 fn stroke_pattern_param_needs_the_fill_type_and_a_string() {
     let mut s = session();
@@ -966,12 +966,93 @@ fn stroke_pattern_param_needs_the_fill_type_and_a_string() {
     let replace = |s: &mut Session, params: Value| {
         s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&missing), "params": params}]}))
     };
-    replace(&mut s, json!({"pattern": "Other"})).unwrap();
+    // An unrelated edit without `pattern` keeps the missing imported pattern without re-resolving it.
+    replace(&mut s, json!({"size": 5})).unwrap();
     assert!(matches!(&effects(&s)[0], Effect::Stroke(StrokeFx { paint: FxPaint::Pattern { id, .. }, .. }) if id == "gone"));
+    // An explicit non-pattern Fill Type ignores `pattern` instead of trying to resolve it.
+    replace(&mut s, json!({"fillType": "color", "color": "#112233", "pattern": "Other"})).unwrap();
+    assert!(matches!(&effects(&s)[0], Effect::Stroke(StrokeFx { paint: FxPaint::Color(_), .. })));
+    // Without `fillType`, naming a missing pattern is refused instead of silently keeping the old one.
     let before = effects(&s);
+    assert!(replace(&mut s, json!({"pattern": "Other"})).is_err());
     assert!(replace(&mut s, json!({"fillType": "pattern", "pattern": 3})).is_err());
     assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": 3})).is_err());
+    assert!(s.execute("layer.layerStyle.stroke", json!({"pattern": 3})).is_err());
     assert_eq!(effects(&s), before, "a refused command changes nothing");
+}
+
+/// #35389: `pattern` and `patternScale` without `fillType` build or update a pattern stroke instead of being silently
+/// ignored on both new/colour strokes and existing pattern strokes.
+#[test]
+fn stroke_pattern_and_scale_work_without_fill_type() {
+    let mut s = session();
+    // New stroke with `pattern`, `patternScale`, `link` and `phaseX`/`phaseY`, omitting `fillType`.
+    s.execute("layer.layerStyle.stroke", json!({"size": 6, "pattern": "Checkerboard", "patternScale": 50, "link": false, "phaseX": 12, "phaseY": -7})).unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Pattern { name, id, scale } = &st.paint else { panic!("expected pattern stroke, got {:?}", st.paint) };
+    assert_eq!(name, "Checkerboard");
+    assert!(!id.is_empty());
+    assert_eq!(*scale, 0.5);
+    assert!(!st.fill.link);
+    assert_eq!(st.fill.phase, (12.0, -7.0));
+    assert!(s.active().unwrap().doc.patterns.iter().any(|p| p.id == *id), "resolved pattern is copied into the document");
+
+    // Unknown pattern without `fillType` is refused without changing the layer.
+    let before = effects(&s);
+    assert!(s.execute("layer.layerStyle.stroke", json!({"pattern": "No Such Pattern"})).is_err());
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+
+    // `patternScale` alone without `fillType` on a new stroke takes the default library pattern at that scale.
+    s.execute("layer.layerStyle.stroke", json!({"size": 4, "patternScale": 25})).unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Pattern { id: default_id, scale, .. } = &st.paint else { panic!("expected pattern stroke, got {:?}", st.paint) };
+    assert!(!default_id.is_empty());
+    assert_eq!(*scale, 0.25);
+
+    // Editing an existing pattern stroke via `replace` without `fillType`: `pattern` switches the pattern (preserving
+    // scale), and `patternScale` updates scale (preserving an existing pattern without re-resolving it).
+    let existing_pattern = Effect::Stroke(StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Pattern { name: "Gone".into(), id: "gone".into(), scale: 0.75 },
+        overprint: false,
+        fill: Default::default(),
+    });
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&existing_pattern), "params": {"patternScale": 150}}]}))
+        .unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    assert!(matches!(&st.paint, FxPaint::Pattern { id, scale, .. } if id == "gone" && (*scale - 1.5).abs() < 1e-6), "got {:?}", st.paint);
+
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&existing_pattern), "params": {"pattern": "Checkerboard"}}]}))
+        .unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    assert!(
+        matches!(&st.paint, FxPaint::Pattern { name, id, scale } if name == "Checkerboard" && !id.is_empty() && (*scale - 0.75).abs() < 1e-6),
+        "got {:?}",
+        st.paint
+    );
+
+    // Editing an existing colour stroke via `replace` without `fillType` switches it to a pattern stroke.
+    let existing_color = Effect::Stroke(StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+        overprint: false,
+        fill: Default::default(),
+    });
+    s.execute(
+        "layer.layerStyle.replace",
+        json!({"effects": [{"kind": "stroke", "fx": snapshot(&existing_color), "params": {"pattern": "Checkerboard", "patternScale": 200}}]}),
+    )
+    .unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    assert!(
+        matches!(&st.paint, FxPaint::Pattern { name, id, scale } if name == "Checkerboard" && !id.is_empty() && (*scale - 2.0).abs() < 1e-6),
+        "got {:?}",
+        st.paint
+    );
 }
 
 /// The stored order is Photoshop's canonical list order: each kind's rank is its place in

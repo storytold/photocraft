@@ -958,6 +958,23 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     }
 }
 
+fn overlay_stroke_pattern(s: &mut StrokeFx, p: &Value) {
+    if !matches!(s.paint, FxPaint::Pattern { .. }) {
+        s.paint = FxPaint::Pattern { name: String::new(), id: String::new(), scale: 1.0 };
+    }
+    if let FxPaint::Pattern { name, id, scale } = &mut s.paint {
+        // The id or name a command names, as both until `pattern_cmds::resolve_stroke_pattern` puts
+        // the pattern's own in (a style preset built from params keeps the key, which finds it either way).
+        if let Some(key) = p.get("pattern").and_then(Value::as_str) {
+            *name = key.to_string();
+            *id = key.to_string();
+        }
+        if let Some(x) = f_of(p, "patternScale") {
+            *scale = (x / 100.0).clamp(PATTERN_SCALE_RANGE.0, PATTERN_SCALE_RANGE.1);
+        }
+    }
+}
+
 fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
     overlay_common(&mut s.common, p);
     if let Some(x) = f_of(p, "size") {
@@ -992,22 +1009,7 @@ fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
                 g.style = style.unwrap_or(shown);
             }
         }
-        Some("pattern") => {
-            if !matches!(s.paint, FxPaint::Pattern { .. }) {
-                s.paint = FxPaint::Pattern { name: String::new(), id: String::new(), scale: 1.0 };
-            }
-            if let FxPaint::Pattern { name, id, scale } = &mut s.paint {
-                // The id or name a command names, as both until `pattern_cmds::resolve_stroke_pattern` puts
-                // the pattern's own in (a style preset built from params keeps the key, which finds it either way).
-                if let Some(key) = p.get("pattern").and_then(Value::as_str) {
-                    *name = key.to_string();
-                    *id = key.to_string();
-                }
-                if let Some(x) = f_of(p, "patternScale") {
-                    *scale = (x / 100.0).clamp(PATTERN_SCALE_RANGE.0, PATTERN_SCALE_RANGE.1);
-                }
-            }
-        }
+        Some("pattern") => overlay_stroke_pattern(s, p),
         _ => {
             if p.get("from").is_some() || p.get("stops").is_some() {
                 let mut g = gradient(p);
@@ -1015,6 +1017,8 @@ fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
                 s.paint = FxPaint::Gradient(g);
                 // A rebuilt gradient has no recorded method of its own.
                 s.fill.interpolation = None;
+            } else if p.get("pattern").is_some_and(Value::is_string) || f_of(p, "patternScale").is_some() {
+                overlay_stroke_pattern(s, p);
             } else if let Some(c) = color_of(p, "color") {
                 s.paint = FxPaint::Color(c);
             } else if let (FxPaint::Gradient(g), Some(style)) = (&mut s.paint, style) {
@@ -1607,7 +1611,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"layer":id|name|reference? (default: active layer),"size":1..250=1 (px, truncated),"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"midpoints":[0.05..0.95,.]? (one per segment between the colour stops; 0.5 is halfway; others need fillType gradient and a method other than custom),"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"size":1..250=1 (px, truncated),"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient, pattern/patternScale a pattern and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"midpoints":[0.05..0.95,.]? (one per segment between the colour stops; 0.5 is halfway; others need fillType gradient and a method other than custom),"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",
