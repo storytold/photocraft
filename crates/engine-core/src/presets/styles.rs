@@ -251,8 +251,12 @@ fn drop_layer(s: &Session, p: &Value) -> Option<photocraft_doc::LayerId> {
     if st.selected_layers().len() > 1 || !st.doc.bounds().contains(x, y) {
         return None;
     }
-    let id = super::gradients::drop_target(&st.doc, x, y)?;
-    let layer = st.doc.layer(id)?;
+    // With a piece floating, the layer is the one found with the piece placed, as it is once the piece has dropped, so the
+    // call judges the same layer before and after.
+    let placed = crate::float_cmds::displayed(st, (0, 0));
+    let doc = placed.as_ref().unwrap_or(&st.doc);
+    let id = super::gradients::drop_target(doc, x, y)?;
+    let layer = doc.layer(id)?;
     let styleable = !matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_)) && layer.artboard().is_none() && !layer.locks.all;
     styleable.then_some(id)
 }
@@ -318,10 +322,21 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
     }
 }
 
-/// The Background alone takes no style (#32106), also when it is named more than once. Among several layers, or with `add`, it
-/// still becomes a normal one. Asked before a floating selection drops, so that a refused style changes nothing.
+/// Whether `style.presets.apply` with `p` only makes the Background active (a drop where only the Background is): it adds no
+/// History step, so a floating selection stays floating ([`crate::float_cmds::before_dispatch`] asks).
+pub(crate) fn drop_only_selects(s: &Session, id: &str, p: &Value) -> bool {
+    id == "style.presets.apply" && drops_on_background(s, p).is_some()
+}
+
+/// A malformed `at` is refused, and the Background alone takes no style (#32106), also when it is named more than once.
+/// Among several layers, or with `add`, it still becomes a normal one. Asked before a floating selection drops, so that a
+/// refused style changes nothing.
 pub(crate) fn admit_apply(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if id != "style.presets.apply" || p.get("add").and_then(Value::as_bool) == Some(true) || drops_on_background(s, p).is_some() {
+    if id != "style.presets.apply" {
+        return Ok(());
+    }
+    drop_point(p)?;
+    if p.get("add").and_then(Value::as_bool) == Some(true) || drops_on_background(s, p).is_some() {
         return Ok(());
     }
     let ids = targets(s, p);
@@ -356,9 +371,18 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let style = find_style(s, p, CMD)?.clone();
     let add = p.get("add").and_then(Value::as_bool).unwrap_or(false);
     drop_point(p)?;
-    // A drop where only the Background is selects it and applies nothing (#32112).
+    // A drop where only the Background is selects it and applies nothing (#32112). A floating selection stays floating:
+    // `drop_only_selects` keeps it from dropping.
     if let Some(background) = drops_on_background(s, p) {
+        let floating = s.active().is_some_and(|st| crate::float_cmds::floating(st).is_some());
         s.select_layer(background)?;
+        // A change of the layer selection moves the revision a floating piece is valid for; the piece stays floating through it.
+        if floating
+            && let Some(st) = s.active_mut()
+            && let Some(f) = st.floating.as_mut()
+        {
+            f.revision = st.revision;
+        }
         return Ok(json!({"layers": [], "style": style.name}));
     }
     let dropped = drop_layer(s, p);
@@ -611,7 +635,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Apply Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (⇧-click: add to the existing effects),"at":[x,y]? (a drop on the canvas at this document pixel: the uppermost layer with content there takes the style and becomes active; where only the Background is, the Background becomes active and nothing is applied (layers: []); layers/layer take precedence, and outside the canvas, with several layers selected, or on an adjustment layer, an artboard or a layer with Lock All the selected layers take it)} → {layers,style}"##,
+            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (⇧-click: add to the existing effects),"at":[x,y]? (a drop on the canvas at this document pixel: the uppermost layer with content there takes the style and becomes active; where only the Background is, the Background becomes active and nothing is applied (layers: []), a floating selection stays floating; a malformed point is refused before a floating selection drops; layers/layer take precedence, and outside the canvas, with several layers selected, or on an adjustment layer, an artboard or a layer with Lock All the selected layers take it)} → {layers,style}"##,
             enabled: has_layer,
             run: apply,
             journal: true,
