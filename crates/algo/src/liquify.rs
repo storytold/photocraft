@@ -873,6 +873,11 @@ fn cubic_taps(g: f64, len: usize) -> [(usize, f64); 4] {
 /// splitting is exercised by every liquify test and must give the same pixels.
 const MAX_FOOTPRINT_SAMPLES: u64 = if cfg!(test) { 1 << 12 } else { 1 << 26 };
 
+/// Most samples the pieces of one tile read in total before each further piece checks for
+/// cancellation: the limit bounds one read, not the many reads of a tile that splits into many
+/// pieces, and the per-tile check alone would let such a tile run on after a cancel.
+const TILE_READ_BUDGET: u64 = 16 * MAX_FOOTPRINT_SAMPLES;
+
 /// What rendering one piece of a tile gave.
 enum Piece {
     /// Nothing to write: unmoved, outside the field, or cancelled.
@@ -906,7 +911,8 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
     let has_freeze = field.freeze.iter().any(|&f| f > 0.0);
     let tiles: Vec<Rect> = b.tiles().map(|t| t.rect().intersect(&b)).filter(|r| !r.is_empty() && field.touches(*r)).collect();
     // One tile, or the two halves of it when the source it reads is too large to hold at once.
-    let piece = |t: &Rect, whole_tile: bool| -> Piece {
+    // `read` counts the samples the tile's earlier pieces read.
+    let piece = |t: &Rect, whole_tile: bool, read: &mut u64| -> Piece {
         // Checked once per tile: its halves finish what the tile began (the batch's check follows).
         if whole_tile && ctl.cancelled() {
             return Piece::Skip;
@@ -962,6 +968,10 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
             (fy1.ceil() as i32).saturating_add(3).clamp(b.y0 + 1, b.y1),
         )
         .intersect(&t.inflate(maxd));
+        // Nothing to read (a displacement with no numeric extent): keep the pixels.
+        if foot.is_empty() {
+            return Piece::Skip;
+        }
         // A far displacement makes the footprint of a whole tile as large as the field: render
         // halves of it, whose footprints are smaller, rather than reading it all at once.
         if (foot.width() as u64).saturating_mul(foot.height() as u64).saturating_mul(n as u64) > MAX_FOOTPRINT_SAMPLES && (t.width() > 1 || t.height() > 1) {
@@ -972,6 +982,11 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
                 let mid = t.y0 + (t.height() / 2) as i32;
                 Piece::Split(Rect::new(t.x0, t.y0, t.x1, mid), Rect::new(t.x0, mid, t.x1, t.y1))
             };
+        }
+        // Past the budget the tile's pieces are many and large: stop them once cancelled.
+        *read = read.saturating_add((foot.width() as u64).saturating_mul(foot.height() as u64).saturating_mul(n as u64));
+        if *read > TILE_READ_BUDGET && ctl.cancelled() {
+            return Piece::Skip;
         }
         let mut px = src.read_region(foot);
         if alpha {
@@ -1028,9 +1043,9 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
         Piece::Done(*t, outp)
     };
     let work = |t: &Rect| -> Vec<(Rect, Vec<f32>)> {
-        let (mut done, mut todo) = (Vec::new(), vec![*t]);
+        let (mut done, mut todo, mut read) = (Vec::new(), vec![*t], 0u64);
         while let Some(r) = todo.pop() {
-            match piece(&r, r == *t) {
+            match piece(&r, r == *t, &mut read) {
                 Piece::Skip => {}
                 Piece::Done(r, v) => done.push((r, v)),
                 Piece::Split(a, b) => todo.extend([a, b]),

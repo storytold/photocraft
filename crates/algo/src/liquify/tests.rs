@@ -929,3 +929,33 @@ fn split_pieces_beyond_the_canvas_repeat_the_edge() {
     assert_eq!(out.pixel(48, 48), src.pixel(63, 63));
     assert_eq!(out.pixel(8, 8), src.pixel(0, 0));
 }
+
+#[test]
+fn a_field_without_a_numeric_source_extent_leaves_the_pixels() {
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    src.fill_rect(Rect::new(0, 0, 64, 64), &[0.2, 0.4, 0.6, 1.0]);
+    let mut field = LiquifyField::new(Rect::new(0, 0, 64, 64), 4.0);
+    field.d.fill([f32::NAN, f32::NAN]);
+    let out = apply_liquify(&src, &field);
+    assert_eq!(out.pixel(10, 10), src.pixel(10, 10));
+}
+
+#[test]
+fn a_tile_of_many_large_reads_checks_for_cancellation_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let bounds = Rect::new(0, 0, 256, 256);
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    src.fill_rect(bounds, &[0.2, 0.4, 0.6, 1.0]);
+    let mut field = LiquifyField::new(bounds, 1.0);
+    for j in 0..field.h {
+        for i in 0..field.w {
+            let [x, y] = field.node_pos(i, j);
+            field.d[j * field.w + i] = [(7.0 * x - 800.0) as f32, (7.0 * y - 800.0) as f32];
+        }
+    }
+    let calls = AtomicUsize::new(0);
+    let later = || calls.fetch_add(1, SeqCst) >= 1;
+    assert!(apply_liquify_with(&src, &field, &Interrupt::cancel_only(&later)).is_none());
+    // One check for the tile and one for the batch; the tile's pieces read far more than that.
+    assert!(calls.load(SeqCst) > 2, "the tile's later pieces check too");
+}
