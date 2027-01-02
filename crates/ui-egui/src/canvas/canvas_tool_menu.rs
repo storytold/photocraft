@@ -2686,7 +2686,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
         "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer") || menu.path_saved || (two_shapes && !locked)),
         "edit.defineCustomShape" | "path.toSelection" | "path.transform" => has_path,
-        "paint.symmetryFromPath" => has_path && !own_shape_path(app, menu),
+        // The engine refuses a saved path called "layer" as the painting symmetry (#21546), so that row stays greyed.
+        "paint.symmetryFromPath" => has_path && !own_shape_path(app, menu) && (pending || !(menu.path_saved && menu.path_name.as_deref() == Some("layer"))),
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
         "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection || pen_rows) && !pending,
@@ -3444,9 +3445,18 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         _ => {
             // The path name goes only to the commands whose doc takes one (Copy Fill and the
             // other style rows work on the shape layer and take no parameters).
-            let takes_name =
-                photocraft_engine::commands::find(command).and_then(photocraft_engine::param_schema::of).is_none_or(|p| p.open() || p.has_key("name"));
-            app.run(command, if takes_name { json!({"name": name}) } else { json!({}) })?;
+            let schema = photocraft_engine::commands::find(command).and_then(photocraft_engine::param_schema::of);
+            let takes_name = schema.is_none_or(|p| p.open() || p.has_key("name"));
+            let params = if takes_name {
+                let mut params = json!({"name": name});
+                if !pending && menu.path_saved && name == "layer" && schema.is_none_or(|p| p.open() || p.has_key("saved")) {
+                    params["saved"] = json!(true);
+                }
+                params
+            } else {
+                json!({})
+            };
+            app.run(command, params)?;
         }
     }
     Ok(())
