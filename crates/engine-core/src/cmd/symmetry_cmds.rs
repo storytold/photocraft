@@ -290,22 +290,39 @@ pub(crate) fn draws(preset: &PresetSymmetry, named: &NamedPath) -> bool {
     // The axes are lines: a turn of half a circle draws the same ones. Radial's rays need a whole one.
     let period = if preset.mode == SymmetryMode::Radial { 360.0 } else { 180.0 };
     let turn = (preset.rotation - drawn.rotation).rem_euclid(period);
+    // A PSD path with a stored count keeps its own outline independently of that count (#25764, #35773),
+    // so check that the outline's spokes still match its own even spacing rather than `preset.axes`.
+    // Only such a path comes from a file, whose coordinates carry PSD's fixed-point rounding, so only
+    // it gets the looser angle tolerance; a path the app drew itself keeps the exact one.
+    let stored = preset.has_axes() && named.symmetry.as_ref().is_some_and(|s| s.stored_count.is_some());
+    let (outline_axes, tolerance) = if stored {
+        let Ok(axes) = u8::try_from(named.path.subpaths.len()) else { return false };
+        (axes, STORED_ANGLE_EPSILON_DEGREES)
+    } else {
+        (preset.axes, ANGLE_EPSILON_DEGREES)
+    };
+    let outline = PresetSymmetry { axes: outline_axes, ..*preset };
     preset.mode == drawn.mode
         && preset.axes == drawn.axes
         && close(preset.center[0], drawn.center[0])
         && close(preset.center[1], drawn.center[1])
         && (turn < 1e-6 || period - turn < 1e-6)
-        && draws_every_axis(preset, &named.path, period)
+        && draws_every_axis(&outline, &named.path, period, tolerance)
 }
+
+/// How far, in degrees, a spoke may lie off its axis in a path the app drew itself.
+const ANGLE_EPSILON_DEGREES: f64 = 1e-6;
+/// The same for a path with a stored count, which a PSD round trip rounds to fixed-point coordinates.
+const STORED_ANGLE_EPSILON_DEGREES: f64 = 1e-2;
 
 /// Whether the subpaths of `path` run along the axes of `preset`, in any order (a reflection keeps
 /// the axes and reverses their order): a non-uniform scale moves Dual's second axis and Radial's and
 /// Mandala's further spokes off the even spacing the symmetry keeps, while the first axis and the
-/// count still match.
-fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
+/// count still match. A spoke may lie off its axis by less than `tolerance` degrees.
+fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64, tolerance: f64) -> bool {
     let along = |angle: f64, [dx, dy]: [f64; 2]| {
         let off = (angle - dy.atan2(dx).to_degrees()).rem_euclid(period);
-        off < 1e-6 || period - off < 1e-6
+        off < tolerance || period - off < tolerance
     };
     let drawn: Option<Vec<f64>> = path
         .subpaths
@@ -1064,6 +1081,32 @@ mod tests {
         let st = s.active().unwrap();
         let moved = SymmetryAxis::from_path("work".into(), st.doc.work_path.as_ref().unwrap()).unwrap();
         assert_eq!(st.symmetry, Some(PaintingSymmetry::Path(moved)));
+    }
+
+    #[test]
+    fn a_psd_precision_round_trip_keeps_a_stored_radial_outline() {
+        let preset = PresetSymmetry::new(SymmetryMode::Radial, [200.0, 150.0], 0.0).unwrap().with_axes(5).unwrap();
+        let outline = preset.with_axes(7).unwrap();
+        let mut path = preset_path(&outline, [400, 300]).unwrap();
+        // Rounding moves each spoke's end on its own, so its angle shifts; the first spoke stays put,
+        // as it gives the centre and the turn the reopened symmetry is compared by. Each end moves
+        // 1e-3 px across its spoke (150 to 250 px long): 2e-4 to 4e-4 degrees, past the exact
+        // tolerance and within the stored one.
+        for subpath in path.subpaths.iter_mut().skip(1) {
+            let (start, end) = (subpath.knots.first().unwrap().anchor, subpath.knots.last_mut().unwrap());
+            let (dx, dy) = (end.anchor.x - start.x, end.anchor.y - start.y);
+            let len = dx.hypot(dy);
+            end.anchor.x -= 1.0e-3 * dy / len;
+            end.anchor.y += 1.0e-3 * dx / len;
+        }
+        assert!(!draws_every_axis(&outline, &path, 360.0, ANGLE_EPSILON_DEGREES), "the test must move a spoke past the exact tolerance");
+        let named = photocraft_doc::NamedPath {
+            name: "Radial Symmetry 1".into(),
+            path,
+            symmetry: Some(photocraft_doc::PathSymmetry { preset: Some("radial".into()), stored_count: Some(5), active: true }),
+            ..Default::default()
+        };
+        assert!(draws(&preset, &named), "PSD coordinate precision must not replace the stored outline");
     }
 }
 
