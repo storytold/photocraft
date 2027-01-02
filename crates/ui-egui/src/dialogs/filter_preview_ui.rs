@@ -6,9 +6,10 @@
 //! unfiltered proxy ([`feed`]). The Preview checkbox also keeps toggling the on-canvas live result
 //! (`canvas::ensure_filter_preview`). While such a dialog is on top, the image under it is the preview's locator:
 //! the pointer is a small square there, and a press centres the pane on that document point ([`centre_on`], #9648).
+//! In Lighting Effects a click on the pane places the light instead ([`take_light_click`], #15373).
 
 use craft::ui::dialog::{DialogId, StackDialog as _};
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, PreviewState};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, PreviewState};
 use egui::load::SizedTexture;
 use egui::{Pos2, pos2};
 use photocraft_doc::Document;
@@ -135,16 +136,96 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, composite: Op
     Some(picture)
 }
 
+const LIGHTING_EFFECTS: &str = "filter.render.lightingEffects";
+
+/// Whether a click on the preview pane of `command` places a light instead of centring the pane: Lighting Effects
+/// with a spot or a point light. An infinite light has no position, and the dialog's rows do not edit a `lights` list.
+pub(crate) fn click_places_light(command: &str, fields: &DialogFields) -> bool {
+    command == LIGHTING_EFFECTS && placed_light(&crate::filter_dialog::command_params(command, fields), [0.5, 0.5]).is_some()
+}
+
+/// Applies the last pass's click on a Lighting Effects preview pane: its light moves there, as in the reference
+/// application (#15373). Runs after the dialogs' pass, which reports the click.
+pub(crate) fn take_light_click(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some(id) = app.framework.dialogs.stack().top() else { return };
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    if dialog.key() != Some(LIGHTING_EFFECTS) {
+        return;
+    }
+    let Some(click) = dialog.take_preview_click() else { return };
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return };
+    let (Some(st), Some(subject)) = (app.session.active(), subject(app, dialog)) else { return };
+    let point = document_point(click, picture_scale(app, ctx, id, dialog, &st.doc, &subject));
+    // The route only matters with a selection: without one both measure the canvas, so a linked source is not read then.
+    let selected = st.doc.selection.as_ref().is_some_and(|selection| !selection.content_bounds().is_empty());
+    let by_canvas = selected && measured_by_canvas(app, &st.doc, &subject);
+    let Some(moved) = placed_light(&subject.params, light_coordinates(&st.doc, by_canvas, point)) else { return };
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+        for (key, value) in moved {
+            dialog.set_field(key, FieldValue::Number(value));
+        }
+        ctx.request_repaint();
+    }
+}
+
+/// Whether the preview of `subject` renders Lighting Effects against the canvas rather than the selection: through the
+/// smart-filter stack (an edited smart filter, a filter layer, or a new filter on the pixels of a Smart Object whose
+/// source can be read), which takes the canvas as its bounds and uses a selection only as a mask. Direct pixel
+/// filtering, of a layer or of a mask or channel, measures positions in the selection, and so does the fallback on a
+/// Smart Object whose source cannot be read (a linked file that is missing): the filter runs on its cached pixels.
+fn measured_by_canvas(app: &PhotocraftApp, doc: &Document, subject: &Subject) -> bool {
+    subject.previewed != subject.command
+        || (photocraft_engine::channel_cmds::target_of(&subject.params) == photocraft_engine::channel_cmds::Target::Pixels
+            && photocraft_engine::commands::layer_param(&app.session, &subject.params).ok().and_then(|layer| doc.layer(layer)).is_some_and(|layer| {
+                matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if photocraft_engine::smart_cmds::source_bytes(&doc.metadata, &sm.source).is_some())
+            }))
+}
+
+/// `point` of the document as a fraction of what Lighting Effects measures its positions in: the canvas when
+/// `by_canvas` ([`measured_by_canvas`]), else the selection when there is one, else the document.
+fn light_coordinates(doc: &Document, by_canvas: bool, point: [f64; 2]) -> [f64; 2] {
+    let selected = doc.selection.as_ref().map(|selection| selection.content_bounds()).filter(|bounds| !bounds.is_empty());
+    let bounds = selected.filter(|_| !by_canvas).unwrap_or_else(|| doc.bounds());
+    [(point[0] - f64::from(bounds.x0)) / f64::from(bounds.width()), (point[1] - f64::from(bounds.y0)) / f64::from(bounds.height())]
+}
+
+/// The fields of Lighting Effects' `params` that put its light at `at`: a spot light shifts as a whole, so that it
+/// aims at the point with its direction kept, as far as the light and its aim both stay within 0–1 (a point the aim
+/// cannot reach stops short, the light with it), and a point light moves onto it. `None` when a click places no light.
+fn placed_light(params: &Value, at: [f64; 2]) -> Option<Vec<(&'static str, f64)>> {
+    if params["lights"].as_array().is_some_and(|lights| !lights.is_empty()) || !at.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let number = |key: &str, default: f64| params[key].as_f64().unwrap_or(default);
+    let fraction = |v: f64| (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+    match params["lightType"].as_str().unwrap_or("spot") {
+        "spot" => {
+            // One offset moves both, limited so that neither leaves 0–1: the direction from the light to its aim stays.
+            let axis = |light: (&str, f64), target: (&str, f64), at: f64| {
+                let (light, target) = (number(light.0, light.1), number(target.0, target.1));
+                let by = (at - target).max(-light.min(target)).min(1.0 - light.max(target));
+                (fraction(target + by), fraction(light + by))
+            };
+            let (x, y) = (axis(("lightX", 0.25), ("targetX", 0.5), at[0]), axis(("lightY", 0.2), ("targetY", 0.55), at[1]));
+            Some(vec![("targetX", x.0), ("targetY", y.0), ("lightX", x.1), ("lightY", y.1)])
+        }
+        "point" => Some(vec![("lightX", fraction(at[0])), ("lightY", fraction(at[1]))]),
+        _ => None,
+    }
+}
+
 /// The top dialog, when it has the preview pane: the image under it is then the preview's locator (another dialog
 /// opened over it takes the input). Not while the image is something else of the dialog's: the Blur Gallery's pins
-/// (`blur_pins`) or a dropper armed on the canvas.
+/// (`blur_pins`) or a dropper armed on the canvas. Nor while a click on the pane places a light, since the dialog then
+/// lets no press through to the image.
 pub(crate) fn locator(app: &PhotocraftApp) -> Option<DialogId> {
     if app.dialog_dropper.is_some() {
         return None;
     }
     let id = app.framework.dialogs.stack().top()?;
-    let key = app.framework.dialogs.get_by_id::<HostedParamDialog>(id)?.key()?;
-    (shows(key) && !crate::blur_pins::handles(key)).then_some(id)
+    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id)?;
+    let key = dialog.key()?;
+    (shows(key) && !crate::blur_pins::handles(key) && !click_places_light(key, dialog.fields())).then_some(id)
 }
 
 /// Centre the top dialog's preview pane on document point `point`, clamped to the image, as a click on the image
@@ -158,12 +239,23 @@ pub(crate) fn centre_on(app: &mut PhotocraftApp, point: [f64; 2]) -> bool {
     let Some(doc) = app.session.active().map(|st| st.doc.clone()) else { return false };
     let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return false };
     let Some(subject) = subject(app, dialog) else { return false };
-    let k = picture_factor(app, id, dialog, &doc, &subject);
+    let k = picture_scale(app, &app.ctx().clone(), id, dialog, &doc, &subject);
     // Clamped before narrowing: a huge finite point (1e40 from `ui.pointer`) would overflow `f32` to infinity.
     let clamped = [point[0].clamp(0.0, f64::from(doc.size.width)), point[1].clamp(0.0, f64::from(doc.size.height))];
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return false };
     dialog.centre_preview(picture_point(clamped, k));
     true
+}
+
+/// How many document pixels one pixel of the pane's picture spans: the proxy factor ([`picture_factor`]) times the
+/// reduction [`upload`] applied to the texture the pane shows, when the proxy still exceeds the device's texture limit.
+/// The pane reports clicks and takes its centre in that texture's pixels.
+fn picture_scale(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, dialog: &HostedParamDialog, doc: &Document, subject: &Subject) -> u32 {
+    let k = picture_factor(app, id, dialog, doc, subject);
+    let cache: Option<Cache> = ctx.data(|d| d.get_temp(egui::Id::unique(("filter-preview-ui", id.value()))));
+    let shown = cache.and_then(|cache| if dialog.is_comparing() { cache.original } else { cache.filtered.or(cache.original) });
+    let reduction = shown.map_or(1, |shown| texture_factor(shown.size[0], shown.size[1], ctx.input(|i| i.max_texture_side)));
+    k.max(1).saturating_mul(reduction)
 }
 
 /// The point of a picture reduced `k` times that shows document point `document`.
@@ -173,7 +265,6 @@ fn picture_point(document: [f64; 2], k: u32) -> Pos2 {
 }
 
 /// The document point under `picture`, a point of a picture reduced `k` times: the inverse of [`picture_point`].
-#[cfg(test)]
 fn document_point(picture: Pos2, k: u32) -> [f64; 2] {
     let k = f64::from(k.max(1));
     [f64::from(picture.x) * k, f64::from(picture.y) * k]
@@ -188,7 +279,7 @@ pub(crate) fn shows(command: &str) -> bool {
 /// A composite as monitor pixels, matching the canvas (`canvas::display_image`).
 fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document, composite: Option<&photocraft_compose::Buffer>) -> egui::TextureHandle {
     // Reduce only the display texture when a full-resolution result exceeds the device limit.
-    // The cached document and the pane's document-pixel coordinates stay at full size.
+    // The cached document stays at full size; the pane's coordinates are this texture's pixels ([`picture_scale`]).
     let factor = texture_factor(doc.size.width, doc.size.height, ctx.input(|i| i.max_texture_side));
     let (width, height) = (doc.size.width.div_ceil(factor), doc.size.height.div_ceil(factor));
     // The picture of the plain composite as monitor pixels, matching the canvas.
@@ -494,9 +585,16 @@ mod tests {
         let (revision, history) = (app.session.active().unwrap().revision, app.session.active().unwrap().history.past_len());
         let params =
             crate::filter_dialog::command_params("filter.sharpen.unsharpMask", app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields());
-        let k = crate::canvas::filter_preview_factor(&app, &app.session.active().unwrap().doc, "filter.sharpen.unsharpMask", &params);
         // The pane shows its picture from the second pass on.
         frame(&mut app).textures_delta.clear();
+        // The pane's picture is the proxy, reduced again to fit the device's texture limit (4000 wide here).
+        let k = {
+            let (ctx, doc) = (app.ctx().clone(), app.session.active().unwrap().doc.clone());
+            let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+            picture_scale(&app, &ctx, id, dialog, &doc, &subject(&app, dialog).unwrap())
+        };
+        let proxy = crate::canvas::filter_preview_factor(&app, &app.session.active().unwrap().doc, "filter.sharpen.unsharpMask", &params);
+        assert!(k > proxy, "the texture is reduced below the proxy: {k} against {proxy}");
         let centre = |app: &PhotocraftApp| app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().preview_centre();
         let near = |at: Option<Pos2>, document: [f64; 2]| {
             let want = picture_point(document, k);
@@ -522,5 +620,170 @@ mod tests {
         crate::filter_dialog::open(&mut app, "image.rotation.arbitrary").unwrap();
         assert_eq!(locator(&app), None);
         assert!(!centre_on(&mut app, [20.0, 20.0]));
+    }
+
+    /// Tall enough for all of Lighting Effects: on a shorter screen its pane is scrolled out of view.
+    const SCREEN: egui::Rect = egui::Rect { min: Pos2::ZERO, max: Pos2::new(1000.0, 2000.0) };
+
+    /// Lighting Effects open over a white 400 x 300 document, its pane shown: larger than the pane, so the pane can pan.
+    fn lighting_effects() -> (Box<PhotocraftApp>, DialogId) {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+        crate::filter_dialog::open(&mut app, LIGHTING_EFFECTS).expect("Lighting Effects opens a dialog");
+        let id = top_dialog(&app);
+        for _ in 0..3 {
+            pass(&mut app, Vec::new());
+        }
+        (app, id)
+    }
+
+    /// One pass of `dialogs::run` with `events`, long enough after the last that two clicks are no double click.
+    fn pass(app: &mut PhotocraftApp, events: Vec<egui::Event>) {
+        let ctx = app.ctx().clone();
+        let (screen_rect, time) = (Some(SCREEN), Some(ctx.input(|i| i.time) + 0.2));
+        ctx.run_ui(egui::RawInput { events, screen_rect, time, ..Default::default() }, |ui| crate::dialogs::run(app, ui)).textures_delta.clear();
+    }
+
+    /// A click at `at` on the screen.
+    fn click(app: &mut PhotocraftApp, at: Pos2) {
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
+            pass(app, events);
+        }
+    }
+
+    fn values(app: &PhotocraftApp, id: DialogId) -> Value {
+        crate::filter_dialog::command_params(LIGHTING_EFFECTS, app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields())
+    }
+
+    /// Where the whole picture lies on the screen at 100 %, around the middle of the part the pane paints of it. Only
+    /// while the pane is centred on it.
+    fn picture_rect(app: &mut PhotocraftApp, id: DialogId) -> egui::Rect {
+        let ctx = app.ctx().clone();
+        let cache: Cache = ctx.data_mut(|d| d.get_temp(egui::Id::unique(("filter-preview-ui", id.value())))).expect("the pane has a picture");
+        let shown: Vec<egui::TextureId> = [&cache.filtered, &cache.original].into_iter().flatten().map(|c| c.tex.id()).collect();
+        let screen_rect = Some(SCREEN);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| crate::dialogs::run(app, ui));
+        out.textures_delta.clear();
+        let painted = |shape: &egui::Shape| shown.contains(&shape.texture_id()).then(|| shape.visual_bounding_rect());
+        let visible = out.shapes.iter().find_map(|s| painted(&s.shape)).expect("the pane paints its picture");
+        assert!(visible.width() < 400.0 && visible.height() < 300.0, "the picture is larger than the pane: {visible:?}");
+        egui::Rect::from_center_size(visible.center(), egui::vec2(400.0, 300.0))
+    }
+
+    #[test]
+    fn a_click_in_the_lighting_effects_preview_moves_the_light() {
+        let (mut app, id) = lighting_effects();
+        let rect = picture_rect(&mut app, id);
+        let centre = |app: &PhotocraftApp| app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().preview_centre();
+        let (before, view) = (values(&app, id), centre(&app));
+        // The default spot keeps its direction: its aim and its source move by the same offset.
+        click(&mut app, rect.lerp_inside(egui::vec2(0.75, 0.5)));
+        let after = values(&app, id);
+        let number = |v: &Value, key: &str| v[key].as_f64().unwrap();
+        assert!((number(&after, "targetX") - 0.75).abs() < 0.02 && (number(&after, "targetY") - 0.5).abs() < 0.02, "{after}");
+        for (light, target) in [("lightX", "targetX"), ("lightY", "targetY")] {
+            let moved = |key: &str| number(&after, key) - number(&before, key);
+            assert!((moved(light) - moved(target)).abs() < 0.011, "{light} moves with {target}: {before} {after}");
+        }
+        assert_eq!(centre(&app), view, "the pane does not pan");
+        assert_eq!(locator(&app), None, "the image under it is no locator then");
+        // An infinite light has no position: the click centres the pane, as in the other filters.
+        app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap().set_field("lightType", FieldValue::from("infinite"));
+        pass(&mut app, Vec::new());
+        let before = values(&app, id);
+        let rect = picture_rect(&mut app, id);
+        click(&mut app, rect.lerp_inside(egui::vec2(0.6, 0.4)));
+        assert_eq!(values(&app, id), before);
+        let centred = centre(&app).expect("the pane has a picture");
+        assert!(centred.distance(Pos2::new(240.0, 120.0)) < 1.0, "the pane centres on the click: {centred:?}");
+        assert_eq!(locator(&app), Some(id));
+    }
+
+    #[test]
+    fn a_placed_light_is_relative_to_the_selection() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 1000, "height": 1000})).unwrap();
+        let at = |app: &PhotocraftApp| light_coordinates(&app.session.active().unwrap().doc, false, [500.0, 600.0]);
+        assert_eq!(at(&app), [0.5, 0.6]);
+        app.run("select.rect", json!({"x": 400, "y": 400, "width": 400, "height": 400})).unwrap();
+        assert_eq!(at(&app), [0.25, 0.5]);
+        // A render through the smart-filter stack measures the canvas, selection or not.
+        assert_eq!(light_coordinates(&app.session.active().unwrap().doc, true, [500.0, 600.0]), [0.5, 0.6]);
+        assert_eq!(placed_light(&json!({"lightType": "point"}), at(&app)), Some(vec![("lightX", 0.25), ("lightY", 0.5)]));
+        // Off the bounds the light stops at the edge.
+        assert_eq!(placed_light(&json!({"lightType": "point"}), [-0.5, 1.5]), Some(vec![("lightX", 0.0), ("lightY", 1.0)]));
+        // An infinite light and a `lights` list have nothing the click moves.
+        assert_eq!(placed_light(&json!({"lightType": "infinite"}), [0.4, 0.6]), None);
+        assert_eq!(placed_light(&json!({"lights": [{"kind": "point"}]}), [0.4, 0.6]), None);
+    }
+
+    #[test]
+    fn a_spot_light_keeps_its_direction_where_the_move_is_limited() {
+        let offset = |light: &Vec<(&str, f64)>, a: &str, b: &str| {
+            let value = |key: &str| light.iter().find(|(k, _)| *k == key).unwrap().1;
+            ((value(a) - value(b)) * 100.0).round() / 100.0
+        };
+        let defaults = json!({});
+        // Aimed above what the light can follow: the light stops at the edge and the aim stops short with it.
+        let up = placed_light(&defaults, [0.5, 0.2]).unwrap();
+        assert_eq!(up, vec![("targetX", 0.5), ("targetY", 0.35), ("lightX", 0.25), ("lightY", 0.0)]);
+        assert_eq!(offset(&up, "targetY", "lightY"), 0.35);
+        // Back to where it was: the direction is the one it started with, not the clamped one.
+        let params = json!({"targetX": 0.5, "targetY": 0.35, "lightX": 0.25, "lightY": 0.0});
+        let back = placed_light(&params, [0.5, 0.55]).unwrap();
+        assert_eq!(back, vec![("targetX", 0.5), ("targetY", 0.55), ("lightX", 0.25), ("lightY", 0.2)]);
+        // The far corner: the aim reaches 1, the light keeps its offset from it.
+        let corner = placed_light(&defaults, [2.0, 2.0]).unwrap();
+        assert_eq!(corner, vec![("targetX", 1.0), ("targetY", 1.0), ("lightX", 0.75), ("lightY", 0.65)]);
+    }
+
+    #[test]
+    fn a_smart_object_renders_lighting_effects_against_the_canvas() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
+        crate::filter_dialog::open(&mut app, LIGHTING_EFFECTS).unwrap();
+        let by_canvas = |app: &PhotocraftApp| {
+            let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(top_dialog(app)).unwrap();
+            measured_by_canvas(app, &app.session.active().unwrap().doc, &subject(app, dialog).unwrap())
+        };
+        assert!(!by_canvas(&app), "a pixel layer is filtered directly");
+        close_top(&mut app);
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        crate::filter_dialog::open(&mut app, LIGHTING_EFFECTS).unwrap();
+        assert!(by_canvas(&app), "a Smart Object takes the filter as a smart filter");
+        close_top(&mut app);
+        // Its source gone (a linked file that is missing), the filter runs on the cached pixels, in the selection.
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        app.session
+            .edit("Fixture", |doc, _| {
+                if let Some(photocraft_doc::LayerContent::Smart(sm)) = doc.layer_mut(layer).map(|l| &mut l.content) {
+                    sm.source = photocraft_doc::SmartSource::Linked { path: "/nonexistent/photocraft-missing-source.psd".into() };
+                }
+                Ok(())
+            })
+            .unwrap();
+        crate::filter_dialog::open(&mut app, LIGHTING_EFFECTS).unwrap();
+        assert!(!by_canvas(&app), "a Smart Object without a readable source is filtered in its cached pixels");
+    }
+
+    #[test]
+    fn a_click_maps_through_the_reduced_texture() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        let limit = ctx.input(|i| i.max_texture_side) as u32;
+        // Twice the device's limit wide: the pane's texture is half the proxy, and a click in it spans two pixels each.
+        app.run("file.new", json!({"width": limit * 2, "height": 4})).unwrap();
+        crate::filter_dialog::open(&mut app, LIGHTING_EFFECTS).unwrap();
+        let id = top_dialog(&app);
+        for _ in 0..3 {
+            pass(&mut app, Vec::new());
+        }
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+        let doc = app.session.active().unwrap().doc.clone();
+        let subject = subject(&app, dialog).unwrap();
+        let (k, scale) = (picture_factor(&app, id, dialog, &doc, &subject), picture_scale(&app, &ctx, id, dialog, &doc, &subject));
+        assert_eq!(scale, k * texture_factor(doc.size.width.div_ceil(k), doc.size.height.div_ceil(k), limit as usize));
+        assert!(scale > k, "the texture is reduced: {scale} against {k}");
     }
 }

@@ -1852,11 +1852,14 @@ fn builder(
         }
         // A smart-filter edit stores seed 0 as it is and re-renders the fixed seed-0 clouds, so its preview stays.
         let previewing = preview && (smart_edit || !draws_new_clouds(&key, || command_params(&key, fields)));
+        // A click on Lighting Effects' preview places its light (#15373).
+        let places_light = super::filter_preview_ui::click_places_light(&key, fields);
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset)
             .layout(layout_of(&key))
             .previews(previewing)
+            .click_centres(!places_light)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
             // Trace Contour's range alert goes under the filter's name, as in the reference application (#32272).

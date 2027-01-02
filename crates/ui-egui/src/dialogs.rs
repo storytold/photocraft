@@ -1056,6 +1056,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     match_font_ui::show(app, ui.ctx());
     image_processor_ui::feed_source_availability(app, ui.ctx());
     new_doc_ui::with_unit_names(app, ui, history_copy::run_host);
+    filter_preview_ui::take_light_click(app, ui.ctx());
     take_results(app, &ui.ctx().clone());
 }
 
