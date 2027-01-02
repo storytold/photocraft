@@ -509,3 +509,22 @@ fn the_whole_image_path_refuses_tiles_the_machine_can_not_hold() {
     assert!(check_layer_fits(4000, 3000, ChannelLayout::Rgba, CSample::U8, None).is_ok());
     assert!(check_layer_fits(4000, 3000, ChannelLayout::Rgba, CSample::U8, Some(1 << 40)).is_ok());
 }
+
+/// #10906: once the whole image is decoded, its destination tiles can still spill.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn whole_image_tiles_can_use_scratch_but_the_memory_reserve_cannot() {
+    use crate::memory::{RESERVE, with_mock_scratch};
+    let (w, h) = (4000, 3000);
+    let tiles = tile_bytes(w, h, 4);
+    let fits = |free| check_layer_fits(w, h, ChannelLayout::Rgba, CSample::U8, Some(free)).is_ok();
+    let free = RESERVE + tiles / 2;
+    with_mock_scratch(None, || assert!(!fits(free)));
+    with_mock_scratch(Some(tiles / 2 - 1), || assert!(!fits(free)));
+    with_mock_scratch(Some(tiles / 2), || assert!(fits(free)));
+    with_mock_scratch(Some(u64::MAX), || {
+        assert!(!fits(RESERVE - 1));
+        assert!(fits(RESERVE));
+        assert!(check_layer_fits(u32::MAX, u32::MAX, ChannelLayout::Rgba, CSample::F32, Some(RESERVE)).is_err());
+    });
+}

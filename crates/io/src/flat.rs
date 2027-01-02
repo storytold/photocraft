@@ -1049,7 +1049,15 @@ fn check_layer_fits(w: u32, h: u32, target_layout: ChannelLayout, csample: CSamp
     if needed < STREAM_MIN_BYTES {
         return Ok(());
     }
-    crate::memory::check_fits(w, h, needed, available)
+    // Only query the scratch disk when the tiles won't fit in RAM. A saturated tile count
+    // cannot be made safe by subtracting scratch space.
+    let in_memory = crate::memory::check_fits(w, h, needed, available);
+    if in_memory.is_ok() || needed == u64::MAX {
+        return in_memory;
+    }
+    // The decoded image is already resident. Only the destination tiles can spill (#10906).
+    let credit = crate::memory::scratch_credit(needed);
+    if credit == 0 { in_memory } else { crate::memory::check_fits(w, h, needed - credit, available) }
 }
 
 /// Bytes a `w` × `h` px document surface of `fmt` allocates: whole tiles, including the padding
