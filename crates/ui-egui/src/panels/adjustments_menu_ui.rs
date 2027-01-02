@@ -5,8 +5,7 @@
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
-use photocraft_engine::error::AutomationErrorCode;
-use photocraft_engine::{EngineError, Result as EngineResult};
+use photocraft_engine::Result as EngineResult;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
