@@ -123,28 +123,44 @@ fn picture_id(id: DialogId) -> egui::Id {
 /// The form reports a hold on the checkbox. Also compare while holding the picture itself, until a pan starts.
 /// A press that moved past the click distance stays a pan until release, even if the pointer comes back.
 fn holding_picture(ctx: &egui::Context, id: DialogId) -> bool {
-    let panned_id = picture_id(id).with("panned");
-    let Some((origin, delta)) = ctx.input(|i| i.pointer.press_origin().zip(i.pointer.total_drag_delta()).filter(|_| i.pointer.primary_down())) else {
-        ctx.data_mut(|data| data.remove::<egui::Pos2>(panned_id));
-        return false;
-    };
+    let (origin_id, panned_id) = (picture_id(id).with("origin"), picture_id(id).with("panned"));
     let max = ctx.options(|options| options.input_options.max_click_dist);
-    // The pointer may leave and come back within one frame, so the final displacement alone misses it: look at every
-    // move since the press, which is the last primary press event of this frame, or all of them when it came earlier.
-    let (new_press, went_far) = ctx.input(|i| {
-        let since = i.events.iter().rposition(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }));
-        let far = i.events.iter().skip(since.map_or(0, |at| at + 1)).any(|e| matches!(e, egui::Event::PointerMoved(at) if (*at - origin).length() > max));
-        (since.is_some(), far)
+    let (mut origin, mut panned) = ctx.data(|data| (data.get_temp::<egui::Pos2>(origin_id), data.get_temp::<bool>(panned_id).unwrap_or(false)));
+    // The primary press is tracked here, not through egui's shared `press_origin`, which any button's press or release
+    // replaces or clears. The frame's events run in order, so a pointer that leaves the click distance and comes back
+    // within one frame still latches the pan, and a new primary press starts clean.
+    let down = ctx.input(|i| {
+        for event in &i.events {
+            match event {
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, pos, .. } => (origin, panned) = (Some(*pos), false),
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. } => (origin, panned) = (None, false),
+                egui::Event::PointerMoved(at) => panned |= origin.is_some_and(|origin| (*at - origin).length() > max),
+                _ => {}
+            }
+        }
+        let down = i.pointer.primary_down();
+        // A press made before this pane was asked (no event seen): egui's own origin is the best there is.
+        origin = origin.or_else(|| i.pointer.press_origin().filter(|_| down));
+        panned |= origin.zip(i.pointer.latest_pos()).is_some_and(|(origin, at)| (at - origin).length() > max);
+        down
     });
-    if new_press {
-        // A press arrived this frame: a pan marker left by an earlier press, at the same point or not, is not its own.
-        ctx.data_mut(|data| data.remove::<egui::Pos2>(panned_id));
-    }
-    if went_far || delta.length() > max {
-        ctx.data_mut(|data| data.insert_temp(panned_id, origin));
-    }
-    // Keyed by the press, so a later press elsewhere does not inherit it.
-    if ctx.data(|data| data.get_temp::<egui::Pos2>(panned_id)) == Some(origin) {
+    let origin = origin.filter(|_| down);
+    ctx.data_mut(|data| {
+        match origin {
+            Some(origin) => {
+                data.insert_temp(origin_id, origin);
+            }
+            None => data.remove::<egui::Pos2>(origin_id),
+        }
+        if origin.is_some() && panned {
+            data.insert_temp(panned_id, true);
+        } else {
+            data.remove::<bool>(panned_id);
+        }
+    });
+    let Some(origin) = origin else { return false };
+    // A press that became a pan stays one until release; the next press starts clean.
+    if panned {
         return false;
     }
     let area = ctx.data(|data| data.get_temp::<(egui::LayerId, egui::Rect)>(picture_id(id)));

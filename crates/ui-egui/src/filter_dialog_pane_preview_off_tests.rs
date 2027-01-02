@@ -232,6 +232,28 @@ fn a_drag_out_and_back_within_one_frame_is_still_a_pan() {
 }
 
 #[test]
+fn another_button_pressed_and_released_does_not_end_the_hold() {
+    let (mut h, _) = open("filter.blur.boxBlur");
+    assert!(canvas(&mut h));
+    let (filtered, pos) = picture(&h);
+    let button = |button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.event(button(PointerButton::Primary, true));
+    h.run_steps(2);
+    let original = picture(&h).0;
+    assert_ne!(original, filtered, "a press compares with the original");
+    h.event(button(PointerButton::Secondary, true));
+    h.run_steps(2);
+    h.event(button(PointerButton::Secondary, false));
+    h.run_steps(2);
+    assert_eq!(picture(&h).0, original, "the primary button is still held");
+    h.event(button(PointerButton::Primary, false));
+    h.run_steps(2);
+    assert_eq!(picture(&h).0, filtered);
+}
+
+#[test]
 fn no_work_without_a_pane_or_with_an_unpredictable_result() {
     for command in ["image.rotation.arbitrary", "filter.render.clouds"] {
         let (mut h, _) = open(command);
