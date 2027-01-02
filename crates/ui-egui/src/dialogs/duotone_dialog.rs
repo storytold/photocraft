@@ -479,6 +479,16 @@ pub(crate) fn reconcile(app: &mut PhotocraftApp) {
     }
     // A Duotone Curve dialog open for a row the type dropped closes with it: its OK could only report success.
     super::duotone_curve_dialog::close_for_dropped_row(app, live);
+    // So does a Color Picker open from a dropped row's swatch: its OK would write a colour into a row that is gone.
+    let parent = craft::ui::dialog::dialog_id(COMMAND);
+    let dropped: Vec<String> = ((live + 1)..=INKS).map(color_key).collect();
+    if let Some((picker, _)) = crate::color_picker_ui::find(
+        app,
+        |t| matches!(t, crate::color_picker_ui::PickTarget::Request { parent: p, key, .. } if *p == parent && dropped.contains(key)),
+    ) {
+        let ctx = app.ctx().clone();
+        app.framework.dialogs.cancel_by_id(&ctx, picker);
+    }
 }
 
 /// The document a Duotone Options dialog is about, read from its captured value: the dialog closes with it.

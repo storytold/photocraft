@@ -392,6 +392,25 @@ fn a_type_set_and_changed_again_before_a_frame_does_not_bring_back_a_dropped_ink
     assert_eq!(super::row(&fields(&h, id), 2), super::InkRow::empty(), "the row comes back empty");
 }
 
+/// A Color Picker open from a row's swatch closes when the type drops that row, instead of an OK that writes a colour
+/// into a row that is gone.
+#[test]
+fn the_picker_of_a_dropped_row_closes_with_it() {
+    let (mut h, id) = harness();
+    set(&mut h, id, "type", json!("tritone"));
+    click(&mut h, "Ink 3 Color");
+    assert!(picker(&h, id).is_some(), "ink 3 opened its picker");
+    set(&mut h, id, "type", json!("duotone"));
+    assert!(picker(&h, id).is_none(), "ink 3 is gone, so is its picker");
+    assert!(is_open(&h, id));
+
+    // A picker of a row the type keeps stays.
+    click(&mut h, "Ink 2 Color");
+    assert!(picker(&h, id).is_some());
+    set(&mut h, id, "type", json!("tritone"));
+    assert!(picker(&h, id).is_some(), "ink 2 is still a row");
+}
+
 #[test]
 fn automation_cannot_set_a_row_past_the_type_or_a_value_the_row_cannot_hold() {
     let (mut h, id) = harness();

@@ -220,6 +220,11 @@ fn graph(ui: &mut egui::Ui, curve: &mut Curve, focus: &mut Option<usize>, drag: 
     }
     if response.drag_stopped()
         && let Some((gray, outside)) = drag.take()
+        // Where the pointer let go, when the frame says: the move and the release can come in one frame.
+        && let outside = response
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+            .map_or(outside, |pos| !rect.expand(sizes.reach).contains(pos))
         && outside
         && !same_gray(gray, 0.0)
         && !same_gray(gray, 100.0)
@@ -317,15 +322,20 @@ impl StackDialog for DuotoneCurveDialog {
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
         let DuotoneCurveDialog { parent, ink, curve, original, opened, focus, drag, alert } = self;
+        let mut typed = None;
         let shown = FormDialog::new(tl!("Duotone Curve").to_string(), Bind::bound(curve)).alt_resets(false).show(ui, |ui, _, curve| {
             ui.horizontal(|ui| {
                 graph(ui, curve, focus, drag);
                 let between = Metrics::of(ui).between;
                 ui.add_space(between);
-                fields(ui, curve, focus, alert);
+                fields(ui, curve, focus, &mut typed);
             });
-            true
+            // A value past the range holds OK and Enter in this pass, so the alert shows over the open dialog.
+            typed.is_none()
         });
+        if typed.is_some() {
+            *alert = typed;
+        }
         match (shown.accepted, shown.closed) {
             (Some(curve), _) => Some(DialogResult::Ok((*parent, *ink, if curve == *opened { original.clone() } else { curve.points }))),
             (None, Some(_)) => Some(DialogResult::Cancel),

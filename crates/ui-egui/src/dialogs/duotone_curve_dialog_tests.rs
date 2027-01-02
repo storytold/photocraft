@@ -192,6 +192,43 @@ fn clearing_a_field_removes_its_point_and_clearing_0_puts_back_0() {
     assert_eq!(field(&h, "40"), Value::Null);
 }
 
+/// Enter in a field past the range shows the range alert over the open dialog, instead of closing it with the limit.
+#[test]
+fn enter_on_a_value_past_the_range_keeps_the_dialog_open_with_the_alert() {
+    let (mut h, _) = harness();
+    open_curve(&mut h, 1);
+    h.get_by_label("60: Ink at 60% gray").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("130".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(curve_open(&h), "the dialog stays open");
+    assert_eq!(field(&h, "60"), json!(100.0), "the nearest limit");
+    assert!(h.state().framework.dialogs.get::<craft::ui::dialog::HostedAlert>().is_some(), "the range alert shows");
+}
+
+/// A point let go outside the graph in the frame that carries the release goes, as when the move had a frame of its own.
+#[test]
+fn a_point_let_go_outside_in_the_release_frame_goes() {
+    let (mut h, _) = harness();
+    open_curve(&mut h, 1);
+    set(&mut h, "50", json!(70.0));
+    let rect = graph_rect(&h);
+    let from = at(rect, 50.0, 70.0);
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    press(&mut h, from, true);
+    h.event(egui::Event::PointerMoved(from + egui::vec2(3.0, 0.0)));
+    h.run_steps(1);
+    // Move and release in one frame.
+    let away = rect.center_top() - egui::vec2(0.0, rect.height());
+    h.event(egui::Event::PointerMoved(away));
+    h.event(egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(field(&h, "50"), Value::Null, "the point left the graph");
+}
+
 #[test]
 fn fields_take_0_to_100_with_one_decimal_and_alert_past_the_range() {
     let (mut h, _) = harness();
