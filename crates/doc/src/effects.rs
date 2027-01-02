@@ -192,6 +192,11 @@ pub struct Glow {
     pub noise: f32,
     /// Inner glow only.
     pub source: GlowSource,
+    /// Gradient › Method (#14921, #14946): a gradient glow's gradient as the Gradient Editor holds
+    /// it behind the baked render stops, as a stroke keeps it ([`StrokeFill::interpolation`]).
+    /// `None`: no recorded method (and any colour glow), the stops render as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<GradientInterpolation>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -389,7 +394,12 @@ impl Effect {
         };
         match &mut self {
             Effect::DropShadow(s) | Effect::InnerShadow(s) => cc(&mut s.color),
-            Effect::OuterGlow(g) | Effect::InnerGlow(g) => paint(&mut g.paint),
+            Effect::OuterGlow(g) | Effect::InnerGlow(g) => {
+                paint(&mut g.paint);
+                if let Some(source) = &mut g.interpolation {
+                    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
+                }
+            }
             Effect::Stroke(s) => {
                 paint(&mut s.paint);
                 if let Some(source) = &mut s.fill.interpolation {

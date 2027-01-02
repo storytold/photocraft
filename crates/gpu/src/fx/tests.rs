@@ -362,6 +362,7 @@ fn anti_aliased_outer_glow_samples_the_blurred_map() {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     };
     fn shift_stages(p: &MapProgram) -> Vec<&Stage> {
         p.stages.iter().filter(|s| s.kernel == Kernel::MShift).collect()
@@ -427,6 +428,7 @@ fn anti_aliased_outer_glow_stage_follows_the_measured_geometry() {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     };
     let contour_key = |e: &Effect| {
         let p = program(e, &GlobalLight::default(), false);
@@ -524,6 +526,7 @@ fn size_one_outer_glow_convolves_the_cpus_kernel() {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     };
     let blurs = |e: &Effect| {
         program(e, &light, false)
@@ -616,6 +619,7 @@ fn size_one_kernel_convolve_matches_the_cpu_on_a_half_alpha_edge() {
             jitter: 0.0,
             noise: 0.0,
             source: GlowSource::Edge,
+            interpolation: None,
         }),
         &light,
         false,

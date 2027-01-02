@@ -140,6 +140,20 @@ pub(super) fn same(a: &GradientStops, b: &GradientStops) -> bool {
         && same_opacity(a, b)
 }
 
+/// Whether `stops` are one colour fading to transparent as `fade` is, judged as the command judges a glow: every colour
+/// stop shows the same colour at 8 bits (where the stops stand does not matter), the colour midpoints are halfway and
+/// the transparency stops are the fade's.
+pub(super) fn is_fade_of(stops: &GradientStops, fade: &GradientStops) -> bool {
+    // The command judges the gradient's own colour, not the swatch's.
+    let Some(first) = stops.color.first() else { return false };
+    let shown = |s: &ColorStop| [s.color.r, s.color.g, s.color.b].map(|v| (v * 255.0).round() as i32);
+    let segments = stops.color.len().saturating_sub(1);
+    !stops.color.is_empty()
+        && stops.color.iter().all(|s| shown(s) == shown(first))
+        && stops.color.iter().take(segments).all(|s| (s.midpoint - 0.5).abs() < 1e-5)
+        && same_opacity(stops, fade)
+}
+
 /// Whether `a` and `b` hold the same colour midpoints, whatever their stops' colours and places.
 pub(super) fn same_midpoints(a: &GradientStops, b: &GradientStops) -> bool {
     let segments = a.color.len().saturating_sub(1);
@@ -300,6 +314,8 @@ fn own_value(app: &PhotocraftApp, parent: DialogId, id: EffectId, field: &str) -
 /// gradient the page shows and the instance's Smoothness (the engine's default when it has none).
 pub(super) fn open_editor(app: &mut PhotocraftApp, parent: DialogId, request: GradientRequest) {
     let Some((instance, field)) = instance_of(&request.key) else { return };
+    // A glow's gradient thumbnail selects Gradient, also when the editor is then cancelled (#14946).
+    super::glow_fill::clicked(app, parent, &request.key);
     let own_stops = own_value(app, parent, instance, field);
     let own_smoothness = own_value(app, parent, instance, SMOOTHNESS_KEY);
     let own_method = own_value(app, parent, instance, METHOD_KEY);
@@ -384,7 +400,7 @@ fn write_back(app: &mut PhotocraftApp, parent: DialogId, instance: EffectId, fie
     }
 }
 
-/// Where the gradient of each Gradient Overlay and Stroke in the Layer Style dialog `parent`, as the last pass left it,
+/// Where the gradient of each Gradient Overlay, Stroke and glow in the Layer Style dialog `parent`, as the last pass left it,
 /// is kept.
 fn seen_id(parent: DialogId) -> egui::Id {
     egui::Id::unique(("photocraft.layerStyle.seenGradients", parent.value()))
@@ -404,7 +420,13 @@ pub(super) fn picked(app: &mut PhotocraftApp, parent: DialogId) {
     };
     let seen = ctx.data(|d| d.get_temp::<Vec<(EffectId, GradientStops)>>(seen_id(parent)));
     let mut now = Vec::new();
-    for e in dialog.draft().style.effects.iter().filter(|e| matches!(e.kind, EffectKind::GradientOverlay | EffectKind::Stroke)) {
+    for e in dialog
+        .draft()
+        .style
+        .effects
+        .iter()
+        .filter(|e| matches!(e.kind, EffectKind::GradientOverlay | EffectKind::Stroke | EffectKind::OuterGlow | EffectKind::InnerGlow))
+    {
         if let Some(StyleValue::Gradient(stops)) = e.params.get(KEY) {
             now.push((e.id, stops.clone()));
         }

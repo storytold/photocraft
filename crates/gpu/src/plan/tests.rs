@@ -209,6 +209,7 @@ fn outer_glow_plan_knocks_out_see_through_fill() {
             jitter: 0.0,
             noise: 0.0,
             source: GlowSource::Edge,
+            interpolation: None,
         }));
         d.layers.push(layer);
         let planned = plan(&d).unwrap();

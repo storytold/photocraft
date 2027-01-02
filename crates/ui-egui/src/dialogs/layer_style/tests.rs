@@ -943,9 +943,15 @@ fn the_glow_page_rows_group_noise_under_opacity() {
             .collect::<Vec<_>>()
     };
     // #14949: Jitter closes the Quality block, below Range.
-    assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range", "jitter"]);
-    // #14925: and on the Inner Glow page.
-    assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range", "jitter"]);
+    assert_eq!(
+        row_keys("outerGlow"),
+        ["blend", "opacity", "noise", "fillType", "color", "stops", "method", "technique", "spread", "size", "contour", "range", "jitter"]
+    );
+    // #14925: and on the Inner Glow page. #14946, #14921: Color or Gradient above the swatch, the gradient and Method under it.
+    assert_eq!(
+        row_keys("innerGlow"),
+        ["blend", "opacity", "noise", "fillType", "color", "stops", "method", "technique", "source", "choke", "size", "contour", "range", "jitter"]
+    );
     assert_eq!(
         row_keys("dropShadow"),
         ["blend", "color", "opacity", "angle", "useGlobalLight", "distance", "spread", "size", "contour", "noise", "knocksOut"],

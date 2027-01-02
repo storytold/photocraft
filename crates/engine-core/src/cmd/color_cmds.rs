@@ -1664,7 +1664,11 @@ fn convert_layer_colors(l: &mut Layer, from: ColorMode, separation: Option<&Sepa
         touched_fx = true;
         match e {
             Effect::DropShadow(s) | Effect::InnerShadow(s) => cc(&mut s.color),
-            Effect::OuterGlow(g) | Effect::InnerGlow(g) => paint_colors(&mut g.paint, cc),
+            Effect::OuterGlow(g) | Effect::InnerGlow(g) => match &mut g.paint {
+                // A recorded Method keeps the gradient's editable stops too (#14921, #14946), as a stroke's.
+                FxPaint::Gradient(gr) => convert_gradient(&mut gr.stops, &gr.opacity_stops, g.interpolation.as_mut(), from, separation, cc),
+                paint => paint_colors(paint, cc),
+            },
             Effect::Stroke(s) => match &mut s.paint {
                 // A recorded Method keeps the gradient's editable stops too (#16766), as an overlay's.
                 FxPaint::Gradient(g) => convert_gradient(&mut g.stops, &g.opacity_stops, s.fill.interpolation.as_mut(), from, separation, cc),

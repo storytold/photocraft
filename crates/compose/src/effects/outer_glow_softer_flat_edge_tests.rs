@@ -43,6 +43,7 @@ fn outer_glow(size: f32) -> Glow {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     }
 }
 

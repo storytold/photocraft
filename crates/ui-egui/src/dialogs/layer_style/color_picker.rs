@@ -63,6 +63,8 @@ pub(super) fn open_request(app: &mut PhotocraftApp, parent: DialogId, request: C
         return Err("a Layer Style child dialog is already open".into());
     }
     let (opening, kind) = color_at(app, parent, &request.key)?;
+    // A glow's swatch selects Color, whatever the picker answers (#14921).
+    super::glow_fill::clicked(app, parent, &request.key);
     let request = match effect_title(kind) {
         Some(title) => request.title(title.to_string()),
         None => request,

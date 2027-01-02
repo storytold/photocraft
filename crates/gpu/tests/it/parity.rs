@@ -2265,6 +2265,7 @@ fn glow(paint: FxPaint, technique: GlowTechnique, size: f32, spread: f32, source
         jitter: 0.0,
         noise: 0.0,
         source,
+        interpolation: None,
     }
 }
 
@@ -5424,6 +5425,7 @@ fn outer_glow_doc(size: f32, spread: f32, anti_aliased: bool) -> Document {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     })];
     d.layers = vec![bg, px].into();
     d
@@ -5547,6 +5549,7 @@ fn inner_glow_pixel_area_matches_the_cpu_with_choke_and_across_pages() {
         jitter: 0.0,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     }));
     d.layers.push(layer);
     let off = check_full(&mut g, &d, "unchecked Gaussian Inner Glow");

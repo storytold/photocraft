@@ -45,6 +45,7 @@ fn glow_fx(technique: GlowTechnique, source: GlowSource) -> Glow {
         jitter: 0.0,
         noise: 0.0,
         source,
+        interpolation: None,
     }
 }
 

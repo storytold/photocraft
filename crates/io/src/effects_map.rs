@@ -221,7 +221,16 @@ fn parse_shadow(d: &Descriptor, inner: bool) -> Shadow {
 }
 
 fn parse_glow(d: &Descriptor, inner: bool) -> Glow {
-    let paint = if d.get("Grad").is_some() { FxPaint::Gradient(gradient_from(d)) } else { FxPaint::Color(color(d, "Clr ")) };
+    // A gradient glow keeps the file's own gradient (stops, midpoints, Smoothness, method) behind the baked stops, as
+    // a stroke does, so the Method shows and a save writes it (#14921, #14946).
+    let mut interpolation = None;
+    let paint = if d.get("Grad").is_some() {
+        let (gradient, source) = gradient_with_source(d);
+        interpolation = source;
+        FxPaint::Gradient(gradient)
+    } else {
+        FxPaint::Color(color(d, "Clr "))
+    };
     Glow {
         common: common(d, BlendMode::Screen, 0.75),
         paint,
@@ -234,23 +243,32 @@ fn parse_glow(d: &Descriptor, inner: bool) -> Glow {
         jitter: pct(d, "ShdN", 0.0),
         noise: pct(d, "Nose", 0.0),
         source: if inner && enum_of(d, "glwS") == Some(b"SrcC") { GlowSource::Center } else { GlowSource::Edge },
+        interpolation,
     }
+}
+
+/// An effect's gradient with the file's own gradient behind it when it records a method, Smoothness or midpoints
+/// (`None` for a plain one, whose stops render as they are): the render stops are that record baked.
+fn gradient_with_source(d: &Descriptor) -> (Gradient, Option<GradientInterpolation>) {
+    let mut gradient = gradient_from(d);
+    let source = get_desc(d, "Grad").and_then(|g| crate::blocks::gradient_interpolation(g, crate::blocks::gradient_method(d), false));
+    if let Some(src) = &source {
+        gradient.stops = crate::gradient_bake::bake_interpolation(src);
+        if let Some(opacity) = crate::gradient_bake::bake_interpolation_opacity(src) {
+            gradient.opacity_stops = opacity;
+        }
+    }
+    (gradient, source)
 }
 
 fn parse_stroke(d: &Descriptor) -> StrokeFx {
     let mut fill = StrokeFill::default();
     let paint = match enum_of(d, "PntT") {
         Some(b"GrFl") => {
-            let mut gradient = gradient_from(d);
             // The reference application's own gradient (stops, midpoints, Smoothness, method) behind the baked
             // stops, as a Gradient Overlay keeps it, so the Method shows and a save writes it (#16766).
-            fill.interpolation = get_desc(d, "Grad").and_then(|g| crate::blocks::gradient_interpolation(g, crate::blocks::gradient_method(d), false));
-            if let Some(src) = &fill.interpolation {
-                gradient.stops = crate::gradient_bake::bake_interpolation(src);
-                if let Some(opacity) = crate::gradient_bake::bake_interpolation_opacity(src) {
-                    gradient.opacity_stops = opacity;
-                }
-            }
+            let (gradient, source) = gradient_with_source(d);
+            fill.interpolation = source;
             fill.dither = bool_of(d, "Dthr");
             FxPaint::Gradient(gradient)
         }
@@ -480,7 +498,7 @@ fn write_one(e: &Effect) -> (&'static str, Descriptor) {
             let inner = matches!(e, Effect::InnerGlow(_));
             let mut d = with_common(Descriptor::new(if inner { "IrGl" } else { "OrGl" }), &g.common);
             d = match &g.paint {
-                FxPaint::Gradient(gr) => gradient_keys(d, gr, None),
+                FxPaint::Gradient(gr) => gradient_keys(d, gr, g.interpolation.as_ref()),
                 FxPaint::Color(c) => d.with("Clr ", Value::Descriptor(color_to_desc(c))),
                 FxPaint::Pattern { .. } => d.with("Clr ", Value::Descriptor(color_to_desc(&Color::WHITE))),
             };
@@ -725,6 +743,7 @@ pub fn parse_lrfx(data: &[u8]) -> Option<(bool, Vec<Effect>)> {
                     jitter: 0.0,
                     noise: 0.0,
                     source: GlowSource::Edge,
+                    interpolation: None,
                 };
                 out.push(if &key == b"oglw" { Effect::OuterGlow(g) } else { Effect::InnerGlow(g) });
             }

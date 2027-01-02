@@ -42,6 +42,7 @@ fn outer_glow(paint: FxPaint, jitter: f32) -> Glow {
         jitter,
         noise: 0.0,
         source: GlowSource::Edge,
+        interpolation: None,
     }
 }
 
