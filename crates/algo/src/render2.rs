@@ -1625,7 +1625,12 @@ impl FrameLayout {
         // edge by a part of the margin, so a larger margin still moves the outer line away from the
         // edge. Inward it stops short of the centre, where opposite sides must not meet; a double
         // line also keeps its inner rule (offset by 0.6 units, drawn 0.6 as thick) open.
-        let stroke = if style == "rope" { thick.max(unit * 0.45) } else { thick };
+        // A dash is drawn 1.2 times as thick as a line.
+        let stroke = match style {
+            "rope" => thick.max(unit * 0.45),
+            "dashes" => thick * 1.2,
+            _ => thick,
+        };
         let sway = if matches!(style, "waves" | "zigzag") { unit * 0.4 } else { 0.0 };
         let half = b.w.min(b.h) / 2.0;
         let inward_stroke = if style == "doubleLine" { thick.max(unit * 0.6 + thick * 0.6) } else { stroke + sway };

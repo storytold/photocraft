@@ -78,7 +78,7 @@ impl FrameBox {
     fn new(spec: &FrameSpec, canvas: Rect, corner: Corner) -> Self {
         let (cw, ch) = (canvas.width().max(1) as f32, canvas.height().max(1) as f32);
         let short = cw.min(ch).max(8.0);
-        let number = |v: f32, or: f32, hi: f32| if v.is_finite() { v.clamp(1.0, hi) } else { or };
+        let number = |v: f32, or: f32, hi: f32| if v.is_nan() { or } else { v.clamp(1.0, hi) };
         // Margin and Size both run from 1, as the command's ranges do: a recorded 0 plays as 1.
         // Margin is linear up to the measured 14; from there it runs on to the largest inset at 100, so the top of the
         // range still moves the frame.
@@ -367,7 +367,7 @@ fn dashes(l: &FrameLayout, out: &mut Vec<Prim>) {
         (count, step) = (per_row, l.total / per_row as f32);
     }
     for li in 0..l.lines {
-        let off = (li as f32 - (l.lines - 1) as f32 / 2.0) * l.thick * 4.0;
+        let off = (li as f32 - (l.lines - 1) as f32 / 2.0) * l.pitch;
         for k in 0..count {
             let start = k as f32 * step + step * 0.2;
             // In four pieces, so a dash that meets a corner bends round it.

@@ -378,6 +378,28 @@ fn odd_values_do_not_panic() {
     assert!(!tiny.content_bounds().is_empty() && tiny.rgba(16, 16)[3] == 0.0, "a 32 px canvas still gets a frame with a free middle");
 }
 
+/// Dash rows keep to the band the layout allows: inside the canvas and off the middle, however many and however thick.
+#[test]
+fn deep_stacks_of_dashes_stay_in_the_frame_area() {
+    let spec = FrameSpec { frame: number("dashes"), lines: 30, thickness: 200.0, ..Default::default() };
+    let s = draw(&spec);
+    let b = s.content_bounds();
+    assert!(b.x0 >= 0 && b.y0 >= 0 && b.x1 <= 400 && b.y1 <= 300, "{b:?}");
+    assert_eq!(alpha(&s, 200, 150), 0.0);
+    assert_eq!(alpha(&draw(&FrameSpec { lines: 15, ..spec }), 200, 150), 0.0);
+}
+
+/// A Margin or Size too large for f32 is the largest one, not the smallest.
+#[test]
+fn infinite_margin_and_size_clamp_to_the_top_of_the_range() {
+    for name in BEVELS.into_iter().chain(LINE_BOXES) {
+        let at = |margin: f32, size: f32| picture_frame(&FrameSpec { margin, size, ..measured(name) }, CANVAS);
+        assert_eq!(prims_hash(&at(f32::INFINITY, 20.0)), prims_hash(&at(100.0, 20.0)), "{name}: Margin");
+        assert_eq!(prims_hash(&at(14.0, f32::INFINITY)), prims_hash(&at(14.0, 100.0)), "{name}: Size");
+        assert_eq!(prims_hash(&at(f32::NEG_INFINITY, 20.0)), prims_hash(&at(1.0, 20.0)), "{name}: Margin low");
+    }
+}
+
 #[test]
 fn fade_leaves_frames_alone_and_a_small_doubled_frame_is_doubled() {
     for name in BEVELS.into_iter().chain(LINE_BOXES) {

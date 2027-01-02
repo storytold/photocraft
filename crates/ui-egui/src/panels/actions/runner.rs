@@ -294,11 +294,17 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if let Some(object) = values.as_object_mut() {
         photocraft_engine::render_cmds::current_flame_values(id, object);
     }
-    // A Picture Frame step recorded without an angle turns nothing, so its editor opens at 0, not the dialog's 10.
-    if id == photocraft_engine::render_cmds::PICTURE_FRAME
-        && let Some(object) = values.as_object_mut().filter(|object| !object.contains_key("angle"))
-    {
-        object.insert("angle".into(), json!(0));
+    // A Picture Frame step recorded without an angle turns nothing and without Invert keeps the shading, so its editor
+    // opens at 0 and with Invert off, not the dialog's 10 or a remembered Invert. A step with null parameters is a step
+    // with none.
+    if id == photocraft_engine::render_cmds::PICTURE_FRAME {
+        if values.is_null() {
+            values = json!({});
+        }
+        if let Some(object) = values.as_object_mut() {
+            object.entry("angle").or_insert(json!(0));
+            object.entry("invert").or_insert(json!(false));
+        }
     }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
