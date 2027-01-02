@@ -2748,10 +2748,7 @@ impl GeneralTip<'_> {
                     if px < -1.0 || py < -1.0 || px > tw + 1.0 || py > th + 1.0 {
                         continue;
                     }
-                    let s = match peak {
-                        Some((hx, hy)) => m.peak(px, py, hx, hy),
-                        None => m.sample_clamped(level, px / tw, py / th),
-                    };
+                    let s = sample_tip(m, peak, level, (px, py), (tw, th));
                     let val = if aliased { if s >= 0.5 { 1.0 } else { 0.0 } } else { s };
                     (val, 1.0 - s)
                 }
@@ -2776,6 +2773,16 @@ impl GeneralTip<'_> {
             }
             *dst = val * d.alpha;
         }
+    }
+}
+
+/// The sample of a tip at the texel position `(px, py)` of a tip of size `(tw, th)`: the strongest texel of the pixel's
+/// footprint for an aliased bristle print (`peak`), else the smooth sample of mip `level`.
+#[inline(always)]
+fn sample_tip(m: &Mips, peak: Option<(f32, f32)>, level: usize, (px, py): (f32, f32), (tw, th): (f32, f32)) -> f32 {
+    match peak {
+        Some((hx, hy)) => m.peak(px, py, hx, hy),
+        None => m.sample_clamped(level, px / tw, py / th),
     }
 }
 
