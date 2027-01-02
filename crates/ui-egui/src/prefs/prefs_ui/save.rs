@@ -169,12 +169,13 @@ fn write_browser_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     // Write only what this tab changed since it last loaded or saved, over what browser storage
     // holds now: another tab's edits and keys a newer build stored survive (#33633).
     let merged = match (&app.prefs_rt.saved_browser, stored.as_ref()) {
-        (Some(base), Some(theirs)) if theirs.is_object() => prefs::merge_browser_preferences(base, &ours, theirs),
+        (Some(base), Some(theirs)) if theirs.is_object() => prefs::merge_browser_preferences(base, &ours, theirs, &app.prefs_rt.browser_repairs),
         _ => ours.clone(),
     };
     let Some(save) = app.services.save_prefs.as_mut() else { return Ok(()) };
     save(&serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?)?;
     app.prefs_rt.saved_browser = Some(ours);
+    app.prefs_rt.browser_repairs.clear();
     Ok(())
 }
 

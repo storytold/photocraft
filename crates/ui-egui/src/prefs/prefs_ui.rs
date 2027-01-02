@@ -32,6 +32,10 @@ pub struct Runtime {
     /// storage: the base for the three-way merge of the next save (#33633).
     #[cfg(target_arch = "wasm32")]
     pub(super) saved_browser: Option<Value>,
+    /// Browser-stored values the launch load replaced with defaults; the next successful save
+    /// writes the repairs over the original invalid values unless another tab changed them.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) browser_repairs: Vec<photocraft_engine::prefs::InvalidPref>,
     /// The open Keyboard Shortcuts and Menus window.
     pub(crate) shortcuts: Option<shortcuts::ShortcutsSession>,
     /// The Shortcuts For category the keyboard shortcuts dialog last showed; the next opening

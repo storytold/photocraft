@@ -96,11 +96,28 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
     if !v.is_object() {
         return Err("preferences: expected a JSON object".into());
     }
+    migrate_prefs_json(&mut v);
+    let color = v.as_object_mut().and_then(|m| m.remove("colorSettings"));
+    let presets = v.as_object_mut().and_then(|m| m.remove("presets")).unwrap_or(Value::Null);
+    let mut invalid = Vec::new();
+    let prefs: Preferences = read_lenient(v, &[], &mut invalid);
+    let color_settings = color.map(|c| read_lenient(c, &["colorSettings"], &mut invalid)).unwrap_or_default();
+    Ok((SavedPrefs { prefs, color_settings, presets }, invalid))
+}
+
+/// Applies the raw-JSON preference migrations shared by [`parse_prefs_json`] and the browser
+/// storage three-way merge, then stamps [`PREFS_VERSION`] on a document older than it. A newer
+/// stored version is kept as written.
+pub(super) fn migrate_prefs_json(v: &mut Value) {
+    if !v.is_object() {
+        return;
+    }
+    let version = v.get("version").and_then(Value::as_u64).unwrap_or(0);
     // Files before version 2 hold Use Shift Key for Tool Switch off because that was the default
     // when they were written: every key is saved, chosen or not. Like Photoshop it is on by
     // default now (#3528), so those files take the new default (#5647: a tool letter pressed again
     // kept cycling its group).
-    if v.get("version").and_then(Value::as_u64).unwrap_or(0) < 2
+    if version < 2
         && let Some(tools) = v.get_mut("tools").and_then(Value::as_object_mut)
         && tools.get("useShiftKeyForToolSwitch") == Some(&json!(false))
     {
@@ -108,7 +125,7 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
     }
     // Likewise Show Font Names in English before version 3: a stored `true` cannot be told from the old default, so an
     // explicit choice is reset too. It is off now (#10321), so a non-English interface lists fonts by their own names.
-    if v.get("version").and_then(Value::as_u64).unwrap_or(0) < 3
+    if version < 3
         && let Some(type_prefs) = v.get_mut("type").and_then(Value::as_object_mut)
         && type_prefs.get(FONT_NAMES_IN_ENGLISH) == Some(&json!(true))
     {
@@ -135,14 +152,15 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
     if let Some(integrations) = v.get_mut("integrations") {
         migrate_integrations(integrations);
     }
-    migrate_reference_point(&mut v);
-    remap_command_ids(&mut v);
-    let color = v.as_object_mut().and_then(|m| m.remove("colorSettings"));
-    let presets = v.as_object_mut().and_then(|m| m.remove("presets")).unwrap_or(Value::Null);
-    let mut invalid = Vec::new();
-    let prefs: Preferences = read_lenient(v, &[], &mut invalid);
-    let color_settings = color.map(|c| read_lenient(c, &["colorSettings"], &mut invalid)).unwrap_or_default();
-    Ok((SavedPrefs { prefs, color_settings, presets }, invalid))
+    migrate_reference_point(v);
+    remap_command_ids(v);
+    // Stamp only after the migrations: writing the current version over an old document without
+    // running them would turn old defaults into explicit choices on the next launch.
+    if version < PREFS_VERSION
+        && let Some(object) = v.as_object_mut()
+    {
+        object.insert("version".into(), json!(PREFS_VERSION));
+    }
 }
 
 /// The transform bar's remembered visibility became a Tools preference. A file that already
