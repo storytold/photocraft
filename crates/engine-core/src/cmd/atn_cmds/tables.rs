@@ -119,7 +119,8 @@ pub(super) const INTERPOLATION: &[(&str, &str)] = &[
     ("deepUpscale", "preserveDetails"),
 ];
 
-pub(super) const NOISE: &[(&str, &str)] = &[("Unfr", "uniform"), ("Gsn ", "gaussian")];
+// Keep the four-character IDs first so saving a string-ID recording still writes canonical codes.
+pub(super) const NOISE: &[(&str, &str)] = &[("Unfr", "uniform"), ("Gsn ", "gaussian"), ("uniform", "uniform"), ("gaussian", "gaussian")];
 
 pub(super) const OFFSET_FILL: &[(&str, &str)] = &[("Wrp ", "wrap"), ("Rpt ", "repeat"), ("Bckg", "transparent")];
 
