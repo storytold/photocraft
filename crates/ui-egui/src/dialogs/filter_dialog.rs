@@ -992,7 +992,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
-            p = crystallize_size_row(command, p);
+            p = whole_cell_size_row(command, p);
             p = path_blur_strobe_row(command, p);
             // Filter layers keep their existing precision when created or reopened (#32034).
             p = match (opened, p.key.as_str()) {
@@ -2691,9 +2691,11 @@ fn wave_slider_row(command: &str, p: Param) -> Param {
     if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
 }
 
-/// Crystallize's cell size is a whole number (#27711).
-fn crystallize_size_row(command: &str, p: Param) -> Param {
-    if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0).access_key('C') } else { p }
+/// Filters whose cell size is a whole number, from the field and from the slider (#27711, #31654).
+const WHOLE_CELL_SIZE: [&str; 2] = ["filter.pixelate.crystallize", "filter.pixelate.pointillize"];
+
+fn whole_cell_size_row(command: &str, p: Param) -> Param {
+    if WHOLE_CELL_SIZE.contains(&command) && p.key == "cellSize" { p.decimals(0).access_key('C') } else { p }
 }
 
 /// Path Blur's Strobe Strength and Strobe Flashes are whole numbers (#31522).
@@ -2717,9 +2719,9 @@ fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: 
     }
 }
 
-/// A size remembered with a fraction runs as the whole number Crystallize's field shows (#27711).
-fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
-    if command == "filter.pixelate.crystallize"
+/// A size remembered with a fraction runs as the whole number the field shows (#27711, #31654).
+fn apply_whole_cell_size(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if WHOLE_CELL_SIZE.contains(&command)
         && let Some(size) = fields.number("cellSize")
     {
         params.insert("cellSize".into(), json!(size.round_ties_even()));
@@ -2878,7 +2880,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
             }
         }
     }
-    apply_whole_crystallize_size(command, fields, &mut map);
+    apply_whole_cell_size(command, fields, &mut map);
     apply_whole_path_blur_strobe(command, fields, &mut map);
     apply_whole_slider_values(command, fields, &mut map);
     apply_whole_reduce_noise_values(command, fields, &mut map);

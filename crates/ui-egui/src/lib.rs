@@ -2221,6 +2221,8 @@ mod pointillize_dialog_last_size_tests;
 #[cfg(test)]
 mod pointillize_mnemonic_tests;
 #[cfg(test)]
+mod pointillize_slider_whole_numbers_tests;
+#[cfg(test)]
 mod tiles_radio_buttons_tests;
 #[cfg(test)]
 mod tiles_range_alert_tests;
