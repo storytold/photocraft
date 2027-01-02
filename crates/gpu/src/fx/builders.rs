@@ -213,13 +213,23 @@ impl B {
             BevelPaint::Both if g.pillow => 3.0,
             BevelPaint::Both => 2.0,
         };
-        let outer_chisel = g.paint == BevelPaint::Outer && bv.technique != BevelTechnique::Smooth;
+        let outer_reach = g.paint == BevelPaint::Outer && g.reach_past;
+        // Where an irregular shape pixel (partially covered, or a bend of a curved or diagonal
+        // edge) lies within `hard` px (a square window): one pass along the rows, one down the
+        // columns, read by both shading stages.
+        let hard = if outer_reach { g.reach_hard_radius } else { 0 };
+        let partial = (hard > 0).then(|| {
+            // The row pass also reads each window pixel's right and lower neighbour (its 2x2 block).
+            let rows = self.push(stage(Kernel::MPartial, Some(In::Shape), None, [0.0, hard as f32, 0.0, 0.0], hard + 1));
+            self.push(stage(Kernel::MPartial, Some(rows), None, [1.0, hard as f32, 0.0, 0.0], hard))
+        });
         for (out, which) in [0.0, 1.0].into_iter().enumerate() {
-            let mut s = stage(Kernel::MBevelShade, Some(h), None, [ca * ce, -sa * ce, se, se], 1);
+            let mut s = stage(Kernel::MBevelShade, Some(h), partial, [ca * ce, -sa * ce, se, se], 1);
             s.p1 = [g.depth, region, which, flag(lut.is_some())];
             // p3.y: a measured textured bevel's smoothed gradient; p3.z: an inner bevel lit from
-            // the horizon, which casts no shadow.
-            s.p3 = [flag(outer_chisel), flag(smooth_gradient), flag(g.paint == BevelPaint::Inner && fx::horizon_lit(altitude)), 0.0];
+            // the horizon, which casts no shadow. p3.w: B marks the pixels where the reach is
+            // withheld (an outer Smooth bevel past an anti-aliased or curved edge).
+            s.p3 = [flag(outer_reach), flag(smooth_gradient), flag(g.paint == BevelPaint::Inner && fx::horizon_lit(altitude)), flag(partial.is_some())];
             s.lut = lut.clone();
             s.s = Some(In::Shape);
             s.out = Some(out);
