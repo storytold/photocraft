@@ -40,7 +40,6 @@ changes are required: publishing a newer stable GitHub Release makes it discover
    - every transitive reusable workflow/action pin. The nightly signer no longer rides this sync:
      it runs on the dedicated `nightly-signer` branch (see below), but the `release` environment
      trusts both branches, so this review still covers everything that can reach it;
-   - `packaging/windows/sign.ps1`, its signing configuration, tool installers and imports;
    - the macOS nightly signing scripts (`packaging/macos/nightly-sign.sh`, `nightly-verify.sh`,
      `nightly-lib.sh`, `import-cert.sh`) and entitlements, and the Linux public key
      `.github/nightly-linux-signing-key.asc`;
@@ -266,13 +265,13 @@ goes in `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, so host build scripts aren't affected
   MSI and portable zip stay their size; it lets anyone profile the released exes with function
   names (#688). Only that build's PDBs match its exes, so they can't be rebuilt later; the
   release profile has no line tables, so they carry function names, not source lines.
-- **Signing:** `packaging/windows/sign.ps1` signs both `.exe` files and then the `.msi` with
+- **Signing:** the shared craft-common-actions script (`actions/setup-windows-signing/sign.ps1`) signs both `.exe` files and then the `.msi` with
   `signtool`, using SHA-256 and an RFC 3161 timestamp. It uses whichever material is present:
   1. a `.pfx` file (`WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD`), timestamped by
      DigiCert, or
   2. Azure Trusted Signing (`AZURE_*`): the script downloads the
      `Microsoft.Trusted.Signing.Client` dlib and timestamps with Microsoft's server. The package
-     is pinned to a version and SHA-256 at the top of `sign.ps1` and refused on a mismatch, so an
+     is pinned to a version and SHA-256 at the top of the shared `sign.ps1` and refused on a mismatch, so an
      upgrade is a deliberate change to both.
 
   The script is the single place to change when the Windows signing setup changes.
