@@ -762,6 +762,7 @@ impl Session {
             smart_cmds::refresh_after_filter_mask_edit_in(doc, id, ctx)?;
         }
         smart_cmds::mockup::refresh_changed_calibration(before, doc, ctx)?;
+        crate::video_cmds::refresh_interpreted_frames(before, doc);
         ctx.check()
     }
 

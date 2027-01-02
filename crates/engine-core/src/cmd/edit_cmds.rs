@@ -981,8 +981,10 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     }
     // Before the shapes are rendered for this document, which paints them with the patterns bound here.
     crate::layer_copy_cmds::bind_copied_patterns(&mut copies, &d.doc);
+    let unpainted = crate::video_cmds::mark_unpainted(&copies);
     crate::layer_copy_cmds::adapt_copies(s, &mut copies, &d.doc)?;
     crate::layer_copy_cmds::translate_copies(&mut copies, &d.doc, dx, dy);
+    crate::video_cmds::refresh_marked(&mut copies, &unpainted, d.doc.bounds());
     let patterns: Vec<_> = copies.patterns.iter().filter(|pat| !d.doc.patterns.iter().any(|q| q.id == pat.id)).cloned().collect();
     // A copied smart object may name a PSD-embedded linked file; land its `lnk` block too (#3584).
     let linked = linked_to_land(&d.doc, &copies, "paste")?;

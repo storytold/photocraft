@@ -508,10 +508,30 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
     let plain = |rows: Vec<Param>| Some((rows, DialogFields::new()));
     match id {
         "layer.videoLayers.interpretFootage" => {
+            use photocraft_doc::video::{DeinterlaceField, DeinterlaceMethod};
             let st = app.session.active()?;
             let layer = st.active_layer?;
-            let fps = st.doc.layer(layer).and_then(|l| l.video.as_ref()).map_or(30.0, |v| f64::from(v.fps));
-            plain(vec![Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2)).not_remembered()])
+            let video = st.doc.layer(layer).and_then(|l| l.video.as_ref());
+            let fps = video.map_or(30.0, |v| f64::from(v.fps));
+            let deinterlace = video.and_then(|v| v.deinterlace);
+            let field = match deinterlace.map(|d| d.field).unwrap_or_default() {
+                DeinterlaceField::Upper => "upper",
+                DeinterlaceField::Lower => "lower",
+            };
+            let method = match deinterlace.map(|d| d.method).unwrap_or_default() {
+                DeinterlaceMethod::Duplication => "duplication",
+                DeinterlaceMethod::Interpolation => "interpolation",
+            };
+            plain(vec![
+                Param::new("fps", tl!("Frame Rate"), ParamKind::number(Some(0.01), Some(1000.0), fps, 1.0, 2)).not_remembered(),
+                Param::new("deinterlace", tl!("De-Interlace"), ParamKind::bool(deinterlace.is_some())).not_remembered(),
+                choice("field", tl!("Use"), opts(&[("upper", tl!("Upper Field")), ("lower", tl!("Lower Field"))]), field)
+                    .enabled_when("deinterlace", true)
+                    .not_remembered(),
+                choice("method", tl!("Method"), opts(&[("duplication", tl!("Duplication")), ("interpolation", tl!("Interpolation"))]), method)
+                    .enabled_when("deinterlace", true)
+                    .not_remembered(),
+            ])
         }
         "file.automate.fitImage" => {
             let (w, h, _) = doc?;
@@ -3327,6 +3347,10 @@ mod batch_sticky_settings_tests;
 #[cfg(test)]
 #[path = "interpret_footage_opening_tests.rs"]
 mod interpret_footage_opening_tests;
+
+#[cfg(test)]
+#[path = "interpret_footage_deinterlace_tests.rs"]
+mod interpret_footage_deinterlace_tests;
 
 /// The longest name Convert to Linked suggests, leaving room in a 255-byte file name for the atomic writer's temporary suffix.
 const MAX_SUGGESTED_NAME_BYTES: usize = 200;

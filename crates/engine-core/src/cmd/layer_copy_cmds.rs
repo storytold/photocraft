@@ -1153,6 +1153,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         true,
         move |ctx| {
             ctx.progress(0.0, "Converting layers");
+            // Which frames of a video layer with De-Interlace on are footage as it was interpreted: the conversion and the
+            // move change the footage and the frames alike, and the setting does not follow them.
+            let unpainted = crate::video_cmds::mark_unpainted(&copies);
             adapt_copies_with(&mut copies, &work_dest, &color)?;
             ctx.check()?;
             ctx.progress(0.5, "Placing layers");
@@ -1160,6 +1163,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(shifts) => shift_boards(&mut copies, &work_dest, &shifts)?,
                 None => translate_copies(&mut copies, &work_dest, dx, dy),
             }
+            crate::video_cmds::refresh_marked(&mut copies, &unpainted, work_dest.bounds());
             Ok(copies)
         },
         move |s, copies| land_copies(s, src, &sdoc, &ddoc, copies, typed, label, (dx, dy), board, by_place, activate, center_outside, beside),

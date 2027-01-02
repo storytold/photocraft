@@ -144,6 +144,7 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         fps: v.fps,
         show_altered: v.show_altered,
         start: v.start,
+        deinterlace: v.deinterlace,
         moved: v.moved,
     }
 }
@@ -464,6 +465,7 @@ impl Loader<'_> {
             fps: m.fps,
             show_altered: m.show_altered,
             start: m.start,
+            deinterlace: m.deinterlace,
             moved: m.moved,
         })
     }

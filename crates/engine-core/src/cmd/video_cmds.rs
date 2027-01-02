@@ -50,7 +50,26 @@ fn check_gif_budget(w: u64, h: u64, frames: u64) -> std::result::Result<(), Stri
 /// frame after the end.
 pub fn sync(doc: &mut Document) {
     let timeline = doc.timeline.clone();
-    sync_layers(&mut doc.layers, timeline.as_ref());
+    let bounds = doc.bounds();
+    sync_layers(&mut doc.layers, timeline.as_ref(), bounds);
+}
+
+/// Apply a video layer's Interpret Footage settings to one original footage frame.
+/// Shares [`photocraft_algo::FilterParams::DeInterlace`] with `filter.video.deInterlace` so
+/// Upper Field matches `"eliminate": "evenFields"` and Lower Field matches `"oddFields"`.
+fn interpret_frame(frame: &Surface, deinterlace: Option<photocraft_doc::video::VideoDeinterlace>, bounds: photocraft_geom::Rect) -> Surface {
+    let Some(setting) = deinterlace else { return frame.clone() };
+    let content = frame.content_bounds();
+    if content.is_empty() {
+        return frame.clone();
+    }
+    let params = photocraft_algo::FilterParams::DeInterlace {
+        eliminate_even: setting.field == photocraft_doc::video::DeinterlaceField::Upper,
+        interpolate: setting.method == photocraft_doc::video::DeinterlaceMethod::Interpolation,
+    };
+    let area = photocraft_algo::output_area(&params, content, bounds, None);
+    let extent = bounds.union(&content);
+    photocraft_algo::apply_in(frame, &params, area, bounds, None, extent)
 }
 
 /// A blank video layer has no footage, so hiding its altered video leaves nothing to show (#30675).
@@ -59,15 +78,22 @@ fn hides_everything(v: &VideoData) -> bool {
     !v.show_altered && v.original_frames.is_none() && v.source == photocraft_doc::VideoSource::Blank
 }
 
-fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
+fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>, bounds: photocraft_geom::Rect) {
     for l in layers.iter_mut() {
         let frame = l.video.as_ref().and_then(|v| {
             if hides_everything(v) {
                 return v.frames.first().map(|f| blank_of(f.format()));
             }
-            let visible = if v.show_altered { &v.frames } else { v.original_frames.as_ref().unwrap_or(&v.frames) };
+            let showing_original = !v.show_altered && v.original_frames.is_some();
+            let visible = if showing_original { v.original_frames.as_ref()? } else { &v.frames };
             let last = visible.last()?;
-            Some(v.frame_at(timeline).map_or_else(|| blank_of(last.format()), |at| visible.get(at).unwrap_or(last).clone()))
+            Some(v.frame_at(timeline).map_or_else(
+                || blank_of(last.format()),
+                |at| {
+                    let f = visible.get(at).unwrap_or(last);
+                    if showing_original { interpret_frame(f, v.deinterlace, bounds) } else { f.clone() }
+                },
+            ))
         });
         if let Some(f) = frame
             && let LayerContent::Raster(s) = &mut l.content
@@ -75,7 +101,7 @@ fn sync_layers(layers: &mut [Layer], timeline: Option<&Timeline>) {
             *s = f;
         }
         if let Some(ch) = l.children_mut() {
-            sync_layers(ch, timeline);
+            sync_layers(ch, timeline, bounds);
         }
     }
 }
@@ -190,7 +216,7 @@ fn one_stack(s: &Session) -> std::result::Result<Stack<'_>, String> {
     // judged as the drop leaves it (see `Stack::dropped`). A piece back where it was cut or a mask's leaves the frame as
     // it is, as does a drop while the original is shown.
     let floating = shown.and_then(|_| crate::float_cmds::floating(st)).filter(|f| f.layer == layer.id && f.offset != (0, 0) && !f.parts.is_mask());
-    Ok(Stack { video, shown, floating, started: at.is_some(), at: at.unwrap_or(0).min(video.frames.len().saturating_sub(1)) })
+    Ok(Stack { video, shown, floating, started: at.is_some(), at: at.unwrap_or(0).min(video.frames.len().saturating_sub(1)), bounds: st.doc.bounds() })
 }
 
 struct Stack<'a> {
@@ -203,6 +229,8 @@ struct Stack<'a> {
     at: usize,
     /// Whether the clip has started at the playhead; if not, `at` is the first frame.
     started: bool,
+    /// The document bounds used to interpret original footage frames.
+    bounds: photocraft_geom::Rect,
 }
 
 impl Stack<'_> {
@@ -224,7 +252,9 @@ impl Stack<'_> {
         let at = if i == self.at { dropped.as_ref().or(self.shown) } else { None };
         let Some(frame) = at.or_else(|| self.video.frames.get(i)) else { return false };
         match &self.video.original_frames {
-            Some(footage) => footage.get(i).map_or_else(|| !is_blank(frame), |original| pixels_differ(frame, original)),
+            Some(footage) => {
+                footage.get(i).map_or_else(|| !is_blank(frame), |original| pixels_differ_interpreted(frame, original, self.video.deinterlace, self.bounds))
+            }
             // A file layer saved before footage frames were stored: nothing says what its frames were.
             None => self.is_footage() || !is_blank(frame),
         }
@@ -234,45 +264,301 @@ impl Stack<'_> {
 /// Whether a frame shows nothing, also one that was painted and erased again: the Eraser clears the alpha and leaves
 /// the colour, so a pixel counts by its alpha, not by its stored bytes.
 fn is_blank(frame: &Surface) -> bool {
-    frame.tile_count() == 0 || !kept_answer((frame.generation(), 0), || !frame.covered_bounds().is_empty())
+    frame.tile_count() == 0 || !kept_answer((frame.generation(), 0, 0, [0; 4]), || !frame.covered_bounds().is_empty())
 }
 
-/// Whether two frames show different pixels. Not whether their tiles differ: a stored tile that is clear shows what a
-/// missing one does.
-fn pixels_differ(a: &Surface, b: &Surface) -> bool {
-    let key = (a.generation(), b.generation());
-    key.0 != key.1 && kept_answer(key, || !a.same_pixels(b))
+fn deinterlace_tag(d: Option<photocraft_doc::video::VideoDeinterlace>) -> u8 {
+    use photocraft_doc::video::{DeinterlaceField as F, DeinterlaceMethod as M};
+    match d {
+        None => 0,
+        Some(s) => match (s.field, s.method) {
+            (F::Upper, M::Duplication) => 1,
+            (F::Upper, M::Interpolation) => 2,
+            (F::Lower, M::Duplication) => 3,
+            (F::Lower, M::Interpolation) => 4,
+        },
+    }
 }
+
+/// Whether `frame` differs from `original` after applying `deinterlace` within `bounds`. Not whether their tiles
+/// differ: a stored tile that is clear shows what a missing one does.
+fn pixels_differ_interpreted(
+    frame: &Surface,
+    original: &Surface,
+    deinterlace: Option<photocraft_doc::video::VideoDeinterlace>,
+    bounds: photocraft_geom::Rect,
+) -> bool {
+    let tag = deinterlace_tag(deinterlace);
+    if tag == 0 {
+        let key = (frame.generation(), original.generation(), 0, [0; 4]);
+        return key.0 != key.1 && kept_answer(key, || !frame.same_pixels(original));
+    }
+    let key = (frame.generation(), original.generation(), tag, [bounds.x0, bounds.y0, bounds.x1, bounds.y1]);
+    kept_answer(key, || !frame.same_pixels(&interpret_frame(original, deinterlace, bounds)))
+}
+
+type AnswerKey = (u64, u64, u8, [i32; 4]);
 
 /// The answer to a question about the pixel states `key` (0 for none). The menu asks often. Frames that share their
 /// tiles compare fast, but an edit of the whole stack (Image Size, a move) makes separate copies, so an answer is kept,
 /// unless tiles could not be read: those read as zeros until they recover.
-fn kept_answer(key: (u64, u64), ask: impl FnOnce() -> bool) -> bool {
+fn kept_answer(key: AnswerKey, ask: impl FnOnce() -> bool) -> bool {
     use photocraft_raster::spill;
-    const KEPT: usize = 1 << 14;
-    thread_local! {
-        static ANSWERS: std::cell::RefCell<std::collections::HashMap<(u64, u64), bool>> = std::cell::RefCell::default();
-    }
-    if let Some(answer) = ANSWERS.with_borrow(|answers| answers.get(&key).copied()) {
+    let kept = answers().get(&key).copied();
+    if let Some(answer) = kept {
         return answer;
     }
     let reads = spill::read_error_generation();
     let answer = ask();
-    if !spill::any_failed() && spill::check_since(reads).is_ok() {
-        ANSWERS.with_borrow_mut(|answers| {
-            if answers.len() >= KEPT {
-                answers.clear();
-            }
-            answers.insert(key, answer);
-        });
-    }
+    keep_answer(key, answer, reads);
     answer
 }
 
+type Answers = std::sync::Mutex<std::collections::HashMap<AnswerKey, bool>>;
+
+/// The kept answers, for every thread: [`warm_painted_answers`] works them out on another one.
+static ANSWERS: std::sync::LazyLock<Answers> = std::sync::LazyLock::new(Answers::default);
+
+fn answers() -> std::sync::MutexGuard<'static, std::collections::HashMap<AnswerKey, bool>> {
+    ANSWERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keep `answer` under `key`, unless a tile failed or recovered since `reads` ([`spill::read_error_generation`]) was
+/// taken, when the pixels it rests on may have read as zeros.
+fn keep_answer(key: AnswerKey, answer: bool, reads: u64) {
+    use photocraft_raster::spill;
+    const KEPT: usize = 1 << 14;
+    if !spill::any_failed() && spill::check_since(reads).is_ok() {
+        let mut answers = answers();
+        if answers.len() >= KEPT {
+            answers.clear();
+        }
+        answers.insert(key, answer);
+    }
+}
+
+/// [`interpret_frame`] for a frame that is stored as the interpreted footage of `raw`. With De-Interlace on, that frame
+/// is known not to be painted, so the answer [`pixels_differ_interpreted`] would work out with a full filter pass is
+/// kept now, and the first menu check after the command does not filter every frame again.
+fn interpret_kept(raw: &Surface, deinterlace: Option<photocraft_doc::video::VideoDeinterlace>, bounds: photocraft_geom::Rect) -> Surface {
+    let reads = photocraft_raster::spill::read_error_generation();
+    let interpreted = interpret_frame(raw, deinterlace, bounds);
+    let tag = deinterlace_tag(deinterlace);
+    if tag != 0 {
+        keep_answer((interpreted.generation(), raw.generation(), tag, [bounds.x0, bounds.y0, bounds.x1, bounds.y1]), false, reads);
+    }
+    interpreted
+}
+
+/// Whether [`interpret_kept`] already stored `frame` as the interpreted footage of `raw`, so nothing needs working out.
+fn known_unpainted(frame: &Surface, raw: &Surface, deinterlace: Option<photocraft_doc::video::VideoDeinterlace>, bounds: photocraft_geom::Rect) -> bool {
+    let tag = deinterlace_tag(deinterlace);
+    let key = (frame.generation(), raw.generation(), tag, [bounds.x0, bounds.y0, bounds.x1, bounds.y1]);
+    tag != 0 && answers().get(&key).copied() == Some(false)
+}
+
+/// Run when a document is opened. The kept answers are in memory, and a document that was saved has new surfaces, so
+/// none of them matches: the first check of whether Restore All Frames is enabled would de-interlace every frame of a
+/// layer with De-Interlace on on the calling thread. The answers for those layers' frames are worked out on a thread of
+/// their own instead, so the menu finds them kept (a check that comes first works its answer out itself). Not on the
+/// web, where there is no thread to do it, and the first check works them out.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn warm_painted_answers(doc: &Document) {
+    fn collect(layers: &[Layer], work: &mut Vec<(Surface, Surface, Option<photocraft_doc::video::VideoDeinterlace>)>) {
+        for l in layers {
+            if let Some(v) = &l.video
+                && v.deinterlace.is_some()
+                && let Some(footage) = &v.original_frames
+            {
+                for (frame, raw) in v.frames.iter().zip(footage) {
+                    // A clone takes the number the surface has now, so it has to have one: the answers are kept under it.
+                    frame.generation();
+                    raw.generation();
+                    work.push((frame.clone(), raw.clone(), v.deinterlace));
+                }
+            }
+            if let Some(children) = l.children() {
+                collect(children, work);
+            }
+        }
+    }
+    let mut work = Vec::new();
+    collect(&doc.layers, &mut work);
+    if work.is_empty() {
+        return;
+    }
+    let bounds = doc.bounds();
+    // A thread that can't start leaves the first check to work the answers out.
+    let _ = std::thread::Builder::new().name("video-painted-answers".into()).spawn(move || {
+        for (frame, raw, setting) in work {
+            pixels_differ_interpreted(&frame, &raw, setting, bounds);
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn warm_painted_answers(_doc: &Document) {}
+
+/// Run after every edit of a document, with the document as it was before it (`before`). A layer with De-Interlace on
+/// stores its unpainted frames as the interpreted footage, but an edit of the geometry (canvas size, crop, flip, turn,
+/// image size, moving the layer) changes the footage and those frames alike, and De-Interlace does not commute with
+/// it: it counts field lines from the top of the bounds, so a shift by an odd number of rows flips the field kept, and a
+/// turn or a resample mixes them; a conversion of the samples does not commute with it either, and the bounds it is
+/// worked within change the result too. Each frame that was unpainted before the edit and whose footage or bounds the
+/// edit changed is interpreted again from that footage, so it stays unpainted and follows the setting. Painted frames
+/// keep their paint, as do pixels the edit itself put into the frame shown. The preview of the footage shown by Hide
+/// Altered Video is interpreted again whether or not the frame is painted.
+pub(crate) fn refresh_interpreted_frames(before: &Document, doc: &mut Document) {
+    let (old_bounds, bounds) = (before.bounds(), doc.bounds());
+    refresh_layers(before, &mut doc.layers, old_bounds, bounds);
+}
+
+fn refresh_layers(before: &Document, layers: &mut [Layer], old_bounds: photocraft_geom::Rect, bounds: photocraft_geom::Rect) {
+    for l in layers.iter_mut() {
+        if l.video.as_ref().is_some_and(|v| v.deinterlace.is_some())
+            && let Some(old) = before.layer(l.id)
+        {
+            refresh_layer(old, l, before.timeline.as_ref(), old_bounds, bounds);
+        }
+        if let Some(ch) = l.children_mut() {
+            refresh_layers(before, ch, old_bounds, bounds);
+        }
+    }
+}
+
+fn refresh_layer(old: &Layer, l: &mut Layer, timeline: Option<&Timeline>, old_bounds: photocraft_geom::Rect, bounds: photocraft_geom::Rect) {
+    let (Some(ov), Some(v)) = (&old.video, &mut l.video) else { return };
+    let (Some(old_footage), Some(footage)) = (&ov.original_frames, &v.original_frames) else { return };
+    // Interpret Footage rewrites the frames itself when the setting changes, and a change in the frame count is not a
+    // geometry edit.
+    if v.deinterlace != ov.deinterlace || v.frames.len() != ov.frames.len() || footage.len() != old_footage.len() {
+        return;
+    }
+    let setting = v.deinterlace;
+    let at = ov.frame_at(timeline).map(|at| at.min(ov.frames.len().saturating_sub(1)));
+    for i in 0..v.frames.len() {
+        let (Some(old_raw), Some(raw)) = (old_footage.get(i), footage.get(i)) else { continue };
+        // Paint never touches the footage, so footage that is as it was needs no other look, unless the bounds the
+        // footage is interpreted within changed or its samples were converted (the filter works on the converted
+        // samples, not on the converted interpretation).
+        // The frame is looked at too: an edit can change it and leave symmetric footage as it was (a flip of rows that
+        // mirror each other). A frame painted before the edit is found below, and one that only paint changed stays.
+        if old_bounds == bounds
+            && old_raw.format() == raw.format()
+            && old_raw.same_pixels(raw)
+            && ov.frames.get(i).is_some_and(|old| old.same_pixels(&v.frames[i]))
+        {
+            continue;
+        }
+        // With Hide Altered Video on, the layer's content at the playhead is the interpreted footage whether or not the
+        // frame is painted, and the edit moved that copy like the rest: it is shown as the footage gives it now.
+        if at == Some(i)
+            && !v.show_altered
+            && let LayerContent::Raster(content) = &mut l.content
+        {
+            *content = interpret_frame(raw, setting, bounds);
+        }
+        // The frame at the playhead is shown by the layer's content, which holds paint that is not in the stack yet.
+        let shown = match &old.content {
+            LayerContent::Raster(content) if at == Some(i) && ov.show_altered => Some(content),
+            _ => None,
+        };
+        let Some(old_frame) = shown.or_else(|| ov.frames.get(i)) else { continue };
+        if pixels_differ_interpreted(old_frame, old_raw, setting, old_bounds) || known_unpainted(&v.frames[i], raw, setting, bounds) {
+            continue;
+        }
+        let fresh = interpret_kept(raw, setting, bounds);
+        if v.frames[i].same_pixels(&fresh) {
+            continue;
+        }
+        if at == Some(i)
+            && v.show_altered
+            && let LayerContent::Raster(content) = &mut l.content
+        {
+            // A content that is no longer the frame the edit moved holds pixels this edit put there (a Content-Aware
+            // Crop's fill), which the next store keeps as paint: the frame is not unpainted, and nothing is replaced.
+            if !content.same_pixels(&v.frames[i]) {
+                continue;
+            }
+            *content = fresh.clone();
+        }
+        v.frames[i] = fresh;
+    }
+}
+
+/// The frames of the layers of a document that are plain interpreted footage, found by [`mark_unpainted`] before the
+/// layers are copied somewhere else ([`refresh_marked`]).
+#[derive(Default)]
+pub(crate) struct UnpaintedFrames(std::collections::HashMap<photocraft_doc::LayerId, Vec<bool>>);
+
+/// Which frames of each layer of `copies` with De-Interlace on are not painted, within the document's bounds, before
+/// the copies are converted to another document's depth and colour or moved there: a copy has an ID of its own, so
+/// [`refresh_interpreted_frames`] has no layer to compare it with.
+pub(crate) fn mark_unpainted(copies: &Document) -> UnpaintedFrames {
+    fn walk(layers: &[Layer], bounds: photocraft_geom::Rect, out: &mut UnpaintedFrames) {
+        for l in layers {
+            if let Some(v) = &l.video
+                && v.deinterlace.is_some()
+                && let Some(footage) = &v.original_frames
+            {
+                let unpainted = v.frames.iter().zip(footage).map(|(frame, raw)| !pixels_differ_interpreted(frame, raw, v.deinterlace, bounds)).collect();
+                out.0.insert(l.id, unpainted);
+            }
+            if let Some(children) = l.children() {
+                walk(children, bounds, out);
+            }
+        }
+    }
+    let mut out = UnpaintedFrames::default();
+    walk(&copies.layers, copies.bounds(), &mut out);
+    out
+}
+
+/// Interprets the marked frames of `copies` again from their footage, within `bounds` of the document they land in, so
+/// that they stay unpainted and follow the setting there. Run once the copies are converted and placed. A frame painted
+/// before, or a layer without a mark, is left as it is.
+pub(crate) fn refresh_marked(copies: &mut Document, marks: &UnpaintedFrames, bounds: photocraft_geom::Rect) {
+    fn walk(layers: &mut [Layer], marks: &UnpaintedFrames, bounds: photocraft_geom::Rect) {
+        for l in layers.iter_mut() {
+            if let (Some(unpainted), Some(v)) = (marks.0.get(&l.id), &mut l.video)
+                && let Some(footage) = &v.original_frames
+                && unpainted.len() == v.frames.len()
+                && footage.len() == v.frames.len()
+            {
+                let setting = v.deinterlace;
+                for (i, raw) in footage.iter().enumerate() {
+                    if !unpainted[i] {
+                        continue;
+                    }
+                    let fresh = interpret_kept(raw, setting, bounds);
+                    // The layer's content is a copy of a frame that moved with it: it follows while it is that frame.
+                    if v.show_altered
+                        && let LayerContent::Raster(content) = &mut l.content
+                        && content.same_pixels(&v.frames[i])
+                    {
+                        *content = fresh.clone();
+                    }
+                    v.frames[i] = fresh;
+                }
+            }
+            if let Some(children) = l.children_mut() {
+                walk(children, marks, bounds);
+            }
+        }
+    }
+    walk(&mut copies.layers, marks, bounds);
+}
+
 /// The commands that read the frames' pixels to refuse, which a floating piece can change as it drops (Reload Frame
-/// may find a tile it can't read). When one is refused after the drop, `dispatch` puts the piece back.
-pub(crate) const PIXEL_CHECKED_IDS: [&str; 4] =
-    ["layer.videoLayers.duplicateFrame", "layer.videoLayers.restoreFrame", "layer.videoLayers.restoreAllFrames", "layer.videoLayers.reloadFrame"];
+/// may find a tile it can't read) and Interpret Footage, which refuses to de-interlace a file layer without its stored
+/// footage. When one is refused after the drop, `dispatch` puts the piece back.
+pub(crate) const PIXEL_CHECKED_IDS: [&str; 5] = [
+    "layer.videoLayers.duplicateFrame",
+    "layer.videoLayers.restoreFrame",
+    "layer.videoLayers.restoreAllFrames",
+    "layer.videoLayers.reloadFrame",
+    "layer.videoLayers.interpretFootage",
+];
 
 /// Insert Blank Frame and Delete Frame: not on footage, whose frames are the file's.
 fn change_frames_enabled(s: &Session) -> std::result::Result<(), String> {
@@ -519,9 +805,12 @@ fn delete_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+    let (fmt, bounds) = {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        (doc.pixel_format(), doc.bounds())
+    };
     edit_frame(s, "Restore Frame", move |v, cur| {
-        let original = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).cloned();
+        let original = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).map(|f| interpret_kept(f, v.deinterlace, bounds));
         if let Some(f) = v.frames.get_mut(cur) {
             *f = original.unwrap_or_else(|| blank_of(fmt));
         }
@@ -530,10 +819,18 @@ fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn restore_all(s: &mut Session, _p: &Value) -> Result<Value> {
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+    let (fmt, bounds) = {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        (doc.pixel_format(), doc.bounds())
+    };
     edit_video(s, "Restore All Frames", move |v| {
         for (i, f) in v.frames.iter_mut().enumerate() {
-            *f = v.original_frames.as_ref().and_then(|frames| frames.get(i)).cloned().unwrap_or_else(|| blank_of(fmt));
+            *f = v
+                .original_frames
+                .as_ref()
+                .and_then(|frames| frames.get(i))
+                .map(|orig| interpret_kept(orig, v.deinterlace, bounds))
+                .unwrap_or_else(|| blank_of(fmt));
         }
         Ok(())
     })
@@ -950,7 +1247,10 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(Value::as_str)
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+    let (fmt, bounds) = {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        (doc.pixel_format(), doc.bounds())
+    };
     let Footage { mut frames, warnings, fps, fps_stated, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     let fps = fps.filter(|_| fps_stated);
@@ -964,8 +1264,9 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             v.moved = (0, 0);
         }
-        v.original_frames = Some(frames.clone());
-        v.frames = frames;
+        // The layer keeps its De-Interlace setting, so the new footage is shown as the setting interprets it.
+        v.frames = frames.iter().map(|f| interpret_kept(f, v.deinterlace, bounds)).collect();
+        v.original_frames = Some(frames);
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         Ok(())
     })?;
@@ -976,10 +1277,54 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
-    let fps = crate::timeline_cmds::fps_param("layer.videoLayers.interpretFootage", p)?;
+    use photocraft_doc::video::{DeinterlaceField, DeinterlaceMethod, VideoDeinterlace};
+    const CMD: &str = "layer.videoLayers.interpretFootage";
+    let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
+    let fps = crate::timeline_cmds::fps_param(CMD, p)?;
+    let deinterlace = match p.get("deinterlace") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(format!("`deinterlace` must be true or false, got {v}")))?),
+    };
+    let field = match p.get("field") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s == "upper" => Some(DeinterlaceField::Upper),
+        Some(Value::String(s)) if s == "lower" => Some(DeinterlaceField::Lower),
+        Some(v) => return Err(bad(format!("`field` must be \"upper\" or \"lower\", got {v}"))),
+    };
+    let method = match p.get("method") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s == "duplication" => Some(DeinterlaceMethod::Duplication),
+        Some(Value::String(s)) if s == "interpolation" => Some(DeinterlaceMethod::Interpolation),
+        Some(v) => return Err(bad(format!("`method` must be \"duplication\" or \"interpolation\", got {v}"))),
+    };
+    let bounds = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
     edit_video(s, "Interpret Footage", move |v| {
         if let Some(f) = fps {
             v.fps = f;
+        }
+        let next = match deinterlace {
+            Some(false) => None,
+            Some(true) => {
+                let base = v.deinterlace.unwrap_or_default();
+                Some(VideoDeinterlace { field: field.unwrap_or(base.field), method: method.unwrap_or(base.method) })
+            }
+            None => v.deinterlace.map(|base| VideoDeinterlace { field: field.unwrap_or(base.field), method: method.unwrap_or(base.method) }),
+        };
+        let old = v.deinterlace;
+        if old != next && next.is_some() && v.original_frames.is_none() && matches!(v.source, photocraft_doc::VideoSource::File { .. }) {
+            // A footage layer saved without its original frames has nothing to de-interlace from.
+            return Err(bad("this layer has no stored footage to de-interlace; reload its frames first".into()));
+        }
+        v.deinterlace = next;
+        if old != next
+            && let Some(orig) = &v.original_frames
+        {
+            for (frame, raw) in v.frames.iter_mut().zip(orig.iter()) {
+                let prev = interpret_frame(raw, old, bounds);
+                if frame.same_pixels(&prev) {
+                    *frame = interpret_kept(raw, next, bounds);
+                }
+            }
         }
         Ok(())
     })
@@ -993,7 +1338,7 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// its edits. The file's frame lands where the layer was moved to. A file that no longer reaches the
 /// frame, or footage that [`move_footage`] refuses there, is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    let (src, fmt) = {
+    let (src, fmt, bounds) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let id = st.active_layer.ok_or(EngineError::NoDocument)?;
         let v = st
@@ -1002,7 +1347,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
             .and_then(|l| l.video.as_ref())
             .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
         shown_frame(v, v.frame_at(st.doc.timeline.as_ref()))?;
-        (v.source.clone(), st.doc.pixel_format())
+        (v.source.clone(), st.doc.pixel_format(), st.doc.bounds())
     };
     let photocraft_doc::VideoSource::File { path } = src else {
         return Err(EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "this layer has no file source to reload".into() });
@@ -1024,6 +1369,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         // brings the new footage.
         let legacy = v.original_frames.is_none();
         let n = v.frames.len();
+        let setting = v.deinterlace;
         // The file's frames go where the layer was moved to, as with Replace Footage (#31784). Only those kept are moved.
         let kept = if legacy { 0..n.min(frames.len()) } else { at..at + 1 };
         move_footage(&mut frames[kept], v.moved)?;
@@ -1031,12 +1377,16 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         let fresh = frames.swap_remove(at);
         // Paint on the frame stays: the shown frame follows the file only while it is still the
         // footage. Restore Frame and Show Altered Video off then show the new file frame.
-        let unpainted = !legacy && original.get(at).is_none_or(|footage| v.frames.get(at).is_some_and(|frame| frame.same_pixels(footage)));
+        let unpainted = !legacy
+            && original.get(at).is_none_or(|footage| {
+                let expected = interpret_frame(footage, setting, bounds);
+                v.frames.get(at).is_some_and(|frame| frame.same_pixels(&expected))
+            });
         if let Some(footage) = original.get_mut(at) {
             *footage = fresh.clone();
         }
         if unpainted && let Some(shown) = v.frames.get_mut(at) {
-            *shown = fresh;
+            *shown = interpret_kept(&fresh, setting, bounds);
         }
         Ok(())
     })?;
@@ -1412,7 +1762,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, one_video, |s, p| replace_footage(s, p))
         },
         CommandSpec {
-            params: r#"{"fps":number? (omitted or null keeps the current frame rate)} → {frames}"#,
+            params: r#"{"fps":number? (omitted or null keeps the current frame rate),"deinterlace":bool? (omitted or null keeps the current setting; turning it on or changing it is refused on a file layer saved without its original frames),"field":"upper|lower"? (default "upper" when turning on; ignored while De-Interlace is off),"method":"duplication|interpolation"? (default "interpolation" when turning on; ignored while De-Interlace is off)} → {frames}"#,
             ..spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p))
         },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, reload_frame_enabled, |s, p| reload_frame(s, p)),
@@ -1441,6 +1791,8 @@ mod enabled_states_tests;
 mod frames_to_layers_new_doc_tests;
 #[cfg(test)]
 mod hide_altered_blank_tests;
+#[cfg(test)]
+mod interpret_deinterlace_tests;
 #[cfg(test)]
 mod new_from_file_name_tests;
 #[cfg(test)]

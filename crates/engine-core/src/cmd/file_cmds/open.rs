@@ -182,6 +182,9 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
     st.saved_channels = crate::doc_state::channels_by_name(&st.doc);
+    // The file's surfaces are new ones, as in a document just opened: none of the kept answers about the painted state of
+    // a De-Interlaced layer's frames matches them, and no tab was added to work them out.
+    crate::video_cmds::warm_painted_answers(&st.doc);
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 

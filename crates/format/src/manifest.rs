@@ -219,6 +219,9 @@ pub struct VideoDataM {
     /// Timeline frame the clip starts at (missing in older files = 0).
     #[serde(default)]
     pub start: usize,
+    /// Interpret Footage De-Interlace setting (missing in older files = off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deinterlace: Option<photocraft_doc::video::VideoDeinterlace>,
     /// How far the layer was moved since the footage came in (missing in older files = not moved).
     #[serde(default)]
     pub moved: (i32, i32),
