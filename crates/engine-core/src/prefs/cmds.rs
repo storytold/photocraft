@@ -68,6 +68,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.menus.switchSet",
     "layer.smartObjects.convertToLayers.retainTransforms",
     "fileHandling.doNotAppendCopy.warning",
+    "select.subject.discardSelection",
     "perspectiveWarp.warpHint",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
