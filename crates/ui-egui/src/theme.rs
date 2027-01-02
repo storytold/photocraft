@@ -21,7 +21,7 @@
 use craft::theme::{ColorToken, Rgba, ThemeDef, ThemeId};
 use craft::ui::fonts::UiFonts;
 use egui::{Color32, CornerRadius, FontData, FontFamily, FontId, Stroke, TextStyle, Visuals};
-use photocraft_engine::prefs::{HighlightColor, UiFontSize};
+use photocraft_engine::prefs::{HighlightColor, UiFontSize, theme_ids};
 use std::sync::{Arc, LazyLock};
 
 /// PhotoCraft's own palettes: the suite themes it draws itself, each in the mode it has one for.
@@ -76,7 +76,7 @@ impl Palette {
     /// The suite theme id and mode the palette draws.
     fn theme(self) -> (&'static str, bool) {
         match self {
-            Palette::ProMedium => ("craft.artcraft", true),
+            Palette::ProMedium => (theme_ids::MEDIUM_GRAY, true),
             Palette::Pro => ("craft.pro", true),
             Palette::ProLight => ("craft.pro", false),
             Palette::ProLightGray => ("craft.pro-light-gray", false),

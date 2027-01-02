@@ -188,10 +188,10 @@ fn appearance_defaults_and_legacy_theme_migrate() {
     let p = Preferences::default();
     // New users keep Photoshop's default; following the system is opt-in.
     assert_eq!(p.interface.appearance_mode, AppearanceMode::Dark);
-    assert_eq!(p.interface.dark_theme, "craft.artcraft");
+    assert_eq!(p.interface.dark_theme, "craft.pro-medium-gray");
     assert_eq!(p.interface.light_theme, "craft.pro");
     for (theme, mode, dark, light) in
-        [("pro", AppearanceMode::Dark, "craft.pro", "craft.pro"), ("classic", AppearanceMode::Light, "craft.artcraft", "craft.classic")]
+        [("pro", AppearanceMode::Dark, "craft.pro", "craft.pro"), ("classic", AppearanceMode::Light, "craft.pro-medium-gray", "craft.classic")]
     {
         let mut s = crate::session();
         s.load_prefs_json(&json!({"interface": {"theme": theme}}).to_string()).unwrap();
@@ -277,9 +277,9 @@ fn pre_id_theme_names_read_as_ids_where_they_were_saved() {
     });
     s.load_prefs_json(&saved.to_string()).unwrap();
     let p = s.prefs();
-    assert_eq!((p.interface.dark_theme.as_str(), p.interface.light_theme.as_str()), ("craft.artcraft", "craft.adwaita"));
+    assert_eq!((p.interface.dark_theme.as_str(), p.interface.light_theme.as_str()), ("craft.pro-medium-gray", "craft.adwaita"));
     assert_eq!(p.interface.favorite_themes, ["craft.breeze"]);
-    assert_eq!(s.execute("prefs.get", json!({"path": "interface.theme"})).unwrap(), json!("craft.artcraft"));
+    assert_eq!(s.execute("prefs.get", json!({"path": "interface.theme"})).unwrap(), json!("craft.pro-medium-gray"));
     s.execute("prefs.set", json!({"path": "interface.appearanceMode", "value": "light"})).unwrap();
     assert_eq!(s.execute("prefs.get", json!({"path": "interface.theme"})).unwrap(), json!("craft.adwaita"));
 }
