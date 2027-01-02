@@ -78,6 +78,27 @@ pub(crate) struct Tone {
     id: u64,
 }
 
+/// The two tones a change of the document's pixels visits its video frames with: the frames were demultiplied through
+/// `built`, so they are judged painted or not by it; the unpainted ones are rebuilt through `after`, the tone the
+/// document has once the change is made, as the checks that follow judge them. Most changes leave the tone as it is.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tones {
+    pub built: Tone,
+    pub after: Tone,
+}
+
+impl Tones {
+    /// A change that leaves the tone as it is.
+    pub(crate) fn same(tone: Tone) -> Self {
+        Tones { built: tone.clone(), after: tone }
+    }
+
+    /// A change that moves the frames from the tone of one document to that of another.
+    pub(crate) fn moving(built: Tone, after: Tone) -> Self {
+        Tones { built, after }
+    }
+}
+
 /// A curve as the demultiplication applies it.
 enum Encoding<'a> {
     Transfer(photocraft_compose::adjust::Transfer),
@@ -497,14 +518,15 @@ fn painted_frame(v: &VideoData, i: usize, frame: &Surface, original: &Surface, t
 /// its changed original again, as it does when the interpretation changes. Painted frames keep what `f` made of them.
 /// `content` is the generation of the layer's displayed surface, a copy of the frame at the playhead: the result is that
 /// frame as it is now when it was one of those, so the layer's content can follow it and `store` does not bring the
-/// separately changed pixels back. `tone` is the one the document's 32-bit frames are demultiplied through once the
-/// change is made: the frames are judged and rebuilt with it, as the checks that follow judge them.
-pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, tone: &Tone, f: &mut dyn FnMut(&mut Surface, bool)) -> Option<Surface> {
+/// separately changed pixels back. The frames are judged with the tone they were built with and rebuilt with the one the
+/// document has once the change is made (`tones`), as the checks that follow judge them.
+pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, tones: &Tones, f: &mut dyn FnMut(&mut Surface, bool)) -> Option<Surface> {
     let Some(originals) = &v.original_frames else {
         v.frames.iter_mut().for_each(|frame| f(frame, false));
         return None;
     };
-    let painted: Vec<bool> = v.frames.iter().zip(originals).enumerate().map(|(i, (frame, original))| painted_frame(v, i, frame, original, tone)).collect();
+    let painted: Vec<bool> =
+        v.frames.iter().zip(originals).enumerate().map(|(i, (frame, original))| painted_frame(v, i, frame, original, &tones.built)).collect();
     let before: Vec<u64> = originals.iter().map(Surface::generation).collect();
     for (i, &kept) in painted.iter().enumerate() {
         v.mark_painted(i, kept);
@@ -518,7 +540,7 @@ pub(crate) fn visit_frames(v: &mut VideoData, content: Option<u64>, tone: &Tone,
     let mut follows = None;
     for (i, ((frame, original), &kept)) in v.frames.iter_mut().zip(originals).zip(&painted).enumerate() {
         if !kept && before.get(i).is_some_and(|&generation| generation != original.generation()) {
-            *frame = interpret_frame(original, alpha, matte, tone);
+            *frame = interpret_frame(original, alpha, matte, &tones.after);
             if shown == Some(i) {
                 follows = Some(frame.clone());
             }

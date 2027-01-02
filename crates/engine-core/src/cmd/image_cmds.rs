@@ -58,20 +58,21 @@ fn bits32_enabled(s: &Session) -> std::result::Result<(), String> {
 /// Applies `f` to every pixel surface of a layer tree: content (raster or
 /// cached text/shape/smart pixels), fill caches, stored video frames (current and original; frames showing their footage
 /// follow it as changed, see `video_cmds::visit_frames`),
-/// a generative layer's variations, and (if `masks`) masks. `tone` is the one the document's 32-bit frames are
-/// demultiplied through once the change is made (`video_cmds::footage_tone` of the document as it is then).
-pub(crate) fn for_each_surface(layers: &mut [Layer], tone: &crate::video_cmds::Tone, masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
+/// a generative layer's variations, and (if `masks`) masks. `tones` are the tone the document's 32-bit frames were
+/// demultiplied through and the one they take once the change is made (`video_cmds::footage_tone` of the document as
+/// it is then).
+pub(crate) fn for_each_surface(layers: &mut [Layer], tones: &crate::video_cmds::Tones, masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     for l in layers {
-        for_each_layer_surface(l, tone, masks, f);
+        for_each_layer_surface(l, tones, masks, f);
         if let Some(children) = l.children_mut() {
-            for_each_surface(children, tone, masks, f);
+            for_each_surface(children, tones, masks, f);
         }
     }
 }
 
 // Visit only this node, so Image Size can choose its noise policy once per layer without
 // changing the traversal or sampling policy of existing callers.
-fn for_each_layer_surface(l: &mut Layer, tone: &crate::video_cmds::Tone, masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
+fn for_each_layer_surface(l: &mut Layer, tones: &crate::video_cmds::Tones, masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     if masks && let Some(m) = &mut l.mask {
         f(&mut m.surface, true);
     }
@@ -84,7 +85,7 @@ fn for_each_layer_surface(l: &mut Layer, tone: &crate::video_cmds::Tone, masks: 
     let mut follows = None;
     if let Some(v) = &mut l.video {
         let content = if let LayerContent::Raster(s) = &l.content { Some(s.generation()) } else { None };
-        follows = crate::video_cmds::visit_frames(v, content, tone, f);
+        follows = crate::video_cmds::visit_frames(v, content, tones, f);
     }
     // A generative layer's stored variations resize with the pixels it currently shows.
     if let Some(g) = &mut l.generative {
@@ -147,9 +148,9 @@ pub(crate) fn drop_fill_caches(layers: &mut [Layer]) {
     }
 }
 
-/// Converts every pixel surface of a layer tree (masks included) to `depth`. `tone` is as for [`for_each_surface`].
-pub(crate) fn convert_layers_depth(layers: &mut [Layer], tone: &crate::video_cmds::Tone, depth: SampleType) {
-    for_each_surface(layers, tone, true, &mut |surf, _| {
+/// Converts every pixel surface of a layer tree (masks included) to `depth`. `tones` are as for [`for_each_surface`].
+pub(crate) fn convert_layers_depth(layers: &mut [Layer], tones: &crate::video_cmds::Tones, depth: SampleType) {
+    for_each_surface(layers, tones, true, &mut |surf, _| {
         let f = surf.format().with_sample(depth);
         *surf = surf.convert(f);
     });
@@ -617,7 +618,7 @@ pub(crate) fn resample_doc_with_noise(
     // Content that reaches the canvas edge keeps it: a Background stays opaque to the border.
     let canvas = Rect::from_xywh(0, 0, ow, oh);
     let taken = crate::smart_cmds::take_caches(&mut doc.layers);
-    let tone = crate::video_cmds::footage_tone(doc);
+    let tone = crate::video_cmds::Tones::same(crate::video_cmds::footage_tone(doc));
     if noise.is_some() {
         let mut failure = None;
         for_each_layer(&mut doc.layers, &mut |layer| {
@@ -840,7 +841,7 @@ pub(crate) fn check_hidden_resample_budget(cmd: &str, doc: &mut Document, sx: f6
         }
     };
     // The surfaces `resample_doc` scales, smart object caches included.
-    let tone = crate::video_cmds::footage_tone(doc);
+    let tone = crate::video_cmds::Tones::same(crate::video_cmds::footage_tone(doc));
     for_each_surface(&mut doc.layers, &tone, true, &mut |surf, is_mask| visit(surf, if is_mask { Resample::Bilinear } else { filter }));
     for ch in doc.channels.iter().chain(doc.quick_mask.as_ref()) {
         visit(&ch.surface, Resample::Bilinear);
@@ -911,7 +912,7 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
         r.is_empty() || (r.x0.checked_add(dx).is_some() && r.x1.checked_add(dx).is_some() && r.y0.checked_add(dy).is_some() && r.y1.checked_add(dy).is_some())
     };
     let mut ok = true;
-    let tone = crate::video_cmds::footage_tone(doc);
+    let tone = crate::video_cmds::Tones::same(crate::video_cmds::footage_tone(doc));
     for_each_surface(&mut doc.layers, &tone, true, &mut |surf, _| ok = ok && fits(surf.content_bounds()));
     ok = ok
         && doc.channels.iter().chain(doc.quick_mask.as_ref()).all(|ch| fits(ch.surface.content_bounds()))
@@ -2294,7 +2295,7 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
     // records its painted mark before narrowing can collapse it onto the original footage.
     crate::video_cmds::store(doc);
     // The tone the 32-bit frames of the document are demultiplied through, as it is when it holds them.
-    let footage = crate::video_cmds::tone_for_depth_change(doc);
+    let footage = crate::video_cmds::Tones::same(crate::video_cmds::tone_for_depth_change(doc));
     let current = doc.depth;
     // 32-bit documents hold linear light (as Photoshop's do: grey 128 becomes 0.2159, measured
     // in Photoshop 27.11), so the colour samples cross the document's tone curve when the

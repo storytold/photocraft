@@ -585,6 +585,35 @@ fn a_depth_change_keeps_the_premultiplied_picture_of_a_tagged_document() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A 32-bit colour conversion to a profile with another tone curve judges the frames by the tone they were built with,
+/// so frames that follow their footage stay unpainted: Restore Frame and Restore All Frames stay off, and a later
+/// change of the interpretation still reaches them.
+#[test]
+fn a_32_bit_profile_conversion_keeps_unpainted_premultiplied_frames_unpainted() {
+    let dir = tmpdir("convert-tagged");
+    write_half_rgba_png(&format!("{dir}/frame_001.png"), 4, 2, [100, 100, 100, 128]);
+    write_half_rgba_png(&format!("{dir}/frame_002.png"), 4, 2, [100, 100, 100, 128]);
+    for (mode, profile) in [("rgb", "prophoto-compat"), ("gray", "gray-gamma-2.2")] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 2, "mode": mode, "profile": profile})).unwrap();
+        let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir.clone()})).unwrap()["layer"].as_u64().unwrap());
+        s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "premultiplied", "matte": "#000000"})).unwrap();
+        s.execute("image.mode.bits32", json!({})).unwrap();
+        assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"), "{mode}: nothing is painted at 32 bits");
+        s.execute("edit.convertToProfile", json!({"profile": "srgb"})).unwrap();
+        assert!(!s.is_enabled("layer.videoLayers.restoreAllFrames"), "{mode}: no frame counts as painted after the conversion");
+        assert!(!s.is_enabled("layer.videoLayers.restoreFrame"), "{mode}: the shown frame does not count as painted");
+        // The frames still follow their footage: Straight shows it as it is.
+        s.execute("layer.videoLayers.interpretFootage", json!({"alpha": "straight"})).unwrap();
+        let v = s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap();
+        assert!(
+            v.frames.iter().zip(v.original_frames.as_ref().unwrap()).all(|(frame, original)| frame.same_pixels(original)),
+            "{mode}: the frames show their footage"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A wrong value is refused before a floating selection drops: the piece still floats, with no History step.
 #[test]
 fn a_refused_interpretation_leaves_a_moved_floating_selection_floating() {

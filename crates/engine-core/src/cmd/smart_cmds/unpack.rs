@@ -49,7 +49,9 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
         }
     }
     if src.depth != doc.depth {
-        crate::image_cmds::convert_layers_depth(&mut src.layers, &crate::video_cmds::footage_tone(doc), doc.depth);
+        // The contents' 32-bit frames were demultiplied through their own tone; the unpainted ones take the document's.
+        let tones = crate::video_cmds::Tones::moving(crate::video_cmds::footage_tone(&src), crate::video_cmds::footage_tone(doc));
+        crate::image_cmds::convert_layers_depth(&mut src.layers, &tones, doc.depth);
     }
     // Type sizes are points at the contents' resolution: rewrite them for the document's, keeping
     // their pixels, as a copy between documents does, so the type keeps its size when laid out again.

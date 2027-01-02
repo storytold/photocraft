@@ -1764,10 +1764,12 @@ pub(crate) fn convert_document_landing(
     let src: &Profile = embedded.as_deref().unwrap_or(untagged);
     let from_mode = doc.pixel_format().mode;
     let t = Transform::new(src, dst, intent, bpc).map_err(cms_err)?;
+    // The 32-bit frames were demultiplied through the tone of the tag the document has now, read before the record of
+    // a widened gray ends; the unpainted ones are rebuilt through the tone of the tag it gets.
+    let built = crate::video_cmds::footage_tone(doc);
     let widened = widened_gray_colour_transform(doc, src, dst, dst_colours, intent, bpc)?;
     let fmt = PixelFormat::new(to_mode, doc.depth, true);
-    // The 32-bit frames of the document are demultiplied through the tone of the tag it gets.
-    let tone = crate::video_cmds::tone_after_conversion(doc, to_mode, &dst.to_bytes());
+    let tone = crate::video_cmds::Tones::moving(built, crate::video_cmds::tone_after_conversion(doc, to_mode, &dst.to_bytes()));
     crate::image_cmds::for_each_surface(&mut doc.layers, &tone, false, &mut |surf, _| {
         let f = PixelFormat { alpha: surf.format().alpha, ..fmt };
         *surf = convert_surface(surf, from_mode, f, &t);
@@ -1791,7 +1793,7 @@ fn ink_duotone(doc: &mut Document) {
         return;
     }
     let Some(d) = doc.duotone.take_if(|d| !d.inks.is_empty()) else { return };
-    crate::image_cmds::for_each_surface(&mut doc.layers, &crate::video_cmds::Tone::default(), false, &mut |surf, _| *surf = ink_surface(surf, &d));
+    crate::image_cmds::for_each_surface(&mut doc.layers, &crate::video_cmds::Tones::default(), false, &mut |surf, _| *surf = ink_surface(surf, &d));
     for l in &mut doc.layers {
         convert_layer_colors(l, ColorMode::Duotone, None, &mut |c| {
             if matches!(c.mode, ColorMode::Grayscale | ColorMode::Duotone) {
@@ -2065,7 +2067,7 @@ pub(crate) fn size_ratio(v: &Value) -> Option<u32> {
 /// Averages each `ratio x ratio` pixel block into one Grayscale pixel while keeping `doc.resolution_dpi` unchanged (#30435).
 /// `ratio` divides `ow` and `oh`.
 fn downsample_bitmap_blocks(doc: &mut Document, ratio: u32, ow: u32, oh: u32, nw: u32, nh: u32) {
-    crate::image_cmds::for_each_surface(&mut doc.layers, &crate::video_cmds::Tone::default(), true, &mut |surf, _| {
+    crate::image_cmds::for_each_surface(&mut doc.layers, &crate::video_cmds::Tones::default(), true, &mut |surf, _| {
         *surf = block_average_surface(surf, ratio);
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
