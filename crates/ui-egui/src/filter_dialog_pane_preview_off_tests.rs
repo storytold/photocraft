@@ -98,6 +98,69 @@ fn ok_with_the_canvas_off_keeps_the_original_while_the_job_runs() {
     }
 }
 
+/// The Blending Options dialog of a smart filter has a pane too: with Preview off it keeps showing the blended result
+/// and can be held to compare, and a target that no longer names the filter shows the original again.
+#[test]
+fn smart_filter_blending_options_keeps_updating_the_pane_with_the_canvas_off() {
+    let mut app = app();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("filter.render.clouds", json!({"seed": 7})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.boxBlur", json!({"radius": 6})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let id = crate::smart_filter_dialog::open(&mut app, layer, 0).unwrap();
+    let mut h = harness(app);
+    let ctx = h.ctx.clone();
+    h.run_steps(2);
+    assert!(canvas(&mut h));
+    toggle(&mut h);
+    assert!(!canvas(&mut h));
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "opacity", json!(60)).unwrap();
+    assert!(!canvas(&mut h));
+    let (shown, pos) = picture(&h);
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "opacity", json!(20)).unwrap();
+    assert!(!canvas(&mut h));
+    let (next, _) = picture(&h);
+    assert_ne!(next, shown, "changing Opacity updates the pane with the canvas off");
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.event(button(true));
+    h.run_steps(2);
+    assert_ne!(picture(&h).0, next, "holding the picture compares with the original");
+    h.event(button(false));
+    h.run_steps(2);
+    assert_eq!(picture(&h).0, next);
+}
+
+/// A smart filter's parameter editor with Preview off stops showing its cached result once another edit leaves the
+/// captured target stale: OK is refused there and the canvas no longer computes.
+#[test]
+fn a_stale_smart_filter_target_shows_the_original_in_the_pane_with_the_canvas_off() {
+    let mut app = app();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("filter.render.clouds", json!({"seed": 7})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.boxBlur", json!({"radius": 6})).unwrap();
+    let ctx = app.ctx().clone();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let smart = match &app.session.active().unwrap().doc.layer(layer).unwrap().content {
+        photocraft_doc::LayerContent::Smart(smart) => smart.clone(),
+        _ => panic!("a smart object"),
+    };
+    crate::smart_ui::open_editor(&mut app, &ctx, layer.0, &smart, 0);
+    let mut h = harness(app);
+    h.run_steps(2);
+    toggle(&mut h);
+    assert!(!canvas(&mut h));
+    let (shown, _) = picture(&h);
+    h.state_mut().run("layer.smartFilter.setVisible", json!({"index": 0, "visible": false})).unwrap();
+    assert!(!canvas(&mut h));
+    assert_ne!(picture(&h).0, shown, "a stale target shows the original");
+}
+
 #[test]
 fn holding_the_picture_compares_with_the_original_in_both_modes() {
     let (mut h, _) = open("filter.blur.boxBlur");

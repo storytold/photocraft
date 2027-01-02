@@ -41,13 +41,21 @@ fn subject(app: &PhotocraftApp, dialog: &HostedParamDialog) -> Option<Subject> {
     Some(Subject { command: key.to_owned(), params, previewed: crate::smart_ui::preview_command(key, key, &captured).to_owned() })
 }
 
+/// Whether the dialog `key` has a preview pane that shows the filtered picture: a filter dialog, or the Blending
+/// Options dialog of a smart filter.
+fn has_pane(key: &str) -> bool {
+    shows(key) || crate::smart_filter_dialog::owns(key)
+}
+
 /// A filter pane needs the result even with the box off. The hosted form only includes the Preview field
 /// when it offers a preview at all (in particular, Clouds with a random seed has none, #11338).
 pub(crate) fn needs_result(dialog: &HostedParamDialog, key: &str) -> bool {
-    dialog.is_previewing() || (shows(key) && dialog.json_fields().is_some_and(|fields| fields.get("preview") == Some(&Value::Bool(false))))
+    dialog.is_previewing() || (has_pane(key) && dialog.json_fields().is_some_and(|fields| fields.get("preview") == Some(&Value::Bool(false))))
 }
 
 /// The filtered proxy computed for `id`. Matching the dialog keeps a stacked dialog from showing another's preview.
+/// A smart filter edit whose captured target no longer names the filter shows none: OK is refused there, and the
+/// canvas has stopped computing, so the cached result is stale.
 fn filtered_preview(
     app: &PhotocraftApp,
     id: DialogId,
@@ -57,7 +65,10 @@ fn filtered_preview(
 ) -> Option<(FilterPreviewKey, std::sync::Arc<Document>, bool)> {
     let preview = app.filter_preview.as_ref()?;
     let key = &preview.key;
-    (key.dialog == id && key.doc == doc && key.command == previewed && dialog.key().is_some_and(|command| needs_result(dialog, command)))
+    let command = dialog.key().filter(|command| needs_result(dialog, command))?;
+    let captured = crate::dialogs::params::captured(app, command);
+    let stale = crate::smart_filter_dialog::is_target(&captured) && crate::smart_filter_dialog::validate_target(app, &captured).is_err();
+    (key.dialog == id && key.doc == doc && key.command == previewed && !stale)
         .then(|| preview.result.clone().map(|result| (key.clone(), result, preview.fast)))
         .flatten()
 }
@@ -87,7 +98,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let Some(picture) = picture(app, ctx, id, composite.as_ref()) else { continue };
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_preview(picture.map(PreviewState::Ready));
-            if dialog.key().is_some_and(shows) {
+            if dialog.key().is_some_and(has_pane) {
                 // Record the visible picture in screen coordinates. The pane still owns its click and pan.
                 dialog.set_preview_overlay(Some(std::sync::Arc::new(move |cx, _, rect| {
                     let ctx = cx.painter.ctx();
@@ -115,10 +126,15 @@ fn holding_picture(ctx: &egui::Context, id: DialogId) -> bool {
     let max = ctx.options(|options| options.input_options.max_click_dist);
     // The pointer may leave and come back within one frame, so the final displacement alone misses it: look at every
     // move since the press, which is the last primary press event of this frame, or all of them when it came earlier.
-    let went_far = ctx.input(|i| {
+    let (new_press, went_far) = ctx.input(|i| {
         let since = i.events.iter().rposition(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }));
-        i.events.iter().skip(since.map_or(0, |at| at + 1)).any(|e| matches!(e, egui::Event::PointerMoved(at) if (*at - origin).length() > max))
+        let far = i.events.iter().skip(since.map_or(0, |at| at + 1)).any(|e| matches!(e, egui::Event::PointerMoved(at) if (*at - origin).length() > max));
+        (since.is_some(), far)
     });
+    if new_press {
+        // A press arrived this frame: a pan marker left by an earlier press, at the same point or not, is not its own.
+        ctx.data_mut(|data| data.remove::<egui::Pos2>(panned_id));
+    }
     if went_far || delta.length() > max {
         ctx.data_mut(|data| data.insert_temp(panned_id, origin));
     }
