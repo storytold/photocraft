@@ -51,10 +51,14 @@ mod sampler_shift_tests;
 
 #[cfg(test)]
 mod log_row_menu_tests;
+#[cfg(test)]
+mod log_row_number_tests;
 
 #[cfg(test)]
 mod data_points_submenu_tests;
 
+#[cfg(test)]
+mod log_button_strip_tests;
 #[cfg(test)]
 mod log_columns_enabled_points_tests;
 
@@ -79,6 +83,9 @@ mod note_selection_per_document_tests;
 #[cfg(test)]
 #[path = "../notes_panel_layout_tests.rs"]
 mod notes_panel_layout_tests;
+#[cfg(test)]
+#[path = "../notes_panel_text_box_tests.rs"]
+mod notes_panel_text_box_tests;
 
 #[cfg(test)]
 #[path = "../count_options_bar_tests.rs"]

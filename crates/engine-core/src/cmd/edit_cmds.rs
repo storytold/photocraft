@@ -14,7 +14,7 @@ use crate::{EngineError, Result, Session};
 /// The paste commands' `"target"` param (for `concat!` into their params docs).
 macro_rules! paste_target {
     () => {
-        r#""target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (not pixels: the luminosity pasted into that mask or channel)"#
+        r#""target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (not pixels: the luminosity pasted into that mask or channel; Paste and Paste in Place add layers copied whole as layers unless the mask is shown or named here)"#
     };
 }
 pub(crate) use paste_target;
@@ -156,6 +156,11 @@ fn multi_copy_ids(d: &crate::DocState) -> Vec<LayerId> {
         return Vec::new();
     }
     crate::layer_multi_cmds::top_level(&d.doc, selected)
+}
+
+/// Whether Copy takes layers whole, one ([`takes_whole`]) or several ([`multi_copy_ids`]), not selected pixels.
+pub(crate) fn copies_whole_layers(d: &crate::DocState) -> bool {
+    !multi_copy_ids(d).is_empty() || d.active_layer.is_some_and(|id| takes_whole(d, id))
 }
 
 /// Every selected layer, whole ([`multi_copy_ids`]), in a scratch document: Paste recreates them
@@ -1016,7 +1021,21 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
     if pasted.len() > 1 {
         crate::layer_multi_cmds::reselect(s, pasted.into_iter().map(|(id, _)| id).collect(), Some(id));
     }
+    leave_mask_target(s);
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
+}
+
+/// Pasted layers take the edit target off a mask: it belonged to the layer that was active before. A pasted layer
+/// with a mask of its own would keep the Channels panel on it, and the next edit would write into that mask (#22344).
+fn leave_mask_target(s: &mut Session) {
+    use crate::channel_cmds::ChannelTarget;
+    if !s.active().is_some_and(|d| matches!(d.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask)) {
+        return;
+    }
+    if let Some(d) = s.active_mut() {
+        d.channel_view.target = ChannelTarget::Composite;
+    }
+    s.sync_tools_mask_target();
 }
 
 /// [`paste_offset`] for a paste into a channel, a mask or the Quick Mask of `doc`: the painted
@@ -1355,26 +1374,28 @@ fn new_from_clipboard(s: &mut Session) -> Result<Value> {
     Ok(json!({"document": i, "width": w, "height": h}))
 }
 
-/// `pixels` asks a copy with a selection to lift the selected pixels from a shape layer too.
+/// `pixels` asks for the active layer's selected pixels, as used by Free Transform on a copy.
 fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = active_id(s)?;
     let has_sel = d.doc.selection.is_some();
-    let several = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
+    let several = !cut && d.selected_layers().len() > 1;
+    let group = d.doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none());
     let label = if cut {
         "Layer Via Cut"
-    } else if several || d.doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none()) {
+    } else if several || group {
         "Duplicate Layer"
     } else {
         "Layer Via Copy"
     };
-    if !has_sel && several {
-        // No selection, several layers selected: copy every one of them (Photoshop, #2777).
+    // Keep the previous pixel path for mixed group selections, frames and artboards (#30549).
+    let same_kind = |&key| d.doc.layer(key).is_some_and(|l| l.is_group() == group && l.artboard().is_none() && l.frame.is_none());
+    if several && (!has_sel || (!pixels && d.selected_layers().iter().all(same_kind))) {
         return crate::layer_multi_cmds::duplicate_selected(s, true, label);
     }
     // One shape layer with a selection: the whole shape is copied, still editable, and the selection stays.
     let whole_shape = has_sel && !cut && !several && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
-    if !cut && (!has_sel || whole_shape) {
+    if !cut && (!has_sel || whole_shape || (group && !several && !pixels)) {
         let label = if whole_shape { "Shape Layer Via Copy" } else { label };
         let nid = s.edit(label, |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -1681,9 +1702,9 @@ pub(crate) fn auto_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     Some(if exists { Ok(()) } else { Err(why.into()) })
 }
 
-/// Levels that stretch `ends` to black and white in every channel.
-fn stretch((in_black, in_white): (f32, f32)) -> Adjustment {
-    let master = LevelsChannel { in_black, in_white, ..Default::default() };
+/// Levels that stretch `ends` to `(out_black, out_white)` in every channel.
+fn stretch((in_black, in_white): (f32, f32), (out_black, out_white): (f32, f32)) -> Adjustment {
+    let master = LevelsChannel { in_black, in_white, out_black, out_white, ..Default::default() };
     Adjustment::Levels { master, per_channel: Default::default(), space: Default::default(), black: LevelsChannel::default() }
 }
 
@@ -1695,7 +1716,7 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value, clip: [f64; 2]) -> 
     // A spot channel stores density (1 = solid ink), so its shadows are its high values: the clips swap ends, as for
     // the inks of a Multichannel document.
     let clip = if crate::channel_cmds::is_spot_target(&d.doc, p) { [clip[1], clip[0]] } else { clip };
-    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, clip)), p, Vec::new(), None)
+    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, clip), (0.0, 1.0)), p, Vec::new(), None)
 }
 
 /// Auto Tone and Auto Contrast on some colour channels of layer `id`: Auto Tone stretches each of them to its own ends,
@@ -1716,7 +1737,120 @@ fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, col
         for (k, own) in &planes {
             let ends = clip_points(if kind == "contrast" { &all } else { own }, clip);
             let one = crate::color_channels::ColorChannels::from_indices([*k], k + 1)?;
-            crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent, icc.as_ref())?;
+            crate::color_channels::adjust(surf, one, &stretch(ends, (0.0, 1.0)), sel.as_ref(), extent, icc.as_ref())?;
+        }
+        Ok(Value::Null)
+    })
+}
+
+/// Where the Auto items leave the darkest and the lightest tone of a CMYK ink, as measured (#30434): Auto Tone at 99 and 1 %
+/// ink, Auto Contrast at 99.2 and 0 %.
+const INK_TONE_ENDS: (f32, f32) = (0.01, 0.99);
+const INK_CONTRAST_ENDS: (f32, f32) = (0.008, 1.0);
+
+/// The histograms of the four inks on the canvas, and of the opaque content past it.
+type InkHistograms = ([[u64; 256]; 4], [[u64; 256]; 4]);
+
+/// Counts `times` pixels of the inks `px` in the histograms `inks`, as tone.
+fn count_inks(inks: &mut [[u64; 256]; 4], px: &[f32], times: u64) {
+    for (tones, ink) in inks.iter_mut().zip(px) {
+        if let Some(count) = tones.get_mut(((1.0 - ink.clamp(0.0, 1.0)) * 255.0).round() as usize) {
+            *count += times;
+        }
+    }
+}
+
+/// The histogram, as tone, of each stored ink of layer `id` on the canvas, where Auto Tone and Auto Contrast stretch the inks
+/// themselves (#30434): on a pixel layer in an 8-bit CMYK document without a selection, opaque all over the canvas and with
+/// no half transparent pixel past it. `None` for the other cases: they were not measured and keep the stretch of the RGB values.
+/// Every pixel counts, as in [`ink_statistics`]. The second histograms count the opaque pixels of the layer's content past
+/// the canvas, which the stretch reaches too: they only bound where the ends may go, they don't set them.
+fn measured_inks(doc: &Document, id: LayerId) -> Result<Option<InkHistograms>> {
+    let Some(LayerContent::Raster(surf)) = doc.layer(id).map(|l| &l.content) else { return Ok(None) };
+    let format = surf.format();
+    if format.mode != ColorMode::Cmyk || format.sample != photocraft_color::SampleType::U8 || doc.selection.is_some() {
+        return Ok(None);
+    }
+    let read = |area: Rect| crate::allocation::read_region(surf, area, "measuring the inks");
+    let opacity = |px: &[f32]| if format.alpha { px.last().copied().unwrap_or(1.0) } else { 1.0 };
+    let canvas = doc.bounds();
+    let mut inks = [[0u64; 256]; 4];
+    for y in canvas.y0..canvas.y1 {
+        for px in read(Rect::new(canvas.x0, y, canvas.x1, y + 1))?.chunks_exact(format.channels()) {
+            if opacity(px) < 1.0 {
+                return Ok(None);
+            }
+            count_inks(&mut inks, px, 1);
+        }
+    }
+    // The adjustment covers the canvas and the layer's content, so an opaque pixel of the content past the canvas gets
+    // the same stretch and shows when it is revealed: its tones bound the ends the stretch may take.
+    let extent = canvas.union(&surf.content_bounds());
+    let mut beyond = [[0u64; 256]; 4];
+    // Where no tile is stored the pixels are the default one, which can be paper, as on the background of an imported file.
+    let past_canvas = |area: Rect| area.intersect(&extent).size().area() - area.intersect(&canvas).size().area();
+    let untiled = past_canvas(extent) - surf.tiles().map(|(tile, _)| past_canvas(tile.rect())).sum::<u64>();
+    let paper = surf.default_pixel();
+    if untiled > 0 && opacity(&paper) >= 1.0 {
+        count_inks(&mut beyond, &paper, untiled);
+    }
+    for tile in surf.tiles().map(|(tile, _)| tile.rect()).filter(|area| !canvas.contains_rect(area)) {
+        if read(tile)?.chunks_exact(format.channels()).any(|px| opacity(px) > 0.0 && opacity(px) < 1.0) {
+            return Ok(None);
+        }
+        let area = tile.intersect(&extent);
+        if area.is_empty() {
+            continue;
+        }
+        let width = area.width() as usize;
+        for (i, px) in read(area)?.chunks_exact(format.channels()).enumerate() {
+            let (x, y) = (area.x0 + (i % width) as i32, area.y0 + (i / width) as i32);
+            if canvas.contains(x, y) || opacity(px) < 1.0 {
+                continue;
+            }
+            count_inks(&mut beyond, px, 1);
+        }
+    }
+    Ok(Some((inks, beyond)))
+}
+
+/// The darkest and the lightest tone a histogram has samples of; `None` without two different ones.
+fn outermost_tones(h: &[u64; 256]) -> Option<(f32, f32)> {
+    let darkest = h.iter().position(|count| *count > 0)?;
+    let lightest = h.iter().rposition(|count| *count > 0)?;
+    (darkest < lightest).then_some((darkest as f32 / 255.0, lightest as f32 / 255.0))
+}
+
+/// Auto Tone and Auto Contrast on the stored inks of layer `id`, counted in `inks` ([`measured_inks`]): Auto Tone stretches
+/// cyan, magenta and yellow each from its own ends and leaves black alone, Auto Contrast all four from their common ends. As
+/// in Multichannel, Auto Tone leaves a flat ink alone and Auto Contrast moves it with the others, unless every ink is flat. An
+/// ink that goes further than where its ends would be put keeps that, on the canvas and in the opaque content past it: paper
+/// stays white.
+fn auto_adjust_inks(s: &mut Session, label: &str, kind: &str, id: LayerId, (inks, beyond): InkHistograms, clip: [f64; 2]) -> Result<Value> {
+    let sum = |hists: &[[u64; 256]]| {
+        let mut all = [0u64; 256];
+        hists.iter().for_each(|ink| all.iter_mut().zip(ink).for_each(|(a, v)| *a += v));
+        all
+    };
+    let (all, all_beyond) = (sum(&inks), sum(&beyond));
+    let with = |canvas: &[u64; 256], past: &[u64; 256]| sum(&[*canvas, *past]);
+    let (goal, stretched) = match kind {
+        "contrast" if inks.iter().any(several_bins) => (INK_CONTRAST_ENDS, vec![(&all, with(&all, &all_beyond)); 4]),
+        "contrast" => (INK_CONTRAST_ENDS, Vec::new()),
+        _ => (INK_TONE_ENDS, (0..3).map(|k| (&inks[k], with(&inks[k], &beyond[k]))).collect()),
+    };
+    s.edit(label, |doc, _| {
+        let bounds = doc.bounds();
+        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let extent = bounds.union(&surf.content_bounds());
+        for (k, (ink, reach)) in stretched.into_iter().enumerate() {
+            if outermost_tones(ink).is_none() {
+                continue;
+            }
+            let Some((darkest, lightest)) = outermost_tones(&reach) else { continue };
+            let one = crate::color_channels::ColorChannels::from_indices([k], k + 1)?;
+            let levels = stretch(clip_points(ink, clip), (goal.0.min(darkest), goal.1.max(lightest)));
+            crate::color_channels::adjust(surf, one, &levels, None, extent, None)?;
         }
         Ok(Value::Null)
     })
@@ -1883,9 +2017,15 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         return auto_adjust_colors(s, label, kind, id, colors, clip);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    if matches!(kind, "tone" | "contrast")
+        && let Some(inks) = measured_inks(&d.doc, id)?
+    {
+        return auto_adjust_inks(s, label, kind, id, inks, clip);
+    }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
-    // Find Dark & Light Colors counts its own (#28043).
-    let h = if kind == "darkLight" { [[0u64; 256]; 3] } else { histograms(surf, auto_area(&d.doc)) };
+    // Find Dark & Light Colors and 8/16-bit Auto Color count their own (#28043, #30432).
+    let f32_color = kind == "color" && surf.format().sample == photocraft_color::SampleType::F32;
+    let h = if kind == "darkLight" || (kind == "color" && !f32_color) { [[0u64; 256]; 3] } else { histograms(surf, auto_area(&d.doc)) };
     let mut per = [LevelsChannel::default(), LevelsChannel::default(), LevelsChannel::default()];
     match kind {
         "contrast" => {
@@ -1909,20 +2049,30 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
                 (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
             }
         }
-        _ => {
-            for (c, p) in per.iter_mut().enumerate() {
-                (p.in_black, p.in_white) = clip_points(&h[c], clip);
+        "color" if !f32_color => {
+            use photocraft_algo::tone::auto_levels::auto_color;
+            let rows = auto_color(surf, auto_area(&d.doc), clip, &photocraft_raster::Interrupt::NONE).map_err(|e| EngineError::Other(e.to_string()))?;
+            for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
+                (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
             }
-            if kind == "color" {
-                // Neutralise midtones: move each channel's median onto the average median.
-                let meds: Vec<f32> = (0..3).map(|c| median(&h[c])).collect();
-                let target = meds.iter().sum::<f32>() / 3.0;
-                for (c, p) in per.iter_mut().enumerate() {
-                    let t = ((meds[c] - p.in_black) / (p.in_white - p.in_black).max(1e-3)).clamp(0.02, 0.98);
-                    let want = ((target - p.in_black) / (p.in_white - p.in_black).max(1e-3)).clamp(0.02, 0.98);
-                    // out = t^(1/g) = want  →  g = ln t / ln want
-                    p.gamma = (t.ln() / want.ln()).clamp(0.1, 9.99);
-                }
+        }
+        "color" => {
+            // 32 bit was not measured (#30432): keep the previous per-channel median-gamma rule.
+            for (p, channel) in per.iter_mut().zip(&h) {
+                (p.in_black, p.in_white) = clip_points(channel, clip);
+            }
+            let meds = [median(&h[0]), median(&h[1]), median(&h[2])];
+            let target = meds.iter().sum::<f32>() / 3.0;
+            for (p, med) in per.iter_mut().zip(meds) {
+                let t = ((med - p.in_black) / (p.in_white - p.in_black).max(1e-3)).clamp(0.02, 0.98);
+                let want = ((target - p.in_black) / (p.in_white - p.in_black).max(1e-3)).clamp(0.02, 0.98);
+                // out = t^(1/g) = want  →  g = ln t / ln want
+                p.gamma = (t.ln() / want.ln()).clamp(0.1, 9.99);
+            }
+        }
+        _ => {
+            for (p, channel) in per.iter_mut().zip(&h) {
+                (p.in_black, p.in_white) = clip_points(channel, clip);
             }
         }
     }
@@ -2474,7 +2624,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Copy",
             &["Edit"],
             Some("Cmd+C"),
-            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, colour or alpha channel copies that channel as grayscale; a colour set copies its selected components)"##,
+            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, colour or alpha channel copies that channel as grayscale, but without a selection a layer mask that is targeted and not shown copies the whole layer; a colour set copies its selected components)"##,
             can_copy,
             |s, p| {
                 if crate::commands::is_mask_target(p) {
@@ -2677,6 +2827,9 @@ mod merge_visible_name_tests;
 mod image_auto_channel_target_tests;
 
 #[cfg(test)]
+#[path = "image_auto_cmyk_tests.rs"]
+mod image_auto_cmyk_tests;
+#[cfg(test)]
 #[path = "image_auto_multichannel_tests.rs"]
 mod image_auto_multichannel_tests;
 
@@ -2715,3 +2868,7 @@ mod layer_via_cut_multi_tests;
 #[cfg(test)]
 #[path = "auto_clip_percent_tests.rs"]
 mod auto_clip_percent_tests;
+
+#[cfg(test)]
+#[path = "layer_via_copy_multi_selection_tests.rs"]
+mod layer_via_copy_multi_selection_tests;

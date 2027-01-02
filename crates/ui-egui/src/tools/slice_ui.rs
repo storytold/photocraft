@@ -351,7 +351,7 @@ impl CanvasTool for SlicePass<'_> {
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let action = self.inner.press(pointer, cx);
-        // Only the Slice tool's drawing claims the press.
+        // Only the Slice tool's drawing claims the press. Its unsnapped points are noted for [`drain`] (#26602).
         let press = Self::at(pointer, cx).filter(|_| action == ToolAction::Claimed);
         self.scope.with_app(|app| app.ui.slices.pointer = press.map(|press| SlicePointer { press, moved: false, release: None }));
         action
@@ -495,6 +495,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
     if gesture.is_some() {
         app.ui.slices.pointer = None;
     }
+    let gesture = gesture.filter(|_| locked_press.is_none());
     let clicked = gesture.is_some_and(|(moved, ..)| !moved) && !matches!(settings(app).style, Constraint::Size(..));
     for (i, event) in events.into_iter().enumerate() {
         if locked_press.is_some_and(|at| i == at || i == at + 1) {
@@ -974,6 +975,8 @@ fn take_options(app: &mut PhotocraftApp) {
             app.ui.slices.options = None;
             let mut params = target.params();
             params["kind"] = json!(kind_id(options.kind));
+            // An emptied Name keeps the slice's stored or automatic name (#29413): `slice.set` leaves
+            // `name` as it is when it carries none. A name of only spaces is still stored as typed.
             for (k, v) in [
                 ("name", &options.name),
                 ("url", &options.url),
@@ -982,6 +985,9 @@ fn take_options(app: &mut PhotocraftApp) {
                 ("alt", &options.alt),
                 ("cellText", &options.cell_text),
             ] {
+                if k == "name" && v.is_empty() {
+                    continue;
+                }
                 params[k] = json!(v);
             }
             match options.background {
@@ -1084,6 +1090,10 @@ mod layer_slice_shows_slices_tests;
 
 #[cfg(test)]
 mod snap_tests;
+
+#[cfg(test)]
+#[path = "slice_ui/layer_slice_locked_alert_tests.rs"]
+mod layer_slice_locked_alert_tests;
 
 #[cfg(test)]
 #[path = "slice_ui/select_locked_alert_tests.rs"]

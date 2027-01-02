@@ -144,6 +144,7 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         fps: v.fps,
         show_altered: v.show_altered,
         start: v.start,
+        moved: v.moved,
     }
 }
 
@@ -454,7 +455,15 @@ impl Loader<'_> {
             return Err(FormatError::corrupt("video original frame count differs from edited frame count"));
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
-        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered, start: m.start })
+        Ok(photocraft_doc::VideoData {
+            frames,
+            original_frames,
+            source: m.source.clone(),
+            fps: m.fps,
+            show_altered: m.show_altered,
+            start: m.start,
+            moved: m.moved,
+        })
     }
 
     fn generative(&mut self, m: &crate::manifest::GenerativeM) -> Result<Arc<photocraft_doc::Generative>> {
@@ -877,6 +886,7 @@ impl Loader<'_> {
             channels,
             guides: m.guides.clone(),
             ruler_origin: m.ruler_origin,
+            artboard_origin: [0, 0],
             selection: self.opt_surface(&m.selection)?,
             metadata: md,
             global_light: m.global_light,
