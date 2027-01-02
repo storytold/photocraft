@@ -2269,7 +2269,10 @@ impl Session {
         if let Some((other, p)) = hooks.redirect.iter().find_map(|f| f(self, id, &params)) {
             return self.dispatch(&other, p, background);
         }
-        self.validate_params(id, spec, &params)?;
+        // Color Lookup's `lut` may name an installed LUT: its text is read here, where the library
+        // is, before the params are checked against the built-in looks. The journal keeps the id.
+        let resolved = crate::lut_id_params::resolved(self, id, &params)?;
+        self.validate_params(id, spec, resolved.as_ref().unwrap_or(&params))?;
         // Refuse conversion before it can drop a floating selection or invalidate Liquify's source.
         if let Some((document, owner)) = &self.profile_conversion_owner
             && owner.strong_count() != 0
@@ -2329,7 +2332,7 @@ impl Session {
             }
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
-        let run_params = self.admit(id, spec, &params)?;
+        let run_params = crate::lut_id_params::carry(resolved.as_ref(), self.admit(id, spec, &params)?);
         // A refusal must not apply a new History budget and prune undo states.
         if crate::commands::layer_style_rejects_background(id) {
             self.sync_scratch_state();

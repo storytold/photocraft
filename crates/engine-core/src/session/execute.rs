@@ -80,7 +80,8 @@ impl Session {
         // The params `dispatch` runs with: a clearing command's null is an empty object (#31240).
         let direct = crate::guide_layout::direct_params(self, id, params);
         let params = direct.as_ref().unwrap_or(params);
-        self.validate_params(id, spec, params)?;
+        let resolved = crate::lut_id_params::resolved(self, id, params)?;
+        self.validate_params(id, spec, resolved.as_ref().unwrap_or(params))?;
         if id == "layer.new.layer" {
             crate::new_layer::parse(params)?;
         }

@@ -1542,11 +1542,14 @@ fn tell_failure(app: &mut PhotocraftApp, label: &str, err: &str, alerting_copy: 
     }
 }
 
-/// A job whose end its own feature reports: a recovery save, Camera Raw's open-time re-develop and its final step, and a
-/// Data Sets as Files export that may ask about a missing image.
+/// A job whose end its own feature reports: a recovery save, Camera Raw's open-time re-develop and its final step, a
+/// Data Sets as Files export that may ask about a missing image, and an installed LUT pack.
 fn ended_elsewhere(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
     // Camera Raw's open-time re-develop and its final step, and RAW Develop's Save Images.
-    crate::prefs_ui::on_recovery_event(app, e) || crate::camera_raw_ui::on_job_event(app, e) || crate::view_cmds::dialogs::data_sets_job_ended(app, e)
+    crate::prefs_ui::on_recovery_event(app, e)
+        || crate::camera_raw_ui::on_job_event(app, e)
+        || crate::view_cmds::dialogs::data_sets_job_ended(app, e)
+        || crate::lut_library_ui::on_job_event(app, e)
 }
 
 /// What [`crate::PhotocraftApp::open_bytes`] does after decoding, for a background open's result

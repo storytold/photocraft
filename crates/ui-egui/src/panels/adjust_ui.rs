@@ -59,15 +59,19 @@ fn preview_id(choice: &LutChoice) -> Option<&str> {
     }
 }
 
-/// Runs `params` on the layer and ends the preview. Errors (an unreadable LUT file) land in the status bar.
-fn set_adjustment(app: &mut PhotocraftApp, layer: LayerId, mut params: Value) {
+/// Runs `params` on the layer and ends the preview; whether the layer took them. Errors (an unreadable LUT file)
+/// land in the status bar.
+fn set_adjustment(app: &mut PhotocraftApp, layer: LayerId, mut params: Value) -> bool {
     params["layer"] = json!(layer.0);
     params["coalesce"] = json!(crate::adjust_editors::layer_key(app, layer, "colorLookup"));
-    if let Err(e) = app.run("layer.setAdjustment", params) {
+    let result = app.run("layer.setAdjustment", params);
+    app.live_adjust = None;
+    let done = result.is_ok();
+    if let Err(e) = result {
         app.ui.status = e;
         app.ui.status_error = true;
     }
-    app.live_adjust = None;
+    done
 }
 
 /// Embeds the LUT Load 3D LUT… read in `layer`, or reports why it could not be read and changes nothing.
@@ -173,8 +177,8 @@ fn order_pair(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, key: &str
 
 /// The Color Lookup layer's controls, as the reference application lays them out: three radio rows, 3DLUT File,
 /// Abstract and Device Link, each with its dropdown; the Dither checkbox; and Data Order and Table Order while a `.cube`
-/// is the LUT. There is no interpolation choice: a new layer interpolates tetrahedrally, as the dialog does (#18364);
-/// an agent can still set `interpolation` through `layer.setAdjustment`. The profile rows load a profile and say that
+/// is the LUT, then the Browse LUT Library toggle (`lut_library_ui`). There is no interpolation choice: a new layer
+/// interpolates tetrahedrally, as the dialog does (#18364); an agent can still set `interpolation` through `layer.setAdjustment`. The profile rows load a profile and say that
 /// applying it is not supported yet: the layer always holds a LUT, so its radio stays on 3DLUT File.
 pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
     let Adjustment::ColorLookup { dither, source, lut, .. } = adj else { return };
@@ -262,6 +266,13 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
     {
         order_pair(app, ui, id, "dataOrder", tl!("Data Order"), src.data_order_bgr);
         order_pair(app, ui, id, "tableOrder", tl!("Table Order"), !src.table_order_rgb);
+    }
+    // The LUT library (installed packs, Favorites, Recent) opens below, only when asked for. It greys with the
+    // 3DLUT File row: a LUT picked there would change nothing either.
+    if let Some(pick) = crate::lut_library_ui::section(app, ui, id, adj, lut_row)
+        && set_adjustment(app, id, pick.params())
+    {
+        crate::lut_library_ui::applied(app, ui.ctx(), id, &pick);
     }
 }
 

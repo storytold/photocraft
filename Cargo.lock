@@ -7256,6 +7256,7 @@ dependencies = [
  "craft-tracked",
  "craft-ui-macros",
  "craft-xml",
+ "craft-zip",
  "dirs",
  "encoding_rs",
  "exr",
@@ -7289,6 +7290,7 @@ dependencies = [
  "wat",
  "web-time",
  "winsafe",
+ "zip",
 ]
 
 [[package]]

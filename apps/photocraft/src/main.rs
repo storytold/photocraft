@@ -71,6 +71,7 @@ mod ui_state;
 mod window_frame;
 
 use photocraft_engine::Session;
+use photocraft_engine::lut_library::LutLibraryExt;
 use photocraft_engine::presets::PresetsExt;
 #[cfg(target_os = "linux")]
 use photocraft_engine::print_cmds::PrintExt;
@@ -947,6 +948,8 @@ fn main() -> eframe::Result {
             {
                 *session.print_spooler_mut() = print_portal::spooler();
             }
+            // Installed LUT packs for Color Lookup; a session without the slot just has no library.
+            session.set_lut_library(services::luts_dir().map(photocraft_engine::lut_library::LutLibrary::open));
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context. Its window system lists the
             // connected monitors through winit, so menus and dialogs stay on the monitor that

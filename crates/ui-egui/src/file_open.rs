@@ -723,6 +723,14 @@ impl PhotocraftApp {
             Some(_) => None,
         };
         for (seq, (name, f)) in files.into_iter().enumerate() {
+            // A folder or .zip of LUTs installs as a pack only while Color Lookup's LUT library is
+            // open; anywhere else it opens (or fails to) like any other drop.
+            if let Some(path) = f.path.as_deref()
+                && crate::lut_library_ui::is_pack_drop(self, ctx, path)
+            {
+                crate::lut_library_ui::install_path(self, &path.to_string_lossy());
+                continue;
+            }
             let source = f.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
             let route = to.route(&name);
 
