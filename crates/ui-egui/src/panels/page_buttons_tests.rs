@@ -61,10 +61,15 @@ pub(super) fn frames(h: &mut H, n: usize) {
 
 /// A plain click on `part` of `layer`'s row (`None`: its name) in the Layers panel, as the panel reports it.
 pub(super) fn layers_click(h: &mut H, layer: u64, part: Option<LayerPart>) {
+    send_layers_click(h, layer, part);
+    frames(h, 4);
+}
+
+/// The same click, without a frame after it: the Properties panel is not drawn for it.
+pub(super) fn send_layers_click(h: &mut H, layer: u64, part: Option<LayerPart>) {
     let ctx = h.ctx.clone();
     let event = LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![LayerId(layer)]), part));
     crate::panels::layers_events::apply_layers_events(h.state_mut(), &ctx, vec![event]);
-    frames(h, 4);
 }
 
 /// The names of the header's page buttons, in order, each with whether it is the pressed one.
@@ -311,17 +316,16 @@ fn unmeasured_layers_keep_todays_pages() {
     let (mut session, first) = pixel_session();
     let second = session.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
     session.execute("layer.layerMask.revealAll", json!({})).unwrap();
-    session.execute("layer.select", json!({"layer": first, "mode": "add"})).unwrap();
+    session.execute("layer.select", json!({"layers": [first, second]})).unwrap();
     assert_eq!(session.active().unwrap().selected_layers().len(), 2);
+    assert_eq!(session.active().unwrap().active_layer, Some(LayerId(second)), "the masked layer is the active one");
     let mut h = harness_of(session);
     assert!(buttons(&h).is_empty(), "several selected layers have no page buttons");
     assert!(fields(&h).is_empty());
-    if h.state().session.active().unwrap().active_layer == Some(LayerId(second)) {
-        h.state_mut().ui.mask_target = true;
-        frames(&mut h, 4);
-        assert!(buttons(&h).is_empty());
-        assert_live_mask(&h, "the active layer's targeted mask");
-    }
+    h.state_mut().ui.mask_target = true;
+    frames(&mut h, 4);
+    assert!(buttons(&h).is_empty());
+    assert_live_mask(&h, "the active layer's targeted mask");
 
     // A shape layer: its path's Density and Feather stay on its own page.
     let mut session = photocraft_engine::Session::new();

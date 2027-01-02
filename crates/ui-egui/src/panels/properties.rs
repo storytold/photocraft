@@ -248,7 +248,43 @@ pub(crate) fn shown(ctx: &egui::Context) {
 pub(crate) fn frame_end(app: &PhotocraftApp, ctx: &egui::Context) {
     if !adjustments::was_shown(ctx) {
         adjustments::answer_selection(app, ctx);
+        track_pages(app, ctx);
     }
+}
+
+/// What the panel's run does to the page memory, for a frame in which it did not run (#31686, #31385): a mask that was
+/// targeted and un-targeted behind another tab still leaves the mask page with no mask selected.
+fn track_pages(app: &PhotocraftApp, ctx: &egui::Context) {
+    let Some(st) = app.session.active() else { return };
+    let selected = st.selected_layers();
+    let (page, layer) = page_layer(app, &st.doc, st.active_layer, selected);
+    match layer.filter(|l| page != MixedPage::Empty && page_buttons_for(&st.doc, l, selected.len())) {
+        Some(l) => {
+            page_of(app, ctx, st.doc.id, l);
+        }
+        None => forget_pages(ctx),
+    }
+}
+
+/// A layer without page buttons, or a selection without Properties, hands no page on: the next layer with buttons
+/// opens on the page of its target.
+fn forget_pages(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<PageMemory>(page_memory_id()));
+}
+
+/// The kind of page the selection shows and the layer whose page it is: the active one, or a live shape beside a pixel
+/// layer.
+fn page_layer<'a>(app: &PhotocraftApp, doc: &'a photocraft_doc::Document, active: Option<LayerId>, selected: &[LayerId]) -> (MixedPage, Option<&'a Layer>) {
+    // The Layers panel's mask targets belong to the active layer: while one of its masks is targeted, the panel shows
+    // that mask as before, not another layer's page (a selection with a mask targeted was not measured).
+    let mask_targeted =
+        active.and_then(|id| doc.layer(id)).is_some_and(|l| crate::mask_props_ui::targeted(app, l) || crate::mask_props_ui::vector_targeted(app, l));
+    let page = if mask_targeted { MixedPage::Active } else { mixed_page(doc, selected) };
+    let layer = match page {
+        MixedPage::Layer(id) => doc.layer(id),
+        _ => active.and_then(|id| doc.layer(id)),
+    };
+    (page, layer)
 }
 
 /// Pixel, type and smart object layers: a selection of only these has nothing for Combine Shapes to act on.
@@ -275,14 +311,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let doc = st.doc.clone();
     let active = st.active_layer;
     let selected = st.selected_layers().len();
-    // The Layers panel's mask targets belong to the active layer: while one of its masks is targeted, the panel shows
-    // that mask as before, not another layer's page (a selection with a mask targeted was not measured).
-    let mask_targeted =
-        active.and_then(|id| doc.layer(id)).is_some_and(|l| crate::mask_props_ui::targeted(app, l) || crate::mask_props_ui::vector_targeted(app, l));
-    let page = if mask_targeted { MixedPage::Active } else { mixed_page(&doc, st.selected_layers()) };
+    let (page, layer) = page_layer(app, &doc, active, st.selected_layers());
     if page == MixedPage::Empty {
         // Path components selected with Path Selection keep their Transform: the paths they belong to do not depend on
         // the layers (#13296). The inspector draws its body only with a target; without one it says No properties.
+        forget_pages(ui.ctx());
         let inspector = if crate::layer_props_ui::component_box(app).is_some() { inspector.target(doc.id) } else { inspector };
         inspector.show(ui, |ui, _| {
             crate::layer_props_ui::components_transform(app, ui);
@@ -290,17 +323,12 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         return false;
     }
     let combine = selected > 1 && st.selected_layers().iter().any(|id| doc.layer(*id).is_none_or(|l| !is_plain_kind(&l.content)));
-    let layer = match page {
-        MixedPage::Layer(id) => doc.layer(id),
-        _ => active.and_then(|id| doc.layer(id)),
-    };
     // The shown layer keys the inspector too: it is not the active one on a live shape's page, and a value typed there must not carry over to another shape.
     let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, layer.map(|l| l.id));
     // The page the header's buttons chose keys the inspector as well, so no body is replayed for the other page.
     let pages = layer.filter(|l| page_buttons_for(&doc, l, selected)).map(|l| page_of(app, ui.ctx(), doc.id, l));
     if pages.is_none() {
-        // A layer without the buttons hands no page on: the next layer with them opens on the page of its target.
-        ui.ctx().data_mut(|data| data.remove::<PageMemory>(page_memory_id()));
+        forget_pages(ui.ctx());
     }
     let target = (target, pages);
     // Photoshop shows the Document properties when nothing or the Background layer is selected,
@@ -310,7 +338,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         // no mask targeted, which edits a vector mask that never lost its target (#31385) and else selects none.
         Some(_) if pages.is_some_and(|p| p.page == Page::Layer) => Body::Layer,
         Some(l) if pages.is_some_and(|p| p.page == Page::Mask) && !crate::mask_props_ui::targeted(app, l) && !crate::mask_props_ui::vector_targeted(app, l) => {
-            if pages.is_some_and(|p| p.fresh) && l.mask.is_none() {
+            if pages.is_some_and(|p| p.fresh) && l.mask.is_none() && !matches!(l.content, LayerContent::Text(_)) {
                 Body::VectorMask
             } else {
                 Body::NoMask

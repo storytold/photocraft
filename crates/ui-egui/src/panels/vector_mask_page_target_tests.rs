@@ -10,7 +10,8 @@ use photocraft_doc::LayerId;
 use serde_json::json;
 
 use super::page_buttons_tests::{
-    H, LAYER, MASKS, assert_layer_page, assert_live_mask, assert_no_mask_selected, buttons, frames, harness_of, history, layers_click, press, shows, targets,
+    H, LAYER, MASKS, assert_layer_page, assert_live_mask, assert_no_mask_selected, buttons, frames, harness_of, history, layers_click, press,
+    send_layers_click, shows, targets,
 };
 
 const TRIANGLE: &str = r#"{"subpaths": [{"knots": [[10, 10], [50, 10], [50, 50]]}]}"#;
@@ -157,4 +158,56 @@ fn type_layers_and_several_selected_layers_keep_todays_page() {
     assert_eq!(h.state().session.active().unwrap().selected_layers().len(), 2);
     assert!(buttons(&h).is_empty(), "no page buttons");
     assert!(super::page_buttons_tests::fields(&h).is_empty() && !shows(&h, super::page_buttons_tests::NO_MASK), "no mask page without a target");
+}
+
+/// The mask page was chosen, then Properties was out of sight (another tab in front) while the vector mask was targeted
+/// and un-targeted: the page says that no mask is selected when it shows again.
+#[test]
+fn a_vector_mask_targeted_and_untargeted_while_properties_is_hidden_says_no_mask_selected() {
+    let (mut h, [_, vector, _]) = panel();
+    press(&mut h, MASKS);
+    layers_click(&mut h, vector, None);
+    assert_live_mask(&h, "a newly selected layer with only a vector mask");
+    let ctx = h.ctx.clone();
+    for target in [true, false] {
+        send_layers_click(&mut h, vector, Some(LayerPart::VectorMask));
+        assert_eq!(targets(&h), (false, target));
+        // The frame ends without the panel having been asked for.
+        crate::panels::properties_frame_end(h.state(), &ctx);
+    }
+    frames(&mut h, 4);
+    assert_no_mask_selected(&h, "after the un-targeting click behind another tab");
+}
+
+/// A type layer has no measured mask page: the mask button on a type layer with only a vector mask says that no mask
+/// is selected, as the page of a type layer does after a selection change.
+#[test]
+fn a_type_layers_mask_button_does_not_show_live_vector_controls() {
+    let (mut h, [masked, ..]) = panel();
+    let path: serde_json::Value = serde_json::from_str(TRIANGLE).unwrap();
+    h.state_mut().run("type.create", json!({"text": "Type", "x": 4, "y": 30, "size": 12})).unwrap();
+    let text = h.state().session.active().unwrap().active_layer.unwrap().0;
+    h.state_mut().run("layer.vectorMask.add", json!({"layer": text, "path": path})).unwrap();
+    layers_click(&mut h, masked, None);
+    layers_click(&mut h, text, None);
+    assert_eq!(targets(&h), (false, false));
+    press(&mut h, MASKS);
+    assert_no_mask_selected(&h, "a type layer's mask page");
+}
+
+/// A pixel layer and a type layer selected together show no Properties at all; that hands no page on, as selecting a
+/// group does.
+#[test]
+fn a_selection_without_properties_forgets_the_chosen_page() {
+    let (mut h, [masked, ..]) = panel();
+    press(&mut h, MASKS);
+    assert_no_mask_selected(&h, "the mask page, chosen");
+    h.state_mut().run("type.create", json!({"text": "Type", "x": 4, "y": 30, "size": 12})).unwrap();
+    let text = h.state().session.active().unwrap().active_layer.unwrap().0;
+    h.state_mut().run("layer.select", json!({"layers": [masked, text]})).unwrap();
+    frames(&mut h, 4);
+    assert!(buttons(&h).is_empty(), "no page buttons for a pixel and a type layer");
+    layers_click(&mut h, masked, None);
+    assert_eq!(buttons(&h), [(LAYER.to_owned(), true), (MASKS.to_owned(), false)], "the page follows the target again");
+    assert_layer_page(&h, "the layer alone again");
 }
