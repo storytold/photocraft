@@ -25,7 +25,7 @@ struct OpenSteps {
     /// Changes the open session can step back through, and forward through.
     back: usize,
     forward: usize,
-    /// A change the session stepped back from set the text: typing was undone. An antialiasing or
+    /// A change the session stepped back from set the text: typing was undone. A style, antialiasing or
     /// path change made when the text was created is not typing.
     typed: bool,
     /// A background job is computing from the current state; Undo waits for it too.
@@ -59,7 +59,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, Stri
         // #31118: a new text whose typing was all undone has nothing left to take back. Undo
         // does nothing there instead of leaving the edit and removing the text layer; the
         // document history is not reached until the text is committed. (A new text in which
-        // nothing was typed yet, even when its antialiasing step was undone, a reopened existing
+        // nothing was typed yet, even when a style or path change of the session was undone, a reopened existing
         // text and a Type Mask, which ends its session on Undo (#13097, #33252), keep today's
         // fall-through.)
         if steps.created && !steps.mask && !steps.busy && direction == "back" && steps.typed {
