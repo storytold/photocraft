@@ -222,7 +222,7 @@ pub(crate) fn restore_unrendered<E>(
         if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content)
             && sm.cache.is_none()
         {
-            sm.cache = Some(fallback(&cache, sm.sampling())?);
+            sm.cache = Some(fallback(&cache, photocraft_algo::warp::placement_interp(sm.sampling(), cache.format()))?);
         }
     }
     Ok(())
@@ -487,7 +487,7 @@ pub fn svg_source_image(bytes: &[u8], fmt: PixelFormat, scale: f64) -> Result<So
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
-    let buf = photocraft_io::svg::rasterize_bounded(bytes, scale as f32, 24_000_000).map_err(|e| other(format!("can't render the SVG smart object: {e}")))?;
+    let buf = photocraft_io::svg::rasterize_bounded(bytes, scale as f32, 24_000_000).map_err(|e| other(format!("{}{e}", super::UNREADABLE_SVG)))?;
     let img = SourceImage { surface: Arc::new(buffer_to_surface(&buf, fmt)), bounds: buf.rect };
     cache_put(key, img.clone());
     Ok(img)

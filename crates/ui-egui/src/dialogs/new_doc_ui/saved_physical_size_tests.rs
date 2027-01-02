@@ -168,7 +168,9 @@ fn presets_with_pixels_only_load_and_store_as_before_and_a_wrong_page_is_refused
     assert_eq!((options.paper, options.size.width, options.size.height), (None, PIXELS.0, PIXELS.1));
     for paper in [json!([0, 11]), json!([-8.5, 11]), json!([8.5]), json!("a4")] {
         let settings = json!({"width": 2480, "height": 3508, "paper": paper});
-        assert!(save(&mut s, "Wrong", settings).is_err(), "{paper}");
+        assert!(save(&mut s, "Wrong", settings.clone()).is_err(), "{paper}");
+        assert!(s.execute("file.new", settings).is_err(), "{paper}");
     }
+    assert!(s.active().is_none() && s.presets().recent_documents.is_empty());
     assert_eq!(s.presets().documents.len(), 1);
 }

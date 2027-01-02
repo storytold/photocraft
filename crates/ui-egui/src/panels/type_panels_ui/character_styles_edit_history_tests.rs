@@ -151,7 +151,7 @@ fn cancel_takes_back_an_edit_that_deleted_a_paragraph_style() {
     h.run_steps(4);
     // The panel asks first (#31491); this harness draws no dialogs, so the question is turned off.
     crate::dialogs::alerts::remember_skip(h.state_mut(), "type.paragraphStyle.delete.confirmation");
-    click(&mut h, "Delete style");
+    click(&mut h, "Delete the paragraph style");
     assert!(h.state().session.active().unwrap().doc.text_styles.paragraph.is_empty(), "deleted");
     type_x(&mut h, 0, 1);
     assert_eq!(entries(&h)[before.2.len()..], ["Edit Type Layer"], "one state for the whole edit");

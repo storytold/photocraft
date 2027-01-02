@@ -39,47 +39,47 @@ fn upright_point_type_offers_its_baseline_origin_and_rounded_glyph_edges() {
 
 #[test]
 fn moving_point_type_can_snap_its_baseline_to_another_layers_edge() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 900, "height": 700, "resolution": 72, "background": "transparent"})).expect("open a document");
+    app.run("layer.new.layer", json!({"name": "Alignment target"})).expect("add the target layer");
+    app.run("select.rect", json!({"x": 650, "y": 400, "width": 100, "height": 200})).expect("select the alignment area");
+    app.run("edit.fill", json!({"color": "#ff0000"})).expect("make the target");
+    app.run("select.deselect", json!({})).expect("clear the selection before moving a layer");
+    let created = app.run("type.create", json!({"x": 400, "y": 300, "text": "Hxg", "font": "Inter", "size": 60})).expect("make the moving text");
+    let id = LayerId(created["layer"].as_u64().expect("the moving layer id"));
+    app.sync_views();
+    app.ui.views[0].zoom = 1.0;
+    app.ui.views[0].center = [450.0, 350.0];
+    app.ui.views[0].clear_pending();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.view.show.smart_guides = true;
+    app.ui.view.snap_to.layers = true;
+    app.ui.view.snap_to.guides = false;
+    app.ui.view.snap_to.grid = false;
+    app.ui.view.snap_to.document_bounds = false;
+    app.ui.extras.snap = true;
+
+    // Only the moving baseline comes within 3 px of the target, so a glyph anchor can't
+    // provide the same positive result. The target is far enough right to leave x unchanged.
+    let st = app.session.active().expect("the active document");
+    assert_eq!(st.selected_layers(), &[id], "only the point type moves");
+    let guides = point_type_guides(&st.doc, st.doc.layer(id).expect("the moving type")).expect("the original point type geometry");
+    assert_eq!(guides.origin, [400.0, 300.0]);
+    let current = targets(&app, 0, &[id]);
+    let target = current.nearest(Axis::X, 400.0, 0.01).expect("the target layer has an edge at y=400");
+    assert_eq!((target.kind, target.position), (SnapKind::LayerEdge, 400.0));
+    let [left, top, right, bottom] = guides.glyphs;
+    let (_, glyph_lines) = current.snap_rect(Rect::new(left, top + 103.0, right, bottom + 103.0), 3.0);
+    assert!(glyph_lines.is_empty(), "the moved glyph box must not supply the nearest alignment: {glyph_lines:?}");
+
+    let [x, start_y, end_y] = [421.0, 280.0, 383.0];
+    testing::shown(&mut app);
+    let viewport = testing::view(&app).expect("the document's canvas is visible").rect;
+    for y in [start_y, end_y] {
+        assert!(viewport.contains(testing::to_screen(&app, [x, y])), "the pointer must land inside the canvas");
+    }
     for suspended in [false, true] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 900, "height": 700, "resolution": 72, "background": "transparent"})).expect("open a document");
-        app.run("layer.new.layer", json!({"name": "Alignment target"})).expect("add the target layer");
-        app.run("select.rect", json!({"x": 650, "y": 400, "width": 100, "height": 200})).expect("select the alignment area");
-        app.run("edit.fill", json!({"color": "#ff0000"})).expect("make the target");
-        app.run("select.deselect", json!({})).expect("clear the selection before moving a layer");
-        let created = app.run("type.create", json!({"x": 400, "y": 300, "text": "Hxg", "font": "Inter", "size": 60})).expect("make the moving text");
-        let id = LayerId(created["layer"].as_u64().expect("the moving layer id"));
-        app.sync_views();
-        app.ui.views[0].zoom = 1.0;
-        app.ui.views[0].center = [450.0, 350.0];
-        app.ui.views[0].clear_pending();
-        app.ui.tool = Tool::Move;
-        app.ui.tool_options.move_auto_select = false;
-        app.ui.view.show.smart_guides = true;
-        app.ui.view.snap_to.layers = true;
-        app.ui.view.snap_to.guides = false;
-        app.ui.view.snap_to.grid = false;
-        app.ui.view.snap_to.document_bounds = false;
-        app.ui.extras.snap = true;
-
-        // Only the moving baseline comes within 3 px of the target, so a glyph anchor can't
-        // provide the same positive result. The target is far enough right to leave x unchanged.
-        let st = app.session.active().expect("the active document");
-        assert_eq!(st.selected_layers(), &[id], "only the point type moves");
-        let guides = point_type_guides(&st.doc, st.doc.layer(id).expect("the moving type")).expect("the original point type geometry");
-        assert_eq!(guides.origin, [400.0, 300.0]);
-        let current = targets(&app, 0, &[id]);
-        let target = current.nearest(Axis::X, 400.0, 0.01).expect("the target layer has an edge at y=400");
-        assert_eq!((target.kind, target.position), (SnapKind::LayerEdge, 400.0));
-        let [left, top, right, bottom] = guides.glyphs;
-        let (_, glyph_lines) = current.snap_rect(Rect::new(left, top + 103.0, right, bottom + 103.0), 3.0);
-        assert!(glyph_lines.is_empty(), "the moved glyph box must not supply the nearest alignment: {glyph_lines:?}");
-
-        let [x, start_y, end_y] = [421.0, 280.0, 383.0];
-        testing::shown(&mut app);
-        let viewport = testing::view(&app).expect("the document's canvas is visible").rect;
-        for y in [start_y, end_y] {
-            assert!(viewport.contains(testing::to_screen(&app, [x, y])), "the pointer must land inside the canvas");
-        }
         tool_event(&mut app, ToolEvent::Down { x, y: start_y, pressure: 1.0 }, Modifiers::NONE);
         let mods = Mods { ctrl: suspended, ..Default::default() }.to_egui(Platform::current());
         let response = tool_event_response(&mut app, ToolEvent::Move { x, y: end_y, pressure: 1.0 }, mods);
@@ -90,6 +90,7 @@ fn moving_point_type_can_snap_its_baseline_to_another_layers_edge() {
         let st = app.session.active().expect("the active document");
         let geometry = point_type_guides(&st.doc, st.doc.layer(id).expect("the moved type")).expect("the moved text geometry");
         assert_eq!(geometry.origin, [400.0, if suspended { 403.0 } else { 400.0 }]);
+        app.run("edit.undo", json!({})).expect("take the drag back");
     }
 }
 
