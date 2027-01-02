@@ -135,6 +135,7 @@ fn title(kind: Kind) -> &'static str {
 /// The rows of a dialog of `kind`; `spot` is whether Color Indicates is Spot Color, which turns
 /// Opacity into Solidity.
 fn rows(kind: Kind, spot: bool) -> Vec<Param> {
+    let grouped = matches!(kind, Kind::Channel | Kind::New);
     let mut rows = Vec::new();
     if matches!(kind, Kind::Channel | Kind::New | Kind::Spot) {
         let name = Param::new("name", tl!("Name:"), ParamKind::text(""));
@@ -147,13 +148,26 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
         if kind == Kind::Channel {
             options.push(("spot".to_string(), tl!("Spot Color").into()));
         }
-        rows.push(Param::new("indicates", tl!("Color Indicates:"), ParamKind::radio(options, Some("masked".to_string()))));
+        let mut indicates = Param::new("indicates", tl!("Color Indicates:"), ParamKind::radio(options, Some("masked".to_string())));
+        if grouped {
+            // Group choices under Color Indicates without repeating the heading over the radios (#31190).
+            rows.push(Param::section(tl!("Color Indicates")));
+            indicates = indicates.stacked_options();
+        }
+        rows.push(indicates);
+    }
+    if grouped {
+        rows.push(Param::section(tl!("Color")));
     }
     let ink = kind == Kind::Spot;
     let mut color = Param::new("color", tl!("Color:"), ParamKind::color(Some([1.0, 0.0, 0.0])));
     // New Spot keeps its ink and New Channel its overlay colour (#27561); the others show the channel they edit.
     if !matches!(kind, Kind::New | Kind::Spot) {
         color = color.not_remembered();
+    }
+    if grouped {
+        // The Color section names the swatch visually; hide_caption keeps its accessible name (#31190).
+        color = color.hide_caption();
     }
     rows.push(color);
     let solid = ink || spot;
@@ -348,3 +362,105 @@ mod spot_channel_picker_title_tests;
 #[cfg(test)]
 #[path = "channel_name_length_tests.rs"]
 mod channel_name_length_tests;
+
+#[cfg(test)]
+mod grouping_tests {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use serde_json::json;
+
+    use super::*;
+
+    type H = Harness<'static, Box<PhotocraftApp>>;
+
+    fn harness(open_dialog: impl FnOnce(&mut PhotocraftApp)) -> H {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+        open_dialog(&mut app);
+        let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 750.0)).build_ui_state(
+            |ui, app: &mut Box<PhotocraftApp>| {
+                if ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                    crate::dialogs::run(app, ui);
+                }
+            },
+            app,
+        );
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        h.run_steps(4);
+        h
+    }
+
+    fn count_by_role_and_name(h: &H, role: Role, expected: &str) -> usize {
+        h.query_all_by_role(role).filter(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == expected)).count()
+    }
+
+    /// #31190: New Channel and Channel Options group Color Indicates and Color, hide the swatch's
+    /// duplicate caption while keeping its accessible name, and show `%` after Opacity and Solidity.
+    #[test]
+    fn new_channel_and_channel_options_group_color_indicates_and_color_with_percent() {
+        for (name, opener, has_spot) in [
+            (
+                "New Channel",
+                Box::new(|app: &mut PhotocraftApp| {
+                    open_new_channel(app).unwrap();
+                }) as Box<dyn FnOnce(&mut PhotocraftApp)>,
+                false,
+            ),
+            (
+                "Channel Options",
+                Box::new(|app: &mut PhotocraftApp| {
+                    open(app, &json!(0)).unwrap();
+                }),
+                true,
+            ),
+        ] {
+            let mut h = harness(opener);
+
+            // Both section headings appear once — no duplicated radio title or visible swatch caption.
+            assert_eq!(count_by_role_and_name(&h, Role::Heading, "Color Indicates"), 1, "{name}: one Color Indicates heading");
+            assert_eq!(count_by_role_and_name(&h, Role::Heading, "Color"), 1, "{name}: one Color heading");
+            assert_eq!(count_by_role_and_name(&h, Role::Label, "Color"), 0, "{name}: no visible Color: side caption");
+
+            // The color swatch keeps its accessible name even with its visible caption hidden.
+            let swatch = h.get_by_role_and_label(Role::ColorWell, "Color");
+            assert!(swatch.accesskit_node().label().is_some_and(|l| l.starts_with("Color")), "{name}: swatch accessible name");
+
+            // Opacity shows its percent sign, and OK / Cancel remain present.
+            let opacity = h.get_by_role(Role::SpinButton);
+            let node = opacity.accesskit_node();
+            assert_eq!(node.label().as_deref().map(|l| l.trim_end_matches(':')), Some("Opacity"), "{name}");
+            assert!(node.value().is_some_and(|v| v.contains('%')), "{name}: Opacity shows %: {:?}", node.value());
+            let _ = h.get_by_role_and_label(Role::Button, "OK");
+            let _ = h.get_by_role_and_label(Role::Button, "Cancel");
+
+            if has_spot {
+                // Switching to Spot Color renames Opacity to Solidity, still with `%`.
+                h.get_by_role_and_label(Role::RadioButton, "Spot Color").click();
+                h.run_steps(4);
+                let solidity = h.get_by_role(Role::SpinButton);
+                let node = solidity.accesskit_node();
+                assert_eq!(node.label().as_deref().map(|l| l.trim_end_matches(':')), Some("Solidity"), "{name}");
+                assert!(node.value().is_some_and(|v| v.contains('%')), "{name}: Solidity shows %: {:?}", node.value());
+            } else {
+                assert!(h.query_by_role_and_label(Role::RadioButton, "Spot Color").is_none(), "{name}: no Spot Color option");
+            }
+        }
+    }
+
+    /// #31190: Quick Mask Options, Layer Mask Display Options, and New Spot Channel stay ungrouped.
+    #[test]
+    fn quick_mask_layer_mask_and_new_spot_stay_ungrouped() {
+        let keys = |kind: Kind| rows(kind, false).into_iter().map(|p| p.key).collect::<Vec<_>>();
+        assert_eq!(keys(Kind::New), ["name", "section:Color Indicates", "indicates", "section:Color", "color", "opacity"]);
+        assert_eq!(keys(Kind::Channel), ["name", "section:Color Indicates", "indicates", "section:Color", "color", "opacity"]);
+        assert_eq!(keys(Kind::QuickMask), ["indicates", "color", "opacity"]);
+        assert_eq!(keys(Kind::LayerMask), ["color", "opacity"]);
+        assert_eq!(keys(Kind::Spot), ["name", "color", "solidity"]);
+
+        for kind in [Kind::QuickMask, Kind::LayerMask, Kind::Spot] {
+            assert!(!rows(kind, false).iter().any(|p| matches!(p.kind, ParamKind::Section)), "{kind:?} has no sections");
+        }
+    }
+}
