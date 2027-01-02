@@ -51,6 +51,9 @@ mod reset_preferences;
 // Pure logic is tested on every platform; only Linux runs the check.
 #[cfg(not(target_arch = "wasm32"))]
 mod external_svg;
+// Manifest-driven external-editor round trip; desktop only (it spawns processes).
+#[cfg(not(target_arch = "wasm32"))]
+mod external_editor;
 #[cfg(any(target_os = "linux", test))]
 mod linux_libs;
 mod logging;

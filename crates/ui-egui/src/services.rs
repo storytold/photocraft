@@ -586,6 +586,20 @@ pub struct ExternalVectorSource {
 }
 
 pub type OpenExternalSvgFn = Box<dyn FnMut(ExternalSvgEditor, ExternalVectorSource) -> Result<Box<dyn ExternalSvgSession>, String>>;
+/// A user-driven pixel editor session that returns one TIFF result without blocking the UI.
+pub trait ExternalEditorSession {
+    fn poll(&mut self) -> Option<Result<Vec<u8>, String>>;
+    fn manual_import_instructions(&self) -> Option<String> {
+        None
+    }
+    fn return_instructions(&self) -> Option<String> {
+        None
+    }
+}
+/// Start a named manifest-driven external editor with owned TIFF bytes, validated parameters and
+/// an optional full-canvas selection PNG. The platform side resolves the launcher from the user's
+/// local manifest; no compiled-in tool table or hard-coded path is involved.
+pub type ExternalEditorFn = Box<dyn FnMut(&'static str, Vec<u8>, serde_json::Value, Option<Vec<u8>>) -> Result<Box<dyn ExternalEditorSession>, String>>;
 /// Shared queue of (file name, bytes) delivered asynchronously.
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
 /// Shared queue of browser canvas drops with the document and artboard target captured at the drop event.
@@ -682,6 +696,8 @@ pub type TabletPollFn = Box<dyn FnMut(&egui::Context, &mut egui::RawInput)>;
 /// I/O dependencies.
 #[derive(Default)]
 pub struct Services {
+    /// Desktop manifest-driven external-editor round trip; absent in web and tests.
+    pub external_editor: Option<ExternalEditorFn>,
     /// Explicit interactive SVG smart-object editing; unavailable in browser and automation.
     pub open_external_svg: Option<OpenExternalSvgFn>,
     /// A capture source for the screen picker; `None` uses the platform capture (`ScreenPick::tick`).
