@@ -25,6 +25,7 @@ use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus;
 use craft::ui::tile_grid::TileZoom;
 use egui::{Color32, ColorImage, Pos2, Rect, TextureId, pos2};
+use photocraft_doc::DocId;
 use photocraft_engine::pattern_cmds::PatternLibrary;
 use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::presets::shapes::ShapePreset;
@@ -2898,11 +2899,18 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                 if drops_shape && app.ui.transform.is_some() {
                     crate::transform_tool::commit(app);
                     if app.ui.transform.is_some() {
-                        // A commit that failed says why itself; one that still runs has said nothing yet.
-                        if crate::transform_tool::committing(app).is_some() {
-                            // A notice, as the end of that commit takes the status line.
-                            let message = tl!("The shape was not placed: the transform before it is still being applied. Drop it again.");
-                            crate::notices::error(app, message.into());
+                        // A commit that failed says why itself. While one runs in the background the shape waits for it, one
+                        // at a time (#35652).
+                        if let Some(job) = crate::transform_tool::committing(app) {
+                            let waits = app.waiting_shape_drop.as_ref().is_some_and(|(waited, _)| *waited == job);
+                            // The place is in the document in front, which has to be the one of the transform. A command or a
+                            // Save that closes the document comes first.
+                            let here = crate::transform_tool::transform_document(app) == app.active_doc_id().ok();
+                            if here && !waits && app.after_transform_commit.is_none() && !crate::discard_ui::waiting_for_transform(app) {
+                                app.waiting_shape_drop = Some((job, params));
+                            } else {
+                                shape_still_waits(app);
+                            }
                         }
                         continue;
                     }
@@ -2931,6 +2939,29 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                     transform_dropped_shape(app, ctx, &reply);
                 }
             }
+        }
+    }
+}
+
+/// Says that a dropped shape was not placed because of the transform before it: in a notice, as the end of that transform
+/// takes the status line.
+pub(crate) fn shape_still_waits(app: &mut PhotocraftApp) {
+    let message = tl!("The shape was not placed: the transform before it is still being applied. Drop it again.");
+    crate::notices::error(app, message.into());
+}
+
+/// The transform of `document` that a dropped shape waited for has ended. When it was `applied` and its document is still in
+/// front, the shape is placed as `params` say and gets its box; else a notice says that it was not placed (#35652).
+pub(crate) fn place_waiting_shape(app: &mut PhotocraftApp, ctx: &egui::Context, params: Value, document: DocId, applied: bool) {
+    if !applied {
+        crate::notices::error(app, tl!("The shape was not placed: the transform before it was not applied. Drop it again.").into());
+    } else if app.active_doc_id().ok() != Some(document) {
+        crate::notices::error(app, tl!("The shape was not placed: another document is in front now. Drop it again.").into());
+    } else {
+        // A notice, as the end of the transform takes the status line.
+        match app.run("shape.presets.place", params) {
+            Ok(reply) => transform_dropped_shape(app, ctx, &reply),
+            Err(error) => crate::notices::error(app, error),
         }
     }
 }

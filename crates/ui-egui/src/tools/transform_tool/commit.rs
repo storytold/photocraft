@@ -601,7 +601,9 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
         return;
     }
     let after = app.after_transform_commit.take();
+    let shape = app.waiting_shape_drop.take().filter(|(job, _)| *job == e.id).map(|(_, params)| params);
     let (Some(t), Some(mut pv)) = (app.ui.transform.take(), app.transform_preview.take()) else { return };
+    let document = pv.doc.id;
     // A refused commit (a result over the pixel budget, #3773) keeps a usable box open, as
     // inline. If its preview also failed or the user switched away (another document included),
     // end it as Esc would.
@@ -615,11 +617,13 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
         }
         let ctx = app.ctx().clone();
         crate::discard_ui::transform_finished(app, &ctx, e.id, false);
+        if let Some(shape) = shape {
+            crate::panels::preset_browser::place_waiting_shape(app, &ctx, shape, document, false);
+        }
         return;
     }
     // The session ends here; a box opened later in this frame starts without a Properties click's hold (#18645).
     app.properties_transform_holds_enter = false;
-    let document = pv.doc.id;
     let landed = matches!(e.outcome, JobOutcome::Done(_));
     // An untouched warp adds no step to fold a copy into, as inline: folding would drop the step before the copy.
     let unchanged = matches!(&e.outcome, JobOutcome::Done(v) if v.get("changed") == Some(&json!(false)));
@@ -627,7 +631,16 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
         finish(app, Some(document), LayerId(t.layer), t.made, landed);
     }
     let ctx = app.ctx().clone();
+    // A close that saves first was asked for after the shape was dropped: the document is saved as it is, without the shape.
+    let closing = crate::discard_ui::waiting_for_transform(app);
     crate::discard_ui::transform_finished(app, &ctx, e.id, landed);
+    if let Some(shape) = shape {
+        if closing {
+            crate::panels::preset_browser::shape_still_waits(app);
+        } else {
+            crate::panels::preset_browser::place_waiting_shape(app, &ctx, shape, document, landed);
+        }
+    }
     let Some((id, params)) = after.filter(|_| landed) else { return };
     let result = if opens_export_dialog(&id) {
         // The dialog reads the active document when it previews and exports, so it stays on this one.
