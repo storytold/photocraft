@@ -73,6 +73,121 @@ fn check_render_area(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFo
     Ok(())
 }
 
+const PURPOSE: &str = "Rasterize Layer Style";
+const BAKE_BAND_PIXELS: u64 = photocraft_compose::BAND_PIXELS;
+/// Hard per-band pixel cap, enforced by [`check_bake_plan`] (not by the plan itself). The plan
+/// targets [`BAKE_BAND_PIXELS`] pixels per band, but rounding the row count up to whole render
+/// tiles can overshoot that target without bound for very wide areas (a 1,000,000-wide area
+/// plans one 256-row band of 256M px), so the cap is what actually bounds a band's buffers.
+const BAKE_BAND_CAP_PIXELS: u64 = 2 * BAKE_BAND_PIXELS;
+
+/// The horizontal bands a bake of `area` renders in: whole render-tile rows, each planned
+/// against [`BAKE_BAND_PIXELS`] pixels as a target. The plan alone does not bound a band: a
+/// very wide area can plan a band past [`BAKE_BAND_CAP_PIXELS`], and [`check_bake_plan`]
+/// refuses such a plan before any band renders. A logical plan only: building it allocates no
+/// pixel buffer, so the large sizes are checked without a full-size render.
+fn bake_plan(area: photocraft_geom::Rect) -> Vec<photocraft_geom::Rect> {
+    if area.is_empty() {
+        return Vec::new();
+    }
+    let rows = photocraft_compose::band_rows_for(area.width(), (BAKE_BAND_PIXELS / u64::from(area.width().max(1))).max(1) as i32);
+    let mut bands = Vec::new();
+    let mut y = area.y0;
+    while y < area.y1 {
+        let y1 = y.saturating_add(rows).min(area.y1);
+        bands.push(photocraft_geom::Rect::new(area.x0, y, area.x1, y1));
+        y = y1;
+    }
+    bands
+}
+
+/// Refuse a bake whose dense buffers or output tiles cannot be bounded. Unlike
+/// [`check_render_area`], this bounds one band at a time (at most [`BAKE_BAND_CAP_PIXELS`]
+/// pixels per band) and the output surface's tiles, so an area past the compositor's
+/// single-render cap still bakes when its bands and tiles fit.
+fn check_bake_plan(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFormat) -> Result<()> {
+    if area.is_empty() {
+        return Ok(());
+    }
+    crate::allocation::check_layer_tiles(area, &fmt, PURPOSE)?;
+    let channel_bytes = 4 * fmt.channels() as u64;
+    let bytes = 16 + channel_bytes;
+    for band in bake_plan(area) {
+        crate::allocation::check_dense_within(band, bytes, BAKE_BAND_CAP_PIXELS * bytes, PURPOSE)?;
+        if cfg!(target_pointer_width = "32") {
+            crate::allocation::check_dense_within(band, 16.max(channel_bytes), isize::MAX as u64, PURPOSE)?;
+            let px = u64::from(band.width()) * u64::from(band.height());
+            let (render, data) = (16 * px, channel_bytes * px);
+            // One trial reservation each, as the two buffers are allocated one after the other; one
+            // trial for their sum would fail past `isize::MAX` bytes whatever memory is free.
+            photocraft_engine_core::memory_gate::ensure("rasterize the layer style", render)?;
+            photocraft_engine_core::memory_gate::ensure("rasterize the layer style", data)?;
+            // Both are live at once: they must fit the linear memory left (a reading, not a reservation).
+            let both = render + data;
+            if photocraft_raster::headroom::below(both + photocraft_raster::headroom::RESERVE) {
+                return Err(crate::allocation::error(PURPOSE, &format!("about {} MB for the render and the converted pixels", both.div_ceil(1 << 20))));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The layer rendered alone for the bake: visible, Normal (except Dissolve), and with the
+/// backdrop-dependent settings dropped.
+fn alone_layer(l: &Layer) -> Layer {
+    let mut alone = l.clone();
+    alone.visible = true;
+    if alone.blend != BlendMode::Dissolve {
+        alone.blend = BlendMode::Normal;
+    }
+    alone.clipped = false;
+    alone.advanced.knockout = Knockout::None;
+    for [_, underlying] in &mut alone.blend_if.ranges {
+        *underlying = BlendRange::FULL;
+    }
+    alone.excluded_channels = 0;
+    alone
+}
+
+/// Render `alone` alone over `area` into a sparse surface, one band at a time. The stack is
+/// restored before any error returns, and the caller only installs the surface after this
+/// succeeds, so a refused band leaves the document as it was. `band_rows` is the compositor's
+/// band height (a whole number of render-tile rows); `render_bands` cuts spatial margins at
+/// `area`, not at each band, so seams do not appear.
+fn bake_surface(doc: &mut photocraft_doc::Document, area: photocraft_geom::Rect, alone: Layer, fmt: photocraft_color::PixelFormat, band_rows: i32) -> Result<Surface> {
+    let mut px = Surface::new(fmt);
+    if area.is_empty() {
+        return Ok(px);
+    }
+    let stack = std::mem::replace(&mut doc.layers, vec![alone].into());
+    let space = photocraft_compose::cmyk_space(doc);
+    let n = fmt.channels();
+    let result = photocraft_compose::try_render_bands(doc, area, band_rows, |band| -> std::result::Result<(), EngineError> {
+        if band.rect.is_empty() {
+            return Ok(());
+        }
+        let mut data = photocraft_raster::scratch::try_take(band.px.len() * n, 0.0f32)
+            .ok_or_else(|| crate::allocation::error(PURPOSE, "allocating a band's converted pixels"))?;
+        photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
+            for (p, out) in band.px.iter().zip(data.chunks_exact_mut(n)) {
+                from_rgba_into(&fmt, *p, out);
+            }
+        });
+        let written = px.try_write_region(band.rect, &data);
+        photocraft_raster::scratch::give(data);
+        written.map_err(|e| crate::allocation::error(PURPOSE, &format!("writing a band: {e:?}")))
+    });
+    doc.layers = stack;
+    match result {
+        Ok(()) => {
+            px.prune();
+            Ok(px)
+        }
+        Err(photocraft_compose::RenderBandsError::Allocation(e)) => Err(crate::allocation::error(PURPOSE, &format!("rendering a band: {e:?}"))),
+        Err(photocraft_compose::RenderBandsError::Sink(e)) => Err(e),
+    }
+}
+
 /// Bake one layer (type, shape, fill and Smart Object content is rasterized first, in the same
 /// history step). Returns false when the layer has nothing to bake.
 fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
@@ -118,40 +233,10 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         let channels_applied = photocraft_compose::channel_weights(&l, doc.mode).is_some();
         // The pixels (also those past the canvas) and everything the effects reach from them.
         let area = render_area(doc, &l);
-        check_render_area(area, fmt)?;
-        let mut alone = l.clone();
-        alone.visible = true;
-        // Dissolve needs no backdrop: its dither goes into the pixels.
-        if alone.blend != BlendMode::Dissolve {
-            alone.blend = BlendMode::Normal;
-        }
-        alone.clipped = false;
-        // These depend on the layers beneath.
-        alone.advanced.knockout = Knockout::None;
-        for [_, underlying] in &mut alone.blend_if.ranges {
-            *underlying = BlendRange::FULL;
-        }
-        alone.excluded_channels = 0;
-        let mut px = Surface::new(fmt);
-        if !area.is_empty() {
-            // Render the layer on its own with the document's settings (mode, depth, global
-            // light, patterns), then put the real stack back.
-            let stack = std::mem::replace(&mut doc.layers, vec![alone].into());
-            let buf = photocraft_compose::render(doc, area);
-            doc.layers = stack;
-            if !buf.rect.is_empty() {
-                let n = fmt.channels();
-                let mut data = vec![0.0f32; buf.px.len() * n];
-                // Separate CMYK through the document's profile, the one the render read it with.
-                photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || {
-                    for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-                        from_rgba_into(&fmt, *p, out);
-                    }
-                });
-                px.write_region(buf.rect, &data);
-            }
-        }
-        px.prune();
+        check_bake_plan(area, fmt)?;
+        let band_rows = bake_plan(area).first().map_or(0, |b| b.height() as i32);
+        let alone = alone_layer(&l);
+        let px = bake_surface(doc, area, alone, fmt, band_rows)?;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         l.content = LayerContent::Raster(px);
         if unlock {
