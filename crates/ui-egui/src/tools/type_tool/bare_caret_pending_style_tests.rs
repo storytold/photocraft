@@ -211,14 +211,17 @@ fn bare_caret_leading_keeps_doing_nothing() {
     let id = add_text(&mut app, TEXT);
     edit_at_caret(&mut app, 4);
 
-    testing::key(&mut app, Key::ArrowDown, Modifiers::ALT);
-    testing::key(&mut app, Key::ArrowUp, Modifiers::ALT);
+    for key in [Key::ArrowDown, Key::ArrowUp] {
+        testing::key(&mut app, key, Modifiers::ALT);
+        let ed = app.ui.text_edit.as_ref().expect("the edit is open");
+        assert_eq!((ed.anchor, ed.caret), (4, 4), "{key:?} does not move the caret");
+    }
     assert!(app.ui.type_insertion_style.is_none(), "leading sets no pending style");
     crate::tools::type_tool::host::type_text(&mut app, "X");
     super::commit(&mut app);
     assert_eq!(runs(&app, id), vec![("ABCDXEFGH\nIJKLMNOP".into(), 48.0, 0.0, None)], "auto leading stays untouched");
 
-    // With a selection both keys work here, so it is the bare caret that makes them do nothing.
+    // With a selection both keys work on this host.
     edit_at_caret(&mut app, 4);
     app.ui.text_edit.as_mut().expect("the edit is open").anchor = 0;
     testing::frame(&mut app);
@@ -229,5 +232,5 @@ fn bare_caret_leading_keeps_doing_nothing() {
         after[0].3.expect("the key steps the leading")
     };
     let down = press(Key::ArrowDown);
-    assert!(press(Key::ArrowUp) < down, "the two keys step opposite ways");
+    assert!(press(Key::ArrowUp) < down, "Alt+Up leaves less leading than Alt+Down");
 }
