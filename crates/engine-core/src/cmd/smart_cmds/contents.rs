@@ -646,8 +646,8 @@ pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Replace Contents with a file the caller already read, for the smart object `p` names (`layer`,
-/// else the active layer) and placed as its `fit` says ([`Fit`]): the body of the command minus its
-/// ambient path read (#8061).
+/// else the active layer) and placed as its `fit` says ([`Fit`]) (#8061). Only the bytes are known, so a linked smart
+/// object is embedded and the result's `warnings` say so, where the command itself keeps it linked (#31771).
 pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
     let fit = Fit::from_params("layer.smartObjects.replaceContents", p)?;
     let id = replace_target(s, p)?;
@@ -687,14 +687,17 @@ fn embed_with_warning(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<
 }
 
 /// Replace Contents with the file at `path`, whose `bytes` the caller already read (#31771): a linked smart object and
-/// the copies sharing its contents link to it, any other embeds it. So does a linked one, with a warning, when a document
-/// can't link to a file at that path.
+/// the copies sharing its contents link to it, any other embeds it. So does a linked one, with a warning, when its old file
+/// doesn't open or a document can't link to a file at that path.
 pub fn replace_contents_with_file(s: &mut Session, id: LayerId, path: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
     let file = std::path::Path::new(path);
     // As the host splits it: on Unix a `\` is part of the file's name.
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or(path);
-    if !stays_linked(s, id)? {
+    if !links_to_a_file(&s.active().ok_or(EngineError::NoDocument)?.doc, id)? {
         return replace_source(s, id, name, bytes, fit, None);
+    }
+    if !linked_file_opens(s, id)? {
+        return embed_with_warning(s, id, name, bytes, fit, "the file it was linked to is missing or can't be opened");
     }
     match link_to(s, file) {
         Some(link) => replace_source(s, id, name, bytes, fit, Some(link)),
@@ -730,13 +733,13 @@ fn links_to_a_file(doc: &Document, id: LayerId) -> Result<bool> {
     Ok(!elsewhere)
 }
 
-/// Whether Replace Contents keeps smart object `id` linked. One whose linked file is missing was not measured, so it is
-/// embedded as before.
-fn stays_linked(s: &Session, id: LayerId) -> Result<bool> {
+/// Whether the file smart object `id` is linked to is there and may be read. One whose file is missing was not measured,
+/// so Replace Contents embeds it as before.
+fn linked_file_opens(s: &Session, id: LayerId) -> Result<bool> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source = &smart(&st.doc, id)?.source;
     let SmartSource::Linked { path } = source else { return Ok(false) };
-    if !links_to_a_file(&st.doc, id)? || super::authorize_source(s, "layer.smartObjects.replaceContents", &st.doc, source).is_err() {
+    if super::authorize_source(s, "layer.smartObjects.replaceContents", &st.doc, source).is_err() {
         return Ok(false);
     }
     Ok(crate::doc_path::resolve_in(path, st.link_path().map(std::path::Path::new)).is_ok_and(|file| file.is_file()))

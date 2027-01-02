@@ -154,15 +154,28 @@ fn an_object_whose_file_is_kept_in_the_psd_stays_embedded() {
     }
 }
 
-/// Not measured, so it stays as it was before #31771.
+/// Not measured, so it is embedded as it was before #31771, and the result says so.
 #[test]
-fn an_object_whose_linked_file_is_missing_is_embedded() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut s, ids) = two_copies(dir.path(), true);
-    std::fs::remove_file(dir.path().join("first.png")).unwrap();
-    let green = png(dir.path(), "green.png", [20, 10], [0, 200, 0]);
-    s.execute(REPLACE, json!({"layer": ids[0].0, "path": green})).unwrap();
-    assert_eq!(ids.map(|id| embedded_name(&s, id)), [Some("green.png".into()), Some("green.png".into())]);
+fn an_object_whose_linked_file_does_not_open_is_embedded_with_a_warning() {
+    for broken in ["missing", "a folder", "refused"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, ids) = two_copies(dir.path(), true);
+        let old_file = dir.path().join("first.png");
+        match broken {
+            "missing" => std::fs::remove_file(&old_file).unwrap(),
+            "a folder" => {
+                std::fs::remove_file(&old_file).unwrap();
+                std::fs::create_dir(&old_file).unwrap();
+            }
+            _ => s.authorize = Some(|cmd, _| Err(crate::EngineError::Other(format!("{cmd} is refused")))),
+        }
+        let green = png(dir.path(), "green.png", [20, 10], [0, 200, 0]);
+        let bytes = std::fs::read(&green).unwrap();
+        let result = crate::smart_cmds::replace_contents_with_file(&mut s, ids[0], &green, bytes, crate::smart_cmds::Fit::Contents).unwrap();
+        assert_eq!(ids.map(|id| embedded_name(&s, id)), [Some("green.png".into()), Some("green.png".into())], "{broken}");
+        let told = warnings(&result).iter().filter(|w| w.starts_with("green.png was embedded, not linked: the file it was linked to")).count();
+        assert_eq!(told, 1, "{broken}: {result}");
+    }
 }
 
 /// Contents opened from a linked file have no path of their own: their links are relative to that file's folder.
