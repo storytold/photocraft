@@ -71,6 +71,12 @@ pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: 
     masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
 }
 
+/// Why a fired entry of the menu does nothing (it has no behaviour yet): the hint its greyed row shows. Automation
+/// is refused with it, so it is never told the entry ran.
+pub(crate) fn unavailable(app: &PhotocraftApp, command: &CommandRef) -> Option<String> {
+    adjustments::unavailable(app, command)
+}
+
 #[cfg(test)]
 mod combine_shapes_tests;
 #[cfg(test)]

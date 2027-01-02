@@ -106,18 +106,30 @@ fn black_white_layer_lists_expected_rows_separators_and_disabled_hints() {
         "Reset Black & White is greyed at defaults"
     );
 
-    // Firing any disabled row changes nothing, adds no history, and does not toggle Auto-Select Parameter.
+    // Firing a row that has no behaviour yet changes nothing, adds no history, does not toggle Auto-Select Parameter,
+    // and says so in the status bar and to automation instead of reporting success.
     let before = history(&app);
-    for command in [
-        PropertiesCommand::AutoSelectParameter,
-        PropertiesCommand::AutoSelectTargetedAdjustmentTool,
-        PropertiesCommand::SaveBlackWhitePreset,
-        PropertiesCommand::LoadBlackWhitePreset,
-        PropertiesCommand::DeleteBlackWhitePreset,
-        PropertiesCommand::ResetBlackWhite,
+    for (command, hint) in [
+        (PropertiesCommand::AutoSelectParameter, "Not available for Black & White layers yet."),
+        (PropertiesCommand::AutoSelectTargetedAdjustmentTool, "Not available for Black & White layers yet."),
+        (PropertiesCommand::SaveBlackWhitePreset, "Saving Black & White presets is not available yet."),
+        (PropertiesCommand::LoadBlackWhitePreset, "Loading Black & White presets is not available yet."),
+        (PropertiesCommand::DeleteBlackWhitePreset, "Built-in and custom presets cannot be deleted."),
     ] {
+        app.ui.status.clear();
+        app.ui.status_error = false;
         fire(&mut app, &cmd(command));
+        assert_eq!((app.ui.status.as_str(), app.ui.status_error), (crate::i18n::t(hint), true), "{hint}");
+        let ctx = app.ctx().clone();
+        let refused = crate::menus::invoke::invoke_typed(&mut app, &ctx, &cmd(command), json!({}));
+        assert!(
+            matches!(&refused, Err(photocraft_engine::EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, message }) if message == crate::i18n::t(hint)),
+            "{hint}: {refused:?}"
+        );
     }
+    app.ui.status.clear();
+    app.ui.status_error = false;
+    fire(&mut app, &cmd(PropertiesCommand::ResetBlackWhite));
     assert_eq!(history(&app), before);
     assert!(!super::adjustments::auto_select(app.ctx()), "Auto-Select Parameter stays off when fired on Black & White");
     assert!(app.ui.status.is_empty(), "{}", app.ui.status);
@@ -142,6 +154,19 @@ fn black_white_layer_lists_expected_rows_separators_and_disabled_hints() {
         "Threshold keeps its own rows"
     );
     assert!(state(&app, &cmd(PropertiesCommand::AutoSelectParameter)).is_enabled(), "Auto-Select Parameter stays enabled on sibling layers");
+
+    // Turned on there, the setting shows on the Black & White layer's row too, which stays greyed.
+    fire(&mut app, &cmd(PropertiesCommand::AutoSelectParameter));
+    assert!(super::adjustments::auto_select(app.ctx()));
+    app.run("layer.select", json!({"layer": layer.0})).unwrap();
+    app.ui.mask_target = false;
+    let auto_row = state(&app, &cmd(PropertiesCommand::AutoSelectParameter));
+    assert_eq!((auto_row.is_enabled(), auto_row.is_checked()), (false, Some(true)), "Auto-Select Parameter shows the saved value on Black & White");
+    let threshold = app.session.active().unwrap().doc.layers.iter().find(|l| l.id != layer && matches!(l.content, LayerContent::Adjustment(_))).unwrap().id;
+    app.run("layer.select", json!({"layer": threshold.0})).unwrap();
+    app.ui.mask_target = false;
+    fire(&mut app, &cmd(PropertiesCommand::AutoSelectParameter));
+    assert!(!super::adjustments::auto_select(app.ctx()));
 
     let background = app.session.active().unwrap().doc.layers.first().unwrap().id;
     app.run("layer.select", json!({"layer": background.0})).unwrap();
@@ -197,6 +222,70 @@ fn reset_black_white_restores_defaults_clears_custom_and_preserves_found_in_one_
 
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(black_white(h.state(), layer), edited, "one Undo restores the pre-reset settings");
+}
+
+/// Starts the harness on a Black & White layer whose Reds the test types to `reds`, so its Preset shows Custom.
+fn type_reds(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, reds: &str) {
+    h.get_by_role_and_label(Role::SpinButton, "Reds").click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text(reds.to_owned()));
+    h.run_steps(1);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+}
+
+#[test]
+fn reset_black_white_on_one_layer_keeps_the_custom_mark_of_another() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut app, first) = app();
+    app.run("layer.setAdjustment", json!({"layer": first.0, "reds": 120})).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    panel_docking::show_panel(&mut app, "properties", Some(true)).unwrap();
+    app.run("window.panel.iconic", json!({"panel": "properties", "iconic": false})).unwrap();
+    panel_docking::show_panel(&mut app, "properties", Some(true)).unwrap();
+    let mut h = app_harness(app);
+    type_reds(&mut h, "95");
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"));
+    let ctx = h.state().ctx().clone();
+    assert!(crate::adjust_editors::black_white_presets::has_custom(&ctx, doc, first));
+
+    // A second, edited layer is reset before its own editor has drawn.
+    h.state_mut().run("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap();
+    let second = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("layer.setAdjustment", json!({"layer": second.0, "reds": 10})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    fire(h.state_mut(), &cmd(PropertiesCommand::ResetBlackWhite));
+    assert_eq!(black_white(h.state(), second).0, [40.0, 60.0, 40.0, 60.0, 20.0, 80.0]);
+    assert!(crate::adjust_editors::black_white_presets::has_custom(&ctx, doc, first), "the first layer keeps its Custom mark");
+
+    h.state_mut().run("layer.select", json!({"layer": first.0})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"), "the first layer still shows Custom");
+}
+
+#[test]
+fn reset_black_white_returns_a_custom_preset_at_default_values_to_default() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut app, layer) = app();
+    app.run("layer.setAdjustment", json!({"layer": layer.0, "reds": 47})).unwrap();
+    panel_docking::show_panel(&mut app, "properties", Some(true)).unwrap();
+    app.run("window.panel.iconic", json!({"panel": "properties", "iconic": false})).unwrap();
+    panel_docking::show_panel(&mut app, "properties", Some(true)).unwrap();
+    let mut h = app_harness(app);
+    h.run_steps(4);
+    type_reds(&mut h, "40");
+    assert_eq!(black_white(h.state(), layer).0, [40.0, 60.0, 40.0, 60.0, 20.0, 80.0], "the values are the defaults again");
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"));
+    assert!(state(h.state(), &cmd(PropertiesCommand::ResetBlackWhite)).is_enabled(), "Reset Black & White can clear the Custom mark");
+
+    let before = history(h.state());
+    fire(h.state_mut(), &cmd(PropertiesCommand::ResetBlackWhite));
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Default"));
+    assert_eq!(history(h.state()), before, "no history state for a mark alone");
+    assert!(!state(h.state(), &cmd(PropertiesCommand::ResetBlackWhite)).is_enabled(), "greyed again at defaults");
 }
 
 #[test]

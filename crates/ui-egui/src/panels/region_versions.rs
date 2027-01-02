@@ -346,6 +346,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                     crate::type_panels_ui::color_picker::pending_key(app),
                     // Its Align To drop-down shows the Move tool's option, which the options bar's Align To also sets.
                     app.ui.tool_options.move_align_to_canvas,
+                    // A Black & White layer's Custom Preset mark is cleared by the menu's Reset with no document edit.
+                    super::properties::adjustments::custom_key(app),
                 ),
             ),
         ),
