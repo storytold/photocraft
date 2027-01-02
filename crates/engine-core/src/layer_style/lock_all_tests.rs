@@ -76,6 +76,23 @@ fn a_lock_all_layer_named_by_id_is_refused_while_another_layer_is_active() {
 }
 
 #[test]
+fn stroke_and_inner_shadow_naming_an_unlocked_layer_succeed_while_active_has_lock_all() {
+    let mut s = session();
+    let unlocked = active(&s);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let locked = active(&s);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    assert_ne!(active(&s), unlocked);
+    assert!(!s.is_enabled("layer.layerStyle.stroke"), "the Lock All active layer disables the menu entry");
+    assert!(!s.is_enabled("layer.layerStyle.innerShadow"), "the Lock All active layer disables the menu entry");
+
+    s.execute("layer.layerStyle.stroke", json!({"layer": unlocked.0, "size": 3})).unwrap();
+    s.execute("layer.layerStyle.innerShadow", json!({"layer": unlocked.0, "distance": 4})).unwrap();
+    assert_eq!(effects(&s, locked).len(), 0, "the active Lock All layer stays unchanged");
+    assert_eq!(effects(&s, unlocked).len(), 2, "the named unlocked layer received stroke and innerShadow");
+}
+
+#[test]
 fn copy_layer_style_and_hide_all_effects_stay_enabled_under_lock_all() {
     let mut s = session();
     s.execute("layer.layerStyle.stroke", json!({})).unwrap();
