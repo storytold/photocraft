@@ -254,3 +254,19 @@ fn width_typed_with_the_link_off_keeps_the_active_layer_alone() {
     assert_eq!(after[0], before[0], "the other layer stays");
     assert_ne!(after[1], before[1], "the active layer changed");
 }
+
+/// The link is a W/H setting: with it off a typed X still moves both selected type layers, as with it on.
+#[test]
+fn x_typed_with_the_link_off_still_moves_both_type_layers() {
+    let (mut h, [a, b, _]) = harness();
+    select(&mut h, &[a, b]);
+    h.state_mut().ui.properties_linked = false;
+    h.run_steps(2);
+    let before = frames(&mut h, &[a, b]);
+    let [_, _, x, _] = values(&h);
+    type_into(&mut h, "X position", &format!("{}", x + 50.0));
+    let after = frames(&mut h, &[a, b]);
+    for i in 0..2 {
+        assert_eq!(after[i][0] - before[i][0], 50.0, "layer {i} moved");
+    }
+}
