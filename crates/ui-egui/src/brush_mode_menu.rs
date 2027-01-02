@@ -347,6 +347,9 @@ fn document_enabled(app: &PhotocraftApp, item: Item) -> bool {
     if !allowed_on_layer_mask(item) && brush_on_ink(app) {
         return false;
     }
+    if app.ui.tool == Tool::Brush && matches!(item, Item::Behind | Item::Clear) && shows_normal(app, Tool::Brush) {
+        return false;
+    }
     let (mode, depth) = (st.doc.mode, st.doc.depth);
     let blend = match item {
         Item::Blend(m) => Some(m),
@@ -378,6 +381,17 @@ fn document_enabled(app: &PhotocraftApp, item: Item) -> bool {
 /// naming it (#28559).
 pub(crate) fn pencil_shows_normal(app: &PhotocraftApp) -> bool {
     !document_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
+}
+
+/// Whether a Behind or Clear chosen for `tool` reads and paints as Normal on this target, and stays stored for the next
+/// one: the Pencil's targets ([`pencil_shows_normal`]), and an alpha channel for the Brush (#27015). The Brush's other
+/// targets without transparency were not measured.
+pub(crate) fn shows_normal(app: &PhotocraftApp, tool: Tool) -> bool {
+    match tool {
+        Tool::Brush => crate::panels::color::alpha_target(app),
+        Tool::Pencil => pencil_shows_normal(app),
+        _ => false,
+    }
 }
 
 /// Leaving the Pencil on a target measured to refuse Behind and Clear commits the shown Normal (#28572): an Indexed
@@ -491,11 +505,7 @@ pub(crate) fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static st
 /// The checked row: `tool`'s current mode, as its options bar shows it.
 pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
     let item = stored(app, tool)?;
-    if tool == Tool::Pencil && matches!(item, Item::Behind | Item::Clear) && pencil_shows_normal(app) {
-        Some(Item::Blend(BlendMode::Normal))
-    } else {
-        Some(item)
-    }
+    if matches!(item, Item::Behind | Item::Clear) && shows_normal(app, tool) { Some(Item::Blend(BlendMode::Normal)) } else { Some(item) }
 }
 
 /// The chosen mode even if this target displays a different value.
@@ -707,6 +717,10 @@ mod clone_stamp_behind_tests;
 #[cfg(test)]
 #[path = "paint_bucket_right_click_menu_tests.rs"]
 mod paint_bucket_right_click_menu_tests;
+
+#[cfg(test)]
+#[path = "brush_mode_alpha_channel_tests.rs"]
+mod brush_mode_alpha_channel_tests;
 
 #[cfg(test)]
 #[path = "brush_mode_ink_target_tests.rs"]
