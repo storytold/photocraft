@@ -279,3 +279,29 @@ fn translucent_skin_is_protected_in_a_selection() {
         skin(piece.rgba(x, 1), &format!("the preview at x {x}"));
     }
 }
+
+/// Unselected pixels are not protected by their colour: skin-coloured pixels between two selected ones give their
+/// place to the seams, and the selected pixels stay (in the box's preview, which shares the computation).
+#[test]
+fn unselected_skin_colours_do_not_take_the_place_of_selected_pixels() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 1, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "L"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("paint", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 6, 1), &[0.9, 0.7, 0.55, 1.0]);
+        surface.fill_rect(Rect::new(0, 0, 1, 1), &[0.5, 0.5, 0.5, 1.0]);
+        surface.fill_rect(Rect::new(5, 0, 6, 1), &[0.5, 0.5, 0.5, 1.0]);
+        let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        sel.fill_rect(Rect::new(0, 0, 1, 1), &[1.0]);
+        sel.fill_rect(Rect::new(5, 0, 6, 1), &[1.0]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    let p = json!({"width": 4, "amount": 100, "protectSkinTones": true});
+    let preview = super::ContentAwareScalePreview::new(&s, &p, 4096).unwrap();
+    let piece = preview.run(&crate::jobs::JobCtx::new()).unwrap();
+    assert!(piece.rgba(0, 0)[3] > 0.5 && piece.rgba(3, 0)[3] > 0.5, "the selected end pixels stay: {:?} {:?}", piece.rgba(0, 0), piece.rgba(3, 0));
+}

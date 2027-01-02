@@ -98,7 +98,7 @@ fn cas_pixels(
     use photocraft_algo::seam::{carve_with, resize_bilinear};
     let n = fmt.channels();
     if skin_tones {
-        protect = Some(with_skin_tones(img, (w, h), fmt, protect));
+        protect = Some(with_skin_tones(img, (w, h), fmt, protect, false));
     }
     ctx.check()?;
     let carved = if amount > 0.0 {
@@ -115,9 +115,13 @@ fn cas_pixels(
 }
 
 /// The protection map `protect` with the skin tones of `img` (`fmt`, `w` x `h`) added.
-fn with_skin_tones(img: &[f32], (w, h): (usize, usize), fmt: PixelFormat, protect: Option<Vec<f32>>) -> Vec<f32> {
+fn with_skin_tones(img: &[f32], (w, h): (usize, usize), fmt: PixelFormat, protect: Option<Vec<f32>>, lifted: bool) -> Vec<f32> {
     let rgba: Vec<f32> = img.chunks_exact(fmt.channels().max(1)).flat_map(|px| to_rgba(&fmt, px)).collect();
-    let skin = photocraft_algo::seam::skin_mask(w, h, 4, &rgba);
+    let mut skin = photocraft_algo::seam::skin_mask(w, h, 4, &rgba);
+    // A lifted pixel with no coverage is unselected: its colour is kept only for the unpremultiply, not protected.
+    if lifted {
+        skin.iter_mut().zip(rgba.chunks_exact(4)).filter(|(_, px)| px[3] <= 0.0).for_each(|(s, _)| *s = 0.0);
+    }
     match protect {
         Some(pm) => pm.iter().zip(&skin).map(|(a, b)| a.max(*b)).collect(),
         None => skin,
@@ -260,7 +264,7 @@ fn scale_lifted(
 ) -> Result<Vec<f32>> {
     let n = fmt.channels().max(1);
     // Skin tones are found in the pixels' own colours, before they are premultiplied.
-    let protect = if skin_tones { Some(with_skin_tones(&img, size, fmt, protect)) } else { protect };
+    let protect = if skin_tones { Some(with_skin_tones(&img, size, fmt, protect, true)) } else { protect };
     for px in img.chunks_exact_mut(n) {
         if let Some((a, colour)) = px.split_last_mut() {
             colour.iter_mut().for_each(|c| *c *= *a);

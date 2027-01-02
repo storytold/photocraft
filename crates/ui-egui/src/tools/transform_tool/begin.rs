@@ -881,7 +881,6 @@ pub(crate) fn begin_content_aware(
     if region.is_empty() {
         return Err("Could not scale: the layer is empty".into());
     }
-    crate::type_tool::commit(app);
     let rect = [region.x0 as f64, region.y0 as f64, region.x1 as f64, region.y1 as f64];
     let session = app.ui.alloc_id();
     // The last session's Amount, Protect channel and skin tones (#30921); the link is on at every start (#30922).
@@ -893,6 +892,8 @@ pub(crate) fn begin_content_aware(
     let mut pd = (*doc).clone();
     photocraft_engine::edit_menu_cmds::content_aware_scale_vacate(&mut pd, id, region, app.session.tools.background).map_err(|e| e.to_string())?;
     let lifted = photocraft_engine::edit_menu_cmds::content_aware_scale_source(&doc, id, region).map_err(|e| e.to_string())?;
+    // After the steps that can refuse, so a refused box leaves the pending type edit as it was.
+    crate::type_tool::commit(app);
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let above = Above::new(&app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc)), id, max_side);
     above.hide_in(&mut pd.layers);
