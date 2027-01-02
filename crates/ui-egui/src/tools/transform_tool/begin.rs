@@ -231,9 +231,9 @@ pub(crate) fn refuse_locked(app: &mut PhotocraftApp, message: &'static str) -> S
     message.into()
 }
 
-/// The target for Free Transform and its guards. In Multichannel mode with `all_inks` set, the
-/// first ink only stands for the composite, so keep the ordinary composite/layer target
-/// (matching `targeted_channel` in `channel_cmds::targeting`).
+/// The target for Free Transform and its guards. In Multichannel mode with several inks targeted
+/// (`all_inks` with more than one ink plate), the first ink only stands for the composite, so keep
+/// the ordinary composite/layer target (matching `targeted_channel` in `channel_cmds::targeting`).
 fn transform_target(app: &PhotocraftApp) -> serde_json::Value {
     if all_inks_targeted(app) {
         return json!("pixels");
@@ -241,10 +241,11 @@ fn transform_target(app: &PhotocraftApp) -> serde_json::Value {
     crate::canvas::paint_target(app)
 }
 
-/// Every ink of a Multichannel document is targeted: the picture is held in the ink plates, and the
-/// Background layer the box would open on is empty.
+/// Every ink of a multi-ink Multichannel document is targeted: the picture is held in the ink
+/// plates, and the Background layer the box would open on is empty. A one-ink document (such as
+/// Grayscale converted to Multichannel) is a single target and keeps opening on that ink.
 fn all_inks_targeted(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.channel_view.all_inks && st.doc.mode == photocraft_doc::ColorMode::Multichannel)
+    app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Multichannel && st.channel_view.several_inks(&st.doc))
 }
 
 /// Why Free Transform refuses while every ink is targeted: it moves one plate, so the plates would no
@@ -621,7 +622,7 @@ pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64,
 
 /// The lone video layer a transform box would open on; the caller checks whether a path takes the box instead.
 fn video_layer(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
-    if app.ui.transform.is_some() || app.transform_preparing.is_some() {
+    if app.ui.transform.is_some() || app.transform_preparing.is_some() || all_inks_targeted(app) {
         return None;
     }
     let state = app.session.active()?;
