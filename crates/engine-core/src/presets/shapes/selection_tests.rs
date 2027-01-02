@@ -34,10 +34,25 @@ fn every_builtin_resolves_to_the_stored_outline_by_name_and_position() {
                 assert_eq!(name, item.name);
                 assert!(std::ptr::eq(path, &item.path));
             }
-            assert_eq!(selected_preset(&s, &item.name, None).as_ref(), Some(item));
-            assert_eq!(selected_preset(&s, &item.name, Some((&group.name, ii))).as_ref(), Some(item));
+            assert_eq!(selected_preset(&s, &item.name, None, None).as_ref(), Some(item));
+            assert_eq!(selected_preset(&s, &item.name, Some((&group.name, ii)), Some(&item.path)).as_ref(), Some(item));
         }
     }
+}
+
+#[test]
+fn preview_follows_the_saved_outline_after_a_namesake_takes_its_position() {
+    let mut s = crate::session();
+    let mut items = s.presets().shapes[0].items[..2].to_vec();
+    for item in &mut items {
+        item.name = "Shared".into();
+    }
+    let saved = items[1].clone();
+    s.presets_mut().shapes = vec![Group::new("Set", items)];
+    let old_row = Some(("Set", 0));
+    assert_eq!(selected_preset(&s, "Shared", old_row, Some(&saved.path)), Some(saved.clone()));
+    s.presets_mut().shapes[0].items.pop();
+    assert_eq!(selected_preset(&s, "Shared", old_row, Some(&saved.path)).as_ref(), s.presets().shapes[0].items.first());
 }
 
 /// Measure only name resolution and fitting the outline. No rendering, history or layer creation.

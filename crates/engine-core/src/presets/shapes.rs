@@ -368,12 +368,21 @@ fn at_position(s: &Session, group: &str, position: usize) -> Option<(usize, usiz
     if position < defined { Some((groups.len(), position)) } else { shape_at_position(groups, group, position - defined, false) }
 }
 
-/// Resolve a tool selection for preview. A stale position falls back to the first
-/// exact name, matching the tool's retry when it places a shape.
-pub fn selected_preset(s: &Session, name: &str, position: Option<(&str, usize)>) -> Option<ShapePreset> {
+/// Match the picker's shape_at_as order without cloning the groups. If the row
+/// moved, prefer the saved outline among namesakes before falling back to name.
+pub fn selected_preset(s: &Session, name: &str, position: Option<(&str, usize)>, outline: Option<&Path>) -> Option<ShapePreset> {
+    let library = &s.presets().shapes;
     let (gi, ii) = position
         .and_then(|(group, index)| at_position(s, group, index))
-        .filter(|&at| shape_at(s, at).is_some_and(|(actual, _)| actual == name))
+        .filter(|&at| shape_at(s, at).is_some_and(|(actual, path)| actual == name && outline.is_none_or(|p| p == path)))
+        .or_else(|| {
+            let path = outline?;
+            library
+                .iter()
+                .enumerate()
+                .find_map(|(gi, g)| g.items.iter().position(|s| s.name == name && &s.path == path).map(|ii| (gi, ii)))
+                .or_else(|| s.edit_state.custom_shapes.iter().position(|s| s.name == name && &s.path == path).map(|ii| (library.len(), ii)))
+        })
         .or_else(|| by_name(s, name, None))?;
     if gi == s.presets().shapes.len() {
         let shape = s.edit_state.custom_shapes.get(ii)?;

@@ -111,8 +111,9 @@ fn arrange_requests_each_documents_window_size_on_scaled_displays() {
     let window = Rect::from_min_size(app_window().min, vec2(1800.0, 1200.0));
     let sources = [(500, 360), (600, 440)];
     for scale in [1.0, 1.25, 2.0] {
-        for (command, count) in [("floatInWindow", 1), ("floatAllInWindows", 2)] {
+        for (command, count, rulers) in [("floatInWindow", 1, false), ("floatInWindow", 1, true), ("floatAllInWindows", 2, false)] {
             let (mut app, ctx) = desktop(0, Some(window), scale);
+            app.ui.extras.rulers = rulers;
             for (number, &(width, height)) in sources[..count].iter().enumerate() {
                 app.run("file.new", json!({ "width": width, "height": height, "name": format!("doc {number}") })).expect("open test document");
             }
@@ -125,7 +126,8 @@ fn arrange_requests_each_documents_window_size_on_scaled_displays() {
             let docked_chrome = if command == "floatInWindow" {
                 let canvas = super::super::document_display::CanvasHost::main(docked);
                 let drawn = ToolHost::shown_space(&ctx, canvas.canvas_id()).expect("the docked document was drawn");
-                app.last_canvas_rect.size() - drawn.view.rect.size()
+                // The single docked view includes the strip it shares with the status bar.
+                app.last_canvas_rect.size() + vec2(0.0, scrollbars) - drawn.view.rect.size()
             } else {
                 // Float All has already moved the tabs when it sizes the new windows. None has drawn yet.
                 egui::Vec2::ZERO
