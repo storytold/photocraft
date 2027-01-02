@@ -945,7 +945,14 @@ impl PhotocraftApp {
     /// Record a written save of document `doc` as it was at `revision`: its name, path and saved
     /// state (unless a copy), the status, script events and the warnings.
     pub(crate) fn saved(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
+        self.saved_in(doc, revision, path, warnings, copy, None);
+    }
+
+    /// [`Self::saved`] for a background save whose worker saw the written file in `wrote` ([`write_pin`]).
+    pub(crate) fn saved_in(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool, wrote: Option<write_pin::Folder>) {
+        self.landed = wrote;
         self.saved_inner(doc, revision, path, warnings, copy, SaveKind::User);
+        self.landed = None;
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
@@ -1056,7 +1063,11 @@ impl PhotocraftApp {
             // it that began after the folder moved, and still leads elsewhere when recorded, ends it ([`Self::note_save_as`]).
             SaveKind::User => {
                 let save_as = self.save_as_writes.contains(&(doc, path.to_owned()));
-                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path || save_as && pin.moved()) {
+                // A background save whose worker saw the file land in another folder than the pinned one, whenever it
+                // started, put the document's file there: the pin no longer describes it.
+                let wrote = self.landed.take();
+                let landed_elsewhere = |pin: &write_pin::WritePin| wrote.as_ref().is_some_and(|folder| !pin.is_in(folder));
+                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path || landed_elsewhere(pin) || save_as && pin.moved()) {
                     self.write_pins.remove(&doc);
                 }
             }

@@ -132,12 +132,24 @@ pub struct SaveState {
     /// The version of the file right after it was written.
     #[cfg(not(target_arch = "wasm32"))]
     version: std::sync::OnceLock<craft::platform::watch::FileStamp>,
+    /// The folder the file's path led to right after it was written: where the bytes went, also when a link on the path
+    /// was pointed elsewhere while the worker ran (#26102).
+    #[cfg(not(target_arch = "wasm32"))]
+    folder: std::sync::OnceLock<crate::app::write_pin::Folder>,
 }
 
 impl SaveState {
     /// The worker has returned (or unwound): nothing of this save can still touch the file.
     pub fn finished(&self) -> bool {
         self.finished.load(Ordering::Acquire)
+    }
+
+    /// The folder the worker saw the written file in, when it could tell.
+    pub(crate) fn wrote_into(&self) -> Option<crate::app::write_pin::Folder> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.folder.get().cloned();
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 }
 
@@ -666,8 +678,13 @@ fn start_save_typed(
             let ctl = SaveCtl { job: ctx.clone() };
             let written = save(&snapshot, &target, &settings, &ctl).map_err(|e| if ctl.check().is_err() { EngineError::Cancelled } else { e })?;
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(version) = crate::doc_watch::version_at(&file) {
-                let _ = done.0.version.set(version);
+            {
+                if let Some(version) = crate::doc_watch::version_at(&file) {
+                    let _ = done.0.version.set(version);
+                }
+                if let Some(folder) = crate::app::write_pin::Folder::holding(&file) {
+                    let _ = done.0.folder.set(folder);
+                }
             }
             drop(done);
             Ok(written)
@@ -739,7 +756,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
                 // as an inline save does (#4962).
                 let previous = app.session.documents().iter().find(|st| st.doc.id == save.doc).map_or(save.revision, |st| st.saved_revision);
                 let revision = crate::services::saved_revision_after_write(!app.services.write_unconfirmed, save.revision, previous);
-                app.saved(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
+                app.saved_in(save.doc, revision, &save.path, &warnings_of(&v), save.copy, save.state.wrote_into());
             }
             #[cfg(not(target_arch = "wasm32"))]
             app.doc_watch.wrote(None);

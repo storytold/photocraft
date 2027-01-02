@@ -418,12 +418,12 @@ fn a_refused_second_save_as_leaves_the_running_save_as_ending_the_pin() {
     assert!(saved.is_ok(), "the first Save As ended the pin: {saved:?}");
 }
 
-/// Review of #35000: whether a Save As ends the pin is decided as it starts. One that started while the link still
-/// led to the pinned folder, and finished after the link was pointed elsewhere, keeps the pin: a File › Save is then
-/// refused, as the path leads to another folder than the one pinned. The stand-in worker writes no file, so the test
-/// does not say where the bytes went.
+/// Review of #35000: a Save As that started while the link still led to the pinned folder and finished after the link
+/// was pointed elsewhere wrote where the path led when the worker was done: the worker reports that folder (the
+/// stand-in writes no file, so it is the folder of the path), which is not the pinned one, so the document's file is
+/// in the new folder and the pin ends. A File › Save then writes there.
 #[test]
-fn a_save_as_started_before_the_link_moved_keeps_the_pin() {
+fn a_save_as_started_before_the_link_moved_and_written_after_it_ends_the_pin() {
     let roots = Roots::new();
     let writes = Writes::default();
     let gate: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::default();
@@ -437,6 +437,27 @@ fn a_save_as_started_before_the_link_moved_keeps_the_pin() {
     assert_eq!(first["pending"], true, "{first}");
     roots.retarget();
     finish_save(&mut app, &ctx, &gate);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let saved = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+    assert!(saved.is_ok(), "the file is in the new folder, so the pin ended: {saved:?}");
+}
+
+/// The same background Save As with the link left alone keeps the pin: the worker saw the file in the pinned folder.
+#[test]
+fn a_save_as_written_in_the_pinned_folder_keeps_the_pin() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let gate: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.psd".into())).unwrap();
+    app.services.save_file = Some(gated_user_save(&gate));
+    app.background_jobs = true;
+    let first = app.save_as_with(Some(roots.at("t.psd")), crate::FormatChoices::default()).unwrap();
+    assert_eq!(first["pending"], true, "{first}");
+    finish_save(&mut app, &ctx, &gate);
+    roots.retarget();
     app.session.execute("layer.new.layer", json!({})).unwrap();
     let saved = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
     assert!(saved.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "File › Save: {saved:?}");

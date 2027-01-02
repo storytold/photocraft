@@ -21,7 +21,7 @@ pub(crate) struct WritePin {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Folder {
+pub(crate) struct Folder {
     path: PathBuf,
     /// Device and inode on Unix: a folder put in place of the pinned one under the same path is another folder.
     #[cfg(unix)]
@@ -30,7 +30,7 @@ struct Folder {
 
 impl Folder {
     /// The folder that holds `file` now, links resolved.
-    fn holding(file: &str) -> Option<Folder> {
+    pub(crate) fn holding(file: &str) -> Option<Folder> {
         Folder::at(Path::new(file).parent().filter(|p| !p.as_os_str().is_empty())?)
     }
 
@@ -73,6 +73,11 @@ impl WritePin {
     /// the folder was moved, replaced or removed.
     pub(crate) fn moved(&self) -> bool {
         Folder::holding(&self.file).is_none_or(|now| now != self.folder)
+    }
+
+    /// Whether `folder` is the pinned one.
+    pub(crate) fn is_in(&self, folder: &Folder) -> bool {
+        self.folder == *folder
     }
 
     /// The file where it was pinned: its name in the pinned folder, while that folder is still where it was. `None`

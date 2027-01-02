@@ -958,6 +958,8 @@ pub struct PhotocraftApp {
     /// Save As writes under way, each for the file it makes the document's once written: one to a pinned file whose
     /// folder moved ends the pin then, not before ([`app::write_pin`], #26102).
     pub(crate) save_as_writes: Vec<(photocraft_doc::DocId, String)>,
+    /// The folder a background save's worker saw its file land in, while [`PhotocraftApp::saved_in`] records the save.
+    pub(crate) landed: Option<app::write_pin::Folder>,
     /// The open documents a save has still to hear about: are they bound to the file it wrote?
     pub(crate) other_files: app::other_files::OtherFiles,
     /// Open documents whose own file another app changes ([`doc_watch`]).

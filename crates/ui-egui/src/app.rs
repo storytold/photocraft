@@ -294,6 +294,7 @@ impl PhotocraftApp {
             write_pins: HashMap::new(),
             pending_write_pins: Vec::new(),
             save_as_writes: Vec::new(),
+            landed: None,
             other_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             doc_watch: Default::default(),
