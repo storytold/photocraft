@@ -216,12 +216,10 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
 }
 
 fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
-    let recovered = v
-        .get("documentId")
-        .and_then(Value::as_u64)
-        .zip(v.get("revision").and_then(Value::as_u64))
-        .and_then(|(id, revision)| app.session.documents().iter().find(|st| st.doc.id.0 == id).map(|st| (st.doc.id, revision, st.doc.name.clone())));
-    let Some((id, revision, name)) = recovered else {
+    let recovered = v.get("documentId").and_then(Value::as_u64).zip(v.get("revision").and_then(Value::as_u64)).and_then(|(id, revision)| {
+        app.session.documents().iter().find(|st| st.doc.id.0 == id).map(|st| (st.doc.id, revision, st.doc.name.clone(), st.path.clone()))
+    });
+    let Some((id, revision, name, path)) = recovered else {
         crate::notices::error(app, "The recovered document is no longer open".into());
         return;
     };
@@ -230,6 +228,12 @@ fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
     if let Some(adopt) = app.services.adopt_autosave.as_mut() {
         adopt(id.0, key);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = path.filter(|p| std::path::Path::new(p).is_absolute()) {
+        load_document_fonts(app.ctx().clone(), path);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = path;
     if v.get("firstDocument").and_then(Value::as_bool) == Some(true) {
         app.ui.chrome.home = None;
     }
@@ -237,6 +241,26 @@ fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
     let template = "Recovered {name}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
     app.ui.status_error = false;
+}
+
+/// Loads the fonts of the `Document Fonts` folder beside the file at `path`, as opening the file does (#5464): without
+/// them its type layers miss their fonts and are laid out with substitutes once they are edited. Recovery reads its own
+/// copy of the document, never the file. On a thread of its own, after the document is recovered, because the file may
+/// be on a drive that is gone or a server that doesn't answer. What the folder leaves out is only logged.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_document_fonts(ctx: egui::Context, path: String) {
+    let load = move || {
+        let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(&path));
+        for warning in fonts.warnings {
+            log::warn!("{path}: {warning}");
+        }
+        if !fonts.families.is_empty() {
+            ctx.request_repaint();
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("recovery-fonts".into()).spawn(load) {
+        log::warn!("loading the document fonts of a recovered file: {e}");
+    }
 }
 
 /// Recovery uses the existing job polling/progress/cancel path. Its successful result adopts
