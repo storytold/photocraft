@@ -903,6 +903,8 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::file_info_ui::take,
     adjust_dialog::take,
     layer_style::take,
+    // The Gradient tool's Gradient Editor (#28934).
+    crate::gradient_ui::editor::take,
     color_picker_ui::take,
     crate::type_panels_ui::color_picker::take,
     crate::type_panels_ui::options_dialog::take,

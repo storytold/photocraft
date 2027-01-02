@@ -20,8 +20,8 @@ use photocraft_engine::channel_cmds::ChannelTarget;
 use photocraft_engine::presets::PresetsExt;
 
 use super::{fill_layer_active, stops};
+use crate::PhotocraftApp;
 use crate::state::Tool;
-use crate::{PhotocraftApp, panel_docking};
 
 /// The modes a layer mask has no use for: they need colour (#18634). The reference greys them, with Behind, while a
 /// layer mask is the target.
@@ -171,8 +171,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             color.with_alpha(color.a * opacity)
         };
         let swatch = GradientSwatch::new(tl!("Gradient picker").to_string(), &tool_stops).sampler(&sampler).show(ui);
-        // In Gradient mode the preview toggles the presets as the arrow does. With a modifier held, in Classic gradient
-        // or with a gradient fill layer selected it opens the Gradient Editor (#28938).
+        // In Gradient mode the preview toggles the presets as the arrow does. With a modifier held or in Classic gradient
+        // it opens the Gradient Editor dialog; with a gradient fill layer selected, the Properties panel with that
+        // layer's rows (#28938, #28934).
         let picks = !classic && !fill_selected && ui.input(|input| input.modifiers.is_none());
         open_editor = swatch.clicked && !picks;
         let over = picks && swatch.response.contains_pointer();
@@ -290,7 +291,15 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     if open_editor {
-        let _ = panel_docking::show_panel(app, "gradientEditor", None);
+        // With a gradient fill layer selected the click shows its rows in Properties, which draws a mask's page while
+        // one of the layer's masks is targeted: ask for the layer's own page, as a just-created fill layer does. The
+        // mask stays targeted.
+        if let Some(layer) = super::selected_gradient(app)
+            && (app.ui.mask_target || app.ui.vector_mask_target)
+        {
+            app.ui.properties_layer = Some(layer.id.0);
+        }
+        super::editor::open(app);
     }
     if let Some(at) = presets {
         preset_picker(app, ui, at);

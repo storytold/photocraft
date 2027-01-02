@@ -149,6 +149,7 @@ impl PhotocraftApp {
                 self.ui.mask_target = t == ChannelTarget::LayerMask;
                 self.ui.vector_mask_target = t == ChannelTarget::VectorMask;
             }
+            self.show_gradient_fill_mask_page(true);
             self.sync_mask_targets();
         }
         // Find Layers sets the Layers panel's Name filter however it runs: the menu, the shortcut,
@@ -859,6 +860,35 @@ impl PhotocraftApp {
         }
     }
 
+    /// While the active gradient fill layer's vector mask is the target, Properties shows the mask's Density and
+    /// Feather, not the layer page the Gradient tool's preview click or the layer's creation asked for
+    /// (`properties_layer`). `pixel_mask` also gives its pixel mask that page, for an explicit target the user chose
+    /// (a new fill layer keeps its own page over its default mask).
+    fn show_gradient_fill_mask_page(&mut self, pixel_mask: bool) {
+        if !(self.ui.vector_mask_target || (pixel_mask && self.ui.mask_target)) {
+            return;
+        }
+        let Some(st) = self.session.active() else { return };
+        let gradient_fill = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::gradient_ui::fill_of(l).is_some());
+        if gradient_fill {
+            self.ui.properties_layer = None;
+        }
+    }
+
+    /// [`Self::show_gradient_fill_mask_page`] for the command `id` that a played action's step ran without the app's
+    /// command route: after a `channel.target` step that targets a mask of the active gradient fill layer, Properties
+    /// shows the mask.
+    pub(crate) fn show_gradient_fill_mask_page_of_channel_target(&mut self, id: &str) {
+        use photocraft_engine::channel_cmds::ChannelTarget;
+        let Some(st) = self.session.active().filter(|_| id.starts_with("channel.target")) else { return };
+        if !matches!(st.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask) {
+            return;
+        }
+        if st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::gradient_ui::fill_of(l).is_some()) {
+            self.ui.properties_layer = None;
+        }
+    }
+
     /// Updates secondary UI state following command execution.
     fn sync_command_side_effects(
         &mut self,
@@ -887,6 +917,7 @@ impl PhotocraftApp {
             self.ui.vector_mask_target = !masks.0 && masks.1;
             // Keep Properties on the new layer contents, as on main (#3369).
             self.ui.properties_layer = self.session.active().and_then(|st| st.active_layer).map(|l| l.0);
+            self.show_gradient_fill_mask_page(false);
         }
         if result.is_ok() && creates_adjustment_or_fill {
             // Properties comes to the front, shown and expanded, so the new layer's settings can
@@ -970,6 +1001,7 @@ impl PhotocraftApp {
             // mask made from a path becomes the active path.
             self.ui.vector_mask_target = true;
             self.ui.mask_target = false;
+            self.show_gradient_fill_mask_page(false);
             if matches!(id, "layer.vectorMask.currentPath" | "layer.vectorMask.fromPath") {
                 self.ui.selected_path = Some("layer".into());
                 self.ui.selected_path_saved = false;

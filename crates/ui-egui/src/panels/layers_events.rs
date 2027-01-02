@@ -1135,6 +1135,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             app.ui.vector_mask_target = p.as_bool().unwrap_or(false);
             app.ui.mask_target = false;
             app.ui.filter_mask_target = None;
+            if app.ui.vector_mask_target {
+                // A vector mask the user targets shows its own page, whichever layer page was asked for before.
+                app.ui.properties_layer = None;
+            }
             app.sync_mask_targets();
             continue;
         }

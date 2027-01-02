@@ -1206,6 +1206,10 @@ impl PanelSet {
             app.ui.filter_mask_target = None;
             app.ui.vector_mask_target = m;
             app.ui.mask_target &= !m;
+            if m {
+                // A vector mask targeted shows its own page, whichever layer page was asked for before.
+                app.ui.properties_layer = None;
+            }
             app.sync_mask_targets();
         }
         if let Some(m) = self.filter_mask_target {

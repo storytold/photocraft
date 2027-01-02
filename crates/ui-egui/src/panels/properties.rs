@@ -304,6 +304,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         Some(l) if crate::mask_props_ui::targeted(app, l) => Body::Mask,
         // New Invert and Posterize layers open on Adjustment even if creation supplied a vector mask.
         Some(l) if tabbed_title(&l.content).is_some() && app.ui.properties_layer == Some(l.id.0) => Body::Layer,
+        // A gradient fill layer the Gradient tool's preview click asked for keeps its own rows over a targeted vector mask.
+        Some(l) if app.ui.properties_layer == Some(l.id.0) && crate::gradient_ui::fill_of(l).is_some() => Body::Layer,
         Some(l) if crate::mask_props_ui::vector_targeted(app, l) => Body::VectorMask,
         _ if crate::doc_props_ui::shows_document(&doc, active) => Body::Document,
         _ => Body::Layer,
