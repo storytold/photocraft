@@ -946,6 +946,10 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
             ));
         }
     };
+    if move_contents && (dx, dy) != (0, 0) {
+        let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        check_translated_layer_bounds(l, dx, dy, true, cmd)?;
+    }
     let shift = s.edit(step, |doc, _| {
         if move_contents && (dx, dy) != (0, 0) {
             let snapshot = doc.clone();
@@ -972,31 +976,114 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 
-/// `layer.artboard.set` with a `layers` array: the size and background of every listed board in one
-/// undo step, "Edit Artboard" for one board and "Edit Artboards" for several (the options bar with
-/// boards selected). Only `width`, `height`, `background` and `color` apply to several boards; each
-/// board keeps its top-left corner and its stored preset name, and an axis without a value keeps its
-/// size. A board is listed by id, or by name as a recorded step names it, with its `occurrence` when
-/// several boards share the name. A size needs `resizeLayers: true`: an older version, which would
-/// apply only the background, does not know that parameter and so refuses the whole request.
+/// `layer.artboard.set` with a `layers` array: edits every listed board in one undo step,
+/// "Edit Artboard" for one board and "Edit Artboards" for several (used by the options bar and
+/// Properties panel, #33254, #31354). `width`, `height`, `x`, `y`, `preset`, `background`, `color`
+/// and `moveContents` apply to all listed boards; omitted axes keep each board's own value. A
+/// preset uses the orientation of the lowest listed board in the layer stack for all boards (its
+/// own width and height when that board is square). Moving contents refuses a listed board that
+/// holds another listed board that it would move. A board is listed by id, or by name as a
+/// recorded step names it, with its `occurrence` when several boards share the name. `width` and
+/// `height` require `resizeLayers: true`.
 fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    let ids = parse_several_ids(&d.doc, p, cmd)?;
+    if let Some(key) = ["layer", "rect", "name"].iter().find(|key| p.get(**key).is_some_and(|v| !v.is_null())) {
+        return Err(bad(cmd, format!("`{key}` does not apply to `layers`")));
+    }
+    let move_contents = match p.get("moveContents") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(v)) => *v,
+        Some(_) => return Err(bad(cmd, "`moveContents` must be true or false")),
+    };
+    let background = parse_several_background(p, cmd)?;
+    let coord = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => int(p, key).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a number"))),
+    };
+    let (px, py, width, height) = (coord("x")?, coord("y")?, coord("width")?, coord("height")?);
+    let preset = match p.get("preset") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.clone()),
+        Some(_) => return Err(bad(cmd, "`preset` must be a string")),
+    };
+    let preset_dims = resolve_several_preset_dims(&d.doc, &ids, preset.as_deref(), cmd)?;
+    let resize = width.is_some() || height.is_some();
+    let has_geometry = resize || px.is_some() || py.is_some() || preset_dims.is_some();
+    if background.is_none() && !has_geometry && preset.is_none() {
+        return Err(bad(cmd, "`layers` needs a `width`, `height`, `x`, `y`, `preset`, `background` or `color`"));
+    }
+    if resize && p.get("resizeLayers") != Some(&Value::Bool(true)) {
+        return Err(bad(cmd, "a `width` or `height` with `layers` needs \"resizeLayers\": true"));
+    }
+    let targets = plan_several_targets(&d.doc, &ids, [px, py, width, height], preset_dims, move_contents, cmd)?;
+    if move_contents {
+        // Moving a board moves every board nested in it with its contents, so a listed board inside
+        // a listed board that moves would shift twice, and end away from its planned rect.
+        for (id, (_, dx, dy)) in ids.iter().zip(&targets) {
+            let nested = d.doc.layer(*id).and_then(|l| ids.iter().find(|other| *other != id && layer_contains(l, **other)));
+            if (*dx, *dy) != (0, 0)
+                && let Some(inner) = nested
+            {
+                return Err(bad(
+                    cmd,
+                    format!(
+                        "artboard {} holds the listed artboard {} and would move it twice; list one of them, or pass \"moveContents\": false",
+                        id.0, inner.0
+                    ),
+                ));
+            }
+        }
+    }
+    let label = if ids.len() == 1 { "Edit Artboard" } else { "Edit Artboards" };
+    let shift = s.edit(label, |doc, _| {
+        let needs_move = move_contents && targets.iter().any(|(_, dx, dy)| (*dx, *dy) != (0, 0));
+        let snapshot = needs_move.then(|| doc.clone());
+        for (id, (rect, dx, dy)) in ids.iter().zip(&targets) {
+            if let Some(snap) = &snapshot
+                && (*dx, *dy) != (0, 0)
+            {
+                let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
+                crate::commands::translate_layer(snap, l, *dx, *dy);
+                crate::vector_cmds::translate_vectors(snap, l, f64::from(*dx), f64::from(*dy));
+            }
+            let a = doc.layer_mut(*id).and_then(Layer::artboard_mut).ok_or(EngineError::NoLayer(*id))?;
+            a.rect = *rect;
+            if let Some(b) = background {
+                a.background = b;
+            }
+            if let Some(pr) = &preset {
+                a.preset.clone_from(pr);
+            }
+        }
+        Ok(if has_geometry { fit_canvas(doc) } else { (0, 0) })
+    })?;
+    follow_shift(s, shift);
+    Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
+}
+
+/// Whether layer `id` lies anywhere below `l`.
+fn layer_contains(l: &Layer, id: LayerId) -> bool {
+    l.children().is_some_and(|c| c.iter().any(|ch| ch.id == id || layer_contains(ch, id)))
+}
+
+fn parse_several_ids(doc: &Document, p: &Value, cmd: &str) -> Result<Vec<LayerId>> {
     let mut ids: Vec<LayerId> = Vec::new();
     let not_a_list = || bad(cmd, "`layers` must be an array of layer ids, names or {\"name\", \"occurrence\"}");
     for v in p.get("layers").and_then(Value::as_array).ok_or_else(not_a_list)? {
         let id = match v {
-            Value::String(name) => artboard_named(&d.doc, name).ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\"")))?,
+            Value::String(name) => artboard_named(doc, name).ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\"")))?,
             Value::Object(o) if o.len() == 2 => {
                 let (name, nth) = o.get("name").and_then(Value::as_str).zip(o.get("occurrence").and_then(Value::as_u64)).ok_or_else(not_a_list)?;
-                let mut same = d.doc.walk().into_iter().map(|(_, _, l)| l).filter(|l| l.artboard().is_some() && l.name == name);
+                let mut same = doc.walk().into_iter().map(|(_, _, l)| l).filter(|l| l.artboard().is_some() && l.name == name);
                 same.nth(usize::try_from(nth).unwrap_or(usize::MAX))
                     .map(|l| l.id)
                     .ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\" with occurrence {nth}")))?
             }
             _ => LayerId(v.as_u64().ok_or_else(not_a_list)?),
         };
-        d.doc.layer(id).and_then(Layer::artboard).ok_or_else(|| bad(cmd, format!("layer {} is not an artboard", id.0)))?;
+        doc.layer(id).and_then(Layer::artboard).ok_or_else(|| bad(cmd, format!("layer {} is not an artboard", id.0)))?;
         if !ids.contains(&id) {
             ids.push(id);
         }
@@ -1004,10 +1091,10 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(bad(cmd, "`layers` is empty"));
     }
-    if let Some(key) = ["layer", "x", "y", "rect", "preset", "name"].iter().find(|key| p.get(**key).is_some_and(|v| !v.is_null())) {
-        return Err(bad(cmd, format!("`{key}` does not apply to `layers`")));
-    }
-    // A value of the wrong type is refused, not taken as left out.
+    Ok(ids)
+}
+
+fn parse_several_background(p: &Value, cmd: &str) -> Result<Option<ArtboardBackground>> {
     if p.get("background").is_some_and(|v| !v.is_null() && !v.is_string()) {
         return Err(bad(cmd, "`background` must be a string"));
     }
@@ -1020,38 +1107,144 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     if !is_color {
         return Err(bad(cmd, "`color` must be \"#rrggbb\" or [r, g, b]"));
     }
-    let background = background_param(p, cmd)?;
-    let side = |key: &str| match p.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(_) => int(p, key).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a number"))),
+    background_param(p, cmd)
+}
+
+/// Resolves a preset's dimensions for `layers`, oriented to match the lowest listed board in
+/// `doc.layers` (bottom-to-top), independent of the order in `ids` (#31354). A request that lists only
+/// nested boards is oriented by the first of them in the document's depth-first order.
+fn resolve_several_preset_dims(doc: &Document, ids: &[LayerId], preset: Option<&str>, cmd: &str) -> Result<Option<(i64, i64)>> {
+    let Some(name) = preset.filter(|n| !n.is_empty()) else {
+        return Ok(None);
     };
-    let (width, height) = (side("width")?, side("height")?);
-    let resize = width.is_some() || height.is_some();
-    if background.is_none() && !resize {
-        return Err(bad(cmd, "`layers` needs a `width`, `height`, `background` or `color`"));
+    let (pw, ph) = preset_size(name).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
+    // A listed top-level board decides first; when only imported nested boards are listed, the first of them in
+    // the depth-first walk does.
+    let lowest = doc
+        .layers
+        .iter()
+        .find_map(|l| ids.contains(&l.id).then(|| l.artboard()).flatten())
+        .or_else(|| doc.walk().into_iter().find_map(|(_, _, l)| ids.contains(&l.id).then(|| l.artboard()).flatten()))
+        .ok_or_else(|| bad(cmd, "no artboard selected"))?;
+    let (short, long) = (i64::from(pw.min(ph)), i64::from(pw.max(ph)));
+    Ok(Some(match lowest.rect.width().cmp(&lowest.rect.height()) {
+        std::cmp::Ordering::Greater => (long, short),
+        std::cmp::Ordering::Less => (short, long),
+        std::cmp::Ordering::Equal => (i64::from(pw), i64::from(ph)),
+    }))
+}
+
+fn check_translated_rect(rect: Rect, dx: i32, dy: i32, cmd: &str) -> Result<()> {
+    if rect.is_empty() {
+        return Ok(());
     }
-    if resize && p.get("resizeLayers") != Some(&Value::Bool(true)) {
-        return Err(bad(cmd, "a `width` or `height` with `layers` needs \"resizeLayers\": true"));
+    let ok = i32::try_from(i64::from(rect.x0) + i64::from(dx)).is_ok()
+        && i32::try_from(i64::from(rect.y0) + i64::from(dy)).is_ok()
+        && i32::try_from(i64::from(rect.x1) + i64::from(dx)).is_ok()
+        && i32::try_from(i64::from(rect.y1) + i64::from(dy)).is_ok();
+    if !ok {
+        return Err(bad(
+            cmd,
+            format!(
+                "moving the artboard contents by ({dx}, {dy}) puts pixels outside the 32-bit range; move it in smaller steps or pass \"moveContents\": false"
+            ),
+        ));
     }
-    let mut rects = Vec::with_capacity(ids.len());
-    for id in &ids {
-        let old = d.doc.layer(*id).and_then(Layer::artboard).ok_or(EngineError::NoLayer(*id))?.rect;
-        let [x, y, w, h] = xywh(old);
-        rects.push(if resize { board_rect(cmd, [x, y, width.unwrap_or(w), height.unwrap_or(h)])? } else { old });
+    Ok(())
+}
+
+fn check_layer_attachments(l: &Layer, dx: i32, dy: i32, cmd: &str) -> Result<()> {
+    use photocraft_compose::bounds::content_bounds;
+    if let Some(m) = &l.mask
+        && m.linked
+    {
+        check_translated_rect(content_bounds(&m.surface), dx, dy, cmd)?;
     }
-    let label = if ids.len() == 1 { "Edit Artboard" } else { "Edit Artboards" };
-    let shift = s.edit(label, |doc, _| {
-        for (id, rect) in ids.iter().zip(&rects) {
-            let a = doc.layer_mut(*id).and_then(Layer::artboard_mut).ok_or(EngineError::NoLayer(*id))?;
-            a.rect = *rect;
-            if let Some(b) = background {
-                a.background = b;
+    if let Some(v) = l.video.as_ref() {
+        for f in v.frames.iter().chain(v.original_frames.iter().flatten()) {
+            check_translated_rect(content_bounds(f), dx, dy, cmd)?;
+        }
+    }
+    if let Some(g) = l.generative.as_ref() {
+        for v in &g.variations {
+            check_translated_rect(content_bounds(v), dx, dy, cmd)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a content move that would push any moved surface or nested artboard rect outside the
+/// 32-bit integer range, where `Rect::translate` would saturate and drop raster pixels.
+fn check_translated_layer_bounds(l: &Layer, dx: i32, dy: i32, is_root: bool, cmd: &str) -> Result<()> {
+    use photocraft_compose::bounds::content_bounds;
+    if (dx, dy) == (0, 0) {
+        return Ok(());
+    }
+    check_layer_attachments(l, dx, dy, cmd)?;
+    match &l.content {
+        LayerContent::Raster(s) => check_translated_rect(content_bounds(s), dx, dy, cmd)?,
+        LayerContent::Text(t) => {
+            if let Some(c) = &t.cache {
+                check_translated_rect(content_bounds(c), dx, dy, cmd)?;
             }
         }
-        Ok(if resize { fit_canvas(doc) } else { (0, 0) })
-    })?;
-    follow_shift(s, shift);
-    Ok(json!({"layers": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
+        LayerContent::Group(g) => {
+            if !is_root && let Some(a) = &g.artboard {
+                check_translated_rect(a.rect, dx, dy, cmd)?;
+            }
+            for c in &g.children {
+                check_translated_layer_bounds(c, dx, dy, false, cmd)?;
+            }
+        }
+        LayerContent::Smart(sm) => {
+            if let Some(c) = &sm.cache {
+                check_translated_rect(content_bounds(c), dx, dy, cmd)?;
+            }
+            if let Some(m) = &sm.filter_mask {
+                check_translated_rect(content_bounds(&m.surface), dx, dy, cmd)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn plan_several_targets(
+    doc: &Document,
+    ids: &[LayerId],
+    edits: [Option<i64>; 4],
+    preset_dims: Option<(i64, i64)>,
+    move_contents: bool,
+    cmd: &str,
+) -> Result<Vec<(Rect, i32, i32)>> {
+    let [px, py, width, height] = edits;
+    let has_geometry = edits.iter().any(Option::is_some) || preset_dims.is_some();
+    let mut targets = Vec::with_capacity(ids.len());
+    for id in ids {
+        let layer = doc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
+        let old = layer.artboard().ok_or(EngineError::NoLayer(*id))?.rect;
+        let [ox, oy, ow, oh] = xywh(old);
+        let (bw, bh) = preset_dims.unwrap_or((ow, oh));
+        let rect = if has_geometry { board_rect(cmd, [px.unwrap_or(ox), py.unwrap_or(oy), width.unwrap_or(bw), height.unwrap_or(bh)])? } else { old };
+        let (dx, dy) = (i64::from(rect.x0) - i64::from(old.x0), i64::from(rect.y0) - i64::from(old.y0));
+        let (dx, dy) = match (i32::try_from(dx), i32::try_from(dy)) {
+            (Ok(dx), Ok(dy)) => (dx, dy),
+            _ if !move_contents => (0, 0),
+            _ => {
+                return Err(bad(
+                    cmd,
+                    format!(
+                        "moving the artboard with its contents by ({dx}, {dy}) is outside the 32-bit range; move it in smaller steps or pass \"moveContents\": false"
+                    ),
+                ));
+            }
+        };
+        if move_contents && (dx, dy) != (0, 0) {
+            check_translated_layer_bounds(layer, dx, dy, true, cmd)?;
+        }
+        targets.push((rect, dx, dy));
+    }
+    Ok(targets)
 }
 
 /// The topmost artboard of this name, else the topmost whose name matches regardless of case. Other layers
@@ -2418,7 +2611,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"layers":[id|name|{"name":str,"occurrence":int},…]? (set width, height and background on all listed artboards; layer, x, y, rect, preset and name are refused),"resizeLayers":bool? (must be true with a width or height for layers),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id|name|{"name":str,"occurrence":int},…]? (set width, height, x, y, preset and background on all listed artboards; layer, rect and name are refused; with moveContents, a listed board that holds another listed board and moves is refused),"resizeLayers":bool? (must be true with a width or height for layers),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),
