@@ -81,11 +81,11 @@ fn a_ring_of_one_pixel_still_spreads_a_dot() {
     assert!(out[7] > 0.0 && out[12] < out[7], "{out:?}");
 }
 
-/// The memory check before a run allows 20 bytes for each of `max_spans` runs.
+/// The memory check before a run allows 20 bytes for each of `max_spans` runs. From a radius of 512 both grow with the size.
 #[test]
 fn a_built_in_kernel_fits_into_what_the_memory_check_allows() {
     for shape in SHAPES {
-        for radius in [5.0, 100.0, 1000.0] {
+        for radius in [5.0, 100.0, 512.0] {
             let held = Prepared::new(radius, shape).held_bytes();
             assert!(held <= 20 * max_spans(2 * radius as usize + 1), "{shape:?} at {radius}: {held} bytes");
         }

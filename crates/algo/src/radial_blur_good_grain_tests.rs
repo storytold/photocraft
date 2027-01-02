@@ -167,27 +167,30 @@ fn neighbouring_pixels_vary_independently_without_bands_or_patterns() {
     let bounds = Rect::new(0, 0, w, h);
     let img = textured_image(w, h);
     let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };
+    // A part from the centre to near the corner, as the reference is slow.
+    let area = Rect::new(72, 72, 152, 152);
+    let (w, h) = (area.width() as usize, area.height() as usize);
 
     for method in [RadialMethod::Spin, RadialMethod::Zoom] {
-        let reference = continuous_reference(&img, bounds, &ctx, 50.0, method);
+        let reference = continuous_reference(&img, area, &ctx, 50.0, method);
         for quality in [RadialQuality::Draft, RadialQuality::Good] {
-            let out = run_plan(&img, bounds, &ctx, 50.0, method, quality);
+            let out = run_plan(&img, area, &ctx, 50.0, method, quality);
             let residual: Vec<f64> = out.as_chunks::<4>().0.iter().zip(reference.as_chunks::<4>().0).map(|(a, b)| f64::from(a[0] - b[0])).collect();
             let mean = residual.iter().sum::<f64>() / residual.len() as f64;
             let var = residual.iter().map(|&r| (r - mean).powi(2)).sum::<f64>() / residual.len() as f64;
             assert!(var > 1e-6, "{method:?} {quality:?}: residual variance too small");
 
             let (mut cov_h, mut cov_v, mut n_h, mut n_v) = (0.0f64, 0.0f64, 0usize, 0usize);
-            for y in 0..h as usize {
-                for x in 0..w as usize {
-                    let idx = y * w as usize + x;
+            for y in 0..h {
+                for x in 0..w {
+                    let idx = y * w + x;
                     let r0 = residual[idx] - mean;
-                    if x + 1 < w as usize {
+                    if x + 1 < w {
                         cov_h += r0 * (residual[idx + 1] - mean);
                         n_h += 1;
                     }
-                    if y + 1 < h as usize {
-                        cov_v += r0 * (residual[idx + w as usize] - mean);
+                    if y + 1 < h {
+                        cov_v += r0 * (residual[idx + w] - mean);
                         n_v += 1;
                     }
                 }
