@@ -725,6 +725,60 @@ fn inverse_mapping_refines_curved_mesh_near_edges() {
 }
 
 #[test]
+fn outside_click_projects_onto_the_sloping_mesh_edge() {
+    let base = BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 1, 1);
+    let horizontal = base.map_points(|[x, y]| [x + y, y]);
+    let vertical = base.map_points(|[x, y]| [x, x + y]);
+    // Move along the normal to each edge. The nearest point stays at the same
+    // fraction of the edge, between coarse grid samples.
+    let f = 0.47;
+    let cases = [
+        (&horizontal, 0.0, f, [-36.0, 36.0]),
+        (&horizontal, 1.0, f, [36.0, -36.0]),
+        (&vertical, f, 0.0, [36.0, -36.0]),
+        (&vertical, f, 1.0, [-36.0, 36.0]),
+        // The unconstrained step crosses both bounds, but the nearest point is not the corner.
+        (&horizontal, 0.0, 0.87, [-36.0, 36.0]),
+    ];
+    for (mesh, s, t, normal) in cases {
+        let [x, y] = mesh.eval(s, t);
+        let (u, v) = mesh.param_at([x + normal[0], y + normal[1]]);
+        assert!((u - s).abs() < 1e-7 && (v - t).abs() < 1e-7, "expected ({s}, {t}), got ({u}, {v})");
+    }
+}
+
+#[test]
+fn outside_click_stays_at_the_nearest_point_on_a_bowed_edge() {
+    let mut mesh = BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 1, 1);
+    // The left edge has x = 240 * (t - 0.5)^2, y = 120 * t.
+    // Its midpoint is both the leftmost point and level with the click.
+    for (row, offset) in mesh.points.as_chunks_mut::<4>().0.iter_mut().zip([60.0, -20.0, -20.0, 60.0]) {
+        for point in row {
+            point[0] += offset;
+        }
+    }
+    let (s, t) = mesh.param_at([-120.0, 60.0]);
+    assert!(s.abs() < 1e-7 && (t - 0.5).abs() < 1e-7, "expected the edge midpoint, got ({s}, {t})");
+}
+
+#[test]
+fn interior_split_survives_a_newton_step_past_a_curved_edge() {
+    // The first mesh needs a shorter step. On the second mesh the nearest
+    // edge sample is in a different bend from the point we clicked.
+    for (offsets, u, v) in [([7200.0, -2400.0, -2400.0, 7200.0], 0.982, 0.49), ([0.0, -3600.0, -5040.0, 8640.0], 0.17, 0.68)] {
+        let mut mesh = BezierMesh::identity([0.0, 0.0, 120.0, 120.0], 1, 1);
+        for (row, offset) in mesh.points.as_chunks_mut::<4>().0.iter_mut().zip(offsets) {
+            for point in row {
+                point[0] += offset;
+            }
+        }
+        let (s, t) = mesh.param_at(mesh.eval(u, v));
+        assert!((s - u).abs() < 1e-7 && (t - v).abs() < 1e-7, "expected ({u}, {v}), got ({s}, {t})");
+        assert!(mesh.split_u(s));
+    }
+}
+
+#[test]
 fn clicked_split_near_edge_does_not_snap_to_boundary() {
     let mut mesh = BezierMesh::identity(B, 2, 2);
     let (u, v) = mesh.param_at(mesh.eval(0.99, 0.99));

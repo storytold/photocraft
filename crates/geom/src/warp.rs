@@ -928,20 +928,41 @@ impl BezierMesh {
     /// Normalised `(s, t)` whose surface point is nearest `p` (coarse search, then Newton
     /// steps on the patch). Used to place split lines where the user clicks.
     pub fn param_at(&self, p: [f64; 2]) -> (f64, f64) {
+        let distance2 = |s, t| {
+            let q = self.eval(s, t);
+            (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)
+        };
         let n = 48;
         let mut best = (0.5, 0.5, f64::MAX);
         for j in 0..=n {
             for i in 0..=n {
                 let (s, t) = (i as f64 / n as f64, j as f64 / n as f64);
-                let q = self.eval(s, t);
-                let d = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+                let d = distance2(s, t);
                 if d < best.2 {
                     best = (s, t, d);
                 }
             }
         }
-        let (mut s, mut t) = (best.0, best.1);
-        for _ in 0..12 {
+        let seed = (best.0, best.1);
+        // An interior inverse may temporarily step outside the mesh. Projecting
+        // that step onto a nearby edge can trap it on a different bend.
+        // Try the original Newton path first, then compare the projected path
+        // from the same seed when the first path did not reach the click.
+        for project in [false, true] {
+            if best.2 == 0.0 {
+                break;
+            }
+            let (s, t) = self.refine_param(seed, p, project, &distance2);
+            let d = distance2(s, t);
+            if d < best.2 {
+                best = (s, t, d);
+            }
+        }
+        (best.0, best.1)
+    }
+
+    fn refine_param(&self, (mut s, mut t): (f64, f64), p: [f64; 2], project: bool, distance2: &impl Fn(f64, f64) -> f64) -> (f64, f64) {
+        'refine: for _ in 0..12 {
             let h = 1e-5;
             let q = self.eval(s, t);
             // eval clamps parameters to the box. Step inward near the upper edges;
@@ -955,8 +976,34 @@ impl BezierMesh {
                 break;
             }
             let (ex, ey) = (p[0] - q[0], p[1] - q[1]);
-            s = (s + (d * ex - b * ey) / det).clamp(0.0, 1.0);
-            t = (t + (a * ey - c * ex) / det).clamp(0.0, 1.0);
+            let u = s + (d * ex - b * ey) / det;
+            let v = t + (a * ey - c * ex) / det;
+            let previous = (s, t);
+            s = u.clamp(0.0, 1.0);
+            t = v.clamp(0.0, 1.0);
+            if project && (s != u || t != v) {
+                // Project the overshoot onto the edge tangent in document space.
+                let dot = a * b + c * d;
+                let mut ps = (u + (v - t) * (dot / (a * a + c * c))).clamp(0.0, 1.0);
+                let mut pt = (v + (u - s) * (dot / (b * b + d * d))).clamp(0.0, 1.0);
+                // On a curved edge both full steps can overshoot an interior click.
+                // Try shorter steps, accepting only one that moves closer.
+                for _ in 0..8 {
+                    let projected = distance2(ps, pt);
+                    let clamped = distance2(s, t);
+                    if projected.min(clamped) < ex * ex + ey * ey {
+                        if projected < clamped {
+                            (s, t) = (ps, pt);
+                        }
+                        continue 'refine;
+                    }
+                    ps = previous.0.midpoint(ps);
+                    pt = previous.1.midpoint(pt);
+                    s = previous.0.midpoint(s);
+                    t = previous.1.midpoint(t);
+                }
+                return previous;
+            }
         }
         (s, t)
     }
