@@ -1199,15 +1199,16 @@ impl SaveAsState {
     /// state this is: only types that keep the whole document, as measured on #26060. PSD, PSB,
     /// .pcraft and OpenRaster when they keep the layers ([`photocraft_engine::file_cmds::holds_layers`]:
     /// Content Credentials that are on, which only .pcraft stores, take no type off the list); a
-    /// layered document also PDF, and TIFF where it keeps the layers; a flat document the types
-    /// [`flat_keeps`] names. States the measurements don't cover keep every type.
+    /// layered document also TIFF where it keeps the layers, but not PDF as measured, because our PDF
+    /// writer flattens them (#27656); a flat document the types [`flat_keeps`] names. States the
+    /// measurements don't cover keep every type.
     pub(crate) fn keeps(self, doc: &photocraft_doc::Document, id: &str) -> bool {
         if matches!(id, "psd" | "psb" | "pcraft" | "ora") {
             return photocraft_engine::file_cmds::holds_layers(doc, id);
         }
         match self {
             SaveAsState::Unmeasured => true,
-            SaveAsState::Layered { tiff } => id == "pdf" || (id == "tif" && tiff),
+            SaveAsState::Layered { tiff } => id == "tif" && tiff,
             SaveAsState::Flat { icon: false, .. } if id == "ico" => false,
             SaveAsState::Flat { mode, depth, lone, alpha, .. } => flat_keeps(mode, depth, lone, alpha, id).unwrap_or(true),
         }

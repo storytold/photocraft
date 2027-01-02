@@ -224,5 +224,5 @@ fn layered_documents_follow_the_custom_list_and_save_as_hides_the_types_that_dro
 fn a_layered_document_is_offered_only_the_layered_types_with_the_default_list() {
     let (mut app, files) = layered_app();
     let offered = ask(&mut app, &files, "file.saveAs").0;
-    assert_eq!(offered, ["psd", "psb", "pcraft", "pdf", "tif"], "measured on #26060: PSD, PSB, PDF, TIFF, and the native type");
+    assert_eq!(offered, ["psd", "psb", "pcraft", "tif"], "measured on #26060, without PDF, which our writer flattens (#27656), and with the native type");
 }

@@ -98,20 +98,20 @@ fn offers(types: &[String], id: &str) -> bool {
 fn a_layered_document_is_offered_only_the_types_that_keep_its_layers() {
     let (mut app, files) = app();
     let flat = types(&mut app, &files, "file.saveAs");
-    for lossy in ["jpg", "png", "bmp", "gif", "webp"] {
+    for lossy in ["jpg", "png", "bmp", "gif", "webp", "pdf"] {
         assert!(offers(&flat, lossy), "a flat RGB/8 document is offered {lossy}: {flat:?}");
     }
     app.run("layer.new.layer", json!({})).unwrap();
     let layered = types(&mut app, &files, "file.saveAs");
-    for lossy in ["jpg", "png", "bmp", "gif", "webp"] {
+    for lossy in ["jpg", "png", "bmp", "gif", "webp", "pdf"] {
         assert!(!offers(&layered, lossy), "a layered document is not offered {lossy}: {layered:?}");
     }
-    for keeps in ["psd", "psb", "pcraft", "pdf", "tif"] {
+    for keeps in ["psd", "psb", "pcraft", "tif"] {
         assert!(offers(&layered, keeps), "a layered document is offered {keeps}: {layered:?}");
     }
     assert!(layered.len() < flat.len(), "the layered list is shorter than the flat one");
     let at = |id: &str| layered.iter().position(|t| t == id);
-    assert!(at("psb") < at("pdf") && at("psd") < at("pdf"), "PSD and PSB come before the rest: {layered:?}");
+    assert!(at("psb") < at("tif") && at("psd") < at("tif"), "PSD and PSB come before the rest: {layered:?}");
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn save_a_copy_keeps_offering_the_lossy_types() {
     let (mut app, files) = app();
     app.run("layer.new.layer", json!({})).unwrap();
     let copy = types(&mut app, &files, "file.saveACopy");
-    for lossy in ["jpg", "png", "bmp", "gif", "webp"] {
+    for lossy in ["jpg", "png", "bmp", "gif", "webp", "pdf"] {
         assert!(offers(&copy, lossy), "Save a Copy offers {lossy} for a layered document: {copy:?}");
     }
 }
@@ -149,10 +149,12 @@ fn save_as_to_a_type_that_drops_layers_is_refused_and_names_save_a_copy() {
     }));
     app.run("layer.new.layer", json!({})).unwrap();
     let ctx = app.ctx().clone();
-    let refused = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.jpg", "jpegFormat": "baseline"}));
-    let message = refused.expect_err("a JPEG can't keep the layers");
-    assert!(message.contains("Save a Copy"), "{message}");
-    assert!(written.borrow().is_empty(), "nothing is written");
+    for params in [json!({"path": "art.jpg", "jpegFormat": "baseline"}), json!({"path": "art.pdf", "pdfStandard": "none"})] {
+        let refused = menus::invoke(&mut app, &ctx, "file.saveAs", params.clone());
+        let message = refused.expect_err("this type can't keep the layers");
+        assert!(message.contains("Save a Copy"), "{params}: {message}");
+        assert!(written.borrow().is_empty(), "{params}: nothing is written");
+    }
 
     // A type that keeps the document still saves.
     menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.psd"})).unwrap();
@@ -179,8 +181,7 @@ fn a_recorded_save_as_to_a_flat_type_still_replays_as_a_copy() {
     assert_ne!(st.path.as_deref(), Some("art.jpg"), "the copy does not become the document's file");
 }
 
-/// A TIFF saves a layered Lab document flat, so Save As neither offers it nor accepts its path;
-/// PDF stays, as measured.
+/// A TIFF saves a layered Lab document flat, so Save As neither offers it nor accepts its path, nor a PDF's (#27656).
 #[test]
 fn a_layered_lab_document_is_not_offered_tiff() {
     let (mut app, files) = app();
@@ -190,7 +191,7 @@ fn a_layered_lab_document_is_not_offered_tiff() {
     assert!(app.session.active().unwrap().doc.layers.len() > 1, "the Lab document is still layered");
     let lab = types(&mut app, &files, "file.saveAs");
     assert!(offers(&rgb, "tif") && !offers(&lab, "tif"), "rgb: {rgb:?}, lab: {lab:?}");
-    assert!(offers(&lab, "pdf") && offers(&lab, "psd"), "{lab:?}");
+    assert!(!offers(&lab, "pdf") && offers(&lab, "psd"), "{lab:?}");
     let ctx = app.ctx().clone();
     let refused = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.tif", "tiffCompression": "none", "tiffLayers": true}));
     assert!(refused.expect_err("the TIFF would be flat").contains("Save a Copy"));
