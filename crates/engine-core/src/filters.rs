@@ -969,7 +969,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                     // The filter draws its dots in the dark of a grey image: it screens the ink's tone, which goes back as ink.
                     // Tiles are turned over and stored with the job's check, as for Find Edges and Solarize above.
                     let mut tone = crate::channel_cmds::InkTone::lazy(surf)?;
-                    tone.reach_with([content], || ctx.check())?;
+                    // Only what the filter reads for `area`: the area grown by its halo, as the tiled run reads.
+                    let read = match fp.halo_for(frame) {
+                        algo::Halo::Radius(r) if !area.is_empty() => area.inflate(r).intersect(&content),
+                        algo::Halo::Radius(_) => area,
+                        algo::Halo::Bounds => content,
+                    };
+                    tone.reach_with([read], || ctx.check())?;
                     let screened = filter(tone.split().0, &fp, area, frame, selection.as_ref(), extent)?;
                     *tone.split().1 = screened;
                     tone.store_with(surf, area, || ctx.check())?;
