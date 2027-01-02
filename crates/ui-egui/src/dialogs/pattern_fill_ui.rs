@@ -378,23 +378,40 @@ fn listed_key(app: &PhotocraftApp) -> Option<ListedKey> {
 }
 
 /// The new layer as the panels list it while the creation dialog is open: `None` with no such dialog, for an edit,
-/// and while the kept listing is not of the dialog's current values (the panels then show the document as it is).
+/// or when the document, revision, opening or insertion context changed. Keeps showing the last built listing across
+/// field edits (such as a canvas drag in a floating window) until [`refresh_listed`] replaces or clears it (#34791).
 pub(crate) fn listed(app: &PhotocraftApp) -> Option<&Listed> {
-    let (document, revision, serial, params) = listed_key(app)?;
-    let l = app.pattern_fill.session.as_ref()?.listed.as_ref()?;
-    (l.document == document && l.revision == revision && l.serial == serial && l.params == params && l.library == library_key(app)).then_some(l)
+    let session = app.pattern_fill.session.as_ref()?;
+    if !matches!(session.target, Target::Create { .. }) || !context_ok(app, session) {
+        return None;
+    }
+    app.framework.dialogs.get::<PatternFillDialog>()?;
+    let st = app.session.active()?;
+    let l = session.listed.as_ref()?;
+    (l.document == st.doc.id && l.revision == st.revision && l.serial == session.serial).then_some(l)
 }
 
-/// Builds the panels' listing again when the dialog's values, the document or the insertion layer changed since it
-/// was built. Runs after every host pass ([`take`]) and when the dialog opens, so the panels read it as they draw.
-/// Values whose preview failed are tried once, not on every pass.
+/// Builds the panels' listing again when the dialog's values, the document, the insertion layer or the pattern library
+/// changed since it was built. Runs after every host pass ([`take`]) and when the dialog opens, so the panels read it
+/// as they draw. Values whose preview failed are tried once, not on every pass.
 fn refresh_listed(app: &mut PhotocraftApp) {
-    if listed(app).is_some() {
-        return;
-    }
     let key = listed_key(app).map(|key| (key, library_key(app)));
-    if key.is_some() && app.pattern_fill.session.as_ref().is_some_and(|s| s.unlisted == key) {
-        return;
+    if let Some(session) = app.pattern_fill.session.as_ref() {
+        if let (Some(((doc, rev, serial, params), lib)), Some(l)) = (&key, &session.listed)
+            && l.document == *doc
+            && l.revision == *rev
+            && l.serial == *serial
+            && l.params == *params
+            && l.library == *lib
+        {
+            return;
+        }
+        if key.is_some() && session.unlisted == key {
+            return;
+        }
+        if key.is_none() && session.listed.is_none() && session.unlisted.is_none() {
+            return;
+        }
     }
     let built = key.clone().and_then(|((document, revision, serial, params), library)| {
         let st = app.session.active()?;
