@@ -103,10 +103,18 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         (Fill::Pattern { link, .. }, Some((st, l))) => crate::pattern_cmds::phase_anchor(&st.doc, l, *link),
         _ => (0, 0),
     };
-    if fill != original {
+    let record_unchanged = match p.get("recordUnchanged") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("`recordUnchanged` is true or false"))?,
+    };
+    let changed = fill != original;
+    if changed || record_unchanged {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         check_pixels_unlocked(&st.doc, id)?;
-        s.edit("Pattern Fill", |doc, _| {
+        s.edit("Modify Pattern Fill Layer", |doc, _| {
+            if !changed {
+                return Ok(());
+            }
             if let Some(pat) = &pat {
                 crate::pattern_cmds::ensure_in_doc(doc, pat);
             }
@@ -159,7 +167,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Pattern Fill…",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name? (default active; a Pattern Fill layer),"document":id? (reject a stale dialog),"pattern":id|name?,"patternName":name? (then `pattern` is an id; the name is used when no pattern has that id),"scale":1..1000?,"angle":-180..180?,"link":bool?,"phase":[x,y]? (Snap to Origin: [0,0])}; omitted values keep the layer's"##,
+        params: r##"{"layer":id|name? (default active; a Pattern Fill layer),"document":id? (reject a stale dialog),"pattern":id|name?,"patternName":name? (then `pattern` is an id; the name is used when no pattern has that id),"scale":1..1000?,"angle":-180..180?,"link":bool?,"phase":[x,y]? (Snap to Origin: [0,0]),"recordUnchanged":bool? (add a History state even for an identical fill, default false)}; omitted values keep the layer's"##,
         enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
         run: set,
         journal: true,
@@ -409,3 +417,7 @@ mod tests {
         assert!(s.execute(SET, json!({"layer": id.0, "scale": 50})).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "pattern_fill_edit_history_name_tests.rs"]
+mod edit_history_name_tests;

@@ -161,7 +161,7 @@ fn flame_type_numbers_pick_the_type_by_name() {
         ("1", "multipleFlamesAlongPath"),
         ("2", "multipleFlamesOneDirection"),
         ("3", "multipleFlamesPathDirections"),
-        ("4", "multipleFlamesVariousLength"),
+        ("4", "multipleFlamesVariousAngle"),
         ("5", "candleLight"),
     ] {
         let (loaded, command, p) = imported(flame(PATH, &with(&[("mFlameType", n)])));
@@ -371,8 +371,18 @@ fn edited_flame_steps_rewrite_only_the_changed_values() {
     assert_eq!((q["flameType"].clone(), q["length"].clone(), q["color"].clone()), (json!("candleLight"), json!(250), json!("#0080ff")));
 }
 
-/// The settings dialog also sends the seed, new layer and path rows with their defaults: those change
-/// nothing when the step runs, so an edited step still saves as `decoRenderFlame`.
+#[test]
+fn various_angle_exports_as_flame_type_four() {
+    let loaded = import(&file(flame(PATH, DEFAULT_TEXT))).unwrap();
+    let mut p = loaded.actions[0].steps[0].params.clone();
+    p["flameType"] = json!("multipleFlamesVariousAngle");
+    let item = export_item("filter.render.flame", &p, "S").unwrap();
+    assert_eq!(item.event, AtnEvent::name("decoRenderFlame"));
+    assert_eq!(script_of(&item.descriptor.unwrap()), with(&[("mFlameType", "4")]));
+}
+
+/// An edited step can still save as `decoRenderFlame` with the dialog's default seed and new layer
+/// values and an empty path from an older dialog.
 #[test]
 fn defaults_the_settings_dialog_adds_do_not_stop_an_edited_step_saving_as_flame() {
     let loaded = import(&file(flame(PATH, DEFAULT_TEXT))).unwrap();
