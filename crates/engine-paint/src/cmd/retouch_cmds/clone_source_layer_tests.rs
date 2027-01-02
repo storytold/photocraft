@@ -299,9 +299,19 @@ fn clone_cross_document_matching_color_modes_and_profiles_use_cms() {
 #[test]
 fn clone_and_heal_cross_document_mode_compatibility_matches_preview_live_and_commit() {
     // Equal modes, Grayscale on either side (the Healing Brush's exception) and other unequal modes.
-    for (from, to) in
-        [("lab", "lab"), ("gray", "rgb"), ("gray", "cmyk"), ("rgb", "gray"), ("lab", "gray"), ("rgb", "cmyk"), ("rgb", "lab"), ("cmyk", "lab"), ("lab", "rgb")]
-    {
+    for (from, to) in [
+        ("lab", "lab"),
+        ("gray", "rgb"),
+        ("gray", "cmyk"),
+        ("rgb", "gray"),
+        ("lab", "gray"),
+        ("rgb", "cmyk"),
+        ("rgb", "lab"),
+        ("cmyk", "lab"),
+        ("lab", "rgb"),
+        ("gray", "lab"),
+        ("cmyk", "gray"),
+    ] {
         for cmd in ["paint.cloneStamp", "paint.healingBrush"] {
             let (mut s, _, _) = setup(16, from);
             s.execute("file.new", json!({"width": 64, "height": 64, "mode": to, "depth": 16})).unwrap();
@@ -838,7 +848,7 @@ fn clone_no_alpha_sources_clip_preview_live_and_commit_at_all_canvas_corners() {
     }
     for (i, (target_alpha, external, wrap, at)) in cases.into_iter().enumerate() {
         let (depth, mode) = depth_and_mode(i);
-        let color = if at[0] == at[1] { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0, 1.0] };
+        let color = if at[1] == 0 { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0, 1.0] };
         let (mut actual, target) = no_alpha_scene(depth, mode, false, target_alpha, external, at, color);
         let (mut reference, expected) = no_alpha_scene(depth, mode, true, true, external, at, color);
         let initial = actual.active().unwrap().doc.layer(target).unwrap().surface().unwrap().clone();
@@ -970,7 +980,7 @@ fn clone_healing_absent_source_preserves_nonuniform_destinations() {
     for (i, (source_alpha, target_alpha, wrap, source_point), blend) in cases {
         let (depth, mode) = depth_and_mode(i);
         // 8 and 16 bits round away a drift of the pixels without a source.
-        let depth = if !wrap && source_point[0] < 0 { 32 } else { depth };
+        let depth = if wrap { depth } else { 32 };
         let (mut s, target) = no_alpha_scene(depth, mode, source_alpha, target_alpha, true, source_point, [0.5, 0.5, 0.5, 1.0]);
         s.edit("nonuniform destination", |doc, _| {
             let bounds = doc.bounds();
