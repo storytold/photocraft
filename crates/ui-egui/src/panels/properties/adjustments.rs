@@ -58,9 +58,13 @@ pub(crate) enum PropertiesCommand {
     /// state).
     #[command(label = "Reset Posterize")]
     ResetPosterize,
+    /// A Threshold layer's level back to the default, through `layer.setAdjustment` (one "Modify Threshold Layer"
+    /// state).
+    #[command(label = "Reset Threshold")]
+    ResetThreshold,
 }
 
-/// The engine command both Reset entries run.
+/// The engine command the Reset entries run.
 const SET_ADJUSTMENT: &str = "layer.setAdjustment";
 
 /// The engine command of the menu's Reset Vibrance: the layer's values back to its kind's defaults.
@@ -106,10 +110,21 @@ fn posterize_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Posterize { .. }))
 }
 
-/// Whether Levels differs from the default for the document's mode, so that Reset Posterize has something to do.
-fn posterize_changed(app: &PhotocraftApp, current: &Adjustment) -> bool {
+/// The Threshold layer whose controls the panel shows. The menu is not measured in Grayscale, CMYK or Lab documents
+/// (nor in Indexed ones): there it keeps the dock's rows alone.
+fn threshold_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    if matches!(app.session.active()?.doc.mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed) {
+        return None;
+    }
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Threshold { .. }))
+}
+
+/// Whether a Posterize or Threshold layer's settings differ from the default for the document's mode, so that its
+/// Reset has something to do.
+fn differs_from_default(app: &PhotocraftApp, current: &Adjustment) -> bool {
     let Some(state) = app.session.active() else { return false };
-    photocraft_engine::adjust_params::default_for("posterize", state.doc.mode).is_ok_and(|default| default != *current)
+    photocraft_engine::adjust_params::default_for(photocraft_engine::commands::adjustment_kind(current), state.doc.mode)
+        .is_ok_and(|default| default != *current)
 }
 
 /// As on the bottom row, Preserve Luminosity alone never enables Reset.
@@ -130,6 +145,8 @@ pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         CommandRef::from(PropertiesCommand::ResetPhotoFilters)
     } else if posterize_layer(app).is_some() {
         CommandRef::from(PropertiesCommand::ResetPosterize)
+    } else if threshold_layer(app).is_some() {
+        CommandRef::from(PropertiesCommand::ResetThreshold)
     } else {
         return Vec::new();
     };
@@ -144,6 +161,7 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
         (CommandRef::from(PropertiesCommand::ResetColorBalance), tl!("Reset Color Balance").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPhotoFilters), tl!("Reset Photo Filters").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPosterize), tl!("Reset Posterize").to_string()),
+        (CommandRef::from(PropertiesCommand::ResetThreshold), tl!("Reset Threshold").to_string()),
     ]
     .into_iter()
     .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label), command))
@@ -158,13 +176,16 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
     let color_balance = color_balance_layer(app).map(|(_, _, changed)| changed);
     let photo_filter = photo_filter_layer(app).is_some();
-    let posterize = posterize_layer(app).map(|(_, current)| posterize_changed(app, current));
+    let posterize = posterize_layer(app).map(|(_, current)| differs_from_default(app, current));
+    let threshold = threshold_layer(app).map(|(_, current)| differs_from_default(app, current));
     let auto = auto_select(app.ctx());
     let mask_and_levels = (mask, levels.map(|facts| (facts.at_defaults, facts.auto)));
-    let facts = (mask_and_levels, vibrance.clone(), vibrance_resettable, color_balance, photo_filter, posterize, auto, crate::i18n::current().code());
+    // `MemoProps` covers tuples of up to 8 elements, so the last facts are nested.
+    let facts =
+        (mask_and_levels, vibrance.clone(), vibrance_resettable, color_balance, photo_filter, posterize, (threshold, auto), crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         let mut states = super::masks_flyout::command_states(mask, levels);
-        if vibrance.is_some() || color_balance.is_some() || photo_filter || posterize.is_some() {
+        if vibrance.is_some() || color_balance.is_some() || photo_filter || posterize.is_some() || threshold.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
         }
         if let Some((_, kind)) = &vibrance {
@@ -178,6 +199,9 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
         }
         if let Some(changed) = posterize {
             states.push((CommandRef::from(PropertiesCommand::ResetPosterize), CommandState::new().enabled(changed).title(tl!("Reset Posterize"))));
+        }
+        if let Some(changed) = threshold {
+            states.push((CommandRef::from(PropertiesCommand::ResetThreshold), CommandState::new().enabled(changed).title(tl!("Reset Threshold"))));
         }
         states
     })
@@ -235,11 +259,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             }
             true
         }
-        Some(reset @ (PropertiesCommand::ResetColorBalance | PropertiesCommand::ResetPosterize)) => {
+        Some(reset @ (PropertiesCommand::ResetColorBalance | PropertiesCommand::ResetPosterize | PropertiesCommand::ResetThreshold)) => {
             let target = if reset == PropertiesCommand::ResetColorBalance {
                 color_balance_layer(app).filter(|(_, _, changed)| *changed).map(|(id, current, _)| (id, current.clone()))
             } else {
-                posterize_layer(app).filter(|(_, current)| posterize_changed(app, current)).map(|(id, current)| (id, current.clone()))
+                let layer = if reset == PropertiesCommand::ResetPosterize { posterize_layer(app) } else { threshold_layer(app) };
+                layer.filter(|(_, current)| differs_from_default(app, current)).map(|(id, current)| (id, current.clone()))
             };
             if let Some((id, current)) = target {
                 // Keep the bottom row's values and tone change, but make this a separate Modify step.

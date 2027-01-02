@@ -578,7 +578,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Embedded…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
+            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"placeStep":bool=false (into a filled frame: the step is named as a place, as from the frame page of Properties, and not Replace Frame Content),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
             can_place,
             |s, p| place(s, p, false)
         ),
@@ -730,6 +730,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "file_cmds/flatten_effects_clip_base_tests.rs"]
 mod flatten_effects_clip_base_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/flatten_effects_hidden_tests.rs"]
+mod flatten_effects_hidden_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/load_dicom_files_tests.rs"]

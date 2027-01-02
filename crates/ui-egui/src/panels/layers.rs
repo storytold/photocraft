@@ -29,6 +29,10 @@ pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<cr
     Some(craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
 }
 
+/// The UTF-16 units the name field takes; the rest of a longer text is dropped without a message, as in the reference
+/// application (#28441). `layer.renameLayer` sets no limit.
+const NAME_FIELD_UNITS: usize = 255;
+
 /// The Layers panel. Its Opacity and Fill fields take the options bar's keys: Enter commits and Escape puts back the
 /// value, and both leave the field, so the next single-key shortcut reaches the app (#19861). Tab still moves between
 /// the two fields.
@@ -109,6 +113,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .no_matches_message(tl!("No layers match the filter."))
         .document(st.doc.id)
         .hover_tint(tint)
+        .rename_max_utf16_units(NAME_FIELD_UNITS)
+        .rename_first_line(true) // As in the reference application (#28442).
         // Tab in the name field selects the layer it moves to and passes hidden ones (#28444).
         .rename_tab_selects(true)
         // Shift+Enter and Ctrl+Enter do nothing in the name field, as in the reference application (#28443).
@@ -316,6 +322,7 @@ fn escape_to_canvas(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInp
 /// Escape waits with them, and so does every key after a held one, so a later key (F2 opens a name field) cannot
 /// overtake the Escape and meet it as a cancel.
 pub(crate) fn arrows_to_tool(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    crate::symmetry_ui::keys_to_box(app, ctx, raw);
     // Rows reached with Tab keep their keys, also from a field of the panel that a click focused. Ctrl+Tab (Next
     // Document) and F6 (Window > Color) are no focus moves here.
     let leaves = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.ctrl && !modifiers.alt);
@@ -552,6 +559,14 @@ mod rename_arrow_tests;
 #[cfg(test)]
 #[path = "layers_long_name_row_tests.rs"]
 mod long_name_row_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_length_tests.rs"]
+mod rename_length_tests;
+
+#[cfg(test)]
+#[path = "layers_rename_line_break_tests.rs"]
+mod rename_line_break_tests;
 
 #[cfg(test)]
 #[path = "layers_rename_spaces_tests.rs"]

@@ -795,6 +795,8 @@ pub(crate) struct Prepared {
     pub(super) layer_name: String,
     /// The history step's name.
     pub(super) label: &'static str,
+    /// The step keeps that name also when the file replaces a frame's content (`"placeStep"`, #31355).
+    pub(super) place_step: bool,
     pub(super) scale: f64,
     pub(super) bounds: [f64; 4],
     pub(super) smart: bool,
@@ -810,7 +812,7 @@ pub(crate) struct Prepared {
 
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
-    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, artboard, deselect, origin } = p;
+    let Prepared { warnings, content, layer_name, label, place_step, scale, bounds, smart, frame, artboard, deselect, origin } = p;
     if let (Some(origin), LayerContent::Smart(object), Some(parent)) = (origin, &content, s.active().map(|d| d.doc.id))
         && let photocraft_doc::SmartSource::Embedded { bytes, .. } = &object.source
     {
@@ -820,7 +822,7 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
         frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
     let label = if let Some(frame_id) = embedded_frame {
         let filled = s.active().and_then(|st| st.doc.layer(frame_id)).and_then(Layer::children).is_some_and(|children| !children.is_empty());
-        if filled { "Replace Frame Content" } else { PLACE_EMBEDDED }
+        if filled && !place_step { "Replace Frame Content" } else { PLACE_EMBEDDED }
     } else {
         label
     };
