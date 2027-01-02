@@ -475,6 +475,10 @@ impl Dictionary {
         if is_exempt(w) {
             return true;
         }
+        // User entries may retain the original apostrophes and possessive ending.
+        if !user.is_empty() && w != word && user.contains(&word.to_lowercase()) {
+            return true;
+        }
         let lower = w.to_lowercase();
         if user.contains(&lower) {
             return true;
@@ -757,6 +761,17 @@ mod tests {
         assert_eq!(d.misspellings(text, &user).len(), 2);
         let mm = &d.misspellings(text, &none())[0];
         assert_eq!(&text[mm.start..mm.end], "wrld");
+    }
+
+    #[test]
+    fn user_words_accept_the_original_spelling_and_normalized_stems() {
+        let d = Dictionary::from_list("hello\n");
+        let user = HashSet::from(["o’neil".to_string(), "mira’s".to_string(), "kai's".to_string(), "d'arcy".to_string()]);
+        for word in ["O’Neil", "Mira’s", "Kai's", "D’Arcy’s"] {
+            assert!(d.check(word, &user), "{word}");
+        }
+        assert!(!d.check("Mira", &user));
+        assert!(!d.check("Kai", &user));
     }
 
     #[test]
