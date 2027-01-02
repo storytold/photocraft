@@ -337,6 +337,168 @@ fn artboards_keep_each_pages_pattern_resources() {
     assert!(matches!(imported.document.layers[1].children().unwrap()[1].content, LayerContent::Fill(Fill::Pattern { .. })));
 }
 
+/// An editable native source whose pixels differ from the placed object's cached preview.
+#[cfg(not(target_arch = "wasm32"))]
+fn artboard_linked_file(uuid: &str, grey: f32) -> crate::linked::LinkedFile {
+    let mut contents = source(SampleType::U8);
+    contents.layers[0].name = format!("Editable {uuid}");
+    let bounds = contents.bounds();
+    contents.layers[0].surface_mut().unwrap().fill_rect(bounds, &[grey, grey, grey, 1.0]);
+    crate::linked::LinkedFile {
+        uuid: uuid.into(),
+        file_name: format!("{uuid}.pcraft"),
+        bytes: photocraft_format::save_to_bytes(&contents, &Default::default()).unwrap(),
+    }
+}
+
+/// Keep metadata beyond the embedded payload, not just the decoded filename and file bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn artboard_linked_record(file: &crate::linked::LinkedFile) -> Vec<u8> {
+    let mut record = crate::linked::encode_linked_file(file);
+    let length = u64::from_be_bytes(record[..8].try_into().unwrap()) as usize;
+    record[8 + length - 1] = 1; // Version 7 asset-locked flag.
+    record
+}
+
+/// Both PSD and big-endian ImageSourceData must retain the linked records before testing merge.
+#[cfg(not(target_arch = "wasm32"))]
+fn artboard_linked_page(key: [u8; 4], files: &[&crate::linked::LinkedFile]) -> Vec<u8> {
+    use photocraft_doc::{LayerContent, SmartObject, SmartSource};
+    use photocraft_geom::Affine;
+    use std::sync::Arc;
+
+    let mut document = source(SampleType::U8);
+    let records: Vec<_> = files.iter().flat_map(|file| artboard_linked_record(file)).collect();
+    document.metadata.psd_global_blocks.push((*b"8BIM", key, Arc::new(records.clone())));
+    for file in files {
+        let smart = SmartObject::new(SmartSource::Linked { path: file.uuid.clone() }, Affine::IDENTITY, document.layers[0].surface().cloned());
+        document.layers.push(Layer::new(format!("Placed {}", file.uuid), LayerContent::Smart(smart)));
+    }
+    let psd = crate::document_to_psd(&document).unwrap();
+    let psd = craft_psd::PsdFile::from_bytes(&psd.to_bytes().unwrap()).unwrap();
+    assert_eq!(psd.global_blocks.iter().find(|block| block.key == key).unwrap().data, records, "PSD must keep the source records intact");
+    let (encoded, warnings) = ImageSourceData::from_psd(&psd).to_bytes(ByteOrder::Big).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (decoded, warnings) = ImageSourceData::from_bytes(&encoded).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(decoded.global_blocks.iter().find(|block| block.key == key).unwrap().data, records, "ImageSourceData must keep the source records intact");
+    encoded[SIGNATURE.len()..].to_vec()
+}
+
+/// Every placed UUID must resolve to editable source bytes, rather than merely keeping its preview.
+#[cfg(not(target_arch = "wasm32"))]
+fn assert_artboard_linked_sources(document: &Document, pages: &[&[&crate::linked::LinkedFile]]) {
+    use photocraft_doc::{LayerContent, SmartSource};
+
+    for (index, files) in pages.iter().enumerate() {
+        let children = document.layers[index].children().unwrap();
+        for file in *files {
+            let smart = children
+                .iter()
+                .find_map(|layer| match &layer.content {
+                    LayerContent::Smart(smart) if matches!(&smart.source, SmartSource::Linked { path } if *path == file.uuid) => Some(smart),
+                    _ => None,
+                })
+                .unwrap();
+            let (name, bytes) = crate::linked::embedded_payload(&document.metadata, &file.uuid).expect("placed UUID must retain its source");
+            assert_eq!(name, file.file_name);
+            assert_eq!(bytes, file.bytes);
+            let contents = crate::import_smart_object_source(&name, bytes, 0).unwrap().document;
+            assert_eq!(contents.layers[0].name, format!("Editable {}", file.uuid));
+            assert_ne!(contents.layers[0].surface().unwrap().pixel(0, 0), smart.cache.as_ref().unwrap().pixel(index as i32 * 83, 0));
+            let records: Vec<_> = document
+                .metadata
+                .psd_global_blocks
+                .iter()
+                .filter(|(_, key, _)| craft_psd::smart::is_linked_layer_key(key))
+                .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+                .filter(|record| record.uuid == Some(file.uuid.as_bytes()))
+                .collect();
+            assert_eq!(records.len(), 1, "shared UUIDs must not duplicate records");
+            assert_eq!(records[0].raw, artboard_linked_record(file), "the entire source record must survive");
+        }
+    }
+}
+
+/// Distinct and shared sources survive multi-page recovery and a native save, under every embedded key.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_keep_each_pages_linked_smart_object_contents() {
+    let red = artboard_linked_file("red-source", 0.25);
+    let shared = artboard_linked_file("shared-source", 0.5);
+    let blue = artboard_linked_file("blue-source", 0.75);
+    let first = [&red, &shared];
+    let second = [&shared, &blue];
+    for (first_key, second_key) in [(*b"lnk2", *b"lnk2"), (*b"lnk3", *b"lnk3"), (*b"lnkD", *b"lnkD"), (*b"lnk2", *b"lnkD")] {
+        let first_page = artboard_linked_page(first_key, &first);
+        let second_page = artboard_linked_page(second_key, &second);
+        let bytes = multipage(&[Some(&first_page), Some(&second_page), Some(&first_page)]);
+        let imported = crate::import_with_options("smart-pages.pdf", &bytes, &artboard_options(None)).unwrap();
+        assert_artboard_linked_sources(&imported.document, &[&first, &second, &first]);
+        let saved = crate::export(&imported.document, "smart-pages.pcraft", &crate::ExportOptions::default()).unwrap();
+        let reopened = crate::import("smart-pages.pcraft", &saved.bytes).unwrap();
+        assert_artboard_linked_sources(&reopened.document, &[&first, &second, &first]);
+    }
+}
+
+/// Unused records cannot create false conflicts; repeated records inside one page are deduplicated too.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_merge_only_referenced_linked_records_without_duplicates() {
+    let first = artboard_linked_file("first-source", 0.25);
+    let second = artboard_linked_file("second-source", 0.75);
+    let unused = artboard_linked_file("first-source", 0.5);
+    let first_page = artboard_linked_page(*b"lnk2", &[&first]);
+    let mut encoded = SIGNATURE.to_vec();
+    encoded.extend(artboard_linked_page(*b"lnk3", &[&second]));
+    let (mut private, _) = ImageSourceData::from_bytes(&encoded).unwrap();
+    let data = &mut private.global_blocks.iter_mut().find(|block| &block.key == b"lnk3").unwrap().data;
+    data.extend(artboard_linked_record(&unused));
+    data.extend(artboard_linked_record(&second));
+    let (second_page, _) = private.to_bytes(ByteOrder::Big).unwrap();
+    let bytes = multipage(&[Some(&first_page), Some(&second_page[SIGNATURE.len()..])]);
+    let imported = crate::import_with_options("unused-smart-record.pdf", &bytes, &artboard_options(None)).unwrap();
+    assert_artboard_linked_sources(&imported.document, &[&[&first], &[&second]]);
+}
+
+/// A readable UUID in a cut-short record must not silently leave an editable layer without contents.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_reject_truncated_referenced_linked_contents() {
+    let file = artboard_linked_file("truncated-source", 0.25);
+    let mut encoded = SIGNATURE.to_vec();
+    encoded.extend(artboard_linked_page(*b"lnkD", &[&file]));
+    let (mut private, _) = ImageSourceData::from_bytes(&encoded).unwrap();
+    let data = &mut private.global_blocks.iter_mut().find(|block| &block.key == b"lnkD").unwrap().data;
+    let length = data.len() as u64 + 100;
+    data[..8].copy_from_slice(&length.to_be_bytes());
+    let (page, _) = private.to_bytes(ByteOrder::Big).unwrap();
+    let bytes = multipage(&[None, Some(&page[SIGNATURE.len()..])]);
+    assert!(matches!(
+        crate::import_with_options("truncated-smart-record.pdf", &bytes, &artboard_options(None)),
+        Err(IoError::Pdf(message)) if message.contains("PDF page 2") && message.contains("truncated selected PSD linked-layer record")
+    ));
+}
+
+/// An ambiguous UUID must fail explicitly, even when the colliding records use different global keys.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn artboards_reject_conflicting_linked_smart_object_contents() {
+    let first = artboard_linked_file("same-source", 0.25);
+    let second = artboard_linked_file("same-source", 0.75);
+    let first_page = artboard_linked_page(*b"lnk2", &[&first]);
+    for key in [*b"lnk2", *b"lnk3", *b"lnkD"] {
+        let second_page = artboard_linked_page(key, &[&second]);
+        let bytes = multipage(&[Some(&first_page), Some(&second_page)]);
+        assert!(matches!(
+            crate::import_with_options("conflicting-smart-pages.pdf", &bytes, &artboard_options(None)),
+            Err(IoError::Pdf(message)) if message.contains("PDF page 2") && message.contains("conflicting smart-object source UUID same-source")
+        ));
+        let single = crate::import_with_options("conflicting-smart-pages.pdf", &bytes, &artboard_options(Some((2, 2)))).unwrap();
+        assert_eq!(crate::linked::embedded_payload(&single.document.metadata, &second.uuid).unwrap().1, second.bytes);
+    }
+}
+
 /// A cumulative allowance must reject the second page even when either page fits on its own.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
@@ -725,4 +887,38 @@ fn preserved_layers_recheck_memory_after_acquiring_admission() {
         assert!(!crate::psd_gate::is_holding_admission());
     });
     assert!(queries.get() >= 2, "capacity must be checked before and after acquiring the gate");
+}
+
+/// A plain group uses its page canvas for the gradient, even with Align with Layer on.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn artboards_refuse_to_change_a_plain_groups_gradient_stroke_frame() {
+    use photocraft_doc::{Effect, FxCommon, FxPaint, Gradient, StrokeFx, StrokePosition};
+
+    let mut doc = source(SampleType::U8);
+    doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 3, 1), &[0.0; 4]);
+    let stroke = Effect::Stroke(StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 1.0,
+        position: StrokePosition::Inside,
+        paint: FxPaint::Gradient(Gradient { align: true, ..Default::default() }),
+        overprint: false,
+        fill: Default::default(),
+    });
+    doc.layers[0].effects.items.push(stroke);
+    let raster = blocks(&doc);
+    let mut pixels = doc.layers.pop().unwrap();
+    let effects = std::mem::take(&mut pixels.effects);
+    let mut group = Layer::group("Holder", vec![pixels]);
+    group.effects = effects;
+    doc.layers.push(group);
+    let grouped = blocks(&doc);
+    let bytes = multipage(&[Some(&grouped), Some(&raster)]);
+    let single = crate::import_with_options("stroke.pdf", &bytes, &artboard_options(Some((1, 1)))).unwrap();
+    assert!(matches!(&single.document.layers[0].effects.items[0], Effect::Stroke(s) if matches!(&s.paint, FxPaint::Gradient(g) if g.align)));
+    let error = crate::import_with_options("stroke.pdf", &bytes, &artboard_options(None)).unwrap_err();
+    assert!(matches!(&error, IoError::Pdf(msg) if msg.contains("group gradient strokes") && msg.contains("page 1")), "{error}");
+    let safe = multipage(&[None, Some(&raster)]);
+    let imported = crate::import_with_options("raster.pdf", &safe, &artboard_options(None)).unwrap();
+    assert!(matches!(&imported.document.layers[1].children().unwrap()[0].effects.items[0], Effect::Stroke(_)));
 }

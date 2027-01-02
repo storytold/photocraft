@@ -2029,11 +2029,16 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool, params: &Value)
                 (save_path, _) => save_path,
             };
             let mut recorded = None;
-            if let Some(state) = app.session.active_mut()
-                && state.path.is_some()
-            {
-                state.path = save_path;
-                recorded = Some((state.doc.id, state.path.clone()));
+            if let Some(state) = app.session.active_mut() {
+                if state.source_read_only {
+                    // The read root may contain the write root: the same request spelling can
+                    // name different files there. Keep the actual input, never a Save target.
+                    state.import_source_path = Some(recent.clone().or_else(|| save_path.clone()).unwrap_or_else(|| path.to_string()));
+                }
+                if state.path.is_some() {
+                    state.path = save_path;
+                    recorded = Some((state.doc.id, state.path.clone()));
+                }
             }
             // `opened_from_listed` stamped the request path; File › Save checks the recorded one for
             // another app's changes, so stamp the file it names, or drop the stamp when it names none.

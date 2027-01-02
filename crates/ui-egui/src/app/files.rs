@@ -1501,6 +1501,17 @@ impl PhotocraftApp {
             path.or_else(|| own_file_holding(state)).ok_or_else(needs_path)?
         };
         let state = self.session.active().ok_or_else(no_document)?;
+        if state.source_read_only
+            && state
+                .import_source_path
+                .as_deref()
+                .is_some_and(|source| source == target || self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(&target, source)))
+        {
+            return Err(EngineError::Automation {
+                code: AutomationErrorCode::InvalidParameters,
+                message: "save to a different file to preserve the read-only source".into(),
+            });
+        }
         self.check_mockup_export(&state.doc, &target, true)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
         let copy = mockup_export_loses_editability(&state.doc, &target) || loses_content_credentials(&state.doc, &target);

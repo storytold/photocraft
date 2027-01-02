@@ -196,7 +196,9 @@ Desktop artboard import checks each page in the selected range, up to 16 pages. 
 authored layers at their native pixel scale and renders ordinary pages at that scale.
 Damaged editing data on any imported page stops the import. Open pages separately if their
 scale, colour settings or resources differ, or if their contents cannot move intact into
-an artboard. The web build supports one selected page at a time.
+an artboard. For example, a gradient stroke on a plain group spans the page canvas;
+putting it inside an artboard would change the gradient. The web build supports one
+selected page at a time.
 
 Smart objects retain their page/image, layer choice, crop, resolution, colour mode, depth,
 anti-aliasing and explicit pixel size across native saves, cache regeneration, source updates

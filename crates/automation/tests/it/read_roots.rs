@@ -48,11 +48,34 @@ impl Drop for Roots {
     }
 }
 
-/// An app-authored flattened PDF exercises the scan shortcut without an external fixture.
+/// An app-authored flattened PDF for source protection and workspace scope tests.
 fn scan_pdf_bytes() -> Vec<u8> {
     let mut headless = Headless::new();
     headless.command_run("file.new", json!({"width": 8, "height": 4, "background": "#ff0000"})).unwrap();
     files::save_bytes(&headless.session.active().unwrap().doc, "scan.pdf", None, &Default::default()).unwrap().0
+}
+
+/// A single 8×4 image with margins, no other marks and a different rendered size.
+fn single_image_pdf() -> Vec<u8> {
+    use std::fmt::Write as _;
+
+    let draw = "q 8 0 0 4 4 4 cm /Scan Do Q";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 16 12] /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R >>",
+        &format!("<< /Length {} >>\nstream\n{draw}\nendstream", draw.len()),
+        "<< /Type /XObject /Subtype /Image /Width 8 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 32 >>\nstream\n0123456789abcdef0123456789abcdef\nendstream",
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut table = String::from("xref\n0 6\n0000000000 65535 f \n");
+    for (index, object) in objects.iter().enumerate() {
+        writeln!(table, "{:010} 00000 n ", pdf.len()).unwrap();
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+    }
+    let offset = pdf.len();
+    writeln!(pdf, "{table}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF").unwrap();
+    pdf.into_bytes()
 }
 
 #[test]
@@ -86,6 +109,20 @@ fn pdf_sources_are_read_only_even_when_disguised_and_hard_linked() {
             assert_eq!(std::fs::read(&alias).unwrap(), bytes);
         }
     }
+}
+
+/// Explicit Auto supplies an Import PDF answer; omission alone can extract the native scan.
+#[test]
+fn pdf_scan_shortcut_distinguishes_omitted_layers_from_explicit_auto() {
+    let roots = Roots::new("pdf-scan-auto");
+    std::fs::write(roots.library.join("scan.pdf"), single_image_pdf()).unwrap();
+    let open = |params| roots.headless().handle("doc.open", params).unwrap()["width"].as_u64().unwrap();
+    let native = open(json!({"path": "scan.pdf"}));
+    let auto = open(json!({"path": "scan.pdf", "layers": "auto"}));
+    let rendered = open(json!({"path": "scan.pdf", "layers": "render"}));
+    assert_eq!(native, 8);
+    assert_eq!(auto, rendered);
+    assert!(rendered > native);
 }
 
 #[test]

@@ -232,22 +232,25 @@ The additional JSON fields are `page`, `resolution`, `crop`, `mode`, `depth`, `a
 Images path, not the layer path. Raster size/colour choices do not reinterpret preserved layers.
 For example: `app.open {"path":"label.pdf","layers":"render","page":2,"resolution":144,"crop":"cropBox"}`.
 
-All modes accept PDF files up to 512 MiB. Without page settings, a one-page scan opens at
-the image's own pixel size and resolution unless the page rotates it or crops into it.
-Explicit page settings or `"layers":"render"` render the page instead. Preserved Photoshop layers
-take priority in `auto` and `layers` modes. Pass `image` to extract an image explicitly.
+All modes accept PDF files up to 512 MiB. To open a one-page scan at the image's own
+pixel size and resolution, omit `layers` and all other PDF options. The shortcut requires
+an unrotated page that does not crop into the image. Even `"layers":"auto"` by itself
+disables the shortcut: it recovers preserved editing data if present and otherwise renders
+the page. Pass `image` to extract an image explicitly.
 
 PDF sources never become the document's Save target, including one-image shortcuts.
-Batch same-file exports are refused even for a disguised extension or hard-link alias.
+`doc.save`, `app.save` and batch exports refuse to replace the imported PDF, including
+through a hard-link alias. Choose a different output file.
 Placed PDFs retain the full projection in native files and render-cache identity; Replace
 Contents/Relink preserves each shared instance's selection, and Edit Contents commits only
 matching projections. PSD export stores selected PSB contents rather than an ambiguous whole PDF.
 Passwords are not persisted: password-supplied embedded placement stores selected native
 contents; linked placement asks the caller to use embedded placement instead.
 For an open Edit Contents document, scoped `doc.save {}` commits into its parent in memory,
-including after parent undo/redo. It needs no filesystem write grant. Supplying `path` remains
-an explicit export governed by the workspace capability; generic ambient-path `file.save`
-stays blocked in headless automation.
+including after parent undo/redo. If the child has no file of its own, no filesystem write
+grant is needed. If it has a file, the same call also writes that file through the workspace's
+write grant. Supplying `path` explicitly saves or exports to that target without committing
+to the parent. Generic ambient-path `file.save` stays blocked in headless automation.
 
 ## Engine commands
 

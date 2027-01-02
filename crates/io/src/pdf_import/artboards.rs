@@ -371,6 +371,82 @@ fn validate_preserved_geometry(
     Ok(())
 }
 
+/// Linked paths imported from PSD are source UUIDs, not files on disk. Keep their complete
+/// records (including descriptors and versioned tails), deduplicating across every linked key.
+#[cfg(not(target_arch = "wasm32"))]
+fn merge_preserved_linked_data(document: &mut Document, page: &Document, page_number: usize) -> Result<(), IoError> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    if !page.metadata.psd_global_blocks.iter().any(|(_, key, _)| craft_psd::smart::is_linked_layer_key(key)) {
+        return Ok(());
+    }
+    let paths: std::collections::HashSet<_> = page
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, layer)| match &layer.content {
+            LayerContent::Smart(smart) => match &smart.source {
+                photocraft_doc::SmartSource::Linked { path } => Some(path.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut selected = Vec::new();
+    for (signature, key, data) in &page.metadata.psd_global_blocks {
+        if !craft_psd::smart::is_linked_layer_key(key) {
+            continue;
+        }
+        let records = crate::linked::select_items(data, &|uuid, _| paths.contains(uuid))
+            .map_err(|error| preservation_merge_error(page_number, &format!("the smart-object contents cannot be combined: {error}")))?;
+        let records = records.map(Arc::new).unwrap_or_else(|| data.clone());
+        if !records.is_empty() {
+            selected.push((*signature, *key, records));
+        }
+    }
+    let mut known: HashMap<_, _> = document
+        .metadata
+        .psd_global_blocks
+        .iter()
+        .filter(|(_, key, _)| craft_psd::smart::is_linked_layer_key(key))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter_map(|record| record.uuid.zip(record.item()))
+        .collect();
+    let mut additions = Vec::new();
+    for (signature, key, data) in &selected {
+        let mut records = Vec::new();
+        let mut size = 0;
+        for record in craft_psd::smart::iter_linked_records(data) {
+            let Some((uuid, item)) = record.uuid.zip(record.item()) else { continue };
+            if let Some(existing) = known.get(uuid) {
+                if *existing != item {
+                    let uuid = String::from_utf8_lossy(uuid);
+                    return Err(preservation_merge_error(page_number, &format!("the pages contain conflicting smart-object source UUID {uuid}")));
+                }
+            } else {
+                known.insert(uuid, item);
+                records.push(record.raw);
+                size += record.raw.len();
+            }
+        }
+        if size == data.len() {
+            additions.push((*signature, *key, data.clone()));
+        } else if size != 0 {
+            let mut unique = Vec::new();
+            unique.try_reserve_exact(size).map_err(|_| preservation_merge_error(page_number, "not enough memory to combine smart-object contents"))?;
+            for record in records {
+                unique.extend_from_slice(record);
+            }
+            additions.push((*signature, *key, Arc::new(unique)));
+        }
+    }
+    document.metadata.psd_global_blocks.extend(additions);
+    Ok(())
+}
+
 /// Moves a page's layers into an isolated artboard and carries the resources those layers use.
 /// Document-wide editing state has no single meaning across independent pages and is reported.
 #[cfg(not(target_arch = "wasm32"))]
@@ -394,10 +470,11 @@ fn merge_preserved_page(
             document.patterns.push(pattern);
         }
     }
+    merge_preserved_linked_data(document, page, page_number)?;
     for block in page.metadata.psd_global_blocks.drain(..) {
-        // These blocks are regenerated from the imported layers/resources on export. Retaining
-        // independent source copies would introduce duplicate smart-object or text indices.
-        if matches!(&block.1, b"Patt" | b"Pat2" | b"Pat3" | b"lnk2" | b"lnk3" | b"lnkD" | b"Txt2") {
+        // Patterns and text indices are regenerated on export. Linked data was merged above:
+        // its payloads cannot be regenerated from the imported smart objects' UUID paths.
+        if matches!(&block.1, b"Patt" | b"Pat2" | b"Pat3" | b"Txt2") || craft_psd::smart::is_linked_layer_key(&block.1) {
             continue;
         }
         if let Some(existing) = document.metadata.psd_global_blocks.iter().find(|existing| existing.1 == block.1) {
@@ -493,6 +570,11 @@ fn move_preserved_effects(layer: &mut Layer, dx: i32, page: usize) -> Result<(),
                     stroke.fill.phase.0 += dx as f32;
                 }
                 match &mut stroke.paint {
+                    // A plain group's stroke spans the page canvas. Even at x=0 the new
+                    // artboard ancestry would make it span the group's shape instead.
+                    FxPaint::Gradient(_) if matches!(layer.content, LayerContent::Group(_)) => {
+                        return Err(preservation_merge_error(page, "group gradient strokes would change their frame inside an artboard"));
+                    }
                     FxPaint::Gradient(gradient) => Some(gradient),
                     _ => None,
                 }

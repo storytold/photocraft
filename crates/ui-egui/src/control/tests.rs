@@ -1904,6 +1904,134 @@ fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     assert!(r["error"].as_str().unwrap().contains("pass `path`"), "{r}");
 }
 
+/// An import-only PDF is protected by its read location, not its name below either overlapping root.
+#[test]
+fn automation_pdf_save_preserves_the_read_only_source_and_its_aliases() {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::{Artboard, Document, Group, Layer, LayerContent};
+    use photocraft_engine::EngineError;
+    use photocraft_geom::{Rect, Size};
+    use std::sync::Arc;
+
+    let mut pages = Document::new("pages", Size::new(24, 6), ColorMode::Rgb, SampleType::U8);
+    pages.resolution_dpi = 72.0;
+    for (x, color) in [(0, [1.0, 0.0, 0.0, 1.0]), (12, [0.0, 1.0, 0.0, 1.0])] {
+        let rect = Rect::new(x, 0, x + 12, 6);
+        let mut pixels = Layer::raster("Pixels", pages.pixel_format());
+        pixels.surface_mut().unwrap().fill_rect(rect, &color);
+        let group = Group { children: vec![pixels], expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
+        pages.layers.push(Layer::new("Page", LayerContent::Group(group)));
+    }
+    let original = photocraft_io::export(&pages, "source.pdf", &Default::default()).unwrap().bytes;
+    for background in [false, true] {
+        for document_save in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let read_root = std::fs::canonicalize(dir.path()).unwrap();
+            let write_root = read_root.join("work");
+            std::fs::create_dir(&write_root).unwrap();
+            std::fs::create_dir(write_root.join("work")).unwrap();
+            let source = write_root.join("source.pdf");
+            std::fs::write(&source, &original).unwrap();
+            std::fs::hard_link(&source, write_root.join("hard-link.pdf")).unwrap();
+            let read = read_root.clone();
+            let locate = read_root.clone();
+            let destination = write_root.clone();
+            let compare = write_root.clone();
+            let write = write_root.clone();
+            let worker = write_root.clone();
+            let services = crate::Services {
+                import_typed: Some(|name, bytes, options| {
+                    photocraft_io::import_with_options(name, bytes, options).map_err(|error| EngineError::Other(error.to_string()))
+                }),
+                export: Some(Box::new(|doc, path, settings| {
+                    photocraft_io::export(doc, path, &settings.io_options()).map(|result| (result.bytes, result.warnings)).map_err(|error| error.to_string())
+                })),
+                automation_read: Some(Box::new(move |path| {
+                    Ok(crate::AutomationReadResult {
+                        name: "source.pdf".into(),
+                        bytes: std::fs::read(read.join(path)).map_err(|error| EngineError::Other(error.to_string()))?,
+                        save_path: Some("source.pdf".into()),
+                    })
+                })),
+                automation_locate: Some(Box::new(move |path| locate.join(path).to_str().map(str::to_owned))),
+                automation_write_location: Some(Box::new(move |path| destination.join(path).to_str().map(str::to_owned))),
+                automation_replaces_file: Some(Box::new(move |path, source| photocraft_engine::file_cmds::same_destination(compare.join(path), source))),
+                automation_write: Some(Box::new(move |path, bytes| {
+                    std::fs::write(write.join(path), bytes).map_err(|error| EngineError::Other(error.to_string()))
+                })),
+                automation_save: Some(Arc::new(move |doc, path, settings, ctl| {
+                    let result = photocraft_io::export(doc, path, &settings.io_options()).map_err(|error| EngineError::Other(error.to_string()))?;
+                    ctl.commit().map_err(EngineError::Other)?;
+                    std::fs::write(worker.join(path), result.bytes).map_err(|error| EngineError::Other(error.to_string()))?;
+                    Ok(result.warnings)
+                })),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            let opened = call(&mut app, &ctx, "app.open", json!({"path": "work/source.pdf", "layers": "render", "page": 2}));
+            assert_eq!(opened["ok"], true, "{opened}");
+            let state = app.session.active().unwrap();
+            assert!(state.source_read_only);
+            assert_eq!(state.path, None);
+            assert_eq!(state.import_source_path.as_deref(), source.to_str());
+            app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+
+            let implicit = call(&mut app, &ctx, "app.save", json!({"documentSave": document_save, "wait": false}));
+            assert_eq!(implicit["errorCode"], "invalid_parameters", "{implicit}");
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+            let aliases = vec!["source.pdf", "./source.pdf", "hard-link.pdf", source.to_str().unwrap()];
+            #[cfg(unix)]
+            let aliases = {
+                std::os::unix::fs::symlink(&source, write_root.join("alias.pdf")).unwrap();
+                let mut aliases = aliases;
+                aliases.push("alias.pdf");
+                aliases
+            };
+            for path in aliases {
+                let refused = call(&mut app, &ctx, "app.save", json!({"path": path, "documentSave": document_save, "wait": false}));
+                assert_eq!(refused["errorCode"], "invalid_parameters", "{path}: {refused}");
+                assert!(refused["error"].as_str().unwrap().contains("read-only source"), "{refused}");
+                assert!(!app.saving(), "a refused save must not start a worker");
+                assert_eq!(std::fs::read(&source).unwrap(), original, "{path}: the source must stay untouched");
+            }
+
+            // This spelling was the open request, but below the write root it is a distinct output.
+            // A layered Save As then adopts its output and permits an ordinary pathless Save.
+            for path in [Some("work/source.pdf"), Some("copy.psd"), None] {
+                let mut params = json!({"documentSave": document_save, "wait": false});
+                if let Some(path) = path {
+                    params["path"] = json!(path);
+                }
+                let saved = call(&mut app, &ctx, "app.save", params);
+                assert_eq!(saved["ok"], true, "{saved}");
+                for _ in 0..100 {
+                    crate::jobs_ui::tick(&mut app, &ctx);
+                    if !app.saving() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(!app.saving(), "the save finished");
+                let output = write_root.join(path.unwrap_or("copy.psd"));
+                let bytes = std::fs::read(&output).unwrap();
+                let imported = photocraft_io::import(output.to_str().unwrap(), &bytes).unwrap();
+                assert_eq!(imported.document.size, app.session.active().unwrap().doc.size);
+                assert_eq!(std::fs::read(&source).unwrap(), original, "a separate output must leave the source untouched");
+                if path == Some("work/source.pdf") {
+                    assert!(app.session.active().unwrap().source_read_only, "a PDF export does not rebind the imported document");
+                    let refused = call(&mut app, &ctx, "app.save", json!({"path": "source.pdf", "documentSave": document_save, "wait": false}));
+                    assert_eq!(refused["errorCode"], "invalid_parameters", "{refused}");
+                    assert_eq!(std::fs::read(&source).unwrap(), original);
+                }
+            }
+            assert_eq!(app.session.active().unwrap().path.as_deref(), write_root.join("copy.psd").to_str());
+            assert!(!app.session.active().unwrap().source_read_only);
+        }
+    }
+}
+
 #[test]
 fn desktop_open_returns_typed_memory_refusal_without_opening_a_document() {
     use photocraft_engine::EngineError;

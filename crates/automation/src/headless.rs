@@ -544,13 +544,29 @@ impl Headless {
         let i = self.doc_index(index)?;
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
         self.session.own_mask_overlay(i);
-        // Saving Edit Contents updates its parent in memory; it needs no ambient write path.
-        if path.is_none()
-            && format.is_none()
-            && let Some(warnings) = photocraft_engine::smart_cmds::commit_child(&mut self.session, i)?
+        // Commit the parent first. Only a child without its own file is now fully saved.
+        let mut committed = if path.is_none() && format.is_none() { photocraft_engine::smart_cmds::commit_child(&mut self.session, i)? } else { None };
+        if let Some(warnings) = &committed
+            && self.session.documents()[i].path.is_none()
         {
             return Ok(json!({"smartContents": true, "warnings": warnings}));
         }
+        let (target, mut warnings) = self.save_file(i, path, format, opts).inspect_err(|_| {
+            if let Some(notes) = &mut committed {
+                self.pending_diagnostics.append(notes);
+            }
+        })?;
+        let mut result = json!({"path": target.to_string_lossy()});
+        if let Some(notes) = committed {
+            result["smartContents"] = json!(true);
+            warnings.extend(notes);
+        }
+        result["warnings"] = json!(warnings);
+        Ok(result)
+    }
+
+    /// Write an explicit export or a document's own file through the session's authority.
+    fn save_file(&mut self, i: usize, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<(PathBuf, Vec<String>), AutomationError> {
         let (stored_path, doc) = {
             let state = &self.session.documents()[i];
             (state.path.clone(), state.doc.clone())
@@ -673,7 +689,7 @@ impl Headless {
                 })?;
             }
         }
-        Ok(json!({ "path": target.to_string_lossy(), "warnings": warnings }))
+        Ok((target, warnings))
     }
 
     /// Write rendered bytes through the configured write authority.
