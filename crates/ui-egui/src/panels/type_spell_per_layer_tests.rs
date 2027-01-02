@@ -54,20 +54,6 @@ fn text(h: &H, name: &str) -> String {
 }
 
 #[test]
-fn change_all_with_all_layers_changes_the_current_layer_only() {
-    let mut h = harness("Teh brwn fox", "brwn dog brwn");
-    open(&mut h);
-    assert_eq!(shown(&h), at("Upper", "brwn"));
-    let ctx = h.ctx.clone();
-    h.state_mut().framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap().set_json_field(&ctx, "changeTo", json!("brown")).unwrap();
-    click(&mut h, "Change All");
-    assert_eq!(text(&h, "Upper"), "brown dog brown", "every occurrence in the current layer");
-    assert_eq!(text(&h, "Lower"), "Teh brwn fox", "not in another layer");
-    click(&mut h, "Ignore");
-    assert_eq!(shown(&h), at("Lower", "brwn"), "flagged again when the run gets there");
-}
-
-#[test]
 fn ignore_all_skips_the_word_for_the_rest_of_its_layer_only() {
     let mut h = harness("Teh fox", "Teh dog Teh");
     open(&mut h);

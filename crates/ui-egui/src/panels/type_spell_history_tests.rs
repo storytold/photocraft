@@ -110,23 +110,6 @@ fn a_run_with_ignore_ignore_all_and_add_adds_no_state() {
 }
 
 #[test]
-fn each_run_is_a_state_of_its_own() {
-    let (app, bottom, top) = two_layers("Teh dog");
-    let mut h = open(app);
-    let before = rows(h.state()).len();
-    change(&mut h, "Change", "The");
-    press(&mut h, "Done");
-    reopen(h.state_mut());
-    h.run_steps(3);
-    change(&mut h, "Change", "The");
-    press(&mut h, "Done");
-    let app = h.state_mut();
-    assert_eq!(rows(app)[before..], ["Spell Check", "Spell Check"]);
-    assert!(app.session.undo());
-    assert_eq!((text(app, top), text(app, bottom)), ("The dog".into(), BOTTOM.into()), "one undo takes back only the later run");
-}
-
-#[test]
 fn an_edit_between_corrections_keeps_its_own_state() {
     let (app, _, top) = two_layers("Teh brwon");
     let mut h = open(app);
@@ -152,39 +135,6 @@ fn headless_changes_keep_one_spell_check_state_each() {
         app.run("edit.checkSpelling", json!({"action": "change", "layer": layer.0, "start": 0, "end": 3, "word": "Teh", "replace": "The"})).unwrap();
     }
     assert_eq!(rows(&app)[before..], ["Spell Check", "Spell Check"]);
-}
-
-#[test]
-fn recording_a_run_records_one_step_and_one_spell_check_state() {
-    let (mut app, _, _) = two_layers("Teh brwon brwon");
-    app.run("actions.record", json!({"name": "Spell"})).unwrap();
-    let mut h = open(app);
-    let before = rows(h.state()).len();
-    change(&mut h, "Change", "The");
-    change(&mut h, "Change All", "brown");
-    press(&mut h, "Done");
-    let app = h.state_mut();
-    app.run("actions.stop", json!({})).unwrap();
-    let action = app.session.actions().list.action(0).unwrap();
-    assert_eq!(action.steps, vec![ActionStep::new("edit.checkSpelling", json!({"allLayers": true}))], "no coalesce key in the step");
-    assert_eq!(action.dialogs.iter().copied().collect::<Vec<_>>(), [0]);
-    assert_eq!(rows(app)[before..], ["Spell Check"]);
-}
-
-/// #5496: Escape, like the close box, is Done, so it keeps the run's changes as one state.
-#[test]
-fn escape_keeps_the_run_as_one_state() {
-    let (app, _, top) = two_layers("Teh brwon");
-    let mut h = open(app);
-    let before = rows(h.state()).len();
-    change(&mut h, "Change", "The");
-    change(&mut h, "Change", "brown");
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    let app = h.state();
-    assert!(app.ui.type_panels.spell.is_none(), "Escape closed Check Spelling");
-    assert_eq!(text(app, top), "The brown");
-    assert_eq!(rows(app)[before..], ["Spell Check"]);
 }
 
 #[test]

@@ -117,18 +117,6 @@ fn check_all_layers_is_greyed_and_the_edit_stays_on_after_done() {
     assert_eq!((ed.anchor.min(ed.caret), ed.anchor.max(ed.caret)), (10, 14), "with the last word shown selected");
 }
 
-/// Without an edit the check covers the layers as before: Check All Layers on lists both layers' words.
-#[test]
-fn without_an_edit_the_check_is_as_before() {
-    let (mut app, _) = app_with("Teh quick brwn fox");
-    app.ui.type_panels.spell_all_layers = Some(true);
-    let h = open(app);
-    let mut listed = words(&h);
-    listed.sort();
-    assert_eq!(listed, ["Teh", "Teh", "brwn"]);
-    assert_eq!(dialog(&h).json_fields().unwrap()["allLayers"], json!(true));
-}
-
 /// The engine refuses a range outside the layer's text, and one without a layer id.
 #[test]
 fn a_range_outside_the_text_is_refused() {

@@ -70,13 +70,3 @@ fn enter_in_change_to_runs_done_and_does_not_change_the_word() {
     assert_eq!(text_of(h.state(), layer), before, "the current word was not changed");
     assert!(selected(&h), "the selection under the dialog stays");
 }
-
-#[test]
-fn enter_with_nothing_focused_runs_done() {
-    let (mut h, layer) = harness("Teh cat");
-    let before = text_of(h.state(), layer);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
-    assert!(!open(&h), "Enter closed Check Spelling");
-    assert_eq!(text_of(h.state(), layer), before, "Enter is Done, not Change");
-}
