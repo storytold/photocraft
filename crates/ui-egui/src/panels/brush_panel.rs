@@ -87,13 +87,14 @@ pub(super) fn section_usable(tool: crate::state::Tool, eraser_mode: &str, bitmap
     }
 }
 
-/// Whether Brush Settings page `i` shows its box clear whatever its stored flag: Build-up in the
-/// Eraser's Pencil mode, and every page in its Block mode (#25421) and with the tools of [`no_brush_settings`].
+/// Whether Brush Settings page `i` shows its box clear whatever its stored flag: Build-up for the Pencil (whose
+/// strokes ignore it) and in the Eraser's Pencil mode, and every page in its Block mode (#25421) and with the tools of [`no_brush_settings`].
 /// The flag itself is kept, so a tool or mode that uses the page shows it again.
 pub(super) fn section_cleared(tool: crate::state::Tool, eraser_mode: &str, i: usize) -> bool {
     match (tool, eraser_mode) {
         (crate::state::Tool::Eraser, "pencil") => i == 10,
         (crate::state::Tool::Eraser, "block") => true,
+        (crate::state::Tool::Pencil, _) => i == 10,
         _ => no_brush_settings(tool),
     }
 }

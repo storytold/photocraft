@@ -88,7 +88,7 @@ pub(super) fn strip_brush(b: &BrushSettings, pen: bool) -> Cow<'_, BrushSettings
 }
 
 /// `b` as the Pencil paints it, for its stroke preview: every dab is covered or not, whatever the Hardness. It has no
-/// Flow, and its Wet Edges page is greyed, so neither thins the preview (#28356).
+/// Flow, and its Wet Edges and Build-up pages are greyed, so neither changes the preview (#28356).
 pub(super) fn pencil_brush(b: &BrushSettings) -> BrushSettings {
     let mut pencil = b.clone();
     pencil.aliased = true;
@@ -97,6 +97,7 @@ pub(super) fn pencil_brush(b: &BrushSettings) -> BrushSettings {
     pencil.flow = 1.0;
     pencil.transfer.flow = paint::Dynamic::default();
     pencil.wet_edges = false;
+    pencil.build_up = false;
     pencil
 }
 

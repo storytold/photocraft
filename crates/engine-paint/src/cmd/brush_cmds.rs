@@ -940,6 +940,12 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     if brush.pressure_opacity && !brush.erase {
         brush.transfer.enabled = true;
     }
+    // The Pencil has no Build-up: Brush Settings greys the page (#25420), so a flag carried in by a preset
+    // must not hold the stroke on a timer. The Eraser's Pencil mode was measured with it and keeps the flag;
+    // the saved brush keeps its value for the Brush.
+    if !brush.erase {
+        brush.build_up = false;
+    }
     let block = flag(p, "block", false);
     if block {
         brush.smoothing.enabled = false;
