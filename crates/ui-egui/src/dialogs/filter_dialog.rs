@@ -355,7 +355,7 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
 }
 
 /// [`preview_factor`], where `exact_cells` is false on a path that cannot afford a full-size preview: Crystallize
-/// (and Color Halftone, for its radius) then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
+/// (and Color Halftone, for its radius, and Motion Blur, for its distance) then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
 /// they scale, instead of falling back to the full-size copy (#27718).
 fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
@@ -381,11 +381,14 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
         _ => k,
     });
     // A new Motion Blur command runs a distance as the nearest whole number of pixels, from 1 to 2000 (#31164): 10 px at
-    // k = 4 became 2.5 = 3 proxy px = 12 px. Divide the whole distance evenly instead.
+    // k = 4 became 2.5 = 3 proxy px = 12 px. Divide the whole distance evenly instead. With no divisor above 1 (an odd
+    // distance at k = 2 or 4, a prime one), a path that cannot afford a full-size preview (`exact_cells` false) keeps the
+    // factor it was given and rounds the distance as it scales.
     if command == MOTION_BLUR {
         let Some(v) = params.get("distance").and_then(Value::as_f64).filter(|v| v.is_finite()) else { return k };
         let distance = v.round().clamp(1.0, 2000.0) as u32;
-        return (1..=k).rev().find(|d| distance.is_multiple_of(*d)).unwrap_or(1);
+        let exact = (1..=k).rev().find(|d| distance.is_multiple_of(*d)).unwrap_or(1);
+        return if exact > 1 || exact_cells { exact } else { k };
     }
     // Minimum and Maximum measure the radius in whole pixels (Squareness rounds it, Roundness
     // floors it, and 0 is the identity), so at k = 4 a typed 1.5 px became 0.375 = 0 proxy px and
