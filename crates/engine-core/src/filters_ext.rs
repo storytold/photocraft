@@ -497,6 +497,12 @@ fn spin_whole(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
     if v.is_finite() { v.clamp(lo, hi).round() } else { default }
 }
 
+/// `v` clamped to `lo..=hi`, or `default` when it isn't finite. Unlike `spin_whole` it keeps fractions, so
+/// every value inside the documented range runs as itself.
+fn spin_clamped(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    if v.is_finite() { v.clamp(lo, hi) } else { default }
+}
+
 /// Blur Gallery › Spin Blur parameters: the listed pins with bounded angles, or one pin from the flat params.
 fn spin_blur(p: &Value) -> FilterParams {
     FilterParams::SpinBlur {
@@ -507,7 +513,7 @@ fn spin_blur(p: &Value) -> FilterParams {
                     pin.blur_angle = spin_angle(pin.blur_angle, 0.0);
                     pin.strobe_strength = spin_whole(pin.strobe_strength, 0.0, 100.0, 0.0);
                     pin.strobe_flashes = spin_whole(pin.strobe_flashes, 1.0, 100.0, 4.0);
-                    pin.strobe_flash_duration = spin_whole(pin.strobe_flash_duration, 0.0, 20.0, 1.0);
+                    pin.strobe_flash_duration = spin_clamped(pin.strobe_flash_duration, 0.0, 20.0, 1.0);
                 }
                 v
             })
@@ -521,7 +527,7 @@ fn spin_blur(p: &Value) -> FilterParams {
                     blur_angle: f(p, "blurAngle", 15.0).clamp(0.0, 360.0),
                     strobe_strength: spin_whole(f(p, "strobeStrength", 0.0), 0.0, 100.0, 0.0),
                     strobe_flashes: spin_whole(f(p, "strobeFlashes", 4.0), 1.0, 100.0, 4.0),
-                    strobe_flash_duration: spin_whole(f(p, "strobeFlashDuration", 1.0), 0.0, 20.0, 1.0),
+                    strobe_flash_duration: spin_clamped(f(p, "strobeFlashDuration", 1.0), 0.0, 20.0, 1.0),
                 }]
             }),
     }
