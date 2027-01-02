@@ -425,6 +425,33 @@ fn selected_target(s: &Session, p: &Value, fits: impl Fn(&Layer) -> bool) -> Val
     p.insert("layer".into(), json!(target.id.0));
     Value::Object(p)
 }
+/// Refresh each stack that uses the changed Exposure curve, including inside groups and on
+/// hidden layers that may be shown later. A stack that cannot be redrawn faithfully (an unsupported or
+/// uninstalled filter, an unreadable PSD warp, a missing source or a failed render) aborts the profile edit.
+pub(crate) fn refresh_exposure_filters(doc: &mut Document) -> Result<()> {
+    let mut ids = Vec::new();
+    for (_, _, layer) in doc.walk() {
+        let LayerContent::Smart(sm) = &layer.content else { continue };
+        if sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.command == "image.adjustments.exposure") {
+            filters::refuse_kept_filter(sm, None)?;
+            for f in sm.smart_filters.iter().filter(|f| f.visible && f.command == crate::plugin_cmds::RUN) {
+                crate::plugin_cmds::require_installed(&f.params)?;
+            }
+            if contents::unreadable_warp_note(doc, layer.id)?.is_some() {
+                return Err(other(format!(
+                    "layer \"{}\" (id {}): its warp from the PSD could not be read, so redrawing it for the new profile would lose the warp",
+                    layer.name, layer.id.0
+                )));
+            }
+            ids.push(layer.id);
+        }
+    }
+    for id in ids {
+        refresh_or_fail(doc, id)?;
+    }
+    Ok(())
+}
+
 fn linked_layers(doc: &Document) -> Vec<LayerId> {
     let embedded = photocraft_io::linked::embedded_uuids(&doc.metadata);
     doc.walk()

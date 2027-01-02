@@ -2275,11 +2275,24 @@ fn assign_profile(s: &mut Session, p: &Value) -> Result<Value> {
         Some(b) => profile_from_bytes(b).map(|p| p.description.clone()).unwrap_or_default(),
         None => "none".into(),
     };
-    s.edit("Assign Profile", |doc, _| {
-        doc.icc_profile = bytes;
-        Ok(())
-    })?;
+    set_profile_tag(s, "Assign Profile", bytes)?;
     Ok(json!({ "profile": desc }))
+}
+
+/// Change the tag without converting the document pixels. Exposure smart filters, unlike
+/// adjustment layers, store the result of applying the previous tone curve (#27742).
+fn set_profile_tag(s: &mut Session, label: &str, bytes: Option<Arc<Vec<u8>>>) -> Result<()> {
+    use photocraft_compose::adjust::Transfer;
+
+    s.edit(label, |doc, _| {
+        let curve = |d: &Document| Transfer::for_profile(d.mode, d.depth, d.icc_profile.as_ref()).for_exposure();
+        let before = curve(doc);
+        doc.icc_profile = bytes;
+        if curve(doc) != before {
+            crate::smart_cmds::refresh_exposure_filters(doc)?;
+        }
+        Ok(())
+    })
 }
 
 /// Whether a tone curve is linear: the identity, or any gamma, parametric or table form that evaluates as one
@@ -2905,19 +2918,13 @@ fn profile_mismatch(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"action": "converted", "profile": dst.description}))
         }
         "discard" | "off" => {
-            s.edit("Discard Profile", |doc, _| {
-                doc.icc_profile = None;
-                Ok(())
-            })?;
+            set_profile_tag(s, "Discard Profile", None)?;
             Ok(json!({"action": "discarded"}))
         }
         "assignWorking" => {
             s.color().await_working(None, mode);
             let w = s.color().working(mode);
-            s.edit("Assign Profile", |doc, _| {
-                doc.icc_profile = Some(w.to_bytes());
-                Ok(())
-            })?;
+            set_profile_tag(s, "Assign Profile", Some(w.to_bytes()))?;
             Ok(json!({"action": "assigned", "profile": w.description}))
         }
         other => Err(EngineError::BadParams {
@@ -3290,6 +3297,9 @@ mod tests {
         eprintln!("6016×6016 RGB8 → CMYK: {} ms", t.elapsed().as_millis());
     }
 }
+
+#[cfg(test)]
+mod assign_exposure_tests;
 
 #[cfg(test)]
 #[path = "assign_profile_enabled_modes_tests.rs"]

@@ -473,6 +473,44 @@ fn a_smart_filter_runs_once_its_plugin_arrives() {
     s.execute("plugin.remove", json!({"id": id})).unwrap();
 }
 
+/// An installed plug-in that fails while a smart object is redrawn for a new profile cancels the edit, rather than
+/// leaving cached pixels without its effect.
+#[test]
+fn a_failing_plugin_filter_blocks_the_profile_redraw() {
+    let _serial = serial();
+    let id = "test.cmds.redraw-fails";
+    let bytes = wat_plugin(id, r#"{"amount":{"type":"number","min":0,"max":1,"default":1}}"#, GREY);
+    crate::session().execute("plugin.install", json!({"data": b64(&bytes)})).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": 8})).unwrap();
+    s.execute("edit.assignProfile", json!({"profile": "sgray"})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("image.adjustments.exposure", json!({"exposure": 1.0})).unwrap();
+    s.execute("plugin.run", json!({"id": id})).unwrap();
+    let region = Rect::new(0, 0, 3, 1);
+    let cache = |s: &Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("not a smart object") };
+        sm.cache.as_ref().unwrap().read_region(region)
+    };
+    // The manifest rejects the recorded params, as after an update of the plug-in.
+    s.edit("Spoil plug-in params", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("not a smart object") };
+        let filter = sm.smart_filters.iter_mut().find(|f| f.command == RUN).unwrap();
+        filter.params = json!({"id": id, "params": {"amount": "x"}});
+        Ok(())
+    })
+    .unwrap();
+    let profile = s.active().unwrap().doc.icc_profile.clone();
+    let before = cache(&s);
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"})).is_err());
+    assert_eq!(s.active().unwrap().doc.icc_profile, profile);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert_eq!(cache(&s), before);
+    crate::session().execute("plugin.remove", json!({"id": id})).unwrap();
+}
+
 #[test]
 fn bitmap_documents_refuse_plugin_filters_but_keep_plugin_management() {
     let _serial = serial();
