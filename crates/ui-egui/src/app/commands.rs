@@ -966,11 +966,11 @@ impl PhotocraftApp {
             }
         }
         if result.is_ok() && creates_active_vector_mask {
-            // Likewise a new vector mask (#4728): Properties shows its Density and Feather, and a
-            // mask made from a path becomes the active path.
+            // Likewise a new vector mask (#4728): Properties shows its Density and Feather, and one
+            // from a menu entry becomes the active path, also when it is empty (#30661).
             self.ui.vector_mask_target = true;
             self.ui.mask_target = false;
-            if matches!(id, "layer.vectorMask.currentPath" | "layer.vectorMask.fromPath") {
+            if id != "layer.vectorMask.add" {
                 self.ui.selected_path = Some("layer".into());
                 self.ui.selected_path_saved = false;
             }
@@ -1524,3 +1524,7 @@ mod image_processor_empty_source_tests {
         assert!(!output.exists());
     }
 }
+
+#[cfg(test)]
+#[path = "../vector_mask_add_targets_path_tests.rs"]
+mod vector_mask_add_targets_path_tests;
