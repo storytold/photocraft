@@ -77,6 +77,9 @@ impl PartialEq<&str> for PlaybackFrame {
 pub struct ActionRecording {
     /// Journal length when recording started, and the action index being recorded into.
     pub target: Option<(usize, usize)>,
+    /// Journal length at `actions.record`. `target`'s start moves past it each time the recording takes what it has so
+    /// far into the action.
+    pub began: usize,
     /// Painting-tool strokes are recorded only when the user enables them for this session.
     pub record_tools: bool,
     /// Bumped by each `actions.record`, so a background job knows whether the recording it was
@@ -405,16 +408,24 @@ pub fn replayable(id: &str) -> bool {
 }
 
 /// A call that keeps nothing: the Customize Toolbar dialog's preset previews (`edit.toolbar` with
-/// `apply: false`) are not steps of the action being recorded (#23793). Saving to a path still
-/// writes a file, so that call is recorded. Neither is a Filter Gallery catalogue query, which would
-/// also become the filter Last Filter repeats (#30204).
+/// `apply: false`, #23793) and File Info's template operations (`file.fileInfo` with `template`:
+/// list, apply and export) are not steps of the action being recorded. An export that writes a
+/// template file is not a document edit either: replaying it would write that path again without
+/// asking. Only the accepted File Info edit is a step. Saving to a path still writes a file, so
+/// that call is recorded. Neither is a Filter Gallery catalogue query, which would also become the
+/// filter Last Filter repeats (#30204).
 pub fn keeps_nothing(id: &str, params: &Value) -> bool {
     if crate::gallery_cmds::is_catalogue_query(id, params) {
         return true;
     }
-    id == "edit.toolbar"
-        && params.get("apply").and_then(Value::as_bool) == Some(false)
-        && params.get("savePreset").and_then(|save| save.get("path")).and_then(Value::as_str).is_none()
+    match id {
+        "edit.toolbar" => {
+            let writes = params.get("savePreset").and_then(|operation| operation.get("path")).and_then(Value::as_str).is_some();
+            params.get("apply").and_then(Value::as_bool) == Some(false) && !writes
+        }
+        "file.fileInfo" => params.get("template").is_some() || params.as_object().is_none_or(serde_json::Map::is_empty),
+        _ => false,
+    }
 }
 
 /// File › Save, Save As and Save a Copy, and File › Export › Export As, recorded by the desktop
@@ -456,9 +467,25 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 }
 
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
+/// A Make Selection step keeps the feather it ran with.
 /// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
-/// three as the document has them now, after the command (#27409).
+/// three as the document has them now, after the command (#27409). The Variables dialog's `coalesce`
+/// key is left out: it names one open dialog ([`crate::variables_cmds::DIALOG_KEY`]).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
+    // Playback reads a step without a feather as 0, so one that used the remembered feather names it (#29272).
+    if s.recording.target.is_some() && id == "path.toSelection" && p.get("remember") != Some(&Value::Bool(false)) {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
+        let Some(object) = p.as_object_mut() else { return p };
+        object.entry("feather").or_insert_with(|| json!(crate::vector_cmds::make_selection_values(s).0));
+    }
+    if p.get("coalesce").and_then(Value::as_str).is_some_and(|key| key.starts_with(crate::variables_cmds::DIALOG_KEY))
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("coalesce");
+    }
     if s.recording.target.is_some()
         && id == "view.thirtyTwoBitPreviewOptions"
         && let Some(h) = s.active().and_then(|st| s.color().hdr.get(&st.doc.id))
@@ -468,6 +495,18 @@ pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
             "exposure": h.exposure,
             "gamma": h.gamma,
         });
+    }
+    // A vector paste's view centre belongs to the canvas where it was confirmed. Replay uses the
+    // destination's selection or canvas centre, as when the action is saved and loaded again.
+    if s.recording.target.is_some()
+        && id == "edit.paste"
+        && p.get("as").is_some()
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove("viewportCenter");
+    }
+    if s.recording.target.is_some() {
+        crate::channel_cmds::note_slot_numbering(id, &mut p);
     }
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
         return p;
